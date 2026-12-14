@@ -122,9 +122,32 @@ Ada visited 2 times, ratio true, 9000000000, 100
 3 bytes, upper ADA</div></div>
 <ul>
 <li>Integers are <code>Int</code> (64 bits), <code>i8</code> to <code>i64</code>, <code>u8</code> to <code>u64</code>; floats are <code>f64</code>, <code>f32</code>, <code>f16</code> and <code>bf16</code>.</li>
-<li>Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too.</li>
-<li><code>String</code> is UTF-8; <code>"$x"</code> and <code>"${expr}"</code> interpolate.</li>
+<li>Floats have the usual functions as methods, with no import: <code>x.sqrt()</code>, <code>x.exp()</code>, <code>x.log()</code>, <code>x.sin()</code>, <code>y.atan2(x)</code>, <code>x.floor()</code>, <code>x.round()</code>, <code>x ** y</code> and the others of the C math library; <code>math</code> gives <code>PI</code>, <code>TAU</code> and <code>E</code>.</li>
 </ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.{PI}
+
+fun main() {
+    let r = 2.0
+    print((PI * r ** 2.0).round())
+    print((PI / 2.0).sin())
+    print(10.0.log10())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+13
+1
+1</div></div>
+<ul>
+<li>Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too.</li>
+<li><code>String</code> is UTF-8; <code>"$x"</code> and <code>"${expr}"</code> interpolate, and a format specification after a colon pads, aligns, rounds and groups: <code>"${price:.2}"</code>, <code>"${total:&gt;12,.2}"</code>, <code>"${name:&lt;10}"</code>, <code>"${n:08b}"</code>.</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
+    for (item, price) in [("tea", 3.5), ("cake", 12.25)] {
+        print("${item:&lt;6}${price:&gt;8.2}")
+    }
+    print("${1234567:,} ${255:x} ${7:03}")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+tea       3.50
+cake     12.25
+1,234,567 ff 007</div></div>
 <h2 id="functions">Functions</h2>
 <p>Functions take named and default arguments, and a function of one expression is written with <code>=</code>.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun area(width: f64, height: f64 = 1.0): f64 = width * height
@@ -141,7 +164,36 @@ fun main() {
 3
 10
 Hi, Bob</div></div>
-<p><code>if</code> and <code>match</code> are expressions, <code>for</code> walks ranges and collections, and <code>while</code> loops.</p>
+<p><code>if</code> and <code>match</code> are expressions, <code>for</code> walks ranges and collections, and <code>while</code> loops. A <code>match</code> arm can name a <code>const</code>, alone or as a range bound, and a label on a loop lets <code>break</code> and <code>continue</code> leave or resume an outer one.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">const PASS = 50
+const TOP = 90
+
+fun mark(score: Int): String = match score {
+    TOP.. -&gt; "excellent"
+    PASS..&lt;TOP -&gt; "pass"
+    else -&gt; "fail"
+}
+
+fun main() {
+    print(mark(95))
+    print(mark(PASS))
+    rows: for r in 0..&lt;3 {
+        for c in 0..&lt;3 {
+            if c &gt; r {
+                continue rows
+            }
+            if r == 2 {
+                break rows
+            }
+            print("$r,$c")
+        }
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+excellent
+pass
+0,0
+1,0
+1,1</div></div>
 <h2 id="classes-values-and-enums">Classes, values and enums</h2>
 <p>A <code>value</code> is copied like a number and compared by its fields. A <code>class</code> is shared by reference. An <code>enum</code> lists cases, which can carry data, and <code>match</code> must cover every case.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Point(pub x: Int, pub y: Int)
@@ -205,7 +257,14 @@ no nickname
 Ok(8081)
 Err(BadPort(text=http))
 80</div></div>
-<p>A bug, such as an index out of range, is not an error to handle: it is a *failure*, which stops the program with a stack trace. <code>catchFailure</code> catches one at a boundary, such as a request handler.</p>
+<p>A bug, such as an index out of range, is not an error to handle: it is a *failure*, which stops the program with a stack trace. <code>catchFailure</code> catches one at a boundary, such as a request handler. When an index may be out of range on purpose, <code>?[</code> reads the element as a <code>T?</code> instead:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
+    let args = ["build"]
+    print(args?[0] ?? "help")
+    print(args?[1] ?? "no target")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+build
+no target</div></div>
 <h2 id="traits-and-generics">Traits and generics</h2>
 <p>A trait declares what a type can do. Generic functions and types are compiled once per type they are used with, so they cost nothing at run time. <code>any Trait</code> is a value of any type that implements it.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Shape {

@@ -1211,6 +1211,199 @@ pub fun List<T>.min<T: Ord>(): T? = minBy { it }
 /// The largest element, the first of them; null when the list is empty.
 pub fun List<T>.max<T: Ord>(): T? = maxBy { it }
 
+/// `"${x:.N}"` (7.14), as the checker calls it: `x` with `digits`
+/// decimals, rounded from its exact binary value, ties to even, so
+/// `"${2.675:.2}"` is `2.67`. NaN and the infinities are shown as `show()`
+/// shows them.
+pub fun __fmtFixed(x: f64, digits: Int): String {
+    if x != x or x - x != x - x {
+        return "$x"
+    }
+    let bits = __f64Bits(x)
+    let field = (bits >> 52) & 0x7ff
+    var mantissa = bits & 0xfffffffffffff
+    var e2 = -1074
+    if field != 0 {
+        mantissa = mantissa | (1 << 52)
+        e2 = field - 1075
+    }
+    // `x * 10^digits` is `mantissa * 10^digits * 2^e2`, in limbs of 10^9.
+    var big: List<Int> = [mantissa % 1000000000, mantissa / 1000000000]
+    var i = 0
+    while i < digits {
+        big = __bigTimes(big, 10)
+        i += 1
+    }
+    var k = e2
+    while k > 0 {
+        let s = if k > 29 then 29 else k
+        big = __bigTimes(big, 1 << s)
+        k -= s
+    }
+    var sticky = false
+    k = -e2
+    while k > 0 {
+        let s = if k > 29 then 29 else k
+        let (q, r) = __bigDivided(big, 1 << s)
+        big = q
+        k -= s
+        if k > 0 {
+            sticky = sticky or r != 0
+        } else {
+            let half = 1 << (s - 1)
+            if r > half or (r == half and (sticky or big[0] % 2 == 1)) {
+                big = __bigPlusOne(big)
+            }
+        }
+    }
+    var top = big.count - 1
+    while top > 0 and big[top] == 0 {
+        top -= 1
+    }
+    let out = StringBuilder()
+    out.append("${big[top]}")
+    var j = top - 1
+    while j >= 0 {
+        out.append("${big[j]}".padStart(9, '0'))
+        j -= 1
+    }
+    var text = out.build()
+    let sign = if bits < 0 then "-" else ""
+    if digits == 0 {
+        return sign + text
+    }
+    text = text.padStart(digits + 1, '0')
+    let cut = text.byteCount - digits
+    return sign + text.__slice(0, cut) + "." + text.__slice(cut, text.byteCount)
+}
+
+fun __bigTimes(big: List<Int>, by: Int): List<Int> {
+    var out: List<Int> = []
+    var carry = 0
+    for limb in big {
+        let v = limb * by + carry
+        out.add(v % 1000000000)
+        carry = v / 1000000000
+    }
+    while carry > 0 {
+        out.add(carry % 1000000000)
+        carry = carry / 1000000000
+    }
+    return out
+}
+
+fun __bigDivided(big: List<Int>, by: Int): (List<Int>, Int) {
+    var out = big
+    var rest = 0
+    var i = big.count - 1
+    while i >= 0 {
+        let v = rest * 1000000000 + big[i]
+        out[i] = v / by
+        rest = v % by
+        i -= 1
+    }
+    return (out, rest)
+}
+
+fun __bigPlusOne(big: List<Int>): List<Int> {
+    var out = big
+    var i = 0
+    while i < out.count {
+        if out[i] < 999999999 {
+            out[i] += 1
+            return out
+        }
+        out[i] = 0
+        i += 1
+    }
+    out.add(1)
+    return out
+}
+
+/// `"${n:x}"`, `"${n:X}"`, `"${n:b}"` and `"${n:o}"` (7.14), as the
+/// checker calls it: `n` in base `radix`, with a `-` when negative.
+pub fun __fmtRadix(n: Int, radix: Int, upper: Bool): String {
+    if n < 0 {
+        return "-" + __fmtRadixU64(u64(-(n + 1)) + u64(1), radix, upper)
+    }
+    return __fmtRadixU64(u64(n), radix, upper)
+}
+
+pub fun __fmtRadixU64(n: u64, radix: Int, upper: Bool): String {
+    let digits = if upper then "0123456789ABCDEF" else "0123456789abcdef"
+    let base = u64(radix)
+    var left = n
+    var at: List<Int> = []
+    while true {
+        at.add(Int(left % base))
+        left = left / base
+        if left == u64(0) {
+            break
+        }
+    }
+    let out = StringBuilder(at.count)
+    var i = at.count - 1
+    while i >= 0 {
+        out.append(digits.__slice(at[i], at[i] + 1))
+        i -= 1
+    }
+    return out.build()
+}
+
+/// The rest of a format specification (7.14), as the checker calls it:
+/// `text`, with commas between thousands in its integer part when
+/// `group`, padded to `width` characters with `fill`, aligned left (1),
+/// right (2) or in the centre (3), or by default right for a number and
+/// left otherwise; with `zero`, zeros go after the sign instead.
+pub fun __fmtPad(text: String, number: Bool, group: Bool, zero: Bool, width: Int, align: Int, fill: Char): String {
+    var t = text
+    if group {
+        var start = 0
+        if t.byteCount > 0 and (t.__byte(0) == 0x2d or t.__byte(0) == 0x2b) {
+            start = 1
+        }
+        var end = start
+        while end < t.byteCount and t.__byte(end) >= 0x30 and t.__byte(end) <= 0x39 {
+            end += 1
+        }
+        let run = end - start
+        if run > 3 {
+            let out = StringBuilder(t.byteCount + run / 3)
+            out.append(t.__slice(0, start))
+            var i = start
+            while i < end {
+                if i > start and (end - i) % 3 == 0 {
+                    out.append(",")
+                }
+                out.append(t.__slice(i, i + 1))
+                i += 1
+            }
+            out.append(t.__slice(end, t.byteCount))
+            t = out.build()
+        }
+    }
+    let missing = width - t.charCount()
+    if missing <= 0 {
+        return t
+    }
+    if zero {
+        var signed = 0
+        if t.byteCount > 0 and (t.__byte(0) == 0x2d or t.__byte(0) == 0x2b) {
+            signed = 1
+        }
+        return t.__slice(0, signed) + "0".repeat(missing) + t.__slice(signed, t.byteCount)
+    }
+    let pad = "$fill"
+    let side = if align == 0 then (if number then 2 else 1) else align
+    if side == 1 {
+        return t + pad.repeat(missing)
+    }
+    if side == 2 {
+        return pad.repeat(missing) + t
+    }
+    return pad.repeat(missing / 2) + t + pad.repeat(missing - missing / 2)
+}
+
 /// `a == b` on maps (the checker calls it): the same keys with equal
 /// values, in any order.
 pub fun __mapEquals<K: Hash, V: Eq>(a: Map<K, V>, b: Map<K, V>): Bool {
@@ -1366,6 +1559,10 @@ pub trait MutableCollection<T> : Collection<T> {
 pub trait Indexed<T> : Collection<T> {
     /// `xs[index]`: the element at `index`. Fails when it is out of range.
     fun get(index: Int): T
+
+    /// `xs?[index]`: the element at `index`, or `null` when it is out of
+    /// range.
+    fun getOrNull(index: Int): T? = if index >= 0 and index < count { get(index) } else { null }
 
     /// The element at index 0, or `null` when empty.
     get first: T?
@@ -3767,6 +3964,312 @@ pub fun f32.sqrt(): f32 = intrinsic()
 pub fun f16.sqrt(): f16 = intrinsic()
 
 pub fun bf16.sqrt(): bf16 = intrinsic()
+
+// The C library's mathematical functions (chapter 14.4), declared once,
+// here, so that every package reaches them through the methods below and
+// a program never declares one C function twice.
+@Foreign("exp")
+unsafe fun __f64Exp(x: f64): f64
+@Foreign("exp2")
+unsafe fun __f64Exp2(x: f64): f64
+@Foreign("expm1")
+unsafe fun __f64Expm1(x: f64): f64
+@Foreign("log")
+unsafe fun __f64Log(x: f64): f64
+@Foreign("log2")
+unsafe fun __f64Log2(x: f64): f64
+@Foreign("log10")
+unsafe fun __f64Log10(x: f64): f64
+@Foreign("log1p")
+unsafe fun __f64Log1p(x: f64): f64
+@Foreign("sin")
+unsafe fun __f64Sin(x: f64): f64
+@Foreign("cos")
+unsafe fun __f64Cos(x: f64): f64
+@Foreign("tan")
+unsafe fun __f64Tan(x: f64): f64
+@Foreign("asin")
+unsafe fun __f64Asin(x: f64): f64
+@Foreign("acos")
+unsafe fun __f64Acos(x: f64): f64
+@Foreign("atan")
+unsafe fun __f64Atan(x: f64): f64
+@Foreign("sinh")
+unsafe fun __f64Sinh(x: f64): f64
+@Foreign("cosh")
+unsafe fun __f64Cosh(x: f64): f64
+@Foreign("tanh")
+unsafe fun __f64Tanh(x: f64): f64
+@Foreign("asinh")
+unsafe fun __f64Asinh(x: f64): f64
+@Foreign("acosh")
+unsafe fun __f64Acosh(x: f64): f64
+@Foreign("atanh")
+unsafe fun __f64Atanh(x: f64): f64
+@Foreign("cbrt")
+unsafe fun __f64Cbrt(x: f64): f64
+@Foreign("floor")
+unsafe fun __f64Floor(x: f64): f64
+@Foreign("ceil")
+unsafe fun __f64Ceil(x: f64): f64
+@Foreign("round")
+unsafe fun __f64Round(x: f64): f64
+@Foreign("trunc")
+unsafe fun __f64Trunc(x: f64): f64
+@Foreign("fabs")
+unsafe fun __f64Abs(x: f64): f64
+@Foreign("pow")
+unsafe fun __f64Pow(x: f64, y: f64): f64
+@Foreign("atan2")
+unsafe fun __f64Atan2(x: f64, y: f64): f64
+@Foreign("hypot")
+unsafe fun __f64Hypot(x: f64, y: f64): f64
+@Foreign("expf")
+unsafe fun __f32Exp(x: f32): f32
+@Foreign("exp2f")
+unsafe fun __f32Exp2(x: f32): f32
+@Foreign("expm1f")
+unsafe fun __f32Expm1(x: f32): f32
+@Foreign("logf")
+unsafe fun __f32Log(x: f32): f32
+@Foreign("log2f")
+unsafe fun __f32Log2(x: f32): f32
+@Foreign("log10f")
+unsafe fun __f32Log10(x: f32): f32
+@Foreign("log1pf")
+unsafe fun __f32Log1p(x: f32): f32
+@Foreign("sinf")
+unsafe fun __f32Sin(x: f32): f32
+@Foreign("cosf")
+unsafe fun __f32Cos(x: f32): f32
+@Foreign("tanf")
+unsafe fun __f32Tan(x: f32): f32
+@Foreign("asinf")
+unsafe fun __f32Asin(x: f32): f32
+@Foreign("acosf")
+unsafe fun __f32Acos(x: f32): f32
+@Foreign("atanf")
+unsafe fun __f32Atan(x: f32): f32
+@Foreign("sinhf")
+unsafe fun __f32Sinh(x: f32): f32
+@Foreign("coshf")
+unsafe fun __f32Cosh(x: f32): f32
+@Foreign("tanhf")
+unsafe fun __f32Tanh(x: f32): f32
+@Foreign("asinhf")
+unsafe fun __f32Asinh(x: f32): f32
+@Foreign("acoshf")
+unsafe fun __f32Acosh(x: f32): f32
+@Foreign("atanhf")
+unsafe fun __f32Atanh(x: f32): f32
+@Foreign("cbrtf")
+unsafe fun __f32Cbrt(x: f32): f32
+@Foreign("floorf")
+unsafe fun __f32Floor(x: f32): f32
+@Foreign("ceilf")
+unsafe fun __f32Ceil(x: f32): f32
+@Foreign("roundf")
+unsafe fun __f32Round(x: f32): f32
+@Foreign("truncf")
+unsafe fun __f32Trunc(x: f32): f32
+@Foreign("fabsf")
+unsafe fun __f32Abs(x: f32): f32
+@Foreign("powf")
+unsafe fun __f32Pow(x: f32, y: f32): f32
+@Foreign("atan2f")
+unsafe fun __f32Atan2(x: f32, y: f32): f32
+@Foreign("hypotf")
+unsafe fun __f32Hypot(x: f32, y: f32): f32
+
+extend f64 {
+    /// e raised to this power.
+    pub fun exp(): f64 = unsafe { __f64Exp(self) }
+
+    /// 2 raised to this power.
+    pub fun exp2(): f64 = unsafe { __f64Exp2(self) }
+
+    /// `exp() - 1`, exact for numbers near 0.
+    pub fun expm1(): f64 = unsafe { __f64Expm1(self) }
+
+    /// The natural logarithm: NaN below 0, negative infinity at 0.
+    pub fun log(): f64 = unsafe { __f64Log(self) }
+
+    /// The base-2 logarithm.
+    pub fun log2(): f64 = unsafe { __f64Log2(self) }
+
+    /// The base-10 logarithm.
+    pub fun log10(): f64 = unsafe { __f64Log10(self) }
+
+    /// `(1 + self).log()`, exact for numbers near 0.
+    pub fun log1p(): f64 = unsafe { __f64Log1p(self) }
+
+    /// The sine of an angle in radians.
+    pub fun sin(): f64 = unsafe { __f64Sin(self) }
+
+    /// The cosine of an angle in radians.
+    pub fun cos(): f64 = unsafe { __f64Cos(self) }
+
+    /// The tangent of an angle in radians.
+    pub fun tan(): f64 = unsafe { __f64Tan(self) }
+
+    /// The arcsine, in radians from -π/2 to π/2; NaN outside -1 to 1.
+    pub fun asin(): f64 = unsafe { __f64Asin(self) }
+
+    /// The arccosine, in radians from 0 to π; NaN outside -1 to 1.
+    pub fun acos(): f64 = unsafe { __f64Acos(self) }
+
+    /// The arctangent, in radians from -π/2 to π/2.
+    pub fun atan(): f64 = unsafe { __f64Atan(self) }
+
+    /// The hyperbolic sine.
+    pub fun sinh(): f64 = unsafe { __f64Sinh(self) }
+
+    /// The hyperbolic cosine.
+    pub fun cosh(): f64 = unsafe { __f64Cosh(self) }
+
+    /// The hyperbolic tangent.
+    pub fun tanh(): f64 = unsafe { __f64Tanh(self) }
+
+    /// The inverse hyperbolic sine.
+    pub fun asinh(): f64 = unsafe { __f64Asinh(self) }
+
+    /// The inverse hyperbolic cosine; NaN below 1.
+    pub fun acosh(): f64 = unsafe { __f64Acosh(self) }
+
+    /// The inverse hyperbolic tangent; NaN outside -1 to 1.
+    pub fun atanh(): f64 = unsafe { __f64Atanh(self) }
+
+    /// The cube root, negative for a negative number.
+    pub fun cbrt(): f64 = unsafe { __f64Cbrt(self) }
+
+    /// The largest integer not above it, as a float.
+    pub fun floor(): f64 = unsafe { __f64Floor(self) }
+
+    /// The smallest integer not below it, as a float.
+    pub fun ceil(): f64 = unsafe { __f64Ceil(self) }
+
+    /// The nearest integer, as a float; halves round away from zero.
+    pub fun round(): f64 = unsafe { __f64Round(self) }
+
+    /// The integer part, rounding toward zero, as a float.
+    pub fun trunc(): f64 = unsafe { __f64Trunc(self) }
+
+    /// The absolute value; a NaN stays NaN.
+    pub fun abs(): f64 = unsafe { __f64Abs(self) }
+
+    /// `self ** exponent`: this number raised to a power.
+    pub fun pow(exponent: f64): f64 = unsafe { __f64Pow(self, exponent) }
+
+    /// The angle of the point `(x, self)` from the x axis, in radians from -π to π.
+    pub fun atan2(x: f64): f64 = unsafe { __f64Atan2(self, x) }
+
+    /// `(self * self + other * other).sqrt()`, without overflow or underflow on the way.
+    pub fun hypot(other: f64): f64 = unsafe { __f64Hypot(self, other) }
+
+    /// Whether it is NaN, the one value not equal to itself.
+    pub get isNaN: Bool = self != self
+
+    /// Whether it is positive or negative infinity.
+    pub get isInfinite: Bool = self == self and self - self != self - self
+
+    /// Whether it is neither infinite nor NaN.
+    pub get isFinite: Bool = self - self == 0.0
+}
+
+extend f32 {
+    /// e raised to this power.
+    pub fun exp(): f32 = unsafe { __f32Exp(self) }
+
+    /// 2 raised to this power.
+    pub fun exp2(): f32 = unsafe { __f32Exp2(self) }
+
+    /// `exp() - 1`, exact for numbers near 0.
+    pub fun expm1(): f32 = unsafe { __f32Expm1(self) }
+
+    /// The natural logarithm: NaN below 0, negative infinity at 0.
+    pub fun log(): f32 = unsafe { __f32Log(self) }
+
+    /// The base-2 logarithm.
+    pub fun log2(): f32 = unsafe { __f32Log2(self) }
+
+    /// The base-10 logarithm.
+    pub fun log10(): f32 = unsafe { __f32Log10(self) }
+
+    /// `(1 + self).log()`, exact for numbers near 0.
+    pub fun log1p(): f32 = unsafe { __f32Log1p(self) }
+
+    /// The sine of an angle in radians.
+    pub fun sin(): f32 = unsafe { __f32Sin(self) }
+
+    /// The cosine of an angle in radians.
+    pub fun cos(): f32 = unsafe { __f32Cos(self) }
+
+    /// The tangent of an angle in radians.
+    pub fun tan(): f32 = unsafe { __f32Tan(self) }
+
+    /// The arcsine, in radians from -π/2 to π/2; NaN outside -1 to 1.
+    pub fun asin(): f32 = unsafe { __f32Asin(self) }
+
+    /// The arccosine, in radians from 0 to π; NaN outside -1 to 1.
+    pub fun acos(): f32 = unsafe { __f32Acos(self) }
+
+    /// The arctangent, in radians from -π/2 to π/2.
+    pub fun atan(): f32 = unsafe { __f32Atan(self) }
+
+    /// The hyperbolic sine.
+    pub fun sinh(): f32 = unsafe { __f32Sinh(self) }
+
+    /// The hyperbolic cosine.
+    pub fun cosh(): f32 = unsafe { __f32Cosh(self) }
+
+    /// The hyperbolic tangent.
+    pub fun tanh(): f32 = unsafe { __f32Tanh(self) }
+
+    /// The inverse hyperbolic sine.
+    pub fun asinh(): f32 = unsafe { __f32Asinh(self) }
+
+    /// The inverse hyperbolic cosine; NaN below 1.
+    pub fun acosh(): f32 = unsafe { __f32Acosh(self) }
+
+    /// The inverse hyperbolic tangent; NaN outside -1 to 1.
+    pub fun atanh(): f32 = unsafe { __f32Atanh(self) }
+
+    /// The cube root, negative for a negative number.
+    pub fun cbrt(): f32 = unsafe { __f32Cbrt(self) }
+
+    /// The largest integer not above it, as a float.
+    pub fun floor(): f32 = unsafe { __f32Floor(self) }
+
+    /// The smallest integer not below it, as a float.
+    pub fun ceil(): f32 = unsafe { __f32Ceil(self) }
+
+    /// The nearest integer, as a float; halves round away from zero.
+    pub fun round(): f32 = unsafe { __f32Round(self) }
+
+    /// The integer part, rounding toward zero, as a float.
+    pub fun trunc(): f32 = unsafe { __f32Trunc(self) }
+
+    /// The absolute value; a NaN stays NaN.
+    pub fun abs(): f32 = unsafe { __f32Abs(self) }
+
+    /// `self ** exponent`: this number raised to a power.
+    pub fun pow(exponent: f32): f32 = unsafe { __f32Pow(self, exponent) }
+
+    /// The angle of the point `(x, self)` from the x axis, in radians from -π to π.
+    pub fun atan2(x: f32): f32 = unsafe { __f32Atan2(self, x) }
+
+    /// `(self * self + other * other).sqrt()`, without overflow or underflow on the way.
+    pub fun hypot(other: f32): f32 = unsafe { __f32Hypot(self, other) }
+
+    /// Whether it is NaN, the one value not equal to itself.
+    pub get isNaN: Bool = self != self
+
+    /// Whether it is positive or negative infinity.
+    pub get isInfinite: Bool = self == self and self - self != self - self
+
+    /// Whether it is neither infinite nor NaN.
+    pub get isFinite: Bool = self - self == f32(0.0)
+}
 
 // Built-in annotations (chapter 13.2). The compiler gives them their
 // meaning; the others of chapter 13.2 arrive with the features they
