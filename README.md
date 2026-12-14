@@ -39,17 +39,32 @@ Because today a team has to choose which half of a good language it wants.
 
 ## Quick start
 
-There are no prebuilt releases yet. With Rust 1.97 or newer and your platform's C toolchain ([details](docs/01-getting-started.md#1-build-the-tool)):
+Install `dovy` for your system (pre-1.0 releases):
+
+| System | Command |
+|---|---|
+| macOS (Homebrew) | `brew install nassimus26/dovy/dovy` |
+| macOS, Linux (script) | `curl -fsSL https://dovy.cc/install.sh \| sh` |
+| Debian, Ubuntu (apt) | `curl -fsSL https://dovy.cc/apt.sh \| sudo sh` then `sudo apt install dovy` |
+| Fedora, RHEL (dnf) | `sudo curl -fsSLo /etc/yum.repos.d/dovy.repo https://nassimus26.github.io/dovy-packages/rpm/dovy.repo` then `sudo dnf install dovy` |
+| Windows (PowerShell) | `irm https://dovy.cc/install.ps1 \| iex` |
+| Windows (Scoop) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` |
+
+Homebrew also works on Linux. Each way, its requirements and direct downloads are on the [download page](docs/24-tools-and-plugins.md#install-the-dovy-command). `dovy` carries the standard library and the runtime, and links programs with your platform's C toolchain. Then:
 
 ```bash
-git clone https://github.com/nassimus26/dovy.git
-cd dovy && cargo build && export PATH="$PWD/target/debug:$PATH"
-
 dovy new hello && cd hello
 dovy run                      # Hello, Dovy
 ```
 
-`cargo build` builds the language alone; the database, the UI and the other modules are built only when asked for ([Building by module](docs/03-building-by-module.md)). `dovy run file.dovy` also works on a single file. This program compiles and runs today:
+To build it from source instead, with Rust 1.97 or newer ([details](docs/01-getting-started.md#1-install-the-tool)):
+
+```bash
+git clone https://github.com/nassimus26/dovy.git
+cd dovy && cargo build && export PATH="$PWD/target/debug:$PATH"
+```
+
+From source, `cargo build` builds the language alone; the database, the UI and the other modules are built only when asked for ([Building by module](docs/03-building-by-module.md)). `dovy run file.dovy` also works on a single file. This program compiles and runs today:
 
 ```kotlin dovy
 enum Shape {

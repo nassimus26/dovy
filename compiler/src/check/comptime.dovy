@@ -2813,6 +2813,18 @@ internal fun libm64(symbol: String, xs: List<f64>): f64? {
         if symbol == "atanh" {
             return x.atanh()
         }
+        if symbol == "tgamma" {
+            return x.gamma()
+        }
+        if symbol == "lgamma" {
+            return x.lnGamma()
+        }
+        if symbol == "erf" {
+            return x.erf()
+        }
+        if symbol == "erfc" {
+            return x.erfc()
+        }
         if symbol == "cbrt" {
             return x.cbrt()
         }
@@ -2907,6 +2919,18 @@ internal fun libm32(symbol: String, xs: List<f32>): f32? {
         }
         if symbol == "atanh" {
             return x.atanh()
+        }
+        if symbol == "tgamma" {
+            return x.gamma()
+        }
+        if symbol == "lgamma" {
+            return x.lnGamma()
+        }
+        if symbol == "erf" {
+            return x.erf()
+        }
+        if symbol == "erfc" {
+            return x.erfc()
         }
         if symbol == "cbrt" {
             return x.cbrt()

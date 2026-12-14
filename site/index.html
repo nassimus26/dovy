@@ -47,7 +47,7 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261214v">
+<link rel="stylesheet" href="style.css?v=20261214i">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -513,7 +513,7 @@ fun main() {
         <li class="ph done"><div class="ph-head"><strong>1. Core language</strong><span>Done</span></div><div class="bar"><i style="width:100%"></i></div><p>The whole language compiles and runs natively, with a debugger.</p></li>
         <li class="ph wip"><div class="ph-head"><strong>2. Services</strong><span>About 96%</span></div><div class="bar"><i style="width:96%"></i></div><p>Release builds through LLVM, SIMD, the standard library, conveniences, REST, gRPC and GraphQL APIs, and a real web service at its performance targets.</p></li>
         <li class="ph wip"><div class="ph-head"><strong>3. A Dovy compiler written in Dovy</strong><span>About 76%</span></div><div class="bar"><i style="width:76%"></i></div><p>The compiler rewritten in Dovy, compiling itself and building programs faster than the Rust one. Parser, type checker, MIR and LLVM IR already match the Rust compiler; left: finishing the type checker, the quick dev code generator and compiling itself.</p></li>
-        <li class="ph wip"><div class="ph-head"><strong><a href="docs/24-tools-and-plugins.html">4. Tools and plugins</a></strong><span>About 97%</span></div><div class="bar"><i style="width:97%"></i></div><p>The language server and the IDE plugins: Android Studio and IntelliJ IDEA, and VS Code, building, running, testing and debugging Dovy from the editor.</p><p class="ph-sub"><strong><a href="docs/24-tools-and-plugins.html">Download the tools and plugins</a></strong>: every file is on the <a href="https://github.com/nassimus26/dovy/releases/latest">latest GitHub Release</a>, with install steps.</p><ul class="ph-steps"><li class="done"><span class="lib">VS Code extension <code>dovy.vsix</code></span><span class="st">Released</span></li><li class="done"><span class="lib">Android Studio and IntelliJ IDEA plugin <code>dovy-intellij.zip</code></span><span class="st">Released</span></li><li class="done"><span class="lib">The <code>dovy</code> command for macOS, Linux and Windows</span><span class="st">Released</span></li><li class="todo"><span class="lib">Listed on the VS Code and JetBrains Marketplaces</span><span class="st">Planned</span></li></ul></li>
+        <li class="ph wip"><div class="ph-head"><strong><a href="docs/24-tools-and-plugins.html">4. Tools and plugins</a></strong><span>About 97%</span></div><div class="bar"><i style="width:97%"></i></div><p>The language server and the IDE plugins: Android Studio and IntelliJ IDEA, and VS Code, building, running, testing and debugging Dovy from the editor.</p><p class="ph-sub"><strong><a href="docs/24-tools-and-plugins.html">Download the tools and plugins</a></strong>: every file is on the <a href="https://github.com/nassimus26/dovy/releases/latest">latest GitHub Release</a>, with install steps.</p><ul class="ph-steps"><li class="done"><span class="lib">VS Code extension <code>dovy.vsix</code></span><span class="st">Released</span></li><li class="done"><span class="lib">Android Studio and IntelliJ IDEA plugin <code>dovy-intellij.zip</code></span><span class="st">Released</span></li><li class="done"><span class="lib">The <code>dovy</code> command for macOS, Linux and Windows</span><span class="st">Released</span></li><li class="done"><span class="lib">Homebrew, <code>apt</code>, <code>dnf</code>, Scoop and an install script</span><span class="st">Released</span></li><li class="todo"><span class="lib">Listed on the VS Code and JetBrains Marketplaces</span><span class="st">Planned</span></li></ul></li>
         <li class="ph wip"><div class="ph-head"><strong>5. Database proof of concept: Dovy-DB</strong><span>About 98%</span></div><div class="bar"><i style="width:98%"></i></div><p>A multi-model transactional database written in Dovy, with row and column tables, three isolation levels, row and table locks and deadlock detection, on one node and on a cluster.</p></li>
         <li class="ph"><div class="ph-head"><strong>6. Distributed cache and message broker: Dovy-Cache and Dovy-Stream</strong><span></span></div><div class="bar"><i style="width:0"></i></div><p>A distributed cache that Redis clients connect to and a message broker that Kafka clients connect to, written in Dovy on the database's cluster runtime, rebalancing data when a node joins or is lost, and benchmarked against Redis and Kafka. It follows the compiler written in Dovy.</p></li>
         <li class="ph wip"><div class="ph-head"><strong>7. AI proof of concept: Dovy-AI</strong><span>About 27%</span></div><div class="bar"><i style="width:27%"></i></div><p>Our own deep-learning stack in Dovy, not a PyTorch wrapper: tensors, CPU, CUDA and Metal kernels and compiled autodiff, benchmarked against PyTorch.</p><details class="ph-libs"><summary><strong><a href="docs/23-data-science-libraries.html">Data science libraries</a></strong>: 12 libraries, each a step of this phase, with its status</summary><ul class="ph-steps"><li class="done"><span class="lib">NumPy <code>python.numpy</code></span><span class="st">Bound</span></li><li class="done"><span class="lib">pandas <code>python.pandas</code></span><span class="st">Bound</span></li><li class="done"><span class="lib">Polars <code>python.polars</code></span><span class="st">Bound</span></li><li class="done"><span class="lib">matplotlib plotting <code>python.matplotlib</code></span><span class="st">Bound</span></li><li class="wip"><span class="lib">Jupyter kernel <code>dovy jupyter</code></span><span class="st">Partly bound</span></li><li class="done"><span class="lib">SciPy <code>python.scipy</code></span><span class="st">Bound</span></li><li class="wip"><span class="lib">XGBoost <code>python.xgboost</code> (C API next)</span><span class="st">Partly bound</span></li><li class="wip"><span class="lib">LightGBM <code>python.lightgbm</code> (C API next)</span><span class="st">Partly bound</span></li><li class="done"><span class="lib">ONNX and ONNX Runtime <code>python.onnx</code></span><span class="st">Bound</span></li><li class="wip"><span class="lib">Hugging Face <code>python.huggingface</code> (pipelines untested)</span><span class="st">Partly bound</span></li><li class="done"><span class="lib">OpenCV <code>python.opencv</code></span><span class="st">Bound</span></li><li class="todo"><span class="lib">scikit-learn (a native port in Dovy)</span><span class="st">Planned</span></li></ul></details></li>
@@ -532,17 +532,45 @@ fun main() {
     <div class="wrap two">
       <div>
         <h2>Get started</h2>
-        <p><a href="docs/24-tools-and-plugins.html">Download</a> the <code>dovy</code> command and the VS Code, Android Studio and IntelliJ IDEA plugins from the latest GitHub Release, or build from source with Rust 1.97 or newer and your platform's C toolchain:</p>
-        <div class="code-card small">
-<pre><code class="sh">git clone https://github.com/nassimus26/dovy.git
-cd dovy &amp;&amp; cargo build
-export PATH="$PWD/target/debug:$PATH"
-
-dovy new hello &amp;&amp; cd hello
-dovy run                      # Hello, Dovy</code></pre>
+        <p>Install the <code>dovy</code> command for your system. Releases are pre-1.0 (0.x); each way below installs the same binaries and updates them with each release.</p>
+        <div class="seg install-tabs" role="tablist" aria-label="Your system">
+          <button type="button" role="tab" id="os-macos" aria-controls="install-macos" aria-selected="true" aria-pressed="true">macOS</button>
+          <button type="button" role="tab" id="os-linux" aria-controls="install-linux" aria-selected="false" aria-pressed="false">Linux</button>
+          <button type="button" role="tab" id="os-windows" aria-controls="install-windows" aria-selected="false" aria-pressed="false">Windows</button>
         </div>
+        <div class="install" id="install-macos" role="tabpanel" aria-labelledby="os-macos">
+          <p class="how"><strong>Homebrew</strong><span>macOS 13+, Apple silicon and Intel</span></p>
+          <div class="code-card small"><pre><code class="sh">brew install nassimus26/dovy/dovy</code></pre></div>
+          <p class="how"><strong>Install script</strong><span>into ~/.dovy/bin, checksum verified</span></p>
+          <div class="code-card small"><pre><code class="sh">curl -fsSL https://dovy.cc/install.sh | sh</code></pre></div>
+          <p class="how-note">Then install Xcode's command line tools, which <code>dovy</code> uses to link programs: <code>xcode-select --install</code>.</p>
+        </div>
+        <div class="install" id="install-linux" role="tabpanel" aria-labelledby="os-linux" hidden>
+          <p class="how"><strong>Debian, Ubuntu</strong><span>apt, signed repository</span></p>
+          <div class="code-card small"><pre><code class="sh">curl -fsSL https://dovy.cc/apt.sh | sudo sh
+sudo apt install dovy</code></pre></div>
+          <p class="how"><strong>Fedora, RHEL</strong><span>dnf, signed repository</span></p>
+          <div class="code-card small"><pre><code class="sh">sudo curl -fsSLo /etc/yum.repos.d/dovy.repo https://nassimus26.github.io/dovy-packages/rpm/dovy.repo
+sudo dnf install dovy</code></pre></div>
+          <p class="how"><strong>Any distribution</strong><span>install script, or Homebrew</span></p>
+          <div class="code-card small"><pre><code class="sh">curl -fsSL https://dovy.cc/install.sh | sh</code></pre></div>
+          <p class="how-note">x86-64 and Arm, glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10). <code>dovy</code> links programs with <code>gcc</code> or <code>clang</code>.</p>
+        </div>
+        <div class="install" id="install-windows" role="tabpanel" aria-labelledby="os-windows" hidden>
+          <p class="how"><strong>PowerShell</strong><span>install script, into %USERPROFILE%\.dovy\bin</span></p>
+          <div class="code-card small"><pre><code class="sh">irm https://dovy.cc/install.ps1 | iex</code></pre></div>
+          <p class="how"><strong>Scoop</strong><span>Windows 10+, x64 and Arm64</span></p>
+          <div class="code-card small"><pre><code class="sh">scoop bucket add dovy https://github.com/nassimus26/dovy-packages
+scoop install dovy</code></pre></div>
+          <p class="how-note"><code>dovy</code> links programs with the Visual Studio Build Tools ("Desktop development with C++") or LLVM.</p>
+        </div>
+        <p class="how"><strong>Then</strong><span>on any system</span></p>
+        <div class="code-card small"><pre><code class="sh">dovy new hello
+cd hello
+dovy run</code></pre></div>
+        <p>Every way to install, the editor plugins and direct downloads are on the <a href="docs/24-tools-and-plugins.html">download page</a>.</p>
         <p>The <a href="tutorials/index.html">tutorials</a> take you from your first program to concurrency, AI and user interfaces in fourteen short lessons, and the <a href="docs/index.html">documentation</a> covers the tools, the build and the guides.</p>
-        <p><a href="https://github.com/nassimus26/dovy/blob/main/docs/01-getting-started.md">Getting started</a> covers building, checking, cross-platform targets and the debugger.</p>
+        <p><a href="https://github.com/nassimus26/dovy/blob/main/docs/01-getting-started.md">Getting started</a> covers building from source (Rust 1.97 or newer), checking, cross-platform targets and the debugger.</p>
       </div>
       <div>
         <h2>Read more</h2>
@@ -553,6 +581,8 @@ dovy run                      # Hello, Dovy</code></pre>
           <li><a href="docs/23-data-science-libraries.html">Data science libraries</a><span>pandas, Polars, plotting, Jupyter, SciPy, XGBoost, LightGBM, Hugging Face, ONNX and OpenCV, typed: what is bound today</span></li>
           <li><a href="https://github.com/nassimus26/dovy/blob/main/spec/27-performance.md">Performance goals and gates</a><span>The targets every release must meet</span></li>
           <li><a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md">The decision log</a><span>Why the language is the way it is</span></li>
+          <li><a href="docs/05-dovy-for-python-developers.html">Dovy for Python developers</a><span>The same ideas side by side, and what changes</span></li>
+          <li><a href="docs/09-concurrency.html">Concurrency</a><span>Fibers, threads and shared state, with lock order checked at compile time</span></li>
         </ul>
       </div>
     </div>
@@ -594,7 +624,7 @@ dovy run                      # Hello, Dovy</code></pre>
     </div>
   </div>
 </footer>
-<script src="common.js?v=20261212t" defer></script>
+<script src="common.js?v=20261214i" defer></script>
 <script src="app.js?v=20261214v" defer></script>
 </body>
 </html>
