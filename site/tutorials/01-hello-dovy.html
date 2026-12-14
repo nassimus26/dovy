@@ -98,12 +98,12 @@
 <p class="hero-lead"><strong>Level 1 · Beginner.</strong> You install the <code>dovy</code> tool, create a project, run your first program, and learn how a Dovy program starts.</p>
 </header>
 <h2 id="install-the-tool">Install the tool</h2>
-<p>There are no prebuilt releases yet, so <code>dovy</code> is built from its repository. You need Rust (<code>rustup update stable</code>) and your platform's linker: the Xcode command line tools on macOS, a C toolchain (<code>build-essential</code>) on Linux, or the Visual Studio Build Tools on Windows.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">git clone https://github.com/nassimus26/dovy.git
-cd dovy
-cargo build --release
-export PATH="$PWD/target/release:$PATH"
+<p>Install <code>dovy</code> with Homebrew (macOS and Linux) or the install script:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">brew install nassimus26/dovy/dovy
+# or
+curl -fsSL https://dovy.cc/install.sh | sh
 dovy --version</code></pre></div>
+<p>Debian and Ubuntu (<code>apt</code>), Fedora (<code>dnf</code>), Windows (Scoop, winget) and building from source are on the <a href="../docs/24-tools-and-plugins.html#install-the-dovy-command">download page</a>. <code>dovy</code> links programs with your platform's linker: the Xcode command line tools on macOS (<code>xcode-select --install</code>), a C toolchain (<code>build-essential</code>) on Linux, or the Visual Studio Build Tools on Windows.</p>
 <h2 id="create-a-project">Create a project</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy new hello
 cd hello</code></pre></div>

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Getting started · Dovy documentation</title>
-<meta name="description" content="This guide shows how to build the dovy tool from source, create a project, and build, run, test and debug a program. It describes what the compiler on main does today; the implementation status tracks the rest of the specification. To learn the language itself, follow the tutorials.">
+<meta name="description" content="This guide shows how to install the dovy tool, or build it from source, create a project, and build, run, test and debug a program. It describes what the compiler on main does today; the implementation status tracks the rest of the specification. To learn the language itself, follow the tutorials.">
 <link rel="canonical" href="https://dovy.cc/docs/01-getting-started.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/docs/01-getting-started.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Getting started · Dovy documentation">
-<meta property="og:description" content="This guide shows how to build the dovy tool from source, create a project, and build, run, test and debug a program. It describes what the compiler on main does today; the implementation status tracks the rest of the specification. To learn the language itself, follow the tutorials.">
+<meta property="og:description" content="This guide shows how to install the dovy tool, or build it from source, create a project, and build, run, test and debug a program. It describes what the compiler on main does today; the implementation status tracks the rest of the specification. To learn the language itself, follow the tutorials.">
 <meta property="og:url" content="https://dovy.cc/docs/01-getting-started.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta name="twitter:card" content="summary">
@@ -22,7 +22,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Getting started",
-  "description": "This guide shows how to build the dovy tool from source, create a project, and build, run, test and debug a program. It describes what the compiler on main does today; the implementation status tracks the rest of the specification. To learn the language itself, follow the tutorials.",
+  "description": "This guide shows how to install the dovy tool, or build it from source, create a project, and build, run, test and debug a program. It describes what the compiler on main does today; the implementation status tracks the rest of the specification. To learn the language itself, follow the tutorials.",
   "url": "https://dovy.cc/docs/01-getting-started.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -104,13 +104,17 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Documentation</a></p>
 <h1>Getting started</h1>
-<p class="hero-lead">This guide shows how to build the <code>dovy</code> tool from source, create a project, and build, run, test and debug a program. It describes what the compiler on <code>main</code> does <strong>today</strong>; the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md#implementation-status">implementation status</a> tracks the rest of the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. To learn the language itself, follow the <a href="../tutorials/index.html">tutorials</a>.</p>
+<p class="hero-lead">This guide shows how to install the <code>dovy</code> tool, or build it from source, create a project, and build, run, test and debug a program. It describes what the compiler on <code>main</code> does <strong>today</strong>; the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md#implementation-status">implementation status</a> tracks the rest of the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. To learn the language itself, follow the <a href="../tutorials/index.html">tutorials</a>.</p>
 </header>
-<h2 id="1-build-the-tool">1. Build the tool</h2>
-<p>There are no prebuilt releases yet, so <code>dovy</code> is built from this repository.</p>
+<h2 id="1-install-the-tool">1. Install the tool</h2>
+<p><strong>From a package manager</strong> (pre-1.0 releases, built from a tag of this repository):</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">brew install nassimus26/dovy/dovy                  # macOS and Linux (Homebrew)
+curl -fsSL https://dovy.cc/install.sh | sh         # macOS and Linux, into ~/.dovy/bin</code></pre></div>
+<p>Debian and Ubuntu (<code>apt</code>), Fedora (<code>dnf</code>), Windows (Scoop, winget) and direct downloads are on the <a href="24-tools-and-plugins.html#install-the-dovy-command">download page</a>. <code>dovy</code> carries the standard library and the runtime; it needs the platform's linker, below, to produce executables. A release lags <code>main</code>; to follow <code>main</code>, build from source.</p>
+<p><strong>From source:</strong></p>
 <p><strong>You need:</strong></p>
 <ul>
-<li>Rust 1.97 or newer (<code>rustup update stable</code>).</li>
+<li>Rust 1.97 or newer (<code>rustup update stable</code>), when building from source.</li>
 <li>The platform's linker, which <code>dovy</code> calls to produce executables:<ul><li><strong>macOS</strong>: the Xcode command line tools (<code>xcode-select --install</code>).</li><li><strong>Linux</strong>: a C toolchain (<code>cc</code>), for example <code>sudo apt install build-essential</code>.</li><li><strong>Windows</strong>: Visual Studio Build Tools with the "Desktop development with C++" workload (<code>link.exe</code>).</li></ul></li>
 </ul>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">git clone https://github.com/nassimus26/dovy.git
@@ -249,7 +253,7 @@ dovy tree</code></pre></div>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
 <ul>
-<li><a href="#1-build-the-tool">1. Build the tool</a></li>
+<li><a href="#1-install-the-tool">1. Install the tool</a></li>
 <li><a href="#2-create-a-project">2. Create a project</a></li>
 <li><a href="#3-build-and-run">3. Build and run</a></li>
 <li><a href="#4-targets">4. Targets</a></li>

@@ -14,8 +14,8 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 
 ## Documentation
 
-- [Getting started](https://dovy.cc/docs/01-getting-started.md): This guide shows how to build the dovy tool from source, create a project, and build, run, test and debug a program.
-- [Tools and plugins](https://dovy.cc/docs/24-tools-and-plugins.md): Download the dovy command and the editor plugins from the latest GitHub Release: the dovy binary for macOS, Linux and Windows, the extension for VS Code, and the plugin for Android Studio and IntelliJ IDEA.
+- [Getting started](https://dovy.cc/docs/01-getting-started.md): This guide shows how to install the dovy tool, or build it from source, create a project, and build, run, test and debug a program.
+- [Tools and plugins](https://dovy.cc/docs/24-tools-and-plugins.md): Install the dovy command with a package manager, or download it and the editor plugins from the latest GitHub Release: the dovy binary for macOS, Linux and Windows, the extension for VS Code, and the plugin for Android Studio and IntelliJ IDEA.
 - [Native cross-platform: write it once, run everywhere](https://dovy.cc/docs/20-cross-platform.md): Dovy is a native cross-platform language: one codebase compiles to a native executable for each operating system and processor.
 - [Language guide](https://dovy.cc/docs/08-language-guide.md): This guide is a compact tour of the whole language, for readers who already program.
 - [The dovy command](https://dovy.cc/docs/06-the-dovy-command.md): One command does everything: it builds, runs, tests, formats and documents programs, and it is also the package manager.
