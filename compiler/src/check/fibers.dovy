@@ -2,7 +2,7 @@
 // capture (`async_expr` of check.rs, `shareable` of lib.rs).
 
 import syntax.{Kind}
-import types.{Type, TypeKind, Bind, BOOL, UNIT, NEVER}
+import types.{Type, TypeKind, Bind, BOOL, UNIT, NEVER, ERROR}
 import hir.{AdtKind}
 
 extend BodyCk {
@@ -204,6 +204,66 @@ extend BodyCk {
     // `yield(x)` sends to, becomes the producer of a `Seq<T>`; under an
     // expected `Seq<T, E>` it is a `trySeq` block whose value is a
     // `Result<Unit, E>`, so `?` in it ends the sequence with the error.
+    // The type of a `seq { ... }` block written without one: the block is
+    // checked once, its errors put aside, to learn the types of the values
+    // it yields and of the errors its `?`s return. The elements have the
+    // type they all fit, and so has the error, `Never` without a `?`. Gives
+    // the two types, or nothing when it yields nothing.
+    internal fun seqItem(blk: Int, emitter: Int): List<Type> {
+        if self.program.result < 0 {
+            return []
+        }
+        let errors = self.ck.errors.count
+        let warnings = self.ck.cx.program.warnings.count
+        let deferredCount = self.deferred.count
+        let roots = self.inoutRoots.count
+        let outer = (self.probing, self.probeItems, self.probeErrors)
+        self.probing = true
+        self.probeItems = []
+        self.probeErrors = []
+        let probe = self.types.app(emitter, [ERROR, ERROR])
+        let r = self.types.app(self.program.result, [UNIT, ERROR])
+        self.seqBlock = true
+        self.okTail = true
+        self.lambda(blk, want(self.types.function([probe], r)))
+        self.seqBlock = false
+        self.okTail = false
+        let items = self.probeItems
+        let errs = self.probeErrors
+        self.probing = outer.0
+        self.probeItems = outer.1
+        self.probeErrors = outer.2
+        while self.ck.errors.count > errors {
+            self.ck.errors.removeLast()
+        }
+        while self.ck.cx.program.warnings.count > warnings {
+            self.ck.cx.program.warnings.removeLast()
+        }
+        while self.deferred.count > deferredCount {
+            self.deferred.removeLast()
+            self.deferredTys.removeLast()
+        }
+        while self.inoutRoots.count > roots {
+            self.inoutRoots.removeLast()
+        }
+        let item = self.fitting(items) ?? return []
+        let err = self.fitting(errs) ?? NEVER
+        return [item, err]
+    }
+
+    // The type all of `tys` fit, leaving out errors.
+    internal fun fitting(tys: List<Type>): Type? {
+        var out: Type? = null
+        for t in tys {
+            if t.kind == TypeKind.Error {
+                continue
+            }
+            let o = out
+            out = if o == null then t else self.lub(o, t) ?? o
+        }
+        return out
+    }
+
     internal fun seqExpr(node: Int, expect: Expect): Int {
         let start = self.tree.starts[node]
         let end = self.tree.ends[node]
@@ -225,9 +285,16 @@ extend BodyCk {
                 known = true
             }
         }
+        // Without a written type, the elements have the type of the
+        // values the block yields.
         if not known {
-            self.error(start, "the type of the elements of this `seq` block is not known here")
-            return self.errorExpr(start, end)
+            let probed = self.seqItem(blk, emitter)
+            if probed.count == 0 {
+                self.error(start, "the type of the elements of this `seq` block is not known here")
+                return self.errorExpr(start, end)
+            }
+            item = probed[0]
+            err = probed[1]
         }
         let fallible = err != NEVER
         let emitterTy = self.types.app(emitter, [item, err])
@@ -240,8 +307,10 @@ extend BodyCk {
         }
         let fnTy = self.types.function([emitterTy], bodyRet)
         self.seqBlock = true
+        self.okTail = fallible
         let f = self.lambda(blk, want(fnTy))
         self.seqBlock = false
+        self.okTail = false
         let fx = self.body.exprs[f]
         if fx.kind == E_LAMBDA {
             for c in fx.places {
