@@ -603,6 +603,8 @@ pub struct TraitMember {
     pub getter: bool,
     /// A `mut fun`: it may change the value it is called on.
     pub mutates: bool,
+    /// A `static fun`: called on a type, `T.parse(s)` (chapter 5.2).
+    pub is_static: bool,
 }
 
 /// A type's implementation of a trait.

@@ -49,10 +49,10 @@ with no program is a gap of the suite (chapter 25.10).
 | 4.8 Generated members | run/data.dovy, run/maps.dovy, run/recursive_eq.dovy, errors/data.dovy, errors/derive.dovy |
 | 4.9 Operators on your own types | run/extend_traits.dovy, errors/extend_blocks.dovy |
 | 5.1 The model in one table | none |
-| 5.2 Traits | run/trait_object_supertrait.dovy, errors/collection_traits.dovy |
+| 5.2 Traits | run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, errors/collection_traits.dovy, errors/trait_static_functions.dovy |
 | 5.3 Traits with state | none |
 | 5.4 Implementing and overriding | run/inheritance.dovy, errors/inheritance.dovy |
-| 5.5 Delegation | none |
+| 5.5 Delegation | run/delegation.dovy, errors/delegation.dovy |
 | 5.6 Class inheritance | run/inheritance.dovy, run/inherited_fields.dovy, errors/inherited_fields.dovy |
 | 5.7 Inheritance and composition | errors/inheritance.dovy |
 | 5.8 Closed hierarchies | run/trait_types.dovy |
@@ -316,4 +316,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.8 Tooling | none |
 | 30.9 What it builds on | none |
 
-121 of 309 sections named; 87 programs name no section.
+122 of 309 sections named; 87 programs name no section.

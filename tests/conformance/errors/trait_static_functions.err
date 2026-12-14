@@ -1,0 +1,42 @@
+error: a static function has no `self` to change; remove `mut`
+  --> trait_static_functions.dovy:12:20
+   |
+12 |     static mut fun reset()
+   |                    ^^^^^
+error: `Missing` does not implement the member `parse` that `Parse` requires
+  --> trait_static_functions.dovy:20:25
+   |
+20 | value Missing(n: Int) : Parse {
+   |                         ^^^^^
+error: `Parse` needs `parse` to be a static function, and in `Instance` it is not
+  --> trait_static_functions.dovy:24:26
+   |
+24 | value Instance(n: Int) : Parse {
+   |                          ^^^^^
+error: `describe` belongs to each `T`, not to the type
+  --> trait_static_functions.dovy:30:15
+   |
+30 |     let a = T.describe()
+   |               ^^^^^^^^
+   |
+help: call it on an instance: `x.describe(...)`
+error: `parse` is a static function, called on the type
+  --> trait_static_functions.dovy:31:15
+   |
+31 |     let b = x.parse("1")
+   |               ^^^^^
+   |
+help: write `T.parse(...)`
+error: `T` has no member `nothing`
+  --> trait_static_functions.dovy:32:15
+   |
+32 |     let c = T.nothing()
+   |               ^^^^^^^
+error: `Parse` cannot be used as a type: its member `parse` is a static function, called on a type
+  --> trait_static_functions.dovy:35:18
+   |
+35 | fun boxed(p: any Parse) {
+   |                  ^^^^^
+   |
+help: an `any Parse` value does not know its type; use a type parameter: `<T: Parse>`
+error: could not compile `trait_static_functions`: 7 errors
