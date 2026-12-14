@@ -84,7 +84,7 @@ that compares their dumps.
    one thread); the whole suite in release builds, and the benchmark gates
    on dovyc builds; native Arm64 and Windows; LLVM through its C API.
    `dovyc build` still lacks type-check diagnostics: it stops with the names
-   of unported functions instead. It also lacks Python, profiles,
+   of unported functions instead. It also lacks Python extension modules, profiles,
    `--explain`, and Windows outside a VS prompt.
 2. **Type checking** (`compiler/src/check`, plus the language additions).
    The checker is ported; `selfhost` compares `bodies`, `evaluated` and
@@ -143,9 +143,17 @@ that compares their dumps.
    difference: `c_import`, the help on an unbound C declaration). An error
    given only a start is underlined over the outermost syntax node there
    (`spanEnd` in `build.dovy`); pass the end at the error when it differs.
-   Left for Phase 3 step 5, in this order: pip environments and pinned
-   interpreters; C dependencies from source; queries after checking (MIR
-   and codegen per function).
+   Pip environments and pinned interpreters are done
+   (`compiler/src/driver/pyenv.dovy`, test `selfhost_python`: same lock,
+   `target/python`, unpacked interpreter, generated `python` package and
+   messages as `dovy unit`; `dovyc build` links the interpreter and a
+   release ships `lib/python` and `lib/cpython`). Differences: downloads go
+   through `curl` and archives through `tar`; dovyc has no `--offline`,
+   `dovy update` or `fetch --target`, so only the host's environment is
+   made (the cross-target code is ported, untested); the Dovy checker does
+   not bind untyped `import py "m"` modules yet (use `python.module`).
+   Left for Phase 3 step 5, in this order: C dependencies from source;
+   queries after checking (MIR and codegen per function).
 4. **CI and Windows** (this file's author). Done: CI is split. Pushes to lane
    branches run only linux-x64; main and manual runs run all 12 jobs. A manual run
    can take a `probe` input that runs one command on one runner (see
