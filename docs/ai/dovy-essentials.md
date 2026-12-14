@@ -161,6 +161,7 @@ Err(BadPort(text=http))
 - A lambda is `{ a, b -> ... }`, or `{ ... it ... }` with one parameter; a lambda last argument goes after the parentheses. In the head of `if`, `while`, `for` and `match` a lambda argument must be inside the parentheses.
 - `return` inside a lambda returns from the lambda, not from the enclosing function.
 - A lambda shares a captured `var` with its scope, but an `async` block cannot capture a `var`: copy it into a `let`.
+- A `fun` inside a body is a local function: typed parameters (no defaults, `inout`, lazy or variadic), it captures like a lambda, and it cannot call itself (put a recursive helper at the top level). A top-level function's name alone is its function value: `xs.map(double)`.
 - A line starting with `.`, `?.` or a binary operator such as `+` continues the previous line. A line starting with `(`, `[`, `{`, `?` or `-` starts a new statement, so a call's parentheses and a trailing lambda stay on the line of what they apply to.
 
 ```kotlin dovy

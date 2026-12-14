@@ -255,7 +255,7 @@ a shape of area 3
 
 ## Closures and collections
 
-Lambdas are written in braces, and a lambda that is the last argument goes after the call. `it` names a single parameter, a parameter can take a tuple apart (`{ (name, n) -> ... }`), and a function's name alone is a function value (`prices.map(double)`).
+Lambdas are written in braces, and a lambda that is the last argument goes after the call. `it` names a single parameter, a parameter can take a tuple apart (`{ (name, n) -> ... }`), a function's name alone is a function value (`prices.map(double)`), and a `fun` declared inside a body is a local function that sees the bindings around it.
 
 ```kotlin dovy
 fun main() {
@@ -275,6 +275,9 @@ fun main() {
     print("${8 in prices} ${"kiwis" in stock} ${"b" not in seen} ${"pp" in "apples"}")
     print(prices.map(double))
     print([("tea", 2), ("cake", 3)].map { (item, n) -> "$n $item" })
+    let rate = 3
+    fun scaled(p: Int): Int = p * rate
+    print(prices.map(scaled))
 }
 
 fun double(x: Int): Int = x * 2
@@ -289,6 +292,7 @@ pears: 0
 true false true true
 [24, 10, 60, 16]
 [2 tea, 3 cake]
+[36, 15, 90, 24]
 ```
 
 `x in c` asks a list, set, map (by key), string or range whether it holds `x`. `List`, `Map` (in insertion order) and `Set` are values: copying one is cheap, and a change makes a private copy only when it is shared. The [collections guide](04-collections.md) lists the others.

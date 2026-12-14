@@ -1,0 +1,41 @@
+error: the local function `fact` cannot call itself
+ --> local_functions.dovy:7:56
+  |
+7 |     fun fact(n: Int): Int = if n == 0 { 1 } else { n * fact(n - 1) }
+  |                                                        ^^^^
+  |
+help: declare it at the top level of the file, where functions can be recursive
+error: a local function cannot have type parameters
+ --> local_functions.dovy:8:13
+  |
+8 |     fun same<T>(x: T): T = x
+  |             ^^^
+  |
+help: declare it at the top level of the file
+error: the parameter `x` of a local function cannot have a default value
+ --> local_functions.dovy:9:21
+  |
+9 |     fun withDefault(x: Int = 1): Int = x
+  |                     ^^^^^^^^^^
+  |
+help: declare the function at the top level of the file, or pass the value at each call
+error: the parameter `x` has no type
+  --> local_functions.dovy:10:17
+   |
+10 |     fun untyped(x): Int = 1
+   |                 ^
+   |
+help: write it: `x: Type`
+error: expected `:`
+  --> local_functions.dovy:10:18
+   |
+10 |     fun untyped(x): Int = 1
+   |                  ^
+error: `once` is already declared in this block
+  --> local_functions.dovy:12:9
+   |
+12 |     let once = 2
+   |         ^^^^
+   |
+help: give it another name, or assign to the existing binding
+error: could not compile `local_functions`: 6 errors

@@ -2261,16 +2261,153 @@ impl<'a> BodyCk<'a> {
                 }
                 Some(Stmt::Expr(self.explained_assert(cond, &text, node.text_range())))
             }
-            FUN_DECL => {
-                self.not_yet(node.text_range(), "a local function");
-                None
-            }
+            FUN_DECL => self.local_function(node),
             USE_STMT => self.use_stmt(node),
             _ => {
                 self.not_yet(node.text_range(), "this statement");
                 None
             }
         }
+    }
+
+    /// `fun name(p: T): R { ... }` in a body: a `let` of a lambda with the
+    /// written types, in scope from the next statement on (3.7).
+    fn local_function(&mut self, node: &SyntaxNode) -> Option<Stmt> {
+        let (name, nrange) = name_of(node)?;
+        let lambda = self.local_lambda(node, &name, nrange);
+        if self.scopes.in_last(&name) {
+            self.error_help(nrange, format!("`{name}` is already declared in this block"), "give it another name");
+        }
+        // After an error the name is still bound, so its uses are not
+        // reported again.
+        let ty = lambda.map_or(Ty::Error, |l| self.ty(l));
+        let local = self.add_local(name, ty, false, false);
+        self.body.locals[local.0 as usize].def = Some(nrange);
+        lambda.map(|l| Stmt::Let { local, init: Some(l) })
+    }
+
+    fn local_lambda(&mut self, node: &SyntaxNode, name: &str, nrange: TextRange) -> Option<ExprId> {
+        let range = node.text_range();
+        for c in node.children() {
+            let what = match c.kind() {
+                NAME | PARAM_LIST | RET_TYPE | FUN_BODY => continue,
+                TYPE_PARAMS => "type parameters",
+                RECEIVER => "a receiver",
+                _ => "modifiers or annotations",
+            };
+            self.error_help(
+                c.text_range(),
+                format!("a local function cannot have {what}"),
+                "declare it at the top level of the file",
+            );
+            return None;
+        }
+        let Some(body) = child(node, FUN_BODY) else {
+            self.error(nrange, format!("the local function `{name}` has no body"));
+            return None;
+        };
+        // It is not in scope inside its own body: a lambda cannot hold
+        // itself without keeping itself alive.
+        let calls_itself = body.descendants().find(|n| {
+            n.kind() == PATH_EXPR && n.children().filter(|c| c.kind() == NAME_REF).count() == 1 && n.text() == name
+        });
+        if let Some(call) = calls_itself {
+            self.error_help(
+                call.text_range(),
+                format!("the local function `{name}` cannot call itself"),
+                "declare it at the top level of the file, where functions can be recursive",
+            );
+            return None;
+        }
+        let mut ok = true;
+        let mut written = Vec::new();
+        for p in child(node, PARAM_LIST).map(|l| l.children().filter(|n| n.kind() == PARAM).collect::<Vec<_>>()).unwrap_or_default() {
+            let Some((pname, prange)) = name_of(&p) else {
+                ok = false;
+                continue;
+            };
+            if token(&p, INOUT_KW).is_some() || token(&p, LAZY_KW).is_some() || token(&p, DOT3).is_some() {
+                self.error_help(
+                    p.text_range(),
+                    format!("the parameter `{pname}` of a local function cannot be `inout`, lazy or variadic"),
+                    "declare the function at the top level of the file",
+                );
+                ok = false;
+                written.push((pname, prange, Ty::Error));
+                continue;
+            }
+            if initializer(&p).is_some() {
+                self.error_help(
+                    p.text_range(),
+                    format!("the parameter `{pname}` of a local function cannot have a default value"),
+                    "declare the function at the top level of the file, or pass the value at each call",
+                );
+                ok = false;
+                written.push((pname, prange, Ty::Error));
+                continue;
+            }
+            let Some(t) = written_type(&p) else {
+                self.error_help(
+                    prange,
+                    format!("the parameter `{pname}` has no type"),
+                    format!("write it: `{pname}: Type`"),
+                );
+                ok = false;
+                written.push((pname, prange, Ty::Error));
+                continue;
+            };
+            let ty = self.cx.resolve_type(self.file, &t, self.self_adt);
+            ok &= ty != Ty::Error;
+            written.push((pname, prange, ty));
+        }
+        let declared = child(node, RET_TYPE)
+            .and_then(|r| r.children().find(|n| crate::collect::is_type_node(n.kind())))
+            .map(|t| self.cx.resolve_type(self.file, &t, self.self_adt));
+        let block = child(&body, BLOCK).filter(|_| token(&body, EQ).is_none());
+        // A block body without a written type returns `Unit`, as at the
+        // top level; `= expr` infers it.
+        let want_ret = match (declared, &block) {
+            (Some(t), _) => Some(t),
+            (None, Some(_)) => Some(Ty::Unit),
+            (None, None) => None,
+        };
+        ok &= want_ret != Some(Ty::Error);
+        let start = self.body.locals.len() as u32;
+        self.scopes.push();
+        let mut params = Vec::new();
+        for (pname, prange, ty) in written {
+            let l = self.add_local(pname, ty, false, false);
+            self.body.locals[l.0 as usize].def = Some(prange);
+            params.push(l);
+        }
+        let outer_ret = self.ret.replace(want_ret.unwrap_or(Ty::Error));
+        let outer_loops = std::mem::take(&mut self.loops);
+        self.lambdas.push(LambdaFrame { start, captures: Vec::new() });
+        let root = match (&block, want_ret) {
+            (Some(b), Some(Ty::Unit)) => self.block(b, Expect::Discard),
+            (Some(b), Some(r)) => self.block(b, Expect::Ty(r)),
+            (Some(b), None) => self.block(b, Expect::Infer),
+            (None, w) => match body.children().next() {
+                Some(e) => match w {
+                    Some(Ty::Unit) => self.expr(&e, Expect::Discard),
+                    Some(r) => self.expr(&e, Expect::Ty(r)),
+                    None => self.expr(&e, Expect::Infer),
+                },
+                None => self.error_expr(range),
+            },
+        };
+        let frame = self.lambdas.pop().unwrap();
+        self.loops = outer_loops;
+        self.ret = outer_ret;
+        self.scopes.pop();
+        let ret = want_ret.unwrap_or(self.ty(root));
+        if !ok || ret == Ty::Error {
+            return None;
+        }
+        let ptys: Vec<Ty> = params.iter().map(|p| self.body.locals[p.0 as usize].ty).collect();
+        let ty = self.cx.hir.fn_(ptys, ret);
+        let end = self.body.locals.len() as u32;
+        Some(self.alloc(ExprKind::Lambda { params, body: root, captures: frame.captures, locals: (start, end) }, ty, range))
     }
 
     /// `use name = init`: a `let` whose value is closed when the block
