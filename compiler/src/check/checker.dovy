@@ -852,6 +852,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var metaTypes: List<MetaType> = []
     // The `lazy` parameters of the function: a read runs `Lazy.get`.
     internal var lazyLocals: List<Int> = []
+    // The `let`s declared without a value, with their written types.
+    internal var deferred: List<Int> = []
+    internal var deferredTys: List<Type> = []
     internal var loops: List<Loop> = []
     // The label of the loop about to be pushed.
     internal var loopLabel: String = ""
@@ -1183,6 +1186,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             ctorBody(source.node, true)
         } else if source.kind == SOURCE_TEST {
             testBody(source.node)
+        }
+        if deferred.count > 0 {
+            self.checkAssigned()
         }
         var r = 0
         while r < inoutRoots.count {
@@ -1676,8 +1682,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let declared: Type? = if tn >= 0 then resolve(tn) else null
         let i = initializer(tree, node)
         if i < 0 {
-            notPorted("a binding without an initial value")
-            return null
+            return self.deferredLet(node, name, nameAt, declared, mutable)
         }
         let init = if declared != null then expr(i, want(declared)) else expr(i, INFER)
         var t = declared ?? ty(init)
@@ -1793,6 +1798,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let e = expr(rhs, INFER)
             body.discarded.add(e)
             return exprStmt(e)
+        }
+        if deferred.count > 0 and tree.kinds[lhs] == Kind.PATH_EXPR {
+            let l = lookupLocal(tree.textOf(lhs))
+            if l >= 0 and deferred.contains(l) {
+                return self.deferredAssign(lhs, op, rhs, l)
+            }
         }
         if tree.kinds[lhs] == Kind.TUPLE_EXPR {
             if tree.kinds[op] != Kind.EQ {
@@ -4879,6 +4890,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             let l = lookupLocal(name)
             if l >= 0 {
+                let di = if deferred.count > 0 then self.deferredIndex(l) else -1
+                if di >= 0 and isFn(deferredTys[di]) {
+                    // Read as its written type (3.1).
+                    let cal = expr(callee, INFER)
+                    return callValue(cal, args, start, end)
+                }
                 let lt = body.locals[l].ty
                 if not isFn(lt) {
                     let inner = types.inner(lt) ?? lt
@@ -7148,5 +7165,70 @@ extend BodyCk {
         e.b = first
         e.c = self.body.locals.count
         return self.body.exprs.count - 1
+    }
+}
+
+extend BodyCk {
+    // `let x: T` with no value: assigned later, once on each path, before
+    // it is read (3.1). It is kept as a `T?` that starts as `null` and is
+    // read as `T`, which `checkAssigned` proves sound when the body is done.
+    internal fun deferredLet(node: Int, name: String?, nameAt: Int, declared: Type?, mutable: Bool): Stmt? {
+        let n = name ?? {
+            self.error(self.tree.starts[node], "`let _` needs a value")
+            return null
+        }
+        if mutable {
+            self.error(nameAt, "the `var` `$n` needs a starting value")
+            self.addLocal(n, ERROR, true, false)
+            return null
+        }
+        let t = declared ?? {
+            self.error(nameAt, "`$n` has no value, so its type must be written")
+            self.addLocal(n, ERROR, false, false)
+            return null
+        }
+        if self.scopes.inLast(n) {
+            self.error(nameAt, "`$n` is already declared in this block")
+        }
+        let nullable = t.kind == TypeKind.Error or self.types.inner(t) != null
+        let held = if nullable then t else self.types.nullable(t)
+        let local = self.addLocal(n, held, false, false)
+        self.deferred.add(local)
+        self.deferredTys.add(t)
+        if not nullable {
+            // Read as `T`: the check proves it is assigned by then.
+            self.narrow.add(Fact(local, t))
+        }
+        let none = self.alloc(E_LIT, held, self.tree.starts[node], self.tree.ends[node])
+        none.lit = NULL_LIT
+        return Stmt(S_LET, local, self.body.exprs.count - 1, -1)
+    }
+
+    // `x = value` on a `let x: T` declared without a value.
+    internal fun deferredAssign(lhs: Int, op: Int, rhs: Int, l: Int): Stmt? {
+        if rhs < 0 {
+            return null
+        }
+        var t = ERROR
+        var i = 0
+        while i < self.deferred.count {
+            if self.deferred[i] == l {
+                t = self.deferredTys[i]
+            }
+            i += 1
+        }
+        if self.tree.kinds[op] != Kind.EQ {
+            let name = self.body.locals[l].name
+            self.error(self.tree.starts[op], "`$name` is declared with `let`, so it is assigned once, with `=`")
+            self.expr(rhs, INFER)
+            return null
+        }
+        let value = self.expr(rhs, want(t))
+        let held = self.body.locals[l].ty
+        if held != t {
+            self.coerce(value, held)
+        }
+        let target = self.localExpr(l, self.tree.starts[lhs], self.tree.ends[lhs])
+        return Stmt(S_ASSIGN, target, value, -1)
     }
 }

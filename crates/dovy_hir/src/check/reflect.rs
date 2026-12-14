@@ -930,10 +930,17 @@ impl BodyCk<'_> {
         }
         if !super::fits(cty, ty) {
             let (g, w) = (self.show(cty), self.show(ty));
-            self.error(range, format!("the constant `{name}` is {}, but the value matched is {}", super::a(g.as_str()), super::a(w.as_str())));
+            self.error(
+                range,
+                format!(
+                    "the constant `{name}` is {}, but the value matched is {}",
+                    super::a(g.as_str()),
+                    super::a(w.as_str())
+                ),
+            );
             return None;
         }
-        let Some(root) = self.cx.hir.funcs[f.0 as usize].body.as_ref().and_then(|b| b.root) else { return None };
+        let root = self.cx.hir.funcs[f.0 as usize].body.as_ref().and_then(|b| b.root)?;
         let is_const: Vec<bool> =
             self.cx.sources.iter().map(|s| matches!(s, crate::collect::Source::Const { .. })).collect();
         let hir = &mut self.cx.hir;
@@ -965,7 +972,9 @@ impl BodyCk<'_> {
             Ok(None) => {
                 self.error_help(
                     range,
-                    format!("the constant `{name}` is not a number, character, `Bool` or string, so it cannot be a pattern"),
+                    format!(
+                        "the constant `{name}` is not a number, character, `Bool` or string, so it cannot be a pattern"
+                    ),
                     format!("match on its fields, or compare in a guard: `x if x == {name} ->`"),
                 );
                 None

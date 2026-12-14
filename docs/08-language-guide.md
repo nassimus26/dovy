@@ -24,6 +24,27 @@ Ada visited 2 times, ratio true, 9000000000, 100
 3 bytes, upper ADA
 ```
 
+- A `let` may get its value later, once on each path, when that is clearer than a nested expression. The compiler checks that it is assigned before every read and never twice.
+
+```kotlin dovy
+fun main() {
+    let score = 72
+    let grade: String
+    if score >= 90 {
+        grade = "A"
+    } else if score >= 60 {
+        grade = "B"
+    } else {
+        grade = "C"
+    }
+    print(grade)
+}
+```
+
+```text
+B
+```
+
 - Integers are `Int` (64 bits), `i8` to `i64`, `u8` to `u64`; floats are `f64`, `f32`, `f16` and `bf16`.
 - Floats have the usual functions as methods, with no import: `x.sqrt()`, `x.exp()`, `x.log()`, `x.sin()`, `y.atan2(x)`, `x.floor()`, `x.round()`, `x ** y` and the others of the C math library; `math` gives `PI`, `TAU` and `E`.
 

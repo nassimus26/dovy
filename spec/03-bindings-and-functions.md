@@ -23,6 +23,8 @@ let label: String
 if score > 90 { label = "A" } else { label = "B" }
 ```
 
+- Such a `let` has a written type. Every read must follow an assignment on every path that reaches it, and no path may assign it twice: an assignment in a loop is allowed only when the loop is left (`break`, `return`) before its next turn, and a lambda or an `async` block cannot assign it, though it may read it once it is assigned. A path that leaves the scope without assigning it is fine. A `var` always has a starting value. Status: implemented (`run/deferred_let.dovy`).
+
 - Destructuring assignment works on existing variables: `(a, b) = (b, a + b)`.
 - A binding may shadow one from an outer scope. Declaring the same name twice in one scope is an error.
 - An unused binding is a warning. Prefix the name with `_` to silence it.
