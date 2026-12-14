@@ -410,12 +410,34 @@ test "a partitioned leader cannot commit; the majority elects another; after hea
     }
 }
 
+// Commit `body` on whichever replica leads when it runs, again on the next
+// leader when leadership moves meanwhile (a busy machine can delay
+// heartbeats past an election timeout): the replica that committed and
+// the commit's token.
+internal fun commitOnLeader(t: Trio, body: (Transaction) -> Result<Unit, DbError>): (ReplicatedDatabase, Int) {
+    var tries = 0
+    while tries < 400 {
+        let d = t.dbs.find { it.isLeader() }
+        if d != null {
+            let w = d.begin()
+            let r = match body(w) {
+                Ok(_) -> w.commit()
+                Err(e) -> Err(e)
+            }
+            match r {
+                Ok(token) -> return (d, token)
+                Err(e) -> if e.sqlState != "25006" and e.sqlState != "40001" { fail("${e.sqlState} ${e.message}") }
+            }
+        }
+        sleep(Duration(25000000))
+        tries += 1
+    }
+    fail("no leader took the commit")
+}
+
 test "a replica behind the trimmed log, or joining after it, copies the database from the leader" {
     let t = trio("copy", keep = 5, every = Duration(50000000))
-    let leader = leaderIn(t)
-    let w = leader.begin()
-    w.put(rk("gone"), rk("soon")).must()
-    _ = w.commit().must()
+    let (leader, _) = commitOnLeader(t) { w -> w.put(rk("gone"), rk("soon")) }
     let lag = t.dbs.find { it.id != leader.id } ?? fail("follower")
     assert eventually { rv(lag, "gone") == "soon" }
     var others = List<Int>()
@@ -430,14 +452,15 @@ test "a replica behind the trimmed log, or joining after it, copies the database
             d.partition([lag.id])
         }
     }
+    // The two others keep a majority: one of them leads, whichever it is.
     for n in 0..<40 {
-        _ = leader.transact<Unit> { x ->
+        _ = commitOnLeader(t) { x ->
             x.put(rk("k$n"), rk("v$n"))?
             if n == 7 {
                 x.delete(rk("gone"))?
             }
             Ok(Unit)
-        }.must()
+        }
     }
     assert rv(lag, "k39") == "-"
     // The others trim their logs past what the cut-off replica has.
@@ -448,9 +471,7 @@ test "a replica behind the trimmed log, or joining after it, copies the database
     assert eventually { rv(lag, "k39") == "v39" }
     assert rv(lag, "gone") == "-" and rv(lag, "k0") == "v0"
     // It goes on from the log after the copy.
-    let w2 = leader.begin()
-    w2.put(rk("after"), rk("yes")).must()
-    let token = w2.commit().must()
+    let (_, token) = commitOnLeader(t) { w -> w.put(rk("after"), rk("yes")) }
     assert lag.waitFor(token) and rv(lag, "after") == "yes"
     // A replica that joins now starts from a copy too.
     let seed = "127.0.0.1:${t.nodes[0].node.port}"
@@ -461,11 +482,9 @@ test "a replica behind the trimmed log, or joining after it, copies the database
     var peersNow = t.peers
     peersNow.add(RaftPeer(4, d.node))
     let dd = ReplicatedDatabase.start(dir, d, 4, peersNow, config = RaftConfig(seed = 4), join = true, keepEntries = 5, compactEvery = Duration(50000000)).must()
-    assert eventually { leader.addReplica(RaftPeer(4, d.node)).ok() != null }
+    assert eventually { (t.dbs.find { it.isLeader() })?.addReplica(RaftPeer(4, d.node))?.ok() != null }
     assert eventually { rv(dd, "k21") == "v21" and rv(dd, "after") == "yes" }
-    let w3 = leader.begin()
-    w3.put(rk("last"), rk("3")).must()
-    let t3 = w3.commit().must()
+    let (_, t3) = commitOnLeader(t) { w -> w.put(rk("last"), rk("3")) }
     assert dd.waitFor(t3) and rv(dd, "last") == "3"
     dd.close()
     d.close()
