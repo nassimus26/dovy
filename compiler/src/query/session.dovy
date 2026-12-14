@@ -13,9 +13,22 @@
 // - `signatures` reads `layout` and every `items:PATH`: what the first
 //   pass collects from the whole unit. An edit inside a function body
 //   changes the file and its tree, but not its items, so it stops there.
+// - `bodies` reads `layout` and every `parse:PATH`: every function of the
+//   unit checked, with its errors, as `dovy unit` writes `bodies.txt`. It
+//   runs the incremental checker of `check.Session`, so a body edit checks
+//   that body again and reuses the others whose facts still hold.
+// - `body:NAME` reads `bodies`: one function checked (`check(fn)`), so
+//   what reads it is computed again only when that function's checked
+//   body changed.
+// - `warnings` reads `layout` and every `parse:PATH`: the unit's
+//   warnings, as `dovy unit` writes `warnings.txt`.
+// - `diagnostics:PATH` reads `bodies` and `warnings`: the errors and
+//   warnings of one file, what an editor shows beside it.
 
 import driver.{BuildUnit, SourceFile, loadUnit, layoutOf, unitLayout}
 import hir.{collectProject}
+import check
+import check.unitWarnings
 import syntax.{parse, parseSnippet, Tree}
 
 pub class Session(pub std: String, pub prelude: Tree) {
@@ -27,7 +40,22 @@ pub class Session(pub std: String, pub prelude: Tree) {
     var trees: Map<String, Tree> = [:]
     var items: Map<String, String> = [:]
     var signatureText: String = ""
+    var bodyText: String = ""
+    var warningText: String = ""
+    let checker: check.Session = check.Session()
     var defined: Bool = false
+
+    // The trees of the unit's files in order, the prelude last, read
+    // through `parse:PATH`.
+    fun parsedFiles(): List<Tree> {
+        var files: List<Tree> = []
+        for p in paths {
+            engine.get("parse:$p")
+            files.add(trees[p] ?? fail("no tree for $p"))
+        }
+        files.add(prelude)
+        return files
+    }
 
     fun define() {
         if defined {
@@ -61,6 +89,46 @@ pub class Session(pub std: String, pub prelude: Tree) {
             let current = unit ?? fail("no unit is loaded")
             signatureText = collectProject(files, layoutOf(current)).signatures()
             "$layoutText\u{0}$signatureText"
+        }
+        engine.define("bodies") { key ->
+            engine.get("layout")
+            let files = parsedFiles()
+            let current = unit ?? fail("no unit is loaded")
+            bodyText = checker.unitBodies(files, layoutOf(current))
+            bodyText
+        }
+        engine.define("body") { key ->
+            bodyOf(engine.get("bodies"), key.__slice(5, key.byteCount))
+        }
+        engine.define("warnings") { key ->
+            engine.get("layout")
+            let files = parsedFiles()
+            let current = unit ?? fail("no unit is loaded")
+            warningText = unitWarnings(files, layoutOf(current))
+            warningText
+        }
+        engine.define("diagnostics") { key ->
+            let path = key.__slice(12, key.byteCount)
+            var file = -1
+            var i = 0
+            while i < paths.count {
+                if paths[i] == path {
+                    file = i
+                }
+                i += 1
+            }
+            var out = StringBuilder()
+            for line in engine.get("bodies").split("\n") {
+                if line.startsWith("error $file ") {
+                    out.append("$line\n")
+                }
+            }
+            for line in engine.get("warnings").split("\n") {
+                if line.startsWith("warning $file ") {
+                    out.append("$line\n")
+                }
+            }
+            out.build()
         }
     }
 
@@ -142,4 +210,61 @@ pub class Session(pub std: String, pub prelude: Tree) {
         engine.get("parse:$path")
         return trees[path]
     }
+
+    // Every function of the unit checked, with the errors, as `dovy unit`
+    // writes `bodies.txt`; checked again only where an edit reached.
+    pub fun bodies(): String {
+        define()
+        engine.get("bodies")
+        return bodyText
+    }
+
+    // One function checked, by its name as the dump shows it (`Item.show`),
+    // or "" when the unit has none of that name.
+    pub fun body(name: String): String {
+        define()
+        return engine.get("body:$name")
+    }
+
+    // The unit's warnings, as `dovy unit` writes `warnings.txt`.
+    pub fun warnings(): String {
+        define()
+        engine.get("warnings")
+        return warningText
+    }
+
+    // The errors and warnings of one file of the unit.
+    pub fun diagnostics(path: String): String {
+        define()
+        return engine.get("diagnostics:$path")
+    }
+
+    // How much the last `bodies` reused of the check before it.
+    pub fun checkStats(): check.IncrStats = checker.stats
+}
+
+// The block of the function `name` in a dump of checked bodies: its
+// `fun ID NAME: TYPE` line and the lines under it, without the id, which
+// moves when declarations before it come or go.
+fun bodyOf(dump: String, name: String): String {
+    var out = StringBuilder()
+    var inside = false
+    for line in dump.split("\n") {
+        if line.startsWith("fun ") or line.startsWith("error ") {
+            inside = false
+            if line.startsWith("fun ") {
+                let rest = line.drop(4)
+                let named = rest.drop(rest.split(" ")[0].byteCount + 1)
+                if named.startsWith("$name:") {
+                    inside = true
+                    out.append("fun $named\n")
+                    continue
+                }
+            }
+        }
+        if inside {
+            out.append("$line\n")
+        }
+    }
+    return out.build()
 }

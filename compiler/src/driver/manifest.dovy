@@ -82,7 +82,7 @@ internal fun stringOf(v: JsonValue?): String? = match v {
     else -> null
 }
 
-fun boolOf(v: JsonValue): Bool? = match v {
+internal fun boolOf(v: JsonValue): Bool? = match v {
     JsonValue.Bool(b) -> b
     else -> null
 }
@@ -212,7 +212,7 @@ fun isHex(s: String): Bool {
     return true
 }
 
-fun trimSlashes(s: String): String {
+internal fun trimSlashes(s: String): String {
     var a = 0
     var b = s.byteCount
     while a < b and s.__byte(a) == 47 {
