@@ -1,0 +1,172 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An ELF relocatable object for x86-64, as the quick code generator
+// writes it: its code, its read-only data, the functions it defines and
+// the relocations the linker resolves against other objects.
+
+// The name a relocation gives to point into the object's read-only data
+// (through the section's symbol, with the offset as addend).
+internal const RODATA_SYMBOL: String = ".rodata"
+
+// A function the object defines: its symbol, where its code starts and
+// how long it is, and whether the program's other objects see it.
+internal value DefinedFunction(pub symbol: String, pub offset: Int, pub size: Int, pub global: Bool, pub hidden: Bool)
+
+internal fun writeElf(text: ByteBuffer, rodata: ByteBuffer, relocs: List<NativeReloc>, functions: List<DefinedFunction>): Bytes {
+    // Section indices.
+    let TEXT = 1
+    let RELA = 2
+    let RO = 3
+    let STACK = 4
+    let SYMTAB = 5
+    let STRTAB = 6
+    let SHSTRTAB = 7
+    var strtab = StringTable()
+    // The symbols: the null one, the two section symbols, the local
+    // functions, then the global functions and what the object uses.
+    var symtab = ByteBuffer()
+    addSymbol(&symtab, 0, 0, 0, 0, 0, 0)
+    // STT_SECTION, local.
+    addSymbol(&symtab, 0, 3, 0, TEXT, 0, 0)
+    addSymbol(&symtab, 0, 3, 0, RO, 0, 0)
+    var bySymbol: Map<String, Int> = [:]
+    var count = 3
+    for f in functions {
+        if not f.global {
+            // STT_FUNC, STB_LOCAL.
+            addSymbol(&symtab, strtab.add(f.symbol), 2, 0, TEXT, f.offset, f.size)
+            bySymbol[f.symbol] = count
+            count += 1
+        }
+    }
+    let firstGlobal = count
+    for f in functions {
+        if f.global {
+            // STT_FUNC, STB_GLOBAL; STV_HIDDEN when only the program's
+            // other objects see it, not C.
+            addSymbol(&symtab, strtab.add(f.symbol), 16 + 2, if f.hidden then 2 else 0, TEXT, f.offset, f.size)
+            bySymbol[f.symbol] = count
+            count += 1
+        }
+    }
+    for r in relocs {
+        if r.symbol != RODATA_SYMBOL and bySymbol[r.symbol] == null {
+            // Undefined, STB_GLOBAL, STT_NOTYPE.
+            addSymbol(&symtab, strtab.add(r.symbol), 16, 0, 0, 0, 0)
+            bySymbol[r.symbol] = count
+            count += 1
+        }
+    }
+    var rela = ByteBuffer()
+    for r in relocs {
+        let index = if r.symbol == RODATA_SYMBOL then 2 else bySymbol[r.symbol] ?? 0
+        rela.addI64(r.offset)
+        rela.addI64(index * 4294967296 + r.kind)
+        rela.addI64(r.addend)
+    }
+    var shstrtab = StringTable()
+    let nText = shstrtab.add(".text")
+    let nRela = shstrtab.add(".rela.text")
+    let nRo = shstrtab.add(".rodata")
+    let nStack = shstrtab.add(".note.GNU-stack")
+    let nSymtab = shstrtab.add(".symtab")
+    let nStrtab = shstrtab.add(".strtab")
+    let nShstrtab = shstrtab.add(".shstrtab")
+
+    var out = ByteBuffer()
+    // The header, its section header table written at the end.
+    out.addList([u8(127), u8(69), u8(76), u8(70), u8(2), u8(1), u8(1), u8(0)])
+    out.addI64(0)
+    out.addU16(1)
+    out.addU16(62)
+    out.addU32(1)
+    out.addI64(0)
+    out.addI64(0)
+    let shoffAt = out.count
+    out.addI64(0)
+    out.addU32(0)
+    out.addU16(64)
+    out.addU16(0)
+    out.addU16(0)
+    out.addU16(64)
+    out.addU16(8)
+    out.addU16(SHSTRTAB)
+    // The sections' contents, each aligned.
+    var offsets: List<Int> = [0]
+    var sizes: List<Int> = [0]
+    for (bytes, align) in [(text, 16), (rela, 8), (rodata, 16), (ByteBuffer(), 1), (symtab, 8), (strtab.bytes, 1), (shstrtab.bytes, 1)] {
+        while out.count % align != 0 {
+            out.add(u8(0))
+        }
+        offsets.add(out.count)
+        sizes.add(bytes.count)
+        out.addBytes(bytes.toBytes())
+    }
+    while out.count % 8 != 0 {
+        out.add(u8(0))
+    }
+    out.writeI64(shoffAt, out.count)
+    // Section headers: name, type, flags, address, offset, size, link,
+    // info, alignment, entry size.
+    sectionHeader(&out, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    // SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR.
+    sectionHeader(&out, nText, 1, 6, offsets[TEXT], sizes[TEXT], 0, 0, 16, 0)
+    // SHT_RELA, SHF_INFO_LINK.
+    sectionHeader(&out, nRela, 4, 64, offsets[RELA], sizes[RELA], SYMTAB, TEXT, 8, 24)
+    // SHT_PROGBITS, SHF_ALLOC.
+    sectionHeader(&out, nRo, 1, 2, offsets[RO], sizes[RO], 0, 0, 16, 0)
+    sectionHeader(&out, nStack, 1, 0, offsets[STACK], 0, 0, 0, 1, 0)
+    // SHT_SYMTAB: its strings, and the first global symbol.
+    sectionHeader(&out, nSymtab, 2, 0, offsets[SYMTAB], sizes[SYMTAB], STRTAB, firstGlobal, 8, 24)
+    // SHT_STRTAB.
+    sectionHeader(&out, nStrtab, 3, 0, offsets[STRTAB], sizes[STRTAB], 0, 0, 1, 0)
+    sectionHeader(&out, nShstrtab, 3, 0, offsets[SHSTRTAB], sizes[SHSTRTAB], 0, 0, 1, 0)
+    return out.toBytes()
+}
+
+// A table of names, each written once, ending in a zero byte.
+class StringTable {
+    pub var bytes = ByteBuffer()
+    var index: Map<String, Int> = [:]
+
+    // Where `name` is in the table.
+    internal fun add(name: String): Int {
+        if bytes.count == 0 {
+            bytes.add(u8(0))
+        }
+        let known = index[name]
+        if known != null {
+            return known
+        }
+        let at = bytes.count
+        bytes.addText(name)
+        bytes.add(u8(0))
+        index[name] = at
+        return at
+    }
+}
+
+// An `Elf64_Sym`: name, info (binding * 16 + type), other (visibility),
+// section, value, size.
+fun addSymbol(table: inout ByteBuffer, name: Int, info: Int, other: Int, section: Int, value: Int, size: Int) {
+    table.addU32(name)
+    table.add(u8(info))
+    table.add(u8(other))
+    table.addU16(section)
+    table.addI64(value)
+    table.addI64(size)
+}
+
+fun sectionHeader(out: inout ByteBuffer, name: Int, kind: Int, flags: Int, offset: Int, size: Int, link: Int, info: Int, align: Int, entry: Int) {
+    out.addU32(name)
+    out.addU32(kind)
+    out.addI64(flags)
+    out.addI64(0)
+    out.addI64(offset)
+    out.addI64(size)
+    out.addU32(link)
+    out.addU32(info)
+    out.addI64(align)
+    out.addI64(entry)
+}

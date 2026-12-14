@@ -197,7 +197,8 @@ fun buildProgram(request: BuildRequest): Result<Unit, String> {
     for f in unit.files {
         texts.add(f.text)
         // `tensor` calls the C math library, separate from libc on Linux.
-        if (f.package == "std.tensor" or f.package.startsWith("std.tensor.")) and LINUX and not libs.contains("-lm") {
+        // The native code generator's fused multiply-adds call it too.
+        if LINUX and not libs.contains("-lm") {
             libs.add("-lm")
         }
         for p in ["std.crypto", "std.net.tls"] {

@@ -1,0 +1,1726 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The quick code generator: MIR functions compiled straight to x86-64
+// machine code for Linux, for dev builds (chapter 21.8), as the Rust
+// compiler's Cranelift backend compiles them, without optimizing. Every
+// local lives in the function's frame; each statement loads what it
+// reads into registers and stores what it computes. Values are kept as
+// their bits in general registers, floats too, which go through SSE
+// registers only to be computed on.
+//
+// A function this generator does not handle yet (vectors, calls of C,
+// functions C calls) is left to LLVM: `nativeSupports` says which, and
+// the build compiles the others with clang. The two kinds of objects call
+// each other by name, as the parts of a split build do.
+
+import mir.{Abi, BinOp, CType, Export, Foreign, Lane, Callee, Const, Function, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, numTy, runtimeRaises, runtimeSignature, textOf}
+
+// The registers integer arguments go in, in order (System V).
+fun argRegs(): List<Int> = [RDI, RSI, RDX, RCX, R8, R9]
+
+// The bits of 2^n as a double.
+fun powerBits(n: Int): Int = (1023 + n) << 52
+
+// Whether the quick code generator compiles `func`.
+internal fun nativeSupports(program: Program, func: Function): Bool = nativeGap(program, func) == null
+
+// What in `func` the quick code generator does not compile yet, or null.
+internal fun nativeGap(program: Program, func: Function): String? {
+    if func.abi == Abi.C {
+        // Glue the runtime and C call: structs and enums go as the System V
+        // convention says (cabi.dovy).
+        if cPlanGap(program, funcParams(func), func.ret, false) != null {
+            return "C convention not planned"
+        }
+    }
+    // A `dotAccumulate` function (27.5) is compiled as written: the
+    // vector instructions release builds use for it compute the same.
+    for p in func.params {
+        if not scalarOrAgg(func.locals[p]) {
+            return "vector argument"
+        }
+    }
+    let r = func.ret
+    if r != null and not scalarOrAgg(r) {
+        return "vector result"
+    }
+    for b in func.blocks {
+        for s in b.stmts {
+            let gap = stmtGap(program, s.kind)
+            if gap != null {
+                return gap
+            }
+        }
+        match b.term {
+            Terminator.Branch(c, _, _) -> {
+                if not operandSupported(c) {
+                    return "branch operand"
+                }
+            }
+            Terminator.Fail(m, _)      -> {
+                if not operandSupported(m) {
+                    return "failure operand"
+                }
+            }
+            else                       -> {}
+        }
+    }
+    return null
+}
+
+fun isAggregate(t: MTy): Bool = match t {
+    MTy.Agg(_) -> true
+    else       -> false
+}
+
+fun scalarOrAgg(t: MTy): Bool = match t {
+    MTy.Vec(_, _) -> false
+    else          -> true
+}
+
+fun placeSupported(p: Place): Bool = scalarOrAgg(p.ty)
+
+fun operandSupported(o: Operand): Bool = match o {
+    Operand.Copy(p) -> placeSupported(p)
+    Operand.Addr(p) -> placeSupported(p)
+    Operand.Const(_) -> true
+}
+
+fun isVecCopy(o: Operand): Bool = match o {
+    Operand.Copy(p) -> not scalarOrAgg(p.ty)
+    else            -> false
+}
+
+fun isFloatNum(num: Num): Bool = match num {
+    Num.Float(_) -> true
+    else         -> false
+}
+
+// The operations LLVM's backend computes on vectors.
+fun vectorOp(op: BinOp, num: Num): Bool = if isFloatNum(num) then (op == BinOp.Add or op == BinOp.Sub or op == BinOp.Mul or op == BinOp.Div) else (op == BinOp.And or op == BinOp.Or or op == BinOp.Xor)
+
+// The scalar type of a vector's lanes, and their count.
+fun laneOf(t: MTy): (MTy, Int) = match t {
+    MTy.Vec(lane, n) -> (match lane {
+        Lane.I8  -> MTy.I8
+        Lane.I16 -> MTy.I16
+        Lane.I32 -> MTy.I32
+        Lane.I64 -> MTy.I64
+        Lane.F32 -> MTy.F32
+        Lane.F64 -> MTy.F64
+    }, n)
+    else -> (t, 1)
+}
+
+fun numSupported(num: Num): Bool = match num {
+    Num.Half(_) -> false
+    else        -> true
+}
+
+fun foreignGap(program: Program, c: Foreign): String? {
+    let r = c.ret
+    let fixed = c.variadic ?? c.params.count
+    var ps: List<MTy> = []
+    var i = 0
+    while i < fixed and i < c.params.count {
+        ps.add(c.params[i].ty)
+        i += 1
+    }
+    return cPlanGap(program, ps, if r != null then r.ty else null, c.variadic != null)
+}
+
+fun funcParams(func: Function): List<MTy> {
+    var out: List<MTy> = []
+    for p in func.params {
+        out.add(func.locals[p])
+    }
+    return out
+}
+
+fun foreignParams(c: Foreign): List<MTy> {
+    var out: List<MTy> = []
+    for p in c.params {
+        out.add(p.ty)
+    }
+    return out
+}
+
+// Why the quick code generator cannot pass a C signature yet, or null:
+// vectors, and structs by value to a variadic function.
+fun cPlanGap(program: Program, params: List<MTy>, ret: MTy?, variadic: Bool): String? {
+    for t in params {
+        if not scalarOrAgg(t) {
+            return "vector"
+        }
+    }
+    if ret != null and not scalarOrAgg(ret) {
+        return "vector"
+    }
+    let made = match plan(Arch.SysV64, program, params, ret) {
+        Ok(p)  -> p
+        Err(e) -> return e
+    }
+    if variadic and made.hasStructs() {
+        return "variadic with structs"
+    }
+    for pass in made.params {
+        match pass {
+            Pass.Ref -> return "by reference"
+            else     -> {}
+        }
+    }
+    return null
+}
+
+fun stmtGap(program: Program, s: Stmt): String? {
+    match s {
+        Stmt.Assign(dst, rv) -> {
+            if not placeSupported(dst) {
+                // A vector, computed lane by lane.
+                return match rv {
+                    Rvalue.Use(o)             -> if isVecCopy(o) then null else "vector operand"
+                    Rvalue.Splat(o)           -> if operandSupported(o) then null else "vector operand"
+                    Rvalue.Bin(op, num, a, b, _) -> if isVecCopy(a) and isVecCopy(b) and vectorOp(op, num) then null else "vector operation"
+                    Rvalue.Un(op, _, a, _)    -> if isVecCopy(a) and (op == UnOp.Neg or op == UnOp.Sqrt) then null else "vector operation"
+                    Rvalue.Fma(_, a, b, c)    -> if isVecCopy(a) and isVecCopy(b) and isVecCopy(c) then null else "vector operand"
+                    else                      -> "vector operation"
+                }
+            }
+            return match rv {
+                Rvalue.Use(o)                -> if operandSupported(o) then null else "operand"
+                Rvalue.Bin(_, num, a, b, _)  -> if numSupported(num) and operandSupported(a) and operandSupported(b) then null else "binary"
+                Rvalue.Un(_, num, a, _)      -> if numSupported(num) and operandSupported(a) then null else "unary"
+                Rvalue.Offset(a, b, _)       -> if operandSupported(a) and operandSupported(b) then null else "offset"
+                Rvalue.Cast(from, to, v, _)  -> if numSupported(from) and numSupported(to) and operandSupported(v) then null else "cast"
+                Rvalue.Splat(_)              -> "splat"
+                Rvalue.Fma(num, a, b, c)     -> if isFloatNum(num) and operandSupported(a) and operandSupported(b) and operandSupported(c) then null else "fma"
+            }
+        }
+        Stmt.Copy(_, _) -> return null
+        Stmt.Call(dest, callee, args) -> {
+            if dest != null and not placeSupported(dest) {
+                return "vector result"
+            }
+            for a in args {
+                if not operandSupported(a) {
+                    return "call operand"
+                }
+            }
+            return match callee {
+                Callee.Func(_)          -> null
+                Callee.Indirect(p)      -> if placeSupported(p) then null else "vector callee"
+                Callee.Runtime(symbol)  -> if symbol == "dovy_rt_preempt_poll" or runtimeSignature(symbol) != null then null else "runtime $symbol"
+                Callee.IndirectC(p)     -> if placeSupported(p) then null else "vector callee"
+                Callee.Foreign(id)      -> foreignGap(program, program.foreigns[id])
+                Callee.ForeignPtr(id, _) -> foreignGap(program, program.foreigns[id])
+            }
+        }
+    }
+}
+
+// What the generator gives for a program: the code, its read-only data,
+// its relocations and functions, and each function's rows for the trace
+// table.
+internal class NativeOutput {
+    pub var asm = X64()
+    pub var rodata = ByteBuffer()
+    pub var functions: List<DefinedFunction> = []
+    pub var codes: List<Code> = []
+    // Where each of the program's data is in `rodata`, once used.
+    var dataAt: Map<Int, Int> = [:]
+
+    internal fun dataOffset(program: Program, d: Int): Int {
+        let known = dataAt[d]
+        if known != null {
+            return known
+        }
+        while rodata.count % 8 != 0 {
+            rodata.add(u8(0))
+        }
+        let at = rodata.count
+        var bytes = bytesOfHex(program.data[d])
+        if bytes.isEmpty {
+            bytes = [0]
+        }
+        for b in bytes {
+            rodata.add(u8(b))
+        }
+        dataAt[d] = at
+        return at
+    }
+}
+
+// The object of the functions `chosen` marks, and the trace information
+// of each, for an x86-64 Linux target.
+internal fun nativeObject(program: Program, chosen: List<Bool>): Result<(Bytes, DebugInfo), String> {
+    var out = NativeOutput()
+    var i = 0
+    while i < program.functions.count {
+        if chosen[i] {
+            let f = program.functions[i]
+            let start = out.asm.size
+            var g = NativeFn(program, f, i, out)
+            g.compile()?
+            let symbol = textOf(f.symbol)
+            out.functions.add(DefinedFunction(symbol, start, out.asm.size - start, true, exportOf(program, i) == null))
+            var code = Code(symbol, out.asm.size - start)
+            for r in g.rows {
+                code.rows.add(Row(r.offset - start, r.file, r.line, 0))
+            }
+            out.codes.add(code)
+            // Functions start on 16 bytes.
+            while out.asm.size % 16 != 0 {
+                out.asm.pad()
+            }
+        }
+        i += 1
+    }
+    var info = DebugInfo()
+    info.codes = out.codes
+    let bytes = writeElf(out.asm.code, out.rodata, out.asm.relocs, out.functions)
+    return Ok((bytes, info))
+}
+
+// How function `index` is exported to C, if it is.
+fun exportOf(program: Program, index: Int): Export? {
+    for e in program.exports {
+        if e.func == index {
+            return e
+        }
+    }
+    return null
+}
+
+// The machine code of one function.
+class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) {
+    pub var rows: List<Row> = []
+    var asm: X64 = out.asm
+    // Each local's place in the frame, below the frame pointer.
+    var slots: List<Int> = []
+    // Where incoming aggregate pointers and the result pointer are kept,
+    // and the slots arguments are gathered in before a call.
+    var sretSlot = 0
+    var vecTemp = 0
+    var scratch = 0
+    var frame = 0
+    var exit = 0
+    var blockLabels: List<Int> = []
+    var unwind: Int? = null
+
+    fun align(n: Int, to: Int): Int = (n + to - 1) / to * to
+
+    fun bytesOf(t: MTy): Int = match t {
+        MTy.I8  -> 1
+        MTy.I16 -> 2
+        MTy.I32 -> 4
+        MTy.F32 -> 4
+        else    -> 8
+    }
+
+    fun isFloat(t: MTy): Bool = match t {
+        MTy.F32 -> true
+        MTy.F64 -> true
+        else    -> false
+    }
+
+    fun isAggTy(t: MTy): Bool = match t {
+        MTy.Agg(_) -> true
+        else       -> false
+    }
+
+    // ---------------------------------------------------------- the frame
+
+    fun layout() {
+        var cursor = 0
+        for t in func.locals {
+            var size = program.sizeOf(t)
+            if size < 1 {
+                size = 1
+            }
+            var a = program.alignOf(t)
+            if a < 8 {
+                a = 8
+            }
+            if a > 16 {
+                a = 16
+            }
+            cursor = align(cursor + align(size, 8), a)
+            slots.add(-cursor)
+        }
+        cursor += 8
+        sretSlot = -cursor
+        // Where a vector's lanes are computed before they are stored.
+        var widest = 0
+        for b in func.blocks {
+            for s in b.stmts {
+                match s.kind {
+                    Stmt.Assign(dst, _) -> {
+                        if not scalarOrAgg(dst.ty) and program.sizeOf(dst.ty) > widest {
+                            widest = program.sizeOf(dst.ty)
+                        }
+                    }
+                    else                -> {}
+                }
+            }
+        }
+        // C structs are gathered there too: the widest one passed.
+        var words = 0
+        for b in func.blocks {
+            for s in b.stmts {
+                match s.kind {
+                    Stmt.Call(dest, callee, args) -> {
+                        var c: Foreign? = null
+                        match callee {
+                            Callee.Foreign(id)       -> { c = program.foreigns[id] }
+                            Callee.ForeignPtr(id, _) -> { c = program.foreigns[id] }
+                            else                     -> {}
+                        }
+                        let f = c
+                        if f != null {
+                            var n = args.count + 3
+                            for p in f.params {
+                                let size = program.sizeOf(p.ty)
+                                n += size / 8 + 2
+                                if size > widest {
+                                    widest = size
+                                }
+                            }
+                            let r = f.ret
+                            if r != null and program.sizeOf(r.ty) > widest {
+                                widest = program.sizeOf(r.ty)
+                            }
+                            if n > words {
+                                words = n
+                            }
+                        }
+                    }
+                    else -> {}
+                }
+            }
+        }
+        for t in funcParams(func) {
+            if program.sizeOf(t) > widest {
+                widest = program.sizeOf(t)
+            }
+        }
+        if widest < 16 {
+            widest = 16
+        }
+        cursor = align(cursor + align(widest, 8), 16)
+        vecTemp = -cursor
+        // Enough slots for the arguments of any call (and its result's
+        // address), the incoming aggregate pointers, and the three the
+        // operations keep values in.
+        var most = func.params.count + 1
+        for b in func.blocks {
+            for s in b.stmts {
+                match s.kind {
+                    Stmt.Call(_, _, args) -> {
+                        if args.count + 1 > most {
+                            most = args.count + 1
+                        }
+                    }
+                    else                  -> {}
+                }
+            }
+        }
+        if most < 3 {
+            most = 3
+        }
+        if words > most {
+            most = words
+        }
+        cursor += most * 8
+        scratch = -cursor
+        // Room for the arguments passed on the stack, below everything
+        // else: at most those past the six integer registers.
+        let stacked = if words > 0 then most else if most > 6 then most - 6 else 0
+        frame = align(cursor + stacked * 8, 16)
+    }
+
+    pub fun compile(): Result<Unit, String> {
+        layout()
+        exit = asm.newLabel()
+        var k = 0
+        while k < func.blocks.count {
+            blockLabels.add(asm.newLabel())
+            k += 1
+        }
+        row(func.loc)
+        asm.pushRbp()
+        asm.movRbpRsp()
+        asm.subRsp(frame)
+        // Deep enough to leave room under this frame (chapter 9.6)? A
+        // stack's size is a power of two and so is where it starts, so the
+        // low bits of an address in it are the bytes left under it.
+        if func.abi == Abi.Dovy {
+            let ok = asm.newLabel()
+            let room = STACK_ROOM + (if frame >= STACK_FRAME then frame else 0)
+            // In R10 and R11: the arguments are still in their registers.
+            asm.mov(R10, RBP)
+            asm.movImm(R11, STACK_SIZE - 1)
+            asm.andReg(R10, R11)
+            asm.movImm(R11, room)
+            asm.cmp(R10, R11)
+            asm.jcc(CC_AE, ok)
+            asm.mov(RDI, RBP)
+            asm.call("dovy_rt_stack_overflow")
+            asm.ud2()
+            asm.bind(ok)
+        }
+        // Every scalar starts at zero, as LLVM's dev code has it (in R10:
+        // rax may hold the count of a variadic C call's SSE arguments).
+        asm.movImm(R10, 0)
+        var i = 0
+        while i < func.locals.count {
+            let t = func.locals[i]
+            if not isAggTy(t) {
+                asm.store(R10, RBP, slots[i], bytesOf(t))
+            }
+            i += 1
+        }
+        params()
+        asm.jmp(blockLabels[0])
+        i = 0
+        while i < func.blocks.count {
+            let b = func.blocks[i]
+            asm.bind(blockLabels[i])
+            for s in b.stmts {
+                row(s.loc)
+                unwind = s.unwind
+                stmt(s.kind)?
+            }
+            row(b.termLoc)
+            unwind = b.unwind
+            term(b.term)
+            i += 1
+        }
+        asm.bind(exit)
+        asm.leave()
+        asm.ret()
+        return asm.finish()
+    }
+
+    fun row(loc: Loc) {
+        if loc.line != 0 {
+            rows.add(Row(asm.size, loc.file, loc.line, 0))
+        }
+    }
+
+    // The System V plan of a C-convention function.
+    fun cPlan(): Plan = match plan(Arch.SysV64, program, funcParams(func), func.ret) {
+        Ok(p)  -> p
+        Err(_) -> Plan([], Ret.None)    // nativeGap keeps those out
+    }
+
+    // Take the arguments of a C-convention function: structs come in parts
+    // (each 8-byte part stored whole: slots are padded to 8) or on the
+    // stack, enums as their integer.
+    fun cParams() {
+        let made = cPlan()
+        var ints = 0
+        var floats = 0
+        var stack = 16
+        let regs = argRegs()
+        if isSret(made.ret) {
+            asm.store(RDI, RBP, sretSlot, 8)
+            ints = 1
+        }
+        var copies: List<(Int, Int)> = []
+        var k = 0
+        for p in func.params {
+            let t = func.locals[p]
+            let pass = made.params[k]
+            match pass {
+                Pass.Parts(skip, parts) -> {
+                    for sk in skip {
+                        if isFloat(sk) {
+                            floats += 1
+                        } else {
+                            ints += 1
+                        }
+                    }
+                    for part in parts {
+                        if isFloat(part.ty) {
+                            asm.movqFromXmm(RAX, floats)
+                            asm.store(RAX, RBP, slots[p] + part.offset, 8)
+                            floats += 1
+                        } else {
+                            asm.store(regs[ints], RBP, slots[p] + part.offset, 8)
+                            ints += 1
+                        }
+                    }
+                }
+                Pass.Stack(size) -> {
+                    copies.add((p, stack))
+                    stack += align(size, 8)
+                }
+                Pass.Enum(et, _) -> {
+                    if ints < 6 {
+                        asm.store(regs[ints], RBP, slots[p], bytesOf(et))
+                        ints += 1
+                    } else {
+                        asm.load(RAX, RBP, stack, 8)
+                        asm.store(RAX, RBP, slots[p], bytesOf(et))
+                        stack += 8
+                    }
+                }
+                Pass.Ref -> {}    // never on System V
+                Pass.Scalar -> {
+                    let size = bytesOf(t)
+                    if isFloat(t) and floats < 8 {
+                        if size == 8 {
+                            asm.movqFromXmm(RAX, floats)
+                        } else {
+                            asm.movdFromXmm(RAX, floats)
+                        }
+                        asm.store(RAX, RBP, slots[p], size)
+                        floats += 1
+                    } else if not isFloat(t) and ints < 6 {
+                        asm.store(regs[ints], RBP, slots[p], size)
+                        ints += 1
+                    } else {
+                        asm.load(RAX, RBP, stack, 8)
+                        asm.store(RAX, RBP, slots[p], size)
+                        stack += 8
+                    }
+                }
+            }
+            k += 1
+        }
+        for (p, at) in copies {
+            asm.lea(RDI, RBP, slots[p])
+            asm.lea(RSI, RBP, at)
+            memmove(program.sizeOf(func.locals[p]))
+        }
+    }
+
+    // Take the arguments from their registers and the stack.
+    fun params() {
+        if func.abi == Abi.C {
+            cParams()
+            return
+        }
+        var ints = 0
+        var floats = 0
+        var stack = 16
+        let regs = argRegs()
+        let r = func.ret
+        if r != null and isAggTy(r) {
+            asm.store(RDI, RBP, sretSlot, 8)
+            ints = 1
+        }
+        // Aggregates come as pointers, copied once every register is saved.
+        var copies: List<(Int, Int)> = []
+        var k = 0
+        for p in func.params {
+            let t = func.locals[p]
+            let slot = scratch + k * 8
+            let dst = if isAggTy(t) then slot else slots[p]
+            let size = if isAggTy(t) then 8 else bytesOf(t)
+            if isFloat(t) and floats < 8 {
+                if bytesOf(t) == 8 {
+                    asm.movqFromXmm(RAX, floats)
+                } else {
+                    asm.movdFromXmm(RAX, floats)
+                }
+                asm.store(RAX, RBP, dst, size)
+                floats += 1
+            } else if not isFloat(t) and ints < 6 {
+                asm.store(regs[ints], RBP, dst, size)
+                ints += 1
+            } else {
+                asm.load(RAX, RBP, stack, 8)
+                asm.store(RAX, RBP, dst, size)
+                stack += 8
+            }
+            if isAggTy(t) {
+                copies.add((p, slot))
+            }
+            k += 1
+        }
+        for (p, slot) in copies {
+            asm.lea(RDI, RBP, slots[p])
+            asm.load(RSI, RBP, slot, 8)
+            memmove(program.sizeOf(func.locals[p]))
+        }
+    }
+
+    // memmove(rdi, rsi, size).
+    fun memmove(size: Int) {
+        if size > 0 {
+            asm.movImm(RDX, size)
+            asm.call("memmove")
+        }
+    }
+
+    // ---------------------------------------------------------- places
+
+    // The base register and displacement of `p`, loading the pointer of
+    // a place behind one into `scratchReg`.
+    fun at(p: Place, scratchReg: Int): (Int, Int) {
+        if p.deref {
+            asm.load(scratchReg, RBP, slots[p.local], 8)
+            return (scratchReg, p.offset)
+        }
+        return (RBP, slots[p.local] + p.offset)
+    }
+
+    fun addrInto(reg: Int, p: Place) {
+        let (base, disp) = at(p, reg)
+        asm.lea(reg, base, disp)
+    }
+
+    fun loadPlace(reg: Int, p: Place) {
+        let (base, disp) = at(p, reg)
+        asm.load(reg, base, disp, bytesOf(p.ty))
+    }
+
+    // Store `reg` (not R11) into `p`.
+    fun storePlace(reg: Int, p: Place) {
+        let (base, disp) = at(p, R11)
+        asm.store(reg, base, disp, bytesOf(p.ty))
+    }
+
+    // The value of `o` into `reg`.
+    fun operand(reg: Int, o: Operand) {
+        match o {
+            Operand.Copy(p) -> loadPlace(reg, p)
+            Operand.Addr(p) -> addrInto(reg, p)
+            Operand.Const(c) -> constant(reg, c)
+        }
+    }
+
+    fun constant(reg: Int, c: Const) {
+        match c {
+            Const.Int(v, t)       -> {
+                let b = bytesOf(t)
+                asm.movImm(reg, if b >= 8 then v else v & ((1 << (b * 8)) - 1))
+            }
+            Const.F32(bits)       -> asm.movImm(reg, unsignedOf(bits) & 4294967295)
+            Const.F64(bits)       -> asm.movImm(reg, unsignedOf(bits))
+            Const.Data(d)         -> asm.leaSymbol(reg, RODATA_SYMBOL, out.dataOffset(program, d))
+            Const.DataAt(d, off)  -> asm.leaSymbol(reg, RODATA_SYMBOL, out.dataOffset(program, d) + off)
+            Const.VTable(v)       -> asm.leaSymbol(reg, "dovy\$vt\$$v", 0)
+            Const.TypeInfo(t)     -> asm.leaSymbol(reg, "dovy\$ti\$$t", 0)
+            Const.Global(g)       -> asm.leaSymbol(reg, "dovy\$g\$$g", 0)
+            Const.FuncAddr(f)     -> asm.leaSymbol(reg, textOf(program.functions[f].symbol), 0)
+            Const.ForeignAddr(id) -> asm.loadGot(reg, textOf(program.foreigns[id].symbol))
+        }
+    }
+
+    // Whether `o` is a float, as the arguments of an indirect call are
+    // passed.
+    fun operandIsFloat(o: Operand): Bool = match o {
+        Operand.Copy(p) -> isFloat(p.ty)
+        Operand.Addr(_) -> false
+        Operand.Const(c) -> match c {
+            Const.F32(_) -> true
+            Const.F64(_) -> true
+            else         -> false
+        }
+    }
+
+    fun operandBytes(o: Operand): Int = match o {
+        Operand.Copy(p) -> bytesOf(p.ty)
+        Operand.Const(c) -> match c {
+            Const.F32(_) -> 4
+            else         -> 8
+        }
+        else -> 8
+    }
+
+    // ---------------------------------------------------------- failures
+
+    // Go on with the failure in rax: to the handler of the statement, or
+    // out of the function.
+    fun raise() {
+        let h = unwind
+        if h != null {
+            let exn = func.exn ?? fail("a function with handlers has an `exn` local")
+            asm.store(RAX, RBP, slots[exn], 8)
+            asm.jmp(blockLabels[h])
+        } else if func.abi == Abi.C {
+            // Glue the runtime or C calls: a failure cannot go further.
+            asm.mov(RDI, RAX)
+            asm.call("dovy_rt_uncaught")
+            asm.ud2()
+        } else {
+            asm.jmp(exit)
+        }
+    }
+
+    // Raise the failure in rax when it is not null.
+    fun checkFailure() {
+        let ok = asm.newLabel()
+        asm.test(RAX, RAX)
+        asm.jcc(CC_E, ok)
+        raise()
+        asm.bind(ok)
+    }
+
+    // Load the site's data, its length, the frame pointer and this
+    // function's index into the argument registers after the first.
+    fun siteArgs(site: Int) {
+        let len = (program.data[site].byteCount - 1) / 2
+        asm.leaSymbol(RSI, RODATA_SYMBOL, out.dataOffset(program, site))
+        asm.movImm(RDX, len)
+        asm.mov(RCX, RBP)
+        asm.movImm(R8, index)
+    }
+
+    fun trap(kind: TrapKind, site: Int) {
+        asm.movImm(RDI, trapCode(kind))
+        siteArgs(site)
+        asm.call("dovy_rt_trap_value")
+        raise()
+    }
+
+    // Fail with `kind` at `site` when the flags say `cc`.
+    fun checkCc(cc: Int, kind: TrapKind, site: Int) {
+        let ok = asm.newLabel()
+        asm.jcc(if cc % 2 == 0 then cc + 1 else cc - 1, ok)
+        trap(kind, site)
+        asm.bind(ok)
+    }
+
+    fun poll() {
+        let go = asm.newLabel()
+        asm.loadByteSymbol(RAX, "dovy_rt_preempt")
+        asm.test(RAX, RAX)
+        asm.jcc(CC_E, go)
+        asm.call("dovy_rt_preempt_poll")
+        asm.bind(go)
+    }
+
+    // -------------------------------------------------------- statements
+
+    fun stmt(s: Stmt): Result<Unit, String> {
+        match s {
+            Stmt.Assign(dst, rv) -> {
+                if scalarOrAgg(dst.ty) {
+                    rvalue(rv)
+                    storePlace(RAX, dst)
+                } else {
+                    vector(dst, rv)
+                }
+            }
+            Stmt.Copy(dst, src) -> {
+                addrInto(RDI, dst)
+                addrInto(RSI, src)
+                memmove(program.sizeOf(dst.ty))
+            }
+            Stmt.Call(dest, callee, args) -> match callee {
+                Callee.Runtime(symbol) -> {
+                    if symbol == "dovy_rt_preempt_poll" {
+                        poll()
+                    } else {
+                        runtimeCall(symbol, dest, args)
+                    }
+                }
+                Callee.Func(f) -> {
+                    let c = program.functions[f]
+                    var types: List<MTy> = []
+                    for p in c.params {
+                        types.add(c.locals[p])
+                    }
+                    dovyCall(null, textOf(c.symbol), c.ret, types, dest, args)
+                }
+                Callee.Indirect(p) -> {
+                    var types: List<MTy> = []
+                    for a in args {
+                        types.add(if operandIsFloat(a) then (if operandBytes(a) == 4 then MTy.F32 else MTy.F64) else MTy.I64)
+                    }
+                    dovyCall(p, "", if dest != null then dest.ty else null, types, dest, args)
+                }
+                Callee.IndirectC(p) -> {
+                    var types: List<MTy> = []
+                    for a in args {
+                        types.add(if operandIsFloat(a) then (if operandBytes(a) == 4 then MTy.F32 else MTy.F64) else MTy.I64)
+                    }
+                    let floats = passArgs(null, args, types)
+                    asm.movImm(RAX, floats)
+                    loadPlace(R11, p)
+                    asm.callReg(R11)
+                    cResult(dest, if dest != null then dest.ty else null)
+                }
+                Callee.Foreign(id) -> cCallAny(program.foreigns[id], null, dest, args)
+                Callee.ForeignPtr(id, p) -> cCallAny(program.foreigns[id], p, dest, args)
+            }
+        }
+        return Ok(())
+    }
+
+    // Gather `args` (with `first`, the result's address, before them)
+    // into the scratch slots, then into the registers and stack slots the
+    // convention says, by `types`.
+    fun passArgs(first: Place?, args: List<Operand>, types: List<MTy>): Int = passArgsC(first, args, types, [])
+
+    // As `passArgs`, with the narrow integers `signs` marks signed widened
+    // as C widens them; how many SSE registers it used.
+    fun passArgsC(first: Place?, args: List<Operand>, types: List<MTy>, signs: List<Bool>): Int {
+        var k = 0
+        if first != null {
+            addrInto(RAX, first)
+            asm.store(RAX, RBP, scratch, 8)
+            k = 1
+        }
+        for a in args {
+            operand(RAX, a)
+            asm.store(RAX, RBP, scratch + k * 8, 8)
+            k += 1
+        }
+        let regs = argRegs()
+        var ints = 0
+        var floats = 0
+        var stack = 0
+        var j = 0
+        while j < k {
+            let ti = if first != null then j - 1 else j
+            let t = if ti >= 0 and ti < types.count then types[ti] else MTy.I64
+            if isFloat(t) and floats < 8 {
+                asm.load(RAX, RBP, scratch + j * 8, 8)
+                if bytesOf(t) == 8 {
+                    asm.movqToXmm(floats, RAX)
+                } else {
+                    asm.movdToXmm(floats, RAX)
+                }
+                floats += 1
+            } else {
+                let reg = if not isFloat(t) and ints < 6 then regs[ints] else RAX
+                asm.load(reg, RBP, scratch + j * 8, 8)
+                if ti >= 0 and ti < signs.count and bytesOf(t) < 8 {
+                    asm.widen(reg, bytesOf(t) * 8, signs[ti])
+                }
+                if reg == RAX {
+                    asm.store(RAX, RSP, stack, 8)
+                    stack += 8
+                } else {
+                    ints += 1
+                }
+            }
+            j += 1
+        }
+        return floats
+    }
+
+    // A call of a C function: with structs or enums as the System V
+    // plan passes them, or scalars only.
+    fun cCallAny(c: Foreign, through: Place?, dest: Place?, args: List<Operand>) {
+        let r = c.ret
+        let fixed = c.variadic ?? c.params.count
+        var ps: List<MTy> = []
+        var k = 0
+        while k < fixed and k < c.params.count {
+            ps.add(c.params[k].ty)
+            k += 1
+        }
+        let made = match plan(Arch.SysV64, program, ps, if r != null then r.ty else null) {
+            Ok(p)  -> p
+            Err(_) -> Plan([], Ret.None)    // nativeGap keeps those out
+        }
+        if not made.hasStructs() {
+            cCall(c, through, dest, args)
+            return
+        }
+        // Each word to pass, in the scratch slots: an integer (0), an SSE
+        // one (1) or one that goes on the stack (2).
+        var kinds: List<Int> = []
+        if isSret(made.ret) {
+            let d = dest
+            if d != null {
+                addrInto(RAX, d)
+            } else {
+                asm.lea(RAX, RBP, vecTemp)
+            }
+            asm.store(RAX, RBP, scratch, 8)
+            kinds.add(0)
+        }
+        var i = 0
+        while i < args.count {
+            let pass = if i < made.params.count then made.params[i] else Pass.Scalar
+            let t = if i < c.params.count then c.params[i].ty else (if operandIsFloat(args[i]) then MTy.F64 else MTy.I64)
+            let signed = i < c.params.count and c.params[i].signed
+            let at = scratch + kinds.count * 8
+            match pass {
+                Pass.Scalar -> {
+                    operand(RAX, args[i])
+                    if not isFloat(t) and bytesOf(t) < 8 {
+                        asm.widen(RAX, bytesOf(t) * 8, signed)
+                    }
+                    asm.store(RAX, RBP, at, 8)
+                    kinds.add(if isFloat(t) then 1 else 0)
+                }
+                Pass.Enum(et, es) -> {
+                    structAddr(RAX, args[i])
+                    asm.load(RAX, RAX, 0, bytesOf(et))
+                    if bytesOf(et) < 8 {
+                        asm.widen(RAX, bytesOf(et) * 8, es)
+                    }
+                    asm.store(RAX, RBP, at, 8)
+                    kinds.add(0)
+                }
+                Pass.Parts(skip, parts) -> {
+                    for sk in skip {
+                        asm.movImm(RAX, 0)
+                        asm.store(RAX, RBP, scratch + kinds.count * 8, 8)
+                        kinds.add(if isFloat(sk) then 1 else 0)
+                    }
+                    copyIn(args[i], program.sizeOf(t))
+                    for part in parts {
+                        asm.load(RAX, RBP, vecTemp + part.offset, 8)
+                        asm.store(RAX, RBP, scratch + kinds.count * 8, 8)
+                        kinds.add(if isFloat(part.ty) then 1 else 0)
+                    }
+                }
+                Pass.Stack(size) -> {
+                    copyIn(args[i], program.sizeOf(t))
+                    var off = 0
+                    while off < size {
+                        asm.load(RAX, RBP, vecTemp + off, 8)
+                        asm.store(RAX, RBP, scratch + kinds.count * 8, 8)
+                        kinds.add(2)
+                        off += 8
+                    }
+                }
+                Pass.Ref -> {}    // never on System V
+            }
+            i += 1
+        }
+        let regs = argRegs()
+        var ints = 0
+        var floats = 0
+        var stack = 0
+        var j = 0
+        while j < kinds.count {
+            let kind = kinds[j]
+            asm.load(RAX, RBP, scratch + j * 8, 8)
+            if kind == 1 and floats < 8 {
+                asm.movqToXmm(floats, RAX)
+                floats += 1
+            } else if kind == 0 and ints < 6 {
+                asm.mov(regs[ints], RAX)
+                ints += 1
+            } else {
+                asm.store(RAX, RSP, stack, 8)
+                stack += 8
+            }
+            j += 1
+        }
+        asm.movImm(RAX, floats)
+        if through != null {
+            loadPlace(R11, through)
+            asm.callReg(R11)
+        } else {
+            asm.call(textOf(c.symbol))
+        }
+        if dest == null {
+            return
+        }
+        let d = dest
+        match made.ret {
+            Ret.Scalar -> cResult(dest, if r != null then r.ty else null)
+            Ret.Enum(et, _) -> storePlace(RAX, d.field(0, et))
+            Ret.Parts(parts) -> {
+                // The parts into the scratch slots, then the struct's bytes
+                // into the destination.
+                var nInt = 0
+                var nSse = 0
+                var q = 0
+                for part in parts {
+                    if isFloat(part.ty) {
+                        asm.movqFromXmm(RCX, nSse)
+                        nSse += 1
+                    } else {
+                        asm.mov(RCX, if nInt == 0 then RAX else RDX)
+                        nInt += 1
+                    }
+                    asm.store(RCX, RBP, vecTemp + part.offset, 8)
+                    q += 1
+                }
+                addrInto(RDI, d)
+                asm.lea(RSI, RBP, vecTemp)
+                memmove(program.sizeOf(d.ty))
+            }
+            else -> {}
+        }
+    }
+
+    // The address of a struct operand: its place, or what it points to.
+    fun structAddr(reg: Int, o: Operand) {
+        match o {
+            Operand.Copy(p) -> if isAggTy(p.ty) then addrInto(reg, p) else loadPlace(reg, p)
+            else            -> operand(reg, o)
+        }
+    }
+
+    // The struct an operand points to, copied to the frame's struct slot.
+    fun copyIn(o: Operand, size: Int) {
+        structAddr(RSI, o)
+        asm.lea(RDI, RBP, vecTemp)
+        memmove(size)
+    }
+
+    // A call of a C function with scalars, directly or through `through`.
+    fun cCall(c: Foreign, through: Place?, dest: Place?, args: List<Operand>) {
+        var types: List<MTy> = []
+        var signs: List<Bool> = []
+        for p in c.params {
+            types.add(p.ty)
+            signs.add(p.signed)
+        }
+        // The variable arguments of a variadic function are as the
+        // operands are, already promoted.
+        var i = types.count
+        while i < args.count {
+            types.add(if operandIsFloat(args[i]) then MTy.F64 else MTy.I64)
+            signs.add(false)
+            i += 1
+        }
+        let floats = passArgsC(null, args, types, signs)
+        // A variadic function reads how many SSE registers hold arguments.
+        asm.movImm(RAX, floats)
+        if through != null {
+            loadPlace(R11, through)
+            asm.callReg(R11)
+        } else {
+            asm.call(textOf(c.symbol))
+        }
+        let r = c.ret
+        cResult(dest, if r != null then r.ty else null)
+    }
+
+    // Store what a C call gave, of type `t`, into `dest`.
+    fun cResult(dest: Place?, t: MTy?) {
+        if dest == null or t == null {
+            return
+        }
+        if isFloat(t) {
+            fromXmm(RAX, 0, bytesOf(t) == 8)
+        }
+        storePlace(RAX, dest)
+    }
+
+    // A call of a Dovy function, by symbol or through `through`: the
+    // failure comes back in rax, then the result in rdx or xmm0.
+    fun dovyCall(through: Place?, symbol: String, ret: MTy?, types: List<MTy>, dest: Place?, args: List<Operand>) {
+        let sret = ret != null and isAggTy(ret)
+        passArgs(if sret then dest else null, args, types)
+        if through != null {
+            loadPlace(R11, through)
+            asm.callReg(R11)
+        } else {
+            asm.call(symbol)
+        }
+        if ret != null and not sret {
+            if isFloat(ret) {
+                if bytesOf(ret) == 8 {
+                    asm.movqFromXmm(RDX, 0)
+                } else {
+                    asm.movdFromXmm(RDX, 0)
+                }
+            }
+            // Kept across the check, which leaves rdx alone.
+            asm.store(RDX, RBP, scratch, 8)
+            checkFailure()
+            if dest != null {
+                asm.load(RAX, RBP, scratch, 8)
+                storePlace(RAX, dest)
+            }
+        } else {
+            checkFailure()
+        }
+    }
+
+    fun runtimeCall(symbol: String, dest: Place?, args: List<Operand>) {
+        let sig = runtimeSignature(symbol) ?? fail("`$symbol` is not a function of the runtime")
+        var used: List<Operand> = []
+        var i = 0
+        for a in args {
+            if i < sig.params.count {
+                used.add(a)
+            }
+            i += 1
+        }
+        if symbol == "dovy_rt_rethrow" {
+            operand(RAX, used[0])
+            raise()
+            return
+        }
+        passArgs(null, used, sig.params)
+        if runtimeRaises(symbol) {
+            // The functions that park give a failure, or null.
+            asm.call("${symbol}_value")
+            checkFailure()
+            return
+        }
+        asm.call(symbol)
+        let r = sig.ret
+        if r != null and dest != null {
+            if isFloat(r) {
+                if bytesOf(r) == 8 {
+                    asm.movqFromXmm(RAX, 0)
+                } else {
+                    asm.movdFromXmm(RAX, 0)
+                }
+            }
+            storePlace(RAX, dest)
+        }
+    }
+
+    // ---------------------------------------------------------- values
+
+    // The value of `rv` into rax.
+    fun rvalue(rv: Rvalue) {
+        match rv {
+            Rvalue.Use(o) -> operand(RAX, o)
+            Rvalue.Bin(op, num, a, b, site) -> {
+                operand(RAX, a)
+                asm.store(RAX, RBP, scratch, 8)
+                operand(RCX, b)
+                asm.load(RAX, RBP, scratch, 8)
+                binary(op, num, site)
+            }
+            Rvalue.Un(op, num, a, site) -> {
+                operand(RAX, a)
+                unary(op, num, site)
+            }
+            Rvalue.Offset(a, b, scale) -> {
+                operand(RAX, a)
+                asm.store(RAX, RBP, scratch, 8)
+                operand(RCX, b)
+                asm.movImm(RDX, scale)
+                asm.imul(RCX, RDX)
+                asm.load(RAX, RBP, scratch, 8)
+                asm.add(RAX, RCX)
+            }
+            Rvalue.Cast(from, to, v, site) -> {
+                operand(RAX, v)
+                cast(from, to, site)
+            }
+            Rvalue.Fma(num, a, b, c) -> {
+                operand(RAX, a)
+                asm.store(RAX, RBP, scratch, 8)
+                operand(RAX, b)
+                asm.store(RAX, RBP, scratch + 8, 8)
+                operand(RAX, c)
+                asm.store(RAX, RBP, scratch + 16, 8)
+                fma(isF64(num))
+            }
+            else -> asm.ud2()
+        }
+    }
+
+    fun isF64(num: Num): Bool = match num {
+        Num.Float(bits) -> bits == 64
+        else            -> true
+    }
+
+    // rax = scratch[0] * scratch[1] + scratch[2], rounded once, through
+    // the C library's `fma`.
+    fun fma(double: Bool) {
+        var k = 0
+        while k < 3 {
+            asm.load(RAX, RBP, scratch + k * 8, 8)
+            toXmm(k, RAX, double)
+            k += 1
+        }
+        asm.call(if double then "fma" else "fmaf")
+        fromXmm(RAX, 0, double)
+    }
+
+    // A vector assignment, lane by lane: each lane computed into the
+    // frame's vector slot, then all of them stored.
+    fun vector(dst: Place, rv: Rvalue) {
+        let (lt, n) = laneOf(dst.ty)
+        let ls = bytesOf(lt)
+        var i = 0
+        while i < n {
+            let at = i * ls
+            let lane = { o: Operand -> laneOperand(o, at, lt) }
+            match rv {
+                Rvalue.Use(o) -> operand(RAX, lane(o))
+                Rvalue.Splat(o) -> operand(RAX, o)
+                Rvalue.Bin(op, num, a, b, site) -> {
+                    operand(RAX, lane(a))
+                    asm.store(RAX, RBP, scratch, 8)
+                    operand(RCX, lane(b))
+                    asm.load(RAX, RBP, scratch, 8)
+                    binary(op, num, site)
+                }
+                Rvalue.Un(op, num, a, site) -> {
+                    operand(RAX, lane(a))
+                    unary(op, num, site)
+                }
+                Rvalue.Fma(num, a, b, c) -> {
+                    operand(RAX, lane(a))
+                    asm.store(RAX, RBP, scratch, 8)
+                    operand(RAX, lane(b))
+                    asm.store(RAX, RBP, scratch + 8, 8)
+                    operand(RAX, lane(c))
+                    asm.store(RAX, RBP, scratch + 16, 8)
+                    fma(isF64(num))
+                }
+                else -> asm.ud2()
+            }
+            asm.store(RAX, RBP, vecTemp + at, ls)
+            i += 1
+        }
+        i = 0
+        while i < n {
+            asm.load(RAX, RBP, vecTemp + i * ls, ls)
+            storePlace(RAX, dst.field(i * ls, lt))
+            i += 1
+        }
+    }
+
+    // Lane `at` (in bytes) of a vector operand, of type `lt`.
+    fun laneOperand(o: Operand, at: Int, lt: MTy): Operand = match o {
+        Operand.Copy(p) -> Operand.Copy(p.field(at, lt))
+        else            -> o
+    }
+
+    fun toXmm(xmm: Int, reg: Int, double: Bool) {
+        if double {
+            asm.movqToXmm(xmm, reg)
+        } else {
+            asm.movdToXmm(xmm, reg)
+        }
+    }
+
+    fun fromXmm(reg: Int, xmm: Int, double: Bool) {
+        if double {
+            asm.movqFromXmm(reg, xmm)
+        } else {
+            asm.movdFromXmm(reg, xmm)
+        }
+    }
+
+    // rax = rax op rcx.
+    fun binary(op: BinOp, num: Num, site: Int) {
+        match num {
+            Num.Float(bits) -> {
+                let double = bits == 64
+                toXmm(0, RAX, double)
+                toXmm(1, RCX, double)
+                if op == BinOp.Add or op == BinOp.Sub or op == BinOp.Mul or op == BinOp.Div {
+                    let code = if op == BinOp.Add then 88 else if op == BinOp.Sub then 92 else if op == BinOp.Mul then 89 else 94
+                    asm.sse(code, 0, 1, double)
+                    fromXmm(RAX, 0, double)
+                    return
+                }
+                if op == BinOp.Eq {
+                    asm.ucomis(0, 1, double)
+                    asm.setcc(CC_E, RAX)
+                    asm.setcc(CC_NP, RCX)
+                    asm.andReg(RAX, RCX)
+                } else if op == BinOp.Ne {
+                    asm.ucomis(0, 1, double)
+                    asm.setcc(CC_NE, RAX)
+                    asm.setcc(CC_P, RCX)
+                    asm.orReg(RAX, RCX)
+                } else if op == BinOp.Gt {
+                    asm.ucomis(0, 1, double)
+                    asm.setcc(CC_A, RAX)
+                } else if op == BinOp.Ge {
+                    asm.ucomis(0, 1, double)
+                    asm.setcc(CC_AE, RAX)
+                } else if op == BinOp.Lt {
+                    asm.ucomis(1, 0, double)
+                    asm.setcc(CC_A, RAX)
+                } else {
+                    asm.ucomis(1, 0, double)
+                    asm.setcc(CC_AE, RAX)
+                }
+            }
+            Num.Int(bits, signed) -> integer(op, bits, signed, site)
+            Num.Half(_) -> asm.ud2()
+        }
+    }
+
+    // The result in rax is out of the range of `bits` bits: fail.
+    fun rangeCheck(bits: Int, signed: Bool, site: Int) {
+        asm.mov(RDX, RAX)
+        asm.widen(RDX, bits, signed)
+        asm.cmp(RAX, RDX)
+        checkCc(CC_NE, TrapKind.Overflow, site)
+    }
+
+    fun integer(op: BinOp, bits: Int, signed: Bool, site: Int) {
+        let wide = bits >= 64
+        // Both operands as wide values of their sign.
+        asm.widen(RAX, bits, signed)
+        asm.widen(RCX, bits, signed)
+        if op == BinOp.Add or op == BinOp.Sub or op == BinOp.Mul {
+            if op == BinOp.Add {
+                asm.add(RAX, RCX)
+            } else if op == BinOp.Sub {
+                asm.sub(RAX, RCX)
+            } else if signed or not wide {
+                asm.imul(RAX, RCX)
+            } else {
+                asm.mulRax(RCX)
+            }
+            if wide {
+                checkCc(if signed or op == BinOp.Mul then CC_O else CC_B, TrapKind.Overflow, site)
+            } else {
+                rangeCheck(bits, signed, site)
+            }
+            return
+        }
+        if op == BinOp.AddWrap {
+            asm.add(RAX, RCX)
+            return
+        }
+        if op == BinOp.SubWrap {
+            asm.sub(RAX, RCX)
+            return
+        }
+        if op == BinOp.MulWrap {
+            asm.imul(RAX, RCX)
+            return
+        }
+        if op == BinOp.And {
+            asm.andReg(RAX, RCX)
+            return
+        }
+        if op == BinOp.Or {
+            asm.orReg(RAX, RCX)
+            return
+        }
+        if op == BinOp.Xor {
+            asm.xorReg(RAX, RCX)
+            return
+        }
+        if op == BinOp.Div or op == BinOp.Rem {
+            asm.test(RCX, RCX)
+            checkCc(CC_E, TrapKind.DivideByZero, site)
+            if not signed {
+                asm.movImm(RDX, 0)
+                asm.div(RCX)
+            } else {
+                let go = asm.newLabel()
+                asm.movImm(RDX, -1)
+                asm.cmp(RCX, RDX)
+                asm.jcc(CC_NE, go)
+                if op == BinOp.Div {
+                    // The most negative value over -1 does not fit.
+                    asm.movImm(RDX, intMin(bits))
+                    asm.cmp(RAX, RDX)
+                    checkCc(CC_E, TrapKind.Overflow, site)
+                } else {
+                    // `x % -1` is 0, as `x % 1`.
+                    asm.movImm(RCX, 1)
+                }
+                asm.bind(go)
+                asm.cqo()
+                asm.idiv(RCX)
+            }
+            if op == BinOp.Rem {
+                asm.mov(RAX, RDX)
+            }
+            return
+        }
+        if op == BinOp.Shl or op == BinOp.Shr {
+            // The count, as an unsigned value of the type.
+            asm.widen(RCX, bits, false)
+            asm.cmpImm(RCX, bits)
+            checkCc(CC_AE, TrapKind.ShiftOutOfRange, site)
+            if op == BinOp.Shl {
+                asm.shlCl(RAX)
+            } else if signed {
+                asm.sarCl(RAX)
+            } else {
+                asm.shrCl(RAX)
+            }
+            return
+        }
+        asm.cmp(RAX, RCX)
+        let cc = match op {
+            BinOp.Eq -> CC_E
+            BinOp.Ne -> CC_NE
+            BinOp.Lt -> if signed then CC_L else CC_B
+            BinOp.Le -> if signed then CC_LE else CC_BE
+            BinOp.Gt -> if signed then CC_G else CC_A
+            else     -> if signed then CC_GE else CC_AE
+        }
+        asm.setcc(cc, RAX)
+    }
+
+    fun unary(op: UnOp, num: Num, site: Int) {
+        match num {
+            Num.Float(bits) -> {
+                let double = bits == 64
+                if op == UnOp.Neg {
+                    asm.movImm(RCX, if double then intMin(64) else 2147483648)
+                    asm.xorReg(RAX, RCX)
+                } else if op == UnOp.Not {
+                    asm.notReg(RAX)
+                    if not double {
+                        asm.widen(RAX, 32, false)
+                    }
+                } else {
+                    toXmm(0, RAX, double)
+                    asm.sse(81, 0, 0, double)
+                    fromXmm(RAX, 0, double)
+                }
+            }
+            Num.Int(bits, signed) -> {
+                if op == UnOp.Neg {
+                    if signed {
+                        asm.widen(RAX, bits, true)
+                        asm.movImm(RCX, intMin(bits))
+                        asm.cmp(RAX, RCX)
+                        checkCc(CC_E, TrapKind.Overflow, site)
+                    }
+                    asm.neg(RAX)
+                } else {
+                    asm.notReg(RAX)
+                }
+            }
+            Num.Half(_) -> asm.ud2()
+        }
+    }
+
+    // Fail with a lossy conversion when `rax` is above `limit` (as signed
+    // or unsigned numbers) or, with `below`, below it.
+    fun limitCheck(limit: Int, below: Bool, signed: Bool, site: Int) {
+        asm.movImm(RCX, limit)
+        asm.cmp(RAX, RCX)
+        let cc = if below then (if signed then CC_L else CC_B) else (if signed then CC_G else CC_A)
+        checkCc(cc, TrapKind.LossyConversion, site)
+    }
+
+    // rax converted from `from` to `to`.
+    fun cast(from: Num, to: Num, site: Int) {
+        let lossy = TrapKind.LossyConversion
+        match from {
+            Num.Int(fb, fs) -> match to {
+                Num.Int(tb, ts) -> {
+                    asm.widen(RAX, fb, fs)
+                    if fs {
+                        let tmin = if ts then intMin(tb) else 0
+                        if tmin > intMin(fb) {
+                            limitCheck(tmin, true, true, site)
+                        }
+                        if maxBelow(tb, ts, fb, fs) {
+                            limitCheck(intMax(tb, ts), false, true, site)
+                        }
+                    } else if maxBelow(tb, ts, fb, fs) {
+                        limitCheck(intMax(tb, ts), false, false, site)
+                    }
+                }
+                Num.Float(tbits) -> {
+                    let double = tbits == 64
+                    asm.widen(RAX, fb, fs)
+                    if fs or fb < 64 {
+                        asm.cvtsi2f(0, RAX, double)
+                    } else {
+                        // An unsigned 64-bit value: halved (keeping the
+                        // lowest bit for rounding) when the top bit is set.
+                        let small = asm.newLabel()
+                        let done = asm.newLabel()
+                        asm.test(RAX, RAX)
+                        asm.jcc(CC_GE, small)
+                        asm.mov(RCX, RAX)
+                        asm.movImm(RDX, 1)
+                        asm.andReg(RDX, RAX)
+                        asm.shrOne(RCX)
+                        asm.orReg(RCX, RDX)
+                        asm.cvtsi2f(0, RCX, double)
+                        asm.sse(88, 0, 0, double)
+                        asm.jmp(done)
+                        asm.bind(small)
+                        asm.cvtsi2f(0, RAX, double)
+                        asm.bind(done)
+                    }
+                    fromXmm(RAX, 0, double)
+                }
+                Num.Half(_) -> asm.ud2()
+            }
+            Num.Float(fb) -> match to {
+                Num.Int(bits, signed) -> {
+                    // As a double in xmm0.
+                    toXmm(0, RAX, fb == 64)
+                    if fb == 32 {
+                        asm.cvtFloat(0, 0, true)
+                    }
+                    let lo = if signed then powerBits(bits - 1) | intMin(64) else 0
+                    let hi = if signed then powerBits(bits - 1) else powerBits(bits)
+                    asm.movImm(RCX, lo)
+                    asm.movqToXmm(1, RCX)
+                    asm.ucomis(0, 1, true)
+                    // Below the range, or not a number.
+                    checkCc(CC_B, lossy, site)
+                    asm.movImm(RCX, hi)
+                    asm.movqToXmm(1, RCX)
+                    asm.ucomis(0, 1, true)
+                    checkCc(CC_AE, lossy, site)
+                    if not signed and bits >= 64 {
+                        // At 2^63 and above, convert what is above 2^63.
+                        let small = asm.newLabel()
+                        let done = asm.newLabel()
+                        asm.movImm(RCX, powerBits(63))
+                        asm.movqToXmm(1, RCX)
+                        asm.ucomis(0, 1, true)
+                        asm.jcc(CC_B, small)
+                        asm.sse(92, 0, 1, true)
+                        asm.cvttf2si(RAX, 0, true)
+                        fracCheck(site)
+                        asm.movImm(RCX, intMin(64))
+                        asm.xorReg(RAX, RCX)
+                        asm.jmp(done)
+                        asm.bind(small)
+                        asm.cvttf2si(RAX, 0, true)
+                        fracCheck(site)
+                        asm.bind(done)
+                    } else {
+                        asm.cvttf2si(RAX, 0, true)
+                        fracCheck(site)
+                    }
+                }
+                Num.Float(tbits) -> {
+                    if fb == 32 and tbits == 64 {
+                        toXmm(0, RAX, false)
+                        asm.cvtFloat(0, 0, true)
+                        fromXmm(RAX, 0, true)
+                    } else if fb == 64 and tbits == 32 {
+                        // Rounds to the nearest `f32`; fails only when it is
+                        // too large.
+                        asm.store(RAX, RBP, scratch + 8, 8)
+                        toXmm(0, RAX, true)
+                        asm.cvtFloat(0, 0, false)
+                        fromXmm(RAX, 0, false)
+                        asm.store(RAX, RBP, scratch + 16, 8)
+                        let ok = asm.newLabel()
+                        asm.movImm(RCX, 2147483647)
+                        asm.andReg(RAX, RCX)
+                        asm.movImm(RCX, 2139095040)
+                        asm.cmp(RAX, RCX)
+                        asm.jcc(CC_NE, ok)
+                        asm.load(RAX, RBP, scratch + 8, 8)
+                        asm.movImm(RCX, 9223372036854775807)
+                        asm.andReg(RAX, RCX)
+                        asm.movImm(RCX, 9218868437227405312)
+                        asm.cmp(RAX, RCX)
+                        checkCc(CC_B, lossy, site)
+                        asm.bind(ok)
+                        asm.load(RAX, RBP, scratch + 16, 8)
+                    }
+                }
+                Num.Half(_) -> asm.ud2()
+            }
+            Num.Half(_) -> asm.ud2()
+        }
+    }
+
+    // The integer in rax, converted back, is not the double in xmm0 (a
+    // fraction, or not a number): fail.
+    fun fracCheck(site: Int) {
+        asm.cvtsi2f(1, RAX, true)
+        asm.ucomis(0, 1, true)
+        checkCc(CC_NE, TrapKind.LossyConversion, site)
+        checkCc(CC_P, TrapKind.LossyConversion, site)
+    }
+
+    // --------------------------------------------------------- terminators
+
+    fun term(t: Terminator) {
+        match t {
+            Terminator.Goto(b) -> asm.jmp(blockLabels[b])
+            Terminator.Branch(cond, yes, no) -> {
+                operand(RAX, cond)
+                asm.widen(RAX, 8, false)
+                asm.test(RAX, RAX)
+                asm.jcc(CC_NE, blockLabels[yes])
+                asm.jmp(blockLabels[no])
+            }
+            Terminator.Return -> ret()
+            Terminator.Fail(message, site) -> {
+                operand(RAX, message)
+                asm.mov(RDI, RAX)
+                siteArgs(site)
+                asm.call("dovy_rt_fail_value")
+                raise()
+            }
+            Terminator.Trap(kind, site) -> trap(kind, site)
+            Terminator.Unreachable -> asm.ud2()
+        }
+    }
+
+    fun ret() {
+        let r = func.ret
+        let rl = func.retLocal
+        if func.abi == Abi.C {
+            // The value alone, in rax or xmm0, widened as the export says.
+            if r != null and rl != null {
+                let made = cPlan()
+                var plain = false
+                match made.ret {
+                    Ret.Sret -> {
+                        asm.load(RDI, RBP, sretSlot, 8)
+                        asm.lea(RSI, RBP, slots[rl])
+                        memmove(program.sizeOf(r))
+                        asm.load(RAX, RBP, sretSlot, 8)
+                    }
+                    Ret.Parts(parts) -> {
+                        var nInt = 0
+                        var nSse = 0
+                        for part in parts {
+                            if isFloat(part.ty) {
+                                asm.load(RCX, RBP, slots[rl] + part.offset, 8)
+                                asm.movqToXmm(nSse, RCX)
+                                nSse += 1
+                            } else {
+                                asm.load(if nInt == 0 then RAX else RDX, RBP, slots[rl] + part.offset, 8)
+                                nInt += 1
+                            }
+                        }
+                    }
+                    Ret.Enum(et, es) -> {
+                        asm.load(RAX, RBP, slots[rl], bytesOf(et))
+                        if bytesOf(et) < 4 {
+                            asm.widen(RAX, bytesOf(et) * 8, es)
+                        }
+                    }
+                    else -> { plain = true }
+                }
+                if not plain {
+                    asm.jmp(exit)
+                    return
+                }
+                if isAggTy(r) {
+                    asm.load(RDI, RBP, sretSlot, 8)
+                    asm.lea(RSI, RBP, slots[rl])
+                    memmove(program.sizeOf(r))
+                } else {
+                    asm.load(RAX, RBP, slots[rl], bytesOf(r))
+                    if isFloat(r) {
+                        toXmm(0, RAX, bytesOf(r) == 8)
+                    }
+                    let e = exportOf(program, index)
+                    if e != null and e.retSigned >= 0 and bytesOf(r) < 4 {
+                        asm.widen(RAX, bytesOf(r) * 8, e.retSigned == 1)
+                    }
+                }
+            }
+            asm.jmp(exit)
+            return
+        }
+        if r != null and rl != null {
+            if isAggTy(r) {
+                asm.load(RDI, RBP, sretSlot, 8)
+                asm.lea(RSI, RBP, slots[rl])
+                memmove(program.sizeOf(r))
+            } else {
+                asm.load(RDX, RBP, slots[rl], bytesOf(r))
+                if isFloat(r) {
+                    toXmm(0, RDX, bytesOf(r) == 8)
+                }
+            }
+        }
+        asm.movImm(RAX, 0)
+        asm.jmp(exit)
+    }
+}
