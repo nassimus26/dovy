@@ -28,6 +28,7 @@ internal class SqlOut {
     internal var text = StringBuilder()
     internal var params: List<Int> = []
     internal var whyAt = -1
+    internal var whyEnd = -1
     internal var why = ""
 }
 
@@ -109,7 +110,7 @@ extend BodyCk {
         let rowAdt = types.adtOf(target.row)
         let table = if rowAdt >= 0 then self.sqlTable(rowAdt) ?? "" else ""
         if not self.sqlify(b, [SqlRow(rowLocal, table)], first, out) {
-            error(out.whyAt, out.why, help = "a typed query's lambda holds fields, comparisons, `and`, `or`, `not`, arithmetic, `contains`, `startsWith`, `endsWith`, `lower`, `upper`, `in` and values from outside it")
+            error(out.whyAt, out.why, out.whyEnd, help = "a typed query's lambda holds fields, comparisons, `and`, `or`, `not`, arithmetic, `contains`, `startsWith`, `endsWith`, `lower`, `upper`, `in` and values from outside it")
             return errorExpr(start, end)
         }
         return self.sqlValue(target, out, start, end)
@@ -257,8 +258,9 @@ extend BodyCk {
         return null
     }
 
-    internal fun noSql(out: SqlOut, at: Int, why: String): Bool {
+    internal fun noSql(out: SqlOut, at: Int, why: String, end: Int = -1): Bool {
         out.whyAt = at
+        out.whyEnd = end
         out.why = why
         return false
     }
@@ -368,7 +370,7 @@ extend BodyCk {
         let c = self.sqlColumn(e, rows)
         if c != null {
             if show(ty(e)).startsWith("Rel<") {
-                return self.noSql(out, at, "`$c` is a relation, which a typed query cannot read yet")
+                return self.noSql(out, at, "`$c` is a relation, which a typed query cannot read yet", x.end)
             }
             out.text.append(c)
             return true
@@ -383,7 +385,7 @@ extend BodyCk {
         if k == E_LOCAL {
             for r in rows {
                 if r.local == x.a {
-                    return self.noSql(out, at, "a typed query compares the row's fields, not the row")
+                    return self.noSql(out, at, "a typed query compares the row's fields, not the row", x.end)
                 }
             }
         }
@@ -440,7 +442,7 @@ extend BodyCk {
             } else if op == B_REM {
                 textOp = "%"
             } else {
-                return self.noSql(out, at, "this operator has no SQL in a typed query")
+                return self.noSql(out, at, "this operator has no SQL in a typed query", x.end)
             }
             out.text.append("(")
             if not self.sqlify(x.a, rows, first, out) {
@@ -509,24 +511,24 @@ extend BodyCk {
                 out.text.append(")")
                 return true
             }
-            return self.noSql(out, at, "`$full` cannot be called inside a typed query: the database runs the query, and has no `$name`")
+            return self.noSql(out, at, "`$full` cannot be called inside a typed query: the database runs the query, and has no `$name`", x.end)
         }
         if k == E_FIELD {
-            return self.noSql(out, at, "this field is not a column of the row: a typed query reads the row's fields and the fields of its `@Embedded` values")
+            return self.noSql(out, at, "this field is not a column of the row: a typed query reads the row's fields and the fields of its `@Embedded` values", x.end)
         }
-        return self.noSql(out, at, "this has no SQL in a typed query")
+        return self.noSql(out, at, "this has no SQL in a typed query", x.end)
     }
 
     // `sql.pattern(a, before, after)`: the text of `a` as a `like`
     // pattern; -1 when there is none.
     internal fun sqlPattern(a: Int, before: Bool, after: Bool, at: Int, end: Int, out: SqlOut): Int {
         if self.sqlPackage() < 0 {
-            self.noSql(out, at, "import `sql`")
+            self.noSql(out, at, "import `sql`", end)
             return -1
         }
         let f = ck.cx.pkgItem("std.sql", "pattern")
         if f == null or f.kind != ITEM_FUNC {
-            self.noSql(out, at, "the `sql` package has no `pattern`")
+            self.noSql(out, at, "the `sql` package has no `pattern`", end)
             return -1
         }
         let b = alloc(E_LIT, BOOL, at, end)

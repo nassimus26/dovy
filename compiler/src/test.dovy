@@ -136,7 +136,10 @@ internal fun testCommand(args: List<String>): Int {
     match runTests(request) {
         Ok(status) -> return status
         Err(e) -> {
-            printError("error: $e")
+            // "" for errors already reported.
+            if e != "" {
+                printError("error: $e")
+            }
             return 1
         }
     }
@@ -195,6 +198,7 @@ fun runTests(args: TestRequest): Result<Int, String> {
     let selected = selectTests(tests, unit, args)
     var ignored: List<Int> = []
     var toRun: List<Int> = []
+    var i = 0
     for k in selected {
         if tests[k].ignore != null and (args.filter ?? "\u{0}") != tests[k].name {
             ignored.add(k)
@@ -203,9 +207,32 @@ fun runTests(args: TestRequest): Result<Int, String> {
         }
     }
 
+    // The program alone: test code must not be needed to compile it.
+    let allFiles = unit.files
+    let allScopes = unit.fileScope
+    var keepFiles: List<SourceFile> = []
+    var keepScopes: List<Int> = []
+    i = 0
+    while i < allFiles.count {
+        if not testFiles[i] {
+            keepFiles.add(allFiles[i])
+            if i < allScopes.count {
+                keepScopes.add(allScopes[i])
+            }
+        }
+        i += 1
+    }
+    unit.files = keepFiles
+    unit.fileScope = keepScopes
+    let alone = checkProgram(request, unit)
+    unit.files = allFiles
+    unit.fileScope = allScopes
+    alone?
+    times.mark("check the program")
+
     // The files measured: the project's own, outside its tests.
     var own: List<Int> = []
-    var i = 0
+    i = 0
     while i < unit.files.count {
         if not testFiles[i] and not unit.files[i].generated and isUnder(unit.files[i].path, root) {
             own.add(i)

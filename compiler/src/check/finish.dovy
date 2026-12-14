@@ -173,7 +173,7 @@ fun insideComptime(body: Body, start: Int, end: Int): Bool {
 }
 
 // A statically known call of one function from another, and where.
-value CallEdge(to: Int, start: Int)
+value CallEdge(to: Int, start: Int, end: Int = -1)
 
 // Initialization cycles (chapter 12.2): a top-level value whose
 // initializer needs that same value, directly or through other values and
@@ -195,7 +195,7 @@ fun initCycles(ck: Checker): List<BodyError> {
                     continue
                 }
                 if not hasEdge(calls, e.a) {
-                    calls.add(CallEdge(e.a, e.start))
+                    calls.add(CallEdge(e.a, e.start, e.end))
                 }
                 // Omitted arguments run their parameters' defaults.
                 for d in e.more {
@@ -203,7 +203,7 @@ fun initCycles(ck: Checker): List<BodyError> {
                     if d >= 0 and d < params.count {
                         let def = params[d].fallback
                         if def >= 0 and not hasEdge(calls, def) {
-                            calls.add(CallEdge(def, e.start))
+                            calls.add(CallEdge(def, e.start, e.end))
                         }
                     }
                 }
@@ -281,13 +281,15 @@ fun initCycles(ck: Checker): List<BodyError> {
         }
         var file = cx.source(start).file
         var at = declStart(cx, start)
+        var atEnd = -1
         for edge in edges[start] {
             if edge.to == path[1] {
                 at = edge.start
+                atEnd = edge.end
                 break
             }
         }
-        out.add(BodyError(file, at, "`${program.funcs[start].name}` needs its own value to be computed: ${text.build()}", help = "a top-level value cannot depend on itself; compute one of them from a literal, or pass the value as a parameter"))
+        out.add(BodyError(file, at, "`${program.funcs[start].name}` needs its own value to be computed: ${text.build()}", end = atEnd, help = "a top-level value cannot depend on itself; compute one of them from a literal, or pass the value as a parameter"))
         start += 1
     }
     return out

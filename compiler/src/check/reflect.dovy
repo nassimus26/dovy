@@ -528,7 +528,7 @@ extend BodyCk {
         if found != null and found.kind == ITEM_ANNOTATION {
             annId = found.id
         } else {
-            error(start, "`$name` is not an annotation")
+            error(start, "`$name` is not an annotation", tree.ends[call])
         }
         return true
     }
@@ -1618,7 +1618,7 @@ extend BodyCk {
             return null
         }
         if not fits(cty, t) {
-            error(at, "the constant `$name` is ${articled(show(cty))}, but the value matched is ${articled(show(t))}")
+            error(at, "the constant `$name` is ${articled(show(cty))}, but the value matched is ${articled(show(t))}", at + name.byteCount)
             return null
         }
         let cb = ck.bodies[f] ?? return null
@@ -1657,7 +1657,7 @@ extend BodyCk {
         if k == V_STR {
             return strLit(v.text)
         }
-        error(at, "the constant `$name` is not a number, character, `Bool` or string, so it cannot be a pattern", help = "match on its fields, or compare in a guard: `x if x == $name ->`")
+        error(at, "the constant `$name` is not a number, character, `Bool` or string, so it cannot be a pattern", at + name.byteCount, help = "match on its fields, or compare in a guard: `x if x == $name ->`")
         return null
     }
 }
