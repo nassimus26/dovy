@@ -844,9 +844,10 @@ pub fn run_foreign(entry: extern "C" fn(*mut u8), arg: *mut u8) {
         valgrind_stack(stack, stack.add(STACK_SIZE));
         make_ready(f);
         while !core::ptr::read_volatile(&raw const visit.done) {
+            signal_now();
             stats::releasing();
             sys::cond_wait(cond, LOCK, None);
-            stats::acquired();
+            stats::acquired(stats::taking(line!()));
         }
         unlock();
         while !(*f).exited.load(Ordering::Acquire) {
@@ -872,7 +873,7 @@ extern "C" fn visit_main(arg: *mut u8) {
         ((*v).entry)((*v).arg);
         lock();
         (*v).done = true;
-        sys::cond_signal((*v).cond);
+        signal_later((*v).cond);
         unlock();
     }
 }
@@ -1169,12 +1170,14 @@ pub fn worker() -> *mut Worker {
 /// Take `LOCK`. It is held for a few hundred instructions at most, so a
 /// carrier that finds it taken tries again a little before it sleeps in
 /// the system: sleeping and waking cost more than the wait.
+#[track_caller]
 fn lock() {
+    let site = stats::taking(core::panic::Location::caller().line());
     // SAFETY: `LOCK` is set by `init`.
     unsafe {
         for _ in 0..100 {
             if sys::try_lock(LOCK) {
-                stats::acquired();
+                stats::acquired(site);
                 return;
             }
             for _ in 0..8 {
@@ -1184,14 +1187,56 @@ fn lock() {
         let since = stats::start();
         sys::lock(LOCK);
         stats::waited(Stat::LockWait, since);
-        stats::acquired();
+        stats::acquired(site);
     }
 }
 
 fn unlock() {
     stats::releasing();
-    // SAFETY: the current thread holds `LOCK`.
-    unsafe { sys::unlock(LOCK) }
+    // SAFETY: the current thread holds `LOCK` until `sys::unlock`; the
+    // conditions are never freed.
+    unsafe {
+        let n = SIGNALS_LEN;
+        let mut signals = [null_mut::<u8>(); SIGNALS];
+        signals[..n].copy_from_slice(&SIGNALS_PENDING[..n]);
+        SIGNALS_LEN = 0;
+        sys::unlock(LOCK);
+        for &c in &signals[..n] {
+            sys::cond_signal(c);
+        }
+    }
+}
+
+/// Conditions to signal once `LOCK` is let go: a thread woken while its
+/// waker holds `LOCK` only waits for it, and on Windows the woken thread
+/// may take the waker's processor at once, with `LOCK` still held.
+const SIGNALS: usize = 16;
+static mut SIGNALS_PENDING: [*mut u8; SIGNALS] = [null_mut(); SIGNALS];
+static mut SIGNALS_LEN: usize = 0;
+
+/// Signal `c` when `LOCK` is let go. `LOCK` held.
+fn signal_later(c: *mut u8) {
+    // SAFETY: `LOCK` is held.
+    unsafe {
+        if SIGNALS_LEN < SIGNALS {
+            SIGNALS_PENDING[SIGNALS_LEN] = c;
+            SIGNALS_LEN += 1;
+        } else {
+            sys::cond_signal(c);
+        }
+    }
+}
+
+/// Signal now what waits for `LOCK` to be let go, before a wait lets it
+/// go inside the system. `LOCK` held.
+fn signal_now() {
+    // SAFETY: `LOCK` is held.
+    unsafe {
+        for i in 0..SIGNALS_LEN {
+            sys::cond_signal(SIGNALS_PENDING[i]);
+        }
+        SIGNALS_LEN = 0;
+    }
 }
 
 /// The current fiber's destruction work list and whether it is
@@ -1395,7 +1440,7 @@ fn make_ready(f: *mut Fiber) {
         (*w).ready_len += 1;
         if TICKER_IDLE {
             TICKER_IDLE = false;
-            sys::cond_signal(TICK_COND);
+            signal_later(TICK_COND);
         }
         if (*w).idle {
             wake(w);
@@ -1428,7 +1473,7 @@ fn wake(w: *mut Worker) {
         // so the deadlock check never sees it idle with work.
         (*w).idle = false;
         RUNNING += 1;
-        sys::cond_signal((*w).cond);
+        signal_later((*w).cond);
     }
 }
 
@@ -1759,9 +1804,10 @@ fn park_locked() {
             (*w).idle = true;
             let since = stats::start();
             let timeout = due.map(|t| t.saturating_sub(clock(w)));
+            signal_now();
             stats::releasing();
             sys::cond_wait((*w).cond, LOCK, timeout);
-            stats::acquired();
+            stats::acquired(stats::taking(line!()));
             stats::waited(Stat::Idle, since);
             if !(*w).sim.is_null() {
                 stats::waited(Stat::IdleSim, since);
@@ -1812,6 +1858,7 @@ fn spin(w: *mut Worker) {
     lock();
 }
 
+#[track_caller]
 fn park() {
     lock();
     park_locked();
@@ -1940,9 +1987,10 @@ fn ticker(_: *mut u8) {
             }
             dovy_rt_preempt.store(any as u8, Ordering::Relaxed);
             TICKER_IDLE = !busy;
+            signal_now();
             stats::releasing();
             sys::cond_wait(TICK_COND, LOCK, if busy { Some(TICK) } else { None });
-            stats::acquired();
+            stats::acquired(stats::taking(line!()));
         }
     }
 }
@@ -1962,6 +2010,15 @@ fn refresh_preempt() {
 pub extern "C" fn dovy_rt_preempt_poll() {
     let w = worker();
     if w.is_null() {
+        return;
+    }
+    // The flag is set while any carrier is marked: the others go on
+    // without `LOCK`, which every poll of every carrier took meanwhile
+    // (96 million times in the Dovy-DB cluster tests on Windows). A racy
+    // read, as a hint: the ticker marks under `LOCK`, and a mark missed
+    // here is seen at the next poll.
+    // SAFETY: the worker of this thread, which lives as long as the pool.
+    if !unsafe { core::ptr::read_volatile(&raw const (*w).preempt) } {
         return;
     }
     lock();
@@ -3122,7 +3179,7 @@ pub fn offload(run: fn(*mut u8), arg: *mut u8) {
         IO_TAIL = j;
         IO_PENDING += 1;
         if IO_IDLE > 0 {
-            sys::cond_signal(IO_COND);
+            signal_later(IO_COND);
         } else if IO_THREADS < IO_MAX && sys::thread_spawn(io_main, null_mut()) {
             IO_THREADS += 1;
         } else if IO_THREADS == 0 {
@@ -3147,9 +3204,10 @@ fn io_main(_: *mut u8) {
             let j = IO_HEAD;
             if j.is_null() {
                 IO_IDLE += 1;
+                signal_now();
                 stats::releasing();
                 sys::cond_wait(IO_COND, LOCK, None);
-                stats::acquired();
+                stats::acquired(stats::taking(line!()));
                 IO_IDLE -= 1;
                 continue;
             }

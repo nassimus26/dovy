@@ -95,11 +95,47 @@ pub fn waited(s: Stat, since: u64) {
 static HELD_SINCE: AtomicU64 = AtomicU64::new(0);
 static HELD_MAX: AtomicU64 = AtomicU64::new(0);
 
-/// `LOCK` was just taken.
+/// Where `LOCK` is taken: lines of fiber.rs and how often, in a table of
+/// open addressing (a line is never 0).
+const SITES: usize = 128;
+static SITE_LINE: [AtomicU64; SITES] = [const { AtomicU64::new(0) }; SITES];
+static SITE_COUNT: [AtomicU64; SITES] = [const { AtomicU64::new(0) }; SITES];
+/// Nanoseconds `LOCK` was held from each site, and the holds over 100 µs.
+static SITE_HELD: [AtomicU64; SITES] = [const { AtomicU64::new(0) }; SITES];
+static SITE_LONG: [AtomicU64; SITES] = [const { AtomicU64::new(0) }; SITES];
+/// The slot of the site that holds `LOCK` now.
+static HOLDER: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// `LOCK` is being taken at `line`: its slot, for `acquired`.
 #[inline]
-pub fn acquired() {
+pub fn taking(line: u32) -> usize {
+    if !on() {
+        return usize::MAX;
+    }
+    let line = line as u64;
+    let mut i = (line as usize * 31) % SITES;
+    for _ in 0..SITES {
+        let at = SITE_LINE[i].load(Ordering::Relaxed);
+        if at == line
+            || (at == 0
+                && SITE_LINE[i]
+                    .compare_exchange(0, line, Ordering::Relaxed, Ordering::Relaxed)
+                    .map_or_else(|v| v == line, |_| true))
+        {
+            SITE_COUNT[i].fetch_add(1, Ordering::Relaxed);
+            return i;
+        }
+        i = (i + 1) % SITES;
+    }
+    usize::MAX
+}
+
+/// `LOCK` was just taken, at the site `taking` gave.
+#[inline]
+pub fn acquired(site: usize) {
     if on() {
         HELD_SINCE.store(crate::sys::now(), Ordering::Relaxed);
+        HOLDER.store(site as u64, Ordering::Relaxed);
     }
 }
 
@@ -114,6 +150,13 @@ pub fn releasing() {
             waited_for(Stat::HeldLong, held);
         }
         HELD_MAX.fetch_max(held, Ordering::Relaxed);
+        let site = HOLDER.load(Ordering::Relaxed) as usize;
+        if site < SITES {
+            SITE_HELD[site].fetch_add(held, Ordering::Relaxed);
+            if held > 100_000 {
+                SITE_LONG[site].fetch_add(1, Ordering::Relaxed);
+            }
+        }
     }
 }
 
@@ -157,6 +200,37 @@ pub fn report() {
     crate::sys::write_stderr(b"runtime: longest lock hold ");
     crate::sys::write_stderr(&d[..k]);
     crate::sys::write_stderr(b" us\n");
+    // The sites that take `LOCK` most.
+    let mut shown = [usize::MAX; 16];
+    for slot in 0..shown.len() {
+        let mut best = usize::MAX;
+        for i in 0..SITES {
+            let c = SITE_COUNT[i].load(Ordering::Relaxed);
+            if c == 0 || shown.contains(&i) {
+                continue;
+            }
+            if best == usize::MAX || c > SITE_COUNT[best].load(Ordering::Relaxed) {
+                best = i;
+            }
+        }
+        if best == usize::MAX {
+            break;
+        }
+        shown[slot] = best;
+        let (d, k) = decimal(SITE_LINE[best].load(Ordering::Relaxed));
+        crate::sys::write_stderr(b"runtime: lock taken at fiber.rs:");
+        crate::sys::write_stderr(&d[..k]);
+        let (d, k) = decimal(SITE_COUNT[best].load(Ordering::Relaxed));
+        crate::sys::write_stderr(b" ");
+        crate::sys::write_stderr(&d[..k]);
+        crate::sys::write_stderr(b" times, held ");
+        let (d, k) = decimal(SITE_HELD[best].load(Ordering::Relaxed) / 1_000_000);
+        crate::sys::write_stderr(&d[..k]);
+        crate::sys::write_stderr(b" ms, ");
+        let (d, k) = decimal(SITE_LONG[best].load(Ordering::Relaxed));
+        crate::sys::write_stderr(&d[..k]);
+        crate::sys::write_stderr(b" times over 100 us\n");
+    }
 }
 
 fn decimal(mut v: u64) -> ([u8; 20], usize) {
