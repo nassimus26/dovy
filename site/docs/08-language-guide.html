@@ -309,7 +309,7 @@ a shape of area 4
 a shape of area 3
 9</div></div>
 <h2 id="closures-and-collections">Closures and collections</h2>
-<p>Lambdas are written in braces, and a lambda that is the last argument goes after the call. <code>it</code> names a single parameter, a parameter can take a tuple apart (<code>{ (name, n) -&gt; ... }</code>), a function's name alone is a function value (<code>prices.map(double)</code>), and a <code>fun</code> declared inside a body is a local function that sees the bindings around it.</p>
+<p>Lambdas are written in braces, and a lambda that is the last argument goes after the call. <code>it</code> names a single parameter, a parameter can take a tuple apart (<code>{ (name, n) -&gt; ... }</code>), a function's name alone is a function value (<code>prices.map(double)</code>, <code>names.forEach(print)</code>, <code>counts.map(f64)</code>), and a <code>fun</code> declared inside a body is a local function that sees the bindings around it.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
     let prices = [12, 5, 30, 8]
     let cheap = prices.filter { it &lt; 10 }

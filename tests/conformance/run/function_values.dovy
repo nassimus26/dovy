@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Top-level functions as values (3.6) and patterns as lambda parameters
+// Top-level functions, `print` and conversions as values (3.6) and patterns as lambda parameters
 // (3.6, 3.1).
 
 fun twice(x: Int): Int = x * 2
@@ -24,4 +24,9 @@ fun main() {
     print(pairs.map { (a, b) -> a + b })
     let g = { (x, y): (Int, Int), z: Int -> x * y + z }
     print(g((2, 3), 1))
+    ["x", "y"].forEach(print)
+    print([1, 2].map(f64))
+    print([72, 105].map(Char))
+    let show: (Int) -> Unit = print
+    show(7)
 }

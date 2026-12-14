@@ -4601,10 +4601,9 @@ impl<'a> BodyCk<'a> {
             None if qualified => self.error_expr(range),
             None => {
                 if BUILTINS.contains(&name.as_str()) || CONVERSIONS.contains(&name.as_str()) {
-                    self.not_yet(range, "a function used as a value");
-                } else {
-                    self.unknown(&name, range);
+                    return self.builtin_value(&name, range, expect);
                 }
+                self.unknown(&name, range);
                 self.error_expr(range)
             }
         }
@@ -6877,7 +6876,10 @@ impl<'a> BodyCk<'a> {
                 written.push((index, e));
                 continue;
             }
-            if matches!(expr.kind(), LAMBDA | BLOCK) && inf.open(&self.cx.hir, pt) && self.cx.hir.fn_of(pt).is_some() {
+            if (matches!(expr.kind(), LAMBDA | BLOCK) || self.is_builtin_value(&expr))
+                && inf.open(&self.cx.hir, pt)
+                && self.cx.hir.fn_of(pt).is_some()
+            {
                 // Checked after the other arguments, which may fix its types.
                 deferred.push((index, expr, a.clone()));
                 continue;
@@ -6908,7 +6910,11 @@ impl<'a> BodyCk<'a> {
         for (index, expr, a) in deferred {
             let pt = inf.apply(&mut self.cx.hir, params[index].1);
             self.open_inf = Some(inf.clone());
-            let e = self.lambda(&expr, Expect::Ty(pt));
+            let e = if matches!(expr.kind(), LAMBDA | BLOCK) {
+                self.lambda(&expr, Expect::Ty(pt))
+            } else {
+                self.expr(&expr, Expect::Hint(pt))
+            };
             self.open_inf = None;
             inf.unify(&self.cx.hir, pt, self.ty(e));
             let pt = inf.apply(&mut self.cx.hir, pt);
@@ -7382,32 +7388,7 @@ impl<'a> BodyCk<'a> {
                 } else {
                     self.expr(&exprs[0], Expect::Infer)
                 };
-                match self.ty(e) {
-                    // A `Char` and its code point (2.2): `Int('é')` is 233,
-                    // `Char(233)` is `'é'`, and `Char(n)` fails unless `n` is
-                    // a Unicode scalar value.
-                    Ty::Int(_) | Ty::Char if target == Ty::Char || matches!(target, Ty::Int(_)) => {
-                        self.alloc(ExprKind::Builtin(Builtin::Convert, vec![e]), target, range)
-                    }
-                    Ty::Float(_) | Ty::Char if target == Ty::Char || self.ty(e) == Ty::Char => {
-                        let t = self.show(self.ty(e));
-                        self.error_help(
-                            range,
-                            format!("`{name}` does not convert a `{t}`"),
-                            "a `Char` converts to and from integers, its code point: go through `Int`",
-                        );
-                        self.error_expr(range)
-                    }
-                    Ty::Int(_) | Ty::Float(_) => {
-                        self.alloc(ExprKind::Builtin(Builtin::Convert, vec![e]), target, range)
-                    }
-                    Ty::Error | Ty::Never => self.error_expr(range),
-                    t => {
-                        let t = self.show(t);
-                        self.not_yet(range, &format!("converting `{t}` to `{name}`"));
-                        self.error_expr(range)
-                    }
-                }
+                self.converted(name, target, e, range)
             }
             _ => {
                 self.unknown(name, name_range);
@@ -7417,6 +7398,102 @@ impl<'a> BodyCk<'a> {
                 self.error_expr(range)
             }
         }
+    }
+
+    /// The conversion `name` (to `target`) of the checked `e` (2.2).
+    fn converted(&mut self, name: &str, target: Ty, e: ExprId, range: TextRange) -> ExprId {
+        match self.ty(e) {
+            // A `Char` and its code point (2.2): `Int('é')` is 233,
+            // `Char(233)` is `'é'`, and `Char(n)` fails unless `n` is
+            // a Unicode scalar value.
+            Ty::Int(_) | Ty::Char if target == Ty::Char || matches!(target, Ty::Int(_)) => {
+                self.alloc(ExprKind::Builtin(Builtin::Convert, vec![e]), target, range)
+            }
+            Ty::Float(_) | Ty::Char if target == Ty::Char || self.ty(e) == Ty::Char => {
+                let t = self.show(self.ty(e));
+                self.error_help(
+                    range,
+                    format!("`{name}` does not convert a `{t}`"),
+                    "a `Char` converts to and from integers, its code point: go through `Int`",
+                );
+                self.error_expr(range)
+            }
+            Ty::Int(_) | Ty::Float(_) => self.alloc(ExprKind::Builtin(Builtin::Convert, vec![e]), target, range),
+            Ty::Error | Ty::Never => self.error_expr(range),
+            t => {
+                let t = self.show(t);
+                self.not_yet(range, &format!("converting `{t}` to `{name}`"));
+                self.error_expr(range)
+            }
+        }
+    }
+
+    /// `node` names `print` or a conversion, used as a function value.
+    fn is_builtin_value(&self, node: &SyntaxNode) -> bool {
+        if node.kind() != PATH_EXPR {
+            return false;
+        }
+        let name = node.text().to_string();
+        (BUILTINS.contains(&name.as_str()) || CONVERSIONS.contains(&name.as_str()))
+            && self.lookup_local(&name).is_none()
+            && self.cx.lookup(self.file, &name).is_none()
+    }
+
+    /// `print` or a conversion such as `f64` used as a function value
+    /// (3.6): the lambda `{ x -> print(x) }`, its parameter of the type the
+    /// context expects.
+    fn builtin_value(&mut self, name: &str, range: TextRange, expect: Expect) -> ExprId {
+        if name != "print" && !CONVERSIONS.contains(&name) {
+            self.error_help(
+                range,
+                format!("`{name}` is used only in a call"),
+                format!("call it in a lambda: `{{ x -> {name}(x) }}`"),
+            );
+            return self.error_expr(range);
+        }
+        let open = self.open_inf.take();
+        let want = expect.hint().map(|t| self.cx.hir.inner(t).unwrap_or(t));
+        let params = want.and_then(|t| self.cx.hir.fn_of(t).map(|(p, _)| p.to_vec()));
+        let param = match params.as_deref() {
+            Some([p]) if !open.as_ref().is_some_and(|inf| inf.open(&self.cx.hir, *p)) => Some(*p),
+            _ => None,
+        };
+        let Some(p) = param else {
+            self.error_help(
+                range,
+                format!("the type `{name}` takes is not known here"),
+                format!("write a lambda that says it: `{{ x: Type -> {name}(x) }}`"),
+            );
+            return self.error_expr(range);
+        };
+        if p == Ty::Error {
+            return self.error_expr(range);
+        }
+        let start = self.body.locals.len() as u32;
+        self.scopes.push();
+        let x = self.add_local("x".into(), p, false, false);
+        self.lambdas.push(LambdaFrame { start, captures: Vec::new() });
+        let read = self.alloc(ExprKind::Local(x), p, range);
+        let body = if name == "print" {
+            self.check_showable(read);
+            self.alloc(ExprKind::Builtin(Builtin::Print, vec![read]), Ty::Unit, range)
+        } else {
+            let target = if name == "Char" { Ty::Char } else { Ty::primitive(name).unwrap_or(Ty::FLOAT) };
+            self.converted(name, target, read, range)
+        };
+        let frame = self.lambdas.pop().unwrap();
+        self.scopes.pop();
+        let ret = self.ty(body);
+        if ret == Ty::Error {
+            return self.error_expr(range);
+        }
+        let ty = self.cx.hir.fn_(vec![p], ret);
+        let end = self.body.locals.len() as u32;
+        self.alloc(
+            ExprKind::Lambda { params: vec![x], body, captures: frame.captures, locals: (start, end) },
+            ty,
+            range,
+        )
     }
 
     /// `x.name` without a call.
