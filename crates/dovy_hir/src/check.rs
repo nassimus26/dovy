@@ -548,6 +548,13 @@ struct BodyCk<'a> {
     fusable: std::collections::HashMap<ExprId, remote::Fusable>,
     /// The lambda about to be checked is the block of `seq { ... }`.
     seq_block: bool,
+    /// While a `seq { ... }` block without a written type is checked to
+    /// learn its type: the types of its `yield`s, and the errors its `?`s
+    /// return.
+    yields: Option<(Vec<Ty>, Vec<Ty>)>,
+    /// The block about to be checked is that of a `seq { ... }` of a
+    /// `Seq<T, E>`: when it ends without a value, its value is `Ok(())`.
+    ok_tail: bool,
     /// `m[k] = ... m[k] ...` checked as `m.update(k) { ... }`: the value
     /// expression, to be checked as the lambda, with the text of `m[k]`.
     update_rhs: Option<(SyntaxNode, String)>,
@@ -669,6 +676,8 @@ impl<'a> BodyCk<'a> {
             placed_scope: None,
             fusable: std::collections::HashMap::new(),
             seq_block: false,
+            yields: None,
+            ok_tail: false,
             update_rhs: None,
             update_subst: None,
             given: None,
@@ -1223,11 +1232,13 @@ impl<'a> BodyCk<'a> {
             Some((a, args)) if a == seq && args.len() == 2 => Some((args[0], args[1])),
             _ => None,
         });
-        let Some((item, error)) = want else {
+        // Without a written type, the elements have the type of the
+        // values the block yields.
+        let Some((item, error)) = want.or_else(|| self.seq_item(&block, emitter)) else {
             self.error_help(
                 range,
                 "the type of the elements of this `seq` block is not known here",
-                "write the type of the sequence: `let s: Seq<Int> = seq { ... }`, or `fun f(): Seq<Int> = seq { ... }`",
+                "yield a value in it, or write the type of the sequence: `let s: Seq<Int> = seq { ... }`",
             );
             return self.error_expr(range);
         };
@@ -1241,8 +1252,10 @@ impl<'a> BodyCk<'a> {
         };
         let fn_ty = self.cx.hir.fn_(vec![emitter_ty], body_ret);
         self.seq_block = true;
+        self.ok_tail = fallible;
         let f = self.lambda(&block, Expect::Ty(fn_ty));
         self.seq_block = false;
+        self.ok_tail = false;
         if let ExprKind::Lambda { captures, .. } = self.kind(f) {
             let captures = captures.clone();
             for c in captures {
@@ -1281,6 +1294,46 @@ impl<'a> BodyCk<'a> {
             None => ExprKind::Call { func: make, receiver: None, args: vec![(0, f)], defaults: Vec::new(), targs },
         };
         self.alloc(kind, ty, range)
+    }
+
+    /// The type of a `seq { ... }` block written without one: the block is
+    /// checked once, its errors put aside, to learn the types of the values
+    /// it yields and of the errors its `?`s return. The elements have the
+    /// type they all fit, and so has the error, `Never` without a `?`.
+    /// `None` when it yields nothing.
+    fn seq_item(&mut self, block: &SyntaxNode, emitter: AdtId) -> Option<(Ty, Ty)> {
+        let result = self.cx.hir.result?;
+        let (diags, warnings) = (self.cx.diags.len(), self.cx.hir.warnings.len());
+        let (deferred, roots) = (self.deferred.len(), self.inout_roots.len());
+        let outer = self.yields.replace((Vec::new(), Vec::new()));
+        let probe = self.cx.hir.app(emitter, vec![Ty::Error, Ty::Error]);
+        let ret = self.cx.hir.app(result, vec![Ty::Unit, Ty::Error]);
+        let fn_ty = self.cx.hir.fn_(vec![probe], ret);
+        self.seq_block = true;
+        self.ok_tail = true;
+        self.lambda(block, Expect::Ty(fn_ty));
+        self.seq_block = false;
+        self.ok_tail = false;
+        let (items, errors) = std::mem::replace(&mut self.yields, outer).unwrap_or_default();
+        self.cx.diags.truncate(diags);
+        self.cx.hir.warnings.truncate(warnings);
+        self.deferred.truncate(deferred);
+        self.inout_roots.truncate(roots);
+        let item = self.fitting(items)?;
+        let error = self.fitting(errors).unwrap_or(Ty::Never);
+        Some((item, error))
+    }
+
+    /// The type all of `tys` fit, leaving out errors.
+    fn fitting(&mut self, tys: Vec<Ty>) -> Option<Ty> {
+        let mut out = None;
+        for t in tys.into_iter().filter(|&t| t != Ty::Error) {
+            out = Some(match out {
+                None => t,
+                Some(o) => self.lub(o, t).unwrap_or(o),
+            });
+        }
+        out
     }
 
     /// `await task`: waits for the task and gives its result.
@@ -2156,6 +2209,9 @@ impl<'a> BodyCk<'a> {
     // -------------------------------------------------------------- blocks
 
     fn block(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        // The block of a `seq { ... }` of a `Seq<T, E>` that ends without
+        // a value ends with `Ok(())` (8.6).
+        let ok_tail = std::mem::take(&mut self.ok_tail);
         self.scopes.push();
         let narrowed = self.narrow.len();
         let children: Vec<SyntaxNode> =
@@ -2172,6 +2228,10 @@ impl<'a> BodyCk<'a> {
                         // `Unit`, means the block has no value.
                         Expect::Ty(want) => {
                             let t = self.expr(&e, Expect::Hint(want));
+                            if ok_tail && self.ty(t) == Ty::Unit {
+                                stmts.push(Stmt::Expr(t));
+                                continue;
+                            }
                             if self.ty(t) == Ty::Unit && want != Ty::Unit && want != Ty::Error {
                                 self.no_value(node, want);
                             } else {
@@ -2198,6 +2258,15 @@ impl<'a> BodyCk<'a> {
         }
         self.scopes.pop();
         self.narrow.truncate(narrowed);
+        if ok_tail
+            && tail.is_none()
+            && !diverges
+            && let (Expect::Ty(want), Some(result)) = (expect, self.cx.hir.result)
+        {
+            let end = TextRange::empty(node.text_range().end());
+            let unit = self.alloc(ExprKind::Lit(Lit::Unit), Ty::Unit, end);
+            tail = Some(self.alloc(ExprKind::Variant { adt: result, variant: 0, fields: vec![(0, unit)] }, want, end));
+        }
         let ty = match tail {
             Some(t) => self.ty(t),
             None if diverges => Ty::Never,
@@ -5567,7 +5636,15 @@ impl<'a> BodyCk<'a> {
             t
         } else if let Some((t, e)) = self.cx.hir.result_of(vt) {
             match self.cx.hir.result_of(ret) {
-                Some((_, f)) if f == e || f == Ty::Error || e == Ty::Error => t,
+                Some((_, f)) if f == e || f == Ty::Error || e == Ty::Error => {
+                    // In a `seq` block checked to learn its type.
+                    if f == Ty::Error
+                        && let Some((_, errors)) = self.yields.as_mut()
+                    {
+                        errors.push(e);
+                    }
+                    t
+                }
                 Some((_, f))
                     if let Some(tr) = self.cx.hir.dyn_of(f).cloned()
                         && self.implements(e, &tr) =>
@@ -5703,6 +5780,23 @@ impl<'a> BodyCk<'a> {
                     && let Some(l) = self.lookup_local("__yield")
                 {
                     let ty = self.body.locals[l.0 as usize].ty;
+                    // Checked to learn the type of the elements: the value
+                    // yielded is noted.
+                    if self.yields.is_some()
+                        && self.cx.hir.adt_of(ty).is_some_and(|(_, a)| a.first() == Some(&Ty::Error))
+                    {
+                        let mut t = Ty::Error;
+                        if let [a] = &args[..]
+                            && let Some(x) = a.expr()
+                        {
+                            let e = self.expr(&x, Expect::Infer);
+                            t = self.ty(e);
+                        }
+                        if let Some((found, _)) = self.yields.as_mut() {
+                            found.push(t);
+                        }
+                        return self.alloc(ExprKind::Lit(Lit::Unit), Ty::Unit, range);
+                    }
                     let recv = self.alloc(ExprKind::Local(l), ty, name_range);
                     return self.method_of(recv, "emit", name_range, &args, range, expect);
                 }

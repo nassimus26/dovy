@@ -336,6 +336,36 @@ true false true true
 
 `x in c` asks a list, set, map (by key), string or range whether it holds `x`. `List`, `Map` (in insertion order) and `Set` are values: copying one is cheap, and a change makes a private copy only when it is shared. The [collections guide](04-collections.md) lists the others.
 
+`seq { ... }` builds a lazy sequence: each `yield(x)` hands one element to the reader and waits until the next is asked for. The elements have the type of the values yielded, and a `?` inside makes it a sequence that can fail with that error, ending at the first one:
+
+```kotlin dovy
+fun evens(limit: Int) = seq {
+    var n = 0
+    while n <= limit {
+        yield(n)
+        n += 2
+    }
+}
+
+fun parsed(texts: List<String>) = seq {
+    for t in texts {
+        yield(t.toInt() ?? 0)
+    }
+}
+
+fun main() {
+    print(evens(6).toList())
+    print(evens(1000).take(3).toList())
+    print(parsed(["1", "x"]).toList())
+}
+```
+
+```text
+[0, 2, 4, 6]
+[0, 2, 4]
+[1, 0]
+```
+
 ## Tuples, extensions and operators
 
 ```kotlin dovy

@@ -249,75 +249,10 @@ fun sectionHeader(out: inout ByteBuffer, name: Int, kind: Int, flags: Int, offse
     out.addI64(entry)
 }
 
-// The trace tables' assembly (`traceTable`) as an ELF object for x86-64,
-// without running the assembler: the few directives it writes, one data
-// section of globals, `.quad` of symbols relocated. Null when the text
-// has anything else, for `clang` to assemble.
-internal fun assembleTables(source: String): Bytes? {
-    var data = ByteBuffer()
+// The trace tables' object: their bytes, the global symbols they define
+// and where, and where other symbols' addresses go.
+internal fun tablesElf(data: ByteBuffer, defined: List<(String, Int)>, refs: List<(Int, String)>): Bytes {
     var strtab = StringTable()
-    var defined: Map<String, Int> = [:]
-    var order: List<String> = []
-    var refs: List<(Int, String)> = []
-    for raw in source.split("\n") {
-        let line = raw.trim()
-        if line == "" {
-            continue
-        }
-        if line.startsWith(".section") {
-            if line != ".section\t.data.rel.ro.dovy_trace_table,\"aw\",@progbits" {
-                return null
-            }
-        } else if line.startsWith(".p2align") {
-            let n = line.__slice(8, line.byteCount).trim().toInt(10) ?? -1
-            if n < 0 or n > 6 {
-                return null
-            }
-            while data.count % (1 << n) != 0 {
-                data.add(u8(0))
-            }
-        } else if line.startsWith(".globl") {
-            // Every label is global.
-        } else if line.startsWith(".long") {
-            let v = line.__slice(5, line.byteCount).trim().toInt(10)
-            if v == null {
-                return null
-            }
-            data.addU32(v & 4294967295)
-        } else if line.startsWith(".quad") {
-            let arg = line.__slice(5, line.byteCount).trim()
-            if arg.startsWith("\"") {
-                let name = unquoted(arg)
-                if name == null {
-                    return null
-                }
-                refs.add((data.count, name))
-                data.addI64(0)
-            } else {
-                let v = arg.toInt(10)
-                if v == null {
-                    return null
-                }
-                data.addI64(v)
-            }
-        } else if line.startsWith(".ascii") {
-            let arg = line.__slice(6, line.byteCount).trim()
-            let bytes = asciiBytes(arg)
-            if bytes == null {
-                return null
-            }
-            data.addList(bytes)
-        } else if line.startsWith("\"") and line.endsWith(":") {
-            let name = unquoted(line.__slice(0, line.byteCount - 1))
-            if name == null or defined[name] != null {
-                return null
-            }
-            defined[name] = data.count
-            order.add(name)
-        } else {
-            return null
-        }
-    }
     // Symbols: the null one, the section's, then the globals: those the
     // text defines, then those it refers to.
     let DATA = 1
@@ -331,9 +266,9 @@ internal fun assembleTables(source: String): Bytes? {
     addSymbol(&symtab, 0, 3, 0, DATA, 0, 0)
     var index: Map<String, Int> = [:]
     var count = 2
-    for name in order {
+    for (name, at) in defined {
         // STB_GLOBAL, STT_OBJECT.
-        addSymbol(&symtab, strtab.add(name), 16 + 1, 0, DATA, defined[name] ?? 0, 0)
+        addSymbol(&symtab, strtab.add(name), 16 + 1, 0, DATA, at, 0)
         index[name] = count
         count += 1
     }
@@ -401,54 +336,4 @@ internal fun assembleTables(source: String): Bytes? {
     sectionHeader(&out, nStrtab, 3, 0, offsets[STRTAB], sizes[STRTAB], 0, 0, 1, 0)
     sectionHeader(&out, nShstrtab, 3, 0, offsets[SHSTRTAB], sizes[SHSTRTAB], 0, 0, 1, 0)
     return out.toBytes()
-}
-
-// A quoted symbol's name, with `\"` and `\\` undone.
-fun unquoted(s: String): String? {
-    if s.byteCount < 2 or not s.startsWith("\"") or not s.endsWith("\"") {
-        return null
-    }
-    var out = StringBuilder()
-    var escaped = false
-    for c in s.__slice(1, s.byteCount - 1).chars() {
-        if escaped {
-            out.appendChar(c)
-            escaped = false
-        } else if c == '\\' {
-            escaped = true
-        } else {
-            out.appendChar(c)
-        }
-    }
-    return if escaped then null else out.build()
-}
-
-// The bytes of an `.ascii` string: characters as they are, `\NNN` octal.
-fun asciiBytes(s: String): List<u8>? {
-    if s.byteCount < 2 or not s.startsWith("\"") or not s.endsWith("\"") {
-        return null
-    }
-    var out: List<u8> = []
-    var k = 1
-    let end = s.byteCount - 1
-    while k < end {
-        let b = s.__byte(k)
-        if b == 92 {
-            if k + 3 >= end + 1 {
-                return null
-            }
-            let d0 = s.__byte(k + 1) - 48
-            let d1 = s.__byte(k + 2) - 48
-            let d2 = s.__byte(k + 3) - 48
-            if d0 < 0 or d0 > 7 or d1 < 0 or d1 > 7 or d2 < 0 or d2 > 7 {
-                return null
-            }
-            out.add(u8(d0 * 64 + d1 * 8 + d2))
-            k += 4
-        } else {
-            out.add(u8(b))
-            k += 1
-        }
-    }
-    return out
 }
