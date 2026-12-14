@@ -122,6 +122,20 @@ Ada visited 2 times, ratio true, 9000000000, 100
 3 bytes, upper ADA</div></div>
 <ul>
 <li>Integers are <code>Int</code> (64 bits), <code>i8</code> to <code>i64</code>, <code>u8</code> to <code>u64</code>; floats are <code>f64</code>, <code>f32</code>, <code>f16</code> and <code>bf16</code>.</li>
+<li>Floats have the usual functions as methods, with no import: <code>x.sqrt()</code>, <code>x.exp()</code>, <code>x.log()</code>, <code>x.sin()</code>, <code>y.atan2(x)</code>, <code>x.floor()</code>, <code>x.round()</code>, <code>x ** y</code> and the others of the C math library; <code>math</code> gives <code>PI</code>, <code>TAU</code> and <code>E</code>.</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.{PI}
+
+fun main() {
+    let r = 2.0
+    print((PI * r ** 2.0).round())
+    print((PI / 2.0).sin())
+    print(10.0.log10())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+13
+1
+1</div></div>
+<ul>
 <li>Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too.</li>
 <li><code>String</code> is UTF-8; <code>"$x"</code> and <code>"${expr}"</code> interpolate.</li>
 </ul>

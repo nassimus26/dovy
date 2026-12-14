@@ -3772,6 +3772,312 @@ pub fun f16.sqrt(): f16 = intrinsic()
 
 pub fun bf16.sqrt(): bf16 = intrinsic()
 
+// The C library's mathematical functions (chapter 14.4), declared once,
+// here, so that every package reaches them through the methods below and
+// a program never declares one C function twice.
+@Foreign("exp")
+unsafe fun __f64Exp(x: f64): f64
+@Foreign("exp2")
+unsafe fun __f64Exp2(x: f64): f64
+@Foreign("expm1")
+unsafe fun __f64Expm1(x: f64): f64
+@Foreign("log")
+unsafe fun __f64Log(x: f64): f64
+@Foreign("log2")
+unsafe fun __f64Log2(x: f64): f64
+@Foreign("log10")
+unsafe fun __f64Log10(x: f64): f64
+@Foreign("log1p")
+unsafe fun __f64Log1p(x: f64): f64
+@Foreign("sin")
+unsafe fun __f64Sin(x: f64): f64
+@Foreign("cos")
+unsafe fun __f64Cos(x: f64): f64
+@Foreign("tan")
+unsafe fun __f64Tan(x: f64): f64
+@Foreign("asin")
+unsafe fun __f64Asin(x: f64): f64
+@Foreign("acos")
+unsafe fun __f64Acos(x: f64): f64
+@Foreign("atan")
+unsafe fun __f64Atan(x: f64): f64
+@Foreign("sinh")
+unsafe fun __f64Sinh(x: f64): f64
+@Foreign("cosh")
+unsafe fun __f64Cosh(x: f64): f64
+@Foreign("tanh")
+unsafe fun __f64Tanh(x: f64): f64
+@Foreign("asinh")
+unsafe fun __f64Asinh(x: f64): f64
+@Foreign("acosh")
+unsafe fun __f64Acosh(x: f64): f64
+@Foreign("atanh")
+unsafe fun __f64Atanh(x: f64): f64
+@Foreign("cbrt")
+unsafe fun __f64Cbrt(x: f64): f64
+@Foreign("floor")
+unsafe fun __f64Floor(x: f64): f64
+@Foreign("ceil")
+unsafe fun __f64Ceil(x: f64): f64
+@Foreign("round")
+unsafe fun __f64Round(x: f64): f64
+@Foreign("trunc")
+unsafe fun __f64Trunc(x: f64): f64
+@Foreign("fabs")
+unsafe fun __f64Abs(x: f64): f64
+@Foreign("pow")
+unsafe fun __f64Pow(x: f64, y: f64): f64
+@Foreign("atan2")
+unsafe fun __f64Atan2(x: f64, y: f64): f64
+@Foreign("hypot")
+unsafe fun __f64Hypot(x: f64, y: f64): f64
+@Foreign("expf")
+unsafe fun __f32Exp(x: f32): f32
+@Foreign("exp2f")
+unsafe fun __f32Exp2(x: f32): f32
+@Foreign("expm1f")
+unsafe fun __f32Expm1(x: f32): f32
+@Foreign("logf")
+unsafe fun __f32Log(x: f32): f32
+@Foreign("log2f")
+unsafe fun __f32Log2(x: f32): f32
+@Foreign("log10f")
+unsafe fun __f32Log10(x: f32): f32
+@Foreign("log1pf")
+unsafe fun __f32Log1p(x: f32): f32
+@Foreign("sinf")
+unsafe fun __f32Sin(x: f32): f32
+@Foreign("cosf")
+unsafe fun __f32Cos(x: f32): f32
+@Foreign("tanf")
+unsafe fun __f32Tan(x: f32): f32
+@Foreign("asinf")
+unsafe fun __f32Asin(x: f32): f32
+@Foreign("acosf")
+unsafe fun __f32Acos(x: f32): f32
+@Foreign("atanf")
+unsafe fun __f32Atan(x: f32): f32
+@Foreign("sinhf")
+unsafe fun __f32Sinh(x: f32): f32
+@Foreign("coshf")
+unsafe fun __f32Cosh(x: f32): f32
+@Foreign("tanhf")
+unsafe fun __f32Tanh(x: f32): f32
+@Foreign("asinhf")
+unsafe fun __f32Asinh(x: f32): f32
+@Foreign("acoshf")
+unsafe fun __f32Acosh(x: f32): f32
+@Foreign("atanhf")
+unsafe fun __f32Atanh(x: f32): f32
+@Foreign("cbrtf")
+unsafe fun __f32Cbrt(x: f32): f32
+@Foreign("floorf")
+unsafe fun __f32Floor(x: f32): f32
+@Foreign("ceilf")
+unsafe fun __f32Ceil(x: f32): f32
+@Foreign("roundf")
+unsafe fun __f32Round(x: f32): f32
+@Foreign("truncf")
+unsafe fun __f32Trunc(x: f32): f32
+@Foreign("fabsf")
+unsafe fun __f32Abs(x: f32): f32
+@Foreign("powf")
+unsafe fun __f32Pow(x: f32, y: f32): f32
+@Foreign("atan2f")
+unsafe fun __f32Atan2(x: f32, y: f32): f32
+@Foreign("hypotf")
+unsafe fun __f32Hypot(x: f32, y: f32): f32
+
+extend f64 {
+    /// e raised to this power.
+    pub fun exp(): f64 = unsafe { __f64Exp(self) }
+
+    /// 2 raised to this power.
+    pub fun exp2(): f64 = unsafe { __f64Exp2(self) }
+
+    /// `exp() - 1`, exact for numbers near 0.
+    pub fun expm1(): f64 = unsafe { __f64Expm1(self) }
+
+    /// The natural logarithm: NaN below 0, negative infinity at 0.
+    pub fun log(): f64 = unsafe { __f64Log(self) }
+
+    /// The base-2 logarithm.
+    pub fun log2(): f64 = unsafe { __f64Log2(self) }
+
+    /// The base-10 logarithm.
+    pub fun log10(): f64 = unsafe { __f64Log10(self) }
+
+    /// `(1 + self).log()`, exact for numbers near 0.
+    pub fun log1p(): f64 = unsafe { __f64Log1p(self) }
+
+    /// The sine of an angle in radians.
+    pub fun sin(): f64 = unsafe { __f64Sin(self) }
+
+    /// The cosine of an angle in radians.
+    pub fun cos(): f64 = unsafe { __f64Cos(self) }
+
+    /// The tangent of an angle in radians.
+    pub fun tan(): f64 = unsafe { __f64Tan(self) }
+
+    /// The arcsine, in radians from -π/2 to π/2; NaN outside -1 to 1.
+    pub fun asin(): f64 = unsafe { __f64Asin(self) }
+
+    /// The arccosine, in radians from 0 to π; NaN outside -1 to 1.
+    pub fun acos(): f64 = unsafe { __f64Acos(self) }
+
+    /// The arctangent, in radians from -π/2 to π/2.
+    pub fun atan(): f64 = unsafe { __f64Atan(self) }
+
+    /// The hyperbolic sine.
+    pub fun sinh(): f64 = unsafe { __f64Sinh(self) }
+
+    /// The hyperbolic cosine.
+    pub fun cosh(): f64 = unsafe { __f64Cosh(self) }
+
+    /// The hyperbolic tangent.
+    pub fun tanh(): f64 = unsafe { __f64Tanh(self) }
+
+    /// The inverse hyperbolic sine.
+    pub fun asinh(): f64 = unsafe { __f64Asinh(self) }
+
+    /// The inverse hyperbolic cosine; NaN below 1.
+    pub fun acosh(): f64 = unsafe { __f64Acosh(self) }
+
+    /// The inverse hyperbolic tangent; NaN outside -1 to 1.
+    pub fun atanh(): f64 = unsafe { __f64Atanh(self) }
+
+    /// The cube root, negative for a negative number.
+    pub fun cbrt(): f64 = unsafe { __f64Cbrt(self) }
+
+    /// The largest integer not above it, as a float.
+    pub fun floor(): f64 = unsafe { __f64Floor(self) }
+
+    /// The smallest integer not below it, as a float.
+    pub fun ceil(): f64 = unsafe { __f64Ceil(self) }
+
+    /// The nearest integer, as a float; halves round away from zero.
+    pub fun round(): f64 = unsafe { __f64Round(self) }
+
+    /// The integer part, rounding toward zero, as a float.
+    pub fun trunc(): f64 = unsafe { __f64Trunc(self) }
+
+    /// The absolute value; a NaN stays NaN.
+    pub fun abs(): f64 = unsafe { __f64Abs(self) }
+
+    /// `self ** exponent`: this number raised to a power.
+    pub fun pow(exponent: f64): f64 = unsafe { __f64Pow(self, exponent) }
+
+    /// The angle of the point `(x, self)` from the x axis, in radians from -π to π.
+    pub fun atan2(x: f64): f64 = unsafe { __f64Atan2(self, x) }
+
+    /// `(self * self + other * other).sqrt()`, without overflow or underflow on the way.
+    pub fun hypot(other: f64): f64 = unsafe { __f64Hypot(self, other) }
+
+    /// Whether it is NaN, the one value not equal to itself.
+    pub get isNaN: Bool = self != self
+
+    /// Whether it is positive or negative infinity.
+    pub get isInfinite: Bool = self == self and self - self != self - self
+
+    /// Whether it is neither infinite nor NaN.
+    pub get isFinite: Bool = self - self == 0.0
+}
+
+extend f32 {
+    /// e raised to this power.
+    pub fun exp(): f32 = unsafe { __f32Exp(self) }
+
+    /// 2 raised to this power.
+    pub fun exp2(): f32 = unsafe { __f32Exp2(self) }
+
+    /// `exp() - 1`, exact for numbers near 0.
+    pub fun expm1(): f32 = unsafe { __f32Expm1(self) }
+
+    /// The natural logarithm: NaN below 0, negative infinity at 0.
+    pub fun log(): f32 = unsafe { __f32Log(self) }
+
+    /// The base-2 logarithm.
+    pub fun log2(): f32 = unsafe { __f32Log2(self) }
+
+    /// The base-10 logarithm.
+    pub fun log10(): f32 = unsafe { __f32Log10(self) }
+
+    /// `(1 + self).log()`, exact for numbers near 0.
+    pub fun log1p(): f32 = unsafe { __f32Log1p(self) }
+
+    /// The sine of an angle in radians.
+    pub fun sin(): f32 = unsafe { __f32Sin(self) }
+
+    /// The cosine of an angle in radians.
+    pub fun cos(): f32 = unsafe { __f32Cos(self) }
+
+    /// The tangent of an angle in radians.
+    pub fun tan(): f32 = unsafe { __f32Tan(self) }
+
+    /// The arcsine, in radians from -π/2 to π/2; NaN outside -1 to 1.
+    pub fun asin(): f32 = unsafe { __f32Asin(self) }
+
+    /// The arccosine, in radians from 0 to π; NaN outside -1 to 1.
+    pub fun acos(): f32 = unsafe { __f32Acos(self) }
+
+    /// The arctangent, in radians from -π/2 to π/2.
+    pub fun atan(): f32 = unsafe { __f32Atan(self) }
+
+    /// The hyperbolic sine.
+    pub fun sinh(): f32 = unsafe { __f32Sinh(self) }
+
+    /// The hyperbolic cosine.
+    pub fun cosh(): f32 = unsafe { __f32Cosh(self) }
+
+    /// The hyperbolic tangent.
+    pub fun tanh(): f32 = unsafe { __f32Tanh(self) }
+
+    /// The inverse hyperbolic sine.
+    pub fun asinh(): f32 = unsafe { __f32Asinh(self) }
+
+    /// The inverse hyperbolic cosine; NaN below 1.
+    pub fun acosh(): f32 = unsafe { __f32Acosh(self) }
+
+    /// The inverse hyperbolic tangent; NaN outside -1 to 1.
+    pub fun atanh(): f32 = unsafe { __f32Atanh(self) }
+
+    /// The cube root, negative for a negative number.
+    pub fun cbrt(): f32 = unsafe { __f32Cbrt(self) }
+
+    /// The largest integer not above it, as a float.
+    pub fun floor(): f32 = unsafe { __f32Floor(self) }
+
+    /// The smallest integer not below it, as a float.
+    pub fun ceil(): f32 = unsafe { __f32Ceil(self) }
+
+    /// The nearest integer, as a float; halves round away from zero.
+    pub fun round(): f32 = unsafe { __f32Round(self) }
+
+    /// The integer part, rounding toward zero, as a float.
+    pub fun trunc(): f32 = unsafe { __f32Trunc(self) }
+
+    /// The absolute value; a NaN stays NaN.
+    pub fun abs(): f32 = unsafe { __f32Abs(self) }
+
+    /// `self ** exponent`: this number raised to a power.
+    pub fun pow(exponent: f32): f32 = unsafe { __f32Pow(self, exponent) }
+
+    /// The angle of the point `(x, self)` from the x axis, in radians from -π to π.
+    pub fun atan2(x: f32): f32 = unsafe { __f32Atan2(self, x) }
+
+    /// `(self * self + other * other).sqrt()`, without overflow or underflow on the way.
+    pub fun hypot(other: f32): f32 = unsafe { __f32Hypot(self, other) }
+
+    /// Whether it is NaN, the one value not equal to itself.
+    pub get isNaN: Bool = self != self
+
+    /// Whether it is positive or negative infinity.
+    pub get isInfinite: Bool = self == self and self - self != self - self
+
+    /// Whether it is neither infinite nor NaN.
+    pub get isFinite: Bool = self - self == f32(0.0)
+}
+
 // Built-in annotations (chapter 13.2). The compiler gives them their
 // meaning; the others of chapter 13.2 arrive with the features they
 // belong to.

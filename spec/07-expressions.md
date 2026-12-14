@@ -52,7 +52,7 @@ if varx ?? 5 > 3 {
 
 ## 7.3 Arithmetic
 
-`+ - * / %` work on numbers of the same type. Mixed types need a conversion: `f64(count) * rate`. Overflow, division and remainder are specified in [chapter 2](02-types.md#22-primitive-types). `+` also concatenates strings and lists. `**` is power and `@` is the matrix product. All of them can be given to user types through operator traits ([chapter 2](02-types.md#operator-traits)).
+`+ - * / %` work on numbers of the same type. Mixed types need a conversion: `f64(count) * rate`. Overflow, division and remainder are specified in [chapter 2](02-types.md#22-primitive-types). `+` also concatenates strings and lists. `**` is power and `@` is the matrix product. On integers, `**` multiplies exactly and a negative exponent fails; on `f64` and `f32` it is the C library's `pow` (`x.pow(y)`), so `2.0 ** 0.5` is √2 and `x **= y` works on a variable (on a field or element, not yet). All of them can be given to user types through operator traits ([chapter 2](02-types.md#operator-traits)).
 
 ## 7.4 Comparison, equality and identity
 

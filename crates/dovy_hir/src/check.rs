@@ -2633,7 +2633,17 @@ impl<'a> BodyCk<'a> {
         match bin {
             None => Some(Stmt::Assign { target, value }),
             Some(op_kind) => {
-                self.binary_result(op_kind, op.text(), target, value, op.text_range());
+                let ty = self.binary_result(op_kind, op.text(), target, value, op.text_range());
+                if op_kind == BinOp::Pow && matches!(ty, Ty::Float(_)) {
+                    // `x **= y` is `x = x.pow(y)`, on a variable.
+                    let ExprKind::Local(local) = *self.kind(target) else {
+                        self.not_yet(op.text_range(), "`**=` on a field or element");
+                        return None;
+                    };
+                    let read = self.alloc(ExprKind::Local(local), ty, self.range(target));
+                    let call = self.float_pow(read, value, ty, op.text_range());
+                    return Some(Stmt::Assign { target, value: call });
+                }
                 Some(Stmt::CompoundAssign { target, op: op_kind, value })
             }
         }
@@ -4596,7 +4606,24 @@ impl<'a> BodyCk<'a> {
         if ty == Ty::Error {
             return self.error_expr(range);
         }
+        if kind == BinOp::Pow && matches!(ty, Ty::Float(_)) {
+            return self.float_pow(l, r, ty, range);
+        }
         self.alloc(ExprKind::Binary(kind, l, r), ty, range)
+    }
+
+    /// `a ** b` on floats (7.3): the prelude's `a.pow(b)`, C's `pow`.
+    fn float_pow(&mut self, l: ExprId, r: ExprId, ty: Ty, range: TextRange) -> ExprId {
+        let found = self.cx.extensions.get("pow").cloned().unwrap_or_default().into_iter().map(|e| e.func).find(|f| {
+            let file = self.cx.hir.funcs[f.0 as usize].span.file;
+            self.cx.pkgs.pkg_of(file) == self.cx.pkgs.prelude && self.ext_recv(*f) == ty
+        });
+        let Some(func) = found else {
+            self.not_yet(range, "`**` on this floating-point type");
+            return self.error_expr(range);
+        };
+        let call = ExprKind::Call { func, receiver: Some(l), args: vec![(0, r)], defaults: Vec::new(), targs: Vec::new() };
+        self.alloc(call, ty, range)
     }
 
     /// `a == b` on two maps or two sets of the same type whose values
@@ -4632,13 +4659,7 @@ impl<'a> BodyCk<'a> {
         let ok = match op {
             BinOp::Add => ty.is_numeric() || ty == Ty::Str,
             BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => ty.is_numeric(),
-            BinOp::Pow => {
-                if matches!(ty, Ty::Float(_)) {
-                    self.not_yet(range, "`**` on floating-point numbers");
-                    return Ty::Error;
-                }
-                matches!(ty, Ty::Int(_))
-            }
+            BinOp::Pow => matches!(ty, Ty::Int(_) | Ty::Float(_)),
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => matches!(ty, Ty::Int(_)),
             // Numbers have no matrix product: only a `MatMul` implementation.
             BinOp::MatMul => false,
