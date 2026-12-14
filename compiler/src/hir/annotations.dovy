@@ -13,12 +13,12 @@ import syntax.{Tree, Kind}
 // Annotations of the prelude that are not compiled yet.
 const LATER_ANNOTATIONS: List<String> = ["Experimental", "When", "Convention", "PluginInterface", "Plugin", "FastMath", "MultiVersion", "Checkpoint", "Kernel"]
 
-internal const ON_FUNC: Int = 0
-internal const ON_ADT: Int = 1
-internal const ON_TRAIT: Int = 2
-internal const ON_FIELD: Int = 3
-internal const ON_VARIANT: Int = 4
-internal const ON_PARAM: Int = 5
+pub const ON_FUNC: Int = 0
+pub const ON_ADT: Int = 1
+pub const ON_TRAIT: Int = 2
+pub const ON_FIELD: Int = 3
+pub const ON_VARIANT: Int = 4
+pub const ON_PARAM: Int = 5
 
 // The kinds of declaration `annotation Name on Kind` may list.
 internal const TARGETS: List<String> = ["Type", "Function", "Field", "Parameter", "Variant", "Property", "Constant", "Import"]

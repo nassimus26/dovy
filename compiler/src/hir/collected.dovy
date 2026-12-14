@@ -724,6 +724,19 @@ pub class Collected(c: Collector) {
         return -1
     }
 
+    // Where the name of the type `adt` is written: its file, start and
+    // end; empty when it is not written.
+    pub fun adtNameSpan(adt: Int): List<Int> {
+        for s in c.syntax {
+            if s.id == adt {
+                let n = s.tree.child(s.node, Kind.NAME)
+                let at = if n >= 0 then n else s.node
+                return [s.file, s.tree.starts[at], s.tree.ends[at]]
+            }
+        }
+        return []
+    }
+
     fun fileOfAdt(adt: Int): Int {
         for s in c.syntax {
             if s.id == adt {
@@ -1019,6 +1032,25 @@ pub class Collected(c: Collector) {
     // The prelude's package.
     pub fun preludePkg(): Int = c.pkgs.prelude
 
+    // The warning for `dyn` in a package not marked as migrated, once per
+    // package (chapter 2.15). Code working with Python is exempt.
+    pub fun noteDyn(file: Int, start: Int, end: Int) {
+        let pkg = c.pkgs.pkgOf(file)
+        if c.pkgs.usesPython(file) or pkg == c.pkgs.prelude or c.pkgs.migrated(pkg) or c.pkgs.dynWarned.contains(pkg) {
+            return
+        }
+        c.pkgs.dynWarned.add(pkg)
+        c.program.warnings.add(Problem(file, start, end, "`dyn` checks its operations only when the program runs"))
+    }
+
+    // A warning `message` from `start` to `end` of `file`.
+    pub fun warn(file: Int, start: Int, end: Int, message: String) {
+        c.program.warnings.add(Problem(file, start, end, message))
+    }
+
+    // The lint on a tuple of `n` elements, from `start` to `end` of `file`.
+    pub fun lintTuple(file: Int, start: Int, end: Int, n: Int): Unit = c.lintTuple(file, start, end, n)
+
     // Whether `adt` derives a format, such as `@Json`, which reads every
     // field.
     pub fun derivesFormat(adt: Int): Bool {
@@ -1178,6 +1210,14 @@ pub class Collected(c: Collector) {
     // Whether the built-in annotation `name` is written on the function `f`.
     pub fun funcHas(f: Int, name: String): Bool = c.hasBuiltin(ON_FUNC, f, 0, name)
 
+    // The prelude's annotation `name` written on a declaration: `on` is
+    // what it is (a function, a type, a field or a variant), `id` its
+    // number and `index` the field's or the variant's.
+    pub fun builtinUse(on: Int, id: Int, index: Int, name: String): AnnotationUse? = c.builtinOn(on, id, index, name)
+
+    // The string argument `index` of an annotation, as written.
+    pub fun annotationText(u: AnnotationUse, index: Int): String? = c.argStr(u, index)
+
     // Whether the type `adt` is `@Layout(C)`.
     pub fun layoutC(adt: Int): Bool = c.layoutC[adt] ?? false
 
@@ -1185,6 +1225,59 @@ pub class Collected(c: Collector) {
     pub fun intBacked(adt: Int): Bool {
         let b = c.backings[adt] ?? return false
         return b.ty.kind == TypeKind.Int
+    }
+
+    // Whether the extension `name` declared in `extFile`, `public` and
+    // `exported` as written, is visible in `file`: in its own package as
+    // any declaration is; from another, once imported, which marks the
+    // import used.
+    pub fun extensionVisible(extFile: Int, public: Bool, exported: Bool, name: String, file: Int): Bool {
+        let own = c.pkgs.pkgOf(file)
+        let theirs = c.pkgs.pkgOf(extFile)
+        if own == theirs {
+            return public or extFile == file
+        }
+        if not exported {
+            return false
+        }
+        if theirs == c.pkgs.prelude {
+            return true
+        }
+        var k = 0
+        while k < c.pkgs.imports.count {
+            let i = c.pkgs.imports[k]
+            if i.file == file and i.pkg == theirs and ((i.kind == IMPORT_NAME and i.name == name) or i.kind == IMPORT_STAR) {
+                c.pkgs.markUsed(k)
+                return true
+            }
+            k += 1
+        }
+        return false
+    }
+
+    // An import nothing uses is a warning (chapter 12.2), file by file.
+    pub fun unusedImports(): List<Problem> {
+        var out: List<Problem> = []
+        var file = 0
+        while file < c.files.count {
+            var k = 0
+            while k < c.pkgs.imports.count {
+                let i = c.pkgs.imports[k]
+                k += 1
+                if i.file != file or i.public or c.pkgs.used.contains(k - 1) {
+                    continue
+                }
+                // Calls of these name a `@Differentiable` function and were
+                // replaced by its generated derivatives.
+                if i.pkg >= 0 and c.pkgs.names[i.pkg].endsWith("math.diff") and ["grad", "valueAndGrad", "vjp", "jacobian", "jvp"].contains(i.bind) {
+                    continue
+                }
+                let what = if i.kind == IMPORT_STAR then "nothing from `${c.pkgs.names[i.pkg]}` is used" else "`${i.bind}` is imported but never used"
+                out.add(Problem(file, i.start, i.end, what))
+            }
+            file += 1
+        }
+        return out
     }
 
     // Whether `file` imports a declaration by the name `name`.
@@ -1362,6 +1455,7 @@ pub class Collected(c: Collector) {
 pub fun collected(files: List<Tree>): Collected {
     let g = withGenerated(files)
     let c = Collector(g.files, Layout())
+    c.written = writtenLengths(files)
     c.prelude = c.pkgs.declared[c.pkgs.prelude]
     c.inheritedKeys = g.inheritedKeys
     c.inheritedTrees = g.inheritedTrees
@@ -1378,6 +1472,7 @@ pub fun collectedProject(files: List<Tree>, layout: Layout): Collected = collect
 pub fun collectedWith(files: List<Tree>, layout: Layout, types: TypeTable?): Collected {
     let g = withGenerated(files)
     let c = Collector(g.files, layout)
+    c.written = writtenLengths(files)
     if types != null {
         c.program.types = types
     }
