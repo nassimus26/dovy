@@ -1911,6 +1911,17 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         let num = l.num(t)
         let nt = numTy(num)
+        // `a ** b` in generic code whose `T` is a float here: the
+        // prelude's `pow`, as the checker makes of `**` on a float.
+        if o == B_POW and t.kind == TypeKind.Float {
+            let f = l.floatPow(t)
+            if f >= 0 {
+                let args = [arg(a, nt), arg(b, nt)]
+                let out = temp(nt)
+                push(Stmt.Call(out, Callee.Func(l.funcId(f, [])), args))
+                return Val.Op(Operand.Copy(out))
+            }
+        }
         let oa = op(a, nt)
         let ob = op(b, nt)
         if o == B_POW {
