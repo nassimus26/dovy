@@ -1,0 +1,13 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `in` (7.9) needs a collection whose `contains` gives a `Bool`.
+
+class Bag() {
+    pub fun contains(x: Int): Int = x
+}
+
+fun main() {
+    print(5 in 3)
+    print(5 in Bag())
+}

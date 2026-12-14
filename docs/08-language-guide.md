@@ -272,6 +272,7 @@ fun main() {
     seen.add("a")
     seen.add("a")
     print(seen.count)
+    print("${8 in prices} ${"kiwis" in stock} ${"b" not in seen} ${"pp" in "apples"}")
 }
 ```
 
@@ -281,9 +282,10 @@ apples: 3
 pears: 0
 0
 1
+true false true true
 ```
 
-`List`, `Map` (in insertion order) and `Set` are values: copying one is cheap, and a change makes a private copy only when it is shared. The [collections guide](04-collections.md) lists the others.
+`x in c` asks a list, set, map (by key), string or range whether it holds `x`. `List`, `Map` (in insertion order) and `Set` are values: copying one is cheap, and a change makes a private copy only when it is shared. The [collections guide](04-collections.md) lists the others.
 
 ## Tuples, extensions and operators
 

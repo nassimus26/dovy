@@ -71,7 +71,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.6 Bitwise | none |
 | 7.7 Null and error operators *(Locked)* | run/optional_index.dovy, errors/optional_index.dovy |
 | 7.8 Ranges | none |
-| 7.9 Membership | none |
+| 7.9 Membership | run/membership.dovy, errors/membership.dovy |
 | 7.10 Indexing and slicing | run/element_updates.dovy, run/optional_index.dovy |
 | 7.11 Calls and member access | none |
 | 7.12 Type tests and casts | none |
@@ -316,4 +316,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.8 Tooling | none |
 | 30.9 What it builds on | none |
 
-112 of 309 sections named; 86 programs name no section.
+113 of 309 sections named; 86 programs name no section.
