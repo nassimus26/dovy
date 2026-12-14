@@ -1,0 +1,137 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Many fibers waiting on one object (chapter 11.6): fibers waiting at the
+// same `waitUntil` on a condition that reads only the object are woken
+// one at a time, so fifty thousand receivers on a channel cost one
+// wake-up for an item, not fifty thousand. A condition that reads a local
+// is checked by each fiber for itself.
+
+shared class Store {
+    var stock = 0
+    var served = 0
+    var open = true
+
+    // The same condition for every fiber waiting here.
+    pub fun take(): Bool {
+        waitUntil { stock > 0 or not open }
+        if stock == 0 {
+            return false
+        }
+        stock -= 1
+        served += 1
+        return true
+    }
+
+    // A condition of each fiber's own: its turn.
+    pub fun takeAt(turn: Int): Int {
+        waitUntil { served >= turn }
+        served += 1
+        return turn
+    }
+
+    pub fun add(n: Int) {
+        stock += n
+    }
+
+    // Changes the object, then waits in a method that waits first: the
+    // fibers waiting for stock are woken all the same.
+    pub fun addAndWait(n: Int): Bool {
+        stock += n
+        return self.drained()
+    }
+
+    pub fun drained(): Bool {
+        waitUntil { stock == 0 }
+        return true
+    }
+
+    pub fun close() {
+        open = false
+    }
+
+    pub get count: Int = served
+}
+
+// Receivers that all wait, served one item at a time.
+fun served() {
+    let work = Channel<Int>(8)
+    var receivers: List<Task<Int>> = []
+    for i in 0..<50000 {
+        receivers.add(async { work.receive() ?? -1 })
+    }
+    sleep(50ms)
+    for i in 0..<50000 {
+        work.send(i)
+    }
+    var sum = 0
+    for t in receivers {
+        sum += await t
+    }
+    print(sum)
+}
+
+// All of them woken by the close.
+fun closing() {
+    let gate = Channel<Int>()
+    var waiting: List<Task<Int>> = []
+    for i in 0..<50000 {
+        waiting.add(async { gate.receive() ?? 1 })
+    }
+    sleep(50ms)
+    gate.close()
+    var closed = 0
+    for t in waiting {
+        closed += await t
+    }
+    print(closed)
+}
+
+// Several items made in one method: each taker wakes the next.
+fun stocked() {
+    let store = Store()
+    var takers: List<Task<Bool>> = []
+    for i in 0..<1000 {
+        takers.add(async { store.take() })
+    }
+    sleep(20ms)
+    store.add(400)
+    sleep(50ms)
+    print(store.count)
+    // One of those waiting gives up; the others are still served.
+    print(timeout(20ms) { store.take() } ?? false)
+    let last = async { store.addAndWait(100) }
+    print(await last)
+    print(store.count)
+    store.close()
+    var got = 0
+    for t in takers {
+        if await t {
+            got += 1
+        }
+    }
+    print(got)
+}
+
+// Conditions of their own, met in the opposite order of the waits.
+fun inTurn() {
+    let line = Store()
+    var turns: List<Task<Int>> = []
+    for i in 0..<200 {
+        let turn = 199 - i
+        turns.add(async { line.takeAt(turn) })
+    }
+    var order = 0
+    for t in turns {
+        order += await t
+    }
+    print(order)
+    print(line.count)
+}
+
+fun main() {
+    served()
+    closing()
+    stocked()
+    inTurn()
+}

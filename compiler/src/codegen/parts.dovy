@@ -7,9 +7,39 @@
 // the part with the fewest statements so far.
 
 import mir.{Abi, Program}
+import os
 
-// The functions of each of `count` parts.
-pub fun splitFunctions(program: Program, count: Int): List<List<Bool>> {
+// The parts of a release build split across cores, as `release_parts`
+// in crates/dovy_cli/src/main.rs makes them, or null for a whole build:
+// at most `cores` (8 at most, or `DOVY_UNITS`), none below 1500 MIR
+// statements (`DOVY_UNIT_MIN`), and none for a program with `@Hot`
+// functions, whose loops the build reads back from one module.
+pub fun releaseParts(program: Program, cores: Int): List<List<Bool>>? {
+    let most = (os.env("DOVY_UNITS") ?? "").toInt(10) ?? (if cores < 8 then cores else 8)
+    if most < 2 {
+        return null
+    }
+    var total = 0
+    for f in program.functions {
+        if f.hot {
+            return null
+        }
+        total += statementCount(f)
+    }
+    // Below this a whole build takes well under a second.
+    let threshold = (os.env("DOVY_UNIT_MIN") ?? "").toInt(10) ?? 1500
+    if total < threshold {
+        return null
+    }
+    let byPart = threshold / 2
+    let fit = if byPart > 0 then total / byPart else most
+    let count = if fit < most then fit else most
+    return splitFunctions(program, if count < 2 then 2 else count)
+}
+
+// The functions of each of `count` parts: of all the program's, or of
+// those `among` marks.
+pub fun splitFunctions(program: Program, count: Int, among: List<Bool>? = null): List<List<Bool>> {
     let n = program.functions.count
     var sizes: List<Int> = []
     for f in program.functions {
@@ -19,7 +49,9 @@ pub fun splitFunctions(program: Program, count: Int): List<List<Bool>> {
     var order: List<Int> = []
     var i = 0
     while i < n {
-        order.add(i)
+        if among == null or among[i] {
+            order.add(i)
+        }
         i += 1
     }
     let sorted =

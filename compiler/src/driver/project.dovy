@@ -44,6 +44,9 @@ pub class BuildUnit(pub name: String) {
     pub var pythonModule: Bool = false
     // A package without `src/main.dovy`, checked and not linked (12.5).
     pub var packageOnly: Bool = false
+    // `[profile.dev] deps = "release"`: dev builds optimize the
+    // dependencies and the standard library.
+    pub var releaseDeps: Bool = false
     pub var graph: Graph? = null
     // The `.sql` files of `migrations/`, sorted by name, as
     // `sql.Database.migrate` applies them: names (`migrations/001.sql`)
@@ -240,6 +243,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool): Result<BuildUnit, String
     unit.root = root
     unit.outDir = joinPath(joinPath(root, "target"), "dev")
     unit.graph = graph
+    unit.releaseDeps = top.releaseDeps
     loadMigrations(unit)?
     unit.features = enabledFeatures(top.features, [], false)?
     let src = joinPath(root, "src")
