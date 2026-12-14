@@ -1912,8 +1912,40 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if bin < 0 {
             return Stmt(S_ASSIGN, target, value, -1)
         }
-        binaryResult(bin, tree.textOf(op), target, value, tree.starts[op])
+        let rt = binaryResult(bin, tree.textOf(op), target, value, tree.starts[op])
+        if bin == B_POW and rt.kind == TypeKind.Float {
+            // `x **= y` is `x = x.pow(y)`, on a variable.
+            let te = body.exprs[target]
+            if te.kind != E_LOCAL {
+                self.notYet(tree.starts[op], "`**=` on a field or element")
+                return null
+            }
+            let read = alloc(E_LOCAL, rt, te.start, te.end)
+            read.a = te.a
+            let readId = body.exprs.count - 1
+            return Stmt(S_ASSIGN, target, self.floatPow(readId, value, rt, tree.starts[op], tree.ends[op]), -1)
+        }
         return Stmt(S_COMPOUND, target, value, bin)
+    }
+
+    // `a ** b` on floats (7.3): the prelude's `a.pow(b)`, C's `pow`.
+    internal fun floatPow(l: Int, r: Int, t: Type, start: Int, end: Int): Int {
+        var func = -1
+        for e in ck.extensions["pow"] ?? [] {
+            if func < 0 and ck.cx.isPrelude(e.file) and program.funcs[e.func].recv == t {
+                func = e.func
+            }
+        }
+        if func < 0 {
+            self.notYet(start, "`**` on this floating-point type")
+            return errorExpr(start, end)
+        }
+        let c = alloc(E_CALL, t, start, end)
+        c.a = func
+        c.b = l
+        c.items = [r]
+        c.places = [0]
+        return body.exprs.count - 1
     }
 
     internal fun checkAssignable(target: Int): Bool {
@@ -3478,6 +3510,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if t.kind == TypeKind.Error {
             return errorExpr(start, end)
         }
+        if kind == B_POW and t.kind == TypeKind.Float {
+            return self.floatPow(l, r, t, start, end)
+        }
         let e = alloc(E_BINARY, t, start, end)
         e.c = kind
         e.a = l
@@ -3495,11 +3530,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else if op == B_SUB or op == B_MUL or op == B_DIV or op == B_REM {
             ok = numeric
         } else if op == B_POW {
-            if k == TypeKind.Float {
-                notPorted("`**` on floating-point numbers")
-                return ERROR
-            }
-            ok = k == TypeKind.Int
+            ok = k == TypeKind.Int or k == TypeKind.Float
         } else if op >= B_BIT_AND and op <= B_SHR {
             ok = k == TypeKind.Int
         } else if op == B_MAT_MUL {

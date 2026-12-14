@@ -1070,7 +1070,24 @@ impl<'p> Machine<'p> {
                         }
                     }
                     Callee::Runtime(r) => self.runtime(*r, &values)?,
-                    Callee::Foreign(_) | Callee::ForeignPtr(..) => return unsupported("C functions"),
+                    // The C math library's functions the prelude declares
+                    // (14.4): computed here as a compiled program would.
+                    Callee::Foreign(id) => {
+                        let c = &self.p.foreigns[id.0 as usize];
+                        let float = |t: MTy| matches!(t, MTy::F64 | MTy::F32);
+                        let wide = c.ret.is_some_and(|(t, _)| t == MTy::F64);
+                        let fits = c.ret.is_some_and(|(t, _)| float(t)) && c.params.iter().all(|(t, _)| float(*t));
+                        let xs: Vec<f64> = values
+                            .iter()
+                            .map(|v| if wide { f64::from_bits(*v) } else { f64::from(f32::from_bits(*v as u32)) })
+                            .collect();
+                        match dovy_hir::libm::call(&c.symbol, &xs).filter(|_| fits) {
+                            Some(r) if wide => Some(r.to_bits()),
+                            Some(r) => Some(u64::from((r as f32).to_bits())),
+                            None => return unsupported("C functions"),
+                        }
+                    }
+                    Callee::ForeignPtr(..) => return unsupported("C functions"),
                 };
                 if let (Some((a, ty)), Some(v)) = (dest_addr, result)
                     && !ty.is_agg()
@@ -1232,6 +1249,13 @@ impl<'p> Machine<'p> {
             a.get(i).copied().ok_or_else(|| Raise::Error(Error::Fault(format!("{r:?} without argument {i}"))))
         };
         Ok(match r {
+            // A C call: the interpreter has one stack, so the thunk runs
+            // on it.
+            R::FfiCall => {
+                let thunk = self.func_of(arg(0)?)?;
+                self.call(thunk, &[arg(1)?], None)?;
+                None
+            }
             R::Print => {
                 let mut t = self.str_bytes(arg(0)?)?;
                 t.push(b'\n');

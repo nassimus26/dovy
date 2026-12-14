@@ -269,6 +269,25 @@ Ada visited 2 times, ratio true, 9000000000, 100
 ```
 
 - Integers are `Int` (64 bits), `i8` to `i64`, `u8` to `u64`; floats are `f64`, `f32`, `f16` and `bf16`.
+- Floats have the usual functions as methods, with no import: `x.sqrt()`, `x.exp()`, `x.log()`, `x.sin()`, `y.atan2(x)`, `x.floor()`, `x.round()`, `x ** y` and the others of the C math library; `math` gives `PI`, `TAU` and `E`.
+
+```kotlin dovy
+import math.{PI}
+
+fun main() {
+    let r = 2.0
+    print((PI * r ** 2.0).round())
+    print((PI / 2.0).sin())
+    print(10.0.log10())
+}
+```
+
+```text
+13
+1
+1
+```
+
 - Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too.
 - `String` is UTF-8; `"$x"` and `"${expr}"` interpolate.
 
@@ -2516,7 +2535,7 @@ if varx ?? 5 > 3 {
 
 ## 7.3 Arithmetic
 
-`+ - * / %` work on numbers of the same type. Mixed types need a conversion: `f64(count) * rate`. Overflow, division and remainder are specified in [chapter 2](https://dovy.cc/spec/02-types.md#22-primitive-types). `+` also concatenates strings and lists. `**` is power and `@` is the matrix product. All of them can be given to user types through operator traits ([chapter 2](https://dovy.cc/spec/02-types.md#operator-traits)).
+`+ - * / %` work on numbers of the same type. Mixed types need a conversion: `f64(count) * rate`. Overflow, division and remainder are specified in [chapter 2](https://dovy.cc/spec/02-types.md#22-primitive-types). `+` also concatenates strings and lists. `**` is power and `@` is the matrix product. On integers, `**` multiplies exactly and a negative exponent fails; on `f64` and `f32` it is the C library's `pow` (`x.pow(y)`), so `2.0 ** 0.5` is √2 and `x **= y` works on a variable (on a field or element, not yet). All of them can be given to user types through operator traits ([chapter 2](https://dovy.cc/spec/02-types.md#operator-traits)).
 
 ## 7.4 Comparison, equality and identity
 
