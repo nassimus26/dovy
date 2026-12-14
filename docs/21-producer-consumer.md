@@ -381,12 +381,10 @@ fun main() {
     let events = ConcurrentQueue<Event>(capacity = 1024)
     let dropped = Counter()
     let handlers = async {
-        for s in 0..<8 {
-            async {
-                for n in 0..<200 {
-                    if not events.push(Event(s, n)) {   // full: never parks, returns false
-                        dropped.increment()
-                    }
+        [0, 1, 2, 3, 4, 5, 6, 7].parEach { s ->       // eight handlers at once
+            for n in 0..<200 {
+                if not events.push(Event(s, n)) {       // full: never parks, returns false
+                    dropped.increment()
                 }
             }
         }

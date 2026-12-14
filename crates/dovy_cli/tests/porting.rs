@@ -32,7 +32,9 @@ fn python_pairs_print_the_same() {
     for original in pairs {
         let translated = original.with_extension("dovy");
         assert!(translated.is_file(), "{} has no translation", original.display());
-        let want = Command::new(&python).arg("-I").arg(&original).output().unwrap();
+        // `-X utf8`: Python writes UTF-8 to a pipe on Windows too, where it
+        // would use the console's code page (`-I` ignores PYTHONUTF8).
+        let want = Command::new(&python).args(["-I", "-X", "utf8"]).arg(&original).output().unwrap();
         assert!(want.status.success(), "{}: {}", original.display(), String::from_utf8_lossy(&want.stderr));
         let got =
             Command::new(env!("CARGO_BIN_EXE_dovy")).arg("run").arg(&translated).env("NO_COLOR", "1").output().unwrap();

@@ -50,8 +50,100 @@ struct Part {
     why: Option<String>,
 }
 
-/// The binary's symbols with their sizes.
-fn symbols(file: &object::File<'_>) -> Vec<Sym> {
+/// The binary's symbols with their sizes: from its symbol table, or for
+/// a Windows program linked by `link.exe`, which keeps none, from the map
+/// the linker wrote beside it (`/MAP`).
+fn symbols(exe: &Path, file: &object::File<'_>) -> Vec<Sym> {
+    let syms = table_symbols(file);
+    if !syms.is_empty() || file.format() != object::BinaryFormat::Pe {
+        return syms;
+    }
+    match std::fs::read_to_string(exe.with_extension("map")) {
+        Ok(map) => map_symbols(file, &map),
+        Err(_) => syms,
+    }
+}
+
+/// The public and static symbols of a `link.exe` map, lines such as
+/// `0001:00000a40  dovy_rt_alloc  0000000140001a40 f  dovy_runtime.lib:lib.o`
+/// (section and offset, name, address, `f` for a function), each as big
+/// as the distance to the next one in its section.
+fn map_symbols(file: &object::File<'_>, map: &str) -> Vec<Sym> {
+    // The parts of sections that take room in the file, by address:
+    // `link.exe` puts zeroed statics at the end of `.data`, past the
+    // bytes the file holds, as `.bss` is elsewhere.
+    let sections: Vec<(u64, u64, bool)> = file
+        .sections()
+        .filter(|s| !matches!(s.kind(), SectionKind::UninitializedData | SectionKind::UninitializedTls))
+        .map(|s| {
+            let stored = s.file_range().map_or(0, |(_, size)| size).min(s.size());
+            (s.address(), s.address() + stored, s.kind() == SectionKind::Text)
+        })
+        .collect();
+    // The map's own section table lists the zeroed parts
+    // (`0003:00001a40 00000500H .bss DATA`), which `link.exe` may put in
+    // `.data`; its symbol lines give each section's base address.
+    let mut zeroed: Vec<(u64, u64, u64)> = Vec::new();
+    let mut bases: HashMap<u64, u64> = HashMap::new();
+    let mut symbols: Vec<(u64, u64, String, u64)> = Vec::new();
+    for line in map.lines() {
+        let mut words = line.split_whitespace();
+        let (Some(at), Some(name), Some(third)) = (words.next(), words.next(), words.next()) else { continue };
+        let Some((section, offset)) = at.split_once(':') else { continue };
+        let (Ok(section), Ok(offset)) = (u64::from_str_radix(section, 16), u64::from_str_radix(offset, 16)) else {
+            continue;
+        };
+        // Absolute symbols (section 0) take no room.
+        if section == 0 {
+            continue;
+        }
+        if let Some(length) = name.strip_suffix('H') {
+            if third.starts_with(".bss")
+                && let Ok(length) = u64::from_str_radix(length, 16)
+            {
+                zeroed.push((section, offset, offset + length));
+            }
+            continue;
+        }
+        let Ok(address) = u64::from_str_radix(third, 16) else { continue };
+        bases.entry(section).or_insert(address.wrapping_sub(offset));
+        symbols.push((section, offset, name.to_string(), address));
+    }
+    let mut by_section: BTreeMap<usize, Vec<(u64, Option<String>)>> = BTreeMap::new();
+    for (section, offset, name, address) in symbols {
+        if zeroed.iter().any(|&(s, lo, hi)| s == section && offset >= lo && offset < hi) {
+            continue;
+        }
+        // The section holding it, by its address: a symbol outside all of
+        // them (a linker-made marker past a section's end) takes no room.
+        let Some(index) = sections.iter().position(|&(lo, hi, _)| address >= lo && address < hi) else { continue };
+        by_section.entry(index).or_default().push((address, Some(name)));
+    }
+    // A zeroed part ends the symbol before it.
+    for &(section, lo, _) in &zeroed {
+        let Some(base) = bases.get(&section) else { continue };
+        let address = base + lo;
+        if let Some(index) = sections.iter().position(|&(l, h, _)| address >= l && address < h) {
+            by_section.entry(index).or_default().push((address, None));
+        }
+    }
+    let mut out = Vec::new();
+    for (index, mut syms) in by_section {
+        let (_, end, code) = sections[index];
+        // Ends first, so that a symbol at the same address is dropped.
+        syms.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.is_some().cmp(&b.1.is_some())).then(a.1.cmp(&b.1)));
+        syms.dedup_by_key(|s| s.0);
+        for i in 0..syms.len() {
+            let Some(name) = &syms[i].1 else { continue };
+            let size = syms.get(i + 1).map_or(end, |n| n.0).saturating_sub(syms[i].0);
+            out.push(Sym { name: name.clone(), size, code });
+        }
+    }
+    out
+}
+
+/// The symbols of the binary's symbol table.
+fn table_symbols(file: &object::File<'_>) -> Vec<Sym> {
     let mut by_section: HashMap<object::SectionIndex, Vec<(u64, u64, String, bool)>> = HashMap::new();
     for s in file.symbols() {
         if !matches!(s.kind(), SymbolKind::Text | SymbolKind::Data) || s.is_undefined() {
@@ -130,7 +222,7 @@ fn kb(bytes: u64) -> String {
 pub fn report(exe: &Path, program: &Program, program_name: &str, packages: &[String]) -> Result<(String, u64), String> {
     let bytes = std::fs::read(exe).map_err(|e| format!("cannot read {}: {e}", exe.display()))?;
     let file = object::File::parse(&*bytes).map_err(|e| format!("cannot read {}: {e}", exe.display()))?;
-    let syms = symbols(&file);
+    let syms = symbols(exe, &file);
     let reach = reach(program);
 
     let mut funcs: HashMap<&str, FuncId> = HashMap::new();
@@ -305,7 +397,7 @@ pub fn runtime_components(exe: &Path) -> Result<Vec<&'static str>, String> {
     let file = object::File::parse(&*bytes).map_err(|e| format!("cannot read {}: {e}", exe.display()))?;
     let components: HashMap<&str, &str> = COMPONENTS.iter().copied().collect();
     let mut out: Vec<&'static str> = Vec::new();
-    for s in symbols(&file) {
+    for s in symbols(exe, &file) {
         let name = s.name.strip_prefix('_').filter(|n| components.contains_key(n)).unwrap_or(&s.name);
         let c = match components.get(name) {
             Some(c) => *c,

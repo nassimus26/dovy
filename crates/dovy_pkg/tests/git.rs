@@ -49,7 +49,7 @@ fn lists_tags_and_fetches_one_commit() {
     let manifest = dovy_pkg::git::read_file(&url, &c, "dovy.toml", &cache).unwrap().unwrap();
     assert!(String::from_utf8(manifest).unwrap().contains("1.0.0"));
     let files = dovy_pkg::git::files(&url, &c, "src", &cache).unwrap();
-    let paths: Vec<String> = files.iter().map(|(p, _)| p.display().to_string()).collect();
+    let paths: Vec<String> = files.iter().map(|(p, _)| p.to_string_lossy().replace('\\', "/")).collect();
     assert_eq!(paths, ["lib.dovy", "sub/x.dovy"]);
 
     // A commit by its hash.
