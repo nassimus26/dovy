@@ -272,17 +272,19 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     times.mark("optimize")
     let triple = os.target()
     let windows = WINDOWS
-    let dot = dotFeatures(null, triple)
     let runtime = runtimeLibrary(request, crypto, windows)?
     if not request.release {
-        // Dev builds: clang without optimization on every core.
-        let quick = buildQuick(program, triple, dot, unit.name, os.cpuCount(), optimizedFunctions(unit, program))?
+        // Dev builds: the native code generator, and clang without
+        // optimization on every core for what it leaves (which asks clang
+        // for the processor's dot product instructions, when it is run).
+        let quick = buildQuick(program, triple, null, unit.name, os.cpuCount(), optimizedFunctions(unit, program))?
         times.mark("objects")
         let linked = link(quick.objects, runtime, request.output, triple, libs)
         times.mark("link")
         quick.remove()
         return linked
     }
+    let dot = dotFeatures(null, triple)
     let parts = releaseParts(program, os.cpuCount())
     if parts != null {
         // A large program: its parts compiled at once, one per core.

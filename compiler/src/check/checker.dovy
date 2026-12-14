@@ -3617,6 +3617,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 e.flag = kind == B_NE
                 return body.exprs.count - 1
             }
+            // `name == "x"` with `name` a `String?`: the other side is
+            // lifted, so null is unequal to every value (7.4).
+            if liftable(ty(r), ty(l)) {
+                lift(r, ty(l))
+            } else if liftable(ty(l), ty(r)) {
+                lift(l, ty(r))
+            }
         }
         let lt = ty(l)
         let rt = ty(r)
@@ -5444,6 +5451,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return self.superMember(base, name, nameAt, args, true, start, end, expect)
         }
         if bk == Kind.GENERIC_EXPR {
+            let viaTrait = self.traitOperatorCall(base, name, nameAt, args, start, end)
+            if viaTrait != -2 {
+                return viaTrait
+            }
             let inner = tree.firstNode(base)
             let gadt = if inner >= 0 then staticBase(inner) else -1
             if gadt >= 0 {
@@ -5798,6 +5809,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return errorExpr(start, end)
         }
         let opk = operatorOfMethod(name)
+        let given = explicitTargs
+        if opk >= 0 and given != null and given.count == 1 and self.operatorChoices(opk, rt).count > 0 {
+            // `v.mul<f64>(2.0)`: the implementation for that right operand.
+            explicitTargs = null
+            return self.operatorByName(opk, recv, given[0], args, start, end)
+        }
         if opk >= 0 and self.operatorChoices(opk, rt).count > 1 {
             error(nameAt, "`$name` has several implementations here, one for each right operand")
             return errorExpr(start, end)
