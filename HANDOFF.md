@@ -145,17 +145,53 @@ that compares their dumps.
    about 155 s, because threads are now woken after the scheduler's lock is let
    go and preemption polls no longer take the lock. Refused loopback connections
    no longer take 2 s on Windows (`SIO_TCP_INITIAL_RTO`).
+   Fixed on 14 Dec (second account):
+   - The 2 Dovy-DB tests that timed out on windows-x64 (membership, "a
+     cluster grows from 3 nodes to 6"). A probe showed node 1's Raft service
+     stopping when a range came back to it: the dropped group's `FileLog`
+     still held its file open, and Windows refuses to rename over an open
+     file, so reopening the log failed. Raft logs are now closed when their
+     group leaves a node or the service stops (`LogStore.close`). Verified
+     on the runner: the whole db/cluster suite passes on windows-x64.
+   - `cancelled()` takes no lock while nothing is due: each worker keeps
+     when its first sleeper or timer is due (`Worker.due`). Measured with
+     `DOVY_RUNTIME_STATS=1` on bench/general/channels: lock holds went from
+     1,125,155 to 750,162.
+   - The leak in `cluster_shard_moves` (about 1 run in 2,500 with
+     `DOVY_THREADS=2`: a whole simulated node, about 560 blocks, left
+     allocated). The root was a `Task` with a count of 1 that nothing held:
+     task blocks were counted as plain words, yet a scope keeps its tasks in
+     a shared object, and the spawner and another carrier let go of one at
+     once, losing a release. Task blocks are now counted atomically. Also
+     fixed on the way: a task spawned while its `TaskScope` closed was added
+     after `close` had taken the list, and nothing cancelled or waited for
+     it; `spawn` now cancels it, waits, and fails as a closed scope does.
+     After the fix, 6,500 stress runs gave no node leak.
+     `DOVY_CHECK_LEAKS=list` lists the blocks a leak report counts, with
+     their drop functions (symbolize with `nm` and `atos`) and contents.
+   - Dev builds of programs were 90% Cranelift time, unoptimized: Cranelift
+     and `dovy_codegen_cranelift` now build at opt-level 3 in dev. A dev
+     build of `cluster_simulation` went from 38.9 s to 8.9 s on windows-x64;
+     cargo's own build time there did not change (2m16s).
+     This is most of the macos-x64 time too (conformance dev/mixed shards).
    Left:
-   - 2 Dovy-DB tests still time out on windows-x64: membership ("a node that
-     joins … a lost node's ranges are copied") stalls after node 2 is closed,
-     and "a cluster grows from 3 nodes to 6" stalls after the joins. The next
-     step is a probe that logs the cluster's view each second (a script in
-     the CI lane's notes; it appends to `progress.txt` from inside the test).
-   - Check the macOS jobs: macos-x64 needs up to 300 min.
-   - A one-off leak report in `cluster_shard_moves` on one carrier in a
-     release build. It did not reproduce in 600 local runs.
-   - The cancellation check in `cancelled()` takes the scheduler's lock on
-     every call. It could read a per-worker "next due" without the lock.
+   - A second, older leak in `cluster_shard_moves`, about 1 run in 1,500
+     with `DOVY_THREADS=2`: 3 blocks, the storage of the map of the
+     `__deadline` context key (prelude, `ContextValues<Deadline>`), with 2
+     `timeout` frames still in it. Its owner was freed, so a reference to
+     the map's lists was taken and never let go; nothing else leaks with
+     it. Reproduce: build `cluster_shard_moves` with `--release`, run it
+     thousands of times, 48 at once, with `DOVY_THREADS=2
+     DOVY_CHECK_LEAKS=list`.
+   - macos-x64: check the next main run after the Cranelift change. Before
+     it, `selfhost_lower` ran over 34 min there (1m46s on macos-arm64), and
+     conformance shard 0/6 took 39 min dev, 56 min release, 99 min mixed.
+     If still slow, give macos-x64 its own conformance job or skip `mixed`.
+   - "transfers under repeated partitions" failed once on windows-x64 (run
+     49381345614), then passed 6 times in a row on the runner: a flake.
+   - A POSIX-semantics rename on Windows (`FileRenameInfoEx` with
+     `POSIX_SEMANTICS`, as Rust's std does) would let a log be replaced even
+     while another handle has it open.
 5. **Packaging and releases**: see "Releases and packages". Left: publish
    v0.1.1 on the Mac, check that every channel serves it, submit winget.
 6. **Language survey** (branch `claude/project-thread-8lc4ay`). The report is
