@@ -2225,7 +2225,7 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, name: &str, range: TextRange) ->
 
 /// Whether a method is marked `@ParksLocked` (chapter 11.6). Every
 /// annotation is checked later, by `annotations::resolve`.
-fn method_annotations(_cx: &mut Cx, _file: usize, decl: &SyntaxNode) -> Option<bool> {
+pub(crate) fn method_annotations(_cx: &mut Cx, _file: usize, decl: &SyntaxNode) -> Option<bool> {
     Some(decl.children().filter(|n| n.kind() == ANNOTATION).any(|a| {
         a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "ParksLocked")
             && !a.children().any(|n| n.kind() == ARG_LIST)

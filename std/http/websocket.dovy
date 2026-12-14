@@ -46,9 +46,13 @@ pub class WebSocket(internal conn: Connection, internal wire: Wire, internal cli
     var closeReceived = false
     // The code the peer closed with, once it has.
     pub var closeCode: Int? = null
+    // The subprotocol the two sides agreed on, if any.
+    pub var protocol: String? = null
 
     // Open a WebSocket to a `ws://` or `wss://` URL.
-    pub static fun connect(url: String, tls: TlsConfig = TlsConfig(), maxMessage: Int = 16777216): Result<WebSocket, HttpError> {
+    // `protocols` are the subprotocols offered, the one the server picks
+    // first: the server must pick one of them when any are offered.
+    pub static fun connect(url: String, tls: TlsConfig = TlsConfig(), maxMessage: Int = 16777216, protocols: List<String> = []): Result<WebSocket, HttpError> {
         let secure = url.startsWith("wss://")
         if not secure and not url.startsWith("ws://") {
             return Err(HttpError(HttpErrorKind.Unsupported, "a WebSocket URL starts with ws:// or wss://"))
@@ -76,7 +80,8 @@ pub class WebSocket(internal conn: Connection, internal wire: Wire, internal cli
         let key = base64Encode(crypto.random(16))
         let standard = (not secure and u.port == 80) or (secure and u.port == 443)
         let hostHeader = if standard { u.host } else { "${u.host}:${u.port}" }
-        let hello = "GET ${u.target} HTTP/1.1\r\nHost: $hostHeader\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        let offered = if protocols.isEmpty { "" } else { "Sec-WebSocket-Protocol: ${protocols.join(", ")}\r\n" }
+        let hello = "GET ${u.target} HTTP/1.1\r\nHost: $hostHeader\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n$offered\r\n"
         conn.write(hello.bytes())?
         let wire = Wire(conn, maxMessage)
         let line = wire.line()? ?? ""
@@ -90,7 +95,18 @@ pub class WebSocket(internal conn: Connection, internal wire: Wire, internal cli
             conn.close()
             return Err(HttpError(HttpErrorKind.Malformed, "the server's accept key does not match"))
         }
-        return Ok(WebSocket(conn, wire, true, Request("GET", u.path, u.query, headers)))
+        let picked = headers.get("Sec-WebSocket-Protocol")
+        if picked != null and not protocols.contains(picked.trim()) {
+            conn.close()
+            return Err(HttpError(HttpErrorKind.Malformed, "the server picked the subprotocol `$picked`, which was not offered"))
+        }
+        if picked == null and not protocols.isEmpty {
+            conn.close()
+            return Err(HttpError(HttpErrorKind.Malformed, "the server picked none of the subprotocols ${protocols.join(", ")}"))
+        }
+        let socket = WebSocket(conn, wire, true, Request("GET", u.path, u.query, headers))
+        socket.protocol = picked?.trim()
+        return Ok(socket)
     }
 
     pub fun send(text: String): Result<Unit, HttpError> = frame(1, text.bytes())
@@ -133,6 +149,19 @@ pub class WebSocket(internal conn: Connection, internal wire: Wire, internal cli
             closeSent = true
         }
         return conn.write(out.toBytes())
+    }
+
+    // Whether something has arrived to `receive`, waiting at most `within`
+    // for it: so a fiber that also has other work, such as messages of its
+    // own to send, need not park in `receive`. True too once the peer has
+    // closed, for `receive` to say so.
+    pub fun waitFor(within: Duration): Result<Bool, HttpError> {
+        if closeReceived or wire.hasBuffered {
+            return Ok(true)
+        }
+        let filled = timeout(within) { wire.fill() } ?? return Ok(false)
+        filled?
+        return Ok(true)
     }
 
     // The next message; null once the socket is closed. Pings are answered
