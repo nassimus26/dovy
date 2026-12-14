@@ -15,6 +15,7 @@ Dovy is a statically typed, compiled language with a Kotlin-like look and its ow
 
 ## The basics
 
+- Install the `dovy` command with `brew install nassimus26/dovy/dovy` (macOS, Linux) or `curl -fsSL https://dovy.cc/install.sh | sh`; apt, dnf, Scoop and winget are on https://dovy.cc/docs/24-tools-and-plugins.html.
 - Source files end in `.dovy`. `dovy run app.dovy` runs one file; `dovy new NAME` makes a project (a `dovy.toml` and `src/main.dovy`), in which `dovy run`, `dovy check`, `dovy test` and `dovy fmt` work on the whole project.
 - A program starts at `fun main()`, which may return `Result<Unit>`: an `Err` prints `error: ` and the message, and exits with status 1.
 - No semicolons, no `new`, no exceptions, no `null` without a `?` type, no garbage collector pauses and no borrow checker.
