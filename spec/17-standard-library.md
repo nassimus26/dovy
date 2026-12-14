@@ -33,7 +33,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `compress` | gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; `xxh64`), Brotli read and written (`compress.brotli`, `decode` and `encode`) |
 | `log` | Structured logging with levels and context |
 | `metrics`, `trace`, `otel` | Counters, histograms, spans; `otel` sends them, with `log`'s records, to an OpenTelemetry collector |
-| `os` | Environment, the directory for temporary files (`os.tempDir()`: `TMPDIR`, or `TEMP` on Windows), arguments, the target the program was built for (`os.target()`), the number of processors (`os.cpuCount()`), running programs ([17.12](#1712-running-programs)), signals |
+| `os` | Environment, the directory for temporary files (`os.tempDir()`: `TMPDIR`, or `TEMP` on Windows), the working directory (`os.currentDir()`), arguments, the target the program was built for (`os.target()`), the number of processors (`os.cpuCount()`), running programs ([17.12](#1712-running-programs)), signals |
 | `memory` | `Budget`, aligned and huge-page buffers, allocator statistics (17.10) |
 | `test` | Assertions, fixtures, mocks, property testing, benchmarks |
 | `cli` | Argument parsing with `@Derive(Args)` |

@@ -69,6 +69,8 @@ const TERMINAL: i64 = 27;
 const TARGET: i64 = 29;
 /// The number of processors the system has online (`os.cpuCount`).
 const CPU_COUNT: i64 = 30;
+/// The process's working directory (`os.currentDir()`).
+const CURRENT_DIR: i64 = 31;
 
 /// Flags added to an operation, in thousands: bytes rather than text, and
 /// direct I/O, whose transfers go through a buffer aligned to
@@ -417,6 +419,7 @@ mod imp {
         fn mkdir(path: *const c_char, mode: u32) -> c_int;
         fn rmdir(path: *const c_char) -> c_int;
         fn readlink(path: *const c_char, buf: *mut c_char, size: usize) -> isize;
+        fn getcwd(buf: *mut c_char, size: usize) -> *mut c_char;
         fn getenv(name: *const c_char) -> *const c_char;
         fn isatty(fd: c_int) -> c_int;
         fn ioctl(fd: c_int, request: core::ffi::c_ulong, ...) -> c_int;
@@ -866,6 +869,15 @@ mod imp {
                         job.push(&buf[..n as usize]);
                     }
                 }
+                CURRENT_DIR => {
+                    let mut buf = [0u8; 4096];
+                    if getcwd(buf.as_mut_ptr().cast(), buf.len()).is_null() {
+                        job.status = failed();
+                        return;
+                    }
+                    let n = strlen(buf.as_ptr().cast());
+                    job.push(&buf[..n]);
+                }
                 TERMINAL => {
                     let [fd, _] = numbers::<2>(job.a);
                     let Ok(fd) = c_int::try_from(fd) else {
@@ -1108,6 +1120,7 @@ mod imp {
         fn GetFinalPathNameByHandleW(h: Handle, buf: *mut u16, len: u32, flags: u32) -> u32;
         fn GetEnvironmentVariableW(name: *const u16, buf: *mut u16, len: u32) -> u32;
         fn GetModuleFileNameW(module: Handle, buf: *mut u16, len: u32) -> u32;
+        fn GetCurrentDirectoryW(len: u32, buf: *mut u16) -> u32;
         fn GetStdHandle(which: u32) -> Handle;
         fn GetConsoleMode(h: Handle, mode: *mut u32) -> i32;
         fn GetConsoleScreenBufferInfo(h: Handle, info: *mut i16) -> i32;
@@ -1594,6 +1607,15 @@ mod imp {
                         path = &path[4..];
                     }
                     push_wide(job, path);
+                }
+                CURRENT_DIR => {
+                    let mut buf = [0u16; 32768];
+                    let n = GetCurrentDirectoryW(buf.len() as u32, buf.as_mut_ptr()) as usize;
+                    if n == 0 || n >= buf.len() {
+                        job.status = failed();
+                        return;
+                    }
+                    push_wide(job, &buf[..n]);
                 }
                 EXE_PATH => {
                     let mut buf = [0u16; 32768];

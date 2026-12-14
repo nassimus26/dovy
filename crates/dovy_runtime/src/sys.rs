@@ -86,6 +86,7 @@ mod imp {
     }
 
     pub fn exit(code: i32) -> ! {
+        crate::stats::report();
         // SAFETY: always safe to call; the runtime buffers no output.
         unsafe { c_exit(code) }
     }
@@ -802,6 +803,7 @@ mod imp {
     }
 
     pub fn exit(code: i32) -> ! {
+        crate::stats::report();
         // SAFETY: always safe to call; the runtime buffers no output.
         unsafe { ExitProcess(code as u32) }
     }
