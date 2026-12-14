@@ -75,6 +75,24 @@ internal fun cArch(triple: String): Arch {
     return Arch.SysV64
 }
 
+// The bytes of a stack that compiled code checks (chapter 9.6): a power
+// of two, and every such stack starts at a multiple of it. The runtime has
+// the same numbers (`fiber.rs`).
+internal const STACK_SIZE: Int = 8388608
+
+// The bytes a function leaves free under its frame, for the runtime's
+// functions, which check nothing.
+internal const STACK_ROOM: Int = 65536
+
+// A frame of at least this many bytes is counted in what its function
+// asks for.
+internal const STACK_FRAME: Int = 4096
+
+// Whether functions compiled for `triple` check their stack: where the
+// runtime lays stacks out for it.
+internal fun stackChecked(triple: String): Bool =
+    triple.__find("windows", 0) < 0 and (triple.startsWith("x86_64") or triple.startsWith("aarch64") or triple.startsWith("arm64"))
+
 internal fun isDarwin(triple: String): Bool = triple.__find("-apple-", 0) >= 0 or triple.__find("darwin", 0) >= 0 or triple.__find("macos", 0) >= 0 or triple.__find("-ios", 0) >= 0
 
 internal class Module(pub program: Program, pub triple: String, pub dot: DotFeatures) {
@@ -83,6 +101,9 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
     // whether it is the first part, which defines the shared data. None
     // in a whole build.
     pub var part: SplitPart? = null
+    // A quick dev build's part, whose trace table is in an object of its
+    // own: every function the debug information names is seen from it.
+    pub var quick = false
     pub var darwin: Bool = false
     // x86-64 Linux, where generated code reads the thread's pool of small
     // blocks from its thread-local slot (`dovy_rt_pool_slot`).
@@ -522,7 +543,8 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         let base = "nounwind uwtable \"frame-pointer\"=\"all\" \"disable-tail-calls\"=\"true\""
         out.append("attributes #4 = { alwaysinline $base }\n")
         out.append("attributes #5 = { noinline $base }\n")
-        out.append("attributes #6 = { cold noinline $base }\n\n")
+        out.append("attributes #6 = { cold noinline $base }\n")
+        out.append("attributes #7 = { noreturn }\n\n")
         out.append("!llvm.dbg.cu = !{!$unit}\n")
         let dwarf = if darwin then 4 else 5
         let flags = meta.count
@@ -600,12 +622,13 @@ pub value SplitPart(pub index: Int, pub functions: List<Bool>, pub allRelease: B
 pub fun emitIr(program: Program, triple: String, dot: DotFeatures): Result<String, String> = emitPart(program, triple, dot, null)
 
 // The LLVM IR of a program, or of the part of it `part` names, as text.
-pub fun emitPart(program: Program, triple: String, dot: DotFeatures, part: SplitPart?): Result<String, String> {
+pub fun emitPart(program: Program, triple: String, dot: DotFeatures, part: SplitPart?, quick: Bool = false): Result<String, String> {
     if program.ptrBytes != 8 {
         return Err("the LLVM backend generates code for 64-bit targets only for now")
     }
     var m = Module(program, triple, dot)
     m.part = part
+    m.quick = quick
     m.start()
     m.globals()
     var i = 0

@@ -1,0 +1,130 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A release build split across cores (chapter 21.8): each part's object
+// built as `buildObject` builds it, with the parts' clang runs at once.
+// Reading the debug information back and writing the trace tables uses
+// the program, which one task at a time may use, so it happens between
+// the two rounds of clang runs: optimize and compile every part, then
+// write each table, then compile every part again with its table.
+//
+// A split build has no `@Hot` loops, profile or report to analyze
+// (`releaseParts`), so each part takes buildObject's plain path.
+
+import fs
+import mir.{Program}
+import os
+
+// One part's files and what it was compiled to.
+class PartBuild(pub dir: String, pub direct: Bool) {
+    pub var finalCommand: List<String> = []
+}
+
+// The objects of the parts whose IR `irs` holds, optimized for `cpu`
+// (null for the target's baseline).
+pub fun buildParts(program: Program, irs: List<String>, triple: String, moduleName: String, cpu: String?): Result<List<Bytes>, String> {
+    let clang = findClang()?
+    var builds: List<PartBuild> = []
+    let result = buildPartsIn(program, irs, triple, moduleName, cpu, clang, &builds)
+    if os.env("DOVY_KEEP_LLVM") == null {
+        for b in builds {
+            for name in fs.list(b.dir).ok() ?? [] {
+                let _ = fs.remove(fs.join(b.dir, name))
+            }
+            let _ = fs.removeDir(b.dir)
+        }
+    }
+    return result
+}
+
+fun buildPartsIn(program: Program, irs: List<String>, triple: String, moduleName: String, cpu: String?, clang: String, builds: inout List<PartBuild>): Result<List<Bytes>, String> {
+    let clean = cleaned(moduleName, true)
+    let cpuFlags = cpuFlag(cpu, triple)
+    let coff = triple.__find("windows", 0) >= 0
+    let darwin = isDarwin(triple)
+    let stamp: List<String> = if coff then ["-mno-incremental-linker-compatible"] else []
+    let limit = (os.env("DOVY_DIRECT_IR") ?? "").toInt(10) ?? DIRECT_IR
+    // Round one: optimize each part and compile it to a first object.
+    var tasks: List<Task<Result<String, String>>> = []
+    var index = 0
+    for irText in irs {
+        let dir = scratchDir("$moduleName.$index")?
+        let ir = "source_filename = \"$clean.$index\"\n$irText"
+        let direct = ir.byteCount >= limit
+        builds.add(PartBuild(dir, direct))
+        let ll = fs.join(dir, "module.ll")
+        write(ll, ir)?
+        var optimize = ["-target", triple, "-x", "ir", "-S", "-O3"]
+        optimize.addAll(cpuFlags)
+        var second: List<String> = []
+        if direct {
+            optimize.addAll(["-emit-llvm", ll, "-o", fs.join(dir, "optimized.ll")])
+            second = codegenArgs(triple, "-O3", cpuFlags, stamp, fs.join(dir, "optimized.ll"), true, fs.join(dir, "first.o"))
+        } else {
+            optimize.addAll([ll, "-o", fs.join(dir, "module.s")])
+            second = assembleArgs(triple, stamp, fs.join(dir, "module.s"), fs.join(dir, "first.o"))
+        }
+        let steps = [optimize, second]
+        tasks.add(async { runSteps(clang, steps) })
+        index += 1
+    }
+    awaitAll(tasks)?
+    // The tables, from what each first object's debug information says.
+    var tables: List<String> = []
+    var k = 0
+    while k < irs.count {
+        tables.add(tableSymbol(k))
+        k += 1
+    }
+    var finals: List<Task<Result<String, String>>> = []
+    k = 0
+    for b in builds {
+        let info = readDebugInfo(program, readObject(readBytes(fs.join(b.dir, "first.o"))?)?)?
+        let table = traceTable(program, info, darwin, coff, tableSymbol(k), if k == 0 then tables else null)
+        let obj = fs.join(b.dir, "module.o")
+        var command: List<String> = []
+        if b.direct {
+            let final = fs.join(b.dir, "final.ll")
+            write(final, withModuleAsm(readText(fs.join(b.dir, "optimized.ll"))?, table))?
+            command = codegenArgs(triple, "-O3", cpuFlags, stamp, final, true, obj)
+        } else {
+            let withTable = fs.join(b.dir, "final.s")
+            write(withTable, readText(fs.join(b.dir, "module.s"))? + table)?
+            command = assembleArgs(triple, stamp, withTable, obj)
+        }
+        let steps = [command]
+        finals.add(async { runSteps(clang, steps) })
+        k += 1
+    }
+    // Round two: each part compiled again with its table.
+    awaitAll(finals)?
+    var objects: List<Bytes> = []
+    for b in builds {
+        objects.add(readBytes(fs.join(b.dir, "module.o"))?)
+    }
+    return Ok(objects)
+}
+
+// Run clang with each of `steps` in turn, stopping at the first failure.
+fun runSteps(clang: String, steps: List<List<String>>): Result<String, String> {
+    for args in steps {
+        runTool(clang, args)?
+    }
+    return Ok("")
+}
+
+// Wait for every task, then give the first failure, if any.
+internal fun awaitAll(tasks: List<Task<Result<String, String>>>): Result<Unit, String> {
+    var failure: String? = null
+    for t in tasks {
+        match await t {
+            Ok(_)  -> {}
+            Err(e) -> if failure == null { failure = e }
+        }
+    }
+    let failed = failure
+    if failed != null {
+        return Err(failed)
+    }
+    return Ok(Unit)
+}

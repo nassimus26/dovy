@@ -23,6 +23,10 @@ pub fun executablePath(): String? {
 /// same at compile time.
 pub fun target(): String = __fs(29, "", "")
 
+/// The number of processors the system has online, at least 1: how many
+/// tasks of computation can run at once.
+pub fun cpuCount(): Int = __fs(30, "", "").toInt(10) ?? 1
+
 /// The directory for temporary files: `TMPDIR` on Unix and `TEMP` or
 /// `TMP` on Windows when set, else the system's own (`/tmp`, or the
 /// Windows directory's `Temp`). Without a separator at its end.
