@@ -7,7 +7,7 @@ const SEARCH: Bool = Feature.enabled("search")
 const OS: String = Target.os()
 
 fun mode(): String {
-    comptime if SEARCH {
+    comptime if Feature.enabled("search") {
         return "search"
     } else {
         return if JSON and PRETTY then "pretty json" else "plain"

@@ -204,6 +204,21 @@ lto = true</code></pre></div>
 <tr><td><code>[python-dependencies]</code>, <code>[python]</code></td><td>PyPI packages, and the pinned Python they run on</td></tr>
 <tr><td><code>[java-dependencies]</code></td><td>Maven packages</td></tr>
 </table></div>
+<p>Code reads the features of the build at compile time, with <code>Feature.enabled(name)</code>, and the target with <code>Target.os()</code> and <code>Target.arch()</code>: in a constant, in <code>@Component(when = ...)</code>, or in the condition of a <code>comptime if</code>, which compiles only the branch the build takes. <code>dovy build --features search</code> turns a feature on; <code>--no-default-features</code> leaves out the <code>default</code> list.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">const SEARCH: Bool = Feature.enabled("search")
+
+fun storage(): String {
+    comptime if Target.os() == "windows" {
+        return "%APPDATA%"
+    } else {
+        return "~/.local/share"
+    }
+}
+
+fun main() {
+    print(if SEARCH then "with search" else "without search")
+    print(storage().byteCount &gt; 0)
+}</code></pre></div>
 <p>Version requirements follow semver: <code>1.4</code> means any <code>1.x</code> from <code>1.4.0</code>, <code>=1.4.3</code> exactly that one, <code>&gt;=2.0</code> anything from <code>2.0.0</code>.</p>
 <p>The full rules are in <a href="https://github.com/nassimus26/dovy/blob/main/spec/12-modules-and-packages.md">chapter 12 of the specification</a>.</p>
 <aside class="licence" aria-label="Licence">

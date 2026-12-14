@@ -1193,6 +1193,8 @@ pub struct Body {
     pub discarded: Vec<ExprId>,
     /// `comptime { ... }` blocks, inner ones first (chapter 13.4).
     pub comptime: Vec<ExprId>,
+    /// The conditions of `comptime if`, which run at compile time too.
+    pub comptime_conds: Vec<ExprId>,
     /// Calls through `super`: they run the implementation named, never a
     /// subclass's replacement (chapter 5.4).
     pub direct: Vec<ExprId>,
@@ -2024,7 +2026,8 @@ fn build_facts_at_compile_time(cx: &collect::Cx, diags: &mut Vec<Diagnostic>) {
             continue;
         }
         let Some(body) = &def.body else { continue };
-        let blocks: Vec<TextRange> = body.comptime.iter().map(|e| body.expr(*e).span.range).collect();
+        let blocks: Vec<TextRange> =
+            body.comptime.iter().chain(&body.comptime_conds).map(|e| body.expr(*e).span.range).collect();
         for e in &body.exprs {
             if let ExprKind::Call { func, .. } = e.kind
                 && facts.contains(&func)
@@ -2036,7 +2039,7 @@ fn build_facts_at_compile_time(cx: &collect::Cx, diags: &mut Vec<Diagnostic>) {
                     file: e.span.file,
                     range: e.span.range,
                     message: format!("`{name}` describes the build, so it is known only at compile time"),
-                    help: Some("use it in a `const`, an annotation's argument such as `@Component(when = ...)`, or a `comptime` block".into()),
+                    help: Some("use it in a `const`, an annotation's argument such as `@Component(when = ...)`, a `comptime` block or the condition of a `comptime if`".into()),
                 });
             }
         }
