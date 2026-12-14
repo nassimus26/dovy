@@ -115,6 +115,16 @@ Allocating many objects and freeing them at once is a common Rust pattern (`bump
 
 Rust needs `Cell`, `RefCell` or a `Mutex` to change data behind a shared reference. In Dovy, a class's `var` fields can be changed through any reference, because a plain class never leaves its fiber, so no other thread can see the change happen. Across fibers, a `shared class` locks itself, and `Mutex<T>`, `RwLock<T>` and `Atomic<T>` are available ([11.8](../spec/11-concurrency.md#118-classic-shared-memory-concurrency)). There is no `RefCell` and no run-time borrow failure, except the exclusivity check of `inout` on class fields described above.
 
+### Values that must not be forgotten
+
+Rust's `#[must_use]` warns when a value is dropped as a statement, and a linear type in Austral or a `~Copyable` type in Swift goes further: the value must be used up. Dovy has `@MustUse` for the first and `@MustConsume` for the second. Mark a class `@MustConsume` and the methods that finish it `@Consumes`, and the compiler checks that every instance reaches one of them on every normal path out of the local that holds it, or is handed on:
+
+```text
+error: `tx` holds a `Tx`, which is `@MustConsume`, and reaches the end of its block without being consumed
+```
+
+Failure paths are exempt; cleanup on them is `use` and `close`. The rules are in [10.14](../spec/10-memory.md#1014-types-that-must-be-consumed).
+
 ### `unsafe`
 
 As in Rust, `unsafe` blocks allow raw pointers, foreign calls and reinterpreting memory, for bindings and the lowest layer of the standard library, and [25.7](../spec/25-semantics.md#257-what-unsafe-code-must-not-do) lists exactly what they must not do.
