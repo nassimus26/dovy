@@ -6,11 +6,14 @@
 // first, then its dependencies breadth first, each named by the key that
 // first required it, made unique; the lock file written when it changes.
 //
-// Path dependencies are resolved here completely. Git and registry
-// dependencies are taken from the lock file and the cache (or `vendor/`),
-// as an offline build of the compiler written in Rust takes them; one
-// that is in neither is fetched by `dovy fetch` until this compiler
-// speaks Git itself.
+// Resolution is complete (`solve`): each package's candidate versions
+// are tried newest first, the lock file's choices first, going back to an
+// earlier choice when a later package cannot be satisfied. A package is
+// identified by its normalized URL and directory; requirements on it that
+// stay inside one major version (one minor before 1.0) share one version.
+// Registry requirements become the repositories the index names
+// (registry.dovy), and sources are fetched with Git into the cache
+// (fetch.dovy) or taken from `vendor/`.
 
 import fs
 import os
@@ -51,15 +54,130 @@ fun readVendor(dir: String): Map<String, String> {
     return out
 }
 
-// A package picked for a requirement: where its source is and how it is
-// pinned.
-class Choice(pub key: String, pub root: String, pub manifest: Manifest, pub locked: Locked?)
-
-class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, pub dev: Bool) {
+// How to resolve (`Options`).
+internal class ResolveOptions {
+    // `~/.dovy/cache`.
     pub var cache: String = joinPath(dovyHome(), "cache")
+    // Use only the cache and `vendor/`; never reach the network.
+    pub var offline: Bool = false
+    // `dovy update`: an empty list moves every package to the newest
+    // version its requirements allow and follows branches; names, only
+    // those packages.
+    pub var update: List<String>? = null
+    // Include the root's `[dev-dependencies]` (for `dovy test`).
+    pub var dev: Bool = false
+}
+
+// The package a requirement lands on (`NodeKey`): a path dependency by
+// its directory, a version requirement by its package and compatibility
+// line, or the tag, branch or commit it fixes. `key` orders nodes as the
+// Rust compiler's `BTreeMap` does: paths, then lines, then fixed ones.
+class Node(pub kind: Int, pub id: String, pub line: (Int, Int), pub fixed: String) {
+    pub fun key(): String = match kind {
+        0 -> "0${id.replace("/", "\u{1}")}"
+        1 -> "1$id\u{0}${lineDigits(line.0)}${lineDigits(line.1)}"
+        else -> "2$id\u{0}$fixed"
+    }
+
+    pub fun isAnyLine(): Bool = kind == 1 and line.0 < 0
+}
+
+// A line's part as 20 digits, the line of a range (-1) last, as
+// `u64::MAX` sorts.
+fun lineDigits(n: Int): String = if n < 0 then "99999999999999999999" else "$n".padStart(20, '0')
+
+fun pathNode(dir: String): Node = Node(0, dir, (0, 0), "")
+fun lineNode(id: String, line: (Int, Int)): Node = Node(1, id, line, "")
+fun anyLine(id: String): Node = Node(1, id, (-1, -1), "")
+fun fixedNode(id: String, what: String): Node = Node(2, id, (0, 0), what)
+
+// A package picked for a node: where its source is and how it is pinned.
+class Choice(pub root: String, pub manifest: Manifest) {
+    pub var version: Version? = null
+    pub var tag: String? = null
+    pub var branch: String? = null
+    pub var commit: String? = null
+    pub var checksum: String? = null
+}
+
+// A requirement, with who has it.
+class Need(pub from: String, pub key: String, pub source: Source)
+
+// A version tag of a repository: its version, its name and its commit.
+value Tagged(version: Version, tag: String, commit: String)
+
+// What a registry published of a package: the index, the name, the
+// versions.
+class Published(pub index: String, pub name: String, pub entries: List<Entry>)
+
+// A choice for each node, by key, and the nodes by key.
+value Assign(choices: Map<String, Choice>)
+
+// The requirements on each node, in key order.
+class Needs {
+    pub var keys: List<String> = []
+    pub var needs: Map<String, List<Need>> = [:]
+
+    pub fun add(key: String, need: Need) {
+        if not needs.containsKey(key) {
+            keys.add(key)
+            needs[key] = []
+        }
+        var list = needs[key] ?? []
+        list.add(need)
+        needs[key] = list
+    }
+
+    pub fun sortedKeys(): List<String> = keys.sortedWith { a, b -> compareBytes(a, b) }
+}
+
+// The search (`Resolver` of resolve.rs). It is complete: it tries the
+// candidate versions of each package newest first, and goes back to an
+// earlier choice when a later package cannot be satisfied, so it finds a
+// solution whenever one exists. The lock file's choices are tried first,
+// and kept unless a requirement no longer accepts them or `dovy update`
+// asks for newer ones.
+class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, pub opts: ResolveOptions) {
     pub var vendor: Map<String, String> = [:]
-    pub var choices: Map<String, Choice> = [:]
     pub var warnings: List<String> = []
+    pub var nodes: Map<String, Node> = [:]
+    // Version tags by URL, newest first, and every ref by URL.
+    pub var tags: Map<String, List<Tagged>> = [:]
+    // Registry indexes read, by URL, and whether each is the newest.
+    pub var indexes: Map<String, Index> = [:]
+    pub var freshIndexes: Map<String, Bool> = [:]
+    // The published versions of packages required from a registry, by
+    // identity: only these are chosen, and their commits and checksums
+    // must match the index.
+    pub var published: Map<String, Published> = [:]
+
+    pub fun node(n: Node): String {
+        let k = n.key()
+        nodes[k] = n
+        return k
+    }
+
+    pub fun updating(key: String): Bool {
+        let u = opts.update ?? return false
+        return u.count == 0 or u.contains(key)
+    }
+
+    pub fun lockedFor(id: String): List<Locked> {
+        var out: List<Locked> = []
+        for l in lock {
+            if (l.id() ?? "") == id {
+                out.add(l)
+            }
+        }
+        return out
+    }
+
+    pub fun network(what: String): Result<Unit, String> {
+        if opts.offline {
+            return Err("$what needs the network, and this is an offline build; run `dovy fetch` while online")
+        }
+        return Ok(Unit)
+    }
 
     pub fun patched(s: Source): Source {
         match s {
@@ -75,22 +193,78 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
         return s
     }
 
-    // A registry requirement as the Git repository the lock file names
-    // for it, offline (`concrete`).
-    pub fun concrete(from: String, d: Dep): Result<Source, String> {
-        match d.source {
-            Source.Registry(package, _, _, req) -> {
-                for l in lock {
-                    if l.name == d.key and l.source.startsWith("git+") {
-                        let pair = normalizeUrl(l.source.__slice(4, l.source.byteCount))?
-                        let id = if l.dir == "" then pair.1 else "${pair.1}#${l.dir}"
-                        return Ok(patched(Source.Git(pair.0, id, l.dir, Select.Version(req))))
-                    }
-                }
-                return Err("`$from` needs `${d.key}` ${req.text} from a registry, which is not in dovy.lock yet; run `dovy fetch` once to resolve it")
-            }
-            else -> return Ok(patched(d.source))
+    // The version tags of a repository, newest first (`tags_of`).
+    pub fun tagsOf(url: String, id: String, dir: String): Result<List<Tagged>, String> {
+        let known = tags[url]
+        if known != null {
+            return Ok(known)
         }
+        network("listing the versions of $url")?
+        let refs = listRefs(url, opts.cache)?
+        var found: List<Tagged> = []
+        for r in refs {
+            if not r.name.startsWith("refs/tags/") {
+                continue
+            }
+            let tag = r.name.drop(10)
+            let v = versionFromTag(tag, dir)
+            if v != null {
+                found.add(Tagged(v, tag, r.commit))
+            }
+        }
+        var sorted = found.sortedWith { a, b -> b.version.compare(a.version) }
+        let pb = published[id]
+        if pb != null {
+            // From a registry: only its published versions, at the commits
+            // it recorded.
+            let entries = (index(pb.index, true)?).versions(pb.name)?
+            var kept: List<Tagged> = []
+            for t in sorted {
+                for e in entries {
+                    if e.version.compare(t.version) != 0 {
+                        continue
+                    }
+                    if e.yanked {
+                    } else if e.commit != t.commit {
+                        warnings.add("version ${t.version.text()} of `${pb.name}` is skipped: its tag ${t.tag} of $url now points to commit ${t.commit}, and the registry recorded ${e.commit}")
+                    } else {
+                        kept.add(t)
+                    }
+                    break
+                }
+            }
+            sorted = kept
+            published[id] = Published(pb.index, pb.name, entries)
+        }
+        tags[url] = sorted
+        return Ok(sorted)
+    }
+
+    // The source of a commit in the cache (or `vendor/`), fetching it by
+    // `refname` when missing; with `expect`, the checksum must match
+    // (`materialize`). The commit, the checksum and the directory.
+    pub fun materialize(url: String, dir: String, refname: String, commit: String?, expect: String?): Result<(String, String, String), String> {
+        if expect != null {
+            let v = vendor[expect]
+            if v != null {
+                return Ok((commit ?? "", expect, v))
+            }
+            let cached = srcDir(opts.cache, expect)
+            if isFile(joinPath(cached, "dovy.toml")) {
+                return Ok((commit ?? "", expect, cached))
+            }
+        }
+        let shown = if refname.startsWith("refs/tags/") then refname.drop(10) else refname
+        match network("fetching $shown of $url") {
+            Err(e) -> return Err("$e (it is in neither the cache nor `vendor/`)")
+            else -> {}
+        }
+        let got = gitFetch(url, refname, opts.cache)?
+        if commit != null and commit != got {
+            return Err("the tag $shown of $url moved: it pointed to commit $commit when the lock file was written, and now points to $got; if that is expected, run `dovy update`")
+        }
+        let kept = extractCommit(url, got, dir, opts.cache, expect)?
+        return Ok((got, kept.0, kept.1))
     }
 
     pub fun manifestIn(dir: String, what: String): Result<Manifest, String> {
@@ -101,88 +275,431 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
         }
     }
 
-    // Whether a locked entry fits a selection.
-    pub fun fits(l: Locked, pick: Select): Bool = match pick {
-        Select.Version(req) -> l.tag != null and versionFits(l.version, req)
-        Select.Newest -> l.tag != null and versionFits(l.version, null)
-        Select.Tag(t) -> (l.tag ?? "") == t
-        Select.Branch(b) -> (l.branch ?? "") == b
-        Select.Rev(c) -> (l.commit ?? "").startsWith(c)
-    }
-
-    pub fun versionFits(text: String?, req: Req?): Bool {
-        let v = parseVersion(text ?? "") ?? return false
-        return if req != null then req.matches(v) else not v.isPre()
-    }
-
-    // The node a requirement lands on, with its choice made the first
-    // time: a path dependency by its directory, a Git one by its identity
-    // and compatibility line, or the tag, branch or commit it fixes.
-    pub fun settle(from: String, key: String, source: Source): Result<String, String> {
-        match source {
+    // The node a requirement lands on: for a version requirement, the
+    // line of its newest matching version (`node_of`).
+    pub fun nodeOf(need: Need): Result<String, String> {
+        match need.source {
             Source.Path(p) -> {
                 let dir = canonical(p)
                 if not fs.isDirectory(dir) {
-                    return Err("`$from` needs the path dependency $p: ${notFound(dir)}")
+                    return Err("`${need.from}` needs the path dependency $p: ${notFound(dir)}")
                 }
-                let node = "path $dir"
-                if not choices.containsKey(node) {
-                    let m = manifestIn(dir, "the path dependency $dir")?
-                    let l = Locked(key, "path+$p")
-                    choices[node] = Choice(key, dir, m, l)
-                }
-                return Ok(node)
+                return Ok(node(pathNode(dir)))
             }
             Source.Git(url, id, dir, pick) -> {
-                var best: Locked? = null
-                var bestVersion: Version? = null
-                for l in lock {
-                    if (l.id() ?? "") != id or not fits(l, pick) {
+                var req: Req? = null
+                match pick {
+                    Select.Version(r) -> {
+                        if r.isRange() {
+                            return Ok(node(anyLine(id)))
+                        }
+                        req = r
+                    }
+                    Select.Newest -> {}
+                    else -> return Ok(node(fixedNode(id, selectText(pick))))
+                }
+                let wanted = req
+                // A locked version that still matches, without the network.
+                var best: Version? = null
+                for l in lockedFor(id) {
+                    if l.tag == null {
                         continue
                     }
-                    let v = parseVersion(l.version ?? "")
-                    let known = bestVersion
-                    if best == null or (v != null and (known == null or v.compare(known) > 0)) {
-                        best = l
-                        bestVersion = v
+                    let v = parseVersion(l.version ?? "") ?? continue
+                    if wanted != null and not wanted.matches(v) {
+                        continue
+                    }
+                    let b = best
+                    if b == null or v.compare(b) >= 0 {
+                        best = v
                     }
                 }
-                let picked = best ?? return Err("`$from` needs `$key` (${selectText(pick)} of $url), which dovy.lock does not pin yet; run `dovy fetch` once to resolve it")
-                let node = match pick {
-                    Select.Version(_) -> "line $id ${lineText(bestVersion)}"
-                    Select.Newest -> "line $id ${lineText(bestVersion)}"
-                    else -> "fixed $id ${selectText(pick)}"
+                let locked = best
+                if locked != null and not updating(need.key) {
+                    return Ok(node(lineNode(id, lineOf(locked))))
                 }
-                if not choices.containsKey(node) {
-                    let sum = picked.checksum ?? return Err("dovy.lock pins `${picked.name}` without a checksum; run `dovy update ${picked.name}`")
-                    var at = vendor[sum]
-                    if at == null {
-                        let cached = srcDir(cache, sum)
-                        if isFile(joinPath(cached, "dovy.toml")) {
-                            at = cached
-                        }
+                let all = tagsOf(url, id, dir)?
+                for t in all {
+                    let fits = if wanted != null then wanted.matches(t.version) else not t.version.isPre()
+                    if fits {
+                        return Ok(node(lineNode(id, lineOf(t.version))))
                     }
-                    let found = at ?? return Err("fetching ${picked.tag ?? picked.branch ?? picked.commit ?? ""} of $url needs the network, and this compiler reads only the cache and `vendor/`; run `dovy fetch` while online")
-                    let m = manifestIn(found, "`$key` at $url")?
-                    choices[node] = Choice(key, found, m, picked)
                 }
-                return Ok(node)
+                if all.count == 0 {
+                    return Err("$url has no version tags (like `v1.0.0`); `${need.from}` can name a `tag`, `branch` or `rev` instead")
+                }
+                if wanted != null {
+                    return Err("`${need.from}` needs `${need.key}` ${wanted.text}, and no version tag of $url matches it (the newest is ${all[0].version.text()})")
+                }
+                return Err("$url has only pre-release tags; ask for one in a requirement")
             }
             Source.Registry(package, _, _, _) -> return Err("`$package` from a registry was not looked up")
         }
     }
 
-    pub fun lineText(v: Version?): String {
-        if v == null {
-            return "?"
+    // The dependencies of the root, with its dev-dependencies when asked.
+    pub fun rootDeps(): List<Dep> = if opts.dev then joined(root.dependencies, root.devDependencies) else root.dependencies
+
+    // Every requirement reachable from the root through the packages
+    // chosen so far, by the node it lands on (`collect`).
+    pub fun collect(assign: Assign): Result<Needs, String> {
+        let out = Needs()
+        var todo: List<(String, List<Dep>)> = [(root.name, rootDeps())]
+        var seen: Map<String, Bool> = [:]
+        while todo.count > 0 {
+            let next = todo.removeLast() ?? break
+            for d in next.1 {
+                let source = concrete(d)?
+                let need = Need(next.0, d.key, source)
+                let n = nodeOf(need)?
+                out.add(n, need)
+                if not seen.containsKey(n) {
+                    seen[n] = true
+                    let c = assign.choices[n]
+                    if c != null {
+                        todo.add((d.key, c.manifest.dependencies))
+                    }
+                }
+            }
         }
-        let l = lineOf(v)
-        return "${l.0}.${l.1}"
+        // A range joins the single line its package has elsewhere.
+        for r in out.sortedKeys() {
+            let rn = nodes[r] ?? continue
+            if not rn.isAnyLine() {
+                continue
+            }
+            var lines: List<String> = []
+            for k in out.sortedKeys() {
+                let kn = nodes[k] ?? continue
+                if kn.kind == 1 and kn.id == rn.id and not kn.isAnyLine() {
+                    lines.add(k)
+                }
+            }
+            if lines.count == 1 {
+                let moved = out.needs[r] ?? []
+                out.needs.remove(r)
+                var kept: List<String> = []
+                for k in out.keys {
+                    if k != r {
+                        kept.add(k)
+                    }
+                }
+                out.keys = kept
+                var joinedNeeds = out.needs[lines[0]] ?? []
+                for m in moved {
+                    joinedNeeds.add(m)
+                }
+                out.needs[lines[0]] = joinedNeeds
+            }
+        }
+        return Ok(out)
+    }
+
+    // The node a dependency of a chosen package lands on, after ranges
+    // join their package's line (`settle`).
+    pub fun settle(need: Need, assign: Assign): Result<String, String> {
+        let k = nodeOf(need)?
+        let n = nodes[k] ?? return Ok(k)
+        if n.isAnyLine() {
+            var lines: List<String> = []
+            for (a, _) in assign.choices {
+                let an = nodes[a] ?? continue
+                if an.kind == 1 and an.id == n.id and not an.isAnyLine() {
+                    lines.add(a)
+                }
+            }
+            if lines.count == 1 {
+                return Ok(lines[0])
+            }
+        }
+        return Ok(k)
+    }
+
+    // A registry's index, the cached one unless `fresh` asks for the
+    // newest.
+    pub fun index(url: String, fresh: Bool): Result<Index, String> {
+        let have = freshIndexes[url]
+        let wantFetch = if have == null then true else fresh and not have and not opts.offline
+        if wantFetch {
+            let f = fresh or cachedIndex(url, opts.cache) == null
+            indexes[url] = openIndex(url, opts.cache, opts.offline, f)?
+            freshIndexes[url] = f and not opts.offline
+        }
+        return Ok(indexes[url] ?? fail("the index was just read"))
+    }
+
+    // A dependency's source with a registry package turned into its Git
+    // repository, and `[patch]` applied (`concrete`).
+    pub fun concrete(d: Dep): Result<Source, String> {
+        match d.source {
+            Source.Registry(package, registry, written, req) -> {
+                let home = parentOf(opts.cache) ?? dovyHome()
+                let url = if written != null then (normalizeUrl(written)?).0 else indexUrl(registry, root.registries, home)?
+                let isUpdating = updating(d.key)
+                var entries = match index(url, isUpdating) {
+                    Ok(i) -> i.versions(package)?
+                    Err(e) -> {
+                        // Offline without the index: the lock file knows
+                        // where it was.
+                        for l in lock {
+                            if l.name == d.key and l.source.startsWith("git+") {
+                                let pair = normalizeUrl(l.source.drop(4))?
+                                let id = if l.dir == "" then pair.1 else "${pair.1}#${l.dir}"
+                                return Ok(patched(Source.Git(pair.0, id, l.dir, Select.Version(req))))
+                            }
+                        }
+                        return Err(e)
+                    }
+                }
+                if entries.count == 0 and not opts.offline and not isUpdating {
+                    entries = (index(url, true)?).versions(package)?
+                }
+                if entries.count == 0 {
+                    return Err("`$package` is not in the registry $url; find packages with `dovy search`, or name its repository: `${d.key} = \"github.com/owner/repo@${req.text}\"`")
+                }
+                let newest = entries[0]
+                let src = newest.source()?
+                published[src.1] = Published(url, package, entries)
+                return Ok(patched(Source.Git(src.0, src.1, newest.dir, Select.Version(req))))
+            }
+            else -> return Ok(patched(d.source))
+        }
+    }
+
+    // Whether a version satisfies every version requirement of `needs`.
+    pub fun versionFits(v: Version?, needs: List<Need>): Bool {
+        for n in needs {
+            match n.source {
+                Source.Git(_, _, _, pick) -> {
+                    match pick {
+                        Select.Version(r) -> {
+                            if v == null or not r.matches(v) {
+                                return false
+                            }
+                        }
+                        else -> {}
+                    }
+                }
+                else -> {}
+            }
+        }
+        return true
+    }
+
+    // The candidates for a node, best first (`candidates`).
+    pub fun candidates(key: String, needs: List<Need>): Result<List<Choice>, String> {
+        let n = nodes[key] ?? return Err("unknown node $key")
+        if n.kind == 0 {
+            let m = manifestIn(n.id, "the path dependency ${n.id}")?
+            let c = Choice(n.id, m)
+            c.version = m.version
+            return Ok([c])
+        }
+        var url = ""
+        var gdir = ""
+        var pick: Select = Select.Newest
+        match needs[0].source {
+            Source.Git(u, _, d, p) -> {
+                url = u
+                gdir = d
+                pick = p
+            }
+            else -> return Err("a version or fixed node comes from Git")
+        }
+        var anyUpdating = false
+        for x in needs {
+            if updating(x.key) {
+                anyUpdating = true
+            }
+        }
+        if n.kind == 1 {
+            var out: List<Choice> = []
+            // The locked version first, if it still fits.
+            if not anyUpdating {
+                for l in lockedFor(n.id) {
+                    let v = parseVersion(l.version ?? "") ?? continue
+                    let tag = l.tag ?? continue
+                    if not n.isAnyLine() and lineOf(v) != n.line {
+                        continue
+                    }
+                    let c = choice(url, gdir, "refs/tags/$tag", v, tag, null, l.commit, l.checksum)?
+                    if versionFits(c.version, needs) {
+                        out.add(c)
+                    }
+                }
+                if out.count > 0 {
+                    return Ok(out)
+                }
+            }
+            let all = tagsOf(url, n.id, gdir)?
+            var wantsPre = false
+            for x in needs {
+                match x.source {
+                    Source.Git(_, _, _, p) -> {
+                        match p {
+                            Select.Version(r) -> {
+                                if r.text.contains("-") {
+                                    wantsPre = true
+                                }
+                            }
+                            else -> {}
+                        }
+                    }
+                    else -> {}
+                }
+            }
+            for t in all {
+                if (not n.isAnyLine() and lineOf(t.version) != n.line) or (t.version.isPre() and not wantsPre) {
+                    continue
+                }
+                if not versionFits(t.version, needs) {
+                    continue
+                }
+                let c = choice(url, gdir, "refs/tags/${t.tag}", t.version, t.tag, null, null, null)?
+                // The tagged commit's manifest must say the same version.
+                let mv = c.manifest.version
+                if mv == null or mv.compare(t.version) != 0 or mv.text() != t.version.text() {
+                    let found = if mv != null then mv.text() else "none"
+                    warnings.add("the tag ${t.tag} of $url is ignored: its dovy.toml says version $found")
+                    continue
+                }
+                out.add(c)
+            }
+            return Ok(out)
+        }
+        // A tag, branch or commit.
+        var keep: Locked? = null
+        if not anyUpdating {
+            for l in lockedFor(n.id) {
+                let fits = match pick {
+                    Select.Tag(t) -> (l.tag ?? "\u{0}") == t
+                    Select.Branch(b) -> (l.branch ?? "\u{0}") == b
+                    Select.Rev(r) -> l.commit != null and (l.commit ?? "").startsWith(r)
+                    else -> false
+                }
+                if fits {
+                    keep = l
+                    break
+                }
+            }
+        }
+        let l = keep
+        let c = match pick {
+            Select.Tag(t) -> choice(url, gdir, "refs/tags/$t", null, t, null, l?.commit, l?.checksum)?
+            Select.Branch(b) -> {
+                if l != null {
+                    choice(url, gdir, l.commit ?? "", null, null, b, null, l.checksum)?
+                } else {
+                    network("following the branch $b of $url")?
+                    var head: String? = null
+                    for r in listRefs(url, opts.cache)? {
+                        if r.name == "refs/heads/$b" {
+                            head = r.commit
+                            break
+                        }
+                    }
+                    let h = head ?? return Err("$url has no branch $b")
+                    choice(url, gdir, h, null, null, b, null, null)?
+                }
+            }
+            Select.Rev(r) -> {
+                var full = ""
+                if l != null {
+                    full = l.commit ?? ""
+                } else if r.byteCount == 40 {
+                    full = r
+                } else {
+                    network("finding commit $r of $url")?
+                    full = resolvePrefix(url, r, opts.cache)?
+                }
+                choice(url, gdir, full, null, null, null, null, l?.checksum)?
+            }
+            else -> return Err("a fixed node has a tag, branch or commit")
+        }
+        c.version = c.manifest.version
+        return Ok([c])
+    }
+
+    // A candidate fetched and checked (`choice`).
+    pub fun choice(url: String, dir: String, refname: String, version: Version?, tag: String?, branch: String?, commit: String?, checksum: String?): Result<Choice, String> {
+        let got = materialize(url, dir, refname, commit, checksum)?
+        let id = idOf(url, dir)
+        let pb = published[id]
+        if version != null and pb != null {
+            for e in pb.entries {
+                if e.version.compare(version) == 0 and e.version.text() == version.text() {
+                    if e.checksum != got.1 or (got.0 != "" and e.commit != got.0) {
+                        return Err("version ${version.text()} of `${pb.name}` from $url does not match the registry: it recorded commit ${e.commit} with checksum ${e.checksum}, and found commit ${got.0} with checksum ${got.1}")
+                    }
+                    break
+                }
+            }
+        }
+        let m = manifestIn(got.2, url)?
+        for d in m.dependencies {
+            match d.source {
+                Source.Path(_) -> return Err("$url has a `path` dependency, which only works on its author's machine")
+                else -> {}
+            }
+        }
+        let c = Choice(got.2, m)
+        c.version = version
+        c.tag = tag
+        c.branch = branch
+        c.commit = got.0
+        c.checksum = got.1
+        return Ok(c)
+    }
+
+    // The identity of a package in a repository, as `normalize_url` and
+    // its directory give it.
+    pub fun idOf(url: String, dir: String): String {
+        let pair = normalizeUrl(url).ok() ?? return url
+        return if dir == "" then pair.1 else "${pair.1}#$dir"
+    }
+
+    // Settle the first package whose requirements the current choices do
+    // not meet, trying its candidates in turn (`solve`).
+    pub fun solve(assign: Assign, depth: Int): Result<Assign, String> {
+        if depth > 10000 {
+            return Err("the dependency graph is too large to resolve")
+        }
+        let needs = collect(assign)?
+        var open: String? = null
+        for k in needs.sortedKeys() {
+            let c = assign.choices[k]
+            if c == null or not versionFits(c.version, needs.needs[k] ?? []) {
+                open = k
+                break
+            }
+        }
+        let node = open ?? return Ok(assign)
+        let nodeNeeds = needs.needs[node] ?? []
+        if assign.choices.containsKey(node) {
+            // A later requirement rejects an earlier choice: go back.
+            return Err(explain(nodeNeeds))
+        }
+        let cands = candidates(node, nodeNeeds)?
+        if cands.count == 0 {
+            return Err(explain(nodeNeeds))
+        }
+        var last: String? = null
+        for c in cands {
+            var next = assign.choices
+            next[node] = c
+            match solve(Assign(next), depth + 1) {
+                Ok(done) -> return Ok(done)
+                Err(e) -> {
+                    last = e
+                }
+            }
+        }
+        return Err(last ?? explain(nodeNeeds))
     }
 
     // Name every package breadth first from the root, so direct
-    // dependencies keep their keys as names (`graph`).
-    pub fun graph(): Result<Graph, String> {
+    // dependencies keep their keys as names, and pin it (`graph`).
+    pub fun graph(assign: Assign): Result<Graph, String> {
         var packages: List<Package> = [Package("", rootDir, root)]
         var index: Map<String, Int> = [:]
         var used: Map<String, Bool> = [:]
@@ -190,17 +707,14 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
         while head < packages.count {
             let p = head
             head += 1
-            var deps = packages[p].manifest.dependencies
-            if p == 0 and dev {
-                deps = joined(deps, root.devDependencies)
-            }
+            let deps = if p == 0 then rootDeps() else packages[p].manifest.dependencies
             for d in deps {
                 let from = if p == 0 then root.name else packages[p].name
-                let source = concrete(from, d)?
-                let node = settle(from, d.key, source)?
+                let need = Need(from, d.key, concrete(d)?)
+                let node = settle(need, assign)?
                 var i = index[node] ?? -1
                 if i < 0 {
-                    let c = choices[node] ?? return Err("`${d.key}` was not resolved")
+                    let c = assign.choices[node] ?? return Err("`${d.key}` was not resolved")
                     var name = d.key
                     var n = 2
                     while used.containsKey(name) {
@@ -209,10 +723,7 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
                     }
                     used[name] = true
                     let pkg = Package(name, c.root, c.manifest)
-                    pkg.locked = match source {
-                        Source.Path(path) -> Locked(name, "path+$path")
-                        else -> c.locked?.renamed(name)
-                    }
+                    pkg.locked = lockEntry(name, need.source, c)
                     packages.add(pkg)
                     i = packages.count - 1
                     index[node] = i
@@ -255,6 +766,40 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
         }
         return Ok(Graph(packages, locked, warnings))
     }
+}
+
+// A package's entry in the lock file (`lock_entry`).
+fun lockEntry(name: String, source: Source, c: Choice): Locked = match source {
+    Source.Path(p) -> Locked(name, "path+$p")
+    // Resolution turns registry packages into their repositories first.
+    Source.Registry(package, _, _, _) -> Locked(name, "registry+$package")
+    Source.Git(url, _, dir, _) -> {
+        let l = Locked(name, "git+$url")
+        l.dir = dir
+        l.version = c.version?.text()
+        l.tag = c.tag
+        l.branch = c.branch
+        l.commit = c.commit
+        l.checksum = c.checksum
+        l
+    }
+}
+
+// A conflict as a chain of who needs what (`explain`).
+fun explain(needs: List<Need>): String {
+    var parts: List<String> = []
+    for n in needs {
+        parts.add(match n.source {
+            Source.Git(_, _, _, pick) -> "`${n.from}` needs `${n.key}` ${selectText(pick)}"
+            Source.Path(p) -> "`${n.from}` needs `${n.key}` from $p"
+            Source.Registry(_, _, _, req) -> "`${n.from}` needs `${n.key}` ${req.text}"
+        })
+    }
+    let key = needs[0].key
+    if parts.count == 1 {
+        return "${parts[0]}, and no version of `$key` satisfies it"
+    }
+    return "${parts.join(", ")}, and no version of `$key` satisfies them all"
 }
 
 fun joined(a: List<Dep>, b: List<Dep>): List<Dep> {
@@ -333,9 +878,12 @@ internal fun resolveGraph(root: String, dev: Bool): Result<Graph, String> {
     let old = fs.readText(lockPath).ok()
     let locked = if old != null then parseLock(old)? else []
     let foreign = if old != null then foreignPart(old) else ""
-    let r = Resolver(root, manifest, locked, dev)
+    let opts = ResolveOptions()
+    opts.dev = dev
+    let r = Resolver(root, manifest, locked, opts)
     r.vendor = readVendor(joinPath(root, "vendor"))
-    let g = r.graph()?
+    let assign = r.solve(Assign([:]), 0)?
+    let g = r.graph(assign)?
     for w in g.warnings {
         let _ = fs.appendText("/dev/stderr", "warning: $w\n")
     }

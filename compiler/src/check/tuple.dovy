@@ -41,6 +41,7 @@ extend BodyCk {
             error(start, "a tuple has at most $MAX_TUPLE elements, and this one has ${elems.count}")
             return errorExpr(start, end)
         }
+        ck.cx.lintTuple(file, start, end, elems.count)
         let adt = preludeAdt("Tuple${elems.count}")
         if adt < 0 {
             return errorExpr(start, end)
@@ -286,7 +287,7 @@ const TARGET_TUPLE: Int = 1
 const TARGET_SKIP: Int = 2
 const TARGET_BAD: Int = 3
 
-class AssignTarget(pub kind: Int, pub e: Int, pub start: Int, pub parts: List<AssignTarget>)
+class AssignTarget(pub kind: Int, pub e: Int, pub start: Int, pub parts: List<AssignTarget>, pub end: Int = 0)
 
 extend BodyCk {
     // `(a, b) = (b, a + b)`: the right side is evaluated first, into a
@@ -308,7 +309,7 @@ extend BodyCk {
             for n in self.tree.nodes(node) {
                 parts.add(self.assignTargets(n))
             }
-            return AssignTarget(TARGET_TUPLE, -1, self.tree.starts[node], parts)
+            return AssignTarget(TARGET_TUPLE, -1, self.tree.starts[node], parts, self.tree.ends[node])
         }
         if k == Kind.PAREN_EXPR {
             let inner = self.tree.firstNode(node)
@@ -347,6 +348,7 @@ extend BodyCk {
             self.error(shape.start, "a tuple has at most $MAX_TUPLE elements, and this one has ${tys.count}")
             return null
         }
+        self.ck.cx.lintTuple(self.file, shape.start, shape.end, tys.count)
         let adt = self.preludeAdt("Tuple${tys.count}")
         if adt < 0 {
             return null

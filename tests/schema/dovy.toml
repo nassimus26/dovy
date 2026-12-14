@@ -1,0 +1,5 @@
+[package]
+name = "schema_checks"
+# Repositories checked against the schema the migrations build (chapter
+# 24.6). Every repository other than `TodoRepo`, `PersonRepo`, `LabelRepo`
+# and `TaggedRepo` is wrong on purpose, as are four queries of `TodoRepo`.

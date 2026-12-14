@@ -1084,6 +1084,12 @@ pub enum RuntimeFn {
     /// instance, which is the first `MONITOR` bytes of its fields.
     MonitorEnter,
     MonitorExit,
+    /// `(object, key)`: `waitUntil` parking. Fibers waiting on one object
+    /// with the same key, when it is not 0, wait on the same condition
+    /// (one that reads only the object): the runtime wakes one of them at
+    /// a time to check it. Bit 62 of such a key says that the wait is the
+    /// first thing its method does: unless the fiber already held the
+    /// lock, the object has not changed, and no waiter is woken.
     MonitorWait,
     /// `waitUntil` parking again after its condition was checked once
     /// more: the object has not changed, so no other waiter is woken.
@@ -1440,9 +1446,8 @@ impl RuntimeFn {
             RuntimeFn::FiberStart => (&[Ptr, Ptr], Some(Ptr)),
             RuntimeFn::FiberWait | RuntimeFn::FiberJoin => (&[Ptr], None),
             RuntimeFn::Sleep => (&[I64], None),
-            RuntimeFn::MonitorEnter | RuntimeFn::MonitorExit | RuntimeFn::MonitorWait | RuntimeFn::MonitorRewait => {
-                (&[Ptr], None)
-            }
+            RuntimeFn::MonitorEnter | RuntimeFn::MonitorExit => (&[Ptr], None),
+            RuntimeFn::MonitorWait | RuntimeFn::MonitorRewait => (&[Ptr, I64], None),
             RuntimeFn::MonitorEnterPair | RuntimeFn::MonitorExitPair => (&[Ptr, Ptr], None),
             RuntimeFn::Rethrow | RuntimeFn::TaskDropFailure | RuntimeFn::CloseFailed => (&[Ptr], None),
             RuntimeFn::Suppress => (&[Ptr, Ptr], None),

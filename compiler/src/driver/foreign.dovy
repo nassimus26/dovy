@@ -1,0 +1,201 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Imports from other languages (`import c "zlib.h"`, `import openapi
+// "shop.yaml"`, `import proto "orders.proto"`): the driver writes a
+// package of Dovy declarations for each, which the import binds, and adds
+// it to the unit as a generated file of the importing project, as
+// `add_bindings` of crates/dovy_cli/src/cimport.rs, openapi.rs and
+// proto.rs do.
+
+import fs
+import os
+import syntax.{parse, parseSnippet, Tree, Kind}
+
+// One `import LANG "TARGET" [as NAME]` at the top of a file.
+internal value ForeignImp(lang: String, target: String, alias: String?)
+
+// The text of a string literal, its escapes read; null when it
+// interpolates.
+fun literalText(tree: Tree, lit: Int): String? {
+    var out = StringBuilder()
+    var at = tree.first(lit)
+    while at >= 0 {
+        if tree.isToken(at) {
+            let k = tree.kinds[at]
+            if k == Kind.STR_TEXT {
+                out.append(unescaped(tree.textOf(at)))
+            } else if k == Kind.STR_DOLLAR or k == Kind.INTERP_OPEN {
+                return null
+            }
+        } else {
+            return null
+        }
+        at = tree.next(at)
+    }
+    return out.build()
+}
+
+// The text of a literal's piece with its escapes read.
+fun unescaped(t: String): String {
+    if not t.contains("\\") {
+        return t
+    }
+    var out = StringBuilder()
+    var i = 0
+    while i < t.byteCount {
+        let b = t.__byte(i)
+        if b != 92 or i + 1 >= t.byteCount {
+            out.append(t.__slice(i, i + 1))
+            i += 1
+            continue
+        }
+        let e = t.__byte(i + 1)
+        if e == 110 {
+            out.append("\n")
+        } else if e == 114 {
+            out.append("\r")
+        } else if e == 116 {
+            out.append("\t")
+        } else if e == 48 {
+            out.append("\u{0}")
+        } else {
+            out.append(t.__slice(i + 1, i + 2))
+        }
+        i += 2
+    }
+    return out.build()
+}
+
+// The imports from other languages among the declarations of `text`.
+internal fun foreignImportsOf(text: String, script: Bool): List<ForeignImp> {
+    let tree = if script then parseSnippet(text) else parse(text)
+    var out: List<ForeignImp> = []
+    if tree.count == 0 {
+        return out
+    }
+    for decl in tree.nodes(0) {
+        if tree.kinds[decl] != Kind.IMPORT {
+            continue
+        }
+        let lang = tree.token(decl, Kind.IDENT)
+        let lit = tree.child(decl, Kind.STRING_LIT)
+        if lang < 0 or lit < 0 {
+            continue
+        }
+        let aliasAt = tree.child(decl, Kind.IMPORT_ALIAS)
+        let name = if aliasAt >= 0 then tree.child(aliasAt, Kind.NAME) else -1
+        let target = literalText(tree, lit) ?? continue
+        out.add(ForeignImp(tree.textOf(lang), target, if name >= 0 then tree.textOf(name) else null))
+    }
+    return out
+}
+
+// The package that holds the bindings: `__c_sqlite3_h`. A project's own
+// packages cannot be named so: their names do not start with `__`.
+internal fun bindingPackage(lang: String, target: String): String {
+    var out = StringBuilder()
+    var i = 0
+    while i < target.byteCount {
+        let b = target.__byte(i)
+        let keep = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+        out.append(if keep then target.__slice(i, i + 1) else "_")
+        // A character of several bytes is one `_`.
+        if b >= 0xC0 {
+            i += if b >= 0xF0 then 4 else if b >= 0xE0 then 3 else 2
+        } else {
+            i += 1
+        }
+    }
+    return "__${lang}_${out.build()}"
+}
+
+// A wanted binding: its project (-1 for none), its target, and the file
+// that imports it first.
+value Wanted(scope: Int, target: String, first: Int)
+
+// The bindings of `lang` the unit's files import, each once per project,
+// in the order first imported.
+internal fun wantedOf(unit: BuildUnit, lang: String, word: String): List<Wanted> {
+    var out: List<Wanted> = []
+    var i = 0
+    while i < unit.files.count {
+        let f = unit.files[i]
+        if f.text.contains(word) {
+            let scope = if i < unit.fileScope.count then unit.fileScope[i] else -1
+            for imp in foreignImportsOf(f.text, f.script) {
+                if imp.lang != lang {
+                    continue
+                }
+                var have = false
+                for w in out {
+                    if w.scope == scope and w.target == imp.target {
+                        have = true
+                    }
+                }
+                if not have {
+                    out.add(Wanted(scope, imp.target, i))
+                }
+            }
+        }
+        i += 1
+    }
+    return out
+}
+
+// The binding file `text` of `w` added to the unit, written under `dir`
+// as `PACKAGE.dovy` too.
+internal fun addBinding(unit: BuildUnit, w: Wanted, dir: String, package: String, text: String, display: String) {
+    let out = joinPath(dir, "$package.dovy")
+    let _ = fs.writeText(out, text)
+    var full = package
+    if w.scope >= 0 and w.scope < unit.scopes.count and unit.scopes[w.scope].prefix != "" {
+        full = "${unit.scopes[w.scope].prefix}.$package"
+    }
+    let file = SourceFile(out, text, full)
+    file.generated = true
+    file.display = display
+    unit.files.add(file)
+    if w.scope >= 0 {
+        unit.fileScope.add(w.scope)
+    }
+}
+
+// The directory a file is in, or null.
+internal fun dirOf(path: String): String? = parentOf(path)
+
+// `import proto` (proto.rs, `add_bindings`).
+internal fun addProtoBindings(unit: BuildUnit): Result<Unit, String> {
+    let wanted = wantedOf(unit, "proto", "proto")
+    if wanted.count == 0 {
+        return Ok(Unit)
+    }
+    let dir = joinPath(unit.outDir, "proto")
+    match fs.createDir(dir, parents = true) {
+        Err(e) -> return Err("cannot create $dir: ${e.message}")
+        else -> {}
+    }
+    for w in wanted {
+        let package = bindingPackage("proto", w.target)
+        let first = unit.files[w.first]
+        let root: String? = if unit.root == "" then null else unit.root
+        let text = match protoBindings(w.target, dirOf(first.path), root) {
+            Ok(t) -> t
+            Err(e) -> return Err("${shownOf(first)}: `import proto \"${w.target}\"`: $e")
+        }
+        addBinding(unit, w, dir, package, text, "<proto \"${w.target}\">")
+    }
+    return Ok(Unit)
+}
+
+// How messages name a file of the unit.
+internal fun shownOf(f: SourceFile): String = if f.display != "" then f.display else shownPath(f.path)
+
+// Where a single file's build goes: the system's directory for
+// temporary files, as `dovy unit` gives it.
+internal fun tempDir(): String {
+    if WINDOWS {
+        return os.env("TEMP") ?? os.env("TMP") ?? "."
+    }
+    return os.env("TMPDIR") ?? "/tmp"
+}

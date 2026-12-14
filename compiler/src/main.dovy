@@ -14,10 +14,10 @@
 
 import driver.{writeUnit, projectSignatures}
 import fs
-import hir.{collect, collectProject, Layout, ProjectScope}
+import hir.{collect, collectProject, Layout, Migration, ProjectScope, schemaDiff}
 import hir.expanded
 import check.bodies
-import check.{evaluated, unitBodies, Session}
+import check.{evaluated, unitBodies, Session, warnings, unitWarnings}
 import codegen.{buildObject, objectTraceTable, emitIr, emitPart, mixedFunctions, splitFunctions, BuildOptions, DotFeatures, SplitPart}
 import lower.{lowerProgram, lowerUnit}
 import mir.{optimize, readMir, Report, showReport, verify, verifyFunction, writeMir}
@@ -62,12 +62,23 @@ class SavedUnit(internal files: List<Tree>, internal layout: Layout) {
 fun readUnit(preludeDir: String, dir: String): SavedUnit {
     let text = fs.readText("$dir/layout.txt").ok() ?? fail("no layout.txt in $dir")
     var texts: List<String> = []
+    var sqls: List<String> = []
     for line in text.split("\n") {
         if line.startsWith("file ") {
             texts.add(fs.readText("$dir/files/${texts.count}.dovy").ok() ?? "")
+        } else if line.startsWith("migration ") {
+            sqls.add(fs.readText("$dir/migrations/${sqls.count}.sql").ok() ?? "")
         }
     }
-    return savedUnit(preludeDir, text, texts)
+    let unit = savedUnit(preludeDir, text, texts)
+    var m = 0
+    for line in text.split("\n") {
+        if line.startsWith("migration ") {
+            unit.layout.migrations.add(Migration(line.drop(10), sqls[m]))
+            m += 1
+        }
+    }
+    return unit
 }
 
 // A unit from its layout, as `unitLayout` writes it, and the texts of its
@@ -91,6 +102,13 @@ internal fun savedUnit(preludeDir: String, text: String, texts: List<String>): S
                 }
             }
             layout.scopes.add(ProjectScope(parts[0], parts[1], parts[2] == "1", parts[3] == "1", keys, prefixes))
+        } else if line.startsWith("embed ") {
+            let parts = line.drop(6).split("\t")
+            if parts.count > 2 {
+                layout.embeds["${parts[0]}\t${parts[1]}"] = parts[2]
+            }
+        } else if line.startsWith("features ") {
+            layout.features = line.drop(9).split(",")
         } else if line.startsWith("file ") {
             let parts = line.drop(5).split("\t")
             layout.fileScope.add(parts[0].toInt(10) ?? 0)
@@ -141,6 +159,9 @@ fun incrementalCheck(preludeDir: String, paths: List<String>): Int {
     let session = Session()
     var reused = 0
     var checked = 0
+    var effects = 0
+    var walked = 0
+    var solved = 0
     var n = 0
     for edited in edits {
         let file = parse(edited)
@@ -161,14 +182,17 @@ fun incrementalCheck(preludeDir: String, paths: List<String>): Int {
         if n > 0 {
             reused += session.stats.reused
             checked += session.stats.checked
+            effects += session.stats.effects
+            walked += session.stats.walked
+            solved += if session.stats.lockOrderSolved then 1 else 0
         }
         if paths.count > 1 {
             let st = session.stats
-            print("version ${n + 1}: reused ${st.reused} checked ${st.checked}${if st.itemsChanged then ", declarations changed" else if st.signaturesChanged > 0 then ", ${st.signaturesChanged} signatures changed" else ""}")
+            print("version ${n + 1}: reused ${st.reused} checked ${st.checked}${if st.itemsChanged then ", items changed" else if st.declarationsChanged > 0 then ", ${st.declarationsChanged} declarations changed" else if st.signaturesChanged > 0 then ", ${st.signaturesChanged} signatures changed" else ""}; effects ${st.effects} walked ${st.walked}${if st.lockOrderSolved then " solved" else ""}")
         }
         n += 1
     }
-    print("edits $n same $n reused $reused checked $checked")
+    print("edits $n same $n reused $reused checked $checked effects $effects walked $walked solved $solved")
     return 0
 }
 
@@ -187,6 +211,18 @@ fun main(args: List<String>): Int {
     if args.count == 3 and args[0] == "bodies" {
         let file = parse(fs.readText(args[2]).ok() ?? "")
         show(bodies([file, parse(preludeText(args[1]))]))
+        return 0
+    }
+    if args.count >= 3 and args[0] == "warnings" {
+        let prelude = parse(preludeText(args[1]))
+        var i = 2
+        while i < args.count {
+            if args.count > 3 {
+                print("== ${args[i]}")
+            }
+            show(warnings([parse(fs.readText(args[i]).ok() ?? ""), prelude]))
+            i += 1
+        }
         return 0
     }
     if args.count == 3 and args[0] == "evaluated" {
@@ -230,6 +266,46 @@ fun main(args: List<String>): Int {
         let unit = readUnit(args[1], args[2])
         unit.layout.tests = args[0] == "unit-test-bodies"
         show(unitBodies(unit.files, unit.layout))
+        return 0
+    }
+    if args.count == 3 and args[0] == "unit-problems" {
+        // What the first pass finds in a project `dovy unit` wrote, as
+        // its problems.txt: `file start..end message`, sorted.
+        let unit = readUnit(args[1], args[2])
+        let program = collectProject(unit.files, unit.layout)
+        var keyed: Map<String, String> = [:]
+        for p in program.problems {
+            keyed["${padded(p.file)}${padded(p.start)}${padded(p.end)}${p.message}"] = "${p.file} ${p.start}..${p.end} ${p.message}\n"
+        }
+        var out = StringBuilder()
+        for k in keyed.keys.sorted() {
+            out.append(keyed[k] ?? "")
+        }
+        show(out.build())
+        return 0
+    }
+    if args.count == 3 and args[0] == "unit-schema-diff" {
+        // `dovy db diff` of a project `dovy unit` wrote, as its
+        // schema-diff.txt: a statement a line, or why there is none.
+        let unit = readUnit(args[1], args[2])
+        // The project's files, without the prelude added last.
+        var files = unit.files
+        files.removeLast()
+        match schemaDiff(files, unit.layout.migrations) {
+            Ok(lines) -> {
+                var out = StringBuilder()
+                for l in lines {
+                    out.append("$l\n")
+                }
+                show(out.build())
+            }
+            Err(e) -> show("error: $e\n")
+        }
+        return 0
+    }
+    if args.count == 3 and args[0] == "unit-warnings" {
+        let unit = readUnit(args[1], args[2])
+        show(unitWarnings(unit.files, unit.layout))
         return 0
     }
     if args.count == 3 and args[0] == "unit-signatures" {
@@ -428,6 +504,8 @@ fun main(args: List<String>): Int {
     print("       dovyc mir-lower PRELUDE_DIR FILE NAME")
     print("       dovyc unit-mir-lower PRELUDE_DIR UNIT_DIR NAME")
     print("       dovyc unit-test-bodies PRELUDE_DIR UNIT_DIR")
+    print("       dovyc unit-warnings PRELUDE_DIR UNIT_DIR")
+    print("       dovyc warnings PRELUDE_DIR FILE")
     print("       dovyc incremental PRELUDE_DIR FILE [NEXT_VERSION...]")
     print("       dovyc mir MIR_TEXT")
     print("       dovyc mir-optimized MIR_TEXT")
@@ -435,4 +513,13 @@ fun main(args: List<String>): Int {
     print("       dovyc llvm-ir MIR_TEXT TRIPLE VNNI512 VNNI256 SDOT [PARTS]")
     print("       dovyc object MIR_TEXT TRIPLE VNNI512 VNNI256 SDOT OUT release|dev|mixed [PARTS] [--explain=FILE]")
     return 2
+}
+
+// `n` with leading zeros to ten digits, so that texts sort as numbers.
+fun padded(n: Int): String {
+    var t = "$n"
+    while t.byteCount < 10 {
+        t = "0$t"
+    }
+    return t
 }

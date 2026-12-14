@@ -472,10 +472,17 @@ extend FnLower {
             parts.named.add(x.a)
             return true
         }
-        if k == E_LIT or k == E_BREAK {
+        if k == E_LIT {
             return true
         }
-        if k == E_CONTINUE {
+        if k == E_BREAK or k == E_CONTINUE {
+            // Out of a loop further out: not code a loop can hold twice.
+            if x.a > 0 {
+                return false
+            }
+            if k == E_BREAK {
+                return true
+            }
             parts.continues = true
             return true
         }

@@ -470,7 +470,7 @@ extend BodyCk {
         if k == Kind.TYPE_PAT {
             let target = typeChild(node)
             let to = if target >= 0 then resolve(target) else ERROR
-            if to.kind != TypeKind.Error and testable(t, to, start) {
+            if to.kind != TypeKind.Error and testable(t, to, start, end) {
                 let p = allocPat(P_TYPE, t, start, end)
                 p.target = to
                 return patId()
@@ -489,7 +489,7 @@ extend BodyCk {
                 return simplePat(P_WILD, ERROR, node)
             }
             let to = resolve(target)
-            if not testable(t, to, start) {
+            if not testable(t, to, start, end) {
                 return simplePat(P_WILD, ERROR, node)
             }
             var local = -1
@@ -508,6 +508,7 @@ extend BodyCk {
         }
         let name = tree.textOf(n)
         let nameAt = tree.starts[n]
+        let nameEnd = tree.ends[n]
         // Case decides, never scope: a lowercase name binds; an uppercase
         // one names a variant, constant or type (8.2).
         if not startsUpper(name) {
@@ -536,14 +537,14 @@ extend BodyCk {
             notYet(nameAt, "a constant in a pattern")
         } else if found != null and found.kind == ITEM_ADT {
             let to = namedType(found.id, nameAt)
-            if to.kind != TypeKind.Error and testable(t, to, nameAt) {
+            if to.kind != TypeKind.Error and testable(t, to, nameAt, nameEnd) {
                 let p = allocPat(P_TYPE, t, start, end)
                 p.target = to
                 return patId()
             }
         } else if found == null and primitive(name) != null {
             let to = primitive(name) ?? ERROR
-            if testable(t, to, nameAt) {
+            if testable(t, to, nameAt, nameEnd) {
                 let p = allocPat(P_TYPE, t, start, end)
                 p.target = to
                 return patId()
@@ -568,7 +569,7 @@ extend BodyCk {
     }
 
     // Whether a value of type `from` can be tested for `to`. Reports why not.
-    internal fun testable(from: Type, to: Type, at: Int): Bool {
+    internal fun testable(from: Type, to: Type, at: Int, atEnd: Int): Bool {
         if from.kind == TypeKind.Error or to.kind == TypeKind.Error {
             return false
         }
@@ -587,6 +588,10 @@ extend BodyCk {
             return true
         }
         if inner == to {
+            if inner == from {
+                let article = if ts.startsWith("A") or ts.startsWith("E") or ts.startsWith("I") or ts.startsWith("O") or ts.startsWith("a") or ts.startsWith("e") or ts.startsWith("i") or ts.startsWith("o") then "an" else "a"
+                ck.cx.warn(file, at, atEnd, "this is always $article `$ts`, so the test is always true")
+            }
             return true
         }
         let a = types.adtOf(inner)
@@ -698,7 +703,7 @@ extend BodyCk {
             }
             return value
         }
-        if not testable(from, to, start) {
+        if not testable(from, to, start, end) {
             return errorExpr(start, end)
         }
         let c = alloc(E_CAST, result, start, end)

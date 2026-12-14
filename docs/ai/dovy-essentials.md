@@ -1,0 +1,231 @@
+# Dovy essentials for AI assistants
+
+Dovy is a statically typed, compiled language with a Kotlin-like look and its own rules. This page is for language models and coding assistants that write Dovy: what code looks like, the rules a model trained on Kotlin, Swift, Rust or Python is most likely to get wrong, and where the full reference is. Every program on this page is run against the compiler by the documentation's tests, and every "not that" form below is one the compiler rejects.
+
+## The basics
+
+- Source files end in `.dovy`. `dovy run app.dovy` runs one file; `dovy new NAME` makes a project (a `dovy.toml` and `src/main.dovy`), in which `dovy run`, `dovy check`, `dovy test` and `dovy fmt` work on the whole project.
+- A program starts at `fun main()`, which may return `Result<Unit>`: an `Err` prints `error: ` and the message, and exits with status 1.
+- No semicolons, no `new`, no exceptions, no `null` without a `?` type, no garbage collector pauses and no borrow checker.
+- Code blocks in Dovy's own documentation are fenced as `kotlin dovy`, so Kotlin highlighting applies; write `dovy` when that is not needed.
+
+```kotlin dovy
+value Point(x: Int, y: Int)
+
+enum Shape {
+    Circle(radius: f64)
+    Rect(width: f64, height: f64)
+}
+
+fun area(s: Shape): f64 = match s {
+    Circle(r) -> 3.0 * r * r
+    Rect(w, h) -> w * h
+}
+
+fun main() {
+    let name = "Ada"
+    var visits = 1
+    visits += 1
+    print("$name visited $visits times")
+    let p = Point(1, 2)
+    print(p.copy(y = 5))
+    print(area(Shape.Rect(2.0, 3.0)))
+    let big = [3, 12, 7].filter { it > 5 }.map { n -> n * 10 }
+    print(big)
+}
+```
+
+```text
+Ada visited 2 times
+Point(x=1, y=5)
+6
+[120, 70]
+```
+
+## Write this, not that
+
+| Write | Not | Why |
+|---|---|---|
+| `a and b`, `a or b`, `not a` | `&&`, `\|\|`, `!a` | Logic operators are words; there is no `!` operator at all |
+| `if x > 2 then "big" else "small"` | `x > 2 ? "big" : "small"` | `if` is an expression; `then` writes it on one line |
+| `match x { ... }`, `match { cond -> ... }` | `when`, `switch` | `match` must cover every case; without a subject each arm is a condition |
+| `while true { ... }` | `loop { ... }` | There is no `loop` |
+| `if x is Circle { ... }`, `let y = x ?? return` | `if let y = x` | There is no `if let` |
+| `x ?? fallback`, `x?.name` | `x!!`, `x!` | There is no force-unwrap; narrow with `!= null` or use `??` |
+| `Result<T>`, `?`, `match` on `Ok`/`Err` | `try`, `catch`, `throw` | There are no exceptions |
+| `Counter()` | `new Counter()` | Constructors are plain calls |
+| `"cost \$5"` | `"cost $5"` | `$` always starts an interpolation; a literal `$` is escaped |
+| `"n = $n"`, `"a" + n.toString()` | `"a" + n` | `+` does not convert a number to a string |
+| `list.count`, `list.isEmpty`, `list.first` | `list.size`, `list.isEmpty()`, `list.first()` | These are properties, not methods |
+| `s.byteCount`, `s.charCount()` | `s.length`, `s.count`, `s[i]` | A string's length always names its unit; iterate with `s.chars()` |
+| `f64(i) * f`, `Int(x)`, `u8(n)` | `i * f`, `x as Int`, `x.toInt()` on a float | No implicit mixing of number types; conversions use the type's name |
+| `printError("...")` | `printErr`, `eprintln` | Standard error |
+| `const MAX = 3`, `lazy let config = load()` | `let X = 3` or `var X = 3` at the top level | No top-level `let` or `var`; global state is a `shared class` or an `Atomic` in a `lazy let` |
+| `pub const N: Int = 3` | `pub const N = 3` | Anything `pub` spells out its types |
+| `2 -> { n = 5 }`, one arm per line | `2 -> n = 5`, or all arms on one line | An arm holds an expression; an assignment needs a block, and each arm ends its line |
+
+## Values, classes and passing arguments
+
+- A `value` is copied on assignment and compared by its fields; its fields are as visible as the value itself. Change a field of a `var` copy, or make a changed copy with `copy(field = ...)`. Its fields are never declared `var`.
+- A `class` is shared by reference. Its members are private unless marked `pub` (or `internal`, `protected`): `class Counter(pub var count: Int = 0)`.
+- `List`, `Map`, `Set`, `String` and tuples are values too: copying one is cheap (copy-on-write), and a change never shows through another copy.
+- Parameters are immutable. A function that must change the caller's variable takes it `inout`, and the call says so with `&`.
+
+```kotlin dovy
+class Counter(pub var count: Int = 0) {
+    pub fun bump() {
+        count += 1
+    }
+}
+
+fun addOne(xs: inout List<Int>) {
+    xs.add(1)
+}
+
+fun main() {
+    let c = Counter()
+    let same = c
+    same.bump()
+    print(c.count)
+    var xs = [7]
+    let before = xs
+    addOne(&xs)
+    print("$before $xs")
+}
+```
+
+```text
+1
+[7] [7, 1]
+```
+
+A function that calls `add` on a plain `List` parameter does not compile ("changes `xs`, which is not a `var`").
+
+## Null and errors
+
+- `T?` may be `null`. `a?.b` reads through it, `a ?? b` gives a fallback, `let x = a ?? return` leaves early, `a ?? fail("...")` stops on a bug.
+- `??` binds tighter than every other binary operator: `a ?? 0 + 1` is `(a ?? 0) + 1`. Using `??` on a type that cannot be null is an error.
+- `if x != null` narrows a `let`, not a `var`: copy a `var` into a `let` first, or use `??`.
+- `map[key]` gives `V?`. `list[i]` out of range is a failure, not `null`: check `i < list.count` first.
+- An error type is a value implementing the `Error` trait, with a `message`. `Error` itself is a trait and cannot be constructed.
+- `Result<T>` is `Result<T, any Error>`. Postfix `?` returns the `Err` to the caller. `.ok()` turns a result into `T?`.
+- A bug (index out of range, integer overflow, a failed conversion, division by zero) is a *failure*: it stops the program with a stack trace. `catchFailure { ... }` turns one into an `Err` at a boundary such as a request handler.
+
+```kotlin dovy
+value BadPort(text: String) : Error {
+    get message = "not a port: $text"
+}
+
+fun parsePort(text: String): Result<Int, BadPort> {
+    let n = text.toInt() ?? return Err(BadPort(text))
+    if n < 1 or n > 65535 {
+        return Err(BadPort(text))
+    }
+    return Ok(n)
+}
+
+fun main(): Result<Unit> {
+    let nick: String? = null
+    print(nick?.upper() ?? "no nickname")
+    print(parsePort("http"))
+    print(parsePort("99999").ok() ?? 80)
+    let port = parsePort("8080")?
+    print(port + 1)
+    return Ok(())
+}
+```
+
+```text
+no nickname
+Err(BadPort(text=http))
+80
+8081
+```
+
+## Numbers
+
+- `Int` is 64 bits; `i8` to `i64`, `u8` to `u64`, `f64`, `f32`, `f16`, `bf16`. A literal takes its type from where it is used (`let x: f64 = 1` is fine), but a variable is never converted implicitly.
+- Overflow, division by zero and a conversion that would lose the value (`Int(3.7)`, `u8(300)`) are failures. There is no silent wrapping.
+- `7 / 2` is `3` on integers; `**` is the power operator. A whole `f64` prints without `.0` (`3.0` prints `3`).
+- Durations are literals: `250ms`, `5s`, `2min`, `1h + 30min`.
+
+## Strings
+
+- `"$name"` and `"${expr}"` interpolate; `"""..."""` is multi-line with its indentation removed; `r"..."` is raw.
+- Strings are UTF-8 and have no integer index. Use `byteCount`, `charCount()`, `chars()`, `split`, `trim`, `upper`, `lower`, `contains`, `startsWith`, `replace`, `toInt()` (which gives `Int?`).
+
+## Control flow and lambdas
+
+- `if` and `match` are expressions; the last expression of a block is its value, so `return` is only needed to leave early.
+- `for i in 0..<n` (end excluded), `for i in 1..n` (end included), `for (key, value) in map`, `for x in list`. Maps keep insertion order.
+- A lambda is `{ a, b -> ... }`, or `{ ... it ... }` with one parameter; a lambda last argument goes after the parentheses. In the head of `if`, `while`, `for` and `match` a lambda argument must be inside the parentheses.
+- `return` inside a lambda returns from the lambda, not from the enclosing function.
+- A lambda shares a captured `var` with its scope, but an `async` block cannot capture a `var`: copy it into a `let`.
+- A line starting with `.`, `?.` or a binary operator such as `+` continues the previous line. A line starting with `(`, `[`, `{`, `?` or `-` starts a new statement, so a call's parentheses and a trailing lambda stay on the line of what they apply to.
+
+```kotlin dovy
+fun firstLong(words: List<String>): String? {
+    for w in words {
+        if w.byteCount > 4 {
+            return w
+        }
+    }
+    return null
+}
+
+fun main() {
+    let stock = ["apples": 3, "pears": 0]
+    for (fruit, n) in stock {
+        let label = match {
+            n == 0 -> "out"
+            n < 5 -> "low"
+            else -> "ok"
+        }
+        print("$fruit: $label")
+    }
+    print(stock["kiwis"] ?? 0)
+    let total = [1, 2, 3, 4]
+        .filter { it % 2 == 0 }
+        .fold(0) { a, b -> a + b }
+    print(total)
+    print(firstLong(["a", "dovy", "language"]) ?? "none")
+    var sorted = [3, 1, 2]
+    sorted.sort()
+    print("$sorted ${[9, 8].sorted()}")
+}
+```
+
+```text
+apples: low
+pears: out
+0
+6
+language
+[1, 2, 3] [8, 9]
+```
+
+## Declarations and visibility
+
+- Everything is private unless it says otherwise. A top-level declaration with no modifier is private to its *file*; `internal` opens it to the package (the directory), `pub` to everyone who imports it. Forgetting `internal` is the usual cause of "`helper` is private to the file that declares it".
+- Return types may be left out only on an expression body, and never on a `pub` or recursive function.
+- Extensions: `fun String.shout(): String = self + "!"` adds a method to any type; `extend T : Trait { ... }` implements a trait for a type you did not write.
+- Traits are interfaces and abstract classes at once (they may carry fields); there is no `interface` or `abstract`. `any Trait` is a boxed value of any implementing type; generics `fun f<T: Ord>(x: T)` are compiled per type.
+- Imports name packages: `import http.{Server, Router}`, `import json`. The prelude (`List`, `Map`, `Set`, `String`, `Result`, `Duration`, `print`...) needs no import.
+- Tests sit beside the code: `test "name" { assert 1 + 1 == 2 }`, run with `dovy test`.
+
+## Concurrency
+
+- Every call may block; blocking parks a lightweight fiber, never a thread. There are no `async` functions and no colored functions.
+- `let t = async { work() }` starts a task and `await t` gets its value; tasks are structured, so a scope waits for the tasks it started. `list.parMap(limit = 8) { fetch(it) }` runs work in parallel.
+- Mutable state shared between fibers is a `shared class` (its methods take its lock) or a type from `sync` such as `Atomic`; channels connect producers and consumers.
+
+## Where to read more
+
+- The language guide: https://dovy.cc/docs/08-language-guide.html
+- The specification, chapter by chapter, as Markdown: https://dovy.cc/llms.txt lists every page
+- Everything an assistant needs in one file: https://dovy.cc/llms-full.txt
+- The source, the standard library (`std/`) and thousands of conformance programs (`tests/conformance/`): https://github.com/nassimus26/dovy
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the specification.
