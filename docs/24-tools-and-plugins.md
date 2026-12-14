@@ -62,7 +62,7 @@ curl -fsSL https://nassimus26.github.io/dovy-packages/apt/dovy.sources | sudo te
 sudo apt update && sudo apt install dovy
 ```
 
-`sudo apt upgrade` then picks up new releases. The repository is signed, and the key is only trusted for it (`Signed-By`). The `.deb` files are also attached to each release: `sudo apt install ./dovy_0.1.1_amd64.deb`.
+`sudo apt upgrade` then picks up new releases. The repository is signed with the key `084C 8F6E 0AFD 84AE 9CBA  90A1 7DEF E47F 4191 7DD5`, which apt trusts for this repository only (`Signed-By`). The `.deb` files are also attached to each release: `sudo apt install ./dovy_0.1.1_amd64.deb`.
 
 ### Fedora and RHEL (dnf)
 
@@ -71,7 +71,7 @@ sudo curl -fsSL -o /etc/yum.repos.d/dovy.repo https://nassimus26.github.io/dovy-
 sudo dnf install dovy
 ```
 
-dnf asks once to import the signing key, whose fingerprint is shown on [the repository's page](https://nassimus26.github.io/dovy-packages/). The `.rpm` files are also attached to each release.
+dnf asks once to import the signing key. Check its fingerprint before you accept: `084C 8F6E 0AFD 84AE 9CBA  90A1 7DEF E47F 4191 7DD5` (Nassim MOUALEK, Dovy package signing). The `.rpm` files are also attached to each release.
 
 ### Windows
 

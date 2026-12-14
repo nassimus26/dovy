@@ -147,11 +147,11 @@ curl -fsSL https://dovy.cc/install.sh | sh -s -- --version v0.1.1     # a given 
 curl -fsSL https://nassimus26.github.io/dovy-packages/dovy.gpg | sudo tee /etc/apt/keyrings/dovy.gpg &gt;/dev/null
 curl -fsSL https://nassimus26.github.io/dovy-packages/apt/dovy.sources | sudo tee /etc/apt/sources.list.d/dovy.sources &gt;/dev/null
 sudo apt update &amp;&amp; sudo apt install dovy</code></pre></div>
-<p><code>sudo apt upgrade</code> then picks up new releases. The repository is signed, and the key is only trusted for it (<code>Signed-By</code>). The <code>.deb</code> files are also attached to each release: <code>sudo apt install ./dovy_0.1.1_amd64.deb</code>.</p>
+<p><code>sudo apt upgrade</code> then picks up new releases. The repository is signed with the key <code>084C 8F6E 0AFD 84AE 9CBA  90A1 7DEF E47F 4191 7DD5</code>, which apt trusts for this repository only (<code>Signed-By</code>). The <code>.deb</code> files are also attached to each release: <code>sudo apt install ./dovy_0.1.1_amd64.deb</code>.</p>
 <h3 id="fedora-and-rhel-dnf">Fedora and RHEL (dnf)</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">sudo curl -fsSL -o /etc/yum.repos.d/dovy.repo https://nassimus26.github.io/dovy-packages/rpm/dovy.repo
 sudo dnf install dovy</code></pre></div>
-<p>dnf asks once to import the signing key, whose fingerprint is shown on <a href="https://nassimus26.github.io/dovy-packages/">the repository's page</a>. The <code>.rpm</code> files are also attached to each release.</p>
+<p>dnf asks once to import the signing key. Check its fingerprint before you accept: <code>084C 8F6E 0AFD 84AE 9CBA  90A1 7DEF E47F 4191 7DD5</code> (Nassim MOUALEK, Dovy package signing). The <code>.rpm</code> files are also attached to each release.</p>
 <h3 id="windows">Windows</h3>
 <p>With <a href="https://scoop.sh">Scoop</a>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">scoop bucket add dovy https://github.com/nassimus26/dovy-packages
