@@ -282,11 +282,17 @@ fun main() {
     print(config())
     print(parsePort("http"))
     print(parsePort("99999").ok() ?? 80)
+    var cache = ["a": 1]
+    cache["b"] ??= 2
+    cache["a"] ??= 10
+    print(cache)
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 no nickname
 Ok(8081)
 Err(BadPort(text=http))
-80</div></div>
+80
+[a: 1, b: 2]</div></div>
+<p><code>x ??= v</code> sets <code>x</code> only when it is null, and on a map adds a key only when it is absent.</p>
 <p>A bug, such as an index out of range, is not an error to handle: it is a *failure*, which stops the program with a stack trace. <code>catchFailure</code> catches one at a boundary, such as a request handler. When an index may be out of range on purpose, <code>?[</code> reads the element as a <code>T?</code> instead:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
     let args = ["build"]

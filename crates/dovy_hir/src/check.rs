@@ -2900,6 +2900,9 @@ impl<'a> BodyCk<'a> {
         rhs: &SyntaxNode,
         op: &SyntaxToken,
     ) -> Option<Stmt> {
+        if op.kind() == QUESTION2_EQ {
+            return self.index_null_assign(node, lhs, rhs);
+        }
         let Some(kind) = compound_op(op.kind()) else {
             self.not_yet(op.text_range(), &format!("`{}`", op.text()));
             return None;
@@ -2942,11 +2945,54 @@ impl<'a> BodyCk<'a> {
         Some(Stmt::Expr(self.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, node.text_range())))
     }
 
+    /// `m[k] ??= v` (7.6): `m[k] = v` when `m[k]` is null, a map's absent
+    /// key or a null element; an index that is more than names, literals
+    /// and operators is computed once.
+    fn index_null_assign(&mut self, node: &SyntaxNode, lhs: &SyntaxNode, rhs: &SyntaxNode) -> Option<Stmt> {
+        if token(lhs, QUESTION_BRACK).is_some() {
+            self.optional_target(lhs);
+            return None;
+        }
+        let base = lhs.children().next()?;
+        if !quiet(&base) {
+            self.not_yet(base.text_range(), "`??=` on an element of a computed collection");
+            return None;
+        }
+        let range = node.text_range();
+        let start = self.cx.diags.len();
+        let mark = self.given_locals.len();
+        let mut stmts = self.index_temps(lhs, quiet(rhs));
+        let read = self.expr(lhs, Expect::Infer);
+        let rt = self.ty(read);
+        let Some(inner) = self.cx.hir.inner(rt) else {
+            if rt != Ty::Error {
+                let shown = self.show(rt);
+                self.error_help(
+                    lhs.text_range(),
+                    format!("`??=` sets what may be null, and this element is {}, never null", a(shown.as_str())),
+                    "assign it with `=`",
+                );
+            }
+            self.given_locals.truncate(mark);
+            return None;
+        };
+        let value = self.expr(rhs, Expect::Ty(inner));
+        let store = self.store_element(lhs, value, start);
+        self.given_locals.truncate(mark);
+        let cond = self.alloc(ExprKind::IsNull { value: read, negated: false }, Ty::Bool, range);
+        let then = self.alloc(ExprKind::Block { stmts: vec![Stmt::Expr(store)], tail: None }, Ty::Unit, range);
+        stmts.push(Stmt::Expr(self.alloc(ExprKind::If { cond, then, els: None }, Ty::Unit, range)));
+        Some(Stmt::Expr(self.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, range)))
+    }
+
     /// `target op rhs` for an assignment operator, `target` checked.
     fn assign_to(&mut self, target: ExprId, op: &SyntaxToken, rhs: Option<SyntaxNode>) -> Option<Stmt> {
         let target_ty = self.ty(target);
         let ok = self.check_assignable(target);
         let rhs = rhs?;
+        if op.kind() == QUESTION2_EQ {
+            return self.null_assign(target, op, &rhs, ok);
+        }
         let bin = match op.kind() {
             EQ => None,
             k => match compound_op(k) {
@@ -3000,6 +3046,36 @@ impl<'a> BodyCk<'a> {
 
     /// The target of `a.b op= v` read once more, for `a.b = a.b.op(v)`:
     /// a local or fields of a local, so reading it again has no effect.
+    /// `x ??= v` (7.6): `x = v` when `x` is null, `x` being a `T?`.
+    fn null_assign(&mut self, target: ExprId, op: &SyntaxToken, rhs: &SyntaxNode, ok: bool) -> Option<Stmt> {
+        let ty = self.ty(target);
+        let range = op.text_range();
+        if ty == Ty::Error {
+            return None;
+        }
+        if self.cx.hir.inner(ty).is_none() {
+            let shown = self.show(ty);
+            self.error_help(
+                range,
+                format!("`??=` sets what may be null, and this is {}, never null", a(shown.as_str())),
+                "assign it with `=`",
+            );
+            return None;
+        }
+        let value = self.expr(rhs, Expect::Ty(ty));
+        let Some(read) = self.reread(target) else {
+            self.not_yet(range, "`??=` on an element");
+            return None;
+        };
+        if !ok {
+            return None;
+        }
+        let cond = self.alloc(ExprKind::IsNull { value: read, negated: false }, Ty::Bool, range);
+        let then =
+            self.alloc(ExprKind::Block { stmts: vec![Stmt::Assign { target, value }], tail: None }, Ty::Unit, range);
+        Some(Stmt::Expr(self.alloc(ExprKind::If { cond, then, els: None }, Ty::Unit, range)))
+    }
+
     fn reread(&mut self, target: ExprId) -> Option<ExprId> {
         let (ty, range) = (self.ty(target), self.range(target));
         match *self.kind(target) {

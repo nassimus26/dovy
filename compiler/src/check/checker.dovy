@@ -1905,6 +1905,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return null
         }
         let opKind = tree.kinds[op]
+        if opKind == Kind.QUESTION2_EQ {
+            return self.nullAssign(target, op, rhs, ok)
+        }
         var bin = -1
         if opKind == Kind.EQ {
             bin = -1
@@ -7295,6 +7298,42 @@ extend BodyCk {
 extend BodyCk {
     // The target of `a.b op= v` read once more, for `a.b = a.b.op(v)`:
     // a local or fields of a local, so reading it again has no effect.
+    // `x ??= v` (7.6): `x = v` when `x` is null, `x` being a `T?`.
+    internal fun nullAssign(target: Int, op: Int, rhs: Int, ok: Bool): Stmt? {
+        let t = ty(target)
+        let at = tree.starts[op]
+        let to = tree.ends[op]
+        if t.kind == TypeKind.Error {
+            return null
+        }
+        if types.inner(t) == null {
+            error(at, "`??=` sets what may be null, and this is ${articled(show(t))}, never null")
+            return null
+        }
+        let value = expr(rhs, want(t))
+        let read = self.reread(target)
+        if read < 0 {
+            self.notYet(at, "`??=` on an element")
+            return null
+        }
+        if not ok {
+            return null
+        }
+        let cond = alloc(E_IS_NULL, BOOL, at, to)
+        cond.a = read
+        cond.flag = false
+        let condId = body.exprs.count - 1
+        let thenBlock = alloc(E_BLOCK, UNIT, at, to)
+        thenBlock.stmts = [Stmt(S_ASSIGN, target, value, -1)]
+        thenBlock.a = -1
+        let thenId = body.exprs.count - 1
+        let e = alloc(E_IF, UNIT, at, to)
+        e.a = condId
+        e.b = thenId
+        e.c = -1
+        return exprStmt(body.exprs.count - 1)
+    }
+
     internal fun reread(target: Int): Int {
         let te = self.body.exprs[target]
         if te.kind == E_LOCAL {
