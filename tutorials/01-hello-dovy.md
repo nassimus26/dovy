@@ -4,16 +4,24 @@
 
 ## Install the tool
 
-Install `dovy` with Homebrew (macOS and Linux) or the install script:
+Install `dovy` the way that fits your system:
+
+| System | Command |
+|---|---|
+| macOS (Homebrew) | `brew install nassimus26/dovy/dovy` |
+| macOS, Linux (script) | `curl -fsSL https://dovy.cc/install.sh \| sh` |
+| Debian, Ubuntu (apt) | `curl -fsSL https://dovy.cc/apt.sh \| sudo sh` then `sudo apt install dovy` |
+| Fedora, RHEL (dnf) | `sudo curl -fsSLo /etc/yum.repos.d/dovy.repo https://nassimus26.github.io/dovy-packages/rpm/dovy.repo` then `sudo dnf install dovy` |
+| Windows (PowerShell) | `irm https://dovy.cc/install.ps1 \| iex` |
+| Windows (Scoop) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` |
+
+Then check that it runs:
 
 ```bash
-brew install nassimus26/dovy/dovy
-# or
-curl -fsSL https://dovy.cc/install.sh | sh
 dovy --version
 ```
 
-Debian and Ubuntu (`apt`), Fedora (`dnf`), Windows (Scoop, winget) and building from source are on the [download page](../docs/24-tools-and-plugins.md#install-the-dovy-command). `dovy` links programs with your platform's linker: the Xcode command line tools on macOS (`xcode-select --install`), a C toolchain (`build-essential`) on Linux, or the Visual Studio Build Tools on Windows.
+The [download page](../docs/24-tools-and-plugins.md#install-the-dovy-command) explains each way, and building from source. `dovy` links programs with your platform's linker: the Xcode command line tools on macOS (`xcode-select --install`), a C toolchain (`build-essential`) on Linux, or the Visual Studio Build Tools on Windows.
 
 ## Create a project
 
