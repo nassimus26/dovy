@@ -28,7 +28,11 @@ internal value SectionReloc(pub offset: Int, pub target: String, pub kind: Int, 
 // A section beyond the code and data: its name, its bytes, its ELF type
 // and flags, and the relocations it needs.
 internal class ExtraSection(pub name: String, pub var bytes: ByteBuffer, pub kind: Int, pub flags: Int, pub align: Int) {
+    // Against a section's name, or a symbol's.
     pub var relocs: List<SectionReloc> = []
+    // The data it defines for the program's other objects: name, offset
+    // and size.
+    pub var symbols: List<(String, Int, Int)> = []
 }
 
 const DWR_64: Int = 1
@@ -168,15 +172,19 @@ fun splitPath(path: String): (String, String) {
 // The compilation unit of the natively compiled functions of `program`,
 // and the unwind tables of those functions: the sections to add to the
 // object, or none when the program has no source files.
-internal fun nativeDebugSections(program: Program, fns: List<NativeDebug>, textSize: Int): List<ExtraSection> {
+internal fun nativeDebugSections(program: Program, fns: List<NativeDebug>, textSize: Int, more: List<(Int, Int)>): List<ExtraSection> {
+    var ranges: List<(Int, Int)> = []
+    for f in fns {
+        ranges.add((f.offset, f.size))
+    }
+    ranges.addAll(more)
     if program.files.isEmpty or fns.isEmpty {
-        return []
+        return if ranges.isEmpty then [] else [ehFrame(ranges)]
     }
     var d = DwarfBuilder(program)
     let (abbrev, info) = d.unit(fns, textSize)
     let line = d.lines(fns)
-    let frames = ehFrame(fns)
-    return [abbrev, info, line, frames]
+    return [abbrev, info, line, ehFrame(ranges)]
 }
 
 class DwarfBuilder(program: Program) {
@@ -626,7 +634,7 @@ internal fun debugRows(func: Function, rows: List<(Int, Loc)>): List<(Int, Loc)>
 // .eh_frame: every native function starts `push rbp; mov rbp, rsp` and
 // ends `leave; ret`, so one common entry and the same few instructions
 // describe them all, letting debuggers step out from any instruction.
-fun ehFrame(fns: List<NativeDebug>): ExtraSection {
+fun ehFrame(fns: List<(Int, Int)>): ExtraSection {
     // SHT_X86_64_UNWIND, SHF_ALLOC.
     var section = ExtraSection(".eh_frame", ByteBuffer(), 1879048193, 2, 8)
     var out = ByteBuffer()
@@ -649,7 +657,7 @@ fun ehFrame(fns: List<NativeDebug>): ExtraSection {
     }
     out.addU32(cie.count)
     out.addBytes(cie.toBytes())
-    for c in fns {
+    for (offset, size) in fns {
         let start = out.count
         var fde = ByteBuffer()
         // The pointer back to the CIE (from this field), then where the
@@ -657,14 +665,14 @@ fun ehFrame(fns: List<NativeDebug>): ExtraSection {
         fde.addU32(start + 4)
         let pcAt = start + 4 + fde.count
         fde.addU32(0)
-        fde.addU32(c.size)
+        fde.addU32(size)
         uleb(&fde, 0)
         // After `push rbp`: the frame is rsp + 16, rbp saved at -16; after
         // `mov rbp, rsp`: the frame is rbp + 16.
         fde.addList([u8(64 + 1), u8(14), u8(16), u8(128 + DWREG_RBP), u8(2)])
         fde.addList([u8(64 + 3), u8(13), u8(DWREG_RBP)])
         // After `leave`, before `ret`: rsp + 8 again.
-        let gap = c.size - 1 - 4
+        let gap = size - 1 - 4
         if gap > 0 {
             if gap < 64 {
                 fde.add(u8(64 + gap))
@@ -685,7 +693,7 @@ fun ehFrame(fns: List<NativeDebug>): ExtraSection {
         }
         out.addU32(fde.count)
         out.addBytes(fde.toBytes())
-        section.relocs.add(SectionReloc(pcAt, ".text", DWR_PC32, c.offset))
+        section.relocs.add(SectionReloc(pcAt, ".text", DWR_PC32, offset))
     }
     section.bytes = out
     return section
