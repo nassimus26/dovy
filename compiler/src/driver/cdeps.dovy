@@ -5,12 +5,13 @@
 // crates/dovy_pkg/src/manifest.rs `parse_c_dep` reads it, and the
 // installed libraries found as crates/dovy_cli/src/cimport.rs
 // `system_libs` finds them, through pkg-config or by their name.
-// Libraries that `dovy` builds itself (vcpkg, Conan, Git, archives) are
-// refused here: the compiler written in Rust builds them.
+// Libraries built from a Git repository or an archive are built by
+// cbuild.dovy; vcpkg and Conan ones are refused here: the compiler
+// written in Rust builds them.
 
-import os
 import fs
 import json.JsonValue
+import os
 
 internal const MACOS: Bool = Target.os() == "macos"
 
@@ -24,6 +25,19 @@ internal class CDep(pub key: String, pub kind: String) {
     pub var header: String? = null
     pub var version: String? = null
     pub var install: List<(String, String)> = []
+    // For `git`: `tag`, `branch`, `rev`, or "" for the newest version
+    // tag, and what it names.
+    pub var select: String = ""
+    pub var selectValue: String = ""
+    // For `url`: the checksum required, 64 lowercase hexadecimal digits.
+    pub var sha256: String? = null
+    // `cmake`, `meson`, `make` or `configure`, when given.
+    pub var build: String? = null
+    // Build options by name, booleans as `ON` and `OFF`.
+    pub var options: List<(String, String)> = []
+    // The libraries to link, by name.
+    pub var libs: List<String> = []
+    pub var features: List<String> = []
 }
 
 fun isHexDigit(b: Int): Bool = isAsciiDigit(b) or (b >= 97 and b <= 102) or (b >= 65 and b <= 70)
@@ -31,8 +45,28 @@ fun isHexDigit(b: Int): Bool = isAsciiDigit(b) or (b >= 97 and b <= 102) or (b >
 // One entry of `[c-dependencies]` (`parse_c_dep`).
 internal fun parseCDep(key: String, value: JsonValue): Result<CDep, String> {
     let ctx = "C dependency `$key`"
-    let t = tableOf(value) ?? return Err("$ctx: write it as a table, like `$key = { system = \"$key\", header = \"$key.h\" }`")
-    let allowed = ["system", "vcpkg", "conan", "git", "build", "tag", "branch", "rev", "version", "header", "install", "targets", "options", "libs", "features", "url", "sha256"]
+    let t = tableOf(value) ?? return Err(
+        "$ctx: write it as a table, like `$key = { system = \"$key\", header = \"$key.h\" }`",
+    )
+    let allowed = [
+        "system",
+        "vcpkg",
+        "conan",
+        "git",
+        "build",
+        "tag",
+        "branch",
+        "rev",
+        "version",
+        "header",
+        "install",
+        "targets",
+        "options",
+        "libs",
+        "features",
+        "url",
+        "sha256",
+    ]
     for m in sortedMembers(t) {
         if not allowed.contains(m.key) {
             return Err("$ctx: unknown key `${m.key}`")
@@ -74,6 +108,7 @@ internal fun parseCDep(key: String, value: JsonValue): Result<CDep, String> {
             if not ok {
                 return Err("$ctx: `sha256` is 64 hexadecimal digits")
             }
+            d.sha256 = s.lower()
         }
         d.lib = url
     } else if kind == "conan" {
@@ -84,7 +119,7 @@ internal fun parseCDep(key: String, value: JsonValue): Result<CDep, String> {
         d.lib = r
     } else {
         let url = match normalizeUrl(strField(t, "git", ctx)? ?? "") {
-            Ok(u) -> u.0
+            Ok(u)  -> u.0
             Err(e) -> return Err("$ctx: $e")
         }
         var picks: List<String> = []
@@ -97,7 +132,8 @@ internal fun parseCDep(key: String, value: JsonValue): Result<CDep, String> {
             return Err("$ctx: give one of `tag`, `branch` and `rev`")
         }
         for k in picks {
-            let _ = strField(t, k, ctx)?
+            d.select = k
+            d.selectValue = strField(t, k, ctx)? ?? ""
         }
         d.lib = url
     }
@@ -118,19 +154,23 @@ internal fun parseCDep(key: String, value: JsonValue): Result<CDep, String> {
     if build != null and not ["cmake", "meson", "make", "configure"].contains(build) {
         return Err("$ctx: `build` is `cmake`, `meson`, `make` or `configure`, not `$build`")
     }
+    d.build = build
     let options = memberOf(t, "options")
     if options != null {
-        let o = tableOf(options) ?? return Err("$ctx: `options` must be a table like `{ BUILD_TESTING = false }`")
+        let o = tableOf(options) ?? return Err(
+            "$ctx: `options` must be a table like `{ BUILD_TESTING = false }`",
+        )
+        // By name, as the Rust compiler's TOML tables keep them.
         for m in sortedMembers(o) {
-            let fine = match m.value {
-                JsonValue.Str(s) -> true
-                JsonValue.Bool(b) -> true
-                JsonValue.Integer(n) -> true
-                else -> false
+            let v = match m.value {
+                JsonValue.Str(s)     -> s
+                JsonValue.Bool(b)    -> if b then "ON" else "OFF"
+                JsonValue.Integer(n) -> "$n"
+                else                 -> return Err(
+                    "$ctx: `options.${m.key}` must be a string, a number or a boolean",
+                )
             }
-            if not fine {
-                return Err("$ctx: `options.${m.key}` must be a string, a number or a boolean")
-            }
+            d.options.add((m.key, v))
         }
     }
     let features = memberOf(t, "features")
@@ -138,15 +178,17 @@ internal fun parseCDep(key: String, value: JsonValue): Result<CDep, String> {
         if kind != "vcpkg" {
             return Err("$ctx: `features` are a vcpkg port's")
         }
-        stringList(features, ctx, "features")?
+        d.features = stringList(features, ctx, "features")?
     }
     let libs = memberOf(t, "libs")
     if libs != null {
-        stringList(libs, ctx, "libs")?
+        d.libs = stringList(libs, ctx, "libs")?
     }
     let install = memberOf(t, "install")
     if install != null {
-        let i = tableOf(install) ?? return Err("$ctx: `install` must be a table like `{ brew = \"...\", apt = \"...\" }`")
+        let i = tableOf(install) ?? return Err(
+            "$ctx: `install` must be a table like `{ brew = \"...\", apt = \"...\" }`",
+        )
         for m in sortedMembers(i) {
             let s = stringOf(m.value) ?? return Err("$ctx: `install.${m.key}` must be a string")
             d.install.add((m.key, s))
@@ -157,17 +199,16 @@ internal fun parseCDep(key: String, value: JsonValue): Result<CDep, String> {
     return Ok(d)
 }
 
-fun stringList(v: JsonValue, ctx: String, key: String): Result<Unit, String> {
+fun stringList(v: JsonValue, ctx: String, key: String): Result<List<String>, String> {
     match v {
         JsonValue.Array(items) -> {
+            var out: List<String> = []
             for item in items {
-                if stringOf(item) == null {
-                    return Err("$ctx: `$key` lists names as strings")
-                }
+                out.add(stringOf(item) ?? return Err("$ctx: `$key` lists names as strings"))
             }
-            return Ok(Unit)
+            return Ok(out)
         }
-        else -> return Err("$ctx: `$key` must be a list like `[\"zstd\"]`")
+        else                   -> return Err("$ctx: `$key` must be a list like `[\"zstd\"]`")
     }
 }
 
@@ -194,14 +235,41 @@ internal class CLibs {
 }
 
 // The C libraries of every package's `[c-dependencies]` (`c_libraries`):
-// the installed ones, found.
-internal fun cLibraries(deps: List<CDep>): Result<CLibs, String> {
+// the installed ones found, the others built (cbuild.dovy) and pinned in
+// the lock file of `root`, which is written when they change.
+internal fun cLibraries(root: String, deps: List<CDep>): Result<CLibs, String> {
     for d in deps {
-        if d.kind != "system" {
-            return Err("C dependency `${d.key}`: libraries built from source (`${d.kind}`) are not built by this compiler yet; build the project with the compiler written in Rust")
+        if d.kind == "vcpkg" or d.kind == "conan" {
+            return Err(
+                "C dependency `${d.key}`: libraries from ${if d.kind == "vcpkg" then "vcpkg" else "Conan"} are not built by this compiler yet; build the project with the compiler written in Rust",
+            )
         }
     }
-    return systemLibs(deps)
+    let libs = systemLibs(deps)?
+    var all = true
+    for d in deps {
+        if d.kind != "system" {
+            all = false
+        }
+    }
+    if all {
+        return Ok(libs)
+    }
+    let lockPath = joinPath(root, "dovy.lock")
+    let old = fs.readText(lockPath).ok() ?? ""
+    let built = buildCLibs(deps, parseForeign(old)?)?
+    libs.cflags = prepended(built.cflags, libs.cflags)
+    libs.link = prepended(built.link, libs.link)
+    // Entries of other kinds (Python packages, interpreters) stay as they
+    // are, after the C ones, as they sort.
+    let new = writeLock(parseLock(old)?, "${writeForeign(built.lock)}${otherForeign(old)}")
+    if new != old {
+        match fs.writeText(lockPath, new) {
+            Err(e) -> return Err("cannot write dovy.lock: ${e.message}")
+            else   -> {}
+        }
+    }
+    return Ok(libs)
 }
 
 internal fun systemLibs(deps: List<CDep>): Result<CLibs, String> {
@@ -259,16 +327,16 @@ internal fun installHint(d: CDep): String {
             continue
         }
         let cmd = match m {
-            "brew" -> "brew install $p"
-            "port" -> "sudo port install $p"
-            "apt" -> "sudo apt install $p"
-            "dnf" -> "sudo dnf install $p"
+            "brew"   -> "brew install $p"
+            "port"   -> "sudo port install $p"
+            "apt"    -> "sudo apt install $p"
+            "dnf"    -> "sudo dnf install $p"
             "pacman" -> "sudo pacman -S $p"
             "zypper" -> "sudo zypper install $p"
-            "apk" -> "sudo apk add $p"
+            "apk"    -> "sudo apk add $p"
             "winget" -> "winget install $p"
-            "choco" -> "choco install $p"
-            else -> "scoop install $p"
+            "choco"  -> "choco install $p"
+            else     -> "scoop install $p"
         }
         return "; install it with `$cmd`"
     }
