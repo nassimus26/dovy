@@ -1,0 +1,95 @@
+"""Run with python3 tools/test_newsletter.py. No external email or HTTP requests."""
+import http.cookiejar
+from pathlib import Path
+import re
+import shutil
+import socket
+import sqlite3
+import subprocess
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+from urllib.error import HTTPError
+
+site = Path(__file__).resolve().parents[1] / 'site'
+for page in site.rglob('*.html'):
+    footer = page.read_text().split('<footer class="foot">')[1]
+    assert 'index.html#newsletter' in footer and 'PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan' in footer, page
+
+def browser():
+    return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+def visit(client, path='', **params):
+    data = urllib.parse.urlencode(params).encode() if params else None
+    with client.open(base + path, data, timeout=5) as r:
+        return r.read().decode()
+
+def post(client, path, **params):
+    form = visit(client, path)
+    csrf = re.search('name="csrf" value="([a-f0-9]+)"', form)[1]
+    return visit(client, path, csrf=csrf, **params)
+
+def link():
+    return re.findall(r'https://dovy.cc/newsletter.php(\?key=[a-f0-9]+)', mail.read_text())[-1]
+
+with tempfile.TemporaryDirectory() as work:
+    root = Path(work)
+    www = root / 'www'
+    www.mkdir()
+    shutil.copy(site / 'newsletter.php', www)
+    mail = root / 'outbox'
+    capture = root / 'capture.sh'
+    capture.write_text('cat >> "' + str(mail) + '"\n')
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        host = '127.0.0.1:' + str(sock.getsockname()[1])
+    base = 'http://' + host + '/newsletter.php'
+    server = subprocess.Popen(['php','-d',f'sendmail_path=/bin/sh "{capture}"','-S',host,'-t',str(www)], stderr=subprocess.DEVNULL)
+    try:
+        reader, owner = browser(), browser()
+        for _ in range(50):
+            try:
+                visit(reader)
+                break
+            except OSError:
+                time.sleep(.05)
+        address = 'reader@example.org'
+        assert 'valid email' in visit(reader,email='invalid')
+        assert 'Check your email' in visit(reader,email=address)
+        signup = link()
+        assert 'Confirm subscription' in visit(reader,signup)
+        with sqlite3.connect(root / '.dovy-newsletter/news.sqlite') as db:
+            assert db.execute('select count(*) from subscriber').fetchone()[0] == 0
+        try:
+            visit(reader,signup,csrf='invalid')
+            raise AssertionError('missing CSRF validation')
+        except HTTPError as ex:
+            assert ex.code == 403
+        assert 'subscribed to' in post(reader,signup)
+        assert 'invalid' in visit(reader,signup)
+        assert 'Check your email' in visit(reader,email=address.upper())
+        assert 'subscribed to' in post(reader,link())
+        assert address not in visit(reader,'?admin')
+        assert 'site owner' in post(owner,'?admin',email=address)
+        assert 'To: nmoualek@dovy.cc' in mail.read_text()
+        login = link()
+        assert post(owner,login).count(address) == 1
+        assert 'invalid' in visit(reader,login)
+        assert address not in visit(owner,'?admin&find=other')
+        assert 'Check your email' in post(reader,'?unsubscribe',email=address)
+        leave = link()
+        assert 'Confirm unsubscription' in visit(reader,leave)
+        assert address in visit(owner,'?admin')
+        assert 'unsubscribed' in post(reader,leave)
+        assert address not in visit(owner,'?admin')
+        assert 'sign-in link' in post(owner,'?admin')
+        assert 'Check your email' in visit(reader,email=address)
+        with db:
+            db.execute('update invitation set expires=0')
+        assert 'expired' in visit(reader,link())
+        assert 'Too many' in visit(reader,email=address)
+        print('Newsletter and footer tests passed')
+    finally:
+        server.terminate()
+        server.wait()
