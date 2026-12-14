@@ -124,7 +124,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 12.4 Dependencies, versions and resolution | none |
 | 12.5 Kinds of output | none |
 | 12.6 Workspaces | none |
-| 12.7 Features and conditional compilation | errors/build_facts.dovy |
+| 12.7 Features and conditional compilation | run/comptime_if_build.dovy, errors/build_facts.dovy |
 | 12.8 Editions | none |
 | 12.9 Build profiles | none |
 | 12.10 Cross-compilation | none |
@@ -179,7 +179,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 17.9 Stability | none |
 | 17.10 Files, bytes and memory for systems software | run/bytes.dovy, run/bytes_views.dovy, run/collections_cache_pressure.dovy, run/collections_weak_cache.dovy, run/fs_open_files.dovy, run/fs_walk.dovy, run/memory_budget.dovy |
 | 17.11 Reading what is not trusted | run/crypto_algorithms.dovy, run/der.dovy, run/keystore.dovy, run/net_dns.dovy, run/net_dns_encrypted.dovy, run/net_dnssec.dovy, run/os_run.dovy, run/tls_observe.dovy, run/x509_describe.dovy |
-| 17.12 Running programs | none |
+| 17.12 Running programs | run/os_target.dovy |
 | 18.1 The `dovy` command | none |
 | 18.2 Diagnostics | none |
 | 18.3 Formatter | none |
@@ -316,4 +316,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.8 Tooling | none |
 | 30.9 What it builds on | none |
 
-108 of 309 sections named; 86 programs name no section.
+109 of 309 sections named; 86 programs name no section.

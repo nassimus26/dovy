@@ -727,6 +727,63 @@ fn the_dovy_compiler_records_the_problems_of_the_rust_compiler() {
     );
 }
 
+/// The warnings of a check, word for word and at the same places: of every
+/// file of the repository and of the files in `tests/warnings` taken
+/// alone, and of every project taken whole, where unused imports show.
+#[test]
+fn the_dovy_compiler_warns_as_the_rust_compiler_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dovyc(dir.path());
+    let mut files = Vec::new();
+    for part in ["tests/conformance", "std", "db", "db-drivers", "compiler", "tutorials", "bench"] {
+        sources(&root().join(part), &mut files);
+    }
+    sources(&root().join("crates/dovy_cli/tests/warnings"), &mut files);
+    files.sort();
+    let got = collected_by_dovy(&exe, "warnings", &files);
+    let mut warned = 0;
+    for (i, file) in files.iter().enumerate() {
+        let text = std::fs::read_to_string(file).unwrap();
+        let want = dovy_hir::warnings(&[dovy_syntax::parse(&text)]);
+        assert_eq!(got[i], want, "{}: the warnings differ", file.display());
+        warned += want.lines().count();
+    }
+    assert!(warned > 20, "only {warned} warnings in the files");
+    let mut found = Vec::new();
+    projects(&root(), &mut found);
+    found.sort();
+    let mut unused = 0;
+    for (i, project) in found.iter().enumerate() {
+        let out = dir.path().join(format!("unit{i}"));
+        let unit =
+            Command::new(env!("CARGO_BIN_EXE_dovy")).arg("unit").arg(project).arg(&out).output().expect("runs dovy");
+        assert!(
+            unit.status.success(),
+            "dovy unit {}:
+{}",
+            project.display(),
+            String::from_utf8_lossy(&unit.stderr)
+        );
+        let got = Command::new(&exe)
+            .arg("unit-warnings")
+            .arg(root().join("crates/dovy_hir/src"))
+            .arg(&out)
+            .output()
+            .expect("runs dovyc");
+        assert!(
+            got.status.success(),
+            "dovyc failed on {}:
+{}",
+            project.display(),
+            String::from_utf8_lossy(&got.stderr)
+        );
+        let want = std::fs::read_to_string(out.join("warnings.txt")).unwrap();
+        assert_eq!(String::from_utf8(got.stdout).unwrap(), want, "{}: the warnings differ", project.display());
+        unused += want.lines().filter(|l| l.contains("is imported but never used")).count();
+    }
+    assert!(unused > 0, "no project has an unused import to compare");
+}
+
 /// The share of the repository's function bodies, in percent, that the
 /// compiler written in Dovy must check (100% on 2026-12-13).
 const FLOOR_PERCENT: usize = 99;

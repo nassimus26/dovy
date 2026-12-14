@@ -177,6 +177,8 @@ pub class Program {
     pub var tuples: List<Int> = []
     pub var cfunction: Int = -1
     pub var problems: List<Problem> = []
+    // What is allowed but likely a mistake, in the order found.
+    pub var warnings: List<Problem> = []
     // The declarations the compiler wrote itself, parsed.
     pub var generated: List<Tree> = []
     // The same as text, each with the type it is for.

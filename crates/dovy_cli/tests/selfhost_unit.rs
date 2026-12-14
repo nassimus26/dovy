@@ -18,6 +18,10 @@ fn root() -> PathBuf {
 
 /// Build `compiler/` with this compiler and give the executable.
 fn dovyc(dir: &Path) -> PathBuf {
+    // Tests run in parallel, and two builds of `compiler/` would share its
+    // build directory.
+    static BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = BUILD.lock().unwrap_or_else(|e| e.into_inner());
     let exe = dir.join(if cfg!(windows) { "dovyc.exe" } else { "dovyc" });
     let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
         .arg("build")
@@ -63,8 +67,9 @@ fn locks(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// Every file under `dir`, relative to it, with its text; the dumps of
-/// the checker (`signatures.txt`, `problems.txt`, `bodies.txt`, `test-bodies.txt`) are
-/// compared by the `selfhost` test.
+/// the checker (`signatures.txt`, `problems.txt`, `warnings.txt`,
+/// `schema-diff.txt`, `bodies.txt`, `test-bodies.txt`) are compared by the
+/// `selfhost` test.
 fn tree(dir: &Path) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut todo = vec![dir.to_path_buf()];
@@ -75,7 +80,14 @@ fn tree(dir: &Path) -> Vec<(String, String)> {
                 todo.push(path);
             } else if !matches!(
                 entry.file_name().to_str(),
-                Some("signatures.txt" | "problems.txt" | "bodies.txt" | "test-bodies.txt")
+                Some(
+                    "signatures.txt"
+                        | "problems.txt"
+                        | "warnings.txt"
+                        | "schema-diff.txt"
+                        | "bodies.txt"
+                        | "test-bodies.txt"
+                )
             ) {
                 // What the first pass and the checker collect is compared
                 // apart: signatures below, bodies by `selfhost.rs`.
@@ -302,7 +314,374 @@ fn fixtures(dir: &Path) -> Vec<String> {
             "\n[dependencies]\nu = { path = \"../deps/util\" }\n[dev-dependencies]\nu = { path = \"../deps/util\" }\n",
         ),
     );
-    [
+    // Imports from other languages: a Protocol Buffers file with an
+    // import, nested types, oneofs, maps and every kind of call, a missing
+    // one, and one that does not parse.
+    write(dir, "bind/proto/dovy.toml", &manifest("protoshop", ""));
+    write(
+        dir,
+        "bind/proto/protos/shop.proto",
+        r#"syntax = "proto3";
+package shop.v1;
+import "common.proto";
+// c
+message Order {
+  string id = 1;
+  repeated Line lines = 2;
+  Status status = 3;
+  map<string, int64> tags = 4;
+  oneof payment { string card = 5; int64 cash = 6; Money money = 9; }
+  optional int32 count = 7;
+  repeated Status history = 8;
+  map<int32, Line> byIndex = 10;
+  Order parent = 11;
+  message Line { string sku = 1; int32 quantity = 2 [packed = false]; repeated double prices = 3; }
+  enum Status { STATUS_UNSPECIFIED = 0; STATUS_PLACED = 1; ALIAS = 1; }
+}
+service Shop { rpc Place (Order) returns (Order); rpc Watch (Order) returns (stream Order) {} rpc Upload (stream Order) returns (Order); rpc Chat (stream Order) returns (stream Order); }
+"#,
+    );
+    write(
+        dir,
+        "bind/proto/protos/common.proto",
+        r#"syntax = "proto3";
+package shop.v1;
+message Money { int64 cents = 1; string currency = 2; bytes raw = 3; }
+enum Empty { EMPTY_NONE = 0; }
+"#,
+    );
+    write(dir, "bind/proto/src/main.dovy", "import proto \"protos/shop.proto\"\nfun main() {}\n");
+    write(dir, "bind/proto/src/more/more.dovy", "import proto \"protos/common.proto\" as money\n");
+    write(dir, "bind/noproto/dovy.toml", &manifest("noproto", ""));
+    write(dir, "bind/noproto/src/main.dovy", "import proto \"gone.proto\"\nfun main() {}\n");
+    write(dir, "bind/badproto/dovy.toml", &manifest("badproto", ""));
+    write(dir, "bind/badproto/x.proto", "syntax = \"proto3\";\nmessage X { int32 a = ; }\n");
+    write(dir, "bind/badproto/src/main.dovy", "import proto \"x.proto\"\nfun main() {}\n");
+    // OpenAPI documents, in YAML and in JSON, a Swagger 2.0 one, a
+    // missing one and one that does not parse.
+    write(dir, "bind/openapi/dovy.toml", &manifest("oashop", ""));
+    write(
+        dir,
+        "bind/openapi/api/shop.yaml",
+        r##"openapi: 3.0.3
+info:
+  title: Shop   API  # the shop
+  version: "1.0"
+  description: |
+    Line one
+    Line two
+paths:
+  /todos/{todo_id}:
+    parameters:
+      - name: todo_id
+        in: path
+        required: true
+        schema: {type: integer}
+      - $ref: '#/components/parameters/Trace'
+    get:
+      operationId: findTodo
+      summary: >
+        Finds a todo
+        by id.
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Todo"
+        "404":
+          description: none
+    delete:
+      responses:
+        "204": {description: gone}
+        default:
+          description: error
+  /todos:
+    get:
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            nullable: true
+        - name: tags
+          in: query
+          required: true
+          schema:
+            type: array
+            uniqueItems: true
+            items: {type: string}
+        - {name: X-Request-Id, in: header, schema: {type: string}}
+        - name: match
+          in: query
+          schema: {type: string}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Todo'
+    post:
+      operationId: create-todo
+      requestBody:
+        $ref: '#/components/requestBodies/NewTodo'
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: {type: integer}
+                  created_at: {type: string, format: date-time}
+                required: [id]
+        '500': {description: boom}
+components:
+  parameters:
+    Trace:
+      name: trace
+      in: query
+      schema: {type: boolean}
+  requestBodies:
+    NewTodo:
+      content:
+        application/vnd.api+json:
+          schema:
+            $ref: '#/components/schemas/NewTodo'
+  schemas:
+    Todo:
+      description: A thing to do.
+      type: object
+      required: [id, title]
+      properties:
+        id:
+          type: integer
+        title:
+          type: string
+          description: "What to do"
+        due_at: {type: string}
+        done:
+          type: [boolean, "null"]
+        owner:
+          $ref: '#/components/schemas/User'
+        meta:
+          type: object
+          additionalProperties:
+            type: number
+        extra:
+          type: object
+        sub:
+          type: object
+          properties:
+            note: {type: string}
+        anyThing:
+          anyOf:
+            - type: string
+            - type: "null"
+        either:
+          oneOf: [{type: string}, {type: integer}]
+    NewTodo:
+      type: object
+      properties:
+        title: {type: string}
+    User:
+      type: object
+      properties:
+        name: {type: string}
+        friends:
+          type: array
+          items: {$ref: '#/components/schemas/User'}
+    Status:
+      type: string
+      enum: [Open, Closed]
+    lower_status:
+      type: string
+      enum: [open, closed]
+    Ids:
+      type: array
+      items: {type: integer}
+    Empty:
+      type: object
+    String:
+      type: string
+    Wrapped:
+      allOf:
+        - $ref: '#/components/schemas/User'
+    Price:
+      type: number
+      format: 'double'
+"##,
+    );
+    write(dir, "bind/openapi/src/main.dovy", "import openapi \"../api/shop.yaml\" as shop\nfun main() {}\n");
+    write(dir, "bind/openapijson/dovy.toml", &manifest("oajson", ""));
+    write(
+        dir,
+        "bind/openapijson/api.json",
+        r##"{"openapi": "3.1.0", "info": {"title": "Té 😀", "version": "1"},
+  "paths": {"/todos/{todo_id}": {"get": {"operationId": "findTodo",
+    "parameters": [{"name": "todo_id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+    "responses": {"200": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/Todo"}}}}, "404": {"description": "none"}}}}},
+  "components": {"schemas": {"Todo": {"type": "object", "required": ["id"], "properties": {"id": {"type": "integer"}, "due_at": {"type": "string"}, "$weird": {"type": "string"}}}}}}
+"##,
+    );
+    write(dir, "bind/openapijson/src/main.dovy", "import openapi \"api.json\"\nfun main() {}\n");
+    write(dir, "bind/swagger/dovy.toml", &manifest("swagger", ""));
+    write(dir, "bind/swagger/api.yaml", "swagger: \"2.0\"\npaths: {}\n");
+    write(dir, "bind/swagger/src/main.dovy", "import openapi \"api.yaml\"\nfun main() {}\n");
+    write(dir, "bind/noopenapi/dovy.toml", &manifest("noopenapi", ""));
+    write(dir, "bind/noopenapi/src/main.dovy", "import openapi \"gone.yaml\"\nfun main() {}\n");
+    write(dir, "bind/badopenapi/dovy.toml", &manifest("badopenapi", ""));
+    write(dir, "bind/badopenapi/api.yaml", "openapi: 3.1.0\ninfo:\n  title: x\n   bad: 1\n");
+    write(dir, "bind/badopenapi/src/main.dovy", "import openapi \"api.yaml\"\nfun main() {}\n");
+    // Python: `import py` with stubs (functions, classes, overloads,
+    // tuples, a package and a stub-only package) and an extension module
+    // whose `@Export` functions and values get their glue.
+    write(
+        dir,
+        "bind/pyuse/dovy.toml",
+        r##"[package]
+name = "pyuse"
+version = "0.1.0"
+"##,
+    );
+    write(
+        dir,
+        "bind/pyuse/stubs/m.pyi",
+        r##"import sys
+from typing import overload
+
+pi: float
+e: Final = 2.7
+names: list[str]
+table: dict[str, list[float]]
+
+def gcd(*integers: int) -> int: ...
+def sqrt(x: float, /) -> float: ...
+def isclose(
+    a: float,
+    b: float,
+    *,
+    rel_tol: float = 1e-09,
+) -> bool: ...
+@overload
+def f(x: int) -> int: ...
+@overload
+def f(x: str) -> str: ...
+def _hidden() -> None: ...
+async def fetch(url: str) -> bytes: ...
+def maybe(x: int | None = None, y: "str" = "a") -> Optional[int]: ...  # comment
+def match(__a: int, b: tuple[int, str] = (1, "a")) -> None: ...
+"##,
+    );
+    write(
+        dir,
+        "bind/pyuse/stubs/geo/__init__.pyi",
+        r##"class Point:
+    x: float
+    y: float
+    def __init__(self, x: float, y: float = 0.0) -> None: ...
+    def norm(self) -> float: ...
+    def moved(self, dx: float, dy: float) -> Point: ...
+    @property
+    def label(self) -> str: ...
+    @staticmethod
+    def parse(text: str) -> Point: ...
+    @classmethod
+    def polar(cls, r: float, a: float) -> Point: ...
+    class Inner: ...
+
+class Empty: ...
+
+def origin() -> Point: ...
+def divmod_(a: int, b: int) -> tuple[int, int]: ...
+def pair() -> tuple[float, ...]: ...
+"##,
+    );
+    write(
+        dir,
+        "bind/pyuse/stubs/numpy-stubs/linalg/__init__.pyi",
+        r##"def inv(a: list[list[float]]) -> list[list[float]]: ...
+"##,
+    );
+    write(
+        dir,
+        "bind/pyuse/src/main.dovy",
+        r##"import py "m"
+import py "geo" as g
+import py "numpy.linalg" as la
+import py "nostub"
+fun main() {}
+"##,
+    );
+    write(
+        dir,
+        "bind/pyext/dovy.toml",
+        r##"[package]
+name = "pyext"
+version = "0.1.0"
+
+[lib]
+type = "python"
+"##,
+    );
+    write(
+        dir,
+        "bind/pyext/src/lib.dovy",
+        r##"@Export
+pub value Point(x: f64, y: f64)
+
+@Export("make_tags")
+pub value Tags(names: List<String>, best: Point?)
+
+@Export
+pub fun add(a: Int, b: Int = 2, c: f64? = null): Int = a + b
+
+@Export("norm")
+pub fun normOf(p: Point): f64 = p.x
+
+@Export
+pub fun many(ps: List<Point>, scale: f64 = 1.0): List<Point> = ps
+
+@Export
+pub fun check(p: Point?): Result<Point?, String> = Ok(p)
+
+@Export
+pub fun nothing() {}
+
+@Export
+pub fun fails(): Result<Unit, String> = Ok(())
+"##,
+    );
+    // C headers through clang, when it is installed: the system's, local
+    // ones with enums, structs, macros and inline functions (whose shims
+    // are compiled), and a missing one from a `[c-dependencies]` library
+    // that is not installed, with its hint.
+    let clang = std::process::Command::new("clang").arg("--version").output().is_ok_and(|o| o.status.success());
+    if clang {
+        write(
+            dir,
+            "bind/c/dovy.toml",
+            &manifest("cbind", "\n[c-dependencies]\nzzz = { system = \"zzzlib\", header = \"zzz.h\" }\n"),
+        );
+        write(dir, "bind/c/include/c_import.h", include_str!("../../../tests/conformance/run/c_import.h"));
+        write(dir, "bind/c/include/c_inline.h", include_str!("../../../tests/conformance/run/c_inline.h"));
+        write(
+            dir,
+            "bind/c/src/main.dovy",
+            "import c \"stdio.h\"\nimport c \"stdlib.h\"\nimport c \"string.h\"\nimport c \"include/c_import.h\" as local\nimport c \"include/c_inline.h\" as h\nfun main() {}\n",
+        );
+        write(dir, "bind/c/src/more/more.dovy", "import c \"stdio.h\"\n");
+        write(
+            dir,
+            "bind/nolib/dovy.toml",
+            &manifest("nolib", "\n[c-dependencies]\nzzz = { system = \"zzzlib\", header = \"zzz.h\" }\n"),
+        );
+        write(dir, "bind/nolib/src/main.dovy", "import c \"zzz.h\"\nfun main() {}\n");
+    }
+    let mut list: Vec<String> = [
         "scripts/tool.dovy",
         "scripts/plain.dovy",
         "hide",
@@ -322,10 +701,24 @@ fn fixtures(dir: &Path) -> Vec<String> {
         "badversion",
         "both",
         "nothing/here",
+        "bind/proto",
+        "bind/noproto",
+        "bind/badproto",
+        "bind/openapi",
+        "bind/openapijson",
+        "bind/swagger",
+        "bind/noopenapi",
+        "bind/badopenapi",
+        "bind/pyuse",
+        "bind/pyext",
     ]
     .iter()
     .map(|s| s.to_string())
-    .collect()
+    .collect();
+    if clang {
+        list.extend(["bind/c".to_string(), "bind/nolib".to_string()]);
+    }
+    list
 }
 
 #[test]
@@ -389,4 +782,224 @@ fn dovyc_lists_the_standard_library_as_dovy_does() {
         rust_list, dovy_list,
         "compiler/src/driver/stdlib.dovy lists other files than crates/dovy_cli/src/stdlib.rs"
     );
+}
+
+/// Run `git` in `dir`, failing the test when it fails.
+fn git_in(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main", "-c", "tag.gpgSign=false"])
+        .args(["-c", "commit.gpgSign=false"])
+        .args(args)
+        .output()
+        .expect("runs git");
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// A repository at `dir` with one commit per `(manifest version, tag)`,
+/// each tag annotated, and `deps` in every manifest.
+fn tagged_repo(dir: &Path, name: &str, deps: &str, versions: &[(&str, &str)]) {
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    git_in(dir, &["init", "-q"]);
+    for (version, tag) in versions {
+        write(dir, "dovy.toml", &format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n{deps}"));
+        write(dir, "src/main.dovy", &format!("pub fun hello(): String = \"{name} {version}\"\n"));
+        git_in(dir, &["add", "-A"]);
+        git_in(dir, &["commit", "-q", "-m", version]);
+        git_in(dir, &["tag", "-a", tag, "-m", tag]);
+    }
+}
+
+/// What one run of `dovy unit` or `dovyc unit` gave: success, its error
+/// and warning lines, the lock file and the layout, with its home
+/// replaced by `HOME`.
+fn resolved(cmd: &mut Command, app: &Path, home: &Path, out: &Path) -> (bool, String, String, String) {
+    let run = cmd.current_dir(app).env("PWD", app).env("DOVY_HOME", home).output().expect("runs");
+    let text = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+    let said: Vec<&str> = text.lines().filter(|l| l.starts_with("error: ") || l.starts_with("warning: ")).collect();
+    let lock = std::fs::read_to_string(app.join("dovy.lock")).unwrap_or_default();
+    let layout = std::fs::read_to_string(out.join("layout.txt")).unwrap_or_default();
+    let home = home.to_string_lossy().to_string();
+    (run.status.success(), said.join("\n"), lock, layout.replace(&home, "HOME"))
+}
+
+/// Requirements the lock file does not pin yet are resolved as `dovy`
+/// resolves them: version tags listed and the newest that fits taken,
+/// ranges, pre-releases, tags, branches and abbreviated commits, conflicts
+/// explained, earlier choices undone when a later package rejects them,
+/// packages in a directory of a repository, and the registry's index
+/// (published versions only, yanked ones left out, named registries);
+/// then the same projects again from the lock files written, with empty
+/// caches, and with a lock file whose tag moved or whose checksum is wrong.
+#[test]
+fn dovyc_resolves_git_and_registry_dependencies_as_dovy_does() {
+    if cfg!(windows) || Command::new("git").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    let url = |name: &str| format!("file://{}", base.join(name).display());
+    let lib = base.join("lib");
+    tagged_repo(
+        &lib,
+        "lib",
+        "",
+        &[
+            ("0.1.0", "v0.1.0"),
+            ("0.2.0", "v0.2.0"),
+            ("0.2.1", "v0.2.1"),
+            ("0.2.9", "v0.3.0"),
+            ("1.0.0", "v1.0.0"),
+            ("1.1.0-beta.1", "v1.1.0-beta.1"),
+        ],
+    );
+    write(&lib, "src/main.dovy", "pub fun hello(): String = \"tip\"\n");
+    git_in(&lib, &["commit", "-q", "-am", "tip"]);
+    let commit_of = |tag: &str| git_in(&lib, &["rev-parse", &format!("{tag}^{{commit}}")]);
+    let older = git_in(&lib, &["rev-parse", "HEAD~3"]);
+    tagged_repo(
+        &base.join("pin"),
+        "pin",
+        &format!("[dependencies]\nlib = {{ git = \"{}\", version = \"=0.2.0\" }}\n", url("lib")),
+        &[("1.0.0", "v1.0.0")],
+    );
+    let mono = base.join("mono");
+    std::fs::create_dir_all(&mono).unwrap();
+    git_in(&mono, &["init", "-q"]);
+    write(&mono, "packages/core/dovy.toml", "[package]\nname = \"core\"\nversion = \"1.2.0\"\n");
+    write(&mono, "packages/core/src/main.dovy", "pub fun c(): Int = 1\n");
+    write(&mono, "README", "mono\n");
+    git_in(&mono, &["add", "-A"]);
+    git_in(&mono, &["commit", "-q", "-m", "core"]);
+    git_in(&mono, &["tag", "packages/core/v1.2.0"]);
+    // The registry's index: 0.2.0 and 0.2.1 published, 1.0.0 yanked.
+    let index = base.join("index");
+    std::fs::create_dir_all(&index).unwrap();
+    git_in(&index, &["init", "-q"]);
+    let scratch = base.join("sums");
+    for (version, yanked) in [("0.2.0", false), ("0.2.1", false), ("1.0.0", true)] {
+        // The checksum, as `dovy` computes it.
+        let app = scratch.join(version);
+        write(
+            &app,
+            "dovy.toml",
+            &format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nlib = {{ git = \"{}\", version = \"={version}\" }}\n",
+                url("lib")
+            ),
+        );
+        write(&app, "src/main.dovy", "fun main() {\n}\n");
+        let mut rust = Command::new(env!("CARGO_BIN_EXE_dovy"));
+        rust.arg("unit").arg(&app).arg(app.join("out"));
+        resolved(&mut rust, &app, &scratch.join("home"), &app.join("out"));
+        let lock = std::fs::read_to_string(app.join("dovy.lock")).unwrap();
+        let sum = lock.lines().find(|l| l.starts_with("checksum")).unwrap().split('"').nth(1).unwrap().to_string();
+        write(
+            &index,
+            &format!("packages/li/lib/{version}.toml"),
+            &format!(
+                "name = \"lib\"\nversion = \"{version}\"\nrepository = \"{}\"\ntag = \"v{version}\"\ncommit = \"{}\"\nchecksum = \"{sum}\"\n{}",
+                url("lib"),
+                commit_of(&format!("v{version}")),
+                if yanked { "yanked = true\n" } else { "" }
+            ),
+        );
+    }
+    git_in(&index, &["add", "-A"]);
+    git_in(&index, &["commit", "-q", "-m", "index"]);
+    let lib_url = url("lib");
+    let cases: Vec<(&str, String)> = vec![
+        ("minor", format!("lib = {{ git = \"{lib_url}\", version = \"0.2\" }}")),
+        ("newest", format!("lib = {{ git = \"{lib_url}\" }}")),
+        ("range", format!("lib = {{ git = \"{lib_url}\", version = \">=0.2.0, <1.0.0\" }}")),
+        ("major", format!("lib = {{ git = \"{lib_url}\", version = \"1\" }}")),
+        ("pre", format!("lib = {{ git = \"{lib_url}\", version = \"1.1.0-beta.1\" }}")),
+        ("wrong-manifest", format!("lib = {{ git = \"{lib_url}\", version = \"0.3\" }}")),
+        ("no-match", format!("lib = {{ git = \"{lib_url}\", version = \"5\" }}")),
+        ("tag", format!("lib = {{ git = \"{lib_url}\", tag = \"v0.1.0\" }}")),
+        ("branch", format!("lib = {{ git = \"{lib_url}\", branch = \"main\" }}")),
+        ("rev", format!("lib = {{ git = \"{lib_url}\", rev = \"{}\" }}", &older[..10])),
+        ("no-branch", format!("lib = {{ git = \"{lib_url}\", branch = \"gone\" }}")),
+        (
+            "conflict",
+            format!(
+                "pin = {{ git = \"{}\", version = \"1\" }}\nlib = {{ git = \"{lib_url}\", version = \"0.2.1\" }}",
+                url("pin")
+            ),
+        ),
+        (
+            "backtrack",
+            format!(
+                "pin = {{ git = \"{}\", version = \"1\" }}\nlib = {{ git = \"{lib_url}\", version = \">=0.1.0, <0.3.0\" }}",
+                url("pin")
+            ),
+        ),
+        ("dir", format!("core = {{ git = \"{}\", dir = \"packages/core\", version = \"1\" }}", url("mono"))),
+        ("registry", "lib = \"0.2\"".to_string()),
+        ("registry-yanked", "lib = \"1\"".to_string()),
+        ("registry-missing", "nothere = \"1\"".to_string()),
+        ("registry-named", "lib = { registry = \"acme\", version = \"0.2\" }".to_string()),
+        ("registry-unknown", "lib = { registry = \"zzz\", version = \"0.2\" }".to_string()),
+    ];
+    let mut failures = Vec::new();
+    let mut resolved_ok = 0;
+    let mut check = |name: &str, manifest: &str, lock: Option<&str>| {
+        let mut results = Vec::new();
+        for who in ["rust", "dovy"] {
+            let app = base.join("apps").join(format!("{name}-{who}"));
+            let _ = std::fs::remove_dir_all(&app);
+            write(&app, "dovy.toml", manifest);
+            write(&app, "src/main.dovy", "fun main() {\n    print(\"x\")\n}\n");
+            if let Some(l) = lock {
+                write(&app, "dovy.lock", l);
+            }
+            let home = base.join("homes").join(format!("{name}-{who}"));
+            let _ = std::fs::remove_dir_all(&home);
+            let out = app.join("out");
+            let mut cmd = if who == "rust" {
+                let mut c = Command::new(env!("CARGO_BIN_EXE_dovy"));
+                c.arg("unit").arg(&app).arg(&out);
+                c
+            } else {
+                let mut c = Command::new(&exe);
+                c.arg("unit").arg(root().join("std")).arg(&app).arg(&out);
+                c
+            };
+            cmd.env("DOVY_REGISTRY", url("index"));
+            results.push(resolved(&mut cmd, &app, &home, &out));
+        }
+        if results[0] != results[1] {
+            failures.push(format!("{name}:\n  rust: {:?}\n  dovy: {:?}", results[0], results[1]));
+        }
+        if results[0].0 && !results[0].2.is_empty() {
+            resolved_ok += 1;
+        }
+        results.swap_remove(0)
+    };
+    for (name, deps) in &cases {
+        let extra = if *name == "registry-named" {
+            format!("[registries]\nacme = \"{}\"\n", url("index"))
+        } else {
+            String::new()
+        };
+        let manifest = format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\n{extra}[dependencies]\n{deps}\n");
+        let (ok, _, lock, _) = check(name, &manifest, None);
+        if ok && !lock.is_empty() {
+            // From the lock file just written, with an empty cache.
+            check(&format!("{name}-locked"), &manifest, Some(&lock));
+            if *name == "minor" {
+                let other = |hex: &str| format!("{}{}", if hex.starts_with('0') { '1' } else { '0' }, &hex[1..]);
+                let tag = commit_of("v0.2.1");
+                let moved = lock.replace(&tag, &other(&tag));
+                check("moved-tag", &manifest, Some(&moved));
+                let sum = lock.split("sha256:").nth(1).unwrap()[..64].to_string();
+                let bad = lock.replace(&sum, &other(&sum));
+                check("wrong-checksum", &manifest, Some(&bad));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} cases differ:\n{}", failures.len(), failures.join("\n"));
+    assert!(resolved_ok >= 20, "only {resolved_ok} cases resolved");
 }

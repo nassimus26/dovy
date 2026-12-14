@@ -28,7 +28,7 @@ pub fun unitLayout(unit: BuildUnit): String {
     while i < unit.files.count {
         let scope = if i < unit.fileScope.count then unit.fileScope[i] else 0
         let f = unit.files[i]
-        out.append("file $scope\t${f.package}\t${flag(isTestFile(unit, f))}\t${shownPath(f.path)}\t${flag(f.script)}\n")
+        out.append("file $scope\t${f.package}\t${flag(isTestFile(unit, f))}\t${shownOf(f)}\t${flag(f.script)}\n")
         i += 1
     }
     if unit.features.count > 0 {

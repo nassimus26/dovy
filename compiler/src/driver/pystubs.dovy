@@ -1,0 +1,966 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Typed bindings from Python stubs (chapter 15.3), as
+// crates/dovy_cli/src/pystubs.rs writes them: when a module that
+// `import py` names has a `.pyi` stub, its functions, variables and
+// classes get Dovy types, so calls are checked when the program is
+// compiled. What a stub says that has no Dovy type (`Any`, unions,
+// `*args`) stays `dyn`.
+
+import fs
+import os
+
+// A Python type as Dovy sees it. A tuple is of scalar types, a Dovy
+// tuple; a class is one the same stub declares: its wrapper's Dovy name
+// and its Python name.
+enum PyKind { Int, Float, Bool, Str, Bytes, Unit, Dyn, List, Map, Opt, Tuple, Class }
+
+internal value PyT(kind: PyKind, items: List<PyT> = [], dovyName: String = "", pyName: String = "") {
+    pub fun dovy(): String = match kind {
+        PyKind.Int -> "Int"
+        PyKind.Float -> "f64"
+        PyKind.Bool -> "Bool"
+        PyKind.Str -> "String"
+        PyKind.Bytes -> "Bytes"
+        PyKind.Unit -> "Unit"
+        PyKind.Dyn -> "dyn"
+        PyKind.List -> "List<${items[0].dovy()}>"
+        PyKind.Map -> "Map<String, ${items[0].dovy()}>"
+        PyKind.Opt -> "${items[0].dovy()}?"
+        PyKind.Tuple -> "(${shownAll(items, false)})"
+        else -> dovyName
+    }
+
+    // The Python name of the type, for the error when a value is not one.
+    pub fun python(): String = match kind {
+        PyKind.Int -> "int"
+        PyKind.Float -> "float"
+        PyKind.Bool -> "bool"
+        PyKind.Str -> "str"
+        PyKind.Bytes -> "bytes"
+        PyKind.Unit -> "None"
+        PyKind.Dyn -> "object"
+        PyKind.List -> "list[${items[0].python()}]"
+        PyKind.Map -> "dict[str, ${items[0].python()}]"
+        PyKind.Opt -> "${items[0].python()} | None"
+        PyKind.Tuple -> "tuple[${shownAll(items, true)}]"
+        else -> pyName
+    }
+
+    pub fun scalar(): Bool = kind == PyKind.Int or kind == PyKind.Float or kind == PyKind.Bool or kind == PyKind.Str or kind == PyKind.Bytes
+
+    // Whether a value of the type passes through `dyn` as it is.
+    pub fun plain(): Bool = kind != PyKind.Tuple and kind != PyKind.Class
+}
+
+fun shownAll(ts: List<PyT>, python: Bool): String {
+    var out: List<String> = []
+    for t in ts {
+        out.add(if python then t.python() else t.dovy())
+    }
+    return out.join(", ")
+}
+
+internal fun pyEq(a: PyT, b: PyT): Bool {
+    if a.kind != b.kind or a.dovyName != b.dovyName or a.pyName != b.pyName or a.items.count != b.items.count {
+        return false
+    }
+    var i = 0
+    while i < a.items.count {
+        if not pyEq(a.items[i], b.items[i]) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fun pyT(kind: PyKind): PyT = PyT(kind)
+
+fun pyOf(kind: PyKind, inner: PyT): PyT = PyT(kind, [inner])
+
+const K_POSITIONAL: Int = 0
+const K_NORMAL: Int = 1
+const K_KEYWORD: Int = 2
+
+internal value PyParam(name: String, ty: PyT, hasDefault: Bool, kind: Int)
+
+// A function whose parameters and result have Dovy types.
+const M_FUNC: Int = 0
+// A function the binding takes `dyn` arguments for: overloads, `*args`,
+// `async def`.
+const M_UNTYPED: Int = 1
+// A module variable, or an attribute or property of a class.
+const M_VAR: Int = 2
+// Anything else: the attribute as `dyn`.
+const M_ATTR: Int = 3
+// A class: its constructor's parameters (none when `__init__` has no Dovy
+// signature), its attributes and its methods.
+const M_CLASS: Int = 4
+// A static or class method of a class: a function or an untyped one,
+// called on the class object.
+const M_STATIC: Int = 5
+
+internal class PyMember(pub kind: Int, pub name: String) {
+    pub var params: List<PyParam> = []
+    pub var ret: PyT = PyT(PyKind.Dyn)
+    pub var ty: PyT = PyT(PyKind.Dyn)
+    pub var hasInit: Bool = false
+    pub var members: List<PyMember> = []
+    // A static method's function.
+    pub var inner: List<PyMember> = []
+}
+
+fun untyped(name: String): PyMember = PyMember(M_UNTYPED, name)
+
+// What annotations can name: the classes of the stub being read.
+internal class PyCtx(pub module: String) {
+    pub var classes: List<String> = []
+}
+
+// The modules `import py` names in `texts`, sorted and each once.
+internal fun pyImported(texts: List<String>): List<String> {
+    var out: List<String> = []
+    for text in texts {
+        for line in rustLines(text) {
+            var rest = line.trimStart()
+            if not rest.startsWith("import") {
+                continue
+            }
+            rest = rest.__slice(6, rest.byteCount).trimStart()
+            if not rest.startsWith("py") {
+                continue
+            }
+            rest = rest.__slice(2, rest.byteCount).trimStart()
+            if not rest.startsWith("\"") {
+                continue
+            }
+            rest = rest.__slice(1, rest.byteCount)
+            let end = rest.__find("\"", 0)
+            if end >= 0 {
+                let m = rest.__slice(0, end)
+                if not out.contains(m) {
+                    out.add(m)
+                }
+            }
+        }
+    }
+    return out.sortedWith { a, b -> compareBytes(a, b) }
+}
+
+fun isFilePath(p: String): Bool = fs.exists(p) and not fs.isDirectory(p)
+
+// The stub of `module` in one of `dirs`: `a/b.pyi`, `a/b/__init__.pyi`,
+// or the same under `a-stubs`, the name stub-only packages use.
+internal fun pyFind(module: String, dirs: List<String>): String? {
+    let parts = module.split(".")
+    for dir in dirs {
+        for root in [parts[0], "${parts[0]}-stubs"] {
+            var base = joinPath(dir, root)
+            var i = 1
+            while i < parts.count {
+                base = joinPath(base, parts[i])
+                i += 1
+            }
+            let file = "$base.pyi"
+            if (parts.count > 1 or root == parts[0]) and isFilePath(file) {
+                return file
+            }
+            let init = joinPath(base, "__init__.pyi")
+            if isFilePath(init) {
+                return init
+            }
+        }
+    }
+    return null
+}
+
+// The name of the generated class and function for `module`.
+internal fun mangle(module: String): String = module.replace(".", "__")
+
+// The generated Dovy binding of each stubbed module, as one file's text.
+internal fun pyGenerate(stubs: List<(String, String)>): Result<String, String> {
+    var out = StringBuilder()
+    out.append("// Generated by `dovy`: typed bindings from Python stubs (chapter 15.3).\n\nimport math.{BigInt}\n")
+    for s in stubs {
+        let text = match fs.readText(s.1) {
+            Ok(t) -> t
+            Err(e) -> return Err("cannot read ${s.1}: ${if fs.exists(s.1) then e.message else notFound(s.1)}")
+        }
+        out.append(binding(s.0, s.1, pyParse(s.0, text)))
+    }
+    return Ok(out.build())
+}
+
+fun quoted(t: String): String = t.replace("\\", "\\\\").replace("\"", "\\\"").replace("\$", "\\\$")
+
+// What Python gets for the Dovy value `expr` of type `ty`.
+fun argExpr(ty: PyT, expr: String): String {
+    if ty.kind == PyKind.Class {
+        return "$expr.pyHandle"
+    }
+    if ty.kind == PyKind.Tuple {
+        var items: List<String> = []
+        var i = 0
+        while i < ty.items.count {
+            items.add("$expr.$i")
+            i += 1
+        }
+        return "__stubTuple([${items.join(", ")}])?"
+    }
+    return expr
+}
+
+// The signature and body of a method calling `name` on `target`.
+fun stubCall(target: String, name: String, params: List<PyParam>, ret: PyT, what: String): (String, String) {
+    var sig: List<String> = []
+    var body = StringBuilder()
+    body.append("        var args: List<dyn> = []\n        var named: Map<String, dyn> = [:]\n")
+    var stopped = false
+    for p in params {
+        let pn = ident(p.name)
+        if p.hasDefault {
+            var t = if p.ty.kind == PyKind.Opt or p.ty.kind == PyKind.Dyn then p.ty.dovy() else "${p.ty.dovy()}?"
+            if t == "dyn" {
+                t = "dyn?"
+            }
+            sig.add("$pn: $t = null")
+            if p.kind == K_POSITIONAL {
+                // Positional only: passed while none before it is left out.
+                body.append("        if $pn != null and args.count == ${position(params, p)} {\n            args.add($pn)\n        }\n")
+                stopped = true
+            } else if p.kind == K_NORMAL {
+                // Positionally while none before it is left out, as C
+                // functions want; by name after.
+                body.append("        if $pn != null {\n            if args.count == ${position(params, p)} {\n                args.add($pn)\n            } else {\n                named[\"${quoted(p.name)}\"] = $pn\n            }\n        }\n")
+            } else {
+                body.append("        if $pn != null {\n            named[\"${quoted(p.name)}\"] = $pn\n        }\n")
+            }
+        } else {
+            sig.add("$pn: ${p.ty.dovy()}")
+            let v = argExpr(p.ty, pn)
+            if p.kind == K_KEYWORD or stopped {
+                body.append("        named[\"${quoted(p.name)}\"] = $v\n")
+            } else {
+                body.append("        args.add($v)\n")
+            }
+        }
+    }
+    if ret.kind == PyKind.Class {
+        body.append("        let o = __stubObject($target, \"${quoted(name)}\", args, named)?\n")
+        body.append("        return Ok(${ret.dovyName}(o))\n")
+    } else {
+        body.append("        let r = __stubCall($target, \"${quoted(name)}\", args, named)?\n")
+        body.append(convert(ret, what))
+    }
+    return (sig.join(", "), body.build())
+}
+
+// The members of a binding; `cls` names the Python class whose static and
+// class methods are among them ("" for a module).
+fun membersIn(owner: String, cls: String, members: List<PyMember>, out: inout StringBuilder, classes: inout StringBuilder, m: String) {
+    for member in members {
+        let name = member.name
+        if name == "pyHandle" or name == "pyModule" or name == "pyObject" {
+            continue
+        }
+        let dovyName = ident(name)
+        if member.kind == M_FUNC {
+            let c = stubCall("pyHandle", name, member.params, member.ret, "$owner.$name")
+            out.append("    pub fun $dovyName(${c.0}): Result<${member.ret.dovy()}, PyError> {\n${c.1}    }\n")
+        } else if member.kind == M_UNTYPED {
+            out.append("    pub fun $dovyName(args: dyn...): Result<dyn, PyError> = __stubCall(pyHandle, \"${quoted(name)}\", args, [:])\n")
+        } else if member.kind == M_STATIC {
+            if cls == "" {
+                continue
+            }
+            // The class object, from the module, for each call.
+            let clsLine = "        let cls = __stub_$m().pyHandle.attr(\"${quoted(cls)}\")?\n"
+            let inner = member.inner[0]
+            if inner.kind == M_FUNC {
+                let c = stubCall("cls", name, inner.params, inner.ret, "$owner.$name")
+                out.append("    pub static fun $dovyName(${c.0}): Result<${inner.ret.dovy()}, PyError> {\n$clsLine${c.1}    }\n")
+            } else {
+                out.append("    pub static fun $dovyName(args: dyn...): Result<dyn, PyError> {\n$clsLine        return __stubCall(cls, \"${quoted(name)}\", args, [:])\n    }\n")
+            }
+        } else if member.kind == M_VAR {
+            let v = "__stubAttr(pyHandle, \"${quoted(name)}\")"
+            let ty = member.ty
+            if ty.kind == PyKind.Dyn or not ty.plain() {
+                out.append("    pub get $dovyName: dyn = $v\n")
+            } else {
+                let t = ty.dovy()
+                out.append("    pub get $dovyName: $t = ($v as? $t) ?? fail(\"${quoted(owner)}.${quoted(name)} is not a ${quoted(ty.python())}\")\n")
+            }
+        } else if member.kind == M_ATTR {
+            out.append("    pub get $dovyName: dyn = __stubAttr(pyHandle, \"${quoted(name)}\")\n")
+        } else {
+            let wrapper = "__PyStub_${m}_$name"
+            let what = "$owner.$name"
+            // The constructor, on the module.
+            if member.hasInit {
+                let c = stubCall("pyHandle", name, member.params, PyT(PyKind.Class, [], wrapper, name), what)
+                out.append("    pub fun $dovyName(${c.0}): Result<$wrapper, PyError> {\n${c.1}    }\n")
+            } else {
+                out.append("    pub fun $dovyName(args: dyn...): Result<$wrapper, PyError> {\n        let o = __stubObject(pyHandle, \"${quoted(name)}\", args, [:])?\n        return Ok($wrapper(o))\n    }\n")
+            }
+            // The wrapper of its instances.
+            var body = StringBuilder()
+            membersIn(what, name, member.members, &body, &classes, m)
+            classes.append("\n// `$what`.\npub class $wrapper(internal pyHandle: PyObject) {\n    // The instance itself, as `dyn`.\n    pub get pyObject: dyn = fromPython(pyHandle)\n${body.build()}}\n")
+        }
+    }
+}
+
+fun binding(module: String, origin: String, members: List<PyMember>): String {
+    let m = mangle(module)
+    var s = StringBuilder()
+    s.append("\n// `$module`, from $origin.\npub class __PyStub_$m(internal pyHandle: PyObject) {\n    // The module itself, as `dyn`.\n    pub get pyModule: dyn = fromPython(pyHandle)\n")
+    var classes = StringBuilder()
+    membersIn(module, "", members, &s, &classes, m)
+    s.append("}\n")
+    s.append(classes.build())
+    s.append("\npub fun __stub_$m(): __PyStub_$m = match module(\"${quoted(module)}\") {\n    Ok(o) -> __PyStub_$m(o)\n    Err(e) -> fail(\"cannot import the Python module `${quoted(module)}`: \${e.message}\")\n}\n")
+    return s.build()
+}
+
+fun position(params: List<PyParam>, p: PyParam): Int {
+    var i = 0
+    while i < params.count {
+        if params[i].name == p.name {
+            return i
+        }
+        i += 1
+    }
+    return 0
+}
+
+// The statements that turn the `dyn` result `r` into `ret`.
+fun convert(ret: PyT, whatRaw: String): String {
+    let what = quoted(whatRaw)
+    if ret.kind == PyKind.Unit {
+        return "        return Ok(())\n"
+    }
+    if ret.kind == PyKind.Dyn {
+        return "        return Ok(r)\n"
+    }
+    if ret.kind == PyKind.Opt {
+        let inner = ret.items[0]
+        if inner.kind == PyKind.Dyn {
+            return "        return Ok(r)\n"
+        }
+        return "        if __dynIsNull(__dynCheck(r)) {\n            return Ok(null)\n        }\n        let v = (r as? ${inner.dovy()}) ?? return Err(__stubMismatch(\"$what\", \"${inner.python()}\", r))\n        return Ok(v)\n"
+    }
+    if ret.kind == PyKind.Tuple {
+        let mismatch = "return Err(__stubMismatch(\"$what\", \"${ret.python()}\", r))"
+        var s = StringBuilder()
+        s.append("        let items = (r as? List<dyn>) ?? $mismatch\n        if items.count != ${ret.items.count} {\n            $mismatch\n        }\n")
+        var parts: List<String> = []
+        var i = 0
+        while i < ret.items.count {
+            s.append("        let i$i = (items[$i] as? ${ret.items[i].dovy()}) ?? $mismatch\n")
+            parts.add("i$i")
+            i += 1
+        }
+        s.append("        return Ok((${parts.join(", ")}))\n")
+        return s.build()
+    }
+    return "        let v = (r as? ${ret.dovy()}) ?? return Err(__stubMismatch(\"$what\", \"${ret.python()}\", r))\n        return Ok(v)\n"
+}
+
+// A Python name usable in Dovy: a keyword gets a `_` after it.
+fun ident(name: String): String = if isReservedWord(name) then "${name}_" else name
+
+// ------------------------------------------------------------- parsing
+
+// The name a `class` line declares.
+fun classNameOf(rest: String): String {
+    var end = rest.byteCount
+    var i = 0
+    while i < rest.byteCount {
+        let b = rest.__byte(i)
+        if b == 40 or b == 58 {
+            end = i
+            break
+        }
+        i += 1
+    }
+    return rest.__slice(0, end).trim()
+}
+
+// The public top-level members a stub declares.
+internal fun pyParse(module: String, text: String): List<PyMember> {
+    let ctx = PyCtx(mangle(module))
+    for line in rustLines(text) {
+        if line.startsWith("class ") {
+            let name = classNameOf(line.__slice(6, line.byteCount))
+            if not name.startsWith("_") and isPyName(name) and not ctx.classes.contains(name) {
+                ctx.classes.add(name)
+            }
+        }
+    }
+    let bodies = classBodies(text)
+    return pyMembers(statements(text), ctx, bodies, false)
+}
+
+fun startsIndented(l: String): Bool = l.startsWith(" ") or l.startsWith("\t")
+
+// The indented body of each top-level class, dedented.
+fun classBodies(text: String): Map<String, String> {
+    var out: Map<String, String> = [:]
+    let lines = rustLines(text)
+    var i = 0
+    while i < lines.count {
+        if not lines[i].startsWith("class ") {
+            i += 1
+            continue
+        }
+        let name = classNameOf(lines[i].__slice(6, lines[i].byteCount))
+        var body: List<String> = []
+        i += 1
+        while i < lines.count and (lines[i].trim() == "" or startsIndented(lines[i])) {
+            body.add(lines[i])
+            i += 1
+        }
+        var indent = -1
+        for l in body {
+            if l.trim() != "" {
+                let ind = l.byteCount - l.trimStart().byteCount
+                if indent < 0 or ind < indent {
+                    indent = ind
+                }
+            }
+        }
+        if indent < 0 {
+            indent = 0
+        }
+        var text2: List<String> = []
+        for l in body {
+            text2.add(if l.byteCount >= indent then l.__slice(indent, l.byteCount) else l.trim())
+        }
+        out[name] = text2.join("\n")
+    }
+    return out
+}
+
+fun without(members: List<PyMember>, name: String): List<PyMember> {
+    var out: List<PyMember> = []
+    for m in members {
+        if m.name != name {
+            out.add(m)
+        }
+    }
+    return out
+}
+
+// The members `stmts` declare, of a module or, with `inClass`, of a class.
+fun pyMembers(stmts: List<String>, ctx: PyCtx, bodies: Map<String, String>, inClass: Bool): List<PyMember> {
+    var members: List<PyMember> = []
+    var overloaded: List<String> = []
+    var decorators: List<String> = []
+    for stmt in stmts {
+        if stmt.startsWith("@") {
+            decorators.add(stmt.__slice(1, stmt.byteCount).trim())
+            continue
+        }
+        let decos = decorators
+        decorators = []
+        var isAsync = false
+        var defAt: String? = null
+        if stmt.startsWith("async def ") {
+            isAsync = true
+            defAt = stmt.__slice(10, stmt.byteCount)
+        } else if stmt.startsWith("def ") {
+            defAt = stmt.__slice(4, stmt.byteCount)
+        }
+        let def = defAt
+        if def != null {
+            let open = def.__find("(", 0)
+            if open < 0 {
+                continue
+            }
+            let name = def.__slice(0, open).trim()
+            if name.startsWith("_") and not (inClass and name == "__init__") {
+                continue
+            }
+            let has = { d: String -> decos.contains(d) or decos.any { x -> x.endsWith(".$d") } }
+            let overload = has("overload")
+            if overload and not overloaded.contains(name) {
+                overloaded.add(name)
+            }
+            // Static and class methods are called on the class object.
+            let fixed = has("staticmethod") or has("classmethod")
+            var first: String? = "self"
+            if not inClass or has("staticmethod") {
+                first = null
+            } else if has("classmethod") {
+                first = "cls"
+            }
+            let f = if isAsync or overload then null else pyFunction(name, def.__slice(open, def.byteCount), ctx, first)
+            members = without(members, name)
+            if inClass and fixed {
+                let s = PyMember(M_STATIC, name)
+                s.inner = [f ?? untyped(name)]
+                members.add(s)
+                continue
+            }
+            if inClass and (has("property") or has("cached_property")) {
+                let v = PyMember(M_VAR, name)
+                if f != null and f.kind == M_FUNC and f.params.count == 0 {
+                    v.ty = f.ret
+                }
+                members.add(v)
+                continue
+            }
+            members.add(f ?? untyped(name))
+            continue
+        }
+        if stmt.startsWith("class ") {
+            let name = classNameOf(stmt.__slice(6, stmt.byteCount))
+            if not name.startsWith("_") and isPyName(name) {
+                members = without(members, name)
+                if inClass {
+                    members.add(PyMember(M_ATTR, name))
+                    continue
+                }
+                let c = PyMember(M_CLASS, name)
+                membersClass(bodies[name] ?? "", ctx, bodies, c)
+                members.add(c)
+            }
+            continue
+        }
+        // `name: type` or `name: type = value`.
+        let colon = stmt.__find(":", 0)
+        if colon >= 0 {
+            let name = stmt.__slice(0, colon).trim()
+            if isPyName(name) and not name.startsWith("_") {
+                let after = stmt.__slice(colon + 1, stmt.byteCount)
+                let eq = after.__find("=", 0)
+                let ann = (if eq < 0 then after else after.__slice(0, eq)).trim()
+                if ann.startsWith("TypeAlias") or ann.startsWith("ClassVar") {
+                    continue
+                }
+                // `Final[T]` is a `T`; a bare `Final` says nothing of it.
+                var ty = PyT(PyKind.Dyn)
+                if ann.startsWith("Final") {
+                    let rest = ann.__slice(5, ann.byteCount)
+                    if rest.startsWith("[") and rest.endsWith("]") and rest.byteCount >= 2 {
+                        ty = annotationIn(rest.__slice(1, rest.byteCount - 1), ctx)
+                    }
+                } else {
+                    ty = annotationIn(ann, ctx)
+                }
+                members = without(members, name)
+                let v = PyMember(M_VAR, name)
+                v.ty = ty
+                members.add(v)
+            }
+        }
+    }
+    // Overloads have no one signature.
+    var out: List<PyMember> = []
+    for m in members {
+        out.add(if overloaded.contains(m.name) then untyped(m.name) else m)
+    }
+    return out
+}
+
+// A class body: the parameters of its constructor, and its members.
+fun membersClass(body: String, ctx: PyCtx, bodies: Map<String, String>, into: PyMember) {
+    let all = pyMembers(statements(body), ctx, bodies, true)
+    var at = -1
+    var i = 0
+    while i < all.count {
+        if at < 0 and all[i].name == "__init__" {
+            at = i
+        }
+        i += 1
+    }
+    if at < 0 {
+        // No `__init__`: `object`'s, which takes nothing.
+        into.hasInit = true
+        into.members = all
+        return
+    }
+    let init = all[at]
+    if init.kind == M_FUNC {
+        into.hasInit = true
+        into.params = init.params
+    }
+    var rest: List<PyMember> = []
+    i = 0
+    while i < all.count {
+        if i != at {
+            rest.add(all[i])
+        }
+        i += 1
+    }
+    into.members = rest
+}
+
+internal fun isPyName(s: String): Bool {
+    if s == "" or isAsciiDigit(s.__byte(0)) {
+        return false
+    }
+    var i = 0
+    while i < s.byteCount {
+        let b = s.__byte(i)
+        if not (isAsciiAlpha(b) or isAsciiDigit(b) or b == 95) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// The top-level statements of a stub, each on one line: brackets joined,
+// comments and indented blocks left out.
+internal fun statements(text: String): List<String> {
+    var out: List<String> = []
+    var current = StringBuilder()
+    var depth = 0
+    for raw in rustLines(text) {
+        var line = raw
+        let hash = raw.__find("#", 0)
+        if hash >= 0 and not inString(raw, hash) {
+            line = raw.__slice(0, hash)
+        }
+        if depth == 0 {
+            if line.trim() == "" or startsIndented(line) {
+                continue
+            }
+            current = StringBuilder()
+        }
+        var i = 0
+        while i < line.byteCount {
+            let c = line.__byte(i)
+            if c == 40 or c == 91 or c == 123 {
+                depth += 1
+            } else if c == 41 or c == 93 or c == 125 {
+                depth -= 1
+            }
+            i += 1
+        }
+        current.append(line.trim())
+        current.append(" ")
+        if depth <= 0 {
+            depth = 0
+            out.add(current.build().trim())
+            current = StringBuilder()
+        }
+    }
+    return out
+}
+
+fun inString(line: String, at: Int): Bool {
+    var n = 0
+    var i = 0
+    while i < at {
+        let b = line.__byte(i)
+        if b == 34 or b == 39 {
+            n += 1
+        }
+        i += 1
+    }
+    return n % 2 == 1
+}
+
+// `(params) -> ret: ...` as a typed function, or null when it has no Dovy
+// signature. A method's first parameter, `self`, is left out.
+fun pyFunction(name: String, rest: String, ctx: PyCtx, receiver: String?): PyMember? {
+    let close = matching(rest, 0) ?? return null
+    let inner = rest.__slice(1, close)
+    let after = rest.__slice(close + 1, rest.byteCount)
+    var ret = PyT(PyKind.Dyn)
+    let arrow = after.__find("->", 0)
+    if arrow >= 0 {
+        var r = after.__slice(arrow + 2, after.byteCount).trim()
+        if r.endsWith("...") {
+            r = r.__slice(0, r.byteCount - 3)
+        }
+        r = r.trim()
+        if r.endsWith(":") {
+            r = r.__slice(0, r.byteCount - 1)
+        }
+        ret = annotationIn(r.trim(), ctx)
+    }
+    var params: List<PyParam> = []
+    var kind = K_NORMAL
+    var parts = splitTop(inner, 44)
+    if receiver != null {
+        if parts.count == 0 {
+            return null
+        }
+        let c = parts[0].__find(":", 0)
+        let first = (if c < 0 then parts[0] else parts[0].__slice(0, c)).trim()
+        if first != receiver {
+            return null
+        }
+        parts = parts.drop(1)
+    }
+    // A `/` makes the parameters before it positional only.
+    var slash = -1
+    var k = 0
+    while k < parts.count {
+        if slash < 0 and parts[k].trim() == "/" {
+            slash = k
+        }
+        k += 1
+    }
+    var i = 0
+    while i < parts.count {
+        let p = parts[i].trim()
+        let index = i
+        i += 1
+        if p == "" or p == "/" {
+            continue
+        }
+        if p == "*" {
+            kind = K_KEYWORD
+            continue
+        }
+        if p.startsWith("**") {
+            continue
+        }
+        if p.startsWith("*") {
+            return null
+        }
+        let pieces = splitTop(p, 61)
+        if pieces.count != 1 and pieces.count != 2 {
+            return null
+        }
+        let decl = pieces[0].trim()
+        let hasDefault = pieces.count == 2
+        var pname = decl
+        var ty = PyT(PyKind.Dyn)
+        let c = decl.__find(":", 0)
+        if c >= 0 {
+            pname = decl.__slice(0, c).trim()
+            ty = annotationIn(decl.__slice(c + 1, decl.byteCount).trim(), ctx)
+        }
+        // Old stubs mark positional-only parameters with two underscores.
+        let positional = (slash >= 0 and index < slash) or pname.startsWith("__")
+        var start = 0
+        while start < pname.byteCount and pname.__byte(start) == 95 {
+            start += 1
+        }
+        pname = pname.__slice(start, pname.byteCount)
+        if not isPyName(pname) or pname == "self" {
+            return null
+        }
+        if ty.kind == PyKind.Unit {
+            ty = PyT(PyKind.Dyn)
+        }
+        // A left-out argument is `null`; a tuple or an instance has no
+        // `null` to pass, so it goes as `dyn`.
+        if hasDefault and not ty.plain() {
+            ty = PyT(PyKind.Dyn)
+        }
+        params.add(PyParam(pname, ty, hasDefault, if positional then K_POSITIONAL else kind))
+    }
+    let f = PyMember(M_FUNC, name)
+    f.params = params
+    f.ret = ret
+    return f
+}
+
+// The index of the bracket closing the one at `open`.
+fun matching(s: String, open: Int): Int? {
+    var depth = 0
+    var i = open
+    while i < s.byteCount {
+        let c = s.__byte(i)
+        if c == 40 or c == 91 or c == 123 {
+            depth += 1
+        } else if c == 41 or c == 93 or c == 125 {
+            depth -= 1
+            if depth == 0 {
+                return i
+            }
+        }
+        i += 1
+    }
+    return null
+}
+
+// `s` split at the byte `sep` outside brackets.
+internal fun splitTop(s: String, sep: Int): List<String> {
+    var out: List<String> = []
+    var depth = 0
+    var start = 0
+    var i = 0
+    while i < s.byteCount {
+        let c = s.__byte(i)
+        if c == 40 or c == 91 or c == 123 {
+            depth += 1
+        } else if c == 41 or c == 93 or c == 125 {
+            depth -= 1
+        }
+        if c == sep and depth == 0 {
+            out.add(s.__slice(start, i))
+            start = i + 1
+        }
+        i += 1
+    }
+    let current = s.__slice(start, s.byteCount)
+    if current.trim() != "" or out.count > 0 {
+        out.add(current)
+    }
+    return out
+}
+
+fun trimQuotes(t: String, q: String): String {
+    var s = t
+    while s.startsWith(q) {
+        s = s.__slice(1, s.byteCount)
+    }
+    while s.endsWith(q) {
+        s = s.__slice(0, s.byteCount - 1)
+    }
+    return s
+}
+
+// A type annotation as a Dovy type, with the stub's classes; what has
+// none is `dyn`.
+internal fun annotationIn(text: String, ctx: PyCtx): PyT {
+    let t = trimQuotes(trimQuotes(text.trim(), "\""), "'").trim()
+    let unions = splitTop(t, 124)
+    if unions.count > 1 {
+        var none = 0
+        var rest: List<String> = []
+        for u in unions {
+            if u.trim() == "None" {
+                none += 1
+            } else {
+                rest.add(u)
+            }
+        }
+        if none > 0 and rest.count == 1 {
+            return optional(annotationIn(rest[0], ctx))
+        }
+        return PyT(PyKind.Dyn)
+    }
+    var head = t
+    var args: List<String> = []
+    let br = t.__find("[", 0)
+    if br >= 0 and t.endsWith("]") {
+        head = t.__slice(0, br).trim()
+        args = splitTop(t.__slice(br + 1, t.byteCount - 1), 44)
+    }
+    let dot = lastIndexOf(head, 46)
+    if dot >= 0 {
+        head = head.__slice(dot + 1, head.byteCount)
+    }
+    let n = args.count
+    if n == 0 {
+        if head == "int" {
+            return PyT(PyKind.Int)
+        }
+        if head == "float" {
+            return PyT(PyKind.Float)
+        }
+        if head == "bool" {
+            return PyT(PyKind.Bool)
+        }
+        if head == "str" {
+            return PyT(PyKind.Str)
+        }
+        if head == "bytes" {
+            return PyT(PyKind.Bytes)
+        }
+        if head == "None" or head == "NoReturn" or head == "Never" {
+            return PyT(PyKind.Unit)
+        }
+    }
+    if head == "Optional" and n == 1 {
+        return optional(annotationIn(args[0], ctx))
+    }
+    if head == "Union" {
+        var rest: List<String> = []
+        for x in args {
+            if x.trim() != "None" {
+                rest.add(x)
+            }
+        }
+        if rest.count == 1 and rest.count < n {
+            return optional(annotationIn(rest[0], ctx))
+        }
+        return PyT(PyKind.Dyn)
+    }
+    if ["list", "List", "Sequence", "MutableSequence"].contains(head) and n == 1 {
+        return pyOf(PyKind.List, innerType(args[0], ctx))
+    }
+    if (head == "tuple" or head == "Tuple") and n == 2 and args[1].trim() == "..." {
+        return pyOf(PyKind.List, innerType(args[0], ctx))
+    }
+    if (head == "tuple" or head == "Tuple") and n >= 2 {
+        var ts: List<PyT> = []
+        var all = true
+        for x in args {
+            let a = annotationIn(x, ctx)
+            if not a.scalar() {
+                all = false
+            }
+            ts.add(a)
+        }
+        return if all then PyT(PyKind.Tuple, ts) else PyT(PyKind.Dyn)
+    }
+    if ["dict", "Dict", "Mapping", "MutableMapping"].contains(head) and n == 2 and annotationIn(args[0], ctx).kind == PyKind.Str {
+        return pyOf(PyKind.Map, innerType(args[1], ctx))
+    }
+    if n == 0 and ctx.classes.contains(head) {
+        return PyT(PyKind.Class, [], "__PyStub_${ctx.module}_$head", head)
+    }
+    return PyT(PyKind.Dyn)
+}
+
+fun lastIndexOf(s: String, b: Int): Int {
+    var i = s.byteCount - 1
+    while i >= 0 {
+        if s.__byte(i) == b {
+            return i
+        }
+        i -= 1
+    }
+    return -1
+}
+
+// Inside a list, a map or a union, only types that pass through `dyn`.
+fun innerType(x: String, ctx: PyCtx): PyT {
+    let t = annotationIn(x, ctx)
+    if t.kind == PyKind.Unit or not t.plain() {
+        return PyT(PyKind.Dyn)
+    }
+    return t
+}
+
+fun optional(t: PyT): PyT {
+    if t.kind == PyKind.Dyn or t.kind == PyKind.Unit or t.kind == PyKind.Tuple or t.kind == PyKind.Class {
+        return PyT(PyKind.Dyn)
+    }
+    if t.kind == PyKind.Opt {
+        return t
+    }
+    return pyOf(PyKind.Opt, t)
+}
+
+// Where stubs are looked for: the project's `stubs` directory, the
+// directories of `DOVY_PYTHON_STUBS`, and the environment of
+// `[python-dependencies]`.
+internal fun stubDirs(root: String?, site: String?): List<String> {
+    var out: List<String> = []
+    if root != null {
+        out.add(joinPath(root, "stubs"))
+    }
+    let extra = os.env("DOVY_PYTHON_STUBS")
+    if extra != null and extra != "" {
+        for d in extra.split(if WINDOWS then ";" else ":") {
+            out.add(d)
+        }
+    }
+    if site != null {
+        out.add(site)
+    }
+    return out
+}
