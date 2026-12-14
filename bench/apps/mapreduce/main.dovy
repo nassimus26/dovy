@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// mapreduce: SIZE numbers split into four equal ranges, one task each,
+// which run in parallel on the carrier threads (one per core). A worker
+// tests each of its numbers for primality by trial division and counts
+// the primes per bucket in a Map of its own; the main fiber awaits the
+// four maps and merges them. It prints the number of buckets, the number
+// of primes, the fullest bucket and a checksum over the sorted buckets.
+
+const SIZE: Int = 1000
+const WORKERS: Int = 4
+const BUCKETS: Int = 5000
+
+fun isPrime(v: Int): Bool {
+    if v < 2 {
+        return false
+    }
+    if v % 2 == 0 {
+        return v == 2
+    }
+    var d = 3
+    while d * d <= v {
+        if v % d == 0 {
+            return false
+        }
+        d += 2
+    }
+    return true
+}
+
+fun work(lo: Int, hi: Int): Map<Int, Int> {
+    var counts: Map<Int, Int> = [:]
+    for i in lo..<hi {
+        let x = (i + 1) * 2654435761 % 4294967291
+        if isPrime(x % 100000000) {
+            let key = x % BUCKETS
+            counts[key] = (counts[key] ?? 0) + 1
+        }
+    }
+    return counts
+}
+
+fun main() {
+    var parts: List<Task<Map<Int, Int>>> = []
+    for w in 0..<WORKERS {
+        let lo = w * SIZE / WORKERS
+        let hi = (w + 1) * SIZE / WORKERS
+        parts.add(async { work(lo, hi) })
+    }
+    var merged: Map<Int, Int> = [:]
+    for part in parts {
+        for (key, n) in await part {
+            merged[key] = (merged[key] ?? 0) + n
+        }
+    }
+    var primes = 0
+    var best = 0
+    for (_, n) in merged {
+        primes += n
+        best = max(best, n)
+    }
+    var check = 0
+    for key in merged.keys.sorted() {
+        check = (check * 31 + key * (merged[key] ?? 0)) % 1000000007
+    }
+    print("${merged.count} $primes $best $check")
+}
