@@ -57,6 +57,7 @@ pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: e
         // SAFETY: `entry` is the function `dovy_rt_main` was given.
         let entry: extern "C" fn() = unsafe { core::mem::transmute(entry) };
         entry();
+        fiber::drop_task_failure();
         fiber::release_main_scope();
         fiber::release_onces();
         epoch::flush();
