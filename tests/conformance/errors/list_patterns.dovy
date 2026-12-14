@@ -7,9 +7,10 @@ fun f(l: List<Int>): Int = match l {
     [a, b] -> a + b
 }
 
-fun g(l: List<Int>): Int = match l {
-    [first, ...rest] if rest.count > 2 -> first
-    _ -> 0
+fun g(xs: List<Int>): Int = match xs {
+    [0, ...rest] | [0, 1, ...rest] -> rest.count
+    [1, rest] | [2, ...rest] -> 0
+    _ -> 1
 }
 
 fun main() {
