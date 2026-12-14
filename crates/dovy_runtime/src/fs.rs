@@ -67,6 +67,8 @@ const TERMINAL: i64 = 27;
 /// The target the program was built for, `ARCH-VENDOR-OS[-ENV]` as Rust
 /// and LLVM spell it (`os.target`).
 const TARGET: i64 = 29;
+/// The number of processors the system has online (`os.cpuCount`).
+const CPU_COUNT: i64 = 30;
 
 /// Flags added to an operation, in thousands: bytes rather than text, and
 /// direct I/O, whose transfers go through a buffer aligned to
@@ -297,6 +299,8 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
         });
     } else if op == TARGET {
         job.push(target_triple().as_bytes());
+    } else if op == CPU_COUNT {
+        job.push_int(sys::cpu_count() as i64);
     } else if op == HUGE_PAGES {
         let advised = huge_pages(a);
         job.push(if advised { b"1" } else { b"0" });

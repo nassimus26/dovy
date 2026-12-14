@@ -38,6 +38,9 @@ pub class BuildUnit(pub name: String) {
     pub var pythonModule: Bool = false
     // A package without `src/main.dovy`, checked and not linked (12.5).
     pub var packageOnly: Bool = false
+    // `[profile.dev] deps = "release"`: dev builds optimize the
+    // dependencies and the standard library.
+    pub var releaseDeps: Bool = false
     pub var graph: Graph? = null
 }
 
@@ -221,6 +224,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool): Result<BuildUnit, String
     let unit = BuildUnit(packageName(top.name))
     unit.root = root
     unit.graph = graph
+    unit.releaseDeps = top.releaseDeps
     let src = joinPath(root, "src")
     let libType = top.libType
     if libType != null {

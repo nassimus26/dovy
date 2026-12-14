@@ -83,6 +83,9 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
     // whether it is the first part, which defines the shared data. None
     // in a whole build.
     pub var part: SplitPart? = null
+    // A quick dev build's part, whose trace table is in an object of its
+    // own: every function the debug information names is seen from it.
+    pub var quick = false
     pub var darwin: Bool = false
     // x86-64 Linux, where generated code reads the thread's pool of small
     // blocks from its thread-local slot (`dovy_rt_pool_slot`).
@@ -600,12 +603,13 @@ pub value SplitPart(pub index: Int, pub functions: List<Bool>, pub allRelease: B
 pub fun emitIr(program: Program, triple: String, dot: DotFeatures): Result<String, String> = emitPart(program, triple, dot, null)
 
 // The LLVM IR of a program, or of the part of it `part` names, as text.
-pub fun emitPart(program: Program, triple: String, dot: DotFeatures, part: SplitPart?): Result<String, String> {
+pub fun emitPart(program: Program, triple: String, dot: DotFeatures, part: SplitPart?, quick: Bool = false): Result<String, String> {
     if program.ptrBytes != 8 {
         return Err("the LLVM backend generates code for 64-bit targets only for now")
     }
     var m = Module(program, triple, dot)
     m.part = part
+    m.quick = quick
     m.start()
     m.globals()
     var i = 0
