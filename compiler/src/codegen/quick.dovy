@@ -96,8 +96,17 @@ fun buildQuickIn(program: Program, triple: String, dot: DotFeatures, moduleName:
         }
         printError("native: $mine of ${program.functions.count} functions; left to clang: ${lines.sorted().join(", ")}")
     }
+    // When every function is native, the native object holds the data and
+    // entry points too, and clang has nothing to compile.
+    let nativePrimary = anyNative and not rest.contains(true)
     var index = 0
     for functions in splitFunctions(program, count, rest) {
+        // A part with no functions is left out, but for the first, which
+        // holds the program's data and entry points, unless the native
+        // object does.
+        if (index > 0 or nativePrimary) and not functions.contains(true) {
+            continue
+        }
         let ir = emitPart(program, triple, dot, SplitPart(index, functions, false), quick = true)?
         let ll = fs.join(dir, "part$index.ll")
         let obj = fs.join(dir, "part$index.$suffix")
@@ -126,7 +135,7 @@ fun buildQuickIn(program: Program, triple: String, dot: DotFeatures, moduleName:
     var nativeInfo: DebugInfo? = null
     let nativeIndex = index
     if anyNative {
-        match nativeObject(program, natively) {
+        match nativeObject(program, natively, nativePrimary) {
             Ok(made) -> {
                 let at = fs.join(dir, "native.$suffix")
                 match fs.writeBytes(at, made.0) {
@@ -199,13 +208,24 @@ fun buildQuickIn(program: Program, triple: String, dot: DotFeatures, moduleName:
     }
     let tableSource = fs.join(dir, "tables.s")
     let tableObject = fs.join(dir, "tables.$suffix")
-    write(tableSource, text.build())?
-    var assemble = ["-target", triple, "-c"]
-    if coff {
-        assemble.add("-mno-incremental-linker-compatible")
+    let tableText = text.build()
+    // On x86-64 Linux the tables are written as an object here; clang
+    // assembles them elsewhere.
+    let direct = if native then assembleTables(tableText) else null
+    if direct != null {
+        match fs.writeBytes(tableObject, direct) {
+            Ok(_)  -> {}
+            Err(e) -> return Err("cannot write $tableObject: ${e.message}")
+        }
+    } else {
+        write(tableSource, tableText)?
+        var assemble = ["-target", triple, "-c"]
+        if coff {
+            assemble.add("-mno-incremental-linker-compatible")
+        }
+        assemble.addAll([tableSource, "-o", tableObject])
+        runTool(clang, assemble)?
     }
-    assemble.addAll([tableSource, "-o", tableObject])
-    runTool(clang, assemble)?
     made.objects = objects
     made.objects.add(tableObject)
     let o = optimizedObject

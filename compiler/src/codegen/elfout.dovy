@@ -55,6 +55,7 @@ internal fun writeElf(text: ByteBuffer, rodata: ByteBuffer, relocs: List<NativeR
         k += 1
     }
     var bySymbol: Map<String, Int> = [:]
+    // Local symbols first: functions only this object sees.
     for f in functions {
         if not f.global {
             // STT_FUNC, STB_LOCAL.
@@ -73,11 +74,34 @@ internal fun writeElf(text: ByteBuffer, rodata: ByteBuffer, relocs: List<NativeR
             count += 1
         }
     }
+    // Data the extra sections define: STB_GLOBAL, STT_OBJECT, hidden.
+    k = 0
+    for e in extra {
+        for (name, offset, size) in e.symbols {
+            addSymbol(&symtab, strtab.add(name), 16 + 1, 2, extraIndex[k], offset, size)
+            bySymbol[name] = count
+            count += 1
+        }
+        k += 1
+    }
+    var wanted: List<String> = []
     for r in relocs {
-        if r.symbol != RODATA_SYMBOL and bySymbol[r.symbol] == null {
+        if r.symbol != RODATA_SYMBOL {
+            wanted.add(r.symbol)
+        }
+    }
+    for e in extra {
+        for r in e.relocs {
+            if sectionSymbol[r.target] == null {
+                wanted.add(r.target)
+            }
+        }
+    }
+    for name in wanted {
+        if bySymbol[name] == null {
             // Undefined, STB_GLOBAL, STT_NOTYPE.
-            addSymbol(&symtab, strtab.add(r.symbol), 16, 0, 0, 0, 0)
-            bySymbol[r.symbol] = count
+            addSymbol(&symtab, strtab.add(name), 16, 0, 0, 0, 0)
+            bySymbol[name] = count
             count += 1
         }
     }
@@ -100,7 +124,7 @@ internal fun writeElf(text: ByteBuffer, rodata: ByteBuffer, relocs: List<NativeR
             var er = ByteBuffer()
             for r in e.relocs {
                 er.addI64(r.offset)
-                er.addI64((sectionSymbol[r.target] ?? 0) * 4294967296 + r.kind)
+                er.addI64((sectionSymbol[r.target] ?? bySymbol[r.target] ?? 0) * 4294967296 + r.kind)
                 er.addI64(r.addend)
             }
             contents.add((er, 8))
@@ -223,4 +247,208 @@ fun sectionHeader(out: inout ByteBuffer, name: Int, kind: Int, flags: Int, offse
     out.addU32(info)
     out.addI64(align)
     out.addI64(entry)
+}
+
+// The trace tables' assembly (`traceTable`) as an ELF object for x86-64,
+// without running the assembler: the few directives it writes, one data
+// section of globals, `.quad` of symbols relocated. Null when the text
+// has anything else, for `clang` to assemble.
+internal fun assembleTables(source: String): Bytes? {
+    var data = ByteBuffer()
+    var strtab = StringTable()
+    var defined: Map<String, Int> = [:]
+    var order: List<String> = []
+    var refs: List<(Int, String)> = []
+    for raw in source.split("\n") {
+        let line = raw.trim()
+        if line == "" {
+            continue
+        }
+        if line.startsWith(".section") {
+            if line != ".section\t.data.rel.ro.dovy_trace_table,\"aw\",@progbits" {
+                return null
+            }
+        } else if line.startsWith(".p2align") {
+            let n = line.__slice(8, line.byteCount).trim().toInt(10) ?? -1
+            if n < 0 or n > 6 {
+                return null
+            }
+            while data.count % (1 << n) != 0 {
+                data.add(u8(0))
+            }
+        } else if line.startsWith(".globl") {
+            // Every label is global.
+        } else if line.startsWith(".long") {
+            let v = line.__slice(5, line.byteCount).trim().toInt(10)
+            if v == null {
+                return null
+            }
+            data.addU32(v & 4294967295)
+        } else if line.startsWith(".quad") {
+            let arg = line.__slice(5, line.byteCount).trim()
+            if arg.startsWith("\"") {
+                let name = unquoted(arg)
+                if name == null {
+                    return null
+                }
+                refs.add((data.count, name))
+                data.addI64(0)
+            } else {
+                let v = arg.toInt(10)
+                if v == null {
+                    return null
+                }
+                data.addI64(v)
+            }
+        } else if line.startsWith(".ascii") {
+            let arg = line.__slice(6, line.byteCount).trim()
+            let bytes = asciiBytes(arg)
+            if bytes == null {
+                return null
+            }
+            data.addList(bytes)
+        } else if line.startsWith("\"") and line.endsWith(":") {
+            let name = unquoted(line.__slice(0, line.byteCount - 1))
+            if name == null or defined[name] != null {
+                return null
+            }
+            defined[name] = data.count
+            order.add(name)
+        } else {
+            return null
+        }
+    }
+    // Symbols: the null one, the section's, then the globals: those the
+    // text defines, then those it refers to.
+    let DATA = 1
+    let RELA = 2
+    let STACK = 3
+    let SYMTAB = 4
+    let STRTAB = 5
+    let SHSTRTAB = 6
+    var symtab = ByteBuffer()
+    addSymbol(&symtab, 0, 0, 0, 0, 0, 0)
+    addSymbol(&symtab, 0, 3, 0, DATA, 0, 0)
+    var index: Map<String, Int> = [:]
+    var count = 2
+    for name in order {
+        // STB_GLOBAL, STT_OBJECT.
+        addSymbol(&symtab, strtab.add(name), 16 + 1, 0, DATA, defined[name] ?? 0, 0)
+        index[name] = count
+        count += 1
+    }
+    for (_, name) in refs {
+        if index[name] == null {
+            addSymbol(&symtab, strtab.add(name), 16, 0, 0, 0, 0)
+            index[name] = count
+            count += 1
+        }
+    }
+    var rela = ByteBuffer()
+    for (offset, name) in refs {
+        rela.addI64(offset)
+        // R_X86_64_64.
+        rela.addI64((index[name] ?? 0) * 4294967296 + 1)
+        rela.addI64(0)
+    }
+    if strtab.bytes.count == 0 {
+        strtab.add("")
+    }
+    var shstrtab = StringTable()
+    let nData = shstrtab.add(".data.rel.ro.dovy_trace_table")
+    let nRela = shstrtab.add(".rela.data.rel.ro.dovy_trace_table")
+    let nStack = shstrtab.add(".note.GNU-stack")
+    let nSymtab = shstrtab.add(".symtab")
+    let nStrtab = shstrtab.add(".strtab")
+    let nShstrtab = shstrtab.add(".shstrtab")
+    var out = ByteBuffer()
+    out.addList([u8(127), u8(69), u8(76), u8(70), u8(2), u8(1), u8(1), u8(0)])
+    out.addI64(0)
+    out.addU16(1)
+    out.addU16(62)
+    out.addU32(1)
+    out.addI64(0)
+    out.addI64(0)
+    let shoffAt = out.count
+    out.addI64(0)
+    out.addU32(0)
+    out.addU16(64)
+    out.addU16(0)
+    out.addU16(0)
+    out.addU16(64)
+    out.addU16(SHSTRTAB + 1)
+    out.addU16(SHSTRTAB)
+    var offsets: List<Int> = [0]
+    var sizes: List<Int> = [0]
+    for (bytes, align) in [(data, 8), (rela, 8), (ByteBuffer(), 1), (symtab, 8), (strtab.bytes, 1), (shstrtab.bytes, 1)] {
+        while out.count % align != 0 {
+            out.add(u8(0))
+        }
+        offsets.add(out.count)
+        sizes.add(bytes.count)
+        out.addBytes(bytes.toBytes())
+    }
+    while out.count % 8 != 0 {
+        out.add(u8(0))
+    }
+    out.writeI64(shoffAt, out.count)
+    sectionHeader(&out, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    // SHT_PROGBITS, SHF_ALLOC | SHF_WRITE.
+    sectionHeader(&out, nData, 1, 3, offsets[DATA], sizes[DATA], 0, 0, 8, 0)
+    sectionHeader(&out, nRela, 4, 64, offsets[RELA], sizes[RELA], SYMTAB, DATA, 8, 24)
+    sectionHeader(&out, nStack, 1, 0, offsets[STACK], 0, 0, 0, 1, 0)
+    sectionHeader(&out, nSymtab, 2, 0, offsets[SYMTAB], sizes[SYMTAB], STRTAB, 2, 8, 24)
+    sectionHeader(&out, nStrtab, 3, 0, offsets[STRTAB], sizes[STRTAB], 0, 0, 1, 0)
+    sectionHeader(&out, nShstrtab, 3, 0, offsets[SHSTRTAB], sizes[SHSTRTAB], 0, 0, 1, 0)
+    return out.toBytes()
+}
+
+// A quoted symbol's name, with `\"` and `\\` undone.
+fun unquoted(s: String): String? {
+    if s.byteCount < 2 or not s.startsWith("\"") or not s.endsWith("\"") {
+        return null
+    }
+    var out = StringBuilder()
+    var escaped = false
+    for c in s.__slice(1, s.byteCount - 1).chars() {
+        if escaped {
+            out.appendChar(c)
+            escaped = false
+        } else if c == '\\' {
+            escaped = true
+        } else {
+            out.appendChar(c)
+        }
+    }
+    return if escaped then null else out.build()
+}
+
+// The bytes of an `.ascii` string: characters as they are, `\NNN` octal.
+fun asciiBytes(s: String): List<u8>? {
+    if s.byteCount < 2 or not s.startsWith("\"") or not s.endsWith("\"") {
+        return null
+    }
+    var out: List<u8> = []
+    var k = 1
+    let end = s.byteCount - 1
+    while k < end {
+        let b = s.__byte(k)
+        if b == 92 {
+            if k + 3 >= end + 1 {
+                return null
+            }
+            let d0 = s.__byte(k + 1) - 48
+            let d1 = s.__byte(k + 2) - 48
+            let d2 = s.__byte(k + 3) - 48
+            if d0 < 0 or d0 > 7 or d1 < 0 or d1 > 7 or d2 < 0 or d2 > 7 {
+                return null
+            }
+            out.add(u8(d0 * 64 + d1 * 8 + d2))
+            k += 4
+        } else {
+            out.add(u8(b))
+            k += 1
+        }
+    }
+    return out
 }
