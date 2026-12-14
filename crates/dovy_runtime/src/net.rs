@@ -254,6 +254,9 @@ mod imp {
         /// UDP sockets need nothing more.
         pub fn setup_udp(_: Sock) {}
 
+        /// A refused connection fails at once here already.
+        pub fn refuse_fast(_: Sock) {}
+
         pub fn startup() {}
     }
 
@@ -414,6 +417,33 @@ mod imp {
             unsafe { ioctlsocket(s, 0x8004667e_u32 as i32, &raw mut one) };
         }
 
+        /// A connection this machine refuses fails at once, as on other
+        /// systems: Windows sends its SYN again twice after a reset, which
+        /// makes every refused connection take 2 s (a cluster's node that
+        /// probes a lost peer on the same machine waited that long each
+        /// time). For loopback addresses only: elsewhere the repeated SYN
+        /// is what carries a connection over a lossy network.
+        pub fn refuse_fast(s: Sock) {
+            // TCP_INITIAL_RTO_PARAMETERS: the RTT unspecified (0xFFFF), and
+            // TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS (0xFE).
+            let params: [u8; 4] = [0xFF, 0xFF, 0xFE, 0];
+            let mut returned = 0u32;
+            // SAFETY: `SIO_TCP_INITIAL_RTO` takes those three bytes.
+            unsafe {
+                WSAIoctl(
+                    s,
+                    0x98000011,
+                    params.as_ptr().cast(),
+                    3,
+                    core::ptr::null_mut(),
+                    0,
+                    &raw mut returned,
+                    core::ptr::null_mut(),
+                    core::ptr::null(),
+                )
+            };
+        }
+
         /// A UDP socket does not fail its next receive because an earlier
         /// send drew an ICMP port unreachable (`SIO_UDP_CONNRESET` off).
         pub fn setup_udp(s: Sock) {
@@ -530,6 +560,19 @@ mod imp {
     impl Addr {
         fn empty() -> Addr {
             Addr { bytes: [0; 128], len: 128 }
+        }
+
+        /// Whether it is an address of this machine's loopback: 127.0.0.0/8
+        /// or `::1`.
+        fn is_loopback(&self) -> bool {
+            let f = self.family();
+            if f == AF_INET {
+                self.bytes[4] == 127
+            } else if f == c::AF_INET6 {
+                self.bytes[8..23].iter().all(|&b| b == 0) && self.bytes[23] == 1
+            } else {
+                false
+            }
         }
 
         fn family(&self) -> c_int {
@@ -720,6 +763,9 @@ mod imp {
                 let (fd, handle) = new_socket(job, addr.family(), SOCK_STREAM);
                 if fd == INVALID {
                     return;
+                }
+                if addr.is_loopback() {
+                    refuse_fast(fd);
                 }
                 // SAFETY: `addr` holds `len` bytes of a socket address.
                 let r = unsafe { connect(fd, addr.bytes.as_ptr(), addr.len) };

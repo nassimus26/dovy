@@ -1,0 +1,692 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Debug information for the quick code generator's objects (chapter
+// 20.1): DWARF 4 with the program's functions, lines, variables and
+// types as written in the source, and `.eh_frame` unwind tables, so that
+// `gdb`, `lldb` and `dovy dap` see native dev code as they see the Rust
+// compiler's Cranelift dev code (crates/dovy_codegen_cranelift/src/debug.rs).
+//
+// Every local lives in the frame in native code, so each variable has one
+// location for the whole function: an offset from the frame pointer.
+
+import mir.{DbgTy, Function, Layout, Loc, OBJECT_HEADER, Program, STRING_LAYOUT, textOf}
+
+// What debug information needs from one natively compiled function: the
+// program's function it is, where its code starts in `.text` and how long
+// it is, and where each source position starts (offsets in the function).
+internal class NativeDebug(pub index: Int, pub offset: Int, pub size: Int) {
+    pub var rows: List<(Int, Loc)> = []
+    // Per variable of `Function.vars`: its offset from the frame pointer.
+    pub var varOffsets: List<Int> = []
+}
+
+// A relocation in a debug section: at `offset`, `kind` against the
+// section named `target`, plus `addend`.
+internal value SectionReloc(pub offset: Int, pub target: String, pub kind: Int, pub addend: Int)
+
+// A section beyond the code and data: its name, its bytes, its ELF type
+// and flags, and the relocations it needs.
+internal class ExtraSection(pub name: String, pub var bytes: ByteBuffer, pub kind: Int, pub flags: Int, pub align: Int) {
+    pub var relocs: List<SectionReloc> = []
+}
+
+const DWR_64: Int = 1
+const DWR_PC32: Int = 2
+const DWR_32: Int = 10
+
+const DWTAG_COMPILE_UNIT: Int = 17
+const DWTAG_SUBPROGRAM: Int = 46
+const DWTAG_VARIABLE: Int = 52
+const DWTAG_FORMAL_PARAMETER: Int = 5
+const DWTAG_BASE_TYPE: Int = 36
+const DWTAG_TYPEDEF: Int = 22
+const DWTAG_POINTER_TYPE: Int = 15
+const DWTAG_STRUCTURE_TYPE: Int = 19
+const DWTAG_MEMBER: Int = 13
+const DWTAG_ENUMERATION_TYPE: Int = 4
+const DWTAG_ENUMERATOR: Int = 40
+const DWTAG_VARIANT_PART: Int = 51
+const DWTAG_VARIANT: Int = 25
+
+const DWAT_LOCATION: Int = 2
+const DWAT_NAME: Int = 3
+const DWAT_BYTE_SIZE: Int = 11
+const DWAT_STMT_LIST: Int = 16
+const DWAT_LOW_PC: Int = 17
+const DWAT_HIGH_PC: Int = 18
+const DWAT_LANGUAGE: Int = 19
+const DWAT_DISCR: Int = 21
+const DWAT_DISCR_VALUE: Int = 22
+const DWAT_COMP_DIR: Int = 27
+const DWAT_CONST_VALUE: Int = 28
+const DWAT_PRODUCER: Int = 37
+const DWAT_DATA_MEMBER_LOCATION: Int = 56
+const DWAT_DECL_FILE: Int = 58
+const DWAT_DECL_LINE: Int = 59
+const DWAT_ENCODING: Int = 62
+const DWAT_EXTERNAL: Int = 63
+const DWAT_FRAME_BASE: Int = 64
+const DWAT_TYPE: Int = 73
+
+const DWFORM_ADDR: Int = 1
+const DWFORM_DATA1: Int = 11
+const DWFORM_STRING: Int = 8
+const DWFORM_SDATA: Int = 13
+const DWFORM_UDATA: Int = 15
+const DWFORM_REF4: Int = 19
+const DWFORM_SEC_OFFSET: Int = 23
+const DWFORM_EXPRLOC: Int = 24
+const DWFORM_FLAG_PRESENT: Int = 25
+
+const DWATE_BOOLEAN: Int = 2
+const DWATE_FLOAT: Int = 4
+const DWATE_SIGNED: Int = 5
+const DWATE_UNSIGNED: Int = 7
+const DWATE_UTF: Int = 16
+
+// No language code is registered for Dovy yet; debuggers treat C as plain
+// data and names, which is what is described here.
+const DWLANG_C11: Int = 29
+
+// The frame pointer's DWARF register, and the return address's.
+const DWREG_RBP: Int = 6
+const DWREG_RSP: Int = 7
+const DWREG_RA: Int = 16
+
+// One attribute of an entry: a number (or the entry it refers to, for
+// DWFORM_REF4), a string, or an expression's bytes.
+value DwAttr(at: Int, form: Int, num: Int, text: String, expr: List<u8>)
+
+// A debugging information entry and its children, by index.
+class Die(pub tag: Int) {
+    pub var attrs: List<DwAttr> = []
+    pub var children: List<Int> = []
+}
+
+fun uleb(out: inout ByteBuffer, value: Int) {
+    var v = value
+    while true {
+        let b = v & 127
+        v = v >> 7
+        if v == 0 {
+            out.add(u8(b))
+            return
+        }
+        out.add(u8(b | 128))
+    }
+}
+
+fun sleb(out: inout ByteBuffer, value: Int) {
+    var v = value
+    while true {
+        let b = v & 127
+        v = v >> 7
+        let done = (v == 0 and (b & 64) == 0) or (v == -1 and (b & 64) != 0)
+        if done {
+            out.add(u8(b))
+            return
+        }
+        out.add(u8(b | 128))
+    }
+}
+
+fun cstring(out: inout ByteBuffer, s: String) {
+    out.addText(s)
+    out.add(u8(0))
+}
+
+// The directory of a path ("" for none) and its last component.
+fun splitPath(path: String): (String, String) {
+    var last = -1
+    var i = 0
+    for c in path.chars() {
+        if c == '/' {
+            last = i
+        }
+        i += 1
+    }
+    if last < 0 {
+        return ("", path)
+    }
+    let chars = path.chars().toList()
+    var dir = StringBuilder()
+    var name = StringBuilder()
+    var k = 0
+    for c in chars {
+        if k < last {
+            dir.appendChar(c)
+        } else if k > last {
+            name.appendChar(c)
+        }
+        k += 1
+    }
+    let d = dir.build()
+    return (if d == "" then "/" else d, name.build())
+}
+
+// The compilation unit of the natively compiled functions of `program`,
+// and the unwind tables of those functions: the sections to add to the
+// object, or none when the program has no source files.
+internal fun nativeDebugSections(program: Program, fns: List<NativeDebug>, textSize: Int): List<ExtraSection> {
+    if program.files.isEmpty or fns.isEmpty {
+        return []
+    }
+    var d = DwarfBuilder(program)
+    let (abbrev, info) = d.unit(fns, textSize)
+    let line = d.lines(fns)
+    let frames = ehFrame(fns)
+    return [abbrev, info, line, frames]
+}
+
+class DwarfBuilder(program: Program) {
+    var dies: List<Die> = []
+    var types: Map<String, Int> = [:]
+    var structs: Map<Int, Int> = [:]
+    // DWARF file numbers (from 1) of the program's files, their
+    // directories (from 1; 0 is the compilation directory), in order.
+    var fileDirs: List<Int> = []
+    var fileNames: List<String> = []
+    var dirs: List<String> = []
+    var compDir = ""
+
+    fun add(parent: Int?, tag: Int): Int {
+        let id = dies.count
+        dies.add(Die(tag))
+        if parent != null {
+            dies[parent].children.add(id)
+        }
+        return id
+    }
+
+    fun attr(id: Int, at: Int, form: Int, num: Int) {
+        dies[id].attrs.add(DwAttr(at, form, num, "", []))
+    }
+
+    fun text(id: Int, at: Int, s: String) {
+        dies[id].attrs.add(DwAttr(at, DWFORM_STRING, 0, s, []))
+    }
+
+    fun expr(id: Int, at: Int, bytes: ByteBuffer) {
+        dies[id].attrs.add(DwAttr(at, DWFORM_EXPRLOC, 0, "", bytes.toBytes().toList()))
+    }
+
+    fun files() {
+        let (main, _) = splitPath(textOf(program.files[0].path))
+        compDir = main
+        var dirIndex: Map<String, Int> = [:]
+        for f in program.files {
+            let (dir0, name) = splitPath(textOf(f.path))
+            // A file without a directory, such as the prelude, is placed
+            // in the directory of the main file.
+            let dir = if dir0 != "" then dir0 else if compDir == "" then "." else compDir
+            var at = dirIndex[dir]
+            if at == null {
+                dirs.add(dir)
+                at = dirs.count
+                dirIndex[dir] = dirs.count
+            }
+            fileDirs.add(at ?? 0)
+            fileNames.add(if name == "" then textOf(f.path) else name)
+        }
+    }
+
+    // .debug_abbrev and .debug_info.
+    pub fun unit(fns: List<NativeDebug>, textSize: Int): (ExtraSection, ExtraSection) {
+        files()
+        let root = add(null, DWTAG_COMPILE_UNIT)
+        text(root, DWAT_PRODUCER, "dovyc")
+        attr(root, DWAT_LANGUAGE, DWFORM_DATA1, DWLANG_C11)
+        text(root, DWAT_NAME, textOf(program.files[0].path))
+        text(root, DWAT_COMP_DIR, compDir)
+        // All of the object's code is one `.text`.
+        attr(root, DWAT_LOW_PC, DWFORM_ADDR, 0)
+        attr(root, DWAT_HIGH_PC, DWFORM_UDATA, textSize)
+        attr(root, DWAT_STMT_LIST, DWFORM_SEC_OFFSET, 0)
+        for f in fns {
+            function(root, f)
+        }
+        return write()
+    }
+
+    fun function(root: Int, c: NativeDebug) {
+        let func = program.functions[c.index]
+        let sp = add(root, DWTAG_SUBPROGRAM)
+        text(sp, DWAT_NAME, textOf(func.name))
+        attr(sp, DWAT_EXTERNAL, DWFORM_FLAG_PRESENT, 0)
+        attr(sp, DWAT_LOW_PC, DWFORM_ADDR, c.offset)
+        attr(sp, DWAT_HIGH_PC, DWFORM_UDATA, c.size)
+        var base = ByteBuffer()
+        base.add(u8(112 + DWREG_RBP))
+        sleb(&base, 0)
+        expr(sp, DWAT_FRAME_BASE, base)
+        if func.loc.line != 0 {
+            attr(sp, DWAT_DECL_FILE, DWFORM_UDATA, func.loc.file + 1)
+            attr(sp, DWAT_DECL_LINE, DWFORM_UDATA, func.loc.line)
+        }
+        var k = 0
+        for v in func.vars {
+            if k < c.varOffsets.count {
+                let ty = typeOf(v.ty)
+                let e = add(sp, if v.param then DWTAG_FORMAL_PARAMETER else DWTAG_VARIABLE)
+                text(e, DWAT_NAME, textOf(v.name))
+                attr(e, DWAT_TYPE, DWFORM_REF4, ty)
+                var loc = ByteBuffer()
+                // DW_OP_fbreg, then DW_OP_deref for a variable held by
+                // reference.
+                loc.add(u8(145))
+                sleb(&loc, c.varOffsets[k])
+                if v.byRef {
+                    loc.add(u8(6))
+                }
+                expr(e, DWAT_LOCATION, loc)
+            }
+            k += 1
+        }
+    }
+
+    fun base(name: String, encoding: Int, size: Int): Int {
+        let id = add(0, DWTAG_BASE_TYPE)
+        text(id, DWAT_NAME, name)
+        attr(id, DWAT_ENCODING, DWFORM_DATA1, encoding)
+        attr(id, DWAT_BYTE_SIZE, DWFORM_DATA1, size)
+        // Debuggers with a C type system show base types under their C
+        // names; a typedef keeps the Dovy name visible.
+        let named = add(0, DWTAG_TYPEDEF)
+        text(named, DWAT_NAME, name)
+        attr(named, DWAT_TYPE, DWFORM_REF4, id)
+        return named
+    }
+
+    fun pointer(to: Int): Int {
+        let id = add(0, DWTAG_POINTER_TYPE)
+        attr(id, DWAT_TYPE, DWFORM_REF4, to)
+        attr(id, DWAT_BYTE_SIZE, DWFORM_DATA1, program.ptrBytes)
+        return id
+    }
+
+    fun keyOf(t: DbgTy): String = match t {
+        DbgTy.Bool             -> "bool"
+        DbgTy.Char             -> "char"
+        DbgTy.Int(bits, signed) -> "int $bits $signed"
+        DbgTy.Float(bits)      -> "float $bits"
+        DbgTy.String           -> "string"
+        DbgTy.Bytes            -> "bytes"
+        DbgTy.Value(l)         -> "value $l"
+        DbgTy.Class(l)         -> "class $l"
+        DbgTy.Tag(t)           -> "tag $t"
+    }
+
+    fun typeOf(t: DbgTy): Int {
+        let key = keyOf(t)
+        let known = types[key]
+        if known != null {
+            return known
+        }
+        let id = match t {
+            DbgTy.Bool -> base("Bool", DWATE_BOOLEAN, 1)
+            DbgTy.Char -> base("Char", DWATE_UTF, 4)
+            DbgTy.Int(bits, signed) -> {
+                let name = if bits == 64 and signed then "Int" else if signed then "i$bits" else "u$bits"
+                base(name, if signed then DWATE_SIGNED else DWATE_UNSIGNED, bits / 8)
+            }
+            DbgTy.Float(bits) -> base(if bits == 64 then "Float" else "f32", DWATE_FLOAT, bits / 8)
+            DbgTy.Bytes -> pointer(typeOf(DbgTy.Int(8, false)))
+            DbgTy.String -> structure(STRING_LAYOUT, 0)
+            DbgTy.Value(l) -> structure(l, 0)
+            DbgTy.Class(l) -> pointer(structure(l, OBJECT_HEADER))
+            DbgTy.Tag(tg) -> enumeration(tg)
+        }
+        types[key] = id
+        return id
+    }
+
+    fun enumeration(t: Int): Int {
+        let tag = program.tags[t]
+        let id = add(0, DWTAG_ENUMERATION_TYPE)
+        text(id, DWAT_NAME, textOf(tag.name))
+        attr(id, DWAT_BYTE_SIZE, DWFORM_UDATA, tag.bytes)
+        let under = typeOf(DbgTy.Int(8 * tag.bytes, false))
+        attr(id, DWAT_TYPE, DWFORM_REF4, under)
+        var i = 0
+        for v in tag.variants {
+            let c = add(id, DWTAG_ENUMERATOR)
+            text(c, DWAT_NAME, textOf(v))
+            attr(c, DWAT_CONST_VALUE, DWFORM_SDATA, if i < tag.values.count then tag.values[i] else i)
+            i += 1
+        }
+        return id
+    }
+
+    // A structure for a layout; class fields follow the object header.
+    fun structure(l: Int, header: Int): Int {
+        let known = structs[l]
+        if known != null {
+            return known
+        }
+        let layout = program.layouts[l]
+        let id = add(0, DWTAG_STRUCTURE_TYPE)
+        structs[l] = id
+        text(id, DWAT_NAME, textOf(layout.name))
+        attr(id, DWAT_BYTE_SIZE, DWFORM_UDATA, header + layout.size)
+        var first: Int? = null
+        for f in layout.fields {
+            let ty = typeOf(f.ty)
+            let m = add(id, DWTAG_MEMBER)
+            if first == null {
+                first = m
+            }
+            text(m, DWAT_NAME, textOf(f.name))
+            attr(m, DWAT_TYPE, DWFORM_REF4, ty)
+            attr(m, DWAT_DATA_MEMBER_LOCATION, DWFORM_UDATA, header + f.offset)
+        }
+        let tagMember = first
+        if not layout.variants.isEmpty and tagMember != null {
+            variantPart(id, layout, tagMember)
+        }
+        return id
+    }
+
+    // The variants of an enum, as DWARF 4 describes a tagged union: the
+    // tag member is the discriminant, and each variant holds one member,
+    // a structure with the variant's fields at their offsets in the enum.
+    // The tag stays a plain member: LLDB shows it as the variant's name and
+    // skips the variant part, which GDB uses to show the fields.
+    fun variantPart(id: Int, layout: Layout, tag: Int) {
+        let part = add(id, DWTAG_VARIANT_PART)
+        attr(part, DWAT_DISCR, DWFORM_REF4, tag)
+        var i = 0
+        for variant in layout.variants {
+            let st = add(0, DWTAG_STRUCTURE_TYPE)
+            text(st, DWAT_NAME, textOf(variant.name))
+            attr(st, DWAT_BYTE_SIZE, DWFORM_UDATA, layout.size)
+            for f in variant.fields {
+                let ty = typeOf(f.ty)
+                let m = add(st, DWTAG_MEMBER)
+                text(m, DWAT_NAME, textOf(f.name))
+                attr(m, DWAT_TYPE, DWFORM_REF4, ty)
+                attr(m, DWAT_DATA_MEMBER_LOCATION, DWFORM_UDATA, f.offset)
+            }
+            let v = add(part, DWTAG_VARIANT)
+            attr(v, DWAT_DISCR_VALUE, DWFORM_UDATA, i)
+            let m = add(v, DWTAG_MEMBER)
+            text(m, DWAT_NAME, textOf(variant.name))
+            attr(m, DWAT_TYPE, DWFORM_REF4, st)
+            attr(m, DWAT_DATA_MEMBER_LOCATION, DWFORM_UDATA, 0)
+            i += 1
+        }
+    }
+
+    // The entries, depth first from the root, with their abbreviations.
+    fun write(): (ExtraSection, ExtraSection) {
+        var abbrevs = ExtraSection(".debug_abbrev", ByteBuffer(), 1, 0, 1)
+        var info = ExtraSection(".debug_info", ByteBuffer(), 1, 0, 1)
+        var codes: Map<String, Int> = [:]
+        var offsets: List<Int> = []
+        for _ in dies {
+            offsets.add(0)
+        }
+        var fixups: List<(Int, Int)> = []
+        var out = ByteBuffer()
+        // The unit's header: its length (patched), version 4, where its
+        // abbreviations are, and the size of an address.
+        out.addU32(0)
+        out.addU16(4)
+        info.relocs.add(SectionReloc(out.count, ".debug_abbrev", DWR_32, 0))
+        out.addU32(0)
+        out.add(u8(8))
+        // Depth first, without recursion: a stack of (entry, next child).
+        var stack: List<(Int, Int)> = []
+        var at = 0
+        while true {
+            let id = at
+            let die = dies[id]
+            let hasChildren = not die.children.isEmpty
+            var key = StringBuilder()
+            key.append("${die.tag} $hasChildren")
+            for a in die.attrs {
+                key.append(" ${a.at}:${a.form}")
+            }
+            let k = key.build()
+            var code = codes[k] ?? 0
+            if code == 0 {
+                code = codes.count + 1
+                codes[k] = code
+                var ab = abbrevs.bytes
+                uleb(&ab, code)
+                uleb(&ab, die.tag)
+                ab.add(u8(if hasChildren then 1 else 0))
+                for a in die.attrs {
+                    uleb(&ab, a.at)
+                    uleb(&ab, a.form)
+                }
+                ab.add(u8(0))
+                ab.add(u8(0))
+            }
+            offsets[id] = out.count
+            uleb(&out, code)
+            for a in die.attrs {
+                if a.form == DWFORM_STRING {
+                    cstring(&out, a.text)
+                } else if a.form == DWFORM_DATA1 {
+                    out.add(u8(a.num))
+                } else if a.form == DWFORM_UDATA {
+                    uleb(&out, a.num)
+                } else if a.form == DWFORM_SDATA {
+                    sleb(&out, a.num)
+                } else if a.form == DWFORM_REF4 {
+                    fixups.add((out.count, a.num))
+                    out.addU32(0)
+                } else if a.form == DWFORM_ADDR {
+                    info.relocs.add(SectionReloc(out.count, ".text", DWR_64, a.num))
+                    out.addI64(0)
+                } else if a.form == DWFORM_SEC_OFFSET {
+                    info.relocs.add(SectionReloc(out.count, ".debug_line", DWR_32, a.num))
+                    out.addU32(0)
+                } else if a.form == DWFORM_EXPRLOC {
+                    uleb(&out, a.expr.count)
+                    out.addList(a.expr)
+                }
+            }
+            // The next entry: the first child, or the next sibling of the
+            // nearest entry with children left, closing the others.
+            if hasChildren {
+                stack.add((id, 1))
+                at = die.children[0]
+                continue
+            }
+            var found = false
+            while not stack.isEmpty {
+                let (parent, next) = stack[stack.count - 1]
+                if next < dies[parent].children.count {
+                    stack[stack.count - 1] = (parent, next + 1)
+                    at = dies[parent].children[next]
+                    found = true
+                    break
+                }
+                stack.removeLast()
+                out.add(u8(0))
+            }
+            if not found {
+                break
+            }
+        }
+        abbrevs.bytes.add(u8(0))
+        for (pos, target) in fixups {
+            out.writeU32(pos, offsets[target])
+        }
+        out.writeU32(0, out.count - 4)
+        info.bytes = out
+        return (abbrevs, info)
+    }
+
+    // .debug_line: one sequence per function.
+    pub fun lines(fns: List<NativeDebug>): ExtraSection {
+        var section = ExtraSection(".debug_line", ByteBuffer(), 1, 0, 1)
+        var out = ByteBuffer()
+        out.addU32(0)
+        out.addU16(4)
+        let headerLengthAt = out.count
+        out.addU32(0)
+        let headerStart = out.count
+        // Minimum instruction length, maximum operations per instruction,
+        // default is_stmt, line base, line range, opcode base and the
+        // standard opcodes' operand counts.
+        out.addList([u8(1), u8(1), u8(1), u8(251), u8(14), u8(13)])
+        out.addList([u8(0), u8(1), u8(1), u8(1), u8(1), u8(0), u8(0), u8(0), u8(1), u8(0), u8(0), u8(1)])
+        for d in dirs {
+            cstring(&out, d)
+        }
+        out.add(u8(0))
+        var i = 0
+        for name in fileNames {
+            cstring(&out, name)
+            uleb(&out, fileDirs[i])
+            uleb(&out, 0)
+            uleb(&out, 0)
+            i += 1
+        }
+        out.add(u8(0))
+        out.writeU32(headerLengthAt, out.count - headerStart)
+        for c in fns {
+            // DW_LNE_set_address.
+            out.add(u8(0))
+            uleb(&out, 9)
+            out.add(u8(2))
+            section.relocs.add(SectionReloc(out.count, ".text", DWR_64, c.offset))
+            out.addI64(0)
+            var address = 0
+            var file = 1
+            var line = 1
+            var col = 0
+            var k = 0
+            for (offset, loc) in c.rows {
+                if offset > address {
+                    out.add(u8(2))
+                    uleb(&out, offset - address)
+                    address = offset
+                }
+                if loc.file + 1 != file {
+                    file = loc.file + 1
+                    out.add(u8(4))
+                    uleb(&out, file)
+                }
+                if loc.line != line {
+                    out.add(u8(3))
+                    sleb(&out, loc.line - line)
+                    line = loc.line
+                }
+                if loc.col != col {
+                    col = loc.col
+                    out.add(u8(5))
+                    uleb(&out, col)
+                }
+                // The first row covers the prologue and the parameters
+                // being stored; a breakpoint on the function stops after it.
+                if k == 1 {
+                    out.add(u8(10))
+                }
+                out.add(u8(1))
+                k += 1
+            }
+            if c.size > address {
+                out.add(u8(2))
+                uleb(&out, c.size - address)
+            }
+            // DW_LNE_end_sequence.
+            out.add(u8(0))
+            uleb(&out, 1)
+            out.add(u8(1))
+        }
+        out.writeU32(0, out.count - 4)
+        section.bytes = out
+        return section
+    }
+}
+
+// The rows of a function from where its statements start: the first at
+// offset 0 is where the function is, a later one at the same offset
+// replaces the one before, and a repeated position is dropped.
+internal fun debugRows(func: Function, rows: List<(Int, Loc)>): List<(Int, Loc)> {
+    var out: List<(Int, Loc)> = [(0, func.loc)]
+    for (offset, loc) in rows {
+        let (lastOffset, last) = out[out.count - 1]
+        if last.file == loc.file and last.line == loc.line and last.col == loc.col {
+            continue
+        }
+        if lastOffset == offset {
+            out[out.count - 1] = (offset, loc)
+        } else {
+            out.add((offset, loc))
+        }
+    }
+    return out
+}
+
+// .eh_frame: every native function starts `push rbp; mov rbp, rsp` and
+// ends `leave; ret`, so one common entry and the same few instructions
+// describe them all, letting debuggers step out from any instruction.
+fun ehFrame(fns: List<NativeDebug>): ExtraSection {
+    // SHT_X86_64_UNWIND, SHF_ALLOC.
+    var section = ExtraSection(".eh_frame", ByteBuffer(), 1879048193, 2, 8)
+    var out = ByteBuffer()
+    // The common information entry: version 1, augmentation "zR", code
+    // alignment 1, data alignment -8, the return address register, the
+    // FDE pointer encoding (pc-relative, signed 4 bytes); at a call, the
+    // frame is rsp + 8 and the return address just below it.
+    var cie = ByteBuffer()
+    cie.addU32(0)
+    cie.add(u8(1))
+    cstring(&cie, "zR")
+    uleb(&cie, 1)
+    sleb(&cie, -8)
+    uleb(&cie, DWREG_RA)
+    uleb(&cie, 1)
+    cie.add(u8(27))
+    cie.addList([u8(12), u8(DWREG_RSP), u8(8), u8(128 + DWREG_RA), u8(1)])
+    while (cie.count + 4) % 8 != 0 {
+        cie.add(u8(0))
+    }
+    out.addU32(cie.count)
+    out.addBytes(cie.toBytes())
+    for c in fns {
+        let start = out.count
+        var fde = ByteBuffer()
+        // The pointer back to the CIE (from this field), then where the
+        // function is and how long.
+        fde.addU32(start + 4)
+        let pcAt = start + 4 + fde.count
+        fde.addU32(0)
+        fde.addU32(c.size)
+        uleb(&fde, 0)
+        // After `push rbp`: the frame is rsp + 16, rbp saved at -16; after
+        // `mov rbp, rsp`: the frame is rbp + 16.
+        fde.addList([u8(64 + 1), u8(14), u8(16), u8(128 + DWREG_RBP), u8(2)])
+        fde.addList([u8(64 + 3), u8(13), u8(DWREG_RBP)])
+        // After `leave`, before `ret`: rsp + 8 again.
+        let gap = c.size - 1 - 4
+        if gap > 0 {
+            if gap < 64 {
+                fde.add(u8(64 + gap))
+            } else if gap < 256 {
+                fde.add(u8(2))
+                fde.add(u8(gap))
+            } else if gap < 65536 {
+                fde.add(u8(3))
+                fde.addU16(gap)
+            } else {
+                fde.add(u8(4))
+                fde.addU32(gap)
+            }
+            fde.addList([u8(12), u8(DWREG_RSP), u8(8)])
+        }
+        while (fde.count + 4) % 8 != 0 {
+            fde.add(u8(0))
+        }
+        out.addU32(fde.count)
+        out.addBytes(fde.toBytes())
+        section.relocs.add(SectionReloc(pcAt, ".text", DWR_PC32, c.offset))
+    }
+    section.bytes = out
+    return section
+}
