@@ -36,7 +36,7 @@ pub class QuickObjects(pub dir: String) {
 
 // The objects of `program` for `triple`, compiled in `count` parts (at
 // least 1) at once, and the functions `optimized` marks optimized.
-pub fun buildQuick(program: Program, triple: String, dot: DotFeatures, moduleName: String, count: Int, optimized: List<Bool>): Result<QuickObjects, String> {
+pub fun buildQuick(program: Program, triple: String, dot: DotFeatures?, moduleName: String, count: Int, optimized: List<Bool>): Result<QuickObjects, String> {
     let made = QuickObjects(scratchDir(moduleName)?)
     let result = buildQuickIn(program, triple, dot, moduleName, if count < 1 then 1 else count, optimized, made)
     if result.isErr() {
@@ -45,7 +45,7 @@ pub fun buildQuick(program: Program, triple: String, dot: DotFeatures, moduleNam
     return result
 }
 
-fun buildQuickIn(program: Program, triple: String, dot: DotFeatures, moduleName: String, count: Int, optimized: List<Bool>, made: QuickObjects): Result<QuickObjects, String> {
+fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleName: String, count: Int, optimized: List<Bool>, made: QuickObjects): Result<QuickObjects, String> {
     // clang is looked for only when something needs it: a dev build that
     // is native throughout runs no tool but the linker.
     var clang = ""
@@ -103,6 +103,8 @@ fun buildQuickIn(program: Program, triple: String, dot: DotFeatures, moduleName:
     // When every function is native, the native object holds the data and
     // entry points too, and clang has nothing to compile.
     let nativePrimary = anyNative and not rest.contains(true)
+    // What clang compiles needs the processor's dot product instructions.
+    let dot = if nativePrimary and not fast then DotFeatures(false, false, false) else given ?? dotFeatures(null, triple)
     var index = 0
     for functions in splitFunctions(program, count, rest) {
         // A part with no functions is left out, but for the first, which
