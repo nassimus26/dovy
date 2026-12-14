@@ -59,6 +59,7 @@ pub import orders.Order                   // import and re-export
 name = "shop"
 version = "0.3.0"
 edition = "2027"
+dovy = "0.1"                                                   # the toolchain versions it builds with
 description = "Order service"
 license = "MIT OR Apache-2.0"
 
@@ -75,6 +76,9 @@ sqlite3 = { vcpkg = "sqlite3", version = "3.46", header = "sqlite3.h" }
 numpy = ">=2.0"
 torch = ">=2.5"
 
+[rust-dependencies]                                            # crates.io; 12.11
+serde_json = "1.0"
+
 [java-dependencies]                                            # Maven Central; 12.11
 pdfbox = "org.apache.pdfbox:pdfbox:3.0.3"
 
@@ -90,6 +94,8 @@ tracing = ["metrics/tracing"]
 lto = true
 debug = false
 ```
+
+`dovy` names the versions of the toolchain the project builds with, as a requirement written like a dependency's (`"0.1"`, `">=0.1.1, <0.3"`). A `dovy` outside it stops with the version the project asks for, and the editor plugins download a release that satisfies it ([18.5](18-tooling.md#185-editor-support)). Without it, any version builds the project.
 
 ## 12.4 Dependencies, versions and resolution
 
@@ -194,6 +200,7 @@ checksum = "sha256:6f1e0c2a9d4b7e3f..."
 |---|---|
 | `dovy add github.com/acme/orm@0.9` | Add a dependency, resolve and update the lock file. `--branch`, `--rev`, `--tag`, `--dir`, `--dev` and `--features` select the other forms |
 | `dovy add json`, `dovy add json@1.2` | Add a package of the registry; without a requirement, the newest published version's line. `--registry` names another registry |
+| `dovy add --c sqlite3`, `--python pandas`, `--rust serde_json`, `--java g:a:v`, `--js chart.js` | Add a foreign library in one step, also written `py:pandas`, `rust:serde_json`: the entry, the interpreter or toolchain it needs, the lock, the build or install, and its typed bindings (12.11). A library with a native Dovy replacement adds that instead ([15.10](15-interop.md#1510-native-dovy-libraries-first)). `dovy remove --python pandas` and the others undo it |
 | `dovy search json parser` | Search the registry by name, keyword and description |
 | `dovy remove orm` | Remove it |
 | `dovy update`, `dovy update orm` | Move to the newest versions the requirements allow, and follow branches |
@@ -336,7 +343,8 @@ version = "3.13"                                    # a pinned interpreter that 
 
 [python-dependencies]
 numpy = ">=2.0"
-torch = { version = ">=2.5", index = "https://download.pytorch.org/whl/cu124" }
+torch = { version = ">=2.5", index = "https://download.pytorch.org/whl/cu124" }   # served by Dovy's own `ml` where it covers the program (15.10)
+pandas = { version = ">=2.2", extras = ["parquet"] }
 
 [java]
 jdk = "21"                                          # a pinned JDK that dovy provides; "system" uses JAVA_HOME
@@ -344,8 +352,13 @@ jdk = "21"                                          # a pinned JDK that dovy pro
 [java-dependencies]
 pdfbox = "org.apache.pdfbox:pdfbox:3.0.3"           # Maven Central, with its own dependencies
 
+[rust]
+version = "1.100"                                   # a pinned Rust toolchain that dovy provides; "system" uses the installed one
+
 [rust-dependencies]
-tokenizers = "0.20"                                 # crates.io, through the generated bridge of chapter 15
+serde_json = "1.0"                                  # crates.io; bound by the generated bridge of 15.4
+tokenizers = { version = "0.21", default-features = false, features = ["onig", "http"] }
+geo-index  = { git = "github.com/acme/geo-index", tag = "v0.3.0" }
 
 [js-dependencies]
 chart = "npm:chart.js@4.4"                          # for wasm32-web only
@@ -357,16 +370,19 @@ chart = "npm:chart.js@4.4"                          # for wasm32-web only
 |---|---|---|
 | C and C++ | vcpkg (default), Conan, a Git repository or source archive built with CMake, Meson or Make, or the system | vcpkg and Conan run in manifest mode inside `dovy`'s cache, with their registry baseline pinned in the lock file, and build each library for the exact target. Static libraries are preferred, so the result is still one executable (F4) |
 | System libraries | Homebrew, apt, dnf, pacman, winget and other system package managers, found through pkg-config or the platform's SDK paths | `dovy` finds an installed library and checks its version. It never installs into the system and never runs `sudo`: when a library is missing, the error prints the exact command for the machine, such as `brew install libpng` or `sudo apt install libpng-dev`, from the `install` table Libraries Windows carries itself are found in its SDK under their Windows names: `system = "sqlite3"` links `winsqlite3` there |
-| Python | PyPI or any compatible index | Versions and markers follow the Python packaging standards. Each package resolves to one wheel per target platform, recorded with its hash. Source distributions are built only with `allow-source = true` |
+| Python | PyPI or any compatible index, Git, or a path | Versions, extras and markers follow the Python packaging standards. Resolved and installed by uv, which `dovy` provides, into an environment of the project's own ([15.3](15-interop.md#153-python)). Each package resolves to one wheel per target platform, recorded with its hash. Source distributions are built only with `allow-source = true` |
 | Java | Maven Central or other Maven repositories | Coordinates resolve with their transitive dependencies using Maven's own mediation rules, so a library gets the versions it was tested with. Jars are verified against the repository's checksums, and against signatures where published |
-| Rust | crates.io or Git | Built with the Rust toolchain into the C-ABI bridge of [chapter 15](15-interop.md#154-rust); `dovy` provides the toolchain |
+| Rust | crates.io, another Cargo registry, Git or a path | Resolved by Cargo's resolver and built by Cargo with the toolchain `[rust]` pins, all crates of the program into one static library with the bridge `dovy` generates for the items the program uses ([15.4](15-interop.md#154-rust)). An entry takes Cargo's own keys: `version`, `features`, `default-features`, `git` with `tag`, `branch` or `rev`, `path`, `registry`, `package` for a renamed crate |
 | JavaScript | npm | For `wasm32-web`: modules are resolved and bundled with the generated loader |
 
+- **One step.** `dovy add --<kind> <name>` adds any of these: it writes the entry, pins the interpreter or toolchain the kind needs when the manifest has none, resolves, locks, builds or installs, and makes the typed bindings, and prints the `import` to write. Editing `dovy.toml` by hand and building does the same. The kinds are `--c` (vcpkg by default; `--conan`, `--git`, `--url` and `--system` choose another source), `--python`, `--rust`, `--java` and `--js`.
+- **Native replacements.** Any foreign entry may carry `native`: the name of the Dovy package that serves it (written by `dovy add`, [15.10](15-interop.md#1510-native-dovy-libraries-first)), `"only"` to refuse the foreign library for anything the native one lacks, or `false` to keep the foreign library. The foreign library is then installed only for the names the program uses that the native package does not cover.
+- **The Rust toolchain.** `[rust] version` pins a Rust release, which `dovy` downloads with the standard library of each target into its cache (`~/.dovy/cache/rust`) and records in the lock file as a `[[foreign]]` entry of kind `toolchain`, one archive and its hash per host. Its LLVM is the major version of Dovy's release backend, so release builds optimize across the boundary. `"system"` uses the installed `cargo` and `rustc`.
 - **Interpreters and runtimes.** `[python] version` and `[java] jdk` pin a relocatable CPython and a JDK, which `dovy` downloads into its cache like any other dependency and records in the lock file. The release build ships them next to the executable (`lib/cpython/` beside the packages of `lib/python/`, and `lib/java/`), with the JDK reduced to the modules the jars use, so the target machine needs nothing installed. `"system"` uses the installed one instead.
 - **C libraries built from Git.** `git` names the repository, with `tag`, `branch` or `rev`; without one, the newest version tag is built. `build` is `cmake`, `meson`, `configure` or `make`, found from the files at the repository's root when not given. `options` are passed as `-D` definitions to CMake and Meson, as `--name=value` to `configure` and as variables to Make: `options = { ZSTD_LEGACY_SUPPORT = false }`. The library is built static and position-independent, installed into its own prefix in the cache, and reused for the same commit, options and target. Its headers are what `import c` reads; its static libraries are linked, all of them or those `libs` names, with the system libraries its pkg-config files ask for. Git submodules are not fetched yet.
 - **C libraries from source archives.** `url` names a `.tar.gz`, `.tgz` or `.tar` archive over HTTPS, `sha256` the checksum it must have: `lua = { url = "https://www.lua.org/ftp/lua-5.4.7.tar.gz", sha256 = "9fbf5e28...", build = "make" }`. The checksum is written to the lock file, so a changed archive fails the build even when the manifest gives none. A single directory at the top of the archive is left out, and the sources are built as a Git repository's are.
 - **C libraries from vcpkg and Conan.** `vcpkg = "port"` installs the port in manifest mode, with its `features`, at least `version` when given, for the machine's static triplet (`x64-linux`, `arm64-osx`, `x64-windows-static-md`, ...). The registry's commit is the baseline written to the lock file; `VCPKG_ROOT` chooses a vcpkg already installed, and otherwise `dovy` clones and bootstraps its own in `~/.dovy/tools/vcpkg`. `conan = "name/version"` installs the reference and its graph, static and in release, with `options` given to the package (`-o name/*:key=value`), in a Conan home of `dovy`'s own (`~/.dovy/cache/conan`); the lock file lists every reference of the graph with its recipe revision, and later builds install exactly those. Conan is the machine's Conan 2, or one that `dovy` installs with Python's `venv`. Both download sources and binaries, so they run with network access, outside the build sandbox.
-- **Private sources.** Private Python indexes, Maven repositories, vcpkg and Conan registries and npm registries take credentials the same way as Git: the system's credential store, or a token per host in `~/.dovy/config.toml` or the environment. Tokens never reach the lock file.
+- **Private sources.** Private Python indexes, Cargo registries, Maven repositories, vcpkg and Conan registries and npm registries take credentials the same way as Git: the system's credential store, or a token per host in `~/.dovy/config.toml` or the environment. Tokens never reach the lock file.
 
 ### Locking
 
@@ -383,6 +399,13 @@ artifacts = [
 ]
 
 [[foreign]]
+kind     = "rust"
+name     = "serde_json"
+source   = "registry+https://github.com/rust-lang/crates.io-index"
+version  = "1.0.133"
+sha256   = "c7fce..."
+
+[[foreign]]
 kind     = "java"
 name     = "org.apache.pdfbox:pdfbox"
 version  = "3.0.3"
@@ -397,7 +420,7 @@ baseline = "c82f74667287d3dc386bce81e44964370c91a289"
 sha256   = "e2c7a..."                                # the port's source archive
 ```
 
-A checksum mismatch fails the build, as for Dovy packages. `dovy fetch`, `dovy vendor` and `--offline` cover foreign artifacts too: `vendor/` then holds wheels, jars, source archives and interpreters, everything except system libraries, which are checked but never copied.
+Every crate of the Cargo graph has its own entry, which `dovy` writes back into the bridge crate's `Cargo.lock` before each build, so Cargo builds exactly the locked graph. A checksum mismatch fails the build, as for Dovy packages. `dovy fetch`, `dovy vendor` and `--offline` cover foreign artifacts too: `vendor/` then holds wheels, jars, source archives and interpreters, everything except system libraries, which are checked but never copied.
 
 ### Targets and cross-compilation
 
@@ -420,7 +443,7 @@ Each foreign dependency is resolved for every target the build asks for, and the
 - Fetching and resolving foreign dependencies never runs their code.
 - Building C, C++ and Rust sources, and Python source distributions where allowed, runs their build systems. They run with no network access and may write only to their build directory, using the operating system's sandbox where it has one (namespaces on Linux, the sandbox on macOS, job objects and AppContainer on Windows).
 - `dovy audit` checks foreign packages against their ecosystems' advisory databases as well, and lists every foreign dependency with its source and licence.
-- Status: system C libraries and C libraries from Git and source archives (CMake, Meson, `configure`, Make), vcpkg and Conan are implemented, locked as `[[foreign]]` entries and moved by `dovy update`, for the machine's own target and for every other native target ([23.4](23-targets-and-execution.md#234-cross-compilation)): CMake gets the target's compiler, system and sysroot, Meson a cross file, `configure` scripts `--host`, Make builds the target's `CC` and `AR`, vcpkg a triplet of `dovy`'s own that chains to the target's LLVM toolchain, and Conan a host profile for the target. On Windows they build with MSVC: CMake and Meson builds and vcpkg, while `configure` and Make builds say they need a Unix toolchain. System libraries in a cross build come from the target's pkg-config files (the sysroot's, or Debian's multiarch folders). Builds from Git and archives have no network on Linux (a network namespace, where the kernel allows one) and on macOS (`sandbox-exec`, which also limits writes). Python packages: `[python] version = "3.13"` pins a relocatable CPython, python-build-standalone's `install_only` build of the newest patch of that version (or the exact one, `"3.13.1"`), which `dovy` downloads into its cache (`~/.dovy/cache/python`), unpacks, and records in `dovy.lock` as a `[[foreign]]` entry of kind `interpreter` with one archive and its hash per target; `DOVY_PYTHON_SOURCE` names another place with the same files, a `file://` directory included. It runs pip, it is linked into programs that use Python, which find it through `PYTHONHOME` (set at start-up unless already set), and a release build ships it in `lib/cpython` next to the executable, without its headers and tests, so the machine it runs on needs no Python. `"system"` uses the installed interpreter as it is. `[python-dependencies]` is installed by the interpreter's pip into a private environment of the project, `target/python/<version>`: wheels only unless `allow-source = true`, with an `index` per package (a `file://` index is a directory of wheels). Each package installed, its dependencies included, is pinned in `dovy.lock` as a `[[foreign]]` entry of kind `python` with its version and hash. A changed manifest or `dovy update` resolves again, and otherwise the environment is installed from the lock with `--require-hashes`. The program finds the environment at start-up, and a release build copies it to `lib/python` next to the executable. Each package is locked with one wheel per target (`artifacts = [...]`, with its file and hash): the machine's own target always, and another the first time a build or `dovy fetch --target <name>` asks for it. pip resolves each target with its platform tags (manylinux 2.17 to 2.28, musllinux 1.1 and 1.2, macOS 11 and older, `win_amd64`, `win_arm64`, pure-Python wheels only on `wasm32-wasi`) and its environment markers, so a package that only Windows needs is locked for Windows only. A package with no wheel for a target stops the build with the table of *Clear failure*, and `targets = [...]` on a Python dependency restricts it to some targets. Another target's packages are installed into `target/python/<version>-<target>/site`, and its release build ships them. `dovy audit` and the Java, Rust and JavaScript dependencies are not implemented yet.
+- Status: system C libraries and C libraries from Git and source archives (CMake, Meson, `configure`, Make), vcpkg and Conan are implemented, locked as `[[foreign]]` entries and moved by `dovy update`, for the machine's own target and for every other native target ([23.4](23-targets-and-execution.md#234-cross-compilation)): CMake gets the target's compiler, system and sysroot, Meson a cross file, `configure` scripts `--host`, Make builds the target's `CC` and `AR`, vcpkg a triplet of `dovy`'s own that chains to the target's LLVM toolchain, and Conan a host profile for the target. On Windows they build with MSVC: CMake and Meson builds and vcpkg, while `configure` and Make builds say they need a Unix toolchain. System libraries in a cross build come from the target's pkg-config files (the sysroot's, or Debian's multiarch folders). Builds from Git and archives have no network on Linux (a network namespace, where the kernel allows one) and on macOS (`sandbox-exec`, which also limits writes). Python packages: `[python] version = "3.13"` pins a relocatable CPython, python-build-standalone's `install_only` build of the newest patch of that version (or the exact one, `"3.13.1"`), which `dovy` downloads into its cache (`~/.dovy/cache/python`), unpacks, and records in `dovy.lock` as a `[[foreign]]` entry of kind `interpreter` with one archive and its hash per target; `DOVY_PYTHON_SOURCE` names another place with the same files, a `file://` directory included. It runs pip, it is linked into programs that use Python, which find it through `PYTHONHOME` (set at start-up unless already set), and a release build ships it in `lib/cpython` next to the executable, without its headers and tests, so the machine it runs on needs no Python. `"system"` uses the installed interpreter as it is. `[python-dependencies]` is installed by the interpreter's pip into a private environment of the project, `target/python/<version>`: wheels only unless `allow-source = true`, with an `index` per package (a `file://` index is a directory of wheels). Each package installed, its dependencies included, is pinned in `dovy.lock` as a `[[foreign]]` entry of kind `python` with its version and hash. A changed manifest or `dovy update` resolves again, and otherwise the environment is installed from the lock with `--require-hashes`. The program finds the environment at start-up, and a release build copies it to `lib/python` next to the executable. Each package is locked with one wheel per target (`artifacts = [...]`, with its file and hash): the machine's own target always, and another the first time a build or `dovy fetch --target <name>` asks for it. pip resolves each target with its platform tags (manylinux 2.17 to 2.28, musllinux 1.1 and 1.2, macOS 11 and older, `win_amd64`, `win_arm64`, pure-Python wheels only on `wasm32-wasi`) and its environment markers, so a package that only Windows needs is locked for Windows only. A package with no wheel for a target stops the build with the table of *Clear failure*, and `targets = [...]` on a Python dependency restricts it to some targets. Another target's packages are installed into `target/python/<version>-<target>/site`, and its release build ships them. `dovy audit` and the Java, Rust and JavaScript dependencies are not implemented yet, nor are `dovy add --<kind>`, uv as the Python installer, and `native` replacements (15.10).
 
 
 ---

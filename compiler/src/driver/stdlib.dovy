@@ -23,6 +23,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("collections", "collections/deque.dovy"),
     StdFile("collections", "collections/keys.dovy"),
     StdFile("collections", "collections/linked.dovy"),
+    StdFile("collections", "collections/pool.dovy"),
     StdFile("collections", "collections/multi.dovy"),
     StdFile("collections", "collections/persistent.dovy"),
     StdFile("collections", "collections/priority.dovy"),

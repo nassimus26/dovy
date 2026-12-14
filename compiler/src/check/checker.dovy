@@ -11,7 +11,7 @@
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, TypeTable, TypeNames, TraitRef, Bind, primitive, paramType, adtType, intSigned, ERROR, UNIT, NEVER, BOOL, CHAR, STR, INT, FLOAT, NULL, F16, BF16, F32}
 import hir.{Program, FuncDef, FieldDef, Param, FuncKind, AdtKind, Collected, FuncSource, ItemRef, MemberRef, Vis, visOf, initializer}
-import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_FIELD_GETTER, SOURCE_PARENT_INIT, SOURCE_SCRIPT, SOURCE_TEST}
+import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_FIELD_GETTER, SOURCE_PARENT_INIT, SOURCE_SCRIPT, SOURCE_TEST, SOURCE_SETTER, SOURCE_LAZY_FIELD}
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION, ITEM_ALIAS}
 import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VARIANT, MEMBER_STATIC_GETTER}
 
@@ -310,9 +310,24 @@ pub class Checker(pub cx: Collected) {
     // `comptime for`, `comptime if`, or a type parameter used as a value.
     internal fun reflects(tree: Tree, decl: Int, params: List<String>): Bool {
         var at = decl + 1
+        // `T` in a call `T.name(...)` other than a reflection call: a
+        // static function of a bound of `T` (chapter 5.2).
+        var skip: List<Int> = []
         while at < tree.afters[decl] {
             if not tree.isToken(at) {
                 let k = tree.kinds[at]
+                if k == Kind.CALL_EXPR {
+                    let field = tree.firstNode(at)
+                    let base = if field >= 0 and tree.kinds[field] == Kind.FIELD_EXPR then tree.firstNode(field) else -1
+                    let nameN = if base >= 0 then tree.child(field, Kind.NAME_REF) else -1
+                    if base >= 0 and tree.kinds[base] == Kind.PATH_EXPR and nameN >= 0 and not ["annotation", "implements"].contains(tree.textOf(nameN)) {
+                        skip.add(base)
+                    }
+                }
+                if skip.contains(at) {
+                    at += 1
+                    continue
+                }
                 if k == Kind.COMPTIME_EXPR {
                     for c in tree.nodes(at) {
                         if tree.kinds[c] == Kind.FOR_STMT or tree.kinds[c] == Kind.IF_EXPR {
@@ -823,6 +838,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var inExtension: Bool = false
     internal var mutates: Bool = false
     internal var inCtor: Bool = false
+    // In the guard of a stored field (chapter 4.4): the field, which
+    // `field` names and which is written here without the guard; or -1.
+    internal var guard: Int = -1
     // The result `return` checks against; null while inferring.
     internal var ret: Type? = null
     internal var body: Body = Body()
@@ -1136,7 +1154,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             selfAdt = def.owner
         } else if kind == FuncKind.Member {
             selfTrait = def.owner
-            isMethod = true
+            isMethod = not program.traits[def.owner].members[def.index].isStatic
         } else if kind == FuncKind.Extension or kind == FuncKind.Getter {
             inExtension = true
             isMethod = true
@@ -1194,6 +1212,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             lazyGetter(source.node)
         } else if source.kind == SOURCE_CTOR {
             ctorBody(source.node, false)
+        } else if source.kind == SOURCE_SETTER {
+            guard = ck.cx.setterGuard(func)
+            self.setterBody(source.node)
+        } else if source.kind == SOURCE_LAZY_FIELD {
+            self.lazyFieldBody(source.node, ck.cx.lazySlot(func))
         } else if source.kind == SOURCE_PARENT_INIT {
             ctorBody(source.node, true)
         } else if source.kind == SOURCE_TEST {
@@ -1426,8 +1449,18 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             for m in tree.nodes(b) {
                 if tree.kinds[m] == Kind.BODY_FIELD {
                     let name = nameOf(m) ?? continue
+                    let mods = tree.child(m, Kind.MODIFIERS)
+                    let lazy = mods >= 0 and tree.token(mods, Kind.LAZY_KW) >= 0
+                    let stored = if lazy then "$name\$lazy" else name
                     let fields = program.adts[adt].fields
-                    if next >= fields.count or fields[next].name != name {
+                    if next >= fields.count or fields[next].name != stored {
+                        continue
+                    }
+                    if lazy {
+                        let l = self.lazySlot(adt, next, name, start, end)
+                        stmts.add(Stmt(S_LET, l, body.exprs.count - 1, -1))
+                        fieldLocals.add(l)
+                        next += 1
                         continue
                     }
                     let declared = fields[next].ty
@@ -1463,10 +1496,285 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         nw.a = target
         nw.items = fields
         let newId = body.exprs.count - 1
+        let guards: List<(Int, Int)> = if parts then [] else self.guards(st)
+        if guards.count == 0 {
+            let blk = alloc(E_BLOCK, st, start, end)
+            blk.stmts = stmts
+            blk.a = newId
+            body.root = body.exprs.count - 1
+            return
+        }
+        // Each guard runs on the value the constructor stored (4.4).
+        let made = temp(st)
+        stmts.add(Stmt(S_LET, made, newId, -1))
+        for g in guards {
+            let index = g.0
+            let base = localExpr(made, start, end)
+            let ft = fieldTy(adt, index) ?? ERROR
+            let fe = alloc(E_FIELD, ft, start, end)
+            fe.a = base
+            fe.b = index
+            let value = body.exprs.count - 1
+            let recv = localExpr(made, start, end)
+            stmts.add(exprStmt(self.setterCall(g.1, recv, value, start, end)))
+        }
+        let tail = localExpr(made, start, end)
         let blk = alloc(E_BLOCK, st, start, end)
         blk.stmts = stmts
-        blk.a = newId
+        blk.a = tail
         body.root = body.exprs.count - 1
+    }
+
+    // The guards of the fields of a class type, its superclasses'
+    // included (chapter 4.4): each field guarded, with its guard, in
+    // field order.
+    internal fun guards(t: Type): List<(Int, Int)> {
+        var out: List<(Int, Int)> = []
+        var at = types.adtOf(t)
+        while at >= 0 {
+            var i = 0
+            for f in program.adts[at].fields {
+                var seen = false
+                for o in out {
+                    if o.0 == i {
+                        seen = true
+                    }
+                }
+                let g = ck.cx.setterOf(at, f.name)
+                if not seen and g >= 0 and ck.cx.setterGuard(g) == i {
+                    out.add((i, g))
+                }
+                i += 1
+            }
+            let parent = program.adts[at].parent
+            at = if parent != null then types.adtOf(parent) else -1
+        }
+        return out.sortedBy { o -> o.0 }
+    }
+
+    // The setter that an assignment to `target` calls instead of storing
+    // (chapter 4.4): a property's, or a stored field's guard, except in
+    // that guard, where the field of `self` is written directly; or -1.
+    internal fun setterOf(target: Int): Int {
+        let e = body.exprs[target]
+        if e.kind == E_CALL and e.b >= 0 and e.a >= 0 {
+            let fd = program.funcs[e.a]
+            if fd.kind != FuncKind.Method and fd.kind != FuncKind.MutMethod {
+                return -1
+            }
+            let pieces = fd.name.split(".")
+            let name = pieces[pieces.count - 1]
+            let m = ck.cx.member(fd.owner, name) ?? return -1
+            if m.kind != MEMBER_GETTER or m.id != e.a {
+                return -1
+            }
+            return ck.cx.setterOf(fd.owner, name)
+        }
+        if e.kind == E_FIELD {
+            var at = types.adtOf(ty(e.a))
+            if at < 0 or program.adts[at].kind != AdtKind.Class {
+                return -1
+            }
+            let base = body.exprs[e.a]
+            if guard == e.b and base.kind == E_LOCAL and base.a == selfLocal {
+                return -1
+            }
+            if e.b >= program.adts[at].fields.count {
+                return -1
+            }
+            let name = program.adts[at].fields[e.b].name
+            while true {
+                let g = ck.cx.setterOf(at, name)
+                if g >= 0 {
+                    return if ck.cx.setterGuard(g) == e.b then g else -1
+                }
+                let parent = program.adts[at].parent ?? return -1
+                at = types.adtOf(parent)
+                if at < 0 {
+                    return -1
+                }
+            }
+        }
+        return -1
+    }
+
+    // `recv.name$set(value)`: the setter `f` called on `recv`, which may
+    // be an instance of a subclass of its type.
+    internal fun setterCall(f: Int, recv: Int, value: Int, start: Int, end: Int): Int {
+        let owner = program.funcs[f].owner
+        let rt = ty(recv)
+        let up = if types.adtOf(rt) == owner then rt else ancestor(rt, owner)
+        let targs: List<Type> = if up != null then types.argsOf(up) else []
+        let r = self.receiverFor(f, recv)
+        let c = alloc(E_CALL, UNIT, start, end)
+        c.a = f
+        c.b = r
+        c.items = [value]
+        c.places = [0]
+        c.tys = targs
+        return body.exprs.count - 1
+    }
+
+    // `target op rhs` where `target` has the setter `f`: `recv.x = v` is
+    // `recv.x$set(v)`, and `recv.x op= v` reads the target once more on a
+    // temporary holding `recv`, `{ tmp = recv; var cur = tmp.x; cur op= v;
+    // tmp.x$set(cur) }`.
+    internal fun setThrough(target: Int, f: Int, op: Int, rhs: Int): Stmt? {
+        let ok = if body.exprs[target].kind == E_FIELD then checkAssignable(target) else true
+        if rhs < 0 {
+            return null
+        }
+        let t = ty(target)
+        let start = body.exprs[target].start
+        let end = body.exprs[target].end
+        let te = body.exprs[target]
+        let recv = if te.kind == E_CALL then te.b else te.a
+        let opKind = tree.kinds[op]
+        if opKind == Kind.EQ {
+            let value = expr(rhs, want(t))
+            if not ok {
+                return null
+            }
+            return exprStmt(self.setterCall(f, recv, value, start, end))
+        }
+        if opKind == Kind.QUESTION2_EQ {
+            self.notYet(tree.starts[op], "`??=` on a property with a setter")
+            return null
+        }
+        if not ok {
+            return null
+        }
+        let rt = ty(recv)
+        let tmp = temp(rt)
+        var stmts: List<Stmt> = [Stmt(S_LET, tmp, recv, -1)]
+        let base = localExpr(tmp, start, end)
+        if te.kind == E_CALL {
+            let c = alloc(E_CALL, t, start, end)
+            c.a = te.a
+            c.b = base
+            c.tys = te.tys
+        } else {
+            let fe = alloc(E_FIELD, t, start, end)
+            fe.a = base
+            fe.b = te.b
+        }
+        let read = body.exprs.count - 1
+        let cur = temp(t)
+        body.locals[cur].mutable = true
+        stmts.add(Stmt(S_LET, cur, read, -1))
+        let curE = localExpr(cur, start, end)
+        let st = self.assignTo(curE, op, rhs) ?? return null
+        stmts.add(st)
+        let value = localExpr(cur, start, end)
+        let r = localExpr(tmp, start, end)
+        stmts.add(exprStmt(self.setterCall(f, r, value, start, end)))
+        let blk = alloc(E_BLOCK, UNIT, start, end)
+        blk.stmts = stmts
+        return exprStmt(body.exprs.count - 1)
+    }
+
+    // A setter's body (chapter 4.4): its one parameter, then its block.
+    internal fun setterBody(decl: Int) {
+        for p in def.params {
+            body.params.add(addLocal(p.name, p.ty, false, false))
+        }
+        let blk = tree.child(decl, Kind.BLOCK)
+        if blk < 0 {
+            return
+        }
+        body.root = block(blk, DISCARD)
+    }
+
+    // The hidden field of `lazy let name` (chapter 4.1), a `List<T>`: the
+    // constructor's local filling it with `[]`, made after its value,
+    // the last expression.
+    internal fun lazySlot(adt: Int, index: Int, name: String, start: Int, end: Int): Int {
+        var slot = program.adts[adt].fields[index].ty
+        let m = ck.cx.member(adt, name)
+        if slot.kind == TypeKind.Error and m != null and m.kind == MEMBER_GETTER {
+            let t = self.retOf(m.id, start) ?? ERROR
+            let list = preludeAdt("List")
+            if t.kind != TypeKind.Error and list >= 0 {
+                slot = types.app(list, [t])
+                let old = program.adts[adt].fields[index]
+                program.adts[adt].fields[index] = FieldDef(old.name, slot, old.mutable, old.isWeak)
+            }
+        }
+        alloc(E_LIST_LIT, slot, start, end)
+        return addLocal("$name\$lazy", slot, true, false)
+    }
+
+    // The getter of `lazy let name = init` (chapter 4.1): `{ if
+    // self.name$lazy.isEmpty { self.name$lazy = [init] };
+    // self.name$lazy[0] }`.
+    internal fun lazyFieldBody(decl: Int, field: Int) {
+        let init = initializer(tree, decl)
+        if init < 0 {
+            return
+        }
+        let value = if ret != null then expr(init, want(ret ?? ERROR)) else expr(init, INFER)
+        finishInferred(value)
+        let t = def.ret
+        let list = preludeAdt("List")
+        if selfAdt < 0 or selfLocal < 0 or list < 0 {
+            return
+        }
+        if t.kind == TypeKind.Error {
+            body.root = value
+            return
+        }
+        let slot = types.app(list, [t])
+        let old = program.adts[selfAdt].fields[field]
+        program.adts[selfAdt].fields[field] = FieldDef(old.name, slot, old.mutable, old.isWeak)
+        let isEmpty = ck.cx.member(list, "isEmpty") ?? return
+        let get = ck.cx.member(list, "get") ?? return
+        if isEmpty.kind != MEMBER_GETTER or get.kind != MEMBER_METHOD {
+            return
+        }
+        let n = tree.child(decl, Kind.NAME)
+        let start = if n >= 0 then tree.starts[n] else tree.starts[decl]
+        let end = if n >= 0 then tree.ends[n] else tree.ends[decl]
+        let r1 = self.lazySlotRead(field, slot, start, end)
+        let cond = alloc(E_CALL, BOOL, start, end)
+        cond.a = isEmpty.id
+        cond.b = r1
+        cond.tys = [t]
+        let condId = body.exprs.count - 1
+        let target = self.lazySlotRead(field, slot, start, end)
+        let made = alloc(E_LIST_LIT, slot, start, end)
+        made.items = [value]
+        let madeId = body.exprs.count - 1
+        let thenE = alloc(E_BLOCK, UNIT, start, end)
+        thenE.stmts = [Stmt(S_ASSIGN, target, madeId, -1)]
+        let thenId = body.exprs.count - 1
+        let fill = alloc(E_IF, UNIT, start, end)
+        fill.a = condId
+        fill.b = thenId
+        let fillId = body.exprs.count - 1
+        let r3 = self.lazySlotRead(field, slot, start, end)
+        let zero = alloc(E_LIT, INT, start, end)
+        zero.lit = Lit(L_INT, 0, "")
+        let zeroId = body.exprs.count - 1
+        let first = alloc(E_CALL, t, start, end)
+        first.a = get.id
+        first.b = r3
+        first.items = [zeroId]
+        first.places = [0]
+        first.tys = [t]
+        let firstId = body.exprs.count - 1
+        let root = alloc(E_BLOCK, t, start, end)
+        root.stmts = [exprStmt(fillId)]
+        root.a = firstId
+        body.root = body.exprs.count - 1
+    }
+
+    // `self.name$lazy`, the hidden field of a `lazy let` field.
+    internal fun lazySlotRead(field: Int, slot: Type, start: Int, end: Int): Int {
+        let base = localExpr(selfLocal, start, end)
+        let e = alloc(E_FIELD, slot, start, end)
+        e.a = base
+        e.b = field
+        return body.exprs.count - 1
     }
 
     // The superclass's part of a constructor: its arguments, checked with
@@ -1899,6 +2207,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     // `target op rhs` for an assignment operator, `target` checked.
     internal fun assignTo(target: Int, op: Int, rhs: Int): Stmt? {
+        let setter = self.setterOf(target)
+        if setter >= 0 {
+            return self.setThrough(target, setter, op, rhs)
+        }
         let targetTy = ty(target)
         let ok = checkAssignable(target)
         if rhs < 0 {
@@ -2704,7 +3016,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             for b in program.params[p].bounds {
                 for m in program.traits[b.id].members {
                     if m.name == name {
-                        return MemberRef(if m.getter then MEMBER_GETTER else MEMBER_METHOD, m.func)
+                        let kind = if m.getter then MEMBER_GETTER else if m.isStatic then MEMBER_STATIC else MEMBER_METHOD
+                        return MemberRef(kind, m.func)
                     }
                 }
             }
@@ -2742,6 +3055,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 i -= 1
             }
             return e
+        }
+        if name == "field" and guard >= 0 and selfLocal >= 0 and selfAdt >= 0 {
+            let base = localExpr(selfLocal, start, end)
+            let t = fieldTy(selfAdt, guard) ?? ERROR
+            let e = alloc(E_FIELD, t, start, end)
+            e.a = base
+            e.b = guard
+            return body.exprs.count - 1
         }
         let m = member(name)
         if m != null {
@@ -5021,6 +5342,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     return finishCall(m.id, recv, args, start, end, expect)
                 }
                 if m.kind == MEMBER_STATIC {
+                    let on = if selfTrait >= 0 then paramType(program.traits[selfTrait].selfParam) else if selfAdt >= 0 then selfTy(selfAdt) else ERROR
+                    typeTargs = self.staticTargs(m.id, on)
                     return finishCall(m.id, -1, args, start, end, expect)
                 }
                 if m.kind == MEMBER_VARIANT {
@@ -5511,6 +5834,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if bk == Kind.PATH_EXPR and tree.textOf(base) == "String" and name == "fromC" and lookupLocal("String") < 0 {
             return self.textFromC(args, start, end)
         }
+        let tp = self.typeParamBase(base)
+        if tp >= 0 {
+            return self.paramStaticCall(tp, name, nameAt, args, start, end, expect)
+        }
         let adt = staticBase(base)
         if adt >= 0 and bk == Kind.PATH_EXPR {
             itemHere(program.adts[adt].name, tree.starts[base])
@@ -5522,6 +5849,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             if m.kind == MEMBER_STATIC {
                 checkVis(adt, name, nameAt)
+                typeTargs = self.staticTargs(m.id, selfTy(adt))
                 return finishCall(m.id, -1, args, start, end, expect)
             }
             if m.kind == MEMBER_VARIANT {
@@ -5629,6 +5957,72 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal fun unknownDynMember(t: Type, name: String, at: Int) {
         let d = types.dynOf(t) ?? return
         error(at, "`${program.traits[d.id].name}` has no member `$name`")
+    }
+
+    // Whether `f` is a trait's `static fun` (chapter 5.2).
+    internal fun isStaticMember(f: Int): Bool {
+        let fd = program.funcs[f]
+        if fd.kind != FuncKind.Member {
+            return false
+        }
+        let ms = program.traits[fd.owner].members
+        return fd.index < ms.count and ms[fd.index].isStatic
+    }
+
+    // The type arguments of a call of a trait's static function `f` on
+    // the type `on`: the trait's arguments for `on`, then `on` as `Self`;
+    // null for a function of a type.
+    internal fun staticTargs(f: Int, on: Type): List<Type>? {
+        let fd = program.funcs[f]
+        if fd.kind != FuncKind.Member {
+            return null
+        }
+        var targs: List<Type> = []
+        for a in self.traitArgs(on, fd.owner) ?? [] {
+            targs.add(a)
+        }
+        targs.add(on)
+        return targs
+    }
+
+    // The type parameter (or a trait's `Self`) that `base` names, for
+    // `T.parse(s)`; -1 if none.
+    internal fun typeParamBase(base: Int): Int {
+        if tree.kinds[base] != Kind.PATH_EXPR {
+            return -1
+        }
+        let name = tree.textOf(base).trim()
+        if lookupLocal(name) >= 0 or member(name) != null {
+            return -1
+        }
+        if name == "Self" and selfTrait >= 0 {
+            return program.traits[selfTrait].selfParam
+        }
+        var g = scope.count - 1
+        while g >= 0 {
+            let p = scope[g]
+            if program.params[p].name == name and not program.params[p].size {
+                return p
+            }
+            g -= 1
+        }
+        return -1
+    }
+
+    // `T.name(args)` on a type parameter: a static function of one of
+    // its bounds (chapter 5.2).
+    internal fun paramStaticCall(p: Int, name: String, nameAt: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
+        let f = boundMember(p, name)
+        if f < 0 {
+            error(nameAt, "`${program.params[p].name}` has no member `$name`")
+            return errorExpr(start, end)
+        }
+        if boundGetter or not isStaticMember(f) {
+            error(nameAt, "`$name` belongs to each `${program.params[p].name}`, not to the type")
+            return errorExpr(start, end)
+        }
+        typeTargs = staticTargs(f, paramType(p))
+        return finishCall(f, -1, args, start, end, expect)
     }
 
     internal fun boundMember(p: Int, name: String): Int {
@@ -5937,6 +6331,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             if boundGetter {
                 error(nameAt, "`$name` is a property")
+                return errorExpr(start, end)
+            }
+            if self.isStaticMember(f2) {
+                error(nameAt, "`$name` is a static function, called on the type")
                 return errorExpr(start, end)
             }
             if program.traits[program.funcs[f2].owner].members[program.funcs[f2].index].mutates {
@@ -6268,6 +6666,19 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         typeTargs = null
         if tt != null and fd.kind == FuncKind.Static {
             let outer = program.adts[fd.owner].generics
+            var i = 0
+            while i < outer.count and i < tt.count {
+                inf.set(outer[i], tt[i])
+                i += 1
+            }
+        } else if tt != null and fd.kind == FuncKind.Member {
+            // A trait's static function: the trait's arguments, then `Self`.
+            let t = program.traits[fd.owner]
+            var outer: List<Int> = []
+            for g in t.generics {
+                outer.add(g)
+            }
+            outer.add(t.selfParam)
             var i = 0
             while i < outer.count and i < tt.count {
                 inf.set(outer[i], tt[i])

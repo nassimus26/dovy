@@ -77,6 +77,9 @@ internal const STATIC: Int = 3
 internal const VARIANT: Int = 4
 internal const STATIC_GETTER: Int = 5
 
+// The kind of a trait's default member, as a member of a type that takes it.
+internal fun defaultKind(m: TraitMember): Int = if m.getter then GETTER else if m.isStatic then STATIC else METHOD
+
 // What an enum can be backed by, besides C's integer types.
 const BACKING_TYPES: List<String> = ["Int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "String"]
 const C_INTEGERS: List<String> = ["Char", "SChar", "UChar", "Short", "UShort", "Int", "UInt", "Long", "ULong", "LongLong", "ULongLong", "Size", "SSize", "IntPtr", "UIntPtr", "PtrDiff"]
@@ -128,6 +131,15 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // Where each function the program writes is declared; the ones the
     // compiler wrote have none.
     internal var funcSpots: Map<Int, Spot> = [:]
+    // Setters (chapter 4.4): where each is declared, the field it guards
+    // (-1 for a property's), and each type's by the name they set.
+    internal var setterSpots: Map<Int, Spot> = [:]
+    internal var setterGuards: Map<Int, Int> = [:]
+    internal var setters: Map<Int, Map<String, Int>> = [:]
+    // The getter of each `lazy let` field of a class (chapter 4.1): where
+    // it is declared, and its hidden field.
+    internal var lazyFieldSpots: Map<Int, Spot> = [:]
+    internal var lazyFieldSlots: Map<Int, Int> = [:]
     // The length of each file as written: what lies after it was
     // generated.
     internal var written: List<Int> = []
@@ -1267,7 +1279,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             var missing: List<String> = []
             for member in program.traits[tr.id].members {
                 let mine = names[member.name]
-                if mine != null and mine.kind == METHOD and not member.getter {
+                if mine != null and mine.kind == STATIC and member.isStatic {
+                    funcs.add(mine.id)
+                    continue
+                }
+                if mine != null and mine.kind == METHOD and not member.getter and not member.isStatic {
                     let f = program.funcs[mine.id]
                     let theirs = program.funcs[member.func]
                     if not f.known and theirs.known {
@@ -1280,7 +1296,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 if member.required {
                     missing.add("`${member.name}`")
                 } else if mine == null {
-                    names[member.name] = Member(if member.getter then GETTER else METHOD, member.func)
+                    names[member.name] = Member(defaultKind(member), member.func)
                 }
                 funcs.add(member.func)
             }
@@ -1546,10 +1562,13 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 let name = mt.textOf(at)
                 let modifiers = mt.child(m, Kind.MODIFIERS)
                 var mutates = false
+                var isStatic = false
                 if modifiers >= 0 {
                     mutates = mt.token(modifiers, Kind.MUT_KW) >= 0
+                    isStatic = what == Kind.FUN_DECL and mt.token(modifiers, Kind.STATIC_KW) >= 0
                     let allowed = if what == Kind.FUN_DECL then Kind.MUT_KW else Kind.OVERRIDE_KW
-                    if hasOtherToken2(mt, modifiers, Kind.OVERRIDE_KW, allowed) {
+                    let alsoAllowed = if what == Kind.FUN_DECL then Kind.STATIC_KW else Kind.OVERRIDE_KW
+                    if hasOtherToken3(mt, modifiers, Kind.OVERRIDE_KW, allowed, alsoAllowed) {
                         continue
                     }
                 }
@@ -1576,7 +1595,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 self.note(file, mt, m, ON_FUNC, func, 0, if what == Kind.PROPERTY then "Property" else "Function")
                 program.funcs[func].owner = id
                 program.funcs[func].index = members.count
-                members.add(TraitMember(name, func, mt.child(m, Kind.FUN_BODY) < 0, what == Kind.PROPERTY, mutates))
+                if isStatic and mutates {
+                    problem(file, mt, at, "a static function has no `self` to change; remove `mut`")
+                }
+                members.add(TraitMember(name, func, mt.child(m, Kind.FUN_BODY) < 0, what == Kind.PROPERTY, mutates, isStatic))
         }
         def.members = members
         scope = []
@@ -1986,10 +2008,16 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     }
                     let name = tree.textOf(at)
                     let mods = tree.child(m, Kind.MODIFIERS)
-                    if mods >= 0 and hasOtherToken(tree, mods, Kind.WEAK_KW) {
+                    if mods >= 0 and hasOtherToken2(tree, mods, Kind.WEAK_KW, Kind.LAZY_KW) {
                         continue
                     }
                     if taken(names, file, tree, at, name, def.name) {
+                        continue
+                    }
+                    if mods >= 0 and tree.token(mods, Kind.LAZY_KW) >= 0 {
+                        let getter = self.lazyField(file, tree, m, id, def.name, name, at, tree.token(mods, Kind.WEAK_KW) >= 0, &fields)
+                        restrict(&vis, name, tree, m)
+                        names[name] = Member(GETTER, getter)
                         continue
                     }
                     let written = writtenType(tree, m)
@@ -2001,6 +2029,14 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     self.note(file, tree, m, ON_FIELD, id, fields.count, "Field")
                     names[name] = Member(FIELD, fields.count)
                     fields.add(FieldDef(name, ty, tree.token(m, Kind.VAR_KW) >= 0, isWeak))
+                }
+            }
+        }
+        // Setters last: they find the property or field they set.
+        if body >= 0 {
+            for m in tree.nodes(body) {
+                if tree.kinds[m] == Kind.SETTER {
+                    self.setter(file, tree, m, id, kind, def.name, names, fields)
                 }
             }
         }
@@ -2061,6 +2097,115 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             def.ctor = addFunc(ctor)
         }
         scope = []
+    }
+
+    // `lazy let name: T = init` in a class body (chapter 4.1): a hidden
+    // field `name$lazy`, a `List<T>` empty until the first read, and the
+    // getter `name` that fills it, whose number this gives.
+    fun lazyField(file: Int, tree: Tree, m: Int, id: Int, adtName: String, name: String, at: Int, isWeak: Bool, fields: inout List<FieldDef>): Int {
+        if isWeak {
+            problem(file, tree, at, "`$name` is `lazy`, so it cannot be `weak` too")
+        }
+        if tree.token(m, Kind.VAR_KW) >= 0 {
+            problem(file, tree, at, "a `lazy` field is computed once, so it is declared `lazy let $name`")
+        }
+        if initializer(tree, m) < 0 {
+            problem(file, tree, at, "the field `$name` needs an initial value")
+        }
+        let written = writtenType(tree, m)
+        var ret = ERROR
+        if written >= 0 {
+            ret = self.resolveType(file, tree, written, id)
+        } else {
+            let v = visOf(tree, m)
+            if v == Vis.Pub or v == Vis.PubRead {
+                problem(file, tree, at, "`$name` is `pub`, so it spells out its type")
+            }
+        }
+        // Its type, `List<T>`, is set when the getter is checked, as the
+        // prelude's `List` is not known yet.
+        let field = fields.count
+        fields.add(FieldDef("$name\$lazy", ERROR, true, false))
+        let def = FuncDef("$adtName.$name", FuncKind.Method, [], ret, scope)
+        def.owner = id
+        def.known = written >= 0
+        let getter = addFunc(def)
+        lazyFieldSpots[getter] = Spot(file, tree, m)
+        lazyFieldSlots[getter] = field
+        return getter
+    }
+
+    // `set name(v) { ... }` in a type body (chapter 4.4): the setter of
+    // the property `name`, or the guard of the stored field `name`, a
+    // method `Type.name$set` taking the new value.
+    fun setter(file: Int, tree: Tree, m: Int, id: Int, kind: AdtKind, adtName: String, names: Map<String, Member>, fields: List<FieldDef>) {
+        let at = tree.child(m, Kind.NAME)
+        if at < 0 {
+            return
+        }
+        let name = tree.textOf(at)
+        let mods = tree.child(m, Kind.MODIFIERS)
+        if mods >= 0 {
+            var t = tree.first(mods)
+            while t >= 0 {
+                if tree.isToken(t) and not isTrivia(tree.kinds[t]) {
+                    problem(file, tree, t, "`${tree.textOf(t)}` on a setter is not compiled yet")
+                    return
+                }
+                t = tree.next(t)
+            }
+        }
+        let list = tree.child(m, Kind.PARAM_LIST)
+        let param = if list >= 0 then tree.child(list, Kind.PARAM) else -1
+        let pname = if param >= 0 then tree.child(param, Kind.NAME) else -1
+        if pname < 0 {
+            return
+        }
+        if kind != AdtKind.Class {
+            problem(file, tree, at, "only a class has setters")
+            return
+        }
+        let member = names[name]
+        var ty = ERROR
+        var guard = -1
+        if member != null and member.kind == GETTER {
+            if not program.funcs[member.id].known {
+                problem(file, tree, at, "`$name` has a setter, so it spells out its type")
+                return
+            }
+            if lazyFieldSpots.containsKey(member.id) {
+                problem(file, tree, at, "`$name` is `lazy`, so it is computed once and never set")
+                return
+            }
+            ty = program.funcs[member.id].ret
+        } else if member != null and member.kind == FIELD {
+            let f = fields[member.id]
+            if not f.mutable {
+                problem(file, tree, at, "`$name` is not a `var` field, so nothing writes it after construction")
+                return
+            }
+            if f.ty.kind == TypeKind.Error {
+                problem(file, tree, at, "`$name` has a setter, so it spells out its type")
+                return
+            }
+            ty = f.ty
+            guard = member.id
+        } else {
+            problem(file, tree, at, "`$name` is not a field or a property of `$adtName`")
+            return
+        }
+        var own = setters[id] ?? [:]
+        if own.containsKey(name) {
+            problem(file, tree, at, "`$name` has two setters")
+            return
+        }
+        let def = FuncDef("$adtName.$name\$set", FuncKind.Method, [Param(tree.textOf(pname), ty, -1, false, false, false)], UNIT, scope)
+        def.owner = id
+        let f = addFunc(def)
+        setterSpots[f] = Spot(file, tree, m)
+        setterGuards[f] = guard
+        own[name] = f
+        setters[id] = own
     }
 
     // A member that is not public: how far it is seen.
@@ -2409,12 +2554,20 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         var next = 0
         var impliedAt: List<Int> = []
+        // A trait delegated to a part (5.5): the part's field and name,
+        // which the traits it extends are delegated to as well.
+        var impliedField: List<Int> = []
+        var impliedPart: List<String> = []
         while next < listed.count + implied.count {
             var tr = TraitRef(-1, [])
             var at = -1
+            var partField = -1
+            var partName = ""
             if next >= listed.count {
                 at = impliedAt[next - listed.count]
                 tr = implied[next - listed.count]
+                partField = impliedField[next - listed.count]
+                partName = impliedPart[next - listed.count]
                 next += 1
                 var has = false
                 for i in impls {
@@ -2442,8 +2595,24 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 }
                 let delegate = tree.child(parent, Kind.DELEGATE)
                 if delegate >= 0 {
-                    problem(file, tree, delegate, "delegation with `by` is not compiled yet")
-                    continue
+                    let e = tree.firstNode(delegate)
+                    if e < 0 or tree.kinds[e] != Kind.PATH_EXPR {
+                        problem(file, tree, delegate, "`by` names a field of the type that holds the part")
+                        continue
+                    }
+                    partName = tree.textOf(e).trim()
+                    let m = names[partName]
+                    if m == null or m.kind != FIELD {
+                        problem(file, tree, e, "`$partName` is not a field of `${def.name}`")
+                        continue
+                    }
+                    // The fields of a value are never `var`: they change
+                    // with the binding.
+                    if program.adts[id].fields[m.id].mutable and program.adts[id].kind == AdtKind.Class {
+                        problem(file, tree, e, "`$partName` is a `var`, and a part is never replaced")
+                        continue
+                    }
+                    partField = m.id
                 }
                 let fieldArgs = tree.child(parent, Kind.ARG_LIST)
                 if fieldArgs >= 0 {
@@ -2487,8 +2656,53 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             var funcs: List<Int> = []
             var missing: List<String> = []
             for member in t.members {
-                let what = if member.getter then "property" else "method"
                 let mine = own[member.name]
+                // A member forwarded to a part: replaced with `override`,
+                // and otherwise forwarded, a default or a requirement alike.
+                if partField >= 0 and not member.isStatic {
+                    var ownFunc = -1
+                    let isOwn = mine != null and ((mine.kind == METHOD and not member.getter) or (mine.kind == GETTER and member.getter))
+                    if mine != null and isOwn {
+                        ownFunc = mine.id
+                    }
+                    if isOwn {
+                        if not overrideNames.contains(member.name) {
+                            memberProblem(id, Member(METHOD, ownFunc), member.name, "`${member.name}` replaces the member `${t.name}` forwards to `$partName`")
+                        }
+                        replacedDefaults.add(member.name)
+                        let f = program.funcs[ownFunc]
+                        let theirs = program.funcs[member.func]
+                        if not f.known and theirs.known {
+                            f.ret = program.types.subst(theirs.ret, implBinds(me, tr, member.func, ownFunc))
+                            f.known = true
+                        }
+                        funcs.add(ownFunc)
+                        continue
+                    }
+                    if mine == null {
+                        if defaults.contains(member.name) {
+                            var k = 0
+                            while defaults[k] != member.name {
+                                k += 1
+                            }
+                            let a = tree.child(adt.node, Kind.NAME)
+                            problem(file, tree, if a >= 0 then a else adt.node, "both `${defaultFrom[k]}` and `${t.name}` give `${def.name}` a `${member.name}`")
+                            funcs.add(member.func)
+                            continue
+                        }
+                        let fw = self.forwarder(adt, tr, member, partName)
+                        if fw >= 0 {
+                            defaults.add(member.name)
+                            defaultFrom.add(t.name)
+                            names[member.name] = Member(if member.getter then GETTER else METHOD, fw)
+                            funcs.add(fw)
+                        } else {
+                            funcs.add(member.func)
+                        }
+                        continue
+                    }
+                }
+                let what = if member.getter then "property" else if member.isStatic then "static function" else "method"
                 if isOperator and not member.getter {
                     var chosen = -1
                     if mine != null and mine.kind == METHOD and takes(mine.id, rhs) {
@@ -2519,7 +2733,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 }
                 var imp = -1
                 if mine != null {
-                    if mine.kind == METHOD and not member.getter {
+                    if mine.kind == METHOD and not member.getter and not member.isStatic {
+                        imp = mine.id
+                    } else if mine.kind == STATIC and member.isStatic {
                         imp = mine.id
                     } else if mine.kind == GETTER and member.getter {
                         imp = mine.id
@@ -2571,7 +2787,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     } else {
                         defaults.add(member.name)
                         defaultFrom.add(t.name)
-                        names[member.name] = Member(if member.getter then GETTER else METHOD, member.func)
+                        names[member.name] = Member(defaultKind(member), member.func)
                     }
                     funcs.add(member.func)
                 }
@@ -2589,6 +2805,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 if not first {
                     implied.add(s)
                     impliedAt.add(at)
+                    impliedField.add(partField)
+                    impliedPart.add(partName)
                 }
                 first = false
             }
@@ -2600,6 +2818,54 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             all.add(i)
         }
         return all
+    }
+
+    // The method of the type `adt` that forwards the trait member
+    // `member` to the part `part` (5.5): its signature the member's for
+    // the type, its body written as text, `self.part.name(args)`; -1 if
+    // it cannot be forwarded.
+    fun forwarder(adt: AdtSyntax, tr: TraitRef, member: TraitMember, part: String): Int {
+        let id = adt.id
+        let tree = adt.tree
+        let a = tree.child(adt.node, Kind.NAME)
+        let at = if a >= 0 then a else adt.node
+        let t = program.traits[tr.id]
+        let mdef = program.funcs[member.func]
+        let mname = member.name
+        if mdef.generics.count > t.generics.count + 1 {
+            problem(adt.file, tree, at, "forwarding `$mname`, which has type parameters of its own is not compiled yet")
+            return -1
+        }
+        for p in mdef.params {
+            if p.isInout or p.isLazy or p.variadic or p.fallback >= 0 {
+                problem(adt.file, tree, at, "forwarding `$mname`, which has an `inout`, `lazy`, variadic or default parameter is not compiled yet")
+                return -1
+            }
+        }
+        let me = selfOf(id)
+        var binds: List<Bind> = []
+        var i = 0
+        while i < t.generics.count and i < tr.args.count {
+            binds.add(Bind(t.generics[i], tr.args[i]))
+            i += 1
+        }
+        binds.add(Bind(t.selfParam, me))
+        var params: List<Param> = []
+        var args: List<String> = []
+        for p in mdef.params {
+            params.add(Param(p.name, program.types.subst(p.ty, binds), -1, p.isInout, p.isLazy, p.variadic))
+            args.add(p.name)
+        }
+        let ret = if mdef.known then program.types.subst(mdef.ret, binds) else ERROR
+        let text = if member.getter then "fun $mname() = self.$part.$mname\n" else "fun $mname() = self.$part.$mname(${args.join(", ")})\n"
+        program.written.add(Written(id, text))
+        let written = parse(text)
+        program.generated.add(written)
+        let mutates = member.mutates and program.adts[id].kind != AdtKind.Class
+        let def = FuncDef("${program.adts[id].name}.$mname", if mutates then FuncKind.MutMethod else FuncKind.Method, params, ret, program.adts[id].generics)
+        def.owner = id
+        def.known = mdef.known
+        return addFunc(def)
     }
 
     // For each class that has subclasses, the value type that holds its

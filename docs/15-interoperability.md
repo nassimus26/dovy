@@ -1,16 +1,18 @@
-# Interoperability: Python and C
+# Interoperability: Python, Rust and C
 
-Dovy works with the code that already exists. C libraries are called directly, with no glue code, and Python modules are imported like Dovy packages, with a pinned interpreter shipped with the program. Dovy code can also be exported to both: as a Python extension module, or as C functions.
+Dovy works with the code that already exists, and a library of another language is as easy to use as a Dovy package: one command adds it, one `import` uses it, with types the compiler checks. C libraries are called directly, with no glue code; Python modules are imported like Dovy packages, with a pinned interpreter shipped with the program; Rust crates are added by name and called safely, with no C layer written by anyone. Where Dovy has its own rewrite of a library, such as its deep-learning stack for PyTorch or `learn` for scikit-learn, the program gets the native one by itself. Dovy code can also be exported: as a Python extension module, or as C functions that C, C++, Rust or Go call.
 
-This guide covers choosing a bridge, calling Python, Python dependencies and threads, writing Python modules in Dovy, moving Python code to Dovy, calling C (functions, headers, structs, callbacks, memory), and the pitfalls of each, with complete programs. The C programs are part of the compiler's test suite and print what is shown. The Python programs need a Python interpreter, so they are shown with the output of a run with CPython 3.12 and are checked by the interop tests.
+This guide covers choosing a bridge, calling Python, Python dependencies and threads, writing Python modules in Dovy, moving Python code to Dovy, calling C (functions, headers, structs, callbacks, memory), calling Rust, native Dovy libraries, and the pitfalls of each, with complete programs. The C programs are part of the compiler's test suite and print what is shown. The Python programs need a Python interpreter, so they are shown with the output of a run with CPython 3.12 and are checked by the interop tests.
 
 ## Choosing a bridge
 
 | You have | Use | Cost per call |
 |---|---|---|
-| A Python library (NumPy, pandas, scikit-learn, an SDK) | `import py "module"` | A Python call: microseconds; data converted or lent |
+| A Python library (NumPy, pandas, an SDK) | `dovy add --python pandas`, then `import py "pandas"` | A Python call: microseconds; data converted or lent |
+| A Rust crate | `dovy add --rust serde_json`, then `import rust "serde_json"` | A direct call, inlined in release builds |
+| A library Dovy has rewritten (PyTorch, scikit-learn, psycopg, `requests`, Rust's `regex`) | The same `dovy add` and `import`: the native Dovy library is used | None: it is Dovy code |
 | Python code you own and want faster or typed | `dovy migrate --from python`, function by function | None once moved |
-| A C library, or a system API | `import c "header.h"`, or `@Foreign` declarations | A direct call, as from C |
+| A C library, or a system API | `dovy add --c sqlite3`, then `import c "sqlite3.h"`, or `@Foreign` declarations | A direct call, as from C |
 | Dovy code that Python programs should use | A library with `[lib] type = "python"` and `@Export` | A Python call into native code |
 | Dovy code that C, C++, Rust or Go should call | `@Export("name")` with C types | A direct call |
 
@@ -144,6 +146,19 @@ true
 
 ### Python dependencies
 
+One command adds a package, with everything it needs:
+
+```
+$ dovy add --python pandas
+  python   3.13.1 (pinned; none was set)
+  resolve  pandas 2.2.3, numpy 2.1.3, python-dateutil 2.9.0, pytz 2024.2, tzdata 2024.2, six 1.16.0
+  install  target/python/3.13 (6 wheels, from the shared cache)
+  types    pandas: first-party binding python.pandas; numpy: python.numpy; others: their own types
+  use      import py "pandas" as pd
+```
+
+It writes the manifest entry, pins an interpreter when the project has none, resolves with uv for every target the project builds for, locks the result with its hashes, installs the project's own environment (never the system's Python or an activated virtual environment) and makes the typed bindings. The resulting `dovy.toml`:
+
 ```toml
 [python]
 version = "3.13"               # a pinned interpreter that dovy downloads; "system" uses the installed one
@@ -152,7 +167,9 @@ version = "3.13"               # a pinned interpreter that dovy downloads; "syst
 numpy = ">=2.0"
 ```
 
-Packages are installed into a private environment of the project, pinned with their hashes in `dovy.lock`, resolved per target, and shipped next to the executable by release builds, so the program runs on a machine with no Python installed.
+Packages are installed into a private environment of the project, pinned with their hashes in `dovy.lock`, resolved per target, and shipped next to the executable by release builds, so the program runs on a machine with no Python installed. `dovy python` runs the project's interpreter in that environment.
+
+Imports are typed whenever any source of types exists, taken in this order: a native Dovy library that replaces the package, a first-party binding under `python.` (`import py "pandas"` selects `python.pandas` by itself), the package's own stubs or annotations, typeshed's `types-*` package, which `dovy add` adds, and stubs that `dovy add` generates by importing the package once in a sandbox. Only what none of them types is `dyn`, and `dovy check --python-types` lists it.
 
 ## Writing Python modules in Dovy
 
@@ -415,6 +432,78 @@ png     = { system = "libpng", install = { brew = "libpng", apt = "libpng-dev", 
 
 C libraries come from the system, vcpkg, Conan or a Git repository, for the host and for other targets, pinned in `dovy.lock`. Variadic functions (`printf`), calls from C threads into Dovy, and inline functions of headers (compiled by clang) are supported.
 
+## Calling Rust
+
+A crate is added by name, and its API is used with its own types:
+
+```
+$ dovy add --rust serde_json
+  rust     1.100.0 (pinned toolchain; none was set)
+  resolve  serde_json 1.0.133, serde 1.0.215, itoa 1.0.14, memchr 2.7.4, ryu 1.0.18
+  use      import rust "serde_json" as json
+```
+
+```kotlin dovy preview
+import rust "serde_json" as json
+
+@Derive(Json)
+value Point(x: f64, y: f64)
+
+fun main(): Result<Unit> {
+    let text = json.to_string(Point(1.5, -2.0))?
+    println(text)
+    let back = json.from_str<Point>(text)?
+    println(back.x + back.y)
+    return Ok(())
+}
+```
+
+```
+{"x":1.5,"y":-2.0}
+-0.5
+```
+
+`dovy` pins a Rust toolchain of its own, resolves the crates with Cargo and builds them with Cargo, all in one static library linked into the executable. It reads each crate's public API from rustdoc and generates the bridge for exactly the functions and types the program uses, so nobody writes an `extern "C"` layer or a header. The types map as Rust programmers expect: `String` and `&str` to `String` (borrowed without a copy), `Vec<T>` and slices to `List<T>`, `Option<T>` to `T?`, `Result<T, E>` to `Result<T, RustError<E>>`, owned structs to classes that drop the Rust value with their last reference, `Send + Sync` types to `shared` classes, iterators to `Seq<T>`, closures to Dovy closures, and `async fn` to functions that park the fiber. Any Dovy type that derives a serialization format is a serde type on the Rust side, as `Point` is above.
+
+A safe Rust function needs no `unsafe` in Dovy. A panic fails the calling fiber with Rust's message and backtrace, and a `&mut self` call on an object that a live view still borrows fails with a message instead of breaking Rust's rules. Release builds optimize across the boundary, since the Rust toolchain and Dovy's release backend share LLVM's version. The details are in [15.4](../spec/15-interop.md#154-rust).
+
+### Rust dependencies
+
+```toml
+[rust]
+version = "1.100"            # a pinned toolchain that dovy downloads; "system" uses the installed one
+
+[rust-dependencies]
+serde_json = "1.0"
+tokenizers = { version = "0.21", default-features = false, features = ["onig"] }
+geo-index  = { git = "github.com/acme/geo-index", tag = "v0.3.0" }
+```
+
+Every crate of the graph is pinned in `dovy.lock`, built for every target the project builds for, WebAssembly included, with build scripts and procedural macros run in a sandbox without network.
+
+## Native Dovy libraries first
+
+Dovy rewrites in Dovy the libraries its users rely on most, and a program gets the rewrite without asking for it:
+
+| You add | You get |
+|---|---|
+| `torch` | `tensor`, `ml` and `gpu` |
+| `numpy` | `tensor` |
+| `scikit-learn` | `learn` |
+| psycopg, PyMySQL, the `postgres` crate | The `postgres` and `mysql` drivers |
+| `requests`, `httpx`, `reqwest` | `http` |
+| `re`, Rust's `regex` | `regex` |
+| H2, SQLite through `sql` | Dovy-DB, embedded |
+
+```
+$ dovy add --python scikit-learn
+  native   learn 0.4 replaces scikit-learn for the names it covers (15.10)
+  use      import py "sklearn"    # the native facade, learn.compat.sklearn
+           import learn           # or Dovy's own API
+```
+
+Code written against the Python API keeps its names and runs natively; a name the native library does not cover yet is reported with the warning `native-gap` and goes to the Python package, with tensors passed without a copy. A program with no gap ships no interpreter. `native = false` on the dependency keeps the foreign library, and `dovy tree --native` shows what goes where. The details are in [15.10](../spec/15-interop.md#1510-native-dovy-libraries-first).
+
 ## Pitfalls
 
 - **`unsafe` stays small.** Wrap each foreign call in a safe function that checks its inputs and turns error codes into `Result`s; keep `unsafe` out of application code, where review can find it with a search.
@@ -423,6 +512,7 @@ C libraries come from the system, vcpkg, Conan or a Git repository, for the host
 - **Python errors are values only with `?` or `match`.** A bare `dyn` call that raises fails the program, by design: handle errors where a module may raise.
 - **Python is single-threaded by default.** Heavy work in Python serializes your fibers on its lock; move hot loops to Dovy, or use a free-threaded build.
 - **Versions.** Pin the Python version and the packages in `dovy.toml`; error messages and behaviour change between versions (`math.sqrt(-1.0)` says "math domain error" before 3.14 and "expected a nonnegative input" since).
+- **Rust types that are not `Send`** stay on the fiber that made them: the compiler refuses to store one in a `shared` object or pass it to another fiber.
 - **Shipping.** A release build ships the pinned interpreter and packages next to the executable; test the release build on a machine without Python before you ship.
 
 ---

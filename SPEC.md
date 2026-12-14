@@ -48,7 +48,7 @@ The compiler on `main` implements most of the language; the [implementation stat
 
 | # | Chapter | Covers |
 |---|---|---|
-| 15 | [Interoperability](spec/15-interop.md) | C, Python, Rust, Java, C++, WebAssembly |
+| 15 | [Interoperability](spec/15-interop.md) | C, Python, Rust, Java, C++, WebAssembly; one-step dependencies; native Dovy libraries first |
 | 16 | [Migration](spec/16-migration.md) | `dovy migrate`: model translation and its verification, analyses, compatibility libraries, mappings, porting kit, report |
 | 17 | [Standard library](spec/17-standard-library.md) | Modules, collections, strings, web, SQL, time, logging |
 | 18 | [Tooling](spec/18-tooling.md) | The `dovy` command, diagnostics, formatter, lints, editor support, documentation |

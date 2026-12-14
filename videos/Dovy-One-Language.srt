@@ -37,28 +37,43 @@ Dovy checks SQL queries at
 compile time.
 
 9
-00:00:24,530 --> 00:00:27,800
+00:00:24,600 --> 00:00:27,329
+Call C libraries and import
+Python modules.
+
+10
+00:00:27,730 --> 00:00:29,947
+Add Rust crates with automatic
+bindings.
+
+11
+00:00:30,820 --> 00:00:33,080
+Run machine learning in native
+Dovy code.
+
+12
+00:00:34,530 --> 00:00:37,800
 One language for math, AI, and
 web services.
 
-10
-00:00:27,910 --> 00:00:29,000
+13
+00:00:37,910 --> 00:00:39,000
 And the interface?
 
-11
-00:00:29,050 --> 00:00:31,020
+14
+00:00:39,050 --> 00:00:41,020
 Dovy-UI is designed for
 desktop,
 
-12
-00:00:31,020 --> 00:00:33,100
+15
+00:00:41,020 --> 00:00:43,100
 mobile, and the web.
 
-13
-00:00:33,600 --> 00:00:35,627
+16
+00:00:43,600 --> 00:00:45,627
 Readable code. Native speed.
 
-14
-00:00:36,427 --> 00:00:37,650
+17
+00:00:46,427 --> 00:00:47,650
 Try Dovy.
 
