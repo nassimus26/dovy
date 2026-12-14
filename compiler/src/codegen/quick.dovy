@@ -68,9 +68,13 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
         fast = fast or o
     }
     // The functions the quick code generator compiles itself, on x86-64
-    // Linux (`DOVY_NATIVE=0` leaves every function to clang).
+    // Linux and on Arm64 macOS (`DOVY_NATIVE=0` leaves every function to
+    // clang).
     let chooseStart = __monotonicNanos()
-    let native = triple.startsWith("x86_64") and triple.contains("-linux") and (os.env("DOVY_NATIVE") ?? "") != "0"
+    let wanted = (os.env("DOVY_NATIVE") ?? "") != "0"
+    let x64 = triple.startsWith("x86_64") and triple.contains("-linux") and wanted
+    let a64 = (triple.startsWith("arm64") or triple.startsWith("aarch64")) and darwin and wanted
+    let native = x64 or a64
     var natively: List<Bool> = []
     var anyNative = false
     var rest: List<Bool> = []
@@ -82,7 +86,7 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
     for o in optimized {
         var own = false
         if native and not o {
-            let gap = nativeGap(program, program.functions[f])
+            let gap = if a64 then nativeGapA64(program, program.functions[f]) else nativeGap(program, program.functions[f])
             own = gap == null
             if gap != null and report {
                 gaps[gap] = (gaps[gap] ?? 0) + 1
@@ -204,7 +208,7 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
     var nativeInfo: DebugInfo? = null
     let nativeIndex = index
     if anyNative {
-        match nativeObject(program, natively, nativePrimary) {
+        match (if a64 then nativeObjectA64(program, natively, nativePrimary) else nativeObject(program, natively, nativePrimary)) {
             Ok(made) -> {
                 let at = fs.join(dir, "native.$suffix")
                 let writeStart = __monotonicNanos()
@@ -298,8 +302,8 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
         awaitAll(assembling)?
         lapNative("trace tables", tablesStart)
     } else {
-        // On x86-64 Linux the tables are written as an object here; clang
-        // assembles them elsewhere.
+        // With the native code generator the tables are written as an
+        // object here; clang assembles them elsewhere.
         var sink = TableSink(native, darwin, coff)
         k = 0
         while k < parts {
@@ -312,7 +316,7 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
         let tableObject = fs.join(dir, "tables.$suffix")
         lapNative("trace tables", tablesStart)
         if native {
-            match fs.writeBytes(tableObject, tablesElf(sink.data, sink.defined, sink.refs)) {
+            match fs.writeBytes(tableObject, if a64 then tablesMachO(sink.data, sink.defined, sink.refs) else tablesElf(sink.data, sink.defined, sink.refs)) {
                 Ok(_)  -> {}
                 Err(e) -> return Err("cannot write $tableObject: ${e.message}")
             }

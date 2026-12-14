@@ -458,6 +458,13 @@ fun link(objects: List<String>, runtime: String, output: String, triple: String,
         program = linker ?? "cc"
         args = objects
         args.addAll([runtime, "-o", output, if triple.contains("-apple-") then "-Wl,-dead_strip" else "-Wl,--gc-sections"])
+        // On macOS the debug map names the objects by their path in the
+        // build's scratch directory, and their time: removed with them
+        // after the build, they leave the map pointing nowhere and the
+        // executable different at each build. `DOVY_KEEP_LLVM` keeps both.
+        if triple.contains("-apple-") and os.env("DOVY_KEEP_LLVM") == null {
+            args.add("-Wl,-S")
+        }
     }
     args.addAll(libs)
     let out = match os.run(program, args) {
