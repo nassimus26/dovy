@@ -265,7 +265,7 @@ fun exportedOf(files: List<SourceFile>, funs: inout List<Exported>, values: inou
 }
 
 // A name as a C identifier.
-fun cIdentOf(name: String): String {
+internal fun cIdentOf(name: String): String {
     var out = StringBuilder()
     var i = 0
     while i < name.byteCount {
@@ -365,6 +365,9 @@ internal fun addPythonExtension(unit: BuildUnit): Result<Unit, String> {
     var funs: List<Exported> = []
     var values: List<Exported> = []
     exportedOf(own, &funs, &values)?
+    if funs.isEmpty and values.isEmpty {
+        printError("warning: the Python module `$module` exports nothing; mark what Python calls `@Export`")
+    }
     var valueNames: List<String> = []
     for v in values {
         valueNames.add(v.name)
@@ -484,6 +487,7 @@ internal fun addPythonExtension(unit: BuildUnit): Result<Unit, String> {
     file.generated = true
     unit.files.add(file)
     unit.fileScope.add(0)
+    unit.pythonC = pythonExtensionC(module, funs, values)
     return Ok(Unit)
 }
 

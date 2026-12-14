@@ -110,7 +110,13 @@ that compares their dumps.
    Left: DWARF and compact unwind for the Arm64 generator; Arm64 Linux
    (ELF writer for a64); per-part cache keys for native objects; the bench
    gates' timings on dovyc builds on the reference machine; Windows outside
-   a VS prompt; LLVM through its C API; profiles and `--explain` in `dovyc build`.
+   a VS prompt; LLVM through its C API; profiles and `--explain` in `dovyc build`; C libraries (`[lib] type = "c"`).
+   Python extension modules (`[lib] type = "python"`) are built on macOS and Linux
+   (`compiler/src/driver/pyext.dovy`, test `selfhost_python`: same C code,
+   the module imported from Python answers the same; checked on macOS only,
+   and a dev build on x86-64 Linux, whose native objects may not be
+   position-independent, is untested); not on Windows (MSVC) or cross; an
+   extension module is not relinked from the build cache's record.
    The Dovy checker lacks `T.construct` on a type parameter
    (`run/reflection_construct` fails in dovyc builds: lane 2).
 2. **Type checking** (`compiler/src/check`, plus the language additions).
