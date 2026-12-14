@@ -3935,6 +3935,7 @@ pub import orders.Order                   // import and re-export
 name = "shop"
 version = "0.3.0"
 edition = "2027"
+dovy = "0.1"                                                   # the toolchain versions it builds with
 description = "Order service"
 license = "MIT OR Apache-2.0"
 
@@ -3969,6 +3970,8 @@ tracing = ["metrics/tracing"]
 lto = true
 debug = false
 ```
+
+`dovy` names the versions of the toolchain the project builds with, as a requirement written like a dependency's (`"0.1"`, `">=0.1.1, <0.3"`). A `dovy` outside it stops with the version the project asks for, and the editor plugins download a release that satisfies it ([18.5](https://dovy.cc/spec/18-tooling.md#185-editor-support)). Without it, any version builds the project.
 
 ## 12.4 Dependencies, versions and resolution
 
@@ -4707,7 +4710,7 @@ In-place operations on a `var` collection: `add`, `addAll`, `insert`, `remove`, 
 
 `byteCount`, `charCount()`, `graphemeCount()`, `isEmpty`, `isBlank`, `upper`, `lower`, `trim`, `split`, `lines`, `chars`, `graphemes`, `bytes`, `contains`, `startsWith`, `endsWith`, `indexOf`, `find`, `replace`, `take`, `drop`, `padStart`, `padEnd`, `repeat`, `reversed`, `normalized`, `equalsIgnoringCase`, `toInt`, `toFloat`, `toDecimal`, `matches(regex)`. Lengths always name their unit, and slicing takes the `StrIndex` positions that searching returns ([2.3](https://dovy.cc/spec/02-types.md#23-strings)).
 
-`s.byteAt(i)` reads one byte of the UTF-8 encoding without copying the string. `a.editDistance(b)` is the Levenshtein distance in characters: the fewest insertions, deletions and substitutions that turn `a` into `b`. When the shorter string is ASCII and at most 64 bytes long it uses the bit-parallel algorithm of Myers and Hyyrö, which computes 64 cells of the table in a few word operations; otherwise the two-row Wagner-Fischer algorithm. It is what "did you mean" suggestions and fuzzy search call (`run/min_max_edit_distance.dovy`).
+`s.byteAt(i)` reads one byte of the UTF-8 encoding without copying the string. `a.editDistance(b)` is the Levenshtein distance in characters: the fewest insertions, deletions and substitutions that turn `a` into `b`. When both strings are ASCII it uses the bit-parallel algorithm of Myers and Hyyrö, which computes 64 cells of the table in a few word operations: one word when the shorter string has at most 64 bytes, a word per 64 bytes of it above that, each passing its bottom cell's change to the next (`run/edit_distance_blocks.dovy`; 780 pairs of 1000-byte strings take 23 times fewer cycles than with the table); otherwise the two-row Wagner-Fischer algorithm. It is what "did you mean" suggestions and fuzzy search call (`run/min_max_edit_distance.dovy`).
 
 `upper` and `lower` follow the Unicode case mappings, special cases included. Text that is ASCII takes a short way: it is returned as it is when it already has that case, and is mapped eight bytes at a time otherwise, with the same result as the tables give.
 
