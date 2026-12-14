@@ -18,6 +18,13 @@ import fs
 import os
 
 // The size the cache is kept under.
+// How long an entry no record names is kept, from when a prune first saw
+// it so.
+const PRUNE_GRACE_SECONDS = 600
+
+// Where `prune` keeps when it first saw each entry no record names.
+const SEEN_STAMP = "unnamed.stamp"
+
 pub const CACHE_LIMIT_BYTES: Int = 1073741824
 
 // The objects of earlier builds in `dir`; an empty `dir` keeps nothing.
@@ -129,9 +136,32 @@ pub fun prune(cache: ObjectCache, kept: Set<String>, limit: Int) {
     if total <= limit {
         return
     }
-    for n in names {
-        if not n.endsWith(".stamp") and not kept.contains(n) {
-            let _ = fs.remove(cache.path(n))
+    // An entry no record names may belong to a build still running, which
+    // links it before it writes its record: it goes only once it has been
+    // seen unnamed, by an earlier prune, at least `PRUNE_GRACE_SECONDS` ago.
+    let seenPath = cache.path(SEEN_STAMP)
+    var seen: Map<String, Int> = [:]
+    for line in (fs.readText(seenPath).ok() ?? "").split("\n") {
+        let parts = line.split(" ")
+        if parts.count == 2 {
+            seen[parts[0]] = parts[1].toInt() ?? 0
         }
+    }
+    let now = __wallNanos() / 1000000000
+    var still = StringBuilder()
+    for n in names {
+        if n.endsWith(".stamp") or n.__find(".tmp", 0) >= 0 or kept.contains(n) {
+            continue
+        }
+        let first = seen[n] ?? now
+        if now - first >= PRUNE_GRACE_SECONDS {
+            let _ = fs.remove(cache.path(n))
+        } else {
+            still.append("$n $first\n")
+        }
+    }
+    let tmp = "$seenPath.tmp${__wallNanos()}"
+    if fs.writeText(tmp, still.build()).ok() != null {
+        let _ = fs.rename(tmp, seenPath)
     }
 }
