@@ -4,8 +4,8 @@
 //! `DOVY_CHECK_LEAKS=list`: the leak check also keeps every live block's
 //! address, and lists the blocks still allocated at the end: their count
 //! word, their type information, the type's drop function (a symbol of
-//! the program, which `atos`, `addr2line` or a debugger names) and their
-//! first bytes. Slow, for finding what a leak report counts.
+//! the program, which `atos`, `addr2line` or a debugger names) and what
+//! they hold. Slow, for finding what a leak report counts.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -124,7 +124,7 @@ pub(crate) fn moved(old: *mut u8, new: *mut u8) {
 pub(crate) fn report() {
     use core::fmt::Write;
     lock();
-    let mut line = [0u8; 512];
+    let mut line = [0u8; 1024];
     let anchor = crate::dovy_rt_alloc as usize;
     let mut f = crate::Filler(&mut line, 0);
     let _ = writeln!(f, "leak check: dovy_rt_alloc is at {anchor:#x}");
@@ -142,7 +142,10 @@ pub(crate) fn report() {
             let drop = if info.is_null() { 0 } else { (*info).drop.map_or(0, |d| d as usize) };
             let mut f = crate::Filler(&mut line, 0);
             let _ = write!(f, "leak check: block {p:#x} count {:#x} info {info:p} drop {drop:#x} bytes", (*h).count);
-            let bytes = core::slice::from_raw_parts((p as *const u8).add(16), 48);
+            // What the block holds past its header, up to 256 bytes: the
+            // addresses in it show what it refers to.
+            let room = crate::pool::room(p as *mut u8).clamp(16, 16 + 256);
+            let bytes = core::slice::from_raw_parts((p as *const u8).add(16), room - 16);
             for b in bytes {
                 let _ = write!(f, " {b:02x}");
             }
