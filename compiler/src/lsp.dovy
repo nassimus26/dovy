@@ -129,7 +129,7 @@ fun withText(f: SourceFile, text: String): SourceFile {
 }
 
 // The directory holding `path`, or "".
-fun dirOf(path: String): String {
+internal fun dirOf(path: String): String {
     var i = path.byteCount - 1
     while i > 0 {
         let b = path.__byte(i)
@@ -453,9 +453,10 @@ internal class Server(internal std: String, internal prelude: String) {
             return replied(JsonValue.Null)
         }
         return match method {
-            "textDocument/hover" -> hover(params)
+            "textDocument/hover" -> originalHover(params) ?? hover(params)
             "dovy/generatedCode" -> generatedCode(params)
-            "textDocument/definition" -> definition(params, false)
+            "dovy/originalSource" -> replied(originalSource(params))
+            "textDocument/definition" -> originalLocation(params) ?? definition(params, false)
             "textDocument/typeDefinition" -> definition(params, true)
             "textDocument/references" -> referencesOf(params)
             "textDocument/implementation" -> implementation(params)
@@ -811,6 +812,53 @@ internal class Server(internal std: String, internal prelude: String) {
             value = "$value\n\n${docText ?? ""}"
         }
         return replied(jobj([("contents", jobj([("kind", jstr("markdown")), ("value", jstr(value))])), ("range", rangeJson(a, fi, s, e))]))
+    }
+
+    // The original of the migrated part around the request's position
+    // (16.8), from the editor's text of the document or the file's.
+    internal fun originalOf(params: JsonValue): Original? {
+        let key = docKey(params) ?? return null
+        let line = asInt(jpath(params, ["position", "line"])) ?? return null
+        if line < 0 {
+            return null
+        }
+        let d = docs[key]
+        let text = if d != null then d.text else (fs.readText(key).ok() ?? return null)
+        return originalAt(key, text, line)
+    }
+
+    internal fun originalRange(o: Original): JsonValue =
+        jobj([("start", jobj([("line", jint(o.first - 1)), ("character", jint(0))])), ("end", jobj([("line", jint(o.last)), ("character", jint(0))]))])
+
+    // `dovy/originalSource`: the original file and lines of the migrated
+    // part around a position, with their text, or null outside one.
+    internal fun originalSource(params: JsonValue): JsonValue {
+        let o = originalOf(params) ?? return JsonValue.Null
+        let code = codeOf(o)
+        return jobj([("uri", jstr(pathToUri(o.path))), ("range", originalRange(o)), ("language", jstr(languageOf(o.path))), ("found", jbool(o.found)), ("code", if code != null then jstr(code) else JsonValue.Null), ("marker", jint(o.marker))])
+    }
+
+    // Hover on a source-map comment: the original's lines.
+    internal fun originalHover(params: JsonValue): Reply? {
+        let o = originalOf(params) ?? return null
+        let line = asInt(jpath(params, ["position", "line"])) ?? return null
+        if line != o.marker {
+            return null
+        }
+        let name = fileNameOf(o.path)
+        let code = codeOf(o)
+        let value = if code != null then "Migrated from `$name`, lines ${o.first}-${o.last}:\n\n```${languageOf(o.path)}\n$code\n```" else "Migrated from `$name`, lines ${o.first}-${o.last}; the original is not at `${o.path}`"
+        return replied(jobj([("contents", jobj([("kind", jstr("markdown")), ("value", jstr(value))]))]))
+    }
+
+    // Go to definition on a source-map comment: the original's lines.
+    internal fun originalLocation(params: JsonValue): Reply? {
+        let o = originalOf(params) ?? return null
+        let line = asInt(jpath(params, ["position", "line"])) ?? return null
+        if line != o.marker or not o.found {
+            return null
+        }
+        return replied(jobj([("uri", jstr(pathToUri(o.path))), ("range", originalRange(o))]))
     }
 
     // `dovy/generatedCode`: the members and types the compiler wrote for the
