@@ -636,6 +636,21 @@ fn the_dovy_compiler_collects_the_signatures_of_whole_projects() {
                 line.and_then(|n| got.lines().nth(n)),
             );
         }
+        // What the first pass finds: generated code that cannot be
+        // written, repositories that do not fit the migrations' schema.
+        let got = Command::new(&exe)
+            .arg("unit-problems")
+            .arg(root().join("crates/dovy_hir/src"))
+            .arg(&out)
+            .output()
+            .expect("runs dovyc");
+        let want = std::fs::read_to_string(out.join("problems.txt")).unwrap();
+        assert_eq!(
+            String::from_utf8(got.stdout).unwrap(),
+            want,
+            "{}: the first pass finds other problems",
+            project.display()
+        );
         // As `dovy check` sees the project, then as `dovy test` does.
         for (mode, file) in [("unit-bodies", "bodies.txt"), ("unit-test-bodies", "test-bodies.txt")] {
             let got = Command::new(&exe)

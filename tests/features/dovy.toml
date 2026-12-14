@@ -1,0 +1,10 @@
+# Features (chapter 12.7) read by compile-time code: `default` enables
+# `json`, which enables `pretty`; `search` is off.
+[package]
+name = "feature_checks"
+
+[features]
+default = ["json"]
+json = ["pretty"]
+pretty = []
+search = ["json"]

@@ -860,7 +860,7 @@ fun replaceFirst(text: String, old: String, new: String): String {
 
 // The text of the class for each `@Repository` trait of a file, with
 // the members their parents add.
-internal fun repositoryClasses(tree: Tree, files: List<Tree>): Generated {
+internal fun repositoryClasses(tree: Tree, files: List<Tree>, schema: Schema): Generated {
     let g = Generated()
     var out = StringBuilder()
     for decl in tree.nodes(0) {
@@ -900,7 +900,7 @@ internal fun repositoryClasses(tree: Tree, files: List<Tree>): Generated {
             }
         }
         let w = RepoWriter()
-        let made = repository(w, tree, decl, name, files)
+        let made = repository(w, tree, decl, name, files, schema)
         for e in w.errors {
             g.errors.add(e)
         }
@@ -918,6 +918,43 @@ internal fun repositoryClasses(tree: Tree, files: List<Tree>): Generated {
 internal value RepoText(text: String, error: String)
 
 fun repoError(m: String): RepoText = RepoText("", m)
+
+// Why the row type `row`, mapped to `table`, does not fit the tables the
+// migrations make, or "".
+fun checkTable(row: String, table: String, rt: RowType, schema: Schema): String {
+    let t = schema.table(table)
+    if t == null {
+        let c = closestName(table, schema.names())
+        return if c != null then "`$row` is mapped to the table `$table`, which no migration creates; did you mean `$c`?" else "`$row` is mapped to the table `$table`, which no migration creates"
+    }
+    for r in rt.rels {
+        if r.kind != "ManyToMany" {
+            continue
+        }
+        let link = schema.table(r.through) ?? return "the relation `${r.field}` of `$row` is through the table `${r.through}`, which no migration creates"
+        for c in [r.by, r.to] {
+            if not hasColumn(link, c) {
+                return "the relation `${r.field}` of `$row` reads the column `$c` of `${r.through}`, which has not (its columns, from ${link.from}: ${link.columns.join(", ")})"
+            }
+        }
+    }
+    for f in rt.fields {
+        if not hasColumn(t, f.name) {
+            return "`$row` has a field `${f.name}`, which the table `$table` has not (its columns, from ${t.from}: ${t.columns.join(", ")})"
+        }
+    }
+    return ""
+}
+
+fun hasColumn(t: Table, name: String): Bool {
+    let n = name.lower()
+    for c in t.columns {
+        if c.lower() == n {
+            return true
+        }
+    }
+    return false
+}
 
 // Whether the file imports `sql`.
 fun importsSql(text: String): Bool {
@@ -947,7 +984,7 @@ fun indented(text: String): String {
     return out.join("\n")
 }
 
-fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: List<Tree>): RepoText {
+fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: List<Tree>, schema: Schema): RepoText {
     if not importsSql(tree.text) {
         return repoError("import `sql`, whose functions its generated code calls")
     }
@@ -967,6 +1004,16 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
     let relError = checkRelations(row, rt, files)
     if relError != "" {
         return repoError(relError)
+    }
+    // With migrations, the row type is checked against its table.
+    if schema.error != "" {
+        return repoError("its schema cannot be read: ${schema.error}")
+    }
+    if schema.given {
+        let schemaError = checkTable(row, table, rt, schema)
+        if schemaError != "" {
+            return repoError(schemaError)
+        }
     }
     if crud {
         if id < 0 {
@@ -1094,6 +1141,11 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
                     loaders.fail("`$fname`: its query names `:$bad`, which is not one of its parameters")
                     methods.add(stub)
                     continue
+                }
+            }
+            if schema.given {
+                for m in checkQuery(unescape(np.sql), schema) {
+                    loaders.fail("`$fname`: $m")
                 }
             }
             let select = np.sql.trimStart().lower().startsWith("select")
