@@ -198,7 +198,11 @@ that compares their dumps.
    that does not read its input): a runtime bug for the platform lane.
    Left, in order: Mk programs for more benchmarks (build and output only); `@NoAlloc`
    and `@NoFail` (need allocation and failure inference); error return
-   traces; wavefront SIMD kernels; SwissTable maps; `@Soa`;
+   traces (designed, see spec/decisions.md 2026-12-14: always on, a fiber-local
+   trace started by `Err` construction and appended by each propagating `?`;
+   needs a runtime function in dovy_runtime, both backends, the
+   interpreter and the Dovy compiler's MIR, and the generated `main`
+   wrapper in collect.rs and collect.dovy to print it); wavefront SIMD kernels; SwissTable maps; `@Soa`;
    fix classes (diagnostics have no structured fixes or JSON output yet, so
    this is larger than the survey's S); build fingerprint (must cover
    embedded files and C sources, not only `.dovy` files).
