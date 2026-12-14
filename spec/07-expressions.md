@@ -52,7 +52,7 @@ if varx ?? 5 > 3 {
 
 ## 7.3 Arithmetic
 
-`+ - * / %` work on numbers of the same type. Mixed types need a conversion: `f64(count) * rate`. Overflow, division and remainder are specified in [chapter 2](02-types.md#22-primitive-types). `+` also concatenates strings and lists. `**` is power and `@` is the matrix product. All of them can be given to user types through operator traits ([chapter 2](02-types.md#operator-traits)).
+`+ - * / %` work on numbers of the same type. Mixed types need a conversion: `f64(count) * rate`. Overflow, division and remainder are specified in [chapter 2](02-types.md#22-primitive-types). `+` also concatenates strings and lists. `**` is power and `@` is the matrix product. On integers, `**` multiplies exactly and a negative exponent fails; on `f64` and `f32` it is the C library's `pow` (`x.pow(y)`), so `2.0 ** 0.5` is √2 and `x **= y` works on a variable (on a field or element, not yet). All of them can be given to user types through operator traits ([chapter 2](02-types.md#operator-traits)).
 
 ## 7.4 Comparison, equality and identity
 
@@ -119,6 +119,8 @@ tensor[0..<3, .., 2]   // `..` alone is the whole axis
 
 A range as the index is a call of the type's `slice(from, until)`: a missing start is 0, a missing end is `null` (to the end), and `a..b` is `a..<b + 1`. `List`, `Bytes` and `String` have it (a string's positions are `StrIndex` values, so its slice names its start and uses `..<`); a slice outside the collection fails like an index out of range. A type of the program is sliced the same way once it declares `slice` with two parameters.
 
+`a?[i]` reads one element that may be missing: it calls the type's `getOrNull(i)` where there is one (every `Indexed` collection has it, giving `null` out of range), and otherwise its `get(i)` when that already gives a `T?` (`Keyed` collections, so `map?[k]` is `map[k]`). On an `a` that may be null it reads the value inside, like `?.`, and gives `null` when `a` is null. It cannot be assigned to (`a?[i] = v` is an error: there may be no element to change), nor take a range. Status: implemented.
+
 On `List`, negative indices do not count from the end; `first`, `last`, `dropFirst(n)` and `dropLast(n)` say it in words. A numeric library is free to give negative indices that meaning in its own `Index` implementation.
 
 ## 7.11 Calls and member access
@@ -167,6 +169,16 @@ The left side must be a `var`, a mutable field, an index expression or a propert
 | `>N` `<N` `^N` | `"${name:>10}"` | Right, left, centre aligned in 10 columns |
 | `x` `b` `o` | `"${255:x}"` | `ff` |
 | `,` | `"${1234567:,}"` | `1,234,567` |
+
+A specification is `[[fill]align][0][width][,][.decimals][x|X|b|o]`, its parts in that order, each optional:
+
+- **Width and alignment.** The text is padded to `width` characters with `fill` (a space unless given before the alignment), on the left for `>`, the right for `<`, both sides for `^` (the extra one on the right); without an alignment, numbers go right and everything else left. Text longer than the width is kept whole. A width is at most 10,000.
+- **`0`** pads a number with zeros after its sign (`"${-7:05}"` is `-0007`); it needs a width and takes no alignment, since `0>5` already says "zeros on the left".
+- **`,`** puts a comma between each three digits of a number's integer part, for integers and floats.
+- **`.N`** gives a float `N` decimals (0 to 100), rounded from its exact binary value with ties to even, so `"${2.675:.2}"` is `2.67` and `"${0.125:.2}"` is `0.12`, on every platform; NaN and the infinities are written as `show()` writes them. An `f32` is formatted from its own value (`"${f32(0.1):.10}"` is `0.1000000015`).
+- **`x`, `X`, `b`, `o`** write an integer in base 16 (lowercase or uppercase), 2 or 8, with a `-` before a negative one; a `u64` keeps its full range.
+
+Everything else is a compile error that names the part: `.N` on an integer (convert it first: `${f64(n):.2}`), a base on a float, `0` or `,` on text, `,` with a base, or a text that is not a specification. The value is formatted by functions of the prelude the compiler calls, so the result is the same compiled, interpreted and at compile time. Status: implemented.
 
 ## 7.15 Evaluation order
 

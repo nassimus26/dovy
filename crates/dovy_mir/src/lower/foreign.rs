@@ -361,8 +361,19 @@ impl Lower<'_> {
         let ret_ty = def.ret;
         let params: Vec<(MTy, bool)> = tys.iter().filter_map(|t| self.c_mty(*t).map(|m| (m, signed(*t)))).collect();
         let ret = self.c_mty(ret_ty).map(|m| (m, signed(ret_ty)));
-        let id = ForeignId(self.program.foreigns.len() as u32);
         let variadic = self.hir.c_variadic.contains(&f).then_some(params.len());
+        // Another declaration of the same C function, as the prelude's
+        // `exp` and a program's own: one function, one thunk.
+        if variadic.is_none()
+            && let Some(same) = self.ffi.values().copied().find(|(id, _, _)| {
+                let c = &self.program.foreigns[id.0 as usize];
+                c.symbol == symbol && c.params == params && c.ret == ret && c.variadic.is_none()
+            })
+        {
+            self.ffi.insert(f, same);
+            return same;
+        }
+        let id = ForeignId(self.program.foreigns.len() as u32);
         self.program.foreigns.push(Foreign { symbol, params: params.clone(), ret, variadic });
         let slots = params.len() as u32 + 1;
         let layout = LayoutId(self.program.layouts.len() as u32);

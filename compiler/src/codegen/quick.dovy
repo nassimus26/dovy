@@ -58,10 +58,43 @@ fun buildQuickIn(program: Program, triple: String, dot: DotFeatures, moduleName:
     var commands: List<List<String>> = []
     var objects: List<String> = []
     var fast = false
-    var rest: List<Bool> = []
     for o in optimized {
         fast = fast or o
-        rest.add(not o)
+    }
+    // The functions the quick code generator compiles itself, on x86-64
+    // Linux (`DOVY_NATIVE=0` leaves every function to clang).
+    let native = triple.startsWith("x86_64") and triple.contains("-linux") and (os.env("DOVY_NATIVE") ?? "") != "0"
+    var natively: List<Bool> = []
+    var anyNative = false
+    var rest: List<Bool> = []
+    // With `DOVY_TIMINGS`, why the others are left to clang.
+    let report = os.env("DOVY_TIMINGS") != null
+    var gaps: Map<String, Int> = [:]
+    var f = 0
+    var mine = 0
+    for o in optimized {
+        var own = false
+        if native and not o {
+            let gap = nativeGap(program, program.functions[f])
+            own = gap == null
+            if gap != null and report {
+                gaps[gap] = (gaps[gap] ?? 0) + 1
+            }
+        }
+        natively.add(own)
+        anyNative = anyNative or own
+        if own {
+            mine += 1
+        }
+        rest.add(not o and not own)
+        f += 1
+    }
+    if report and native {
+        var lines: List<String> = []
+        for (gap, n) in gaps {
+            lines.add("$n $gap")
+        }
+        printError("native: $mine of ${program.functions.count} functions; left to clang: ${lines.sorted().join(", ")}")
     }
     var index = 0
     for functions in splitFunctions(program, count, rest) {
@@ -86,9 +119,28 @@ fun buildQuickIn(program: Program, triple: String, dot: DotFeatures, moduleName:
     for args in commands {
         tasks.add(async { runTool(clang, args) })
     }
-    // The functions to optimize meanwhile, as the last part, whose object
+    // Meanwhile, the functions compiled natively, as the part after
+    // clang's, then those to optimize, as the last part, whose object
     // holds its own trace table.
     var failure: String? = null
+    var nativeInfo: DebugInfo? = null
+    let nativeIndex = index
+    if anyNative {
+        match nativeObject(program, natively) {
+            Ok(made) -> {
+                let at = fs.join(dir, "native.$suffix")
+                match fs.writeBytes(at, made.0) {
+                    Ok(_)  -> {
+                        objects.add(at)
+                        nativeInfo = made.1
+                    }
+                    Err(e) -> { failure = "cannot write $at: ${e.message}" }
+                }
+            }
+            Err(e) -> { failure = e }
+        }
+        index += 1
+    }
     var optimizedObject: String? = null
     if fast {
         let at = fs.join(dir, "optimized.$suffix")
@@ -117,6 +169,12 @@ fun buildQuickIn(program: Program, triple: String, dot: DotFeatures, moduleName:
     var text = StringBuilder()
     k = 0
     while k < parts {
+        let known = if k == nativeIndex then nativeInfo else null
+        if known != null {
+            text.append(traceTable(program, known, darwin, coff, tableSymbol(k), if k == 0 then tables else null))
+            k += 1
+            continue
+        }
         let obj = readObject(readBytes(objects[k])?)?
         var info = readDebugInfo(program, obj)?
         // Code only its own object sees (none is expected) cannot be named

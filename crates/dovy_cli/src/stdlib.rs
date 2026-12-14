@@ -99,6 +99,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("parquet", "parquet/nested.dovy", include_str!("../../../std/parquet/nested.dovy")),
     ("parquet", "parquet/write.dovy", include_str!("../../../std/parquet/write.dovy")),
     ("math", "math/bigint.dovy", include_str!("../../../std/math/bigint.dovy")),
+    ("math", "math/constants.dovy", include_str!("../../../std/math/constants.dovy")),
     ("math", "math/decimal.dovy", include_str!("../../../std/math/decimal.dovy")),
     ("math.diff", "math/diff.dovy", include_str!("../../../std/math/diff.dovy")),
     ("cache", "cache/cache.dovy", include_str!("../../../std/cache/cache.dovy")),
@@ -291,13 +292,6 @@ pub fn add(unit: &mut Unit) {
                 scope.deps.push((k.clone(), v.clone()));
             }
         }
-    }
-    // `tensor` calls the C math library, separate from libc on Linux.
-    if wanted.contains("tensor")
-        && crate::targets::current().contains("linux")
-        && !unit.c_libs.link.iter().any(|l| l == "-lm")
-    {
-        unit.c_libs.link.push("-lm".into());
     }
     let std_scope = unit.scopes.len();
     unit.scopes.push(dovy_hir::ProjectScope { prefix: "std".into(), deps, ..Default::default() });

@@ -269,8 +269,42 @@ Ada visited 2 times, ratio true, 9000000000, 100
 ```
 
 - Integers are `Int` (64 bits), `i8` to `i64`, `u8` to `u64`; floats are `f64`, `f32`, `f16` and `bf16`.
+- Floats have the usual functions as methods, with no import: `x.sqrt()`, `x.exp()`, `x.log()`, `x.sin()`, `y.atan2(x)`, `x.floor()`, `x.round()`, `x ** y` and the others of the C math library; `math` gives `PI`, `TAU` and `E`.
+
+```kotlin dovy
+import math.{PI}
+
+fun main() {
+    let r = 2.0
+    print((PI * r ** 2.0).round())
+    print((PI / 2.0).sin())
+    print(10.0.log10())
+}
+```
+
+```text
+13
+1
+1
+```
+
 - Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too.
-- `String` is UTF-8; `"$x"` and `"${expr}"` interpolate.
+- `String` is UTF-8; `"$x"` and `"${expr}"` interpolate, and a format specification after a colon pads, aligns, rounds and groups: `"${price:.2}"`, `"${total:>12,.2}"`, `"${name:<10}"`, `"${n:08b}"`.
+
+```kotlin dovy
+fun main() {
+    for (item, price) in [("tea", 3.5), ("cake", 12.25)] {
+        print("${item:<6}${price:>8.2}")
+    }
+    print("${1234567:,} ${255:x} ${7:03}")
+}
+```
+
+```text
+tea       3.50
+cake     12.25
+1,234,567 ff 007
+```
 
 ## Functions
 
@@ -296,7 +330,42 @@ fun main() {
 Hi, Bob
 ```
 
-`if` and `match` are expressions, `for` walks ranges and collections, and `while` loops.
+`if` and `match` are expressions, `for` walks ranges and collections, and `while` loops. A `match` arm can name a `const`, alone or as a range bound, and a label on a loop lets `break` and `continue` leave or resume an outer one.
+
+```kotlin dovy
+const PASS = 50
+const TOP = 90
+
+fun mark(score: Int): String = match score {
+    TOP.. -> "excellent"
+    PASS..<TOP -> "pass"
+    else -> "fail"
+}
+
+fun main() {
+    print(mark(95))
+    print(mark(PASS))
+    rows: for r in 0..<3 {
+        for c in 0..<3 {
+            if c > r {
+                continue rows
+            }
+            if r == 2 {
+                break rows
+            }
+            print("$r,$c")
+        }
+    }
+}
+```
+
+```text
+excellent
+pass
+0,0
+1,0
+1,1
+```
 
 ## Classes, values and enums
 
@@ -378,7 +447,20 @@ Err(BadPort(text=http))
 80
 ```
 
-A bug, such as an index out of range, is not an error to handle: it is a *failure*, which stops the program with a stack trace. `catchFailure` catches one at a boundary, such as a request handler.
+A bug, such as an index out of range, is not an error to handle: it is a *failure*, which stops the program with a stack trace. `catchFailure` catches one at a boundary, such as a request handler. When an index may be out of range on purpose, `?[` reads the element as a `T?` instead:
+
+```kotlin dovy
+fun main() {
+    let args = ["build"]
+    print(args?[0] ?? "help")
+    print(args?[1] ?? "no target")
+}
+```
+
+```text
+build
+no target
+```
 
 ## Traits and generics
 
@@ -2468,7 +2550,7 @@ if varx ?? 5 > 3 {
 
 ## 7.3 Arithmetic
 
-`+ - * / %` work on numbers of the same type. Mixed types need a conversion: `f64(count) * rate`. Overflow, division and remainder are specified in [chapter 2](https://dovy.cc/spec/02-types.md#22-primitive-types). `+` also concatenates strings and lists. `**` is power and `@` is the matrix product. All of them can be given to user types through operator traits ([chapter 2](https://dovy.cc/spec/02-types.md#operator-traits)).
+`+ - * / %` work on numbers of the same type. Mixed types need a conversion: `f64(count) * rate`. Overflow, division and remainder are specified in [chapter 2](https://dovy.cc/spec/02-types.md#22-primitive-types). `+` also concatenates strings and lists. `**` is power and `@` is the matrix product. On integers, `**` multiplies exactly and a negative exponent fails; on `f64` and `f32` it is the C library's `pow` (`x.pow(y)`), so `2.0 ** 0.5` is √2 and `x **= y` works on a variable (on a field or element, not yet). All of them can be given to user types through operator traits ([chapter 2](https://dovy.cc/spec/02-types.md#operator-traits)).
 
 ## 7.4 Comparison, equality and identity
 
@@ -2535,6 +2617,8 @@ tensor[0..<3, .., 2]   // `..` alone is the whole axis
 
 A range as the index is a call of the type's `slice(from, until)`: a missing start is 0, a missing end is `null` (to the end), and `a..b` is `a..<b + 1`. `List`, `Bytes` and `String` have it (a string's positions are `StrIndex` values, so its slice names its start and uses `..<`); a slice outside the collection fails like an index out of range. A type of the program is sliced the same way once it declares `slice` with two parameters.
 
+`a?[i]` reads one element that may be missing: it calls the type's `getOrNull(i)` where there is one (every `Indexed` collection has it, giving `null` out of range), and otherwise its `get(i)` when that already gives a `T?` (`Keyed` collections, so `map?[k]` is `map[k]`). On an `a` that may be null it reads the value inside, like `?.`, and gives `null` when `a` is null. It cannot be assigned to (`a?[i] = v` is an error: there may be no element to change), nor take a range. Status: implemented.
+
 On `List`, negative indices do not count from the end; `first`, `last`, `dropFirst(n)` and `dropLast(n)` say it in words. A numeric library is free to give negative indices that meaning in its own `Index` implementation.
 
 ## 7.11 Calls and member access
@@ -2583,6 +2667,16 @@ The left side must be a `var`, a mutable field, an index expression or a propert
 | `>N` `<N` `^N` | `"${name:>10}"` | Right, left, centre aligned in 10 columns |
 | `x` `b` `o` | `"${255:x}"` | `ff` |
 | `,` | `"${1234567:,}"` | `1,234,567` |
+
+A specification is `[[fill]align][0][width][,][.decimals][x|X|b|o]`, its parts in that order, each optional:
+
+- **Width and alignment.** The text is padded to `width` characters with `fill` (a space unless given before the alignment), on the left for `>`, the right for `<`, both sides for `^` (the extra one on the right); without an alignment, numbers go right and everything else left. Text longer than the width is kept whole. A width is at most 10,000.
+- **`0`** pads a number with zeros after its sign (`"${-7:05}"` is `-0007`); it needs a width and takes no alignment, since `0>5` already says "zeros on the left".
+- **`,`** puts a comma between each three digits of a number's integer part, for integers and floats.
+- **`.N`** gives a float `N` decimals (0 to 100), rounded from its exact binary value with ties to even, so `"${2.675:.2}"` is `2.67` and `"${0.125:.2}"` is `0.12`, on every platform; NaN and the infinities are written as `show()` writes them. An `f32` is formatted from its own value (`"${f32(0.1):.10}"` is `0.1000000015`).
+- **`x`, `X`, `b`, `o`** write an integer in base 16 (lowercase or uppercase), 2 or 8, with a `-` before a negative one; a `u64` keeps its full range.
+
+Everything else is a compile error that names the part: `.N` on an integer (convert it first: `${f64(n):.2}`), a base on a float, `0` or `,` on text, `,` with a base, or a text that is not a specification. The value is formatted by functions of the prelude the compiler calls, so the result is the same compiled, interpreted and at compile time. Status: implemented.
 
 ## 7.15 Evaluation order
 
@@ -2681,7 +2775,8 @@ match value {
 ```
 
 - **Case decides, never scope.** A name that starts with a lowercase letter or `_` always binds a new variable. A name that starts with an uppercase letter is never a binding: it must resolve to an enum variant, a `const` or a type, and is a compile error otherwise. So a misspelt variant, `Circel`, is an error rather than a catch-all that silently swallows every case, and adding or removing an import can never turn a comparison into a binding. To compare against a value held in a lowercase binding, use a guard: `n if n == limit`.
-- A range pattern may be open at either end, and a bound is a literal or the name of a `const`: `..<0`, `1..`, `0..<LIMIT`. Ranges count toward exhaustiveness: `..<0`, `0` and `1..` cover every `Int`. Status: implemented with literal bounds, open ends included, and ranges count toward exhaustiveness and unreachable arms; a `const` as a bound, like a `const` as a pattern, is not yet.
+- A range pattern may be open at either end, and a bound is a literal or the name of a `const`: `..<0`, `1..`, `0..<LIMIT`. Ranges count toward exhaustiveness: `..<0`, `0` and `1..` cover every `Int`. Status: implemented, open ends and `const` bounds included, and ranges count toward exhaustiveness and unreachable arms.
+- A `const` used as a pattern or a bound is matched by its value, which the compiler computes at compile time (13.4), so `match n { LIMIT -> ... }` behaves like `match n { 10 -> ... }`. Its value must be a number, character, `Bool` or string of the type matched; a constant of any other type is a compile error that suggests a guard (`p if p == ORIGIN`). An arm repeating a constant's value, written either way, is reported as never matching. Status: implemented.
 - Patterns nest: `Ok(Point(x, 0))`, `[Circle(r), ...rest]`.
 - Status: literal, range, binding, variant, value, tuple, `null` and type-test (`is T`, `u is T`) and list patterns (`[]`, `[x]`, `[first, ...rest]`, `[..., last]`, `[a, ...middle, z]`) are implemented. List patterns count toward exhaustiveness by length, so `[]` and `[head, ...tail]` cover every list. A `...rest` binding used in a guard or inside `|` alternatives is not yet.
 - All alternatives in `a | b` must bind the same names with the same types.
@@ -2741,7 +2836,7 @@ search: for row in grid {
 }
 ```
 
-`break` and `continue` apply to the innermost loop, or to the loop whose label they name.
+`break` and `continue` apply to the innermost loop, or to the loop whose label they name. A label is written before `for` or `while` (`search: for ...`); a loop inside a loop with a label cannot reuse it, and naming a label no loop around the `break` or `continue` has is a compile error that lists the labels in reach. A label does not reach into a lambda: inside one, `break` and `continue` are about the lambda's own loops. Status: implemented (`run/labelled_loops.dovy`, `errors/labelled_loops.dovy`), compile-time code included.
 
 ## 8.4 `return`
 

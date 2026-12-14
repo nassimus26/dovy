@@ -1,0 +1,24 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The mathematical constants (chapter 14.4), as the nearest `f64`. The
+// functions are methods of the float types, in the prelude: `x.sin()`,
+// `x.exp()`, `y.atan2(x)`, `x ** y`.
+
+/// π, the ratio of a circle's circumference to its diameter.
+pub const PI: f64 = 3.141592653589793
+
+/// τ = 2π, a full turn in radians.
+pub const TAU: f64 = 6.283185307179586
+
+/// e, the base of the natural logarithm.
+pub const E: f64 = 2.718281828459045
+
+/// √2.
+pub const SQRT2: f64 = 1.4142135623730951
+
+/// The natural logarithm of 2.
+pub const LN2: f64 = 0.6931471805599453
+
+/// The natural logarithm of 10.
+pub const LN10: f64 = 2.302585092994046

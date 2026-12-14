@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `a?[i]` (7.7, 7.10): an element that may be missing, as a `T?`.
+
+fun second<C: Indexed<Int>>(c: C): Int? = c?[1]
+
+fun main() {
+    let xs = [10, 20, 30]
+    print(xs?[1] ?? 0)
+    print(xs?[3] ?? -1)
+    print(xs?[-1] ?? -2)
+    let ages = ["ann": 31]
+    print(ages?["ann"] ?? 0)
+    print(ages?["bob"] ?? 0)
+    var maybe: List<Int>? = null
+    print(maybe?[0] ?? 7)
+    maybe = [5]
+    print(maybe?[0] ?? 7)
+    print(second([1, 2]) ?? 0)
+    print(second([1]) ?? 0)
+    let words = ["a", "b"]
+    let w = words?[5]
+    if w == null {
+        print("no word 5")
+    }
+}

@@ -534,7 +534,12 @@ extend BodyCk {
         }
         let found = ck.cx.lookup(file, name)
         if found != null and found.kind == ITEM_CONST {
-            notYet(nameAt, "a constant in a pattern")
+            let lit = self.constPattern(found.id, name, t, nameAt)
+            if lit != null {
+                let p = allocPat(P_LIT, t, start, end)
+                p.lit = lit
+                return patId()
+            }
         } else if found != null and found.kind == ITEM_ADT {
             let to = namedType(found.id, nameAt)
             if to.kind != TypeKind.Error and testable(t, to, nameAt, nameEnd) {
@@ -794,12 +799,6 @@ extend BodyCk {
                 hiNode = c
             }
         }
-        for c in [loNode, hiNode] {
-            if c >= 0 and tree.kinds[c] == Kind.PATH {
-                notYet(tree.starts[c], "a constant in a pattern")
-                return simplePat(P_WILD, ERROR, node)
-            }
-        }
         var min = Lit(L_INT, 0, "")
         var max = Lit(L_INT, 0, "")
         if t.kind == TypeKind.Int {
@@ -871,6 +870,22 @@ extend BodyCk {
 
     // The value of a literal in a pattern, checked against the type matched.
     internal fun patternLit(node: Int, t: Type): Lit? {
+        // A constant, as the bound of a range: its value (8.2).
+        if tree.kinds[node] == Kind.PATH {
+            var segs: List<Int> = []
+            for n in tree.nodes(node) {
+                if tree.kinds[n] == Kind.NAME_REF {
+                    segs.add(n)
+                }
+            }
+            if segs.count == 1 {
+                let name = tree.textOf(segs[0])
+                let found = ck.cx.lookup(file, name)
+                if found != null and found.kind == ITEM_CONST {
+                    return self.constPattern(found.id, name, t, tree.starts[segs[0]])
+                }
+            }
+        }
         let e = expr(node, hintOf(t))
         let got = ty(e)
         let k = kindOf(e)
