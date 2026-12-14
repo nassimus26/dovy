@@ -16,3 +16,35 @@ pub fun executablePath(): String? {
     let v = __fs(26, "", "")
     return if __fsStatus() == 0 and v != "" { v } else { null }
 }
+
+/// The target the program was built for, as LLVM and Rust spell targets:
+/// `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`,
+/// `x86_64-pc-windows-msvc`.
+pub fun target(): String = __fs(29, "", "")
+
+/// The processor architecture the program was built for: `x86_64` or
+/// `aarch64` (the first part of `target`).
+pub fun arch(): String {
+    let t = target()
+    let dash = t.__find("-", 0)
+    return if dash < 0 { t } else { t.__slice(0, dash) }
+}
+
+/// The operating system the program was built for: `linux`, `macos`,
+/// `windows` or `freebsd`.
+pub fun system(): String {
+    let t = target()
+    if t.contains("-apple-darwin") {
+        return "macos"
+    }
+    if t.contains("-windows") {
+        return "windows"
+    }
+    if t.contains("-linux") {
+        return "linux"
+    }
+    if t.contains("-freebsd") {
+        return "freebsd"
+    }
+    return "unknown"
+}

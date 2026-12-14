@@ -64,6 +64,9 @@ const EXE_PATH: i64 = 26;
 /// Whether descriptor `a` is a terminal, and its size as `columns rows`
 /// (`0 0` when the system does not tell it) (`term.size()`).
 const TERMINAL: i64 = 27;
+/// The target the program was built for, `ARCH-VENDOR-OS[-ENV]` as Rust
+/// and LLVM spell it (`os.target`).
+const TARGET: i64 = 29;
 
 /// Flags added to an operation, in thousands: bytes rather than text, and
 /// direct I/O, whose transfers go through a buffer aligned to
@@ -222,6 +225,37 @@ fn c_copy(bytes: &[u8]) -> *mut u8 {
     p
 }
 
+/// The target this runtime was built for, as `rustc` names it.
+fn target_triple() -> &'static str {
+    if cfg!(all(target_arch = "x86_64", target_os = "linux", target_env = "musl")) {
+        "x86_64-unknown-linux-musl"
+    } else if cfg!(all(target_arch = "aarch64", target_os = "linux", target_env = "musl")) {
+        "aarch64-unknown-linux-musl"
+    } else if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+        "x86_64-unknown-linux-gnu"
+    } else if cfg!(all(target_arch = "aarch64", target_os = "linux")) {
+        "aarch64-unknown-linux-gnu"
+    } else if cfg!(all(target_arch = "x86_64", target_os = "macos")) {
+        "x86_64-apple-darwin"
+    } else if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+        "aarch64-apple-darwin"
+    } else if cfg!(all(target_arch = "x86_64", target_os = "windows", target_env = "gnu")) {
+        "x86_64-pc-windows-gnu"
+    } else if cfg!(all(target_arch = "x86_64", target_os = "windows")) {
+        "x86_64-pc-windows-msvc"
+    } else if cfg!(all(target_arch = "aarch64", target_os = "windows")) {
+        "aarch64-pc-windows-msvc"
+    } else if cfg!(all(target_arch = "x86_64", target_os = "freebsd")) {
+        "x86_64-unknown-freebsd"
+    } else if cfg!(all(target_arch = "aarch64", target_os = "freebsd")) {
+        "aarch64-unknown-freebsd"
+    } else if cfg!(target_arch = "wasm32") {
+        "wasm32-wasip1"
+    } else {
+        "unknown-unknown-unknown"
+    }
+}
+
 /// Run `op` on paths `a` and `b` and write its text result to `out`.
 ///
 /// # Safety
@@ -261,6 +295,8 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
             job.push(label);
             job.push_int(v);
         });
+    } else if op == TARGET {
+        job.push(target_triple().as_bytes());
     } else if op == HUGE_PAGES {
         let advised = huge_pages(a);
         job.push(if advised { b"1" } else { b"0" });
