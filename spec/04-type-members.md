@@ -40,6 +40,7 @@ class Cache(capacity: Int) {
 - A value type declares all its fields in the header, so that its layout and its generated `copy` and equality are visible in one place.
 - `lazy let` runs its initializer on first access and stores the result.
 - `weak var` holds a reference that does not count. It reads as null once the object is gone. Its type must be a nullable class type.
+- Status: `lazy let` fields are implemented in classes: each keeps its value in a hidden field, empty until the first read, and is read through a getter that computes it then; a `pub` one writes its type, and one with a setter is an error (`run/setters_lazy_fields.dovy`, `errors/setters_lazy_fields.dovy`). The value is computed by the fiber that reads it first, as any method of the class runs; a `shared class` serializes it like its other members.
 
 ## 4.2 Construction
 
@@ -171,6 +172,8 @@ p.age = 37                // runs the guard
 ```
 
 The guard runs on every write, including the value passed to the constructor. Callers still write `p.age = 37`, so a guard can be added later without changing them.
+
+**Status:** setters and guards are implemented in classes (`run/setters_lazy_fields.dovy`, `errors/setters_lazy_fields.dovy`). A setter is a method `Type.name$set` taking the new value, with the type of its property or field, which must be written. `x.name = v` calls it, and `x.name op= v` reads the property once, on `x` evaluated once, then calls it. Every write of a guarded field goes through its guard, inside the class too, except the guard's own writes of the field (`field`, or the field by name on `self`); the constructor runs the guards of the class and of its superclasses after the fields are stored, in field order. Not yet: `x.name ??= v` on a property with a setter, and modifiers (`override`, `open`) on a setter.
 
 A method with no parameters keeps its parentheses. The convention: a property for something that is cheap and has no side effects, a method for anything else.
 

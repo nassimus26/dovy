@@ -19,6 +19,7 @@ mod actions;
 mod analysis;
 mod completion;
 mod lines;
+mod migrated;
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, Write};
@@ -377,9 +378,16 @@ impl Server {
                 self.shut_down = true;
                 Ok(Value::Null)
             }
-            "textDocument/hover" => self.hover(params),
+            "textDocument/hover" => match self.original_hover(params) {
+                Some(h) => Ok(h),
+                None => self.hover(params),
+            },
             "dovy/generatedCode" => self.generated_code(params),
-            "textDocument/definition" => self.definition(params, false),
+            "dovy/originalSource" => Ok(self.original_source(params)),
+            "textDocument/definition" => match self.original_location(params) {
+                Some(l) => Ok(l),
+                None => self.definition(params, false),
+            },
             "textDocument/typeDefinition" => self.definition(params, true),
             "textDocument/references" => self.references(params),
             "textDocument/implementation" => self.implementation(params),
@@ -673,6 +681,70 @@ impl Server {
             value.push_str(&d);
         }
         Ok(json!({ "contents": { "kind": "markdown", "value": value }, "range": self.range_json(a, fi, range) }))
+    }
+
+    /// The original of the migrated part around the request's position
+    /// (16.8), from the editor's text of the document or the file's.
+    fn original_of(&self, params: &Value) -> Option<migrated::Original> {
+        let key = doc_key(params)?;
+        let line = params["position"]["line"].as_u64()? as usize;
+        let text = match self.docs.get(&key) {
+            Some(d) => d.text.clone(),
+            None => std::fs::read_to_string(&key).ok()?,
+        };
+        migrated::original_at(&key, &text, line)
+    }
+
+    fn original_range(o: &migrated::Original) -> Value {
+        json!({ "start": { "line": o.first - 1, "character": 0 }, "end": { "line": o.last, "character": 0 } })
+    }
+
+    /// `dovy/originalSource`: the original file and lines of the migrated
+    /// part around a position, with their text, or null outside one.
+    fn original_source(&self, params: &Value) -> Value {
+        match self.original_of(params) {
+            Some(o) => json!({
+                "uri": path_to_uri(&o.path),
+                "range": Self::original_range(&o),
+                "language": migrated::language(&o.path),
+                "found": o.found,
+                "code": migrated::code(&o),
+                "marker": o.marker,
+            }),
+            None => Value::Null,
+        }
+    }
+
+    /// Hover on a source-map comment: the original's lines.
+    fn original_hover(&self, params: &Value) -> Option<Value> {
+        let o = self.original_of(params)?;
+        let line = params["position"]["line"].as_u64()? as usize;
+        if line != o.marker {
+            return None;
+        }
+        let name = o.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let value = match migrated::code(&o) {
+            Some(code) => format!(
+                "Migrated from `{name}`, lines {}-{}:\n\n```{}\n{code}\n```",
+                o.first,
+                o.last,
+                migrated::language(&o.path)
+            ),
+            None => format!(
+                "Migrated from `{name}`, lines {}-{}; the original is not at `{}`",
+                o.first,
+                o.last,
+                o.path.display()
+            ),
+        };
+        Some(json!({ "contents": { "kind": "markdown", "value": value } }))
+    }
+
+    /// Go to definition on a source-map comment: the original's lines.
+    fn original_location(&self, params: &Value) -> Option<Value> {
+        let o = self.original_of(params)?;
+        let line = params["position"]["line"].as_u64()? as usize;
+        (line == o.marker && o.found).then(|| json!({ "uri": path_to_uri(&o.path), "range": Self::original_range(&o) }))
     }
 
     /// `dovy/generatedCode`: the members and types the compiler wrote for
