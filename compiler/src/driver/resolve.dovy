@@ -8,9 +8,9 @@
 //
 // Path dependencies are resolved here completely. Git and registry
 // dependencies are taken from the lock file and the cache (or `vendor/`),
-// as an offline build of the compiler written in Rust takes them; one
-// that is in neither is fetched by `dovy fetch` until this compiler
-// speaks Git itself.
+// as an offline build of the compiler written in Rust takes them, and
+// fetched with Git when in neither (fetch.dovy); a requirement the lock
+// file does not pin yet is resolved by `dovy fetch`.
 
 import fs
 import os
@@ -162,7 +162,9 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
                             at = cached
                         }
                     }
-                    let found = at ?? return Err("fetching ${picked.tag ?? picked.branch ?? picked.commit ?? ""} of $url needs the network, and this compiler reads only the cache and `vendor/`; run `dovy fetch` while online")
+                    // Not in the cache or `vendor/`: fetched, as the lock
+                    // file pins it.
+                    let found = at ?? fetchPinned(url, picked, cache)?
                     let m = manifestIn(found, "`$key` at $url")?
                     choices[node] = Choice(key, found, m, picked)
                 }

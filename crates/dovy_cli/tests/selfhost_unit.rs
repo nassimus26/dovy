@@ -63,8 +63,9 @@ fn locks(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// Every file under `dir`, relative to it, with its text; the dumps of
-/// the checker (`signatures.txt`, `problems.txt`, `bodies.txt`, `test-bodies.txt`) are
-/// compared by the `selfhost` test.
+/// the checker (`signatures.txt`, `problems.txt`, `warnings.txt`,
+/// `schema-diff.txt`, `bodies.txt`, `test-bodies.txt`) are compared by the
+/// `selfhost` test.
 fn tree(dir: &Path) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut todo = vec![dir.to_path_buf()];
@@ -75,7 +76,14 @@ fn tree(dir: &Path) -> Vec<(String, String)> {
                 todo.push(path);
             } else if !matches!(
                 entry.file_name().to_str(),
-                Some("signatures.txt" | "problems.txt" | "warnings.txt" | "bodies.txt" | "test-bodies.txt")
+                Some(
+                    "signatures.txt"
+                        | "problems.txt"
+                        | "warnings.txt"
+                        | "schema-diff.txt"
+                        | "bodies.txt"
+                        | "test-bodies.txt"
+                )
             ) {
                 // What the first pass and the checker collect is compared
                 // apart: signatures below, bodies by `selfhost.rs`.
@@ -302,7 +310,374 @@ fn fixtures(dir: &Path) -> Vec<String> {
             "\n[dependencies]\nu = { path = \"../deps/util\" }\n[dev-dependencies]\nu = { path = \"../deps/util\" }\n",
         ),
     );
-    [
+    // Imports from other languages: a Protocol Buffers file with an
+    // import, nested types, oneofs, maps and every kind of call, a missing
+    // one, and one that does not parse.
+    write(dir, "bind/proto/dovy.toml", &manifest("protoshop", ""));
+    write(
+        dir,
+        "bind/proto/protos/shop.proto",
+        r#"syntax = "proto3";
+package shop.v1;
+import "common.proto";
+// c
+message Order {
+  string id = 1;
+  repeated Line lines = 2;
+  Status status = 3;
+  map<string, int64> tags = 4;
+  oneof payment { string card = 5; int64 cash = 6; Money money = 9; }
+  optional int32 count = 7;
+  repeated Status history = 8;
+  map<int32, Line> byIndex = 10;
+  Order parent = 11;
+  message Line { string sku = 1; int32 quantity = 2 [packed = false]; repeated double prices = 3; }
+  enum Status { STATUS_UNSPECIFIED = 0; STATUS_PLACED = 1; ALIAS = 1; }
+}
+service Shop { rpc Place (Order) returns (Order); rpc Watch (Order) returns (stream Order) {} rpc Upload (stream Order) returns (Order); rpc Chat (stream Order) returns (stream Order); }
+"#,
+    );
+    write(
+        dir,
+        "bind/proto/protos/common.proto",
+        r#"syntax = "proto3";
+package shop.v1;
+message Money { int64 cents = 1; string currency = 2; bytes raw = 3; }
+enum Empty { EMPTY_NONE = 0; }
+"#,
+    );
+    write(dir, "bind/proto/src/main.dovy", "import proto \"protos/shop.proto\"\nfun main() {}\n");
+    write(dir, "bind/proto/src/more/more.dovy", "import proto \"protos/common.proto\" as money\n");
+    write(dir, "bind/noproto/dovy.toml", &manifest("noproto", ""));
+    write(dir, "bind/noproto/src/main.dovy", "import proto \"gone.proto\"\nfun main() {}\n");
+    write(dir, "bind/badproto/dovy.toml", &manifest("badproto", ""));
+    write(dir, "bind/badproto/x.proto", "syntax = \"proto3\";\nmessage X { int32 a = ; }\n");
+    write(dir, "bind/badproto/src/main.dovy", "import proto \"x.proto\"\nfun main() {}\n");
+    // OpenAPI documents, in YAML and in JSON, a Swagger 2.0 one, a
+    // missing one and one that does not parse.
+    write(dir, "bind/openapi/dovy.toml", &manifest("oashop", ""));
+    write(
+        dir,
+        "bind/openapi/api/shop.yaml",
+        r##"openapi: 3.0.3
+info:
+  title: Shop   API  # the shop
+  version: "1.0"
+  description: |
+    Line one
+    Line two
+paths:
+  /todos/{todo_id}:
+    parameters:
+      - name: todo_id
+        in: path
+        required: true
+        schema: {type: integer}
+      - $ref: '#/components/parameters/Trace'
+    get:
+      operationId: findTodo
+      summary: >
+        Finds a todo
+        by id.
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Todo"
+        "404":
+          description: none
+    delete:
+      responses:
+        "204": {description: gone}
+        default:
+          description: error
+  /todos:
+    get:
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            nullable: true
+        - name: tags
+          in: query
+          required: true
+          schema:
+            type: array
+            uniqueItems: true
+            items: {type: string}
+        - {name: X-Request-Id, in: header, schema: {type: string}}
+        - name: match
+          in: query
+          schema: {type: string}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Todo'
+    post:
+      operationId: create-todo
+      requestBody:
+        $ref: '#/components/requestBodies/NewTodo'
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: {type: integer}
+                  created_at: {type: string, format: date-time}
+                required: [id]
+        '500': {description: boom}
+components:
+  parameters:
+    Trace:
+      name: trace
+      in: query
+      schema: {type: boolean}
+  requestBodies:
+    NewTodo:
+      content:
+        application/vnd.api+json:
+          schema:
+            $ref: '#/components/schemas/NewTodo'
+  schemas:
+    Todo:
+      description: A thing to do.
+      type: object
+      required: [id, title]
+      properties:
+        id:
+          type: integer
+        title:
+          type: string
+          description: "What to do"
+        due_at: {type: string}
+        done:
+          type: [boolean, "null"]
+        owner:
+          $ref: '#/components/schemas/User'
+        meta:
+          type: object
+          additionalProperties:
+            type: number
+        extra:
+          type: object
+        sub:
+          type: object
+          properties:
+            note: {type: string}
+        anyThing:
+          anyOf:
+            - type: string
+            - type: "null"
+        either:
+          oneOf: [{type: string}, {type: integer}]
+    NewTodo:
+      type: object
+      properties:
+        title: {type: string}
+    User:
+      type: object
+      properties:
+        name: {type: string}
+        friends:
+          type: array
+          items: {$ref: '#/components/schemas/User'}
+    Status:
+      type: string
+      enum: [Open, Closed]
+    lower_status:
+      type: string
+      enum: [open, closed]
+    Ids:
+      type: array
+      items: {type: integer}
+    Empty:
+      type: object
+    String:
+      type: string
+    Wrapped:
+      allOf:
+        - $ref: '#/components/schemas/User'
+    Price:
+      type: number
+      format: 'double'
+"##,
+    );
+    write(dir, "bind/openapi/src/main.dovy", "import openapi \"../api/shop.yaml\" as shop\nfun main() {}\n");
+    write(dir, "bind/openapijson/dovy.toml", &manifest("oajson", ""));
+    write(
+        dir,
+        "bind/openapijson/api.json",
+        r##"{"openapi": "3.1.0", "info": {"title": "Té 😀", "version": "1"},
+  "paths": {"/todos/{todo_id}": {"get": {"operationId": "findTodo",
+    "parameters": [{"name": "todo_id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+    "responses": {"200": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/Todo"}}}}, "404": {"description": "none"}}}}},
+  "components": {"schemas": {"Todo": {"type": "object", "required": ["id"], "properties": {"id": {"type": "integer"}, "due_at": {"type": "string"}, "$weird": {"type": "string"}}}}}}
+"##,
+    );
+    write(dir, "bind/openapijson/src/main.dovy", "import openapi \"api.json\"\nfun main() {}\n");
+    write(dir, "bind/swagger/dovy.toml", &manifest("swagger", ""));
+    write(dir, "bind/swagger/api.yaml", "swagger: \"2.0\"\npaths: {}\n");
+    write(dir, "bind/swagger/src/main.dovy", "import openapi \"api.yaml\"\nfun main() {}\n");
+    write(dir, "bind/noopenapi/dovy.toml", &manifest("noopenapi", ""));
+    write(dir, "bind/noopenapi/src/main.dovy", "import openapi \"gone.yaml\"\nfun main() {}\n");
+    write(dir, "bind/badopenapi/dovy.toml", &manifest("badopenapi", ""));
+    write(dir, "bind/badopenapi/api.yaml", "openapi: 3.1.0\ninfo:\n  title: x\n   bad: 1\n");
+    write(dir, "bind/badopenapi/src/main.dovy", "import openapi \"api.yaml\"\nfun main() {}\n");
+    // Python: `import py` with stubs (functions, classes, overloads,
+    // tuples, a package and a stub-only package) and an extension module
+    // whose `@Export` functions and values get their glue.
+    write(
+        dir,
+        "bind/pyuse/dovy.toml",
+        r##"[package]
+name = "pyuse"
+version = "0.1.0"
+"##,
+    );
+    write(
+        dir,
+        "bind/pyuse/stubs/m.pyi",
+        r##"import sys
+from typing import overload
+
+pi: float
+e: Final = 2.7
+names: list[str]
+table: dict[str, list[float]]
+
+def gcd(*integers: int) -> int: ...
+def sqrt(x: float, /) -> float: ...
+def isclose(
+    a: float,
+    b: float,
+    *,
+    rel_tol: float = 1e-09,
+) -> bool: ...
+@overload
+def f(x: int) -> int: ...
+@overload
+def f(x: str) -> str: ...
+def _hidden() -> None: ...
+async def fetch(url: str) -> bytes: ...
+def maybe(x: int | None = None, y: "str" = "a") -> Optional[int]: ...  # comment
+def match(__a: int, b: tuple[int, str] = (1, "a")) -> None: ...
+"##,
+    );
+    write(
+        dir,
+        "bind/pyuse/stubs/geo/__init__.pyi",
+        r##"class Point:
+    x: float
+    y: float
+    def __init__(self, x: float, y: float = 0.0) -> None: ...
+    def norm(self) -> float: ...
+    def moved(self, dx: float, dy: float) -> Point: ...
+    @property
+    def label(self) -> str: ...
+    @staticmethod
+    def parse(text: str) -> Point: ...
+    @classmethod
+    def polar(cls, r: float, a: float) -> Point: ...
+    class Inner: ...
+
+class Empty: ...
+
+def origin() -> Point: ...
+def divmod_(a: int, b: int) -> tuple[int, int]: ...
+def pair() -> tuple[float, ...]: ...
+"##,
+    );
+    write(
+        dir,
+        "bind/pyuse/stubs/numpy-stubs/linalg/__init__.pyi",
+        r##"def inv(a: list[list[float]]) -> list[list[float]]: ...
+"##,
+    );
+    write(
+        dir,
+        "bind/pyuse/src/main.dovy",
+        r##"import py "m"
+import py "geo" as g
+import py "numpy.linalg" as la
+import py "nostub"
+fun main() {}
+"##,
+    );
+    write(
+        dir,
+        "bind/pyext/dovy.toml",
+        r##"[package]
+name = "pyext"
+version = "0.1.0"
+
+[lib]
+type = "python"
+"##,
+    );
+    write(
+        dir,
+        "bind/pyext/src/lib.dovy",
+        r##"@Export
+pub value Point(x: f64, y: f64)
+
+@Export("make_tags")
+pub value Tags(names: List<String>, best: Point?)
+
+@Export
+pub fun add(a: Int, b: Int = 2, c: f64? = null): Int = a + b
+
+@Export("norm")
+pub fun normOf(p: Point): f64 = p.x
+
+@Export
+pub fun many(ps: List<Point>, scale: f64 = 1.0): List<Point> = ps
+
+@Export
+pub fun check(p: Point?): Result<Point?, String> = Ok(p)
+
+@Export
+pub fun nothing() {}
+
+@Export
+pub fun fails(): Result<Unit, String> = Ok(())
+"##,
+    );
+    // C headers through clang, when it is installed: the system's, local
+    // ones with enums, structs, macros and inline functions (whose shims
+    // are compiled), and a missing one from a `[c-dependencies]` library
+    // that is not installed, with its hint.
+    let clang = std::process::Command::new("clang").arg("--version").output().is_ok_and(|o| o.status.success());
+    if clang {
+        write(
+            dir,
+            "bind/c/dovy.toml",
+            &manifest("cbind", "\n[c-dependencies]\nzzz = { system = \"zzzlib\", header = \"zzz.h\" }\n"),
+        );
+        write(dir, "bind/c/include/c_import.h", include_str!("../../../tests/conformance/run/c_import.h"));
+        write(dir, "bind/c/include/c_inline.h", include_str!("../../../tests/conformance/run/c_inline.h"));
+        write(
+            dir,
+            "bind/c/src/main.dovy",
+            "import c \"stdio.h\"\nimport c \"stdlib.h\"\nimport c \"string.h\"\nimport c \"include/c_import.h\" as local\nimport c \"include/c_inline.h\" as h\nfun main() {}\n",
+        );
+        write(dir, "bind/c/src/more/more.dovy", "import c \"stdio.h\"\n");
+        write(
+            dir,
+            "bind/nolib/dovy.toml",
+            &manifest("nolib", "\n[c-dependencies]\nzzz = { system = \"zzzlib\", header = \"zzz.h\" }\n"),
+        );
+        write(dir, "bind/nolib/src/main.dovy", "import c \"zzz.h\"\nfun main() {}\n");
+    }
+    let mut list: Vec<String> = [
         "scripts/tool.dovy",
         "scripts/plain.dovy",
         "hide",
@@ -322,10 +697,24 @@ fn fixtures(dir: &Path) -> Vec<String> {
         "badversion",
         "both",
         "nothing/here",
+        "bind/proto",
+        "bind/noproto",
+        "bind/badproto",
+        "bind/openapi",
+        "bind/openapijson",
+        "bind/swagger",
+        "bind/noopenapi",
+        "bind/badopenapi",
+        "bind/pyuse",
+        "bind/pyext",
     ]
     .iter()
     .map(|s| s.to_string())
-    .collect()
+    .collect();
+    if clang {
+        list.extend(["bind/c".to_string(), "bind/nolib".to_string()]);
+    }
+    list
 }
 
 #[test]
