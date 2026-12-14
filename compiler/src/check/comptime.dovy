@@ -953,8 +953,7 @@ internal class Interp(internal ck: Checker) {
         if kind == FuncKind.Static and def.owner >= 0 and cx.isPrelude(fileOf(f)) {
             let owner = program.adts[def.owner].name
             if owner == "Feature" and short == "enabled" and args.count > 0 and args[0].kind == V_STR {
-                // No feature is enabled yet in a build of this compiler.
-                return vBool(false)
+                return vBool(cx.featureEnabled(args[0].text))
             }
             if owner == "Target" and short == "os" {
                 return vStr(BUILD_OS)

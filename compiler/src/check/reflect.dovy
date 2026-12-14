@@ -884,6 +884,7 @@ extend BodyCk {
         scopes.barrier = scopes.depth()
         let cond = expr(parts[0], want(BOOL))
         scopes.barrier = outer
+        body.comptimeConds.add(cond)
         if parts.count < 2 or tree.kinds[parts[1]] == Kind.ELSE_BRANCH {
             return errorExpr(start, end)
         }

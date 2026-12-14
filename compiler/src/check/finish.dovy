@@ -162,6 +162,12 @@ fun insideComptime(body: Body, start: Int, end: Int): Bool {
             return true
         }
     }
+    for b in body.comptimeConds {
+        let cond = body.exprs[b]
+        if cond.start <= start and end <= cond.end {
+            return true
+        }
+    }
     return false
 }
 

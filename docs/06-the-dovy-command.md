@@ -114,6 +114,25 @@ lto = true
 | `[python-dependencies]`, `[python]` | PyPI packages, and the pinned Python they run on |
 | `[java-dependencies]` | Maven packages |
 
+Code reads the features of the build at compile time, with `Feature.enabled(name)`, and the target with `Target.os()` and `Target.arch()`: in a constant, in `@Component(when = ...)`, or in the condition of a `comptime if`, which compiles only the branch the build takes. `dovy build --features search` turns a feature on; `--no-default-features` leaves out the `default` list.
+
+```dovy
+const SEARCH: Bool = Feature.enabled("search")
+
+fun storage(): String {
+    comptime if Target.os() == "windows" {
+        return "%APPDATA%"
+    } else {
+        return "~/.local/share"
+    }
+}
+
+fun main() {
+    print(if SEARCH then "with search" else "without search")
+    print(storage().byteCount > 0)
+}
+```
+
 Version requirements follow semver: `1.4` means any `1.x` from `1.4.0`, `=1.4.3` exactly that one, `>=2.0` anything from `2.0.0`.
 
 The full rules are in [chapter 12 of the specification](../spec/12-modules-and-packages.md).

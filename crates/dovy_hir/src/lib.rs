@@ -1193,6 +1193,8 @@ pub struct Body {
     pub discarded: Vec<ExprId>,
     /// `comptime { ... }` blocks, inner ones first (chapter 13.4).
     pub comptime: Vec<ExprId>,
+    /// The conditions of `comptime if`, which run at compile time too.
+    pub comptime_conds: Vec<ExprId>,
     /// Calls through `super`: they run the implementation named, never a
     /// subclass's replacement (chapter 5.4).
     pub direct: Vec<ExprId>,
@@ -2002,6 +2004,31 @@ pub fn project_signatures(
 /// The problems the first pass records in the first of `files`, one per
 /// line as `start..end message`, in the order they are found. The compiler
 /// written in Dovy prints the same (`dovyc problems`).
+/// The problems the first pass finds in a whole project (generated code
+/// that cannot be written, repositories that do not fit the migrations'
+/// schema...), one per line, sorted: `file start..end message`.
+pub fn project_problems(
+    files: &[Parse],
+    packages: &[&str],
+    file_scope: &[usize],
+    scopes: &[ProjectScope],
+    library: bool,
+) -> String {
+    let mut all = files.to_vec();
+    all.push(dovy_syntax::parse(PRELUDE));
+    let mut pkgs = packages.to_vec();
+    pkgs.push("");
+    let layout = Layout { packages: &pkgs, file_scope, scopes, tests: None, library };
+    let cx = collect::collect_with(&all, &layout, TyTable::default());
+    let mut lines: Vec<(usize, u32, u32, &str)> = cx
+        .diags
+        .iter()
+        .map(|d| (d.file, u32::from(d.range.start()), u32::from(d.range.end()), d.message.as_str()))
+        .collect();
+    lines.sort();
+    lines.iter().map(|(f, a, b, m)| format!("{f} {a}..{b} {m}\n")).collect()
+}
+
 pub fn problems(files: &[Parse]) -> String {
     use std::fmt::Write;
     let mut all = files.to_vec();
@@ -2063,7 +2090,8 @@ fn build_facts_at_compile_time(cx: &collect::Cx, diags: &mut Vec<Diagnostic>) {
             continue;
         }
         let Some(body) = &def.body else { continue };
-        let blocks: Vec<TextRange> = body.comptime.iter().map(|e| body.expr(*e).span.range).collect();
+        let blocks: Vec<TextRange> =
+            body.comptime.iter().chain(&body.comptime_conds).map(|e| body.expr(*e).span.range).collect();
         for e in &body.exprs {
             if let ExprKind::Call { func, .. } = e.kind
                 && facts.contains(&func)
@@ -2075,7 +2103,7 @@ fn build_facts_at_compile_time(cx: &collect::Cx, diags: &mut Vec<Diagnostic>) {
                     file: e.span.file,
                     range: e.span.range,
                     message: format!("`{name}` describes the build, so it is known only at compile time"),
-                    help: Some("use it in a `const`, an annotation's argument such as `@Component(when = ...)`, or a `comptime` block".into()),
+                    help: Some("use it in a `const`, an annotation's argument such as `@Component(when = ...)`, a `comptime` block or the condition of a `comptime if`".into()),
                 });
             }
         }

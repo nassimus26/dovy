@@ -1,0 +1,226 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The registry (chapter 12.4, *The registry*), as
+// crates/dovy_pkg/src/registry.rs reads it: an index of Git repositories
+// and their version tags, kept in a Git repository of its own, with one
+// file per published version at `packages/<ab>/<name>/<version>.toml`.
+// The resolver reads it to turn a registry requirement into the
+// repository it names, and keeps only its published versions, at the
+// commits and checksums it recorded.
+
+import fs
+import os
+import toml
+import json.{JsonValue, JsonMember}
+
+// The name of the default registry.
+internal const DEFAULT_REGISTRY = "dovy"
+
+// The repository of the default registry's index; `DOVY_REGISTRY`
+// replaces it.
+internal const DEFAULT_INDEX = "https://github.com/dovy-lang/index"
+
+// The branch of an index that is read.
+internal const INDEX_BRANCH = "main"
+
+// One published version of a package.
+internal class Entry(pub name: String, pub version: Version, pub repository: String) {
+    // The package's directory in the repository; "" for the root.
+    pub var dir: String = ""
+    pub var tag: String = ""
+    // The full hash of the tagged commit.
+    pub var commit: String = ""
+    // The checksum of the package's source files (as in the lock file).
+    pub var checksum: String = ""
+    pub var description: String = ""
+    pub var keywords: List<String> = []
+    pub var license: String? = null
+    pub var yanked: Bool = false
+
+    // The repository's URL to fetch, and the package's identity.
+    pub fun source(): Result<(String, String), String> {
+        let pair = normalizeUrl(repository)?
+        return Ok((pair.0, if dir == "" then pair.1 else "${pair.1}#$dir"))
+    }
+}
+
+// The directory of a package's files in an index.
+internal fun packageDir(name: String): String {
+    var ab = StringBuilder()
+    var n = 0
+    for c in name.chars() {
+        if n == 2 {
+            break
+        }
+        ab.appendChar(c)
+        n += 1
+    }
+    while n < 2 {
+        ab.append("_")
+        n += 1
+    }
+    return "packages/${ab.build()}/$name"
+}
+
+// A registry's name for a package: a lowercase identifier of at most 64
+// characters.
+fun isIndexName(s: String): Bool = s.byteCount <= 64 and s.byteCount > 0 and isAsciiNameStart(s.__byte(0)) and isPackageName(s)
+
+fun isAsciiNameStart(b: Int): Bool = (b >= 97 and b <= 122) or b == 95
+
+fun isLowerHex(s: String, upper: Bool): Bool {
+    let b = s.bytes()
+    var i = 0
+    while i < b.count {
+        let c = Int(b[i])
+        if not ((c >= 48 and c <= 57) or (c >= 97 and c <= 102) or (upper and c >= 65 and c <= 70)) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// Parse a version's file (`parse_entry`).
+internal fun parseEntry(text: String): Result<Entry, String> {
+    let tree = match toml.parse(text) {
+        Ok(t) -> t
+        Err(e) -> return Err("not valid TOML: ${e.message}")
+    }
+    let t = tableOf(tree) ?? return Err("not valid TOML")
+    let known = ["name", "version", "repository", "dir", "tag", "commit", "checksum", "description", "keywords", "license", "yanked"]
+    for m in t {
+        if not known.contains(m.key) {
+            return Err("unknown key `${m.key}`")
+        }
+    }
+    let name = need(t, "name")?
+    if not isIndexName(name) {
+        return Err("`$name` is not a package name: a lowercase identifier of at most 64 characters")
+    }
+    let v = need(t, "version")?
+    let version = parseVersion(v) ?? return Err("`$v` is not a version like `1.4.2`")
+    let repository = need(t, "repository")?
+    normalizeUrl(repository)?
+    let commit = need(t, "commit")?
+    if commit.byteCount != 40 or not isLowerHex(commit, false) {
+        return Err("`commit` is a full commit hash: 40 lowercase hex digits")
+    }
+    let checksum = need(t, "checksum")?
+    if not checksum.startsWith("sha256:") or checksum.byteCount != 71 or not isLowerHex(checksum.drop(7), true) {
+        return Err("`checksum` is `sha256:` and 64 hex digits")
+    }
+    let e = Entry(name, version, repository)
+    let k = memberOf(t, "keywords")
+    if k != null {
+        match k {
+            JsonValue.Array(items) -> {
+                for x in items {
+                    e.keywords.add(stringOf(x) ?? return Err("`keywords` lists strings"))
+                }
+            }
+            else -> return Err("`keywords` lists strings")
+        }
+    }
+    let y = memberOf(t, "yanked")
+    if y != null {
+        e.yanked = boolOf(y) ?? return Err("`yanked` is true or false")
+    }
+    e.dir = trimSlashes(optStr(t, "dir")? ?? "")
+    e.tag = need(t, "tag")?
+    e.commit = commit
+    e.checksum = checksum
+    e.description = optStr(t, "description")? ?? ""
+    e.license = optStr(t, "license")?
+    return Ok(e)
+}
+
+fun need(t: List<JsonMember>, key: String): Result<String, String> {
+    let v = memberOf(t, key) ?? return Err("`$key` is missing")
+    return Ok(stringOf(v) ?? return Err("`$key` must be a string"))
+}
+
+fun optStr(t: List<JsonMember>, key: String): Result<String?, String> {
+    let v = memberOf(t, key) ?? return Ok(null)
+    return Ok(stringOf(v) ?? return Err("`$key` must be a string"))
+}
+
+// The index repository of a registry: the default one for null, else a
+// name from `declared` (a manifest's `[registries]`), then from
+// `~/.dovy/config.toml` (`index_url`).
+internal fun indexUrl(name: String?, declared: List<(String, String)>, home: String): Result<String, String> {
+    let n = name ?? DEFAULT_REGISTRY
+    for d in declared {
+        if d.0 == n {
+            return Ok((normalizeUrl(d.1)?).0)
+        }
+    }
+    for d in configuredRegistries(home) {
+        if d.0 == n {
+            return Ok((normalizeUrl(d.1)?).0)
+        }
+    }
+    if n == DEFAULT_REGISTRY {
+        return Ok((normalizeUrl(os.env("DOVY_REGISTRY") ?? DEFAULT_INDEX)?).0)
+    }
+    return Err("no registry named `$n`: name its index under [registries] in dovy.toml or ~/.dovy/config.toml, like `$n = \"github.com/acme/dovy-index\"`")
+}
+
+// `[registries]` in `~/.dovy/config.toml`.
+fun configuredRegistries(home: String): List<(String, String)> {
+    let text = fs.readText(joinPath(home, "config.toml")).ok() ?? return []
+    let tree = toml.parse(text).ok() ?? return []
+    let t = tableOf(tree) ?? return []
+    let r = tableOf(memberOf(t, "registries")) ?? return []
+    var out: List<(String, String)> = []
+    for m in sortedMembers(r) {
+        let u = stringOf(m.value)
+        if u != null {
+            out.add((m.key, u))
+        }
+    }
+    return out
+}
+
+// A registry's index at one commit.
+internal class Index(pub url: String, pub commit: String, pub cache: String) {
+    // The published versions of a package, newest first; empty when it
+    // is not in the index.
+    pub fun versions(name: String): Result<List<Entry>, String> {
+        let files = filesIfAny(url, commit, packageDir(name), cache)? ?? return Ok([])
+        var out: List<Entry> = []
+        for f in files {
+            let text = f.bytes.decodeUtf8() ?? ""
+            match parseEntry(text) {
+                Ok(e) -> out.add(e)
+                Err(e) -> return Err("the registry index $url has a bad entry ${f.path}: $e")
+            }
+        }
+        return Ok(out.sortedWith { a, b -> b.version.compare(a.version) })
+    }
+}
+
+// The index as last fetched into `cache`, without the network.
+internal fun cachedIndex(url: String, cache: String): Index? {
+    let commit = cachedRef(url, "refs/heads/$INDEX_BRANCH", cache) ?? return null
+    return Index(url, commit, cache)
+}
+
+// The cached index, or the fetched one when there is none or `offline`
+// is false and `fresh` asks for the newest (`Index::open`).
+internal fun openIndex(url: String, cache: String, offline: Bool, fresh: Bool): Result<Index, String> {
+    if offline or not fresh {
+        let i = cachedIndex(url, cache)
+        if i != null {
+            return Ok(i)
+        }
+        if offline {
+            return Err("the registry index $url is not in the cache, and this is an offline build; run `dovy fetch` while online")
+        }
+    }
+    return match gitFetch(url, "refs/heads/$INDEX_BRANCH", cache) {
+        Ok(commit) -> Ok(Index(url, commit, cache))
+        Err(e) -> Err("cannot read the registry index $url: $e")
+    }
+}
