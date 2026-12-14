@@ -207,8 +207,8 @@ that compares their dumps.
    release ships `lib/python` and `lib/cpython`). Differences: downloads go
    through `curl` and archives through `tar`; dovyc has no
    `fetch --target` (a `build --target` makes that target's
-   environment); the Dovy checker does
-   not bind untyped `import py "m"` modules yet (use `python.module`).
+   environment). Untyped `import py "m"` modules are bound as in Rust
+   (`python.__module`, or the stub's typed binding).
    Both share one `Foreign` with `parseForeign`/`writeForeign` (lock.dovy)
    and `fetchArchive`/`unpackArchive` (pyenv.dovy); each reads the lock
    file again before writing, so neither drops the other's entries.
