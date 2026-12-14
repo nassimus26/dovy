@@ -172,6 +172,7 @@ Err(BadPort(text=http))
 - A lambda is `{ a, b -> ... }`, or `{ ... it ... }` with one parameter; a lambda last argument goes after the parentheses. In the head of `if`, `while`, `for` and `match` a lambda argument must be inside the parentheses.
 - `return` inside a lambda returns from the lambda, not from the enclosing function.
 - A lambda shares a captured `var` with its scope, but an `async` block cannot capture a `var`: copy it into a `let`.
+- A `fun` inside a body is a local function: typed parameters (no defaults, `inout`, lazy or variadic), it captures like a lambda, and it cannot call itself (put a recursive helper at the top level). A top-level function's name alone is its function value: `xs.map(double)`.
 - A line starting with `.`, `?.` or a binary operator such as `+` continues the previous line. A line starting with `(`, `[`, `{`, `?` or `-` starts a new statement, so a call's parentheses and a trailing lambda stay on the line of what they apply to.
 
 ```kotlin dovy
@@ -499,7 +500,7 @@ a shape of area 3
 
 ## Closures and collections
 
-Lambdas are written in braces, and a lambda that is the last argument goes after the call. `it` names a single parameter, a parameter can take a tuple apart (`{ (name, n) -> ... }`), and a function's name alone is a function value (`prices.map(double)`).
+Lambdas are written in braces, and a lambda that is the last argument goes after the call. `it` names a single parameter, a parameter can take a tuple apart (`{ (name, n) -> ... }`), a function's name alone is a function value (`prices.map(double)`), and a `fun` declared inside a body is a local function that sees the bindings around it.
 
 ```kotlin dovy
 fun main() {
@@ -519,6 +520,9 @@ fun main() {
     print("${8 in prices} ${"kiwis" in stock} ${"b" not in seen} ${"pp" in "apples"}")
     print(prices.map(double))
     print([("tea", 2), ("cake", 3)].map { (item, n) -> "$n $item" })
+    let rate = 3
+    fun scaled(p: Int): Int = p * rate
+    print(prices.map(scaled))
 }
 
 fun double(x: Int): Int = x * 2
@@ -533,6 +537,7 @@ pears: 0
 true false true true
 [24, 10, 60, 16]
 [2 tea, 3 cake]
+[36, 15, 90, 24]
 ```
 
 `x in c` asks a list, set, map (by key), string or range whether it holds `x`. `List`, `Map` (in insertion order) and `Set` are values: copying one is cheap, and a change makes a private copy only when it is shared. The [collections guide](https://dovy.cc/docs/04-collections.md) lists the others.
@@ -1660,6 +1665,21 @@ orders.fold(0) { total, o -> total + o.price }
 ## 3.7 Closures
 
 A lambda or local function may use bindings from the enclosing scope.
+
+```kotlin dovy
+fun report(prices: List<Int>, tax: Int) {
+    fun withTax(p: Int): Int = p + p * tax / 100
+    fun line(label: String, p: Int) {
+        print("$label: ${withTax(p)}")
+    }
+    line("first", prices[0])
+    print(prices.map(withTax))
+}
+```
+
+- A local function is declared with `fun` inside a body. It is a `let` of a lambda with the written parameter and return types: it is in scope from the next statement to the end of the block, it captures like a lambda, and its name alone is its function value. Without a return type, a block body returns `Unit` and an `= expr` body has the type of the expression, as at the top level (3.3).
+- A local function's parameters are plain and typed: no default value, `inout`, lazy or variadic parameter, and no type parameters, receiver, modifiers or annotations. Each is a compile error that says to declare the function at the top level.
+- A local function cannot call itself, since a closure that holds itself would keep itself alive: a recursive helper is declared at the top level of the file. Status: implemented (`run/local_functions.dovy`).
 
 - A captured `let` is captured by value: a copy for value types, the reference for classes.
 - A captured `var` is shared with the enclosing scope, so a `forEach { sum += it.price }` can add to a `var sum` declared before it ([Q18](https://dovy.cc/spec/decisions.md#q18)). The compiler places the variable on the heap only if the closure outlives the scope.

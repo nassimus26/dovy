@@ -1620,6 +1620,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if k == Kind.USE_STMT {
             return useStmt(node)
         }
+        if k == Kind.FUN_DECL {
+            return self.localFunction(node)
+        }
         if k == Kind.WHILE_STMT {
             return exprStmt(whileLoop(node))
         }
@@ -6988,3 +6991,162 @@ extend BodyCk {
 // A lambda parameter written as a pattern, `{ (a, b) -> ... }`: the
 // pattern, its type and the hidden parameter it takes apart.
 internal value TakenApart(internal pat: Int, internal ty: Type, internal local: Int)
+
+extend BodyCk {
+    // `fun name(p: T): R { ... }` in a body: a `let` of a lambda with the
+    // written types, in scope from the next statement on (3.7).
+    internal fun localFunction(node: Int): Stmt? {
+        let name = self.nameOf(node) ?? return null
+        let nameAt = self.tree.starts[self.nameNode(node)]
+        let lambda = self.localLambda(node, name, nameAt)
+        if self.scopes.inLast(name) {
+            self.error(nameAt, "`$name` is already declared in this block")
+        }
+        // After an error the name is still bound, so its uses are not
+        // reported again.
+        let t = if lambda >= 0 then self.ty(lambda) else ERROR
+        let local = self.addLocal(name, t, false, false)
+        if lambda < 0 {
+            return null
+        }
+        return Stmt(S_LET, local, lambda, -1)
+    }
+
+    internal fun localLambda(node: Int, name: String, nameAt: Int): Int {
+        let tree = self.tree
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        for c in tree.nodes(node) {
+            let k = tree.kinds[c]
+            if k == Kind.NAME or k == Kind.PARAM_LIST or k == Kind.RET_TYPE or k == Kind.FUN_BODY {
+                continue
+            }
+            let what = if k == Kind.TYPE_PARAMS then "type parameters" else if k == Kind.RECEIVER then "a receiver" else "modifiers or annotations"
+            self.error(tree.starts[c], "a local function cannot have $what")
+            return -1
+        }
+        let fb = tree.child(node, Kind.FUN_BODY)
+        if fb < 0 {
+            self.error(nameAt, "the local function `$name` has no body")
+            return -1
+        }
+        // It is not in scope inside its own body: a lambda cannot hold
+        // itself without keeping itself alive.
+        var at = fb + 1
+        while at < tree.afters[fb] {
+            if tree.kinds[at] == Kind.PATH_EXPR and not tree.tokens[at] and tree.textOf(at) == name {
+                self.error(tree.starts[at], "the local function `$name` cannot call itself")
+                return -1
+            }
+            at += 1
+        }
+        var ok = true
+        var names: List<String> = []
+        var types: List<Type> = []
+        let pl = tree.child(node, Kind.PARAM_LIST)
+        if pl >= 0 {
+            for p in tree.nodes(pl) {
+                if tree.kinds[p] != Kind.PARAM {
+                    continue
+                }
+                let pname = self.nameOf(p) ?? {
+                    ok = false
+                    continue
+                }
+                if tree.token(p, Kind.INOUT_KW) >= 0 or tree.token(p, Kind.LAZY_KW) >= 0 or tree.token(p, Kind.DOT3) >= 0 {
+                    self.error(tree.starts[p], "the parameter `$pname` of a local function cannot be `inout`, lazy or variadic")
+                    ok = false
+                    names.add(pname)
+                    types.add(ERROR)
+                    continue
+                }
+                if initializer(tree, p) >= 0 {
+                    self.error(tree.starts[p], "the parameter `$pname` of a local function cannot have a default value")
+                    ok = false
+                    names.add(pname)
+                    types.add(ERROR)
+                    continue
+                }
+                let tn = self.ck.cx.writtenTypeOf(tree, p)
+                if tn < 0 {
+                    self.error(tree.starts[self.nameNode(p)], "the parameter `$pname` has no type")
+                    ok = false
+                    names.add(pname)
+                    types.add(ERROR)
+                    continue
+                }
+                let t = self.resolve(tn)
+                if t.kind == TypeKind.Error {
+                    ok = false
+                }
+                names.add(pname)
+                types.add(t)
+            }
+        }
+        var declared: Type? = null
+        let rt = tree.child(node, Kind.RET_TYPE)
+        if rt >= 0 {
+            for c in tree.nodes(rt) {
+                if self.isTypeKind(tree.kinds[c]) {
+                    declared = self.resolve(c)
+                    break
+                }
+            }
+        }
+        var blk = tree.child(fb, Kind.BLOCK)
+        if tree.token(fb, Kind.EQ) >= 0 {
+            blk = -1
+        }
+        // A block body without a written type returns `Unit`, as at the
+        // top level; `= expr` infers it.
+        var wantRet: Type? = declared
+        if declared == null and blk >= 0 {
+            wantRet = UNIT
+        }
+        let wr = wantRet
+        if wr != null and wr.kind == TypeKind.Error {
+            ok = false
+        }
+        let first = self.body.locals.count
+        self.scopes.push()
+        var params: List<Int> = []
+        var i = 0
+        while i < names.count {
+            params.add(self.addLocal(names[i], types[i], false, false))
+            i += 1
+        }
+        let outerRet = self.ret
+        self.ret = wr ?? ERROR
+        let outerLoops = self.loops
+        self.loops = []
+        self.lambdaStarts.add(first)
+        self.lambdaCaptures.add([])
+        var root = -1
+        if blk >= 0 {
+            root = if wr == null then self.block(blk, INFER) else if wr == UNIT then self.block(blk, DISCARD) else self.block(blk, want(wr))
+        } else {
+            let e = tree.firstNode(fb)
+            root = if e < 0 then self.errorExpr(start, end) else if wr == null then self.expr(e, INFER) else if wr == UNIT then self.expr(e, DISCARD) else self.expr(e, want(wr))
+        }
+        self.lambdaStarts.removeLast()
+        let captures = self.lambdaCaptures.removeLast() ?? []
+        self.loops = outerLoops
+        self.ret = outerRet
+        self.scopes.pop()
+        let r = wr ?? self.ty(root)
+        if not ok or r.kind == TypeKind.Error {
+            return -1
+        }
+        var ptys: List<Type> = []
+        for p in params {
+            ptys.add(self.body.locals[p].ty)
+        }
+        let e = self.alloc(E_LAMBDA, self.types.function(ptys, r, false), start, end)
+        e.items = params
+        e.a = root
+        e.places = captures
+        e.b = first
+        e.c = self.body.locals.count
+        return self.body.exprs.count - 1
+    }
+}

@@ -36,7 +36,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 3.4 Parameters and arguments | run/params.dovy, run/value_semantics.dovy, errors/inout.dovy, errors/params.dovy |
 | 3.5 Overloading | none |
 | 3.6 Lambdas | run/function_values.dovy |
-| 3.7 Closures | none |
+| 3.7 Closures | run/local_functions.dovy, errors/local_functions.dovy |
 | 3.8 Extension functions | run/extensions.dovy, errors/extensions.dovy |
 | 3.9 Program entry | run/main_args.dovy, run/main_status.dovy, errors/main.dovy |
 | 4.1 Fields | none |
@@ -316,4 +316,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.8 Tooling | none |
 | 30.9 What it builds on | none |
 
-114 of 309 sections named; 87 programs name no section.
+115 of 309 sections named; 87 programs name no section.

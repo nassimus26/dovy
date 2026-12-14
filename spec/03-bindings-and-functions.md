@@ -216,6 +216,21 @@ orders.fold(0) { total, o -> total + o.price }
 
 A lambda or local function may use bindings from the enclosing scope.
 
+```kotlin dovy
+fun report(prices: List<Int>, tax: Int) {
+    fun withTax(p: Int): Int = p + p * tax / 100
+    fun line(label: String, p: Int) {
+        print("$label: ${withTax(p)}")
+    }
+    line("first", prices[0])
+    print(prices.map(withTax))
+}
+```
+
+- A local function is declared with `fun` inside a body. It is a `let` of a lambda with the written parameter and return types: it is in scope from the next statement to the end of the block, it captures like a lambda, and its name alone is its function value. Without a return type, a block body returns `Unit` and an `= expr` body has the type of the expression, as at the top level (3.3).
+- A local function's parameters are plain and typed: no default value, `inout`, lazy or variadic parameter, and no type parameters, receiver, modifiers or annotations. Each is a compile error that says to declare the function at the top level.
+- A local function cannot call itself, since a closure that holds itself would keep itself alive: a recursive helper is declared at the top level of the file. Status: implemented (`run/local_functions.dovy`).
+
 - A captured `let` is captured by value: a copy for value types, the reference for classes.
 - A captured `var` is shared with the enclosing scope, so a `forEach { sum += it.price }` can add to a `var sum` declared before it ([Q18](decisions.md#q18)). The compiler places the variable on the heap only if the closure outlives the scope.
 - An `async` block cannot capture a `var`. This would be a data race, and the compiler rejects it. Copy it into a `let` first.
