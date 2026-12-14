@@ -1,0 +1,159 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `for i in a..<b` and `for i in a...b` (`for_range` and `range_loop` of
+// crates/dovy_mir/src/lower.rs).
+//
+// Some of these loops are written another way: a sum by blocks
+// (reduce.dovy), and a loop twice when a test before it proves the
+// indices of its body in range (affine.dovy).
+
+import hir.{FuncDef}
+import check.{B_ADD, B_SUB, B_MUL, B_DIV, B_REM, B_POW, B_BIT_AND, B_BIT_OR, B_BIT_XOR, B_SHL, B_SHR}
+import types.{Type, TypeKind, STR}
+import mir.{BinOp, MTy, Num, Operand, Place, Rvalue, Terminator, UnOp}
+import mir.{localPlace, numTy}
+
+extend FnLower {
+    internal fun forRange(v: Int, start: Int, end: Int, inclusive: Bool, loopBody0: Int) {
+        if not inclusive and self.intSumRange(v, start, end, loopBody0) {
+            return
+        }
+        let num = l.num(ty(start))
+        let m = numTy(num)
+        let i = if locals[v] >= 0 then localPlace(locals[v], m) else temp(m)
+        let vals = evalArgs([start, end], 0, false)
+        let restore = self.beginInPlace([loopBody0], [])
+        let s = op(vals[0], m)
+        assign(i, Rvalue.Use(s))
+        let e = op(vals[1], m)
+        let last = temp(m)
+        assign(last, Rvalue.Use(e))
+        let st = site(start)
+        loopUnsure = false
+        let none: List<Access> = []
+        let plan = if inclusive then none else self.affinePlan(v, start, end, loopBody0, false)
+        if loopUnsure {
+            unported("a `for` whose indices a test may prove in range")
+        }
+        if plan.isEmpty {
+            rangeLoop(i, last, num, st, inclusive, loopBody0)
+        } else {
+            // The loop twice: without the index checks a test before it
+            // proves, and as written for when the test does not hold.
+            let begun = self.affineBegin(plan, i, last)
+            let fast = newBlock()
+            let slow = newBlock()
+            let done = newBlock()
+            termTo(Terminator.Branch(begun.ok, fast, slow), fast)
+            let outer = proven
+            proven = begun.proven
+            rangeLoop(i, last, num, st, inclusive, loopBody0)
+            proven = outer
+            termTo(Terminator.Goto(done), slow)
+            rangeLoop(i, last, num, st, inclusive, loopBody0)
+            termTo(Terminator.Goto(done), done)
+        }
+        self.endInPlace(restore)
+    }
+
+    // The loop of `for i in ..`, with `i` at its first value and `last`
+    // its bound; ends in the block after the loop.
+    internal fun rangeLoop(i: Place, last: Place, num: Num, st: Int, inclusive: Bool, loopBody0: Int) {
+        let m = numTy(num)
+        let cond = newBlock()
+        let bodyB = newBlock()
+        let latch = newBlock()
+        let step = newBlock()
+        let exit = newBlock()
+        termTo(Terminator.Goto(cond), cond)
+        let go = compute(MTy.I8, Rvalue.Bin(if inclusive then BinOp.Le else BinOp.Lt, num, Operand.Copy(i), Operand.Copy(last), st))
+        termTo(Terminator.Branch(go, bodyB, exit), bodyB)
+        loopBody(latch, exit, loopBody0)
+        termTo(Terminator.Goto(latch), latch)
+        if inclusive {
+            // Stop at the last value before stepping, so `...MAX` does
+            // not overflow.
+            let atEnd = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, num, Operand.Copy(i), Operand.Copy(last), st))
+            termTo(Terminator.Branch(atEnd, exit, step), step)
+        } else {
+            termTo(Terminator.Goto(step), step)
+        }
+        assign(i, Rvalue.Bin(BinOp.Add, num, Operand.Copy(i), intOp(1, m), st))
+        termTo(Terminator.Goto(cond), exit)
+    }
+}
+
+// The built-in operators of the operator traits: a binary operator of
+// `check`, or 100 for `-x` and 101 for `~x`.
+const OP_NEG: Int = 100
+const OP_BIT_NOT: Int = 101
+
+extend Lower {
+    // Whether the member of the trait `tr` is made for a trait object as
+    // `Self`: what calls it through the table (`forward_slot`).
+    internal fun selfIsDyn(def: FuncDef, targs: List<Type>): Bool {
+        let g = hir.traits[def.owner].generics.count
+        return g < targs.count and targs[g].kind == TypeKind.Dyn
+    }
+
+    // The operator of the operator trait `tr` that the primitive `Self`
+    // among `targs` implements built in (`Int: Add<Int, Int>`,
+    // `String: Add<String, String>`, `Bool: BitAnd<Bool, Bool>`), or -1.
+    internal fun primitiveOperator(tr: Int, targs: List<Type>): Int {
+        let g = hir.traits[tr].generics.count
+        if g >= targs.count {
+            return -1
+        }
+        let t = targs[g]
+        let name = hir.traits[tr].name
+        if cx.preludeTrait(name) != tr {
+            return -1
+        }
+        var i = 0
+        while i < g {
+            if targs[i] != t {
+                return -1
+            }
+            i += 1
+        }
+        let numeric = t.kind == TypeKind.Int or t.kind == TypeKind.Float
+        let int = t.kind == TypeKind.Int
+        let intOrBool = int or t.kind == TypeKind.Bool
+        return match name {
+            "Add" -> if numeric or t == STR then B_ADD else -1
+            "Sub" -> if numeric then B_SUB else -1
+            "Mul" -> if numeric then B_MUL else -1
+            "Div" -> if numeric then B_DIV else -1
+            "Rem" -> if numeric then B_REM else -1
+            "Neg" -> if numeric then OP_NEG else -1
+            "Pow" -> if int then B_POW else -1
+            "BitAnd" -> if intOrBool then B_BIT_AND else -1
+            "BitOr" -> if intOrBool then B_BIT_OR else -1
+            "BitXor" -> if intOrBool then B_BIT_XOR else -1
+            "Shl" -> if int then B_SHL else -1
+            "Shr" -> if int then B_SHR else -1
+            "BitNot" -> if int then OP_BIT_NOT else -1
+            else -> -1
+        }
+    }
+}
+
+extend FnLower {
+    // `a.add(b)` on a primitive `Self`, for a call through a bound.
+    internal fun operatorCall(code: Int, selfTy: Type, receiver: Int, args: List<Int>): Val {
+        var a = expr(receiver)
+        let s = site(receiver)
+        if code == OP_NEG or code == OP_BIT_NOT {
+            let num = l.num(selfTy)
+            let o = op(a, numTy(num))
+            return Val.Op(compute(numTy(num), Rvalue.Un(if code == OP_NEG then UnOp.Neg else UnOp.Not, num, o, s)))
+        }
+        if l.managed(selfTy) {
+            a = pin(a, selfTy)
+        }
+        let b = expr(args[0])
+        return binary(s, code, selfTy, a, b)
+    }
+}
+

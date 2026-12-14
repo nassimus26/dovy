@@ -1,0 +1,706 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Incremental checking (chapter 21.3), as incremental.rs: a session
+// checks a program again and again as its files change, and takes from
+// the previous check every body whose text is unchanged and whose facts
+// read from other bodies still hold.
+//
+// - The first pass always runs: it reads only headers. Its input is
+//   summarized by a fingerprint of every token outside function bodies;
+//   while that holds, every declaration keeps its id, and every type keeps
+//   its id because the type table persists across checks.
+// - A body is cached by the text it is checked from. It is reused when
+//   that text is unchanged and every fact it read from other bodies (an
+//   inferred result type, the field types a constructor infers, whether a
+//   generic function is reflective) is unchanged. Its positions move by
+//   however far its declaration moved.
+// - Bodies that the checker writes (expansions, generated members), and
+//   bodies that leave records outside themselves, are checked each time.
+//
+// `dovyc incremental PRELUDE_DIR FILE` edits a file and compares each
+// incremental check with a check from scratch.
+
+import syntax.{Tree, Kind}
+import types.{Type, TypeKind, TypeTable, ERROR}
+import hir.{Collected, Layout, FieldDef, collectedWith, isDifferentiable, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_TEST, FuncKind}
+
+// What checking one function produced, and what it read to produce it.
+internal class Cached(internal key: String, internal start: Int, internal body: Body) {
+    // Its result type, and for a constructor its type's field types, then
+    // `ERROR` when it is reflective: what other bodies may read of it.
+    internal var exports: List<Type> = []
+    internal var reflective = false
+    internal var errors: List<BodyError> = []
+    // The functions whose exports it read, and what they were.
+    internal var reads: List<Int> = []
+    internal var readExports: List<List<Type>> = []
+    // The names its text mentions, and the parts of its own name: the
+    // functions and fields whose header it may have read.
+    internal var idents: Map<String, Bool> = [:]
+}
+
+// How much work a check did.
+pub class IncrStats {
+    pub var checked = 0
+    pub var reused = 0
+    // Named items whose header changed while every declaration kept its
+    // id: only the bodies naming them were checked again.
+    pub var signaturesChanged = 0
+    // Whether the first pass's input changed, so nothing was reused.
+    pub var itemsChanged = false
+}
+
+// The incremental state the checker sees during one check.
+internal class Incr {
+    internal var prior: Map<Int, Cached> = [:]
+    internal var produced: Map<Int, Cached> = [:]
+    // The reads of each body being checked, innermost last.
+    internal var reading: List<List<Int>> = []
+    // The errors of the bodies checked inside the one being checked, as
+    // pairs of indexes into `Checker.errors`.
+    internal var nested: List<Int> = []
+    // The functions whose result type is inferred from their body.
+    internal var inferred: Map<Int, Bool> = [:]
+    // The types with a field whose type the constructor infers.
+    internal var inferredFields: Map<Int, Bool> = [:]
+    internal var stats: IncrStats = IncrStats()
+}
+
+// A program checked again and again as its files change.
+pub class Session {
+    var types: TypeTable? = null
+    var items = ""
+    var shape = ""
+    var headers: List<Head> = []
+    var declared: List<String> = []
+    var cache: Map<Int, Cached> = [:]
+    pub var stats: IncrStats = IncrStats()
+
+    // `evaluated` of `files`, the prelude last, reusing what the last
+    // check of this session can give.
+    pub fun evaluated(files: List<Tree>): String = self.check(files, Layout(), [""], false)
+
+    // `unitBodies` of a project laid out by `layout`.
+    pub fun unitBodies(files: List<Tree>, layout: Layout): String = self.check(files, layout, layout.packages, true)
+
+    fun check(files: List<Tree>, layout: Layout, packages: List<String>, project: Bool): String {
+        let fingerprint = itemsFingerprint(files, layout)
+        let split = splitItems(files, layout)
+        let incr = Incr()
+        var signatures = false
+        if fingerprint == items {
+            incr.prior = cache
+        } else if split.shape == shape and split.headers.count == headers.count {
+            // Only the types in some named items' headers changed: every
+            // declaration keeps its id, and a body that names none of
+            // those items read nothing that changed.
+            var names: Map<String, Bool> = [:]
+            var i = 0
+            while i < headers.count {
+                if headers[i].text != split.headers[i].text {
+                    for n in split.headers[i].names {
+                        names[n] = true
+                    }
+                    incr.stats.signaturesChanged += 1
+                }
+                i += 1
+            }
+            for (f, c) in cache {
+                var reads = false
+                for (n, _) in names {
+                    if c.idents[n] != null {
+                        reads = true
+                        break
+                    }
+                }
+                if not reads {
+                    incr.prior[f] = c
+                }
+            }
+            signatures = true
+        } else {
+            incr.stats.itemsChanged = true
+        }
+        var cx = collectedWith(files, layout, types)
+        types = cx.program.types
+        var out = dumpChecked(cx, packages, project, incr)
+        var stats = incr.stats
+        var produced = incr.produced
+        let now = declaredOf(cx)
+        if signatures and now != declared {
+            // The declarations did not keep their ids after all: check
+            // from scratch.
+            let fresh = Incr()
+            fresh.stats.itemsChanged = true
+            cx = collectedWith(files, layout, types)
+            out = dumpChecked(cx, packages, project, fresh)
+            stats = fresh.stats
+            produced = fresh.produced
+        }
+        cache = produced
+        items = fingerprint
+        shape = split.shape
+        headers = split.headers
+        declared = declaredOf(cx)
+        self.stats = stats
+        return out
+    }
+}
+
+// What a check declared, in order: what must hold for the ids of the
+// previous check to mean the same.
+internal fun declaredOf(cx: Collected): List<String> {
+    var out: List<String> = []
+    for f in cx.program.funcs {
+        out.add(f.name)
+    }
+    out.add("${cx.program.params.count} ${cx.program.adts.count} ${cx.program.traits.count}")
+    return out
+}
+
+// A named item of `Split`: the names whose mention marks a body as its
+// reader, and its whole header.
+internal value Head(names: List<String>, text: String)
+
+// The first pass's input split for `signature(item)`: every token
+// outside bodies, except that in the parameter and result types of named
+// items (free functions, members, fields) only the shape of each type
+// counts, not its names; and each named item's header.
+internal class Split(internal shape: String) {
+    internal var headers: List<Head> = []
+}
+
+// Members the language calls without their name appearing in the
+// caller's text: operators, indexing, loops, `in`, `use`, string
+// templates, hashing, builders, and what derived members read.
+const IMPLICIT: List<String> = ["compare", "get", "set", "iterator", "next", "hasNext", "contains", "show", "hash", "equals", "close", "invoke", "builder", "default", "fromRaw", "parse", "count", "add", "sub", "mul", "div", "rem", "pow", "neg", "bitAnd", "bitOr", "bitXor", "bitNot", "shl", "shr", "lt", "le", "gt", "ge"]
+
+internal fun splitItems(files: List<Tree>, layout: Layout): Split {
+    var shape = StringBuilder()
+    var heads: List<Head> = []
+    shape.append("${layout.library}|${layout.tests}|${layout.packages.join(",")}|${layout.fileScope.count}|${layout.scopes.count}\n")
+    for tree in files {
+        var at = 0
+        while at < tree.count {
+            let kind = tree.kinds[at]
+            if tree.isToken(at) {
+                if not isTrivia(kind) {
+                    shape.append("${kind.raw}:${tree.textOf(at)} ")
+                }
+                at += 1
+                continue
+            }
+            if isFunBody(tree, at) {
+                shape.append(bodyShape(tree, at))
+                at = tree.afters[at]
+                continue
+            }
+            if isNamedItem(tree, at) or isNamedField(tree, at) {
+                var head = StringBuilder()
+                shape.append("N${kind.raw} ")
+                headerOf(tree, at, false, shape, head)
+                let field = kind == Kind.FIELD or kind == Kind.BODY_FIELD
+                if field {
+                    let own = nameAt(tree, at)
+                    var place = -1
+                    var k = 0
+                    for n in fieldsOf(tree, at) {
+                        if n == own {
+                            place = k
+                            break
+                        }
+                        k += 1
+                    }
+                    head.append(" @$place")
+                }
+                heads.add(Head(readersNames(tree, at), head.build()))
+                at = tree.afters[at]
+                continue
+            }
+            shape.append("N${kind.raw} ")
+            at += 1
+        }
+        shape.append("\n\u{ff}\n")
+    }
+    let out = Split(shape.build())
+    out.headers = heads
+    return out
+}
+
+fun isTrivia(kind: Kind): Bool = kind == Kind.WHITESPACE or kind == Kind.NEWLINE or kind == Kind.COMMENT or kind == Kind.DOC_COMMENT
+
+// The body of a `fun` or a `get`.
+fun isFunBody(tree: Tree, n: Int): Bool {
+    if tree.isToken(n) or tree.kinds[n] != Kind.FUN_BODY {
+        return false
+    }
+    let p = tree.parents[n]
+    return p >= 0 and (tree.kinds[p] == Kind.FUN_DECL or tree.kinds[p] == Kind.PROPERTY)
+}
+
+// What the first pass reads of a body: whether there is one, and whether
+// its result type is inferred.
+fun bodyShape(tree: Tree, n: Int): String {
+    let first = tree.firstNode(n)
+    let eq = tree.token(n, Kind.EQ) >= 0
+    return "B${if eq then 1 else 0}${if first < 0 then 2 else if tree.kinds[first] == Kind.BLOCK then 1 else 0} "
+}
+
+fun nameAt(tree: Tree, n: Int): String {
+    let at = tree.child(n, Kind.NAME)
+    return if at >= 0 then tree.textOf(at) else ""
+}
+
+fun hasChild(tree: Tree, n: Int, kind: Kind): Bool = tree.child(n, kind) >= 0
+
+fun isTypeKind(kind: Kind): Bool = kind == Kind.PATH_TYPE or kind == Kind.NULLABLE_TYPE or kind == Kind.TUPLE_TYPE or kind == Kind.FUN_TYPE or kind == Kind.DYN_TYPE or kind == Kind.ANY_TYPE or kind == Kind.SOME_TYPE or kind == Kind.SELF_TYPE
+
+// A function whose callers all name it: one declared at the top of a
+// file with no receiver, or a member of a type or trait that the language
+// never calls implicitly.
+fun isNamedItem(tree: Tree, n: Int): Bool {
+    if tree.kinds[n] != Kind.FUN_DECL or hasChild(tree, n, Kind.RECEIVER) {
+        return false
+    }
+    let name = nameAt(tree, n)
+    // `main`'s result type decides whether an entry point is generated,
+    // and each `some` type is a type parameter of its own.
+    if name == "main" or name.startsWith("__") {
+        return false
+    }
+    var at = n + 1
+    while at < tree.afters[n] {
+        if not tree.isToken(at) and tree.kinds[at] == Kind.FUN_BODY {
+            at = tree.afters[at]
+            continue
+        }
+        if not tree.isToken(at) and tree.kinds[at] == Kind.SOME_TYPE {
+            return false
+        }
+        at += 1
+    }
+    let p = tree.parents[n]
+    if p < 0 {
+        return false
+    }
+    if tree.kinds[p] == Kind.SOURCE_FILE {
+        return true
+    }
+    if tree.kinds[p] == Kind.BODY {
+        let t = tree.parents[p]
+        if t < 0 {
+            return false
+        }
+        let k = tree.kinds[t]
+        return (k == Kind.CLASS_DECL or k == Kind.VALUE_DECL or k == Kind.ENUM_DECL or k == Kind.TRAIT_DECL) and not IMPLICIT.contains(name)
+    }
+    return false
+}
+
+// The class or value type that declares the field `n`, or -1.
+fun fieldOwner(tree: Tree, n: Int): Int {
+    let p = tree.parents[n]
+    if p < 0 {
+        return -1
+    }
+    let kind = tree.kinds[n]
+    if (kind == Kind.FIELD and tree.kinds[p] == Kind.HEADER) or (kind == Kind.BODY_FIELD and tree.kinds[p] == Kind.BODY) {
+        let t = tree.parents[p]
+        if t >= 0 and (tree.kinds[t] == Kind.CLASS_DECL or tree.kinds[t] == Kind.VALUE_DECL) {
+            return t
+        }
+    }
+    return -1
+}
+
+// A field of a class or value type, neither annotated, of a type that is
+// not `open`.
+fun isNamedField(tree: Tree, n: Int): Bool {
+    let owner = fieldOwner(tree, n)
+    if owner < 0 or hasChild(tree, owner, Kind.ANNOTATION) or hasChild(tree, n, Kind.ANNOTATION) {
+        return false
+    }
+    let name = tree.child(owner, Kind.NAME)
+    var at = owner + 1
+    while at < tree.afters[owner] and at != name {
+        if tree.isToken(at) and tree.textOf(at) == "open" {
+            return false
+        }
+        at += 1
+    }
+    return true
+}
+
+// The names whose mention in a body's text marks it as a reader of `n`:
+// a function's name; a field's name and its type's name.
+fun readersNames(tree: Tree, n: Int): List<String> {
+    var out: List<String> = []
+    let own = nameAt(tree, n)
+    if own != "" {
+        out.add(own)
+    }
+    let owner = fieldOwner(tree, n)
+    if owner >= 0 {
+        let t = nameAt(tree, owner)
+        if t != "" {
+            out.add(t)
+        }
+    }
+    return out
+}
+
+// The names of the fields of the type that declares the field `n`, in
+// order: the header's, then the body's.
+fun fieldsOf(tree: Tree, n: Int): List<String> {
+    var out: List<String> = []
+    let owner = fieldOwner(tree, n)
+    if owner < 0 {
+        return out
+    }
+    for part in tree.nodes(owner) {
+        let k = tree.kinds[part]
+        if k == Kind.HEADER or k == Kind.BODY {
+            for f in tree.nodes(part) {
+                if tree.kinds[f] == Kind.FIELD or tree.kinds[f] == Kind.BODY_FIELD {
+                    let name = nameAt(tree, f)
+                    if name != "" {
+                        out.add(name)
+                    }
+                }
+            }
+        }
+    }
+    return out
+}
+
+// A named item's header: everything into `head`, and into `shape`
+// everything but the names inside its parameter and result types.
+fun headerOf(tree: Tree, n: Int, inType: Bool, shape: StringBuilder, head: StringBuilder) {
+    var c = tree.first(n)
+    while c >= 0 {
+        let kind = tree.kinds[c]
+        if tree.isToken(c) {
+            if not isTrivia(kind) {
+                head.append("${kind.raw}:${tree.textOf(c)} ")
+                if inType {
+                    shape.append("${kind.raw} ")
+                } else {
+                    shape.append("${kind.raw}:${tree.textOf(c)} ")
+                }
+            }
+        } else if isFunBody(tree, c) {
+            let b = bodyShape(tree, c)
+            shape.append(b)
+            head.append(b)
+            // A `@Differentiable` function's body is read to write its
+            // derivatives, which are items.
+            if tree.kinds[n] == Kind.FUN_DECL and isDifferentiable(tree, n) {
+                shape.append("D:${tree.textOf(c)} ")
+            }
+        } else {
+            let pk = tree.kinds[n]
+            let typed = inType or (isTypeKind(kind) and (pk == Kind.PARAM or pk == Kind.RET_TYPE or pk == Kind.FIELD or pk == Kind.BODY_FIELD))
+            shape.append("N${kind.raw} ")
+            head.append("N${kind.raw} ")
+            headerOf(tree, c, typed, shape, head)
+        }
+        c = tree.next(c)
+    }
+}
+
+// The names a body's text mentions, and the parts of its own name.
+internal fun identsOf(cx: Collected, f: Int): Map<String, Bool> {
+    var out: Map<String, Bool> = [:]
+    let src = cx.source(f)
+    if src.node >= 0 {
+        let tree = src.tree
+        var at = src.node
+        while at < tree.afters[src.node] {
+            if tree.isToken(at) {
+                let b = if tree.ends[at] > tree.starts[at] then tree.text.__byte(tree.starts[at]) else 0
+                if (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95 or b >= 0x80 {
+                    out[tree.textOf(at)] = true
+                }
+            }
+            at += 1
+        }
+    }
+    for part in cx.program.funcs[f].name.replace("\$", ".").split(".") {
+        out[part] = true
+    }
+    return out
+}
+
+// Every token outside function and property bodies, in order: what the
+// first pass reads. A body is reduced to its shape (`= expression`,
+// `{ block }`, or broken), which decides whether its result type is
+// inferred. The layout too: which package and project each file is in.
+internal fun itemsFingerprint(files: List<Tree>, layout: Layout): String {
+    var out = StringBuilder()
+    out.append("${layout.library}|${layout.tests}|${layout.packages.join(",")}|${layout.fileScope.count}|${layout.scopes.count}|")
+    for b in layout.testFiles {
+        out.append(if b then "1" else "0")
+    }
+    out.append("\n")
+    for tree in files {
+        var at = 0
+        while at < tree.count {
+            let kind = tree.kinds[at]
+            if tree.isToken(at) {
+                if kind != Kind.WHITESPACE and kind != Kind.NEWLINE and kind != Kind.COMMENT and kind != Kind.DOC_COMMENT {
+                    out.append("${kind.raw}:${tree.textOf(at)} ")
+                }
+                at += 1
+                continue
+            }
+            let parent = tree.parents[at]
+            if kind == Kind.FUN_BODY and parent >= 0 and (tree.kinds[parent] == Kind.FUN_DECL or tree.kinds[parent] == Kind.PROPERTY) {
+                // A `@Differentiable` function's body is read to write
+                // its derivatives, which are items.
+                if tree.kinds[parent] == Kind.FUN_DECL and isDifferentiable(tree, parent) {
+                    out.append("D:${tree.textOf(at)} ")
+                } else {
+                    let first = tree.firstNode(at)
+                    let eq = tree.token(at, Kind.EQ) >= 0
+                    let block = first >= 0 and tree.kinds[first] == Kind.BLOCK
+                    out.append("B${if eq then 1 else 0}${if first < 0 then 2 else if block then 1 else 0} ")
+                }
+                at = tree.afters[at]
+                continue
+            }
+            out.append("N${kind.raw} ")
+            at += 1
+        }
+        out.append("\n\u{ff}\n")
+    }
+    return out.build()
+}
+
+// The text a body is checked from, with its kind and file: its key.
+internal fun bodyKey(cx: Collected, f: Int): String? {
+    let src = cx.source(f)
+    if src.node < 0 {
+        return null
+    }
+    if src.kind != SOURCE_FUN and src.kind != SOURCE_CONST and src.kind != SOURCE_DEFAULT and src.kind != SOURCE_CTOR and src.kind != SOURCE_TEST {
+        return null
+    }
+    return "${src.kind}|${src.file}|${src.tree.textOf(src.node)}"
+}
+
+// Where the text a body is checked from starts.
+internal fun declStartOf(cx: Collected, f: Int): Int {
+    let src = cx.source(f)
+    return src.tree.starts[src.node]
+}
+
+// Whether every position the body and its errors name lies in its own
+// declaration, so that moving the declaration moves them all.
+internal fun selfContained(cx: Collected, f: Int, body: Body, errors: List<BodyError>): Bool {
+    let src = cx.source(f)
+    let start = src.tree.starts[src.node]
+    let end = src.tree.ends[src.node]
+    for e in body.exprs {
+        if e.start < start or e.end > end {
+            return false
+        }
+    }
+    for p in body.pats {
+        if p.start < start or p.end > end {
+            return false
+        }
+    }
+    for d in errors {
+        if d.file != src.file or d.start < start or d.start > end {
+            return false
+        }
+    }
+    return true
+}
+
+// A copy of `body`, every position moved by `delta` bytes.
+internal fun movedBody(body: Body, delta: Int): Body {
+    let out = Body()
+    out.comptime = body.comptime
+    out.params = body.params
+    out.root = body.root
+    out.discarded = body.discarded
+    out.direct = body.direct
+    out.liveLanes = body.liveLanes
+    for l in body.locals {
+        let c = LocalDef(l.name, l.ty, l.mutable, l.isSelf)
+        c.boxed = l.boxed
+        c.isInout = l.isInout
+        out.locals.add(c)
+    }
+    for e in body.exprs {
+        let c = Expr(e.kind, e.ty, e.start + delta, e.end + delta)
+        c.a = e.a
+        c.b = e.b
+        c.c = e.c
+        c.d = e.d
+        c.items = e.items
+        c.places = e.places
+        c.more = e.more
+        c.tys = e.tys
+        c.target = e.target
+        c.flag = e.flag
+        c.lit = e.lit
+        c.stmts = e.stmts
+        c.texts = e.texts
+        c.arms = e.arms
+        out.exprs.add(c)
+    }
+    for p in body.pats {
+        let c = Pat(p.kind, p.ty, p.start + delta, p.end + delta)
+        c.a = p.a
+        c.b = p.b
+        c.items = p.items
+        c.places = p.places
+        c.more = p.more
+        c.flag = p.flag
+        c.lit = p.lit
+        c.hi = p.hi
+        c.target = p.target
+        out.pats.add(c)
+    }
+    return out
+}
+
+extend Checker {
+    // Set up the facts one body may learn from another, once `start` ran.
+    internal fun startIncremental(incr: Incr) {
+        self.incr = incr
+        var f = 0
+        while f < self.program.funcs.count {
+            if not self.program.funcs[f].known {
+                incr.inferred[f] = true
+            }
+            f += 1
+        }
+        var a = 0
+        while a < self.program.adts.count {
+            for field in self.program.adts[a].fields {
+                if field.ty.kind == TypeKind.Error {
+                    incr.inferredFields[a] = true
+                    break
+                }
+            }
+            a += 1
+        }
+    }
+
+    // What other bodies may learn from checking `f`.
+    internal fun exportsOf(f: Int): List<Type> {
+        let def = self.program.funcs[f]
+        var out: List<Type> = [def.ret]
+        if def.kind == FuncKind.Ctor and def.owner >= 0 {
+            for field in self.program.adts[def.owner].fields {
+                out.add(field.ty)
+            }
+        }
+        // A body edit can make a generic function reflective, and its
+        // callers then expand it rather than call it.
+        if self.reflective[f] ?? false {
+            out.add(ERROR)
+        }
+        return out
+    }
+
+    // Note that the body being checked read a fact `g`'s body may change.
+    internal fun noteRead(g: Int) {
+        let incr = self.incr ?? return
+        if incr.reading.count == 0 {
+            return
+        }
+        let generic = self.program.funcs[g].generics.count > 0 and self.cx.source(g).kind == SOURCE_FUN
+        if generic or (incr.inferred[g] ?? false) {
+            var list = incr.reading[incr.reading.count - 1]
+            list.add(g)
+            incr.reading[incr.reading.count - 1] = list
+        }
+    }
+
+    // Note that the body being checked read the field types of `adt`.
+    internal fun noteFields(adt: Int) {
+        let incr = self.incr ?? return
+        if incr.reading.count > 0 and (incr.inferredFields[adt] ?? false) {
+            var list = incr.reading[incr.reading.count - 1]
+            list.add(self.program.adts[adt].ctor)
+            incr.reading[incr.reading.count - 1] = list
+        }
+    }
+
+    // Whether `g` is read only for what its signature says, known before
+    // any body: a generic function with a written result type.
+    internal fun genericOnly(g: Int): Bool {
+        let incr = self.incr ?? return false
+        return not (incr.inferred[g] ?? false) and self.cx.source(g).kind == SOURCE_FUN
+    }
+
+    // Take `f`'s body from the previous check, if its text is unchanged
+    // and every fact it read from other bodies still holds.
+    internal fun reuseBody(f: Int): Bool {
+        let incr = self.incr ?? return false
+        let c = incr.prior[f] ?? return false
+        incr.prior.remove(f)
+        let key = bodyKey(self.cx, f) ?? return false
+        if c.key != key or c.reflective != (self.reflective[f] ?? false) {
+            return false
+        }
+        var i = 0
+        while i < c.reads.count {
+            let g = c.reads[i]
+            if not self.genericOnly(g) {
+                if self.checked[g] == RUNNING {
+                    return false
+                }
+                self.ensure(g)
+            }
+            if self.exportsOf(g) != c.readExports[i] {
+                return false
+            }
+            i += 1
+        }
+        let now = declStartOf(self.cx, f)
+        let delta = now - c.start
+        let def = self.program.funcs[f]
+        // The facts it gives others are the ones it gave.
+        if not def.known {
+            def.ret = c.exports[0]
+        }
+        if def.kind == FuncKind.Ctor and def.owner >= 0 {
+            let adt = self.program.adts[def.owner]
+            var k = 0
+            while k < adt.fields.count and k + 1 < c.exports.count {
+                let old = adt.fields[k]
+                adt.fields[k] = FieldDef(old.name, c.exports[k + 1], old.mutable, old.isWeak)
+                k += 1
+            }
+        }
+        self.bodies[f] = movedBody(c.body, delta)
+        // Its errors are its own, not those of a body that asked for it.
+        let before = self.errors.count
+        for d in c.errors {
+            self.errors.add(BodyError(d.file, d.start + delta, d.message))
+        }
+        incr.nested.add(before)
+        incr.nested.add(self.errors.count)
+        self.retState[f] = RET_KNOWN
+        self.checked[f] = DONE
+        incr.stats.reused += 1
+        // Kept for the next check, at its new place.
+        let kept = Cached(key, now, movedBody(c.body, delta))
+        kept.exports = c.exports
+        kept.reflective = c.reflective
+        kept.reads = c.reads
+        kept.readExports = c.readExports
+        kept.idents = c.idents
+        for d in c.errors {
+            kept.errors.add(BodyError(d.file, d.start + delta, d.message))
+        }
+        incr.produced[f] = kept
+        return true
+    }
+}

@@ -87,8 +87,26 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // written, by the function that computes it; where each constant's
     // value is, by its function.
     internal var argExprs: Map<Int, Spot> = [:]
+    // Each `test` block's function: where the block is (testing.dovy).
+    internal var testExprs: Map<Int, Spot> = [:]
+    internal var tests: List<TestFn> = []
     // The file each function generated for an annotation is written for.
     internal var generatedFile: Map<Int, Int> = [:]
+    // Where the code a generated function was made from is written.
+    // For a function or a `lazy let` (by name) the compiler wrote: where
+    // what it was written for starts and ends, and in which file.
+    internal var genAt: Map<Int, Int> = [:]
+    internal var genEnd: Map<Int, Int> = [:]
+    internal var lazyFile: Map<String, Int> = [:]
+    internal var lazyAt: Map<String, Int> = [:]
+    internal var lazyEnd: Map<String, Int> = [:]
+    // The `@Export` functions C may call, in the order they are declared.
+    internal var exports: List<Int> = []
+    // The `main` made for a script: its file and its declaration, by its
+    // number.
+    internal var scriptMains: Map<Int, Spot> = [:]
+    internal var placedTrees: List<Tree> = []
+    internal var placedAt: List<Int> = []
     // Where each annotation use is written, by its place in
     // `program.annotations`.
     internal var useSpots: List<Spot> = []
@@ -646,6 +664,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // The functions, constants, extensions and lazy values declared at
     // the top of each file, and the `main` of a script.
     fun topLevel() {
+        var nextTest = 0
         for file in order() {
             let tree = files[file]
             var statements = 0
@@ -653,6 +672,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 let kind = tree.kinds[decl]
                 if isStatement(kind) {
                     statements += 1
+                } else if kind == Kind.TEST_DECL and layout.tests {
+                    self.testDecl(file, tree, decl, nextTest)
+                    nextTest += 1
                 } else if kind == Kind.VALUE_DECL or kind == Kind.CLASS_DECL or kind == Kind.ENUM_DECL or kind == Kind.TRAIT_DECL or kind == Kind.IMPORT or kind == Kind.TEST_DECL or kind == Kind.BENCH_DECL {
                     // Read before, or (tests) only by `dovy test`.
                 } else if kind == Kind.FUN_DECL {
@@ -1293,6 +1315,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 let id = funSignature(file, written, node, "main", FuncKind.Free, -1)
                 if id >= 0 {
                     funcSpots.remove(id)
+                    scriptMains[id] = Spot(file, written, node)
                     program.generated.add(written)
                     namesOf(file).items["main"] = Item(FUNC, id)
                     program.entry = entryOf(file, id)
@@ -2674,7 +2697,7 @@ fun tokensOf(tree: Tree, node: Int): String {
 internal fun isTrivia(kind: Kind): Bool =
     kind == Kind.WHITESPACE or kind == Kind.NEWLINE or kind == Kind.COMMENT or kind == Kind.DOC_COMMENT
 
-fun isStatement(kind: Kind): Bool = match kind {
+internal fun isStatement(kind: Kind): Bool = match kind {
     Kind.EXPR_STMT -> true
     Kind.LOCAL_DECL -> true
     Kind.ASSIGN_STMT -> true

@@ -66,7 +66,7 @@ extend Checker {
 
 extend BodyCk {
     // Where this body is, for what reflection may see.
-    internal fun siteHere(): Site = Site(ck.cx.pkgOf(file), selfAdt, false)
+    internal fun siteHere(): Site = Site(ck.cx.pkgOf(file), selfAdt, ck.cx.testAccess(file))
 
     // What reflection sees: the members visible where the expansion was
     // asked for.
@@ -212,7 +212,7 @@ extend BodyCk {
 
     internal fun reflectionSees(site: Site, adt: Int, name: String): Bool {
         // A type that derives a format asked for every field to be read.
-        if site.adt == adt or ck.cx.derivesFormat(adt) {
+        if site.adt == adt or ck.cx.derivesFormat(adt) or (site.test and ck.cx.sameProject(file, ck.cx.adtPkg(adt))) {
             return true
         }
         let v = ck.cx.memberVis(adt, name) ?? return true
@@ -1119,6 +1119,7 @@ extend BodyCk {
         spec.recv = fd.recv
         spec.known = true
         let id = ck.addFunc(spec, ck.cx.source(f))
+        ck.cx.placedAs(id, f)
         ck.made[key] = id
         let x = Expansion(f, binds, site)
         ck.expansions[id] = x

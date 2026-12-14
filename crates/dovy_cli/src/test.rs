@@ -104,6 +104,13 @@ pub fn run(args: &TestArgs, offline: bool) -> Result<ExitCode, Failure> {
     Ok(code)
 }
 
+/// Whether `f` is test code of `unit`: a `*_test.dovy` file, or one under
+/// the project's `tests/` (chapter 19.2).
+pub(crate) fn is_test_file(unit: &project::Unit, f: &project::File) -> bool {
+    f.path.file_stem().is_some_and(|s| s.to_string_lossy().ends_with("_test"))
+        || unit.root.as_ref().is_some_and(|root| f.path.starts_with(root.join("tests")))
+}
+
 /// `dovy test` in the project at `dir`, or the current directory.
 fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode, Failure> {
     for (on, what, when) in [
@@ -119,11 +126,7 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     let tmp = std::env::temp_dir().join("dovy-test");
     let unit = project::load(dir, crate::targets::host_triple(), &tmp, &deps)?;
     let Some(root) = unit.root.clone() else { return Err("`dovy test` runs in a project".to_string().into()) };
-    let is_test = |f: &project::File| {
-        f.path.file_stem().is_some_and(|s| s.to_string_lossy().ends_with("_test"))
-            || f.path.starts_with(root.join("tests"))
-    };
-    let test_files: Vec<bool> = unit.files.iter().map(is_test).collect();
+    let test_files: Vec<bool> = unit.files.iter().map(|f| is_test_file(&unit, f)).collect();
 
     // The program alone: test code must not be needed to compile it.
     let mut program = unit.clone();

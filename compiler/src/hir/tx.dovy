@@ -113,7 +113,14 @@ extend Collector {
         memberVis[id] = vis
         let spot = funcSpots[f]
         let file = if spot != null then spot.file else 0
-        self.addMember(id, file, name, "fun $name(${params.join(", ")}): $ret {\n    return $db.run($propagation, $readOnly) { $inner(${args.join(", ")}) }\n}\n", false)
+        let made = self.addMember(id, file, name, "fun $name(${params.join(", ")}): $ret {\n    return $db.run($propagation, $readOnly) { $inner(${args.join(", ")}) }\n}\n", false)
+        if made >= 0 and spot != null {
+            // The method made is at the name of the one it runs.
+            let n = spot.tree.child(spot.node, Kind.NAME)
+            let at = if n >= 0 then n else spot.node
+            genAt[made] = spot.tree.starts[at]
+            genEnd[made] = spot.tree.ends[at]
+        }
         return ""
     }
 }

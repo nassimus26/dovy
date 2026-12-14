@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Incremental checking (21.3): `dovyc incremental` checks these versions
+// in turn, each incrementally and from scratch, and compares the results.
+// The program.
+
+class Box(var x) {}
+
+fun base() = 1
+
+fun twice() = base() * 2
+
+fun use(): Int {
+    let b = Box(3)
+    return twice() + b.x
+}
+
+fun main() {
+    print(use())
+}

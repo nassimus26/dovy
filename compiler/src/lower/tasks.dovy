@@ -1,0 +1,158 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `async`, `await` and `Task<T>` (chapter 11.2; crates/dovy_mir/src/
+// lower/task.rs).
+//
+// A task is a counted block: the header, the function value the fiber
+// runs, the fiber, then the result, which the fiber writes. A task lives
+// in the block that started it, so releasing it is the end of that
+// block: its drop waits for the fiber, then releases the function and
+// the result.
+
+import types.{Type}
+import mir.{Abi, BinOp, Block, Callee, Const, Function, Loc, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Statement, Stmt, Terminator}
+import mir.{localPlace, runtimeSymbol, hexOf, OBJECT_HEADER}
+
+// Where the parts of a task's block are.
+internal const TASK_FN: Int = OBJECT_HEADER
+internal const TASK_FIBER_AT: Int = OBJECT_HEADER + 16
+// The task's failure, if it failed; bit 0 is set once it is awaited.
+internal const TASK_FAILURE: Int = OBJECT_HEADER + 24
+internal const TASK_RESULT: Int = OBJECT_HEADER + 32
+internal const WORK_TASK_ENTRY: Int = 11
+
+extend Lower {
+    // `T` of `Task<T>`.
+    internal fun taskResult(ty: Type): Type = tys.argsOf(ty)[0]
+
+    // The function a fiber running a `Task<ty>` starts in.
+    fun taskEntryId(ty: Type): Int {
+        let key = tkey(ty)
+        let known = taskEntries[key]
+        if known != null {
+            return known
+        }
+        let w = Work(WORK_TASK_ENTRY, -1, [])
+        w.ty = ty
+        let id = newFunc(w)
+        taskEntries[key] = id
+        return id
+    }
+
+    // The function made for a task type: takes the task's block, calls
+    // its function and stores the result in the block.
+    internal fun taskEntry(ty: Type, id: Int): Function {
+        let result = taskResult(ty)
+        let pos = Loc(0, 1, 1)
+        let p = program.ptrBytes
+        let rm = mty(result)
+        var dest: Place? = null
+        if rm != null {
+            dest = Place(true, 0, TASK_RESULT, rm)
+        }
+        let call = Stmt.Call(dest, Callee.Indirect(Place(true, 0, TASK_FN, MTy.Ptr)), [Operand.Copy(Place(true, 0, TASK_FN + p, MTy.Ptr))])
+        // A failure of the task's function is kept in the block, for
+        // `await` to raise again.
+        let stored = Stmt.Assign(Place(true, 0, TASK_FAILURE, MTy.Ptr), Rvalue.Use(Operand.Copy(localPlace(1, MTy.Ptr))))
+        let func = Function(hexOf("start ${show(ty)}"), hexOf(mangle(package, "task\$\$$id")))
+        func.locals = [MTy.Ptr, MTy.Ptr]
+        func.params = [0]
+        func.loc = pos
+        func.abi = Abi.C
+        func.exn = 1
+        let first = Block(null, pos)
+        first.stmts.add(Statement(call, pos, 1))
+        first.term = Terminator.Return
+        let second = Block(null, pos)
+        second.stmts.add(Statement(stored, pos, null))
+        second.term = Terminator.Return
+        func.blocks.add(first)
+        func.blocks.add(second)
+        return func
+    }
+
+    // What the drop of a task does: wait for the fiber, then release the
+    // function and the result.
+    internal fun dropTask(b: Builder, ty: Type) {
+        b.call(RuntimeFn.FiberJoin, [Operand.Copy(Place(true, 0, TASK_FIBER_AT, MTy.Ptr))])
+        b.call(RuntimeFn.TaskDropFailure, [Operand.Addr(Place(true, 0, TASK_FAILURE, MTy.Ptr))])
+        let result = taskResult(ty)
+        let fty = tys.function([], result)
+        self.rc(b, at(Place(true, 0, TASK_FN, MTy.Agg(fnLayout()))), fty, true)
+        let m = mty(result)
+        if m != null {
+            self.rc(b, at(Place(true, 0, TASK_RESULT, m)), result, true)
+        }
+    }
+}
+
+extend FnLower {
+    // `async { ... }`: a task block running the lambda `f` on a new fiber.
+    internal fun startTask(f: Int, t: Type): Val {
+        let result = l.taskResult(t)
+        let fty = ty(f)
+        let made = expr(f)
+        let closure = take(made, fty)
+        let rm = l.mty(result)
+        var size = TASK_RESULT
+        if rm != null {
+            size += l.program.sizeOf(rm)
+        }
+        let ptr = temp(MTy.Ptr)
+        push(Stmt.Call(ptr, Callee.Runtime(runtimeSymbol(RuntimeFn.Alloc)), [intOp(size, MTy.Ptr), intOp(16, MTy.Ptr)]))
+        let obj = Place(true, ptr.local, 0, MTy.I64)
+        self.header(obj, t)
+        assign(obj.field(TASK_FAILURE, MTy.Ptr), Rvalue.Use(intOp(0, MTy.Ptr)))
+        // A task that fails never writes its result, which its drop
+        // releases: it starts empty.
+        if rm != null {
+            zero(obj.field(TASK_RESULT, rm))
+        }
+        store(obj.field(TASK_FN, MTy.Agg(l.fnLayout())), closure)
+        let entry = l.taskEntryId(t)
+        let fiber = obj.field(TASK_FIBER_AT, MTy.Ptr)
+        push(Stmt.Call(fiber, Callee.Runtime(runtimeSymbol(RuntimeFn.FiberStart)), [Operand.Const(Const.FuncAddr(entry)), Operand.Copy(ptr)]))
+        return own(Val.Op(Operand.Copy(ptr)), t)
+    }
+
+    // `await task`: the task's result once its fiber has finished,
+    // copied from the task.
+    internal fun awaitTask(task: Int, t: Type): Val {
+        let v = expr(task)
+        let p = op(v, MTy.Ptr)
+        let tp = temp(MTy.Ptr)
+        assign(tp, Rvalue.Use(p))
+        let tl = tp.local
+        push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.FiberWait)), [Operand.Copy(Place(true, tl, TASK_FIBER_AT, MTy.Ptr))]))
+        // A failed task fails the fiber awaiting it.
+        let failure = temp(MTy.Ptr)
+        push(Stmt.Call(failure, Callee.Runtime(runtimeSymbol(RuntimeFn.TaskFailure)), [Operand.Addr(Place(true, tl, TASK_FAILURE, MTy.Ptr))]))
+        let failed = compute(MTy.I8, Rvalue.Bin(BinOp.Ne, Num.Int(l.program.ptrBytes * 8, false), Operand.Copy(failure), intOp(0, MTy.Ptr), l.noSite()))
+        let bad = newBlock()
+        let ok = newBlock()
+        termTo(Terminator.Branch(failed, bad, ok), bad)
+        push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.Rethrow)), [Operand.Copy(failure)]))
+        termTo(Terminator.Unreachable, ok)
+        // The result is copied out: the task may be a local whose scope
+        // ends, releasing it, before the value is used (a block's tail).
+        let m = l.mty(t) ?? return Val.None
+        let held = at(Place(true, tl, TASK_RESULT, m))
+        if l.managed(t) {
+            return pin(held, t)
+        }
+        let copy = temp(m)
+        store(copy, held)
+        return at(copy)
+    }
+
+    // The body of the prelude's `sleep(duration)`.
+    internal fun sleepIntrinsic() {
+        let p = body.params[0]
+        if locals[p] >= 0 {
+            let nanos = localPlace(locals[p], func.locals[locals[p]]).field(0, MTy.I64)
+            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.Sleep)), [Operand.Copy(nanos)]))
+        }
+        term(Terminator.Return)
+    }
+}

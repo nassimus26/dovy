@@ -62,7 +62,9 @@ fn locks(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Every file under `dir`, relative to it, with its text.
+/// Every file under `dir`, relative to it, with its text; the dumps of
+/// the checker (`signatures.txt`, `bodies.txt`, `test-bodies.txt`) are
+/// compared by the `selfhost` test.
 fn tree(dir: &Path) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut todo = vec![dir.to_path_buf()];
@@ -71,7 +73,7 @@ fn tree(dir: &Path) -> Vec<(String, String)> {
             let path = entry.path();
             if path.is_dir() {
                 todo.push(path);
-            } else if entry.file_name() != "signatures.txt" && entry.file_name() != "bodies.txt" {
+            } else if !matches!(entry.file_name().to_str(), Some("signatures.txt" | "bodies.txt" | "test-bodies.txt")) {
                 // What the first pass and the checker collect is compared
                 // apart: signatures below, bodies by `selfhost.rs`.
                 let rel = path.strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/");

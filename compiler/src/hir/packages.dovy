@@ -38,6 +38,10 @@ pub class Layout {
     pub var scopes: List<ProjectScope> = []
     // A library has no `fun main`.
     pub var library: Bool = false
+    // As `dovy test` checks it (chapter 19): each `test` block is a
+    // function, and the files of `testFiles` are test code.
+    pub var tests: Bool = false
+    pub var testFiles: List<Bool> = []
 }
 
 internal class Packages {

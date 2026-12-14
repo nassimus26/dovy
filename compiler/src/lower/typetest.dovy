@@ -1,0 +1,187 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Type tests and casts (chapter 2.16; crates/dovy_mir/src/lower/
+// typetest.rs). A class instance is tested by walking the chain of
+// parents in its type information; a trait value by its method table,
+// whose first word identifies the boxed type; a nullable value by its
+// flag, then its payload.
+
+import types.{Type, TypeKind}
+import mir.{BinOp, Callee, Const, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator}
+import mir.{runtimeSymbol, OBJECT_HEADER}
+
+internal value Held(pub value: Val, pub ty: Type)
+
+extend FnLower {
+    // A scalar copied to a new local, so that it can be dereferenced.
+    fun derefLocal(p: Operand): Int {
+        let t = temp(MTy.Ptr)
+        assign(t, Rvalue.Use(p))
+        return t.local
+    }
+
+    // The value a `dyn` holds, with its type, `(any Anything)?`; null
+    // when `from` is not `dyn`.
+    fun held(v: Val, from: Type): Held? {
+        if l.hir.dynamic < 0 or from.kind != TypeKind.Adt or l.adtOf(from) != l.hir.dynamic {
+            return null
+        }
+        let t = l.fieldTy(from, 0)
+        let obj = op(v, MTy.Ptr)
+        let o = derefLocal(obj)
+        let f = l.field(from, 0) ?? return null
+        return Held(at(Place(true, o, OBJECT_HEADER + f.offset, f.ty)), t)
+    }
+
+    // 1 when `v`, a `from`, holds a `to`.
+    internal fun typeTest(v: Val, from: Type, to: Type): Operand {
+        let h = held(v, from)
+        if h != null {
+            return typeTest(h.value, h.ty, to)
+        }
+        let inner = l.tys.inner(from)
+        if inner != null {
+            let r = temp(MTy.I8)
+            assign(r, Rvalue.Use(intOp(0, MTy.I8)))
+            let some = someFlag(v, from)
+            let yes = newBlock()
+            let join = newBlock()
+            termTo(Terminator.Branch(some, yes, join), yes)
+            var t = intOp(1, MTy.I8)
+            if not (inner == to) {
+                let p = payload(v, from)
+                t = typeTest(p, inner, to)
+            }
+            assign(r, Rvalue.Use(t))
+            termTo(Terminator.Goto(join), join)
+            return Operand.Copy(r)
+        }
+        if from == to {
+            return intOp(1, MTy.I8)
+        }
+        if from.kind == TypeKind.Dyn {
+            let p = l.program.ptrBytes
+            let fat = mem(v, MTy.Agg(l.dynLayout()))
+            let data = Operand.Copy(fat.field(0, MTy.Ptr))
+            let vt = derefLocal(Operand.Copy(fat.field(p, MTy.Ptr)))
+            let num = l.ptrNum()
+            let st = l.noSite()
+            if l.inLine(to) {
+                // A class instance (no box), then up its hierarchy.
+                let r = temp(MTy.I8)
+                assign(r, Rvalue.Use(intOp(0, MTy.I8)))
+                let off = Operand.Copy(Place(true, vt, p, MTy.Ptr))
+                let isClass = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, num, off, intOp(0, MTy.Ptr), st))
+                let yes = newBlock()
+                let join = newBlock()
+                termTo(Terminator.Branch(isClass, yes, join), yes)
+                let t = isA(data, to)
+                assign(r, Rvalue.Use(t))
+                termTo(Terminator.Goto(join), join)
+                return Operand.Copy(r)
+            }
+            let id = l.typeId(to)
+            let word = Operand.Copy(Place(true, vt, 0, MTy.Ptr))
+            return compute(MTy.I8, Rvalue.Bin(BinOp.Eq, num, word, intOp(id, MTy.Ptr), st))
+        }
+        let obj = op(v, MTy.Ptr)
+        return isA(obj, to)
+    }
+
+    // 1 when the class instance `obj` is a `to` or one of its subclasses.
+    fun isA(obj: Operand, to: Type): Operand {
+        let i = l.typeInfo(to)
+        let info = if i != null then Operand.Const(Const.TypeInfo(i)) else intOp(0, MTy.Ptr)
+        let out = temp(MTy.I8)
+        push(Stmt.Call(out, Callee.Runtime(runtimeSymbol(RuntimeFn.IsA)), [obj, info]))
+        return Operand.Copy(out)
+    }
+
+    // The `to` inside `v`, a `from` that holds one: a view, which the
+    // value keeps alive.
+    internal fun downcast(v: Val, from: Type, to: Type): Val {
+        let h = held(v, from)
+        if h != null and not (from == to) {
+            return downcast(h.value, h.ty, to)
+        }
+        if from == to {
+            return v
+        }
+        let inner = l.tys.inner(from)
+        if inner != null {
+            let p = payload(v, from)
+            return downcast(p, inner, to)
+        }
+        if from.kind == TypeKind.Dyn {
+            let fat = mem(v, MTy.Agg(l.dynLayout()))
+            let data = Operand.Copy(fat.field(0, MTy.Ptr))
+            let m = l.mty(to) ?? return Val.None
+            if m == MTy.Ptr and l.byRefTy(to) {
+                return Val.Op(data)
+            }
+            let d = derefLocal(data)
+            return at(Place(true, d, 0, m))
+        }
+        // An instance of a subclass is the same reference.
+        return v
+    }
+
+    // `x is T`.
+    internal fun lowerTypeTest(value: Int, target: Type, negated: Bool): Val {
+        let from = ty(value)
+        let v = expr(value)
+        let t = typeTest(v, from, target)
+        if not negated {
+            return Val.Op(t)
+        }
+        return Val.Op(compute(MTy.I8, Rvalue.Bin(BinOp.Xor, Num.Int(8, false), t, intOp(1, MTy.I8), l.noSite())))
+    }
+
+    // `x as T` and `x as? T`.
+    internal fun cast(e: Int, value: Int, target: Type, optional: Bool): Val {
+        let t = ty(e)
+        let from = ty(value)
+        let v = expr(value)
+        let ok = typeTest(v, from, target)
+        var result: Place? = null
+        let rm = l.mty(t)
+        if rm != null {
+            result = temp(rm)
+        }
+        let yes = newBlock()
+        let no = newBlock()
+        let join = newBlock()
+        termTo(Terminator.Branch(ok, yes, no), yes)
+        let d = downcast(v, from, target)
+        // A copy of its own: the value stays owned by whatever held it,
+        // on both paths.
+        retain(d, target)
+        let r = result
+        if r != null {
+            if not optional or l.niche(t) {
+                store(r, d)
+            } else {
+                let nl = l.nullableLayout(t)
+                assign(r.field(0, MTy.I8), Rvalue.Use(intOp(1, MTy.I8)))
+                let m = l.mty(target)
+                if m != null {
+                    store(r.field(nl.offset, m), d)
+                }
+            }
+        }
+        termTo(Terminator.Goto(join), no)
+        if optional {
+            if r != null {
+                store(r, nullOf(t))
+            }
+            termTo(Terminator.Goto(join), join)
+        } else {
+            let name = l.show(target)
+            let article = if name.startsWith("A") or name.startsWith("E") or name.startsWith("I") or name.startsWith("O") then "an" else "a"
+            let s = strLit("the value is not $article `$name`")
+            termTo(Terminator.Fail(Operand.Addr(s), site(e)), join)
+        }
+        return own(resultOf(result), t)
+    }
+}
