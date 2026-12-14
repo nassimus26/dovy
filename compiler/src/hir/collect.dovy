@@ -2676,7 +2676,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 if delegate >= 0 {
                     let e = tree.firstNode(delegate)
                     if e < 0 or tree.kinds[e] != Kind.PATH_EXPR {
-                        problem(file, tree, delegate, "`by` names a field of the type that holds the part")
+                        problem(file, tree, delegate, "`by` names a field of the type that holds the part", "declare the part in `${def.name}`'s header: `${def.name}(part: Type) : Trait by part`")
                         continue
                     }
                     partName = tree.textOf(e).trim()
@@ -2688,7 +2688,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     // The fields of a value are never `var`: they change
                     // with the binding.
                     if program.adts[id].fields[m.id].mutable and program.adts[id].kind == AdtKind.Class {
-                        problem(file, tree, e, "`$partName` is a `var`, and a part is never replaced")
+                        problem(file, tree, e, "`$partName` is a `var`, and a part is never replaced", "declare it without `var`: `$partName: Type`")
                         continue
                     }
                     partField = m.id
@@ -2746,7 +2746,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     }
                     if isOwn {
                         if not overrideNames.contains(member.name) {
-                            memberProblem(id, Member(METHOD, ownFunc), member.name, "`${member.name}` replaces the member `${t.name}` forwards to `$partName`")
+                            memberProblem(id, Member(METHOD, ownFunc), member.name, "`${member.name}` replaces the member `${t.name}` forwards to `$partName`", "mark it `override`: `override ${if member.getter then "get" else "fun"}`")
                         }
                         replacedDefaults.add(member.name)
                         let f = program.funcs[ownFunc]
@@ -2765,7 +2765,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                                 k += 1
                             }
                             let a = tree.child(adt.node, Kind.NAME)
-                            problem(file, tree, if a >= 0 then a else adt.node, "both `${defaultFrom[k]}` and `${t.name}` give `${def.name}` a `${member.name}`")
+                            problem(file, tree, if a >= 0 then a else adt.node, "both `${defaultFrom[k]}` and `${t.name}` give `${def.name}` a `${member.name}`", "replace it here: `override ${if member.getter then "get" else "fun"} ${member.name} ...`")
                             funcs.add(member.func)
                             continue
                         }
