@@ -176,6 +176,7 @@ Err(BadPort(text=http))
 - `return` inside a lambda returns from the lambda, not from the enclosing function.
 - A lambda shares a captured `var` with its scope, but an `async` block cannot capture a `var`: copy it into a `let`.
 - A `fun` inside a body is a local function: typed parameters (no defaults, `inout`, lazy or variadic), it captures like a lambda, and it cannot call itself (put a recursive helper at the top level). A top-level function's name alone is its function value: `xs.map(double)`, and so are `print` and the conversions where the parameter type is known: `xs.forEach(print)`, `xs.map(f64)`.
+- `type Headers = Map<String, List<String>>` (and `type Pair<T> = (T, T)`) names a type; `Headers()` makes one. For a distinct type use a one-field `value`.
 - `x ??= v` sets `x` only when it is null; `cache[key] ??= compute(key)` adds an absent map key.
 - `==` compares a `T?` with a `T` directly (`name == "Ada"` is false when `name` is null).
 - `seq { ... yield(x) ... }` is a lazy `Seq`; without a written type its elements have the type of the yielded values, and a `?` inside makes it a `Seq<T, E>` (no final `Ok(())` needed).
@@ -332,6 +333,27 @@ fun main() {
 tea       3.50
 cake     12.25
 1,234,567 ff 007
+```
+
+`type` gives a type another name, which is the same type under it. It may take type parameters, and calling it makes the type it names:
+
+```kotlin dovy
+type Headers = Map<String, List<String>>
+type Pair<T> = (T, T)
+
+fun swap<T>(p: Pair<T>): Pair<T> = (p.1, p.0)
+
+fun main() {
+    var headers = Headers()
+    headers["accept"] = ["json"]
+    print(headers)
+    print(swap((1, 2)))
+}
+```
+
+```text
+[accept: [json]]
+(2, 1)
 ```
 
 ## Functions
@@ -1377,6 +1399,10 @@ type Headers = Map<String, List<String>>
 ```
 
 An alias is another name for the same type. For a distinct type, use a one-field `value`.
+
+- An alias may take type parameters, `type Pair<T> = (T, T)`, and is used with exactly that many arguments. Aliases may name one another in any order; one that names itself, directly or through another, is a compile error, since an alias is not a new type (a recursive type is an `enum` or a `class`).
+- Calling an alias of a type made by calling it makes that type: `Headers()` with `type Headers = Map<String, List<String>>` is an empty map.
+- Status: implemented (`run/type_aliases.dovy`, `errors/type_aliases.dovy`).
 
 ## 2.13 Generics
 

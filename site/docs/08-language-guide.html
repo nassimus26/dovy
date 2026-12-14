@@ -164,6 +164,20 @@ fun main() {
 tea       3.50
 cake     12.25
 1,234,567 ff 007</div></div>
+<p><code>type</code> gives a type another name, which is the same type under it. It may take type parameters, and calling it makes the type it names:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">type Headers = Map&lt;String, List&lt;String&gt;&gt;
+type Pair&lt;T&gt; = (T, T)
+
+fun swap&lt;T&gt;(p: Pair&lt;T&gt;): Pair&lt;T&gt; = (p.1, p.0)
+
+fun main() {
+    var headers = Headers()
+    headers["accept"] = ["json"]
+    print(headers)
+    print(swap((1, 2)))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[accept: [json]]
+(2, 1)</div></div>
 <h2 id="functions">Functions</h2>
 <p>Functions take named and default arguments, and a function of one expression is written with <code>=</code>.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun area(width: f64, height: f64 = 1.0): f64 = width * height

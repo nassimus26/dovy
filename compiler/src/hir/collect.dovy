@@ -21,6 +21,16 @@ internal const OTHER: Int = 2
 internal const FUNC: Int = 3
 internal const CONST: Int = 4
 internal const ANNOTATION: Int = 5
+// A type alias; `id` is its place among `aliases`.
+internal const ALIAS: Int = 6
+
+// `type Name<T> = Type` (chapter 2.12): another name for a type, resolved
+// when first named.
+internal class AliasDecl(internal name: String, internal file: Int, internal tree: Tree, internal node: Int, internal generics: List<Int>) {
+    internal var ty: Type? = null
+    // Being resolved: met again, the alias names itself.
+    internal var busy = false
+}
 
 internal value Item(kind: Int, id: Int)
 
@@ -79,6 +89,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var prelude: Names = Names()
     // The type parameters a written type may name, innermost last.
     internal var scope: List<Int> = []
+    // The type aliases, by their `ALIAS` items.
+    internal var aliases: List<AliasDecl> = []
     internal var pendingDefaults: Map<Int, PendingDefault> = [:]
     internal var pendingBounds: List<PendingBound> = []
     internal var pendingDyn: List<PendingDyn> = []
@@ -673,6 +685,35 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
     }
 
+    // Type aliases, once every type and trait has its name: each is
+    // resolved when first named, so one may name another declared later.
+    fun declareAliases() {
+        for file in order() {
+            let tree = files[file]
+            for decl in decls(file) {
+                if tree.kinds[decl] != Kind.TYPE_ALIAS {
+                    continue
+                }
+                let at = tree.child(decl, Kind.NAME)
+                if at < 0 {
+                    continue
+                }
+                let name = tree.textOf(at)
+                if not declare(file, tree, name, at) {
+                    continue
+                }
+                let generics = typeParams(file, tree, decl)
+                aliases.add(AliasDecl(name, file, tree, decl, generics))
+                namesOf(file).items[name] = Item(ALIAS, aliases.count - 1)
+            }
+        }
+        var i = 0
+        while i < aliases.count {
+            self.aliasType(i)
+            i += 1
+        }
+    }
+
     // The functions, constants, extensions and lazy values declared at
     // the top of each file, and the `main` of a script.
     fun topLevel() {
@@ -687,7 +728,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 } else if kind == Kind.TEST_DECL and layout.tests {
                     self.testDecl(file, tree, decl, nextTest)
                     nextTest += 1
-                } else if kind == Kind.VALUE_DECL or kind == Kind.CLASS_DECL or kind == Kind.ENUM_DECL or kind == Kind.TRAIT_DECL or kind == Kind.IMPORT or kind == Kind.TEST_DECL or kind == Kind.BENCH_DECL {
+                } else if kind == Kind.VALUE_DECL or kind == Kind.CLASS_DECL or kind == Kind.ENUM_DECL or kind == Kind.TRAIT_DECL or kind == Kind.TYPE_ALIAS or kind == Kind.IMPORT or kind == Kind.TEST_DECL or kind == Kind.BENCH_DECL {
                     // Read before, or (tests) only by `dovy test`.
                 } else if kind == Kind.FUN_DECL {
                     topFunction(file, tree, decl)
@@ -2615,6 +2656,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         self.readImports()
         declareTraits()
         declareAdts()
+        declareAliases()
         topLevel()
         for t in traitSyntax {
             traitMembers(t)

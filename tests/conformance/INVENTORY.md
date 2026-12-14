@@ -24,7 +24,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.9 Nullable types *(Locked)* | none |
 | 2.10 Function types | none |
 | 2.11 `Unit` and `Never` | none |
-| 2.12 Type aliases | none |
+| 2.12 Type aliases | run/type_aliases.dovy, errors/type_aliases.dovy |
 | 2.13 Generics | run/type_param_defaults.dovy |
 | 2.14 Traits | run/arrays.dovy, run/operator_traits.dovy, run/primitive_operators.dovy, run/show.dovy, run/some_types.dovy, errors/primitive_operators.dovy, errors/some_types.dovy |
 | 2.15 The `dyn` type *(Locked as a feature)* | run/dyn.dovy, run/dyn_convert.dovy, run/dyn_methods.dovy, run/dyn_missing.dovy, run/dyn_operators.dovy, errors/dyn.dovy |
@@ -316,4 +316,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.8 Tooling | none |
 | 30.9 What it builds on | none |
 
-117 of 309 sections named; 87 programs name no section.
+118 of 309 sections named; 87 programs name no section.
