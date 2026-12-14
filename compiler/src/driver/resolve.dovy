@@ -860,6 +860,18 @@ class CycleSearch(pub packages: List<Package>) {
     }
 }
 
+// What the lock file holds of a project: its graph with the
+// dev-dependencies.
+fun wholeLock(root: String, manifest: Manifest, locked: List<Locked>): Result<List<Locked>, String> {
+    let opts = ResolveOptions()
+    opts.dev = true
+    let r = Resolver(root, manifest, locked, opts)
+    r.vendor = readVendor(joinPath(root, "vendor"))
+    let assign = r.solve(Assign([:]), 0)?
+    let g = r.graph(assign)?
+    return Ok(g.lock)
+}
+
 // Read the manifest and resolve the graph against the lock file, writing
 // the lock file when it changes (`project::graph`). Warnings are printed.
 internal fun resolveGraph(root: String, dev: Bool): Result<Graph, String> {
@@ -887,18 +899,23 @@ internal fun resolveGraph(root: String, dev: Bool): Result<Graph, String> {
     for w in g.warnings {
         let _ = fs.appendText("/dev/stderr", "warning: $w\n")
     }
+    // The lock pins the whole graph, for builds and for tests (12.4). A
+    // build leaves the dev-dependencies out of what it compiles, and
+    // locks them all the same: the graph is resolved with them for the
+    // lock, and where that cannot be done (offline, say) their entries
+    // are kept as they are. `dovy test` keeps the lock's other entries.
     var lock = g.lock
-    if not dev {
-        let new = writeLock(lock, foreign)
-        let hasDeps = manifest.dependencies.count > 0 or old != null
-        if hasDeps and (old ?? "\u{0}") != new {
-            match fs.writeText(lockPath, new) {
-                Err(e) -> return Err("cannot write dovy.lock: ${e.message}")
-                else -> {}
+    var whole = false
+    if not dev and manifest.devDependencies.count > 0 {
+        match wholeLock(root, manifest, locked) {
+            Ok(all) -> {
+                lock = all
+                whole = true
             }
+            else -> {}
         }
-    } else {
-        // Dev-only resolutions keep the lock's other entries (`dovy test`).
+    }
+    if not whole and (dev or manifest.devDependencies.count > 0) {
         for l in locked {
             var kept = false
             for x in lock {
@@ -910,12 +927,13 @@ internal fun resolveGraph(root: String, dev: Bool): Result<Graph, String> {
                 lock.add(l)
             }
         }
-        let new = writeLock(lock, foreign)
-        if (old ?? "\u{0}") != new and lock.count > 0 {
-            match fs.writeText(lockPath, new) {
-                Err(e) -> return Err("cannot write dovy.lock: ${e.message}")
-                else -> {}
-            }
+    }
+    let new = writeLock(lock, foreign)
+    let wanted = if dev then lock.count > 0 else manifest.dependencies.count > 0 or old != null
+    if wanted and (old ?? "\u{0}") != new {
+        match fs.writeText(lockPath, new) {
+            Err(e) -> return Err("cannot write dovy.lock: ${e.message}")
+            else -> {}
         }
     }
     return Ok(g)
