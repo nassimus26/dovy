@@ -80,13 +80,13 @@ extend BodyCk {
             let p = written[0]
             for n in tree.nodes(p) {
                 if isTypeNode(tree.kinds[n]) {
-                    errorAt(p, "the row of a typed query has the query's type")
+                    errorAt(p, "the row of a typed query has the query's type", "leave the type out: `{ c -> ... }`")
                     return errorExpr(start, end)
                 }
             }
             name = tree.textOf(p).trim()
         } else if written.count > 1 {
-            error(start, "the lambda of a typed query takes one row")
+            error(start, "the lambda of a typed query takes one row", end, "write `{ it.field ... }`")
             return errorExpr(start, end)
         }
         // The row is a local no code reads: the lambda is never run, and
@@ -109,7 +109,7 @@ extend BodyCk {
         let rowAdt = types.adtOf(target.row)
         let table = if rowAdt >= 0 then self.sqlTable(rowAdt) ?? "" else ""
         if not self.sqlify(b, [SqlRow(rowLocal, table)], first, out) {
-            error(out.whyAt, out.why)
+            error(out.whyAt, out.why, help = "a typed query's lambda holds fields, comparisons, `and`, `or`, `not`, arithmetic, `contains`, `startsWith`, `endsWith`, `lower`, `upper`, `in` and values from outside it")
             return errorExpr(start, end)
         }
         return self.sqlValue(target, out, start, end)

@@ -297,7 +297,7 @@ extend BodyCk {
             ck.errors.removeLast()
         }
         if types.adtOf(held) >= 0 and types.adtOf(held) == preludeAdt("Map") {
-            errorAt(node, "`${tree.textOf(op)}` on a map's entry: `map[key]` is `null` when the map has no such key")
+            errorAt(node, "`${tree.textOf(op)}` on a map's entry: `map[key]` is `null` when the map has no such key", "say what an absent key counts as: `map[key] = (map[key] ?? 0) + 1`, which finds the entry once")
             return null
         }
         let start = ck.errors.count
@@ -339,7 +339,7 @@ extend BodyCk {
         let rt = ty(read)
         let inner = types.inner(rt) ?? {
             if rt.kind != TypeKind.Error {
-                errorAt(lhs, "`??=` sets what may be null, and this element is ${articled(show(rt))}, never null")
+                errorAt(lhs, "`??=` sets what may be null, and this element is ${articled(show(rt))}, never null", "assign it with `=`")
             }
             dropGivenLocals(mark)
             return null
@@ -401,7 +401,7 @@ extend BodyCk {
             t = ty(hi)
         } else {
             let known = hint ?? {
-                error(start, "the type of the values of `..` is not known here")
+                error(start, "the type of the values of `..` is not known here", end, "write the type: `let all: Range<Int> = ..`, or use `..` as an index")
                 return errorExpr(start, end)
             }
             t = known
@@ -465,7 +465,7 @@ extend BodyCk {
             let m = ck.cx.member(adt, "slice")
             if m != null and m.kind == MEMBER_METHOD and program.funcs[m.id].params.count == 2 {
                 func = m.id
-                checkVis(adt, "slice", start)
+                checkVis(adt, "slice", start, -1)
                 targs = types.argsOf(rt)
                 binds = adtSubst(rt)
             }
@@ -477,7 +477,7 @@ extend BodyCk {
             }
             if ext < 0 or program.funcs[ext].params.count != 2 or program.funcs[ext].generics.count != 0 {
                 if rt.kind != TypeKind.Error {
-                    error(start, "${articled(show(rt))} cannot be sliced by a range")
+                    error(start, "${articled(show(rt))} cannot be sliced by a range", end, "a type is sliced by its `slice(from, until)`")
                 }
                 return errorExpr(start, end)
             }
@@ -513,7 +513,7 @@ extend BodyCk {
         var until = -1
         if last >= 0 and inclusive {
             if (types.inner(untilTy) ?? untilTy) != INT {
-                errorAt(bounds, "`..` counts its end in, which only integer positions can")
+                errorAt(bounds, "`..` counts its end in, which only integer positions can", "write `..<` with the position after the last")
                 return errorExpr(start, end)
             }
             let l = expr(last, want(INT))

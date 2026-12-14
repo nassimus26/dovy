@@ -345,7 +345,7 @@ extend BodyCk {
                 let bt = ty(b)
                 let u = lub(t, bt)
                 if u == null {
-                    error(body.exprs[b].start, "the arms of this `select` have different types: `${show(t)}` and `${show(bt)}`")
+                    error(body.exprs[b].start, "the arms of this `select` have different types: `${show(t)}` and `${show(bt)}`", body.exprs[b].end, "every arm must give a value of the same type")
                     return errorExpr(start, end)
                 }
                 t = u

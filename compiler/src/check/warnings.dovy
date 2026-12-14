@@ -114,7 +114,7 @@ pub fun lintOpen(ck: Checker) {
         }
         let span = cx.adtNameSpan(c)
         if span.count == 3 {
-            cx.warn(span[0], span[1], span[2], "`${d.name}` is an `open class` with no fields that is never constructed")
+            cx.warn(span[0], span[1], span[2], "`${d.name}` is an `open class` with no fields that is never constructed", "declare it `trait ${d.name}`: a trait carries shared behaviour without an instance")
         }
     }
 }
@@ -196,7 +196,7 @@ class DeprecationWriter(cx: Collected, here: Int, home: Int, file: Int) {
                 return
             }
         }
-        found.add(Problem(file, start, end, message))
+        found.add(Problem(file, start, end, message, "write `@Suppress(\"deprecation\")` on the function to keep using it"))
     }
 }
 
