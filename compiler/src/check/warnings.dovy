@@ -63,6 +63,60 @@ fun checkedWarnings(cx: Collected, needsMain: Bool): List<Problem> {
     return cx.program.warnings
 }
 
+// What checking a program found, for `dovyc build` to show before it
+// lowers anything, as `check_and_lower` of crates/dovy_cli/src/main.rs
+// shows it: the errors of the first pass, of the bodies and of the passes
+// after them, in source order, and when there is none the warnings. A
+// body's error has no end (`end` is its start).
+pub class CheckReport(pub needsMain: Bool) {
+    pub var errors: List<Problem> = []
+    pub var warnings: List<Problem> = []
+}
+
+// Fill `report` from `ck`, whose bodies are all checked: true when there
+// is no error.
+pub fun reportCheck(ck: Checker, report: CheckReport): Bool {
+    let cx = ck.cx
+    lintOpen(ck)
+    let known = cx.program.problems.count + ck.errors.count
+    let found = afterBodies(ck, known, report.needsMain)
+    var errors: List<Problem> = []
+    for p in cx.program.problems {
+        errors.add(p)
+    }
+    for e in ck.errors {
+        errors.add(Problem(e.file, e.start, e.start, e.message))
+    }
+    for e in found {
+        errors.add(Problem(e.file, e.start, e.start, e.message))
+    }
+    // In source order; errors at one place keep the order they were found.
+    var order: List<Int> = []
+    var i = 0
+    while i < errors.count {
+        order.add(i)
+        i += 1
+    }
+    let sorted = order.sortedWith { a, b ->
+        if errors[a].file != errors[b].file then errors[a].file - errors[b].file
+        else if errors[a].start != errors[b].start then errors[a].start - errors[b].start
+        else a - b
+    }
+    for k in sorted {
+        report.errors.add(errors[k])
+    }
+    if report.errors.isEmpty {
+        for w in cx.unusedImports() {
+            cx.program.warnings.add(w)
+        }
+        for w in deprecations(ck) {
+            cx.program.warnings.add(w)
+        }
+        report.warnings = cx.program.warnings
+    }
+    return report.errors.isEmpty
+}
+
 // An `open class` with no fields that nothing constructs is a trait in
 // disguise (chapter 5.11).
 fun lintOpen(ck: Checker) {

@@ -14,7 +14,7 @@
 // functions are seen by the other objects of the program (`hidden`).
 
 import fs
-import mir.{Program}
+import mir.{functionKeyText, keyFunctionNames, programSkeleton, Program}
 import os
 
 // The objects of a quick build, in the directory it made for them.
@@ -36,16 +36,20 @@ pub class QuickObjects(pub dir: String) {
 
 // The objects of `program` for `triple`, compiled in `count` parts (at
 // least 1) at once, and the functions `optimized` marks optimized.
-pub fun buildQuick(program: Program, triple: String, dot: DotFeatures?, moduleName: String, count: Int, optimized: List<Bool>): Result<QuickObjects, String> {
+// With a cache that keeps something, the parts are shared out by their
+// functions' names rather than by size, so that an edit changes few of
+// them, and a part whose IR and flags are those of an earlier build takes
+// its object from the cache.
+pub fun buildQuick(program: Program, triple: String, dot: DotFeatures?, moduleName: String, count: Int, optimized: List<Bool>, cache: ObjectCache = ObjectCache("")): Result<QuickObjects, String> {
     let made = QuickObjects(scratchDir(moduleName)?)
-    let result = buildQuickIn(program, triple, dot, moduleName, if count < 1 then 1 else count, optimized, made)
+    let result = buildQuickIn(program, triple, dot, moduleName, if count < 1 then 1 else count, optimized, made, cache)
     if result.isErr() {
         made.remove()
     }
     return result
 }
 
-fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleName: String, count: Int, optimized: List<Bool>, made: QuickObjects): Result<QuickObjects, String> {
+fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleName: String, count: Int, optimized: List<Bool>, made: QuickObjects, cache: ObjectCache): Result<QuickObjects, String> {
     // clang is looked for only when something needs it: a dev build that
     // is native throughout runs no tool but the linker.
     var clang = ""
@@ -55,9 +59,9 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
     let coff = triple.__find("windows", 0) >= 0
     let darwin = isDarwin(triple)
     let suffix = if coff then "obj" else "o"
-    // The parts' IR, written one after another: the backend reads the
-    // program, which one task at a time may use.
-    var commands: List<List<String>> = []
+    // The parts' IR, written one after another (the backend reads the
+    // program, which one task at a time may use), each compiled by clang
+    // while the next is written.
     var objects: List<String> = []
     var fast = false
     for o in optimized {
@@ -106,39 +110,93 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
     // What clang compiles needs the processor's dot product instructions.
     let dot = if nativePrimary and not fast then DotFeatures(false, false, false) else given ?? dotFeatures(null, triple)
     var index = 0
-    for functions in splitFunctions(program, count, rest) {
+    // Each object's cache key, or "" for one the cache does not keep.
+    var keys: List<String> = []
+    // Each part is compiled as soon as its IR is written; clang is looked
+    // for at the first that needs it.
+    var tasks: List<Task<Result<String, String>>> = []
+    let shared = if cache.on then stableSplit(program, count, rest) else splitFunctions(program, count, rest)
+    // With the cache, constants are named by their contents.
+    var dataNames: List<String>? = null
+    // With the cache, a part's IR names functions by symbol and reads
+    // each function's own index from the table object, so that a part's
+    // key does not depend on where its functions are in the program.
+    let stable = cache.on and not native
+    let funcNames = if stable then keyFunctionNames(program) else []
+    let keysStart = __monotonicNanos()
+    let skeleton = if stable then cacheKey([programSkeleton(program, funcNames)]) else ""
+    lapNative("skeleton", keysStart)
+    // Each function's part of a key.
+    var functionKeys: List<String> = []
+    if stable {
+        for func in program.functions {
+            functionKeys.add(functionKeyText(program, func, funcNames))
+        }
+        lapNative("function keys", keysStart)
+        var names: List<String> = []
+        for d in program.data {
+            names.add(cacheKey([d]).__slice(0, 32))
+        }
+        dataNames = names
+        lapNative("constant names", keysStart)
+    }
+    // The functions of each object clang compiles.
+    var masks: List<List<Bool>> = []
+    for functions in shared {
         // A part with no functions is left out, but for the first, which
         // holds the program's data and entry points, unless the native
         // object does.
         if (index > 0 or nativePrimary) and not functions.contains(true) {
             continue
         }
-        let ir = emitPart(program, triple, dot, SplitPart(index, functions, false), quick = true)?
-        let ll = fs.join(dir, "part$index.ll")
-        let obj = fs.join(dir, "part$index.$suffix")
-        write(ll, "source_filename = \"$clean.$index\"\n$ir")?
-        var args = ["-target", triple, "-x", "ir", "-c", "-O0"]
-        args.addAll(cpu)
+        var flags = ["-target", triple, "-x", "ir", "-c", "-O0"]
+        flags.addAll(cpu)
         // COFF objects carry the time they were written unless told not
         // to: leave it out, so that a build gives the same bytes each time.
         if coff {
-            args.add("-mno-incremental-linker-compatible")
+            flags.add("-mno-incremental-linker-compatible")
         }
-        args.addAll([ll, "-o", obj])
-        commands.add(args)
+        // The key of a part: what its IR is written from, the MIR of its
+        // functions with the program's skeleton, so that a part found in
+        // the cache is not even written.
+        var key = ""
+        if stable {
+            var made: List<String> = ["quick", cache.salt, flags.join(" "), clean, "$index", "$dot", skeleton]
+            var f = 0
+            while f < functions.count {
+                if functions[f] {
+                    made.add(functionKeys[f])
+                }
+                f += 1
+            }
+            key = cacheKey(made)
+        }
+        let cached = cache.find(key)
+        masks.add(functions)
+        if cached != null {
+            objects.add(cached)
+            keys.add(key)
+            index += 1
+            continue
+        }
+        let ir = emitPart(program, triple, dot, SplitPart(index, functions, false), quick = true, dataNames = dataNames)?
+        let source = "source_filename = \"$clean.$index\"\n$ir"
+        let ll = fs.join(dir, "part$index.ll")
+        let obj = fs.join(dir, "part$index.$suffix")
+        write(ll, source)?
+        var command = flags
+        command.addAll([ll, "-o", obj])
+        if clang == "" {
+            clang = findClang()?
+        }
+        let tool = clang
+        let args = command
+        tasks.add(async { runTool(tool, args) })
         objects.add(obj)
+        keys.add(key)
         index += 1
     }
     lapNative("parts", chooseStart)
-    // clang runs once per part, all at once.
-    if not commands.isEmpty {
-        clang = findClang()?
-    }
-    let tool = clang
-    var tasks: List<Task<Result<String, String>>> = []
-    for args in commands {
-        tasks.add(async { runTool(tool, args) })
-    }
     // Meanwhile, the functions compiled natively, as the part after
     // clang's, then those to optimize, as the last part, whose object
     // holds its own trace table.
@@ -155,6 +213,7 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
                 match wrote {
                     Ok(_)  -> {
                         objects.add(at)
+                        keys.add(if cache.on then bytesKey(made.0) else "")
                         nativeInfo = made.1
                     }
                     Err(e) -> { failure = "cannot write $at: ${e.message}" }
@@ -180,8 +239,7 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
     if failed != null {
         return Err(failed)
     }
-    // Every part's table, then the list of them the runtime reads, in
-    // one more object.
+    // Every part's table, then the list of them the runtime reads.
     let tablesStart = __monotonicNanos()
     let parts = objects.count
     var tables: List<String> = []
@@ -190,66 +248,137 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
         tables.add(tableSymbol(k))
         k += 1
     }
-    // On x86-64 Linux the tables are written as an object here; clang
-    // assembles them elsewhere.
-    var sink = TableSink(native, darwin, coff)
-    k = 0
-    while k < parts {
-        let known = if k == nativeIndex then nativeInfo else null
-        if known != null {
-            writeTraceTable(program, known, &sink, tableSymbol(k), if k == 0 then tables else null)
-            k += 1
-            continue
-        }
-        let obj = readObject(readBytes(objects[k])?)?
-        var info = readDebugInfo(program, obj)?
-        // Code only its own object sees (none is expected) cannot be named
-        // from the table's object: a trace stops there.
-        var local: Set<String> = []
-        for s in obj.symbols {
-            if s.local and s.text {
-                local.add(s.name)
+    // With the cache, each part's table is an object of its own, kept by
+    // the part's key and the order of the program's functions, whose
+    // indices it holds.
+    var tableObjects: List<String> = []
+    var tableKeys: List<String> = []
+    if stable {
+        let order = cacheKey(funcNames)
+        var assembling: List<Task<Result<String, String>>> = []
+        k = 0
+        while k < parts {
+            let tkey = cacheKey(["table", cache.salt, triple, order, "$k", "${tables.count}", keys[k]])
+            let found = cache.find(tkey)
+            if found != null {
+                tableObjects.add(found)
+                tableKeys.add(tkey)
+                k += 1
+                continue
             }
-        }
-        if not local.isEmpty {
-            var seen: List<Code> = []
-            for c in info.codes {
-                if not local.contains(c.symbol) {
-                    seen.add(c)
+            var sink = TableSink(false, darwin, coff)
+            let info = partInfo(program, objects[k])?
+            writeTraceTable(program, info, &sink, tableSymbol(k), if k == 0 then tables else null)
+            // Each function's index, which the part reads.
+            var f = 0
+            for mine in masks[k] {
+                if mine {
+                    indexSymbol(sink.text, "$INDEX_SYMBOL_PREFIX${program.functions[f].symbol}", f, darwin, coff)
                 }
+                f += 1
             }
-            info.codes = seen
+            let source = fs.join(dir, "tables$k.s")
+            let object = fs.join(dir, "tables$k.$suffix")
+            write(source, sink.text.build())?
+            var assemble = ["-target", triple, "-c"]
+            if coff {
+                assemble.add("-mno-incremental-linker-compatible")
+            }
+            assemble.addAll([source, "-o", object])
+            if clang == "" {
+                clang = findClang()?
+            }
+            let tool = clang
+            let args = assemble
+            assembling.add(async { runTool(tool, args) })
+            tableObjects.add(object)
+            tableKeys.add(tkey)
+            k += 1
         }
-        writeTraceTable(program, info, &sink, tableSymbol(k), if k == 0 then tables else null)
-        k += 1
-    }
-    let tableSource = fs.join(dir, "tables.s")
-    let tableObject = fs.join(dir, "tables.$suffix")
-    lapNative("trace tables", tablesStart)
-    if native {
-        match fs.writeBytes(tableObject, tablesElf(sink.data, sink.defined, sink.refs)) {
-            Ok(_)  -> {}
-            Err(e) -> return Err("cannot write $tableObject: ${e.message}")
-        }
+        awaitAll(assembling)?
+        lapNative("trace tables", tablesStart)
     } else {
-        write(tableSource, sink.text.build())?
-        var assemble = ["-target", triple, "-c"]
-        if coff {
-            assemble.add("-mno-incremental-linker-compatible")
+        // On x86-64 Linux the tables are written as an object here; clang
+        // assembles them elsewhere.
+        var sink = TableSink(native, darwin, coff)
+        k = 0
+        while k < parts {
+            let known = if k == nativeIndex then nativeInfo else null
+            let info = if known != null then known else partInfo(program, objects[k])?
+            writeTraceTable(program, info, &sink, tableSymbol(k), if k == 0 then tables else null)
+            k += 1
         }
-        assemble.addAll([tableSource, "-o", tableObject])
-        if clang == "" {
-            clang = findClang()?
+        let tableSource = fs.join(dir, "tables.s")
+        let tableObject = fs.join(dir, "tables.$suffix")
+        lapNative("trace tables", tablesStart)
+        if native {
+            match fs.writeBytes(tableObject, tablesElf(sink.data, sink.defined, sink.refs)) {
+                Ok(_)  -> {}
+                Err(e) -> return Err("cannot write $tableObject: ${e.message}")
+            }
+        } else {
+            write(tableSource, sink.text.build())?
+            var assemble = ["-target", triple, "-c"]
+            if coff {
+                assemble.add("-mno-incremental-linker-compatible")
+            }
+            assemble.addAll([tableSource, "-o", tableObject])
+            if clang == "" {
+                clang = findClang()?
+            }
+            runTool(clang, assemble)?
         }
-        runTool(clang, assemble)?
+        tableObjects.add(tableObject)
+        tableKeys.add("")
+    }
+    // What was compiled now is kept for the next build.
+    if cache.on {
+        var i = 0
+        while i < objects.count {
+            if keys[i] != "" and not objects[i].startsWith(cache.dir) {
+                objects[i] = cache.keep(keys[i], objects[i])
+            }
+            i += 1
+        }
+        i = 0
+        while i < tableObjects.count {
+            if tableKeys[i] != "" and not tableObjects[i].startsWith(cache.dir) {
+                tableObjects[i] = cache.keep(tableKeys[i], tableObjects[i])
+            }
+            i += 1
+        }
     }
     made.objects = objects
-    made.objects.add(tableObject)
+    made.objects.addAll(tableObjects)
     let o = optimizedObject
     if o != null {
         made.objects.add(o)
     }
     return Ok(made)
+}
+
+// What the debug information of the object at `path` says of its code,
+// without the code only that object sees (none is expected), which cannot
+// be named from a table's object: a trace stops there.
+fun partInfo(program: Program, path: String): Result<DebugInfo, String> {
+    let obj = readObject(readBytes(path)?)?
+    var info = readDebugInfo(program, obj)?
+    var local: Set<String> = []
+    for s in obj.symbols {
+        if s.local and s.text {
+            local.add(s.name)
+        }
+    }
+    if not local.isEmpty {
+        var seen: List<Code> = []
+        for c in info.codes {
+            if not local.contains(c.symbol) {
+                seen.add(c)
+            }
+        }
+        info.codes = seen
+    }
+    return Ok(info)
 }
 
 // The object of the functions `functions` marks, optimized as a release
@@ -265,5 +394,21 @@ fun buildOptimized(program: Program, triple: String, dot: DotFeatures, moduleNam
     return match fs.writeBytes(path, bytes) {
         Ok(_)  -> Ok(Unit)
         Err(e) -> Err("cannot write $path: ${e.message}")
+    }
+}
+
+// The prefix of the symbol that holds a function's index in the trace
+// tables, in a quick build the cache keeps.
+internal const INDEX_SYMBOL_PREFIX: String = "dovy_fi_"
+
+// Define the 4-byte symbol `name`, seen by the program's other objects,
+// holding `value`, in assembly text.
+fun indexSymbol(out: StringBuilder, name: String, value: Int, darwin: Bool, coff: Bool) {
+    if darwin {
+        out.append("\t.section\t__TEXT,__const\n\t.globl\t_$name\n\t.private_extern\t_$name\n\t.p2align\t2\n_$name:\n\t.long\t$value\n")
+    } else if coff {
+        out.append("\t.section\t.rdata,\"dr\"\n\t.globl\t$name\n\t.p2align\t2\n$name:\n\t.long\t$value\n")
+    } else {
+        out.append("\t.section\t.rodata,\"a\"\n\t.globl\t$name\n\t.hidden\t$name\n\t.p2align\t2\n$name:\n\t.long\t$value\n")
     }
 }
