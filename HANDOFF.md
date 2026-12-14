@@ -82,7 +82,11 @@ that compares their dumps.
    Left: a build cache to beat the Rust compiler's warm builds (checking the
    bodies takes 2.1 s of the 7.4, lowering 1.3 s, native code 1.1 s, all on
    one thread); the whole suite in release builds, and the benchmark gates
-   on dovyc builds; native Arm64 and Windows; LLVM through its C API.
+   on dovyc builds; native Windows; LLVM through its C API. Arm64 macOS
+   dev builds are native too (`nativea64.dovy`, `a64.dovy`, `machoout.dovy`:
+   every function of the compiler and of the conformance programs, data,
+   entry points and trace tables in Mach-O, no clang; fixed point and
+   365/366 dev programs on an M-series Mac); left there: DWARF for lldb.
    `dovyc build` still lacks type-check diagnostics: it stops with the names
    of unported functions instead. It also lacks Python, profiles,
    `--explain`, and Windows outside a VS prompt.
