@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `os.target`, `os.arch` and `os.system` name the target the program was
+// built for (chapter 17.12); the text differs between machines, so the
+// test prints what holds on every one.
+import os
+
+fun main() {
+    let t = os.target()
+    print(t.split("-").count >= 3)
+    print(t.startsWith(os.arch() + "-"))
+    print(["x86_64", "aarch64"].contains(os.arch()))
+    print(["linux", "macos", "windows", "freebsd"].contains(os.system()))
+    let windows = (os.env("OS") ?? "") == "Windows_NT"
+    print(windows == (os.system() == "windows"))
+}

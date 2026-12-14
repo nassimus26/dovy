@@ -2494,6 +2494,8 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
         },
         21 => std::env::var(a).map_or((10000, Vec::new()), |v| (0, v.into_bytes())),
         28 => run_process(a, b),
+        // The target: the interpreter runs the program where it is.
+        29 => (0, host_target().as_bytes().to_vec()),
         // The interpreter runs the program: its own path stands for it.
         26 => match std::env::current_exe() {
             Ok(p) => (0, p.to_string_lossy().into_owned().into_bytes()),
@@ -2518,6 +2520,21 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
 /// `os.run` (op 28): the request in `a` as `LENGTH:TEXT` fields (see
 /// the runtime's `process.rs`), `b` the standard input. Gives `STATUS
 /// TIMED_OUT OUT_LEN ERR_LEN`, a line break, then the two outputs.
+/// The machine the interpreter runs on, as `rustc` names targets (and
+/// as the runtime's `os.target` does).
+fn host_target() -> String {
+    let arch = std::env::consts::ARCH;
+    match std::env::consts::OS {
+        "linux" if cfg!(target_env = "musl") => format!("{arch}-unknown-linux-musl"),
+        "linux" => format!("{arch}-unknown-linux-gnu"),
+        "macos" => format!("{arch}-apple-darwin"),
+        "windows" if cfg!(target_env = "gnu") => format!("{arch}-pc-windows-gnu"),
+        "windows" => format!("{arch}-pc-windows-msvc"),
+        "freebsd" => format!("{arch}-unknown-freebsd"),
+        os => format!("{arch}-unknown-{os}"),
+    }
+}
+
 fn run_process(a: &str, b: &[u8]) -> (i64, Vec<u8>) {
     use std::io::{Read, Write};
     use std::process::{Command, Stdio};
