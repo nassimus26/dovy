@@ -172,6 +172,8 @@ Err(BadPort(text=http))
 - `return` inside a lambda returns from the lambda, not from the enclosing function.
 - A lambda shares a captured `var` with its scope, but an `async` block cannot capture a `var`: copy it into a `let`.
 - A `fun` inside a body is a local function: typed parameters (no defaults, `inout`, lazy or variadic), it captures like a lambda, and it cannot call itself (put a recursive helper at the top level). A top-level function's name alone is its function value: `xs.map(double)`, and so are `print` and the conversions where the parameter type is known: `xs.forEach(print)`, `xs.map(f64)`.
+- `type Headers = Map<String, List<String>>` (and `type Pair<T> = (T, T)`) names a type; `Headers()` makes one. For a distinct type use a one-field `value`.
+- `x ??= v` sets `x` only when it is null; `cache[key] ??= compute(key)` adds an absent map key.
 - `==` compares a `T?` with a `T` directly (`name == "Ada"` is false when `name` is null).
 - `seq { ... yield(x) ... }` is a lazy `Seq`; without a written type its elements have the type of the yielded values, and a `?` inside makes it a `Seq<T, E>` (no final `Ok(())` needed).
 - A line starting with `.`, `?.` or a binary operator such as `+` continues the previous line. A line starting with `(`, `[`, `{`, `?` or `-` starts a new statement, so a call's parentheses and a trailing lambda stay on the line of what they apply to.
