@@ -318,13 +318,32 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
         asm.pushRbp()
         asm.movRbpRsp()
         asm.subRsp(frame)
-        // Every scalar starts at zero, as LLVM's dev code has it.
-        asm.movImm(RAX, 0)
+        // Deep enough to leave room under this frame (chapter 9.6)? A
+        // stack's size is a power of two and so is where it starts, so the
+        // low bits of an address in it are the bytes left under it.
+        if func.abi == Abi.Dovy {
+            let ok = asm.newLabel()
+            let room = STACK_ROOM + (if frame >= STACK_FRAME then frame else 0)
+            // In R10 and R11: the arguments are still in their registers.
+            asm.mov(R10, RBP)
+            asm.movImm(R11, STACK_SIZE - 1)
+            asm.andReg(R10, R11)
+            asm.movImm(R11, room)
+            asm.cmp(R10, R11)
+            asm.jcc(CC_AE, ok)
+            asm.mov(RDI, RBP)
+            asm.call("dovy_rt_stack_overflow")
+            asm.ud2()
+            asm.bind(ok)
+        }
+        // Every scalar starts at zero, as LLVM's dev code has it (in R10:
+        // rax may hold the count of a variadic C call's SSE arguments).
+        asm.movImm(R10, 0)
         var i = 0
         while i < func.locals.count {
             let t = func.locals[i]
             if not isAggTy(t) {
-                asm.store(RAX, RBP, slots[i], bytesOf(t))
+                asm.store(R10, RBP, slots[i], bytesOf(t))
             }
             i += 1
         }
