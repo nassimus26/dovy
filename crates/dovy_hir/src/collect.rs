@@ -250,6 +250,8 @@ pub(crate) struct Cx {
     /// Each `@Builder` type: the builder, the type it builds, and the
     /// position of the latter's name.
     pub builders: Vec<(AdtId, AdtId, TextRange)>,
+    /// The columns declared for each `@Soa` type, as `builders`.
+    pub soas: Vec<(AdtId, AdtId, TextRange)>,
     /// Functions of generated declarations, with the position their code
     /// takes.
     pub synthetic: HashMap<FuncId, TextRange>,
@@ -1448,6 +1450,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         pending_annotations: Vec::new(),
         adt_spans: HashMap::new(),
         builders: Vec::new(),
+        soas: Vec::new(),
         synthetic: HashMap::new(),
         reflect: Default::default(),
         trait_extends: Vec::new(),
@@ -1547,6 +1550,20 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                 cx.builders.push((b, id, at));
                 cx.hir.generated.push((id, node.text().to_string()));
                 adts.push(AdtSyntax { id: b, file, node });
+            }
+            // `@Soa` (chapter 4.8): the columns of a value type, declared
+            // next to it.
+            match crate::derive::soa_decl(&decl, kind) {
+                Some(Ok(node)) => {
+                    if let Some(b) = declare_adt(&mut cx, file, &node, AdtKind::Value) {
+                        let at = name_of(&decl).map_or(decl.text_range(), |(_, r)| r);
+                        cx.soas.push((b, id, at));
+                        cx.hir.generated.push((id, node.text().to_string()));
+                        adts.push(AdtSyntax { id: b, file, node });
+                    }
+                }
+                Some(Err((range, why, help))) => cx.error(file, range, why, (!help.is_empty()).then_some(help)),
+                None => {}
             }
         }
     }
@@ -1696,7 +1713,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         adt_members(&mut cx, adt);
         // The members of a generated type take the place of what asked
         // for it.
-        if let Some(&(_, _, at)) = cx.builders.iter().find(|b| b.0 == adt.id) {
+        if let Some(&(_, _, at)) = cx.builders.iter().chain(&cx.soas).find(|b| b.0 == adt.id) {
             for f in first..cx.hir.funcs.len() {
                 cx.synthetic.insert(FuncId(f as u32), at);
                 cx.hir.funcs[f].span.range = at;

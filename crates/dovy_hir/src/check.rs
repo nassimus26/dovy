@@ -262,7 +262,8 @@ fn ensure_body(cx: &mut Cx, id: FuncId) {
         // The members of a generated type (`@Builder`) come from a tree of
         // their own, whose positions say nothing of where they are.
         let synthetic =
-            cx.synthetic.contains_key(&id) || cx.builders.iter().any(|b| cx.hir.adts[b.0.0 as usize].ctor == id);
+            cx.synthetic.contains_key(&id)
+                || cx.builders.iter().chain(&cx.soas).any(|b| cx.hir.adts[b.0.0 as usize].ctor == id);
         let dyn_inside = dyn_uses.iter().all(|u| u.1 == file && extent.contains_range(u.2));
         if settled && !expands && !synthetic && dyn_inside && incremental::self_contained(&body, &diags, file, extent) {
             let cached = incremental::Cached {

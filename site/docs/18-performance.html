@@ -248,6 +248,7 @@ customer1;customer2;customer3;customer4;customer5</div></div>
 <h2 id="writing-fast-code">Writing fast code</h2>
 <ul>
 <li><strong>Prefer values for data.</strong> <code>value</code> types live inline in lists and on the stack. Use a <code>class</code> when the object has an identity or is shared and changed in place.</li>
+<li><strong>Split hot fields into columns.</strong> A loop that reads one or two fields of every element of a large list loads the whole value each time. <code>@Soa value Particle(...)</code> declares <code>ParticleSoa</code>, a list of particles kept as one list per field: <code>ps.x[i] += ps.vx[i] * dt</code> reads two plain <code>List&lt;f64&gt;</code>, which the optimizer vectorizes, while <code>ps[i]</code>, <code>add</code> and <code>for p in ps</code> still work on whole particles.</li>
 <li><strong>Let pipelines fuse.</strong> <code>xs.filter { }.map { }.sum()</code> runs as one loop, without lists in between, when its lambdas only compute; <code>--explain</code> shows chains that did not fuse.</li>
 <li><strong>Index steadily.</strong> A loop <code>for i in 0..&lt;xs.count</code> that reads <code>xs[i]</code> has its index check removed; one that indexes several lists by <code>i</code> or <code>i + k</code> is checked once before the loop.</li>
 <li><strong>Reserve when you know the size.</strong> A list that grows to a known size can be built with <code>map</code> over another list of that size, or with <code>StringBuilder(capacity = n)</code> for text, which allocates once.</li>
