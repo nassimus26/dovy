@@ -20,7 +20,7 @@
 // What it does not compile yet (C structs by value, vectors as arguments,
 // half floats) is left to clang, whose objects it is linked with.
 
-import mir.{Abi, BinOp, Callee, Const, Foreign, Function, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, runtimeRaises, runtimeSignature, textOf}
+import mir.{TableEntry, GLOBAL_BYTES, Abi, BinOp, Callee, Const, Foreign, Function, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, runtimeRaises, runtimeSignature, textOf}
 
 // What in `func` the Arm64 code generator does not compile yet, or null.
 internal fun nativeGapA64(program: Program, func: Function): String? {
@@ -240,7 +240,7 @@ internal class A64Output {
 
 // The Mach-O object of the functions `chosen` marks, and the trace
 // information of each, for Arm64 macOS.
-internal fun nativeObjectA64(program: Program, chosen: List<Bool>): Result<(Bytes, DebugInfo), String> {
+internal fun nativeObjectA64(program: Program, chosen: List<Bool>, primary: Bool = false): Result<(Bytes, DebugInfo), String> {
     let t0 = __monotonicNanos()
     var out = A64Output()
     var i = 0
@@ -271,13 +271,129 @@ internal fun nativeObjectA64(program: Program, chosen: List<Bool>): Result<(Byte
         }
         i += 1
     }
+    var extra: List<MachSection> = []
+    if primary {
+        entryPointsA64(program, out)
+        extra = programDataA64(program)
+    }
     lapNative("native code", t0)
     var info = DebugInfo()
     info.codes = out.codes
+    out.asm.finish()?
     let t = __monotonicNanos()
-    let bytes = writeMachO(out.asm.bytes(), out.rodata, out.asm.relocs, out.functions, out.dataSymbols)
+    let bytes = writeMachO(out.asm.bytes(), out.rodata, out.asm.relocs, out.functions, out.dataSymbols, extra)
     lapNative("Mach-O", t)
     return Ok((bytes, info))
+}
+
+// `dovy_entry`, which the runtime calls to run `fun main`, and the
+// process's `main`, which calls the runtime's, as the LLVM backend's first
+// part writes them.
+fun entryPointsA64(program: Program, out: A64Output) {
+    let e = program.entry
+    if e == null {
+        return
+    }
+    var asm = out.asm
+    // dovy_entry: main's failure, if any, is uncaught.
+    var start = asm.size
+    asm.enter()
+    asm.call(textOf(program.functions[e].symbol))
+    let ok = asm.newLabel()
+    asm.cbz(X0, ok)
+    asm.call("dovy_rt_uncaught")
+    asm.brk()
+    asm.bind(ok)
+    asm.leave()
+    out.functions.add(DefinedFunction(ENTRY_SYMBOL, start, asm.size - start, true, false))
+    out.codes.add(Code(ENTRY_SYMBOL, asm.size - start))
+    while asm.size % 16 != 0 {
+        asm.brk()
+    }
+    // main(argc, argv): the runtime's, with dovy_entry. A program of Dovy
+    // code alone has one thread until the runtime starts another, and
+    // says so (chapter 10.4).
+    let closed = program.foreigns.isEmpty and program.exports.isEmpty
+    start = asm.size
+    asm.enter()
+    asm.leaSymbol(X2, ENTRY_SYMBOL, 0)
+    asm.call(if closed then "dovy_rt_main_closed" else "dovy_rt_main")
+    asm.leave()
+    out.functions.add(DefinedFunction("main", start, asm.size - start, true, false))
+    out.codes.add(Code("main", asm.size - start))
+    while asm.size % 16 != 0 {
+        asm.brk()
+    }
+}
+
+// The program's globals, method tables and type information, as the
+// LLVM backend's first part defines them for the others.
+fun programDataA64(program: Program): List<MachSection> {
+    var out: List<MachSection> = []
+    if program.globals > 0 {
+        var globals = MachSection("__DATA", "__data", ByteBuffer(), 3)
+        var g = 0
+        while g < program.globals {
+            globals.symbols.add(("dovy\$g\$$g", globals.bytes.count, 1))
+            var b = 0
+            while b < GLOBAL_BYTES {
+                globals.bytes.add(u8(0))
+                b += 1
+            }
+            g += 1
+        }
+        out.add(globals)
+    }
+    if program.vtables.isEmpty and program.typeInfos.isEmpty {
+        return out
+    }
+    var tables = MachSection("__DATA", "__const", ByteBuffer(), 3)
+    let fnSym = { f: Int -> textOf(program.functions[f].symbol) }
+    var i = 0
+    for vt in program.vtables {
+        let at = tables.bytes.count
+        tables.bytes.addI64(unsignedOf(vt.typeId))
+        tables.bytes.addI64(vt.objOffset)
+        for f in vt.funcs {
+            tables.relocs.add((tables.bytes.count, fnSym(f)))
+            tables.bytes.addI64(0)
+        }
+        tables.symbols.add(("dovy\$vt\$$i", at, 1))
+        i += 1
+    }
+    i = 0
+    for info in program.typeInfos {
+        let at = tables.bytes.count
+        for f in [info.drop, info.trace] {
+            if f != null {
+                tables.relocs.add((tables.bytes.count, fnSym(f)))
+            }
+            tables.bytes.addI64(0)
+        }
+        tables.bytes.addI64((if info.cyclic then 1 else 0) + (if info.shallow then 2 else 0))
+        let close = info.close
+        if close != null {
+            tables.relocs.add((tables.bytes.count, fnSym(close)))
+        }
+        tables.bytes.addI64(0)
+        let parent = info.parent
+        if parent != null {
+            tables.relocs.add((tables.bytes.count, "dovy\$ti\$$parent"))
+        }
+        tables.bytes.addI64(0)
+        for m in info.methods {
+            let target = match m {
+                TableEntry.Func(f)   -> fnSym(f)
+                TableEntry.VTable(v) -> "dovy\$vt\$$v"
+            }
+            tables.relocs.add((tables.bytes.count, target))
+            tables.bytes.addI64(0)
+        }
+        tables.symbols.add(("dovy\$ti\$$i", at, 1))
+        i += 1
+    }
+    out.add(tables)
+    return out
 }
 
 // The registers the statements compute in: `RA` as rax, `RC` as rcx,
