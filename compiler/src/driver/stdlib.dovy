@@ -88,6 +88,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("parquet", "parquet/nested.dovy"),
     StdFile("parquet", "parquet/write.dovy"),
     StdFile("math", "math/bigint.dovy"),
+    StdFile("math", "math/constants.dovy"),
     StdFile("math", "math/decimal.dovy"),
     StdFile("math.diff", "math/diff.dovy"),
     StdFile("cache", "cache/cache.dovy"),

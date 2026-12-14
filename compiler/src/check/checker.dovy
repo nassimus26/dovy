@@ -1810,7 +1810,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return self.indexCompound(node, lhs, rhs, op)
             }
             if tree.token(lhs, Kind.QUESTION_BRACK) >= 0 {
-                self.notYet(tree.starts[lhs], "`?[`")
+                self.optionalTarget(lhs)
                 return null
             }
             let kids = tree.nodes(lhs)
@@ -1912,8 +1912,40 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if bin < 0 {
             return Stmt(S_ASSIGN, target, value, -1)
         }
-        binaryResult(bin, tree.textOf(op), target, value, tree.starts[op])
+        let rt = binaryResult(bin, tree.textOf(op), target, value, tree.starts[op])
+        if bin == B_POW and rt.kind == TypeKind.Float {
+            // `x **= y` is `x = x.pow(y)`, on a variable.
+            let te = body.exprs[target]
+            if te.kind != E_LOCAL {
+                self.notYet(tree.starts[op], "`**=` on a field or element")
+                return null
+            }
+            let read = alloc(E_LOCAL, rt, te.start, te.end)
+            read.a = te.a
+            let readId = body.exprs.count - 1
+            return Stmt(S_ASSIGN, target, self.floatPow(readId, value, rt, tree.starts[op], tree.ends[op]), -1)
+        }
         return Stmt(S_COMPOUND, target, value, bin)
+    }
+
+    // `a ** b` on floats (7.3): the prelude's `a.pow(b)`, C's `pow`.
+    internal fun floatPow(l: Int, r: Int, t: Type, start: Int, end: Int): Int {
+        var func = -1
+        for e in ck.extensions["pow"] ?? [] {
+            if func < 0 and ck.cx.isPrelude(e.file) and program.funcs[e.func].recv == t {
+                func = e.func
+            }
+        }
+        if func < 0 {
+            self.notYet(start, "`**` on this floating-point type")
+            return errorExpr(start, end)
+        }
+        let c = alloc(E_CALL, t, start, end)
+        c.a = func
+        c.b = l
+        c.items = [r]
+        c.places = [0]
+        return body.exprs.count - 1
     }
 
     internal fun checkAssignable(target: Int): Bool {
@@ -2469,9 +2501,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if i > 0 {
                 let interp = interps[k]
                 k += 1
-                if tree.child(interp, Kind.FORMAT) >= 0 {
-                    notPorted("a format specification")
-                }
+                let fmt = tree.child(interp, Kind.FORMAT)
                 var en = -1
                 for n in tree.nodes(interp) {
                     if tree.kinds[n] != Kind.FORMAT {
@@ -2480,8 +2510,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     }
                 }
                 if en >= 0 {
-                    let e = expr(en, INFER)
+                    var e = expr(en, INFER)
                     checkShowable(e)
+                    let spec = if fmt >= 0 then tree.token(fmt, Kind.FORMAT_SPEC) else -1
+                    if spec >= 0 {
+                        e = self.formatted(e, tree.textOf(spec), tree.starts[interp], tree.ends[interp])
+                    }
                     items.add(e)
                     texts.add("")
                 }
@@ -3478,6 +3512,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if t.kind == TypeKind.Error {
             return errorExpr(start, end)
         }
+        if kind == B_POW and t.kind == TypeKind.Float {
+            return self.floatPow(l, r, t, start, end)
+        }
         let e = alloc(E_BINARY, t, start, end)
         e.c = kind
         e.a = l
@@ -3495,11 +3532,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else if op == B_SUB or op == B_MUL or op == B_DIV or op == B_REM {
             ok = numeric
         } else if op == B_POW {
-            if k == TypeKind.Float {
-                notPorted("`**` on floating-point numbers")
-                return ERROR
-            }
-            ok = k == TypeKind.Int
+            ok = k == TypeKind.Int or k == TypeKind.Float
         } else if op >= B_BIT_AND and op <= B_SHR {
             ok = k == TypeKind.Int
         } else if op == B_MAT_MUL {
@@ -3862,7 +3895,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     internal fun index(node: Int, expect: Expect): Int {
         if tree.token(node, Kind.QUESTION_BRACK) >= 0 {
-            return notPorted("`?[`")
+            return self.optionalIndex(node)
         }
         let kids = tree.nodes(node)
         if kids.count == 0 {
@@ -3886,19 +3919,88 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return indexCall(recv, "get", args, tree.starts[node], tree.ends[node], expect)
     }
 
-    internal fun indexCall(recv: Int, name: String, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
+    // `a?[i]` (7.7): element `i`, or null when `a` is null, `i` is out of
+    // range or the key is absent. `a.getOrNull(i)` where the type has it
+    // (`Indexed`), else `a.get(i)` where that already may be null
+    // (`Keyed`); on a nullable `a`, on the value inside, like `?.`.
+    internal fun optionalIndex(node: Int): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let kids = tree.nodes(node)
+        if kids.count == 0 {
+            return errorExpr(start, end)
+        }
+        var args: List<Int> = []
+        var i = 1
+        while i < kids.count {
+            if tree.kinds[kids[i]] == Kind.ARG {
+                args.add(kids[i])
+            }
+            i += 1
+        }
+        let recv = expr(kids[0], INFER)
+        if args.count == 1 {
+            let bounds = tree.firstNode(args[0])
+            if bounds >= 0 and tree.kinds[bounds] == Kind.RANGE_EXPR {
+                error(tree.starts[bounds], "`?[` reads one element, not a slice")
+                return errorExpr(start, end)
+            }
+        }
+        let bt = ty(recv)
+        if bt.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        if types.inner(bt) != null {
+            let r = self.safeRecv(recv)
+            let access = self.optionalElement(r, args, start, end)
+            return self.safeFinish(recv, r, access, start, end)
+        }
+        return self.optionalElement(recv, args, start, end)
+    }
+
+    // `recv?[args]` on a `recv` that is not null.
+    internal fun optionalElement(recv: Int, args: List<Int>, start: Int, end: Int): Int {
         let t = ty(recv)
-        var has = false
+        if self.hasIndexMethod(t, "getOrNull") {
+            return methodOf(recv, "getOrNull", start, args, start, end, INFER)
+        }
+        if not self.hasIndexMethod(t, "get") {
+            return indexCall(recv, "get", args, start, end, INFER)
+        }
+        let e = methodOf(recv, "get", start, args, start, end, INFER)
+        let et = ty(e)
+        if et.kind == TypeKind.Error or types.inner(et) != null {
+            return e
+        }
+        error(start, "${articled(show(t))} has no `getOrNull`, and its `get` never gives null, so `?[` cannot read it")
+        return errorExpr(start, end)
+    }
+
+    // `a?[i] = v` and `a?[i] += v`: there may be no element to change.
+    internal fun optionalTarget(lhs: Int) {
+        error(tree.starts[lhs], "`?[` reads an element that may be missing, so it cannot be assigned to")
+    }
+
+    // Whether a `t` has the method `name`, itself or through the trait of
+    // a type parameter or trait type (`Indexed`, `Keyed`).
+    internal fun hasIndexMethod(t: Type, name: String): Bool {
         let adt = types.adtOf(t)
         if adt >= 0 {
             let m = ck.cx.member(adt, name)
-            has = m != null and m.kind == MEMBER_METHOD
-        } else if t.kind == TypeKind.Param {
-            has = boundMember(t.id, name) >= 0
-        } else if t.kind == TypeKind.Dyn {
-            has = dynMember(t, name) >= 0
+            return m != null and m.kind == MEMBER_METHOD
         }
-        if has {
+        if t.kind == TypeKind.Param {
+            return boundMember(t.id, name) >= 0
+        }
+        if t.kind == TypeKind.Dyn {
+            return dynMember(t, name) >= 0
+        }
+        return false
+    }
+
+    internal fun indexCall(recv: Int, name: String, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
+        let t = ty(recv)
+        if self.hasIndexMethod(t, name) {
             return methodOf(recv, name, start, args, start, end, expect)
         }
         if t.kind != TypeKind.Error {

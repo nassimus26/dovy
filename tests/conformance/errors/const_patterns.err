@@ -1,0 +1,25 @@
+error: this arm never matches: the arms above it cover every value it would
+  --> const_patterns.dovy:15:5
+   |
+15 |     LIMIT -> "b"
+   |     ^^^^^
+   |
+help: remove it, or move it above the arm that covers it
+error: the constant `NAME` is a `String`, but the value matched is an `Int`
+  --> const_patterns.dovy:19:5
+   |
+19 |     NAME -> "a"
+   |     ^^^^
+error: the constant `ORIGIN` is not a number, character, `Bool` or string, so it cannot be a pattern
+  --> const_patterns.dovy:23:5
+   |
+23 |     ORIGIN -> "a"
+   |     ^^^^^^
+   |
+help: match on its fields, or compare in a guard: `x if x == ORIGIN ->`
+error: the constant `NAME` is a `String`, but the value matched is an `Int`
+  --> const_patterns.dovy:27:9
+   |
+27 |     0..<NAME -> "a"
+   |         ^^^^
+error: could not compile `const_patterns`: 4 errors

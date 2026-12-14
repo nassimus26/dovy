@@ -65,21 +65,21 @@ with no program is a gap of the suite (chapter 25.10).
 | 6.4 Migration mapping | none |
 | 7.1 Everything useful is an expression | none |
 | 7.2 Precedence | none |
-| 7.3 Arithmetic | none |
+| 7.3 Arithmetic | run/float_math.dovy |
 | 7.4 Comparison, equality and identity | none |
 | 7.5 Logic | none |
 | 7.6 Bitwise | none |
-| 7.7 Null and error operators *(Locked)* | none |
+| 7.7 Null and error operators *(Locked)* | run/optional_index.dovy, errors/optional_index.dovy |
 | 7.8 Ranges | none |
 | 7.9 Membership | none |
-| 7.10 Indexing and slicing | run/element_updates.dovy |
+| 7.10 Indexing and slicing | run/element_updates.dovy, run/optional_index.dovy |
 | 7.11 Calls and member access | none |
 | 7.12 Type tests and casts | none |
 | 7.13 Assignment | run/element_updates.dovy, run/tuples.dovy, errors/map_compound.dovy, errors/tuples.dovy |
-| 7.14 String interpolation | none |
+| 7.14 String interpolation | run/format_specs.dovy, errors/format_specs.dovy |
 | 7.15 Evaluation order | none |
 | 8.1 `if` | none |
-| 8.2 `match` | run/type_tests.dovy |
+| 8.2 `match` | run/const_patterns.dovy, run/type_tests.dovy, errors/const_patterns.dovy |
 | 8.3 Loops | run/labelled_loops.dovy, run/tuples.dovy, errors/labelled_loops.dovy |
 | 8.4 `return` | none |
 | 8.5 Scoped cleanup with `use` | none |
@@ -110,7 +110,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 11.3 Structured concurrency | run/par_errors.dovy, run/scopes.dovy, errors/tasks.dovy |
 | 11.4 Cancellation and timeouts | run/cancellation.dovy |
 | 11.5 What may cross fibers | run/http_server.dovy |
-| 11.6 `shared class` | run/channels.dovy, run/locked.dovy, errors/locks.dovy, errors/locks_function_values.dovy |
+| 11.6 `shared class` | run/channels.dovy, run/locked.dovy, run/many_waiters.dovy, errors/locks.dovy, errors/locks_function_values.dovy |
 | 11.7 Channels | run/channels.dovy, run/select.dovy |
 | 11.8 Classic shared-memory concurrency | run/deadlock.dovy |
 | 11.9 Context values | run/scopes.dovy |
@@ -140,7 +140,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 14.1 Goals | none |
 | 14.2 Operator overloading | run/matmul_operator.dovy |
 | 14.3 Indexing and slicing | none |
-| 14.4 Numeric types | run/bigint_number_theory.dovy, run/sqrt.dovy |
+| 14.4 Numeric types | run/bigint_number_theory.dovy, run/float_math.dovy, run/sqrt.dovy |
 | 14.5 Fast loops | run/int_sum_blocks.dovy, run/list_in_place.dovy |
 | 14.6 Using NumPy and PyTorch | none |
 | 14.7 Native tensors | run/ml_files.dovy, run/ml_loader.dovy, run/ml_mixed.dovy, run/tensor.dovy, run/tensor_npy.dovy |
@@ -316,4 +316,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.8 Tooling | none |
 | 30.9 What it builds on | none |
 
-109 of 309 sections named; 86 programs name no section.
+112 of 309 sections named; 86 programs name no section.

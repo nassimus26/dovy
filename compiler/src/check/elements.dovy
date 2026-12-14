@@ -274,7 +274,7 @@ extend BodyCk {
             return null
         }
         if tree.token(lhs, Kind.QUESTION_BRACK) >= 0 {
-            self.notYet(tree.starts[lhs], "`?[`")
+            self.optionalTarget(lhs)
             return null
         }
         let kids = tree.nodes(lhs)

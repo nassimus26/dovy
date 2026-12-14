@@ -33,6 +33,7 @@ pub mod half;
 pub mod incremental;
 mod inherit;
 mod init_cycles;
+pub mod libm;
 pub mod inject;
 pub mod manifest;
 mod names;

@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Constants as patterns and range bounds (8.2): a `const` is matched by
+// its value, computed at compile time.
+
+const LIMIT: Int = 10
+const NAME: String = "bob"
+const STEP = LIMIT / 2
+
+fun size(n: Int): String {
+    return match n {
+        0 -> "zero"
+        STEP -> "half"
+        LIMIT -> "limit"
+        1..<STEP -> "small"
+        STEP..LIMIT -> "big"
+        _ -> "huge"
+    }
+}
+
+fun greet(s: String): String {
+    return match s {
+        NAME -> "hi bob"
+        else -> "who?"
+    }
+}
+
+const GRADE: Char = 'B'
+const RATE: Float = 0.5
+
+fun grade(c: Char): String {
+    return match c {
+        'A' -> "top"
+        GRADE -> "good"
+        else -> "other"
+    }
+}
+
+fun rate(x: Float): String {
+    return match x {
+        RATE -> "half"
+        else -> "not half"
+    }
+}
+
+fun main() {
+    for n in [0, 3, 5, 7, 10, 12] { print(size(n)) }
+    print(greet("bob"))
+    print(greet("al"))
+    print(grade('B'))
+    print(grade('C'))
+    print(rate(0.5))
+    print(rate(0.25))
+}

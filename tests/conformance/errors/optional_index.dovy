@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `a?[i]` (7.7): only reads, one element, on a type that can say an
+// element is missing.
+
+class Grid(cells: List<Int>) {
+    pub fun get(i: Int): Int = cells[i]
+}
+
+fun main() {
+    var xs = [1, 2, 3]
+    xs?[0] = 4
+    xs?[0] += 4
+    print(Grid([1])?[0])
+    print(5?[0])
+    print(xs?[0..<1])
+}
