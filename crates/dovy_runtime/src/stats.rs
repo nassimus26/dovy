@@ -37,9 +37,13 @@ pub enum Stat {
     /// An idle carrier woken by a timer due in under 2 ms, which a
     /// system's timer resolution may stretch.
     IdleShort,
+    /// `LOCK` held: every hold, and the time.
+    Held,
+    /// `LOCK` held for more than 100 µs at a time.
+    HeldLong,
 }
 
-const NAMES: [&str; 10] = [
+const NAMES: [&str; 12] = [
     "lock waits",
     "idle",
     "spins",
@@ -50,10 +54,12 @@ const NAMES: [&str; 10] = [
     "new stacks",
     "idle in a simulation",
     "idle under 2 ms",
+    "lock holds",
+    "lock holds over 100 us",
 ];
 
-static COUNTS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
-static NANOS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+static COUNTS: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
+static NANOS: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
 
 pub fn init() {
     ON.store(crate::sys::env_set(b"DOVY_RUNTIME_STATS\0"), Ordering::Relaxed);
@@ -84,6 +90,36 @@ pub fn waited(s: Stat, since: u64) {
         COUNTS[s as usize].fetch_add(1, Ordering::Relaxed);
         NANOS[s as usize].fetch_add(crate::sys::now().saturating_sub(since), Ordering::Relaxed);
     }
+}
+
+static HELD_SINCE: AtomicU64 = AtomicU64::new(0);
+static HELD_MAX: AtomicU64 = AtomicU64::new(0);
+
+/// `LOCK` was just taken.
+#[inline]
+pub fn acquired() {
+    if on() {
+        HELD_SINCE.store(crate::sys::now(), Ordering::Relaxed);
+    }
+}
+
+/// `LOCK` is about to be let go.
+#[inline]
+pub fn releasing() {
+    if on() {
+        let since = HELD_SINCE.load(Ordering::Relaxed);
+        let held = crate::sys::now().saturating_sub(since);
+        waited_for(Stat::Held, held);
+        if held > 100_000 {
+            waited_for(Stat::HeldLong, held);
+        }
+        HELD_MAX.fetch_max(held, Ordering::Relaxed);
+    }
+}
+
+fn waited_for(s: Stat, nanos: u64) {
+    COUNTS[s as usize].fetch_add(1, Ordering::Relaxed);
+    NANOS[s as usize].fetch_add(nanos, Ordering::Relaxed);
 }
 
 /// Write the counters, once.
@@ -117,6 +153,10 @@ pub fn report() {
         put(b"\n");
         crate::sys::write_stderr(&line[..n]);
     }
+    let (d, k) = decimal(HELD_MAX.load(Ordering::Relaxed) / 1000);
+    crate::sys::write_stderr(b"runtime: longest lock hold ");
+    crate::sys::write_stderr(&d[..k]);
+    crate::sys::write_stderr(b" us\n");
 }
 
 fn decimal(mut v: u64) -> ([u8; 20], usize) {
