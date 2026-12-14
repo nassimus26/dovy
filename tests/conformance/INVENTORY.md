@@ -65,7 +65,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 6.4 Migration mapping | none |
 | 7.1 Everything useful is an expression | none |
 | 7.2 Precedence | none |
-| 7.3 Arithmetic | run/float_math.dovy |
+| 7.3 Arithmetic | run/compound_fields.dovy, run/float_math.dovy |
 | 7.4 Comparison, equality and identity | none |
 | 7.5 Logic | none |
 | 7.6 Bitwise | none |
@@ -75,7 +75,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.10 Indexing and slicing | run/element_updates.dovy, run/optional_index.dovy |
 | 7.11 Calls and member access | none |
 | 7.12 Type tests and casts | none |
-| 7.13 Assignment | run/element_updates.dovy, run/tuples.dovy, errors/map_compound.dovy, errors/tuples.dovy |
+| 7.13 Assignment | run/compound_fields.dovy, run/element_updates.dovy, run/tuples.dovy, errors/map_compound.dovy, errors/tuples.dovy |
 | 7.14 String interpolation | run/format_specs.dovy, errors/format_specs.dovy |
 | 7.15 Evaluation order | none |
 | 8.1 `if` | none |

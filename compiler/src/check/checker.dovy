@@ -1902,19 +1902,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         // read once more: a local, so reading it again is free of effects.
         let o = if bin >= 0 then self.operatorImpl(bin, targetTy) else null
         if o != null {
-            let te = body.exprs[target]
-            if te.kind != E_LOCAL {
-                self.notYet(tree.starts[op], "`${tree.textOf(op)}` on a field or element with an operator trait")
+            let readId = self.reread(target)
+            if readId < 0 {
+                self.notYet(tree.starts[op], "`${tree.textOf(op)}` on an element with an operator trait")
                 return null
             }
-            let local = te.a
             let value = expr(rhs, want(o.rhs))
             if not ok {
                 return null
             }
-            let read = alloc(E_LOCAL, targetTy, te.start, te.end)
-            read.a = local
-            let readId = body.exprs.count - 1
             let call = self.operatorCall(o, readId, value, tree.starts[op], tree.ends[op])
             coerce(call, targetTy)
             return Stmt(S_ASSIGN, target, call, -1)
@@ -1929,14 +1925,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let rt = binaryResult(bin, tree.textOf(op), target, value, tree.starts[op])
         if bin == B_POW and rt.kind == TypeKind.Float {
             // `x **= y` is `x = x.pow(y)`, on a variable.
-            let te = body.exprs[target]
-            if te.kind != E_LOCAL {
-                self.notYet(tree.starts[op], "`**=` on a field or element")
+            let readId = self.reread(target)
+            if readId < 0 {
+                self.notYet(tree.starts[op], "`**=` on an element")
                 return null
             }
-            let read = alloc(E_LOCAL, rt, te.start, te.end)
-            read.a = te.a
-            let readId = body.exprs.count - 1
             return Stmt(S_ASSIGN, target, self.floatPow(readId, value, rt, tree.starts[op], tree.ends[op]), -1)
         }
         return Stmt(S_COMPOUND, target, value, bin)
@@ -7230,5 +7223,29 @@ extend BodyCk {
         }
         let target = self.localExpr(l, self.tree.starts[lhs], self.tree.ends[lhs])
         return Stmt(S_ASSIGN, target, value, -1)
+    }
+}
+
+extend BodyCk {
+    // The target of `a.b op= v` read once more, for `a.b = a.b.op(v)`:
+    // a local or fields of a local, so reading it again has no effect.
+    internal fun reread(target: Int): Int {
+        let te = self.body.exprs[target]
+        if te.kind == E_LOCAL {
+            let read = self.alloc(E_LOCAL, te.ty, te.start, te.end)
+            read.a = te.a
+            return self.body.exprs.count - 1
+        }
+        if te.kind == E_FIELD {
+            let base = self.reread(te.a)
+            if base < 0 {
+                return -1
+            }
+            let read = self.alloc(E_FIELD, te.ty, te.start, te.end)
+            read.a = base
+            read.b = te.b
+            return self.body.exprs.count - 1
+        }
+        return -1
     }
 }

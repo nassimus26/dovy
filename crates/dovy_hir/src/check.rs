@@ -2885,16 +2885,14 @@ impl<'a> BodyCk<'a> {
         if let Some(kind) = bin
             && let Some((func, rhs_ty, out, targs)) = self.operator_impl(kind, target_ty)
         {
-            let ExprKind::Local(local) = *self.kind(target) else {
-                self.not_yet(op.text_range(), &format!("`{}` on a field or element with an operator trait", op.text()));
+            let Some(read) = self.reread(target) else {
+                self.not_yet(op.text_range(), &format!("`{}` on an element with an operator trait", op.text()));
                 return None;
             };
             let value = self.expr(&rhs, Expect::Ty(rhs_ty));
             if !ok {
                 return None;
             }
-            let trange = self.range(target);
-            let read = self.alloc(ExprKind::Local(local), target_ty, trange);
             let call =
                 ExprKind::Call { func, receiver: Some(read), args: vec![(0, value)], defaults: Vec::new(), targs };
             let call = self.alloc(call, out, op.text_range());
@@ -2911,16 +2909,29 @@ impl<'a> BodyCk<'a> {
                 let ty = self.binary_result(op_kind, op.text(), target, value, op.text_range());
                 if op_kind == BinOp::Pow && matches!(ty, Ty::Float(_)) {
                     // `x **= y` is `x = x.pow(y)`, on a variable.
-                    let ExprKind::Local(local) = *self.kind(target) else {
-                        self.not_yet(op.text_range(), "`**=` on a field or element");
+                    let Some(read) = self.reread(target) else {
+                        self.not_yet(op.text_range(), "`**=` on an element");
                         return None;
                     };
-                    let read = self.alloc(ExprKind::Local(local), ty, self.range(target));
                     let call = self.float_pow(read, value, ty, op.text_range());
                     return Some(Stmt::Assign { target, value: call });
                 }
                 Some(Stmt::CompoundAssign { target, op: op_kind, value })
             }
+        }
+    }
+
+    /// The target of `a.b op= v` read once more, for `a.b = a.b.op(v)`:
+    /// a local or fields of a local, so reading it again has no effect.
+    fn reread(&mut self, target: ExprId) -> Option<ExprId> {
+        let (ty, range) = (self.ty(target), self.range(target));
+        match *self.kind(target) {
+            ExprKind::Local(l) => Some(self.alloc(ExprKind::Local(l), ty, range)),
+            ExprKind::Field { base, index } => {
+                let base = self.reread(base)?;
+                Some(self.alloc(ExprKind::Field { base, index }, ty, range))
+            }
+            _ => None,
         }
     }
 
