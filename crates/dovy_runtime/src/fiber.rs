@@ -1978,6 +1978,15 @@ pub extern "C" fn dovy_rt_preempt_poll() {
     if w.is_null() {
         return;
     }
+    // The flag is set while any carrier is marked: the others go on
+    // without `LOCK`, which every poll of every carrier took meanwhile
+    // (96 million times in the Dovy-DB cluster tests on Windows). A racy
+    // read, as a hint: the ticker marks under `LOCK`, and a mark missed
+    // here is seen at the next poll.
+    // SAFETY: the worker of this thread, which lives as long as the pool.
+    if !unsafe { core::ptr::read_volatile(&raw const (*w).preempt) } {
+        return;
+    }
     lock();
     // SAFETY: `LOCK` is held; the worker of this thread.
     unsafe {
