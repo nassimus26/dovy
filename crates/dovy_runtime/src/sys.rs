@@ -212,6 +212,7 @@ mod imp {
         fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, off: i64) -> *mut c_void;
         fn munmap(addr: *mut c_void, len: usize) -> c_int;
         fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
+        fn madvise(addr: *mut u8, len: usize, advice: i32) -> i32;
         fn clock_gettime(clock: c_int, ts: *mut Timespec) -> c_int;
         fn sched_yield() -> c_int;
     }
@@ -262,6 +263,68 @@ mod imp {
     pub unsafe fn stack_free(p: *mut u8, size: usize) {
         // SAFETY: guaranteed by the caller.
         unsafe { munmap(p.cast(), size) };
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    const MAP_NORESERVE: c_int = 0x40;
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "freebsd")))]
+    const MAP_NORESERVE: c_int = 0x4000;
+    /// Give the pages back now; they read as zeros when touched again.
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    const MADV_GIVE_BACK: c_int = 5;
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "freebsd")))]
+    const MADV_GIVE_BACK: c_int = 4;
+
+    /// Addresses for `count` stacks of `size` bytes each (a power of two),
+    /// the first at a multiple of `size`: memory is taken page by page as
+    /// the stacks are touched, and no page faults. Null when the system
+    /// has no addresses left.
+    pub fn stacks_reserve(size: usize, count: usize) -> *mut u8 {
+        let len = size * count;
+        // One stack more, so that a multiple of `size` is inside.
+        // SAFETY: an anonymous private mapping of a fresh range.
+        let p = unsafe { mmap(core::ptr::null_mut(), len + size, PROT_RW, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0) };
+        if p as isize == -1 {
+            return core::ptr::null_mut();
+        }
+        let at = p as usize;
+        let first = (at + size - 1) & !(size - 1);
+        // SAFETY: both ranges are parts of the mapping just made, outside
+        // the stacks kept.
+        unsafe {
+            if first > at {
+                munmap(p, first - at);
+            }
+            let end = first + len;
+            if at + len + size > end {
+                munmap(end as *mut c_void, at + len + size - end);
+            }
+            // A stack takes the pages it touches, not two megabytes at
+            // the first one.
+            #[cfg(target_os = "linux")]
+            madvise(first as *mut u8, len, 15);
+        }
+        first as *mut u8
+    }
+
+    /// Make the lowest bytes of a stack fault when touched.
+    ///
+    /// # Safety
+    /// `p` must be the lowest address of a stack this module mapped.
+    pub unsafe fn stack_guard(p: *mut u8) {
+        // SAFETY: guaranteed by the caller.
+        unsafe { mprotect(p.cast(), GUARD, PROT_NONE) };
+    }
+
+    /// Give the memory of a stack back to the system and keep its
+    /// addresses, above its lowest `skip` bytes.
+    ///
+    /// # Safety
+    /// `p` must be a stack of `size` bytes this module mapped, which
+    /// nothing uses.
+    pub unsafe fn stack_discard(p: *mut u8, skip: usize, size: usize) {
+        // SAFETY: guaranteed by the caller.
+        unsafe { madvise(p.add(skip), size - skip, MADV_GIVE_BACK) };
     }
 
     /// Nanoseconds on a clock that never goes back.

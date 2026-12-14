@@ -25,19 +25,52 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
 
 use crate::sys;
 
-/// The bytes of a fiber's stack, guard page included.
-const STACK_SIZE: usize = 256 * 1024;
+/// Whether compiled code checks the stack at the start of each function
+/// (chapter 9.6): where it does, every stack it runs on is [`STACK_SIZE`]
+/// bytes at a multiple of [`STACK_SIZE`], so that the bytes left are the
+/// low bits of an address inside it, and a stack needs no page that
+/// faults, which would cost it a mapping of its own.
+pub(crate) const CHECKED: bool = cfg!(all(not(windows), any(target_arch = "x86_64", target_arch = "aarch64")));
 
-/// At most this many stacks of finished fibers are kept for the next
-/// ones (64 MB of addresses; of memory, the pages their fibers touched).
+/// The bytes of a fiber's stack. Where stacks are checked, these are
+/// addresses: a stack takes memory page by page, as deep as its fiber
+/// goes, and compiled code leaves the lowest 64 KB to the runtime's own
+/// functions, which check nothing (`STACK_ROOM` in `dovy_codegen`).
+/// Elsewhere it is a mapping with a guard page.
+pub(crate) const STACK_SIZE: usize = if CHECKED { 8 * 1024 * 1024 } else { 256 * 1024 };
+
+/// At most this many stacks of finished fibers are kept as they are for
+/// the next ones (of memory, the pages their fibers touched).
 const KEPT_STACKS: usize = 256;
+
+/// Checked stacks are reserved this many at a time: one mapping.
+const SLAB_STACKS: usize = 64;
+
+/// The first checked stacks also end in a page that faults, in case code
+/// that checks nothing (the runtime, C code called back) goes too deep;
+/// each costs a mapping more, and the system limits how many a process
+/// has (65,530 on Linux), so the ones after have none.
+const GUARDED_STACKS: usize = 16 * 1024;
 
 /// The stacks kept: the newest, which holds the address of the one
 /// before it in its last word, and how many there are. `KEPT_LOCK`
-/// guards both, for the few instructions of a push or a pop.
+/// guards both, and the stacks below, for the few instructions of a push
+/// or a pop.
 static KEPT_LOCK: AtomicBool = AtomicBool::new(false);
 static mut KEPT_TOP: *mut u8 = null_mut();
 static mut KEPT_COUNT: usize = 0;
+
+/// Checked stacks whose memory went back to the system: their addresses,
+/// in a block of `IDLE_ROOM` words that grows.
+static mut IDLE: *mut *mut u8 = null_mut();
+static mut IDLE_COUNT: usize = 0;
+static mut IDLE_ROOM: usize = 0;
+
+/// The checked stacks reserved and not used yet, and how many were ever
+/// handed out.
+static mut SLAB_NEXT: *mut u8 = null_mut();
+static mut SLAB_LEFT: usize = 0;
+static mut SLAB_USED: usize = 0;
 
 fn kept_lock() {
     while KEPT_LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
@@ -47,13 +80,12 @@ fn kept_lock() {
 
 /// A stack of `STACK_SIZE` bytes for a new fiber, null when there is no
 /// memory for one: the last one a finished fiber gave back, or a new
-/// mapping. Making a mapping with its guard page and unmapping it are
-/// three system calls and a page fault at the first call; a service that
-/// starts a fiber for each request reuses the same few stacks instead.
+/// one. A service that starts a fiber for each request reuses the same
+/// few stacks, whose pages are already there.
 fn stack_take() -> *mut u8 {
     kept_lock();
-    // SAFETY: `KEPT_LOCK` is held; a kept stack is a whole mapping that
-    // nothing else uses, with the next one's address in its last word.
+    // SAFETY: `KEPT_LOCK` is held; a kept stack is one that nothing else
+    // uses, with the next one's address in its last word.
     let kept = unsafe {
         let top = KEPT_TOP;
         if !top.is_null() {
@@ -62,8 +94,64 @@ fn stack_take() -> *mut u8 {
         }
         top
     };
+    if !kept.is_null() || !CHECKED {
+        KEPT_LOCK.store(false, Ordering::Release);
+        return if kept.is_null() { sys::stack_alloc(STACK_SIZE) } else { kept };
+    }
+    // SAFETY: `KEPT_LOCK` is held.
+    let stack = unsafe { checked_take() };
     KEPT_LOCK.store(false, Ordering::Release);
-    if kept.is_null() { sys::stack_alloc(STACK_SIZE) } else { kept }
+    stack
+}
+
+/// A checked stack: one whose memory went back, or the next reserved.
+///
+/// # Safety
+/// `KEPT_LOCK` must be held.
+#[cfg(not(windows))]
+unsafe fn checked_take() -> *mut u8 {
+    // SAFETY: the lock guards these; an idle stack is no one's.
+    unsafe {
+        if IDLE_COUNT > 0 {
+            IDLE_COUNT -= 1;
+            return IDLE.add(IDLE_COUNT).read();
+        }
+        if SLAB_LEFT == 0 {
+            let slab = sys::stacks_reserve(STACK_SIZE, SLAB_STACKS);
+            if slab.is_null() {
+                return null_mut();
+            }
+            SLAB_NEXT = slab;
+            SLAB_LEFT = SLAB_STACKS;
+        }
+        let stack = SLAB_NEXT;
+        SLAB_NEXT = stack.add(STACK_SIZE);
+        SLAB_LEFT -= 1;
+        if SLAB_USED < GUARDED_STACKS {
+            sys::stack_guard(stack);
+        }
+        SLAB_USED += 1;
+        stack
+    }
+}
+
+#[cfg(windows)]
+unsafe fn checked_take() -> *mut u8 {
+    null_mut()
+}
+
+/// A stack of `STACK_SIZE` bytes that is not a fiber's and is never given
+/// back: a carrier's stack for C calls, the stack of `main`. Null when
+/// there is no memory for one.
+pub(crate) fn stack_forever() -> *mut u8 {
+    if !CHECKED {
+        return sys::stack_alloc(STACK_SIZE);
+    }
+    kept_lock();
+    // SAFETY: `KEPT_LOCK` is held.
+    let stack = unsafe { checked_take() };
+    KEPT_LOCK.store(false, Ordering::Release);
+    stack
 }
 
 /// Give back the stack of a fiber that has finished.
@@ -83,11 +171,46 @@ unsafe fn stack_give(stack: *mut u8) {
         }
         keep
     };
+    if keep {
+        KEPT_LOCK.store(false, Ordering::Release);
+        return;
+    }
     KEPT_LOCK.store(false, Ordering::Release);
-    if !keep {
+    if !CHECKED {
         // SAFETY: guaranteed by the caller.
         unsafe { sys::stack_free(stack, STACK_SIZE) };
+        return;
     }
+    // Its memory goes back to the system before anyone can take it
+    // again; its addresses stay, for another fiber. A guard page, when
+    // it has one, stays as it is.
+    // SAFETY: the stack is the caller's alone, and a checked one.
+    #[cfg(not(windows))]
+    unsafe {
+        sys::stack_discard(stack, sys::GUARD, STACK_SIZE)
+    };
+    kept_lock();
+    // SAFETY: `KEPT_LOCK` is held; the list is this function's and
+    // `checked_take`'s.
+    unsafe {
+        if IDLE_COUNT == IDLE_ROOM {
+            let room = (IDLE_ROOM * 2).max(1024);
+            let list = sys::alloc(room * core::mem::size_of::<*mut u8>()).cast::<*mut u8>();
+            if list.is_null() {
+                KEPT_LOCK.store(false, Ordering::Release);
+                crate::fail_plain(b"out of memory");
+            }
+            if !IDLE.is_null() {
+                core::ptr::copy_nonoverlapping(IDLE, list, IDLE_COUNT);
+                sys::dealloc(IDLE.cast());
+            }
+            IDLE = list;
+            IDLE_ROOM = room;
+        }
+        IDLE.add(IDLE_COUNT).write(stack);
+        IDLE_COUNT += 1;
+    }
+    KEPT_LOCK.store(false, Ordering::Release);
 }
 
 pub struct Fiber {
@@ -889,13 +1012,13 @@ pub(crate) fn ffi_enter(size: usize) -> Option<*mut u8> {
             return None;
         }
         if (*w).ffi_stack.is_null() {
-            let s = sys::stack_alloc(size);
+            let s = if CHECKED { stack_forever() } else { sys::stack_alloc(size) };
             if s.is_null() {
                 crate::fail_plain(b"out of memory for the stack of C calls");
             }
             (*w).ffi_stack = s;
         }
-        Some((*w).ffi_stack.add(size))
+        Some((*w).ffi_stack.add(if CHECKED { STACK_SIZE } else { size }))
     }
 }
 

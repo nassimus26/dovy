@@ -34,6 +34,15 @@ pub unsafe extern "C" fn dovy_rt_ffi_call(thunk: extern "C" fn(*mut u8), data: *
     fiber::ffi_leave();
 }
 
+/// Run `f(arg)` on the stack that ends at `top`, then come back.
+///
+/// # Safety
+/// The stack must be no one else's, and deep enough for `f`.
+pub(crate) unsafe fn on_stack(f: extern "C" fn(*mut u8), arg: *mut u8, top: *mut u8) {
+    // SAFETY: guaranteed by the caller.
+    unsafe { arch::call_on_stack(f, arg, top) }
+}
+
 /// C calls a Dovy function (chapter 15.8): 1 on a thread of Dovy's, where
 /// the function runs as the fiber that called C; 0 on another thread,
 /// where the caller runs it with `dovy_rt_run_foreign`.
