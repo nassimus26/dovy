@@ -1143,6 +1143,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         } else {
             let body = tree.child(decl, Kind.FUN_BODY)
             def.known = not (body >= 0 and tree.token(body, Kind.EQ) >= 0)
+            let v = visOf(tree, decl)
+            if not def.known and (v == Vis.Pub or v == Vis.PubRead) {
+                problem(file, tree, tree.child(decl, Kind.NAME), "`$name` is `pub`, so it spells out its type", "write it: `pub get $name: Type = ...`")
+            }
         }
         def.owner = selfAdt
         return addFunc(def)
@@ -2173,7 +2177,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         } else {
             let v = visOf(tree, m)
             if v == Vis.Pub or v == Vis.PubRead {
-                problem(file, tree, at, "`$name` is `pub`, so it spells out its type")
+                problem(file, tree, at, "`$name` is `pub`, so it spells out its type", "write it: `pub lazy let $name: Type = ...`")
             }
         }
         let list = preludeAdt("List")
@@ -2216,7 +2220,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             return
         }
         if kind != AdtKind.Class {
-            problem(file, tree, at, "only a class has setters")
+            problem(file, tree, at, "only a class has setters", "a value is changed by its `mut fun`s, or copied with `copy(...)`")
             return
         }
         let member = names[name]
@@ -2224,7 +2228,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         var guard = -1
         if member != null and member.kind == GETTER {
             if not program.funcs[member.id].known {
-                problem(file, tree, at, "`$name` has a setter, so it spells out its type")
+                problem(file, tree, at, "`$name` has a setter, so it spells out its type", "write it: `get $name: Type = ...`")
                 return
             }
             if lazyFieldSpots.containsKey(member.id) {
@@ -2235,17 +2239,17 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         } else if member != null and member.kind == FIELD {
             let f = fields[member.id]
             if not f.mutable {
-                problem(file, tree, at, "`$name` is not a `var` field, so nothing writes it after construction")
+                problem(file, tree, at, "`$name` is not a `var` field, so nothing writes it after construction", "declare it `var $name`")
                 return
             }
             if f.ty.kind == TypeKind.Error {
-                problem(file, tree, at, "`$name` has a setter, so it spells out its type")
+                problem(file, tree, at, "`$name` has a setter, so it spells out its type", "write it: `var $name: Type = ...`")
                 return
             }
             ty = f.ty
             guard = member.id
         } else {
-            problem(file, tree, at, "`$name` is not a field or a property of `$adtName`")
+            problem(file, tree, at, "`$name` is not a field or a property of `$adtName`", "a setter sets a `var` field or a `get` declared in the type: `get $name: Type`")
             return
         }
         var own = setters[id] ?? [:]
