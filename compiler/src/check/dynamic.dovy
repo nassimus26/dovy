@@ -27,6 +27,7 @@ extend BodyCk {
             c.a = f
             c.b = -1
             body.exprs[e] = c
+            ck.cx.noteDyn(file, x.start, x.end)
             return
         }
         let f = self.preludeFunc("__toDyn")
@@ -51,6 +52,7 @@ extend BodyCk {
         c.places = [0]
         body.exprs[e] = c
         body.exprs.add(old)
+        ck.cx.noteDyn(file, old.start, old.end)
     }
 
     // Whether `e` is a `dyn` outside the prelude, which works on the
