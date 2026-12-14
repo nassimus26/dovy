@@ -200,6 +200,9 @@ fun main(args: List<String>): Int {
     if args.count >= 1 and args[0] == "build" {
         return buildCommand(args)
     }
+    if args.count >= 1 and args[0] == "fmt" {
+        return fmtCommand(args)
+    }
     if args.count >= 3 and args[0] == "incremental" {
         return incrementalCheck(args[1], args.drop(2))
     }
@@ -508,6 +511,7 @@ fun main(args: List<String>): Int {
         return 0
     }
     print("usage: dovyc build PATH -o OUT [--release] [--std DIR] [--prelude DIR] [--runtime DIR]")
+    print("       dovyc fmt [--check] [PATH...]")
     print("       dovyc parse FILE")
     print("       dovyc declarations PRELUDE_DIR FILE...")
     print("       dovyc signatures PRELUDE_DIR FILE...")
