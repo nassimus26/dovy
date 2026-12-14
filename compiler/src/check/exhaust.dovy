@@ -433,7 +433,7 @@ extend BodyCk {
                     }
                     out.add(fs)
                 }
-            } else if def.kind == AdtKind.Value {
+            } else if def.kind == AdtKind.Value or def.kind == AdtKind.Class {
                 var fs: List<Type> = []
                 for f in def.fields {
                     fs.add(types.subst(f.ty, subst))

@@ -23,6 +23,8 @@ let label: String
 if score > 90 { label = "A" } else { label = "B" }
 ```
 
+- Such a `let` has a written type. Every read must follow an assignment on every path that reaches it, and no path may assign it twice: an assignment in a loop is allowed only when the loop is left (`break`, `return`) before its next turn, and a lambda or an `async` block cannot assign it, though it may read it once it is assigned. A path that leaves the scope without assigning it is fine. A `var` always has a starting value. Status: implemented (`run/deferred_let.dovy`).
+
 - Destructuring assignment works on existing variables: `(a, b) = (b, a + b)`.
 - A binding may shadow one from an outer scope. Declaring the same name twice in one scope is an error.
 - An unused binding is a warning. Prefix the name with `_` to silence it.
@@ -206,7 +208,8 @@ orders.fold(0) { total, o -> total + o.price }
 - A lambda is `{ parameters -> body }`. Parameter types are inferred when the expected type is known.
 - A lambda with one parameter may omit it and use `it`.
 - `{ ... }` without `->` is a lambda where a function type is expected: an argument, a trailing lambda, a typed binding, a `return`. Anywhere else it is a block, evaluated on the spot ([7.1](07-expressions.md#71-everything-useful-is-an-expression)). `{ -> body }` is a lambda without parameters anywhere: `let tick = { -> count += 1 }`.
-- A parameter may be a pattern: `map.forEach { (key, value) -> ... }`, `points.map { Point(x, y) -> x + y }`.
+- A parameter may be a pattern: `map.forEach { (key, value) -> ... }`, `points.map { Point(x, y) -> x + y }`. The pattern must always match, as in a `let` (3.1), and its type comes from the function type expected there. Status: implemented (`run/function_values.dovy`).
+- A top-level function is a value where its name is used without a call: `xs.map(twice)`, `let f = add`. It is the lambda that calls it, `{ a, b -> add(a, b) }`, of the function's type. A generic function, or one with an `inout`, lazy or variadic parameter, is used through a lambda that says how to call it; using it as a value is a compile error that shows the lambda. Status: implemented. `print` and the conversions (`f64`, `Int`, `Char`, ...) are values too, where the context gives the parameter's type: `names.forEach(print)`, `counts.map(f64)`. `require`, `fail` and `waitUntil` are used only in calls. Status: implemented (`run/function_values.dovy`).
 - The value of a lambda is its last expression.
 - `return` inside a lambda returns from the lambda, not from the enclosing function.
 - In the head of `if`, `while`, `for` and `match`, a trailing lambda must be inside the parentheses, so the parser can tell it from the body.
@@ -214,6 +217,21 @@ orders.fold(0) { total, o -> total + o.price }
 ## 3.7 Closures
 
 A lambda or local function may use bindings from the enclosing scope.
+
+```kotlin dovy
+fun report(prices: List<Int>, tax: Int) {
+    fun withTax(p: Int): Int = p + p * tax / 100
+    fun line(label: String, p: Int) {
+        print("$label: ${withTax(p)}")
+    }
+    line("first", prices[0])
+    print(prices.map(withTax))
+}
+```
+
+- A local function is declared with `fun` inside a body. It is a `let` of a lambda with the written parameter and return types: it is in scope from the next statement to the end of the block, it captures like a lambda, and its name alone is its function value. Without a return type, a block body returns `Unit` and an `= expr` body has the type of the expression, as at the top level (3.3).
+- A local function's parameters are plain and typed: no default value, `inout`, lazy or variadic parameter, and no type parameters, receiver, modifiers or annotations. Each is a compile error that says to declare the function at the top level.
+- A local function cannot call itself, since a closure that holds itself would keep itself alive: a recursive helper is declared at the top level of the file. Status: implemented (`run/local_functions.dovy`).
 
 - A captured `let` is captured by value: a copy for value types, the reference for classes.
 - A captured `var` is shared with the enclosing scope, so a `forEach { sum += it.price }` can add to a `var sum` declared before it ([Q18](decisions.md#q18)). The compiler places the variable on the heap only if the closure outlives the scope.

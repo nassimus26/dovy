@@ -127,7 +127,7 @@ extend Lower {
             "Div" -> if numeric then B_DIV else -1
             "Rem" -> if numeric then B_REM else -1
             "Neg" -> if numeric then OP_NEG else -1
-            "Pow" -> if int then B_POW else -1
+            "Pow" -> if numeric then B_POW else -1
             "BitAnd" -> if intOrBool then B_BIT_AND else -1
             "BitOr" -> if intOrBool then B_BIT_OR else -1
             "BitXor" -> if intOrBool then B_BIT_XOR else -1

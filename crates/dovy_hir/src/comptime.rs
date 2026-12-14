@@ -207,10 +207,12 @@ impl<'h> Interp<'h> {
         let name = def.name.clone();
         if def.body.as_ref().is_none_or(|b| b.root.is_none())
             && let Some(symbol) = self.hir.builtin_on(crate::Annotated::Func(f), "Foreign").map(|u| {
-            self.hir.annotation_str(u, 0).filter(|s| !s.is_empty()).unwrap_or_else(|| {
-                name.rsplit('.').next().unwrap_or(&name).to_string()
+                self.hir
+                    .annotation_str(u, 0)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| name.rsplit('.').next().unwrap_or(&name).to_string())
             })
-        }) {
+        {
             let xs: Option<Vec<(f64, FloatTy)>> =
                 args.iter().map(|a| if let V::Float(x, t) = a { Some((*x, *t)) } else { None }).collect();
             if let Some(xs) = xs

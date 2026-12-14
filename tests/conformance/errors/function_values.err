@@ -1,0 +1,50 @@
+error: `id` is generic, so it is used as a value only through a lambda that says its types
+  --> function_values.dovy:12:13
+   |
+12 |     let f = id
+   |             ^^
+   |
+help: write `{ x: Type -> id(x) }`
+error: `bump` takes an `inout` parameter, `x`, which a function value cannot pass
+  --> function_values.dovy:13:13
+   |
+13 |     let g = bump
+   |             ^^^^
+   |
+help: call it in a lambda: `{ ... -> bump(...) }`
+error: the type of this parameter is not known here
+  --> function_values.dovy:14:15
+   |
+14 |     let h = { (a, b) -> a }
+   |               ^^^^^^
+   |
+help: pass the lambda where a function type is expected, or name the parameter with its type: `{ p: (Int, Int) -> p.0 }`
+error: cannot tell which type `R` is in this call to `List.map`
+  --> function_values.dovy:15:11
+   |
+15 |     print([1].map { (a, b) -> a })
+   |           ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: give it: `List.map<Type>(...)`, or write the type of the result
+error: `Int` cannot be taken apart into 2 parts
+  --> function_values.dovy:15:21
+   |
+15 |     print([1].map { (a, b) -> a })
+   |                     ^^^^^^
+   |
+help: a tuple pattern matches a tuple or a value, by position
+error: the type `print` takes is not known here
+  --> function_values.dovy:16:13
+   |
+16 |     let p = print
+   |             ^^^^^
+   |
+help: write a lambda that says it: `{ x: Type -> print(x) }`
+error: `fail` is used only in a call
+  --> function_values.dovy:17:31
+   |
+17 |     let q: (String) -> Unit = fail
+   |                               ^^^^
+   |
+help: call it in a lambda: `{ x -> fail(x) }`
+error: could not compile `function_values`: 7 errors

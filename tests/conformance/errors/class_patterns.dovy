@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Class patterns: hidden fields, arity and exhaustiveness (8.2).
+
+class Account(pub id: Int, secret: String)
+
+class Counter {
+    pub var n = 0
+}
+
+fun main() {
+    let a = Account(1, "x")
+    let Account(i, s) = a
+    let Account(id) = a
+    let Counter(k) = Counter()
+    match a {
+        Account(1, _) -> print("one")
+    }
+}

@@ -3383,6 +3383,23 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     self.match_pat(*sub, fp, fty, fail);
                 }
             }
+            hir::PatKind::Fields { adt, fields } if self.l.hir.adt(*adt).kind == AdtKind::Class => {
+                // The fields of a class are in its object, behind the
+                // pointer the place holds.
+                let place = place.expect("classes that are matched take space");
+                let t = self.temp(MTy::Ptr);
+                self.assign(t, Rvalue::Use(Operand::Copy(place)));
+                let Base::Local(tl) = t.base else { unreachable!() };
+                for (i, sub) in fields {
+                    let fty = self.l.field_ty(ty, *i);
+                    let fp = self.l.field(ty, *i).map(|(off, mty)| Place {
+                        base: Base::Deref(tl),
+                        offset: OBJECT_HEADER + off,
+                        ty: mty,
+                    });
+                    self.match_pat(*sub, fp, fty, fail);
+                }
+            }
             hir::PatKind::Fields { fields, .. } => {
                 let place = place.expect("values that are matched take space");
                 for (i, sub) in fields {
@@ -3804,6 +3821,18 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     Val::Op(self.compute(MTy::I8, Rvalue::Bin(cmp_op(op), num, Operand::Copy(c), zero, site)))
                 }
             };
+        }
+        // `a ** b` in generic code whose `T` is a float here: the
+        // prelude's `pow`, as the checker makes of `**` on a float.
+        if op == hir::BinOp::Pow
+            && let Some(f) = self.l.hir.float_pow(ty)
+        {
+            let mty = self.l.mty(ty).expect("a float has a machine type");
+            let args = vec![self.arg(a, mty), self.arg(b, mty)];
+            let out = self.temp(mty);
+            let callee = Callee::Func(self.l.func_id(f, Vec::new()));
+            self.push(Stmt::Call { dest: Some(out), callee, args });
+            return Val::Op(Operand::Copy(out));
         }
         let num = self.l.num(ty);
         let (oa, ob) = (self.op(a, num.mty()), self.op(b, num.mty()));

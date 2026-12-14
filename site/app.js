@@ -379,3 +379,21 @@ fetch("data/bench.json")
     libs.addEventListener("toggle", () => localStorage.setItem(key, libs.open ? "1" : "0"));
   } catch (e) { /* storage blocked: keep the default */ }
 })();
+
+// Share the canonical page anchor without the visitor's benchmark settings.
+{
+  const share = document.getElementById("share-short");
+  let reset;
+  share.addEventListener("click", async (event) => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    try {
+      await navigator.clipboard.writeText(share.href);
+      share.textContent = "Link copied";
+      clearTimeout(reset);
+      reset = setTimeout(() => { share.textContent = "Share link"; }, 2200);
+    } catch {
+      window.prompt("Copy the video page link", share.href);
+    }
+  });
+}

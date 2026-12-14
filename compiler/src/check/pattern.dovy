@@ -1017,6 +1017,24 @@ extend BodyCk {
                 raw.add(f.ty)
             }
         }
+        // A class is taken apart by the fields its constructor's header
+        // declares, in their order (8.2).
+        var header: List<Int> = []
+        let isClass = variant < 0 and def.kind == AdtKind.Class
+        if isClass {
+            var hn: List<String> = []
+            var ht: List<Type> = []
+            for p in program.funcs[def.ctor].params {
+                let i = names.indexOf(p.name) ?? -1
+                if i >= 0 {
+                    header.add(i)
+                    hn.add(names[i])
+                    ht.add(raw[i])
+                }
+            }
+            names = hn
+            raw = ht
+        }
         let subst = adtSubst(t)
         var fieldTys: List<Type> = []
         for r in raw {
@@ -1062,8 +1080,16 @@ extend BodyCk {
                 index = positional - 1
             }
             let sub = pattern(p, fieldTys[index], binds)
+            let fname = names[index]
+            if isClass {
+                // `_` does not read the field.
+                if tree.kinds[p] != Kind.WILDCARD_PAT {
+                    checkVis(adt, fname, tree.starts[f])
+                }
+                index = header[index]
+            }
             if outIdx.contains(index) {
-                errorAt(f, "`${names[index]}` is matched twice")
+                errorAt(f, "`$fname` is matched twice")
                 continue
             }
             outIdx.add(index)
@@ -1103,12 +1129,8 @@ extend BodyCk {
                     patternMismatch(t, id, at)
                     return null
                 }
-                if kind == AdtKind.Value {
+                if kind == AdtKind.Value or kind == AdtKind.Class {
                     return [id, -1]
-                }
-                if kind == AdtKind.Class {
-                    notYet(at, "taking a class apart in a pattern")
-                    return null
                 }
                 error(at, "`$name` is an enum")
                 return null

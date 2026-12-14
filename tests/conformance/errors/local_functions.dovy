@@ -1,0 +1,14 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a local function cannot be (3.7).
+
+fun main() {
+    fun fact(n: Int): Int = if n == 0 { 1 } else { n * fact(n - 1) }
+    fun same<T>(x: T): T = x
+    fun withDefault(x: Int = 1): Int = x
+    fun untyped(x): Int = 1
+    fun once(): Int = 1
+    let once = 2
+    print(fact(3))
+}

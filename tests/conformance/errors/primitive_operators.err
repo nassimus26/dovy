@@ -1,8 +1,3 @@
-error: `f64` does not implement `Pow<f64, f64>`, which `T` requires in `power`
-  --> primitive_operators.dovy:12:11
-   |
-12 |     print(power(2.0, 3.0))
-   |           ^^^^^^^^^^^^^^^
 error: `f64` does not implement `BitAnd<f64, f64>`, which `T` requires in `bits`
   --> primitive_operators.dovy:13:11
    |
@@ -13,4 +8,4 @@ error: `String` does not implement `Sub<String, String>`, which `T` requires in 
    |
 14 |     print(minus("a", "b"))
    |           ^^^^^^^^^^^^^^^
-error: could not compile `primitive_operators`: 3 errors
+error: could not compile `primitive_operators`: 2 errors
