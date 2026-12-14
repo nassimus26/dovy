@@ -1,0 +1,60 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// levenshtein: SIZE pseudo-random words of 8 to 64 letters over a, b, c
+// and d, and the Levenshtein distance of every pair, each by the two-row
+// Wagner-Fischer algorithm with the shorter word along the row, as the
+// Levenshtein benchmark of github.com/bddicken/languages requires. Prints
+// the number of pairs and the sum of the distances.
+
+const SIZE: Int = 60
+
+fun distance(a: String, b: String): Int {
+    let s = if a.byteCount <= b.byteCount { a } else { b }
+    let t = if a.byteCount <= b.byteCount { b } else { a }
+    let m = s.byteCount
+    let n = t.byteCount
+    var prev = List<Int>()
+    var curr = List<Int>()
+    for j in 0..m {
+        prev.add(j)
+        curr.add(0)
+    }
+    for i in 1..n {
+        curr[0] = i
+        let c = t.byteAt(i - 1)
+        for j in 1..m {
+            let cost = if s.byteAt(j - 1) == c { 0 } else { 1 }
+            curr[j] = min(min(prev[j] + 1, curr[j - 1] + 1), prev[j - 1] + cost)
+        }
+        let swap = prev
+        prev = curr
+        curr = swap
+    }
+    return prev[m]
+}
+
+fun main() {
+    let letters = ["a", "b", "c", "d"]
+    var words = List<String>()
+    var x = 1
+    for _ in 0..<SIZE {
+        x = x * 48271 % 2147483647
+        let len = 8 + x % 57
+        let w = StringBuilder()
+        for _ in 0..<len {
+            x = x * 48271 % 2147483647
+            w.append(letters[x % 4])
+        }
+        words.add(w.build())
+    }
+    var sum = 0
+    var pairs = 0
+    for i in 0..<words.count {
+        for j in (i + 1)..<words.count {
+            sum += distance(words[i], words[j])
+            pairs += 1
+        }
+    }
+    print("$pairs $sum")
+}

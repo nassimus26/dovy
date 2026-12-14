@@ -15,7 +15,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 1.7 Statement termination | none |
 | 2.1 Overview | none |
 | 2.2 Primitive types | run/bigint.dovy, run/char_conversions.dovy, run/decimal.dovy |
-| 2.3 Strings | run/string_api.dovy, run/string_builder.dovy, run/string_slice_boundary.dovy, run/unicode_text.dovy |
+| 2.3 Strings | run/min_max_edit_distance.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_slice_boundary.dovy, run/unicode_text.dovy |
 | 2.4 Value types *(Locked)* | none |
 | 2.5 Classes *(Locked)* | none |
 | 2.6 Enums | run/enum_backing.dovy, errors/enum_backing.dovy |
@@ -170,8 +170,8 @@ with no program is a gap of the suite (chapter 25.10).
 | 16.13 What Dovy maintains | none |
 | 17.1 Principles | none |
 | 17.2 Modules | run/cli_args.dovy, run/compress_brotli.dovy, run/compress_gzip.dovy, run/compress_zstd.dovy, run/fs_files.dovy, run/fs_open_files.dovy, run/mail_smtp.dovy, run/ml_layers.dovy, run/ml_xor.dovy, run/net_sockets.dovy, run/objectstore_sigv4.dovy, run/parquet_files.dovy, run/term_output.dovy, run/uuid_versions.dovy |
-| 17.3 Collections | run/list_helpers.dovy, run/sort_radix.dovy |
-| 17.4 Strings | run/chars_cursor.dovy, run/format_integers.dovy, run/regex.dovy, run/regex_runtime_pattern.dovy, run/regex_search.dovy, run/split_pieces.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_case_ascii.dovy, run/string_parse.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
+| 17.3 Collections | run/list_helpers.dovy, run/min_max_edit_distance.dovy, run/sort_radix.dovy |
+| 17.4 Strings | run/chars_cursor.dovy, run/format_integers.dovy, run/min_max_edit_distance.dovy, run/regex.dovy, run/regex_runtime_pattern.dovy, run/regex_search.dovy, run/split_pieces.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_case_ascii.dovy, run/string_parse.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
 | 17.5 A web service | run/http2.dovy, run/http3.dovy, run/http_client_pool.dovy, run/http_keep_alive.dovy, run/http_middleware.dovy, run/http_server.dovy, run/http_timeout.dovy, run/https.dovy, run/server_events.dovy, run/websocket.dovy |
 | 17.6 Time | run/time_calendar.dovy, run/time_format.dovy, run/time_zones.dovy, errors/time_literals.dovy |
 | 17.7 Logging and observability | run/observability.dovy |
