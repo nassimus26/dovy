@@ -1,0 +1,109 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@MustConsume` (10.14): every instance reaches a `@Consumes` method on
+// every path that leaves its local normally; handing it on counts.
+
+@MustConsume
+class Tx(pub name: String) {
+    pub fun put(x: Int) {
+        print("$name put $x")
+    }
+
+    @Consumes
+    pub fun commit() {
+        print("$name committed")
+    }
+
+    @Consumes
+    pub fun rollback() {
+        print("$name rolled back")
+    }
+}
+
+fun begin(name: String): Tx = Tx(name)
+
+fun finish(t: Tx) {
+    t.commit()
+}
+
+// Fine: consumed on both branches, handed on, returned, failed.
+fun good(flag: Bool): Tx {
+    let a = begin("a")
+    a.put(1)
+    if flag {
+        a.commit()
+    } else {
+        a.rollback()
+    }
+    let b = begin("b")
+    finish(b)
+    let c = begin("c")
+    if not flag {
+        fail("no c")
+    }
+    c.commit()
+    var d = begin("d")
+    while true {
+        d.put(2)
+        d.commit()
+        break
+    }
+    return begin("e")
+}
+
+// Errors.
+fun forgets(flag: Bool) {
+    let a = begin("a")
+    if flag {
+        a.commit()
+    }
+    let b = begin("b")
+    b.put(1)
+    begin("c")
+    let d = begin("d")
+    if flag {
+        return
+    }
+    d.commit()
+    for i in 0..<3 {
+        let e = begin("e")
+        if i == 1 {
+            continue
+        }
+        e.commit()
+    }
+}
+
+fun more(n: Int): Result<Int, String> {
+    var a = begin("a")
+    a = begin("a2")
+    a.commit()
+    let b = begin("b")
+    let parsed: Result<Int, String> = if n > 0 { Ok(n) } else { Err("negative") }
+    // `?` with an error is exempt.
+    let v = parsed?
+    b.commit()
+    while v > 0 {
+        let c = begin("c")
+        if v == 2 {
+            break
+        }
+        c.commit()
+    }
+    let block = {
+        let d = begin("d")
+        d.put(1)
+        3
+    }
+    let f = begin("f")
+    let g = f
+    g.rollback()
+    return Ok(block)
+}
+
+fun main() {
+    good(true).commit()
+    forgets(true)
+    _ = more(1)
+}

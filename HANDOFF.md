@@ -99,11 +99,13 @@ that compares their dumps.
    with names of their own (kept as `@Name` in the package tables, so `@Range`
    and `Range` coexist).
    Setters, field guards and `lazy let` fields of classes (4.1, 4.4) landed
-   too (`run/setters_lazy_fields`).
+   too (`run/setters_lazy_fields`), then static functions in traits (5.2,
+   `run/trait_static_functions`) and delegation with `by` (5.5,
+   `run/delegation`).
    Working branch: `claude/type-checking`. How gaps were found: compile
    each `kotlin dovy` block of `spec/02`-`11` with `dovy check` and look for
-   "not compiled yet". Left, in that order: static
-   functions and fields in traits, delegation with `by` (5), nested types,
+   "not compiled yet". Left, in that order: traits
+   with fields (5.3), nested types,
    `show()` naming the dynamic class (MIR/runtime), wrapping `mut fun`s (13).
    Each addition: both checkers (Rust `crates/dovy_hir/src/check.rs`, Dovy
    `compiler/src/check/`), `dovy bodies|evaluated F` equal to `dovyc bodies|evaluated
@@ -181,7 +183,19 @@ that compares their dumps.
    Levenshtein 1.75 G cycles to 1.38 G on the Mac, C 0.99 G);
    `collections.Pool` with generational `Handle` (`run/collections_pool`);
    `@NoSuspend` in both checkers and `dovy check --effects NAME`
-   (`errors/no_suspend`). A Mk column (`main.mk`, Levenshtein only so far).
+   (`errors/no_suspend`); `@MustConsume`/`@Consumes` in both checkers
+   (10.14, `errors/must_consume`); `editDistance` of ASCII strings above 64 bytes
+   bit-parallel a word per 64 bytes (`run/edit_distance_blocks`, 23x fewer
+   cycles at 1000 bytes). A Mk column in `compare.py` with `main.mk` for
+   Levenshtein, n-body and spectral norm (outputs checked, not timed);
+   `chart.py` and the site have Zig and Mk colours, and the site can switch
+   between machines (`deploy.sh` writes `data/machines.json` from the
+   newest `*-languages-<machine>.json` of each machine; Linux stays first).
+   **Full `compare.py` runs moved to the cloud** (owner, 14 Dec): never run
+   the whole comparison or any long benchmark on the Mac, it slows the
+   other lanes; a cloud thread does the full multi-language run and the
+   README, site and HISTORY figures. A quick single-program timing to check
+   a compiler fix is fine.
    Toolchains on the owner's Mac (M5 Pro): `source ~/.dovy-bench/env.sh`
    sets every `BENCH_*` variable (Homebrew clang, rustup rustc, Go, Zig,
    OpenJDK, Node, PHP, Python 3.15, .NET 11 in `~/.dovy-bench/dotnet`, Mk
@@ -190,13 +204,31 @@ that compares their dumps.
    binary, it needs LLVM 18 and has no release tag. On macOS `run/os_run`
    fails before and after this lane's changes (SIGPIPE writing to a child
    that does not read its input): a runtime bug for the platform lane.
-   Left, in order: the Mac `compare.py` run's figures in README, site and
-   HISTORY (see below if done); Mk programs for more benchmarks; `@NoAlloc`
+   Left, in order: Mk programs for more benchmarks (build and output only); `@NoAlloc`
    and `@NoFail` (need allocation and failure inference); error return
-   traces; `@MustConsume`; wavefront SIMD kernels; SwissTable maps; `@Soa`;
+   traces (designed, see spec/decisions.md 2026-12-14: always on, a fiber-local
+   trace started by `Err` construction and appended by each propagating `?`;
+   needs a runtime function in dovy_runtime, both backends, the
+   interpreter and the Dovy compiler's MIR, and the generated `main`
+   wrapper in collect.rs and collect.dovy to print it); wavefront SIMD kernels; SwissTable maps; `@Soa`;
    fix classes (diagnostics have no structured fixes or JSON output yet, so
    this is larger than the survey's S); build fingerprint (must cover
    embedded files and C sources, not only `.dovy` files).
+
+7. **Phase 2, services** (cloud thread, 14 Dec). Done: Kafka admin checked
+   against a real broker (Apache Kafka 4.4 in KRaft mode with librdkafka 2.3
+   installed in the cloud container; `packages/kafka` tests run against it
+   when `KAFKA_BOOTSTRAP` is set); streamed HTTP/2 bodies (`Router.stream`,
+   `Exchange`, `Client.stream`, `ClientStream` in `std/http/streams.dovy`,
+   chunked over HTTP/1.1); gRPC streaming calls as `Seq` in both directions
+   and server reflection v1/v1alpha (descriptors encoded by both compilers'
+   proto generators; checked with `grpcurl`); GraphQL `@Subscription`
+   (graphql-transport-ws and server-sent events). A subscription of a
+   class with a `var` field counts as `@ParksLocked`, as do the generated
+   members that serve it, because the parking proof sees `seq { }` start a
+   task. Left in Phase 2, in order: GraphQL interfaces and typed clients
+   (step 10); the JSON, runtime and collections benchmark suites and FFT
+   checks (step 2); `mir(instance)` (step 1, deferred by measurement).
 
 ## Deploying dovy.cc
 

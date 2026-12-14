@@ -223,7 +223,7 @@ language
 - Everything is private unless it says otherwise. A top-level declaration with no modifier is private to its *file*; `internal` opens it to the package (the directory), `pub` to everyone who imports it. Forgetting `internal` is the usual cause of "`helper` is private to the file that declares it".
 - Return types may be left out only on an expression body, and never on a `pub` or recursive function.
 - Extensions: `fun String.shout(): String = self + "!"` adds a method to any type; `extend T : Trait { ... }` implements a trait for a type you did not write.
-- Traits are interfaces and abstract classes at once (they may carry fields); there is no `interface` or `abstract`. `any Trait` is a boxed value of any implementing type; generics `fun f<T: Ord>(x: T)` are compiled per type.
+- Traits are interfaces and abstract classes at once (they may carry fields); there is no `interface` or `abstract`. `any Trait` is a boxed value of any implementing type; generics `fun f<T: Ord>(x: T)` are compiled per type. A trait's `static fun empty(): Self` is called on a type: `Total.empty()`, `T.empty()` in a generic function, `Self.empty()` inside the trait; never on a value, and such a trait cannot be used with `any`. Delegation: `class Car(engine: Engine) : Drivable by engine` forwards every member of `Drivable` that `Car` does not write to `engine` (a field, not `var`); replacing a forwarded member takes `override`.
 - Imports name packages: `import http.{Server, Router}`, `import json`. The prelude (`List`, `Map`, `Set`, `String`, `Result`, `Duration`, `print`...) needs no import.
 - Tests sit beside the code: `test "name" { assert 1 + 1 == 2 }`, run with `dovy test`.
 
@@ -232,6 +232,7 @@ language
 - Every call may block; blocking parks a lightweight fiber, never a thread. There are no `async` functions and no colored functions.
 - `let t = async { work() }` starts a task and `await t` gets its value; tasks are structured, so a scope waits for the tasks it started. `list.parMap(limit = 8) { fetch(it) }` runs work in parallel.
 - Mutable state shared between fibers is a `shared class` (its methods take its lock) or a type from `sync` such as `Atomic`; channels connect producers and consumers.
+- `@MustConsume` on a class makes every instance reach one of its `@Consumes` methods (`commit`, `rollback`) on every normal path out of the local holding it, or be handed on; forgetting one is a compile error.
 - `@NoSuspend` on a function makes the compiler prove it never parks (sleep, I/O, `await`, channels), through every call; `dovy check --effects NAME` shows what a function may do and through which call.
 
 ## Where to read more

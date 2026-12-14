@@ -886,6 +886,9 @@ impl Cx {
             let def = &self.hir.traits[t.0 as usize];
             let (name, self_param, outer) = (def.name.clone(), def.self_param, def.generics.len() + 1);
             let problem = def.members.iter().find_map(|m| {
+                if m.is_static {
+                    return Some(format!("its member `{}` is a static function, called on a type", m.name));
+                }
                 let f = &self.hir.funcs[m.func.0 as usize];
                 if f.generics.len() > outer {
                     return Some(format!("its member `{}` has type parameters of its own", m.name));
@@ -2222,7 +2225,7 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, name: &str, range: TextRange) ->
 
 /// Whether a method is marked `@ParksLocked` (chapter 11.6). Every
 /// annotation is checked later, by `annotations::resolve`.
-fn method_annotations(_cx: &mut Cx, _file: usize, decl: &SyntaxNode) -> Option<bool> {
+pub(crate) fn method_annotations(_cx: &mut Cx, _file: usize, decl: &SyntaxNode) -> Option<bool> {
     Some(decl.children().filter(|n| n.kind() == ANNOTATION).any(|a| {
         a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "ParksLocked")
             && !a.children().any(|n| n.kind() == ARG_LIST)
@@ -2723,13 +2726,14 @@ fn extend_with_traits(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: AdtId) {
         let members: Vec<(String, FuncId, bool, bool, bool)> = cx.hir.traits[tr.trait_.0 as usize]
             .members
             .iter()
-            .map(|m| (m.name.clone(), m.func, m.required, m.getter, m.mutates))
+            .map(|m| (m.name.clone(), m.func, m.required, m.getter, m.is_static))
             .collect();
         let mut funcs = Vec::new();
         let mut missing = Vec::new();
-        for (mname, mfunc, required, getter, _) in members {
+        for (mname, mfunc, required, getter, is_static) in members {
             match names.get(&mname).copied() {
-                Some(Member::Method(f)) if !getter => {
+                Some(Member::Static(f)) if is_static => funcs.push(f),
+                Some(Member::Method(f)) if !getter && !is_static => {
                     if cx.ret_state[f.0 as usize] == RetState::Infer
                         && cx.ret_state[mfunc.0 as usize] == RetState::Known
                     {
@@ -2746,7 +2750,7 @@ fn extend_with_traits(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: AdtId) {
                     funcs.push(mfunc);
                 }
                 _ => {
-                    names.entry(mname).or_insert(if getter { Member::Getter(mfunc) } else { Member::Method(mfunc) });
+                    names.entry(mname).or_insert(default_member(getter, is_static, mfunc));
                     funcs.push(mfunc);
                 }
             }
@@ -3367,6 +3371,8 @@ fn lazy_field(
             (Ty::Error, RetState::Infer)
         }
     };
+    // Its type, `List<T>`, is set when the getter is checked: the
+    // prelude's `List` is not known yet.
     let slot = match (ret, cx.hir.list) {
         (Ty::Error, _) | (_, None) => Ty::Error,
         (t, Some(list)) => cx.hir.app(list, vec![t]),
@@ -3621,6 +3627,7 @@ fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
                 FUN_DECL | PROPERTY => {
                     let Some((mname, mrange)) = name_of(&m) else { continue };
                     let mut ok = true;
+                    let mut is_static = false;
                     for t in modifiers(&m) {
                         match t.kind() {
                             OVERRIDE_KW => {
@@ -3631,8 +3638,9 @@ fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
                                     None,
                                 );
                             }
+                            STATIC_KW if m.kind() == FUN_DECL => is_static = true,
                             STATIC_KW => {
-                                cx.not_yet(file, t.text_range(), "a static function in a trait");
+                                cx.not_yet(file, t.text_range(), "a static property in a trait");
                                 ok = false;
                             }
                             MUT_KW if m.kind() == FUN_DECL => {}
@@ -3665,7 +3673,10 @@ fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
                     annotations::note(cx, file, &m, Annotated::Func(func), target);
                     let required = child(&m, FUN_BODY).is_none();
                     let mutates = modifiers(&m).iter().any(|t| t.kind() == MUT_KW);
-                    members.push(TraitMember { name: mname, func, required, getter, mutates });
+                    if is_static && mutates {
+                        cx.error(file, mrange, "a static function has no `self` to change; remove `mut`", None);
+                    }
+                    members.push(TraitMember { name: mname, func, required, getter, mutates, is_static });
                 }
                 BODY_FIELD | INIT_BLOCK => cx.not_yet(file, m.text_range(), "a trait with fields"),
                 ERROR => {}
@@ -3826,6 +3837,123 @@ fn int_fits(t: crate::IntTy, n: i128) -> bool {
 /// The traits a type lists after `:`, and per member of each, the function
 /// that implements it (chapter 5.4). Defaults the type does not replace
 /// become its members.
+/// `T by field` (chapter 5.5): the field holding the part, and its name.
+fn delegate_part(
+    cx: &mut Cx,
+    file: usize,
+    id: AdtId,
+    d: &SyntaxNode,
+    names: &HashMap<String, Member>,
+) -> Option<(usize, String)> {
+    let adt_name = cx.hir.adts[id.0 as usize].name.clone();
+    let Some(e) = d.children().next().filter(|e| e.kind() == PATH_EXPR) else {
+        cx.error(
+            file,
+            d.text_range(),
+            "`by` names a field of the type that holds the part",
+            Some(format!("declare the part in `{adt_name}`'s header: `{adt_name}(part: Type) : Trait by part`")),
+        );
+        return None;
+    };
+    let fname = e.text().to_string().trim().to_string();
+    let Some(Member::Field(index)) = names.get(&fname).copied() else {
+        cx.error(file, e.text_range(), format!("`{fname}` is not a field of `{adt_name}`"), None);
+        return None;
+    };
+    let def = &cx.hir.adts[id.0 as usize];
+    // The fields of a value are never `var`: they change with the binding.
+    let mutable = def.fields[index].mutable && def.kind == AdtKind::Class;
+    if mutable {
+        cx.error(
+            file,
+            e.text_range(),
+            format!("`{fname}` is a `var`, and a part is never replaced"),
+            Some(format!("declare it without `var`: `{fname}: Type`")),
+        );
+        return None;
+    }
+    Some((index, fname))
+}
+
+/// The method of `id` that forwards the trait member `member` to the part
+/// in field `field`: `fun find(id: Int): User? = self.inner.find(id)`, its
+/// signature the member's for this type, its body written as text.
+#[allow(clippy::too_many_arguments)]
+fn forwarder(
+    cx: &mut Cx,
+    id: AdtId,
+    file: usize,
+    node: &SyntaxNode,
+    tr: &TraitRef,
+    member: FuncId,
+    getter: bool,
+    field: usize,
+    fname: &str,
+) -> Option<FuncId> {
+    let adt_name = cx.hir.adts[id.0 as usize].name.clone();
+    let (_, at) = name_of(node)?;
+    let t = cx.hir.traits[tr.trait_.0 as usize].clone();
+    let mdef = cx.hir.funcs[member.0 as usize].clone();
+    let mname = mdef.name.rsplit('.').next().unwrap_or(&mdef.name).to_string();
+    let _ = field;
+    if mdef.generics.len() > t.generics.len() + 1 {
+        cx.not_yet(file, at, &format!("forwarding `{mname}`, which has type parameters of its own"));
+        return None;
+    }
+    if mdef.params.iter().any(|p| p.inout || p.lazy || p.variadic || p.default.is_some()) {
+        cx.not_yet(
+            file,
+            at,
+            &format!("forwarding `{mname}`, which has an `inout`, `lazy`, variadic or default parameter"),
+        );
+        return None;
+    }
+    let self_ty = cx.hir.self_ty(id);
+    let mut s: Vec<(ParamId, Ty)> = t.generics.iter().copied().zip(tr.args.iter().copied()).collect();
+    s.push((t.self_param, self_ty));
+    let params: Vec<Param> =
+        mdef.params.iter().map(|p| Param { ty: cx.hir.subst(p.ty, &s), default: None, ..p.clone() }).collect();
+    let known = cx.ret_state[member.0 as usize] == RetState::Known;
+    let ret = if known { cx.hir.subst(mdef.ret, &s) } else { Ty::Error };
+    let args: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
+    let text = if getter {
+        format!("fun {mname}() = self.{fname}.{mname}\n")
+    } else {
+        format!("fun {mname}() = self.{fname}.{mname}({})\n", args.join(", "))
+    };
+    cx.hir.generated.push((id, text.clone()));
+    let parse = dovy_syntax::parse(&text);
+    let decl = parse.tree().decls().find(|d| d.kind() == FUN_DECL)?;
+    let mutates = mdef_mutates(cx, tr, member) && cx.hir.adts[id.0 as usize].kind != AdtKind::Class;
+    let def = FuncDef {
+        name: format!("{adt_name}.{mname}"),
+        kind: FuncKind::Method { adt: id, mutates },
+        params,
+        ret,
+        body: None,
+        span: Span { file, range: at },
+        generics: cx.hir.adts[id.0 as usize].generics.clone(),
+    };
+    let state = if known { RetState::Known } else { RetState::Infer };
+    Some(cx.add_func(def, Source::Generated { file, node: decl, at }, state))
+}
+
+/// Whether the trait member `member` is a `mut fun`.
+fn mdef_mutates(cx: &Cx, tr: &TraitRef, member: FuncId) -> bool {
+    cx.hir.traits[tr.trait_.0 as usize].members.iter().any(|m| m.func == member && m.mutates)
+}
+
+/// A trait's default member, as a member of a type that takes it.
+fn default_member(getter: bool, is_static: bool, f: FuncId) -> Member {
+    if getter {
+        Member::Getter(f)
+    } else if is_static {
+        Member::Static(f)
+    } else {
+        Member::Method(f)
+    }
+}
+
 fn adt_impls(
     cx: &mut Cx,
     id: AdtId,
@@ -3857,11 +3985,14 @@ fn adt_impls(
     let backing = backing_parent(cx, id, node);
     // The traits listed, then those they extend (chapter 5.2), which the
     // type implements with the same members.
-    let mut queue: Vec<(Option<SyntaxNode>, Option<(TraitRef, TextRange)>)> =
-        parents.children().filter(|n| n.kind() == PARENT).map(|p| (Some(p), None)).collect();
+    // A trait delegated to a part (5.5) carries the part's field, which
+    // the traits it extends are delegated to as well.
+    type Entry = (Option<SyntaxNode>, Option<(TraitRef, TextRange)>, Option<(usize, String)>);
+    let mut queue: Vec<Entry> =
+        parents.children().filter(|n| n.kind() == PARENT).map(|p| (Some(p), None, None)).collect();
     let mut next = 0;
     while next < queue.len() {
-        let (listed, implied) = queue[next].clone();
+        let (listed, implied, mut part) = queue[next].clone();
         next += 1;
         let (tr, trange) = if let Some((tr, r)) = implied {
             if impls.iter().chain(inherited.iter()).any(|i| i.trait_ref.trait_ == tr.trait_) {
@@ -3893,8 +4024,8 @@ fn adt_impls(
                 continue;
             }
             if let Some(d) = child(&parent, DELEGATE) {
-                cx.not_yet(file, d.text_range(), "delegation with `by`");
-                continue;
+                let Some(found) = delegate_part(cx, file, id, &d, names) else { continue };
+                part = Some(found);
             }
             if let Some(a) = child(&parent, ARG_LIST) {
                 cx.not_yet(file, a.text_range(), "a trait with fields");
@@ -3929,12 +4060,77 @@ fn adt_impls(
         let members: Vec<(String, FuncId, bool, bool, bool)> = cx.hir.traits[tr.trait_.0 as usize]
             .members
             .iter()
-            .map(|m| (m.name.clone(), m.func, m.required, m.getter, m.mutates))
+            .map(|m| (m.name.clone(), m.func, m.required, m.getter, m.is_static))
             .collect();
         let mut funcs = Vec::new();
         let mut missing = Vec::new();
-        for (mname, mfunc, required, getter, _) in members {
-            let what = if getter { "property" } else { "method" };
+        for (mname, mfunc, required, getter, is_static) in members {
+            // A member forwarded to a part: replaced with `override`, and
+            // otherwise forwarded, a default or a requirement alike.
+            if let Some((field, fname)) = part.as_ref().filter(|_| !is_static) {
+                let mine = match own.get(&mname).copied() {
+                    Some(Member::Method(f)) if !getter => Some(Some(f)),
+                    Some(Member::Getter(f)) if getter => Some(Some(f)),
+                    None => Some(None),
+                    // A field, or a member of the wrong kind: the usual rules.
+                    _ => None,
+                };
+                match mine {
+                    Some(Some(f)) => {
+                        if !overrides.contains_key(&mname) {
+                            let span = cx.hir.funcs[f.0 as usize].span;
+                            cx.error(
+                                span.file,
+                                span.range,
+                                format!("`{mname}` replaces the member `{tname}` forwards to `{fname}`"),
+                                Some(format!("mark it `override`: `override {}`", if getter { "get" } else { "fun" })),
+                            );
+                        }
+                        replaced.insert(mname.clone());
+                        if cx.ret_state[f.0 as usize] == RetState::Infer
+                            && cx.ret_state[mfunc.0 as usize] == RetState::Known
+                        {
+                            let s = cx.hir.impl_subst(self_ty, &tr, mfunc, f);
+                            let ret = cx.hir.funcs[mfunc.0 as usize].ret;
+                            cx.hir.funcs[f.0 as usize].ret = cx.hir.subst(ret, &s);
+                            cx.ret_state[f.0 as usize] = RetState::Known;
+                        }
+                        funcs.push(f);
+                        continue;
+                    }
+                    Some(None) => {
+                        if let Some(other) = defaults.get(&mname) {
+                            let oname = cx.hir.traits[other.0 as usize].name.clone();
+                            let (_, range) = name_of(node).unwrap();
+                            cx.error(
+                                file,
+                                range,
+                                format!("both `{oname}` and `{tname}` give `{adt_name}` a `{mname}`"),
+                                Some(format!(
+                                    "replace it here: `override {} {mname} ...`",
+                                    if getter { "get" } else { "fun" }
+                                )),
+                            );
+                            funcs.push(mfunc);
+                        } else if let Some(f) = forwarder(cx, id, file, node, &tr, mfunc, getter, *field, fname) {
+                            defaults.insert(mname.clone(), tr.trait_);
+                            names.insert(mname.clone(), if getter { Member::Getter(f) } else { Member::Method(f) });
+                            funcs.push(f);
+                        } else {
+                            funcs.push(mfunc);
+                        }
+                        continue;
+                    }
+                    None => {}
+                }
+            }
+            let what = if getter {
+                "property"
+            } else if is_static {
+                "static function"
+            } else {
+                "method"
+            };
             // Several implementations of one operator trait: each takes the
             // method whose operand is its right operand.
             let rhs = tr.args.first().copied();
@@ -3965,7 +4161,8 @@ fn adt_impls(
                 }
             }
             let imp = match own.get(&mname).copied() {
-                Some(Member::Method(f)) if !getter => Some(f),
+                Some(Member::Method(f)) if !getter && !is_static => Some(f),
+                Some(Member::Static(f)) if is_static => Some(f),
                 Some(Member::Getter(f)) if getter => Some(f),
                 Some(Member::Field(index)) if getter => Some(field_getter(cx, id, file, index, trange)),
                 Some(_) => {
@@ -4035,7 +4232,7 @@ fn adt_impls(
                         );
                     } else {
                         defaults.insert(mname.clone(), tr.trait_);
-                        names.insert(mname, if getter { Member::Getter(mfunc) } else { Member::Method(mfunc) });
+                        names.insert(mname, default_member(getter, is_static, mfunc));
                     }
                     funcs.push(mfunc);
                 }
@@ -4052,7 +4249,7 @@ fn adt_impls(
             );
         }
         for s in cx.hir.with_supers(&tr, Some(self_ty)).into_iter().skip(1) {
-            queue.push((None, Some((s, trange))));
+            queue.push((None, Some((s, trange)), part.clone()));
         }
         impls.push(Impl { trait_ref: tr, funcs });
     }

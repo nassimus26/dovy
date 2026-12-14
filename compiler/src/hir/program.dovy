@@ -27,7 +27,7 @@ pub class GenericParam(pub name: String) {
 
 // A member of a trait: `func` is its signature; `required` when it has
 // no body; `getter` for a property; `mutates` for a `mut fun`.
-pub value TraitMember(pub name: String, pub func: Int, pub required: Bool, pub getter: Bool, pub mutates: Bool)
+pub value TraitMember(pub name: String, pub func: Int, pub required: Bool, pub getter: Bool, pub mutates: Bool, pub isStatic: Bool)
 
 pub class TraitDef(pub name: String, pub generics: List<Int>, pub selfParam: Int) {
     pub var members: List<TraitMember> = []
