@@ -1238,6 +1238,8 @@ fn the_database_packages_pass_their_tests() {
         .current_dir(&root)
         .env("NO_COLOR", "1")
         .env("DOVY_VERIFY_MIR", "0")
+        // Where the time goes, for a slow runner's log.
+        .env("DOVY_TEST_SLOWEST", "8")
         .output()
         .expect("dovy runs");
     let both = stdout(&out) + &stderr(&out);
