@@ -65,7 +65,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 6.4 Migration mapping | none |
 | 7.1 Everything useful is an expression | none |
 | 7.2 Precedence | none |
-| 7.3 Arithmetic | run/compound_fields.dovy, run/float_math.dovy |
+| 7.3 Arithmetic | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 | 7.4 Comparison, equality and identity | none |
 | 7.5 Logic | none |
 | 7.6 Bitwise | none |
@@ -140,7 +140,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 14.1 Goals | none |
 | 14.2 Operator overloading | run/matmul_operator.dovy |
 | 14.3 Indexing and slicing | none |
-| 14.4 Numeric types | run/bigint_number_theory.dovy, run/float_math.dovy, run/sqrt.dovy |
+| 14.4 Numeric types | run/bigint_number_theory.dovy, run/float_math.dovy, run/generic_pow.dovy, run/sqrt.dovy |
 | 14.5 Fast loops | run/int_sum_blocks.dovy, run/list_in_place.dovy |
 | 14.6 Using NumPy and PyTorch | none |
 | 14.7 Native tensors | run/ml_files.dovy, run/ml_loader.dovy, run/ml_mixed.dovy, run/tensor.dovy, run/tensor_npy.dovy |
