@@ -39,17 +39,29 @@ Because today a team has to choose which half of a good language it wants.
 
 ## Quick start
 
-There are no prebuilt releases yet. With Rust 1.97 or newer and your platform's C toolchain ([details](docs/01-getting-started.md#1-build-the-tool)):
+Install `dovy` with a package manager, or with the install script on macOS and Linux:
 
 ```bash
-git clone https://github.com/nassimus26/dovy.git
-cd dovy && cargo build && export PATH="$PWD/target/debug:$PATH"
+brew install nassimus26/dovy/dovy                  # macOS and Linux (Homebrew)
+curl -fsSL https://dovy.cc/install.sh | sh         # macOS and Linux, into ~/.dovy/bin
+scoop bucket add dovy https://github.com/nassimus26/dovy-packages; scoop install dovy   # Windows
+```
 
+Debian and Ubuntu (`apt`), Fedora (`dnf`), winget and direct downloads are on the [download page](docs/24-tools-and-plugins.md#install-the-dovy-command). These are pre-1.0 releases (0.x); `dovy` carries the standard library and the runtime, and links programs with your platform's C toolchain. Then:
+
+```bash
 dovy new hello && cd hello
 dovy run                      # Hello, Dovy
 ```
 
-`cargo build` builds the language alone; the database, the UI and the other modules are built only when asked for ([Building by module](docs/03-building-by-module.md)). `dovy run file.dovy` also works on a single file. This program compiles and runs today:
+To build it from source instead, with Rust 1.97 or newer ([details](docs/01-getting-started.md#1-install-the-tool)):
+
+```bash
+git clone https://github.com/nassimus26/dovy.git
+cd dovy && cargo build && export PATH="$PWD/target/debug:$PATH"
+```
+
+From source, `cargo build` builds the language alone; the database, the UI and the other modules are built only when asked for ([Building by module](docs/03-building-by-module.md)). `dovy run file.dovy` also works on a single file. This program compiles and runs today:
 
 ```kotlin dovy
 enum Shape {

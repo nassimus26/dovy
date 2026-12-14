@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tools and plugins · Dovy documentation</title>
-<meta name="description" content="Download the dovy command and the editor plugins from the latest GitHub Release: the dovy binary for macOS, Linux and Windows, the extension for VS Code, and the plugin for Android Studio and IntelliJ IDEA. The plugins are clients of dovy: dovy lsp answers everything about the code and dovy dap d…">
+<meta name="description" content="Install the dovy command with a package manager, or download it and the editor plugins from the latest GitHub Release: the dovy binary for macOS, Linux and Windows, the extension for VS Code, and the plugin for Android Studio and IntelliJ IDEA. The plugins are clients of dovy: dovy lsp answers ev…">
 <link rel="canonical" href="https://dovy.cc/docs/24-tools-and-plugins.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/docs/24-tools-and-plugins.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Tools and plugins · Dovy documentation">
-<meta property="og:description" content="Download the dovy command and the editor plugins from the latest GitHub Release: the dovy binary for macOS, Linux and Windows, the extension for VS Code, and the plugin for Android Studio and IntelliJ IDEA. The plugins are clients of dovy: dovy lsp answers everything about the code and dovy dap d…">
+<meta property="og:description" content="Install the dovy command with a package manager, or download it and the editor plugins from the latest GitHub Release: the dovy binary for macOS, Linux and Windows, the extension for VS Code, and the plugin for Android Studio and IntelliJ IDEA. The plugins are clients of dovy: dovy lsp answers ev…">
 <meta property="og:url" content="https://dovy.cc/docs/24-tools-and-plugins.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta name="twitter:card" content="summary">
@@ -22,7 +22,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Tools and plugins",
-  "description": "Download the dovy command and the editor plugins from the latest GitHub Release: the dovy binary for macOS, Linux and Windows, the extension for VS Code, and the plugin for Android Studio and IntelliJ IDEA. The plugins are clients of dovy: dovy lsp answers everything about the code and dovy dap d…",
+  "description": "Install the dovy command with a package manager, or download it and the editor plugins from the latest GitHub Release: the dovy binary for macOS, Linux and Windows, the extension for VS Code, and the plugin for Android Studio and IntelliJ IDEA. The plugins are clients of dovy: dovy lsp answers ev…",
   "url": "https://dovy.cc/docs/24-tools-and-plugins.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -104,7 +104,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Documentation</a></p>
 <h1>Tools and plugins</h1>
-<p class="hero-lead">Download the <code>dovy</code> command and the editor plugins from the <a href="https://github.com/nassimus26/dovy/releases/latest">latest GitHub Release</a>: the <code>dovy</code> binary for macOS, Linux and Windows, the extension for VS Code, and the plugin for Android Studio and IntelliJ IDEA. The plugins are clients of <code>dovy</code>: <code>dovy lsp</code> answers everything about the code and <code>dovy dap</code> debugs it, so install <code>dovy</code> first. Every release is built from a tag on GitHub by the release workflow, and <code>SHA256SUMS</code> lists the checksum of each file.</p>
+<p class="hero-lead">Install the <code>dovy</code> command with <a href="#install-the-dovy-command">a package manager</a>, or download it and the editor plugins from the <a href="https://github.com/nassimus26/dovy/releases/latest">latest GitHub Release</a>: the <code>dovy</code> binary for macOS, Linux and Windows, the extension for VS Code, and the plugin for Android Studio and IntelliJ IDEA. The plugins are clients of <code>dovy</code>: <code>dovy lsp</code> answers everything about the code and <code>dovy dap</code> debugs it, so install <code>dovy</code> first. Every release is built from a tag on GitHub by the release workflow, and <code>SHA256SUMS</code> lists the checksum of each file.</p>
 </header>
 <h2 id="downloads">Downloads</h2>
 <div class="table"><table>
@@ -117,17 +117,55 @@
 <tr><td><code>dovy</code> for Windows on Arm</td><td><a href="https://github.com/nassimus26/dovy/releases/latest/download/dovy-windows-arm64.zip">dovy-windows-arm64.zip</a></td><td>Windows 11</td></tr>
 <tr><td>VS Code extension</td><td><a href="https://github.com/nassimus26/dovy/releases/latest/download/dovy.vsix">dovy.vsix</a></td><td>VS Code 1.91 or newer, and editors that install VSIX files</td></tr>
 <tr><td>Android Studio and IntelliJ IDEA plugin</td><td><a href="https://github.com/nassimus26/dovy/releases/latest/download/dovy-intellij.zip">dovy-intellij.zip</a></td><td>Android Studio 2026.1 and IntelliJ IDEA 2026.1 (build 261) or newer</td></tr>
+<tr><td><code>dovy</code> for Debian and Ubuntu, Fedora and RHEL</td><td><code>dovy_VERSION_amd64.deb</code>, <code>dovy_VERSION_arm64.deb</code>, <code>dovy-VERSION-1.x86_64.rpm</code>, <code>dovy-VERSION-1.aarch64.rpm</code> on the <a href="https://github.com/nassimus26/dovy/releases/latest">release page</a></td><td>glibc 2.35 or newer; prefer the <a href="#debian-and-ubuntu-apt">repositories</a>, which update</td></tr>
 <tr><td>Checksums</td><td><a href="https://github.com/nassimus26/dovy/releases/latest/download/SHA256SUMS">SHA256SUMS</a></td><td><code>shasum -a 256 -c SHA256SUMS --ignore-missing</code></td></tr>
 </table></div>
 <p>Older versions, and the notes of each release, are on the <a href="https://github.com/nassimus26/dovy/releases">releases page</a>. The plugins are not yet on the VS Code Marketplace or the JetBrains Marketplace; until they are, install them from these files as below.</p>
-<h2 id="the-dovy-command">The dovy command</h2>
+<h2 id="install-the-dovy-command">Install the dovy command</h2>
+<p>Releases are pre-1.0 (0.x) and every channel below serves the same binaries, those attached to the <a href="https://github.com/nassimus26/dovy/releases/latest">latest GitHub Release</a>, and updates itself when a new release is published.</p>
+<div class="table"><table>
+<tr><th>System</th><th>Command</th></tr>
+<tr><td>macOS, Linux (Homebrew)</td><td><code>brew install nassimus26/dovy/dovy</code></td></tr>
+<tr><td>macOS, Linux (script)</td><td><code>curl -fsSL https://dovy.cc/install.sh \| sh</code></td></tr>
+<tr><td>Debian, Ubuntu</td><td><code>apt</code>, from Dovy's signed repository, <a href="#debian-and-ubuntu-apt">below</a></td></tr>
+<tr><td>Fedora, RHEL</td><td><code>dnf</code>, from Dovy's signed repository, <a href="#fedora-and-rhel-dnf">below</a></td></tr>
+<tr><td>Windows (Scoop)</td><td><code>scoop bucket add dovy https://github.com/nassimus26/dovy-packages</code> then <code>scoop install dovy</code></td></tr>
+<tr><td>Windows (winget)</td><td><code>winget install NassimMoualek.Dovy</code></td></tr>
+</table></div>
+<p>The Linux packages and binaries need glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10 and later. Alpine and other musl systems build <code>dovy</code> from source (<a href="01-getting-started.html">Getting started</a>).</p>
+<h3 id="homebrew">Homebrew</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">brew install nassimus26/dovy/dovy
+brew upgrade dovy                    # later, to update</code></pre></div>
+<p>The formula lives in the tap <a href="https://github.com/nassimus26/homebrew-dovy">nassimus26/homebrew-dovy</a>. It installs the release's binary, checked against its SHA-256, and its <code>brew test</code> creates and runs a project. Dovy is not in Homebrew's main repository yet (so not <code>brew install dovy</code>): Homebrew accepts a project there once it is older than 30 days and well known.</p>
+<h3 id="install-script">Install script</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">curl -fsSL https://dovy.cc/install.sh | sh
+curl -fsSL https://dovy.cc/install.sh | sh -s -- --modify-path        # also add ~/.dovy/bin to the PATH in your shell profile
+curl -fsSL https://dovy.cc/install.sh | sh -s -- --version v0.1.1     # a given release</code></pre></div>
+<p>The script downloads the archive for your system and processor, checks it against the release's <code>SHA256SUMS</code>, and puts <code>dovy</code> in <code>~/.dovy/bin</code> (<code>--dir</code> or <code>DOVY_INSTALL_DIR</code> to choose another folder). It writes nothing else unless <code>--modify-path</code> is given. Run it again to update. Read it first at <a href="https://dovy.cc/install.sh">dovy.cc/install.sh</a> if you prefer.</p>
+<h3 id="debian-and-ubuntu-apt">Debian and Ubuntu (apt)</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://nassimus26.github.io/dovy-packages/dovy.gpg | sudo tee /etc/apt/keyrings/dovy.gpg &gt;/dev/null
+curl -fsSL https://nassimus26.github.io/dovy-packages/apt/dovy.sources | sudo tee /etc/apt/sources.list.d/dovy.sources &gt;/dev/null
+sudo apt update &amp;&amp; sudo apt install dovy</code></pre></div>
+<p><code>sudo apt upgrade</code> then picks up new releases. The repository is signed, and the key is only trusted for it (<code>Signed-By</code>). The <code>.deb</code> files are also attached to each release: <code>sudo apt install ./dovy_0.1.1_amd64.deb</code>.</p>
+<h3 id="fedora-and-rhel-dnf">Fedora and RHEL (dnf)</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">sudo curl -fsSL -o /etc/yum.repos.d/dovy.repo https://nassimus26.github.io/dovy-packages/rpm/dovy.repo
+sudo dnf install dovy</code></pre></div>
+<p>dnf asks once to import the signing key, whose fingerprint is shown on <a href="https://nassimus26.github.io/dovy-packages/">the repository's page</a>. The <code>.rpm</code> files are also attached to each release.</p>
+<h3 id="windows">Windows</h3>
+<p>With <a href="https://scoop.sh">Scoop</a>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">scoop bucket add dovy https://github.com/nassimus26/dovy-packages
+scoop install dovy</code></pre></div>
+<p>With winget, once Microsoft's <a href="https://github.com/microsoft/winget-pkgs">winget-pkgs</a> repository has accepted the package: <code>winget install NassimMoualek.Dovy</code>.</p>
+<h3 id="by-hand">By hand</h3>
 <p>Unpack the archive and put <code>dovy</code> on your <code>PATH</code>; <code>~/.dovy/bin</code> is a good place for it, and the IntelliJ plugin looks there even when it is not on the <code>PATH</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">mkdir -p ~/.dovy/bin
 tar -xzf dovy-macos-arm64.tar.gz
 mv dovy-macos-arm64/dovy ~/.dovy/bin/
 export PATH="$HOME/.dovy/bin:$PATH"     # add this line to ~/.zshrc or ~/.bashrc
 dovy --version</code></pre></div>
-<p>On macOS, a binary downloaded with a browser is quarantined until it is allowed: run <code>xattr -d com.apple.quarantine ~/.dovy/bin/dovy</code> once. On Windows, unzip <code>dovy.exe</code> into a folder such as <code>%USERPROFILE%\.dovy\bin</code> and add that folder to the <code>Path</code> in the environment variables.</p>
+<p>On macOS, a binary downloaded with a browser is quarantined until it is allowed: run <code>xattr -d com.apple.quarantine ~/.dovy/bin/dovy</code> once (Homebrew and the install script do not need this). On Windows, unzip <code>dovy.exe</code> into a folder such as <code>%USERPROFILE%\.dovy\bin</code> and add that folder to the <code>Path</code> in the environment variables.</p>
+<h3 id="requirements">Requirements</h3>
 <p><code>dovy</code> carries the standard library and the runtime. <code>dovy build</code> links native programs with your platform's C toolchain: Xcode's command line tools on macOS (<code>xcode-select --install</code>), <code>clang</code> or <code>gcc</code> on Linux, and the Visual Studio build tools or LLVM on Windows. Debugging needs LLVM's <code>lldb-dap</code>, which <code>dovy dap</code> finds through <code>DOVY_LLDB_DAP</code>, the <code>PATH</code>, or Xcode on macOS. Then follow <a href="01-getting-started.html">Getting started</a>.</p>
 <h2 id="vs-code">VS Code</h2>
 <p>Download <code>dovy.vsix</code>, then in VS Code open the Extensions view, choose the <code>...</code> menu at its top, then <strong>Install from VSIX...</strong>, and pick the file. From a terminal:</p>
@@ -142,8 +180,8 @@ dovy --version</code></pre></div>
 <p>Each file of a release can be built from a checkout of the repository, as <a href="https://github.com/nassimus26/dovy/blob/main/editors/README.md">editors/README.md</a> describes:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">cargo build --release -p dovy_cli                      # target/release/dovy
 cd editors/vscode &amp;&amp; npm ci &amp;&amp; npm run package         # dovy.vsix
-cd editors/intellij &amp;&amp; ./gradlew buildPlugin           # build/distributions/dovy-intellij-0.1.0.zip</code></pre></div>
-<p>The release workflow, <code>.github/workflows/release.yml</code>, builds the <code>dovy</code> binaries and the VS Code extension when a release is published; the IntelliJ plugin is built against an installed Android Studio and attached with <code>editors/release-intellij.sh</code>.</p>
+cd editors/intellij &amp;&amp; ./gradlew buildPlugin           # build/distributions/dovy-intellij-VERSION.zip</code></pre></div>
+<p>The release workflow, <code>.github/workflows/release.yml</code>, builds the <code>dovy</code> binaries, the Linux packages (<code>tools/packaging</code>) and the VS Code extension when a release is published, then asks <a href="https://github.com/nassimus26/homebrew-dovy">the Homebrew tap</a> and <a href="https://github.com/nassimus26/dovy-packages">the package repositories</a> to publish it; the IntelliJ plugin is built against an installed Android Studio and attached with <code>editors/release-intellij.sh</code>.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -153,7 +191,7 @@ cd editors/intellij &amp;&amp; ./gradlew buildPlugin           # build/distribut
 <p>On this page</p>
 <ul>
 <li><a href="#downloads">Downloads</a></li>
-<li><a href="#the-dovy-command">The dovy command</a></li>
+<li><a href="#install-the-dovy-command">Install the dovy command</a></li>
 <li><a href="#vs-code">VS Code</a></li>
 <li><a href="#android-studio-and-intellij-idea">Android Studio and IntelliJ IDEA</a></li>
 <li><a href="#building-them-yourself">Building them yourself</a></li>
