@@ -5,7 +5,7 @@
 // that fix a problem or reshape code (chapter 18.5), as
 // crates/dovy_cli/src/lsp/actions.rs gives them.
 
-import check.{E_LOCAL, E_FIELD, E_FOR_EACH, E_FOR_RANGE, E_WHILE, E_BLOCK, E_RETURN, E_BREAK, E_CONTINUE, S_LET, S_ASSIGN, S_COMPOUND}
+import check.{E_BINARY, B_IDENTICAL, B_NOT_IDENTICAL, E_LOCAL, E_FIELD, E_FOR_EACH, E_FOR_RANGE, E_WHILE, E_BLOCK, E_RETURN, E_BREAK, E_CONTINUE, S_LET, S_ASSIGN, S_COMPOUND}
 import hir.{Problem, FuncKind, AdtKind, FieldDef}
 import lower.Checked
 import syntax.{Tree, Kind}
@@ -29,8 +29,7 @@ internal fun problemsOf(a: Analysis, checked: Checked): List<LspProblem> {
     var lints: List<LspProblem> = []
     unusedBindings(a, &lints)
     largeTuples(a, &lints)
-    classesThatCouldBeValues(a, &lints)
-    openClassesThatCouldBeTraits(a, &lints)
+    classesThatCouldBeValues(a, identityUses(a), &lints)
     largeValuesCopiedInLoops(a, &lints)
     possibleCycles(a, &lints)
     for p in lints {
@@ -60,6 +59,11 @@ fun addChecker(a: Analysis, d: Problem, severity: Int, out: inout List<LspProble
     }
     let p = LspProblem(d.file, d.start, end, d.message, if d.help == "" then null else d.help, severity)
     p.unnecessary = d.message.endsWith("is imported but never used") or d.message.startsWith("nothing from")
+    // The checker's whole-program lint of chapter 18.4: an open class
+    // without fields that no code constructs.
+    if d.message.endsWith("that is never constructed") {
+        p.code = "open-class-could-be-trait"
+    }
     out.add(p)
 }
 
@@ -195,15 +199,69 @@ fun adtNamed(a: Analysis, name: String): Int {
     return -1
 }
 
+// The class a type is, through `?`, or -1.
+fun classOf(a: Analysis, ty: Type): Int {
+    let id = a.types.adtOf(a.innerOf(ty))
+    return if id >= 0 and a.program.adts[id].kind == AdtKind.Class then id else -1
+}
+
+// A class and every class it extends: identity used on a subclass instance
+// is identity of its parents' instances too.
+fun markIdentity(a: Analysis, flags: inout List<Bool>, from: Int) {
+    var d = from
+    var n = 0
+    while d >= 0 and n < flags.count {
+        flags[d] = true
+        d = a.parentAdt(d)
+        n += 1
+    }
+}
+
+// The classes whose identity some code of the whole unit uses (`===`,
+// `!==`, a `weak` field), so that only a class that never uses identity is
+// offered as a `value` (chapter 2.3).
+fun identityUses(a: Analysis): List<Bool> {
+    var flags: List<Bool> = []
+    for _ in a.program.adts {
+        flags.add(false)
+    }
+    for def in a.program.adts {
+        for f in def.fields {
+            if f.isWeak {
+                let d = classOf(a, f.ty)
+                if d >= 0 {
+                    markIdentity(a, &flags, d)
+                }
+            }
+        }
+    }
+    for (_, b) in a.ck.bodies {
+        for e in b.exprs {
+            if e.kind == E_BINARY and (e.c == B_IDENTICAL or e.c == B_NOT_IDENTICAL) {
+                for side in [e.a, e.b] {
+                    if side >= 0 {
+                        let d = classOf(a, b.exprs[side].ty)
+                        if d >= 0 {
+                            markIdentity(a, &flags, d)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return flags
+}
+
 // A class that nothing could tell from a value: no `var` or `weak` field,
-// not open, not extending another, not shared, not closed by `use`, and
-// without annotations (chapter 18.4).
-fun classesThatCouldBeValues(a: Analysis, out: inout List<LspProblem>) {
+// not open, not extending another, not shared, not closed by `use`,
+// without annotations, and whose identity no code of the program uses
+// (`===`, `!==`, a `weak` reference to it) (chapter 18.4).
+fun classesThatCouldBeValues(a: Analysis, identity: List<Bool>, out: inout List<LspProblem>) {
     let closeable = traitNamed(a, "Closeable")
     var i = 0
     while i < a.program.adts.count {
         let def = a.program.adts[i]
-        let skip = def.kind != AdtKind.Class or def.open or def.shared or def.parent != null
+        let skip = def.kind != AdtKind.Class or def.open or def.shared or def.parent != null or identity[i]
         var changes = false
         for f in def.fields {
             if f.mutable or f.isWeak {
@@ -245,27 +303,6 @@ fun classesThatCouldBeValues(a: Analysis, out: inout List<LspProblem>) {
             continue
         }
         out.add(lint(place.file, place.start, place.end, "`${def.name}` could be a `value`: nothing in it changes", "a value is stored inline and copied; write `value` instead of `class`", 3, "class-could-be-value", false))
-        i += 1
-    }
-}
-
-// An `open class` with no fields holds no state: a trait says the same
-// and lets any type implement it (chapter 18.4).
-fun openClassesThatCouldBeTraits(a: Analysis, out: inout List<LspProblem>) {
-    var i = 0
-    while i < a.program.adts.count {
-        let def = a.program.adts[i]
-        if def.kind != AdtKind.Class or not def.open or def.parent != null or def.fields.count > 0 {
-            i += 1
-            continue
-        }
-        let d = a.defOf(Sym(T_ADT, i, 0))
-        if d != null {
-            let place = d
-            if a.files[place.file].user {
-                out.add(lint(place.file, place.start, place.end, "`${short(def.name)}` could be a trait: it is open and has no fields", "a trait gives the same methods, and lets values and other classes implement it", 3, "open-class-could-be-trait", false))
-            }
-        }
         i += 1
     }
 }

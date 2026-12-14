@@ -682,6 +682,8 @@ open class Animal {
     pub fun speak(): String = "..."
 }
 
+class Dog : Animal() {}
+
 class Node(pub name: String) {
     pub var parent: Node? = null
 }
@@ -697,7 +699,7 @@ fun main() {
     print(area(4, 5, 0))
     print(User("Ada", 36).show())
     print(Node("root").name)
-    print(Animal().speak())
+    print(Dog().speak())
 }
 "#;
 
@@ -771,5 +773,78 @@ fn the_library_single_files_and_closing() {
     c.notify("textDocument/didSave", json!({ "textDocument": td }));
     c.notify("textDocument/didClose", json!({ "textDocument": td }));
     c.request("workspace symbols after closing", "workspace/symbol", json!({ "query": "main" }));
+    c.finish();
+}
+
+const KINDS_MAIN: &str = r#"internal class Node(pub id: Int)
+
+class Leaf(pub id: Int)
+
+internal open class Shape {
+    fun area(): Int = 0
+}
+
+open class Marker {
+    fun tag(): Int = 1
+}
+
+class Square(pub side: Int) : Shape() {}
+
+class Dot : Marker() {}
+
+fun main() {
+    print(Leaf(1).id + Square(2).side + Dot().tag())
+    print(same(Node(1), Node(2)))
+}
+"#;
+
+const KINDS_OTHER: &str = r#"internal fun same(a: Node, b: Node): Bool = a === b
+
+internal fun plain(): Shape = Shape()
+"#;
+
+#[test]
+fn lints_about_a_class_kind_read_the_whole_program() {
+    let (_dir, root) = project(KINDS_MAIN);
+    let other = root.join("src/other.dovy");
+    std::fs::write(&other, KINDS_OTHER).unwrap();
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "class kinds");
+    c.initialize(&root, json!({}));
+    c.open(&doc, KINDS_MAIN);
+    c.diagnostics("lints about class kinds", &doc);
+    std::fs::write(&other, KINDS_OTHER.replace("a === b", "a.id == b.id")).unwrap();
+    c.notify("workspace/didChangeWatchedFiles", json!({ "changes": [{ "uri": uri(&other), "type": 2 }] }));
+    c.diagnostics("lints after another file changed", &doc);
+    c.finish();
+}
+
+#[test]
+fn migrated_code_shows_its_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::write(base.join("shop.py"), "RATE = 2\n\ndef price(n):\n    return n * RATE\n").unwrap();
+    let root = base.join("out");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("dovy.toml"), "[package]\nname = \"geo\"\nversion = \"0.1.0\"\nedition = \"2027\"\n")
+        .unwrap();
+    let text = "// Translated by `dovy migrate` from shop.py; each part names its original lines.\n\n\
+                // ../shop.py:3-4\nfun price(n: Int): Int = n * 2\n\n// ../gone.py:1-2\nfun main() {\n    print(price(21))\n}\n";
+    let main = root.join("src/main.dovy");
+    std::fs::write(&main, text).unwrap();
+    let doc = uri(&main);
+    let mut c = Pair::start(&root, "migrated code");
+    c.initialize(&root, json!({}));
+    c.open(&doc, text);
+    c.diagnostics("diagnostics of migrated code", &doc);
+    let at = |line: u32, character: u32| json!({ "textDocument": { "uri": doc }, "position": pos(line, character) });
+    c.request("the original of a part", "dovy/originalSource", at(3, 4));
+    c.request("no original before the first part", "dovy/originalSource", at(0, 0));
+    c.request("the original of a part not found", "dovy/originalSource", at(7, 4));
+    c.request("hover on a source map", "textDocument/hover", at(2, 5));
+    c.request("hover on a source map not found", "textDocument/hover", at(5, 5));
+    c.request("definition on a source map", "textDocument/definition", at(2, 5));
+    c.request("definition on a source map not found", "textDocument/definition", at(5, 5));
+    c.request("hover in migrated code", "textDocument/hover", at(7, 11));
     c.finish();
 }
