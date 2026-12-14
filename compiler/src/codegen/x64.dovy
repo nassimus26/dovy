@@ -1,0 +1,474 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An x86-64 assembler for the quick code generator (native.dovy): the
+// instructions it uses, encoded into bytes, with labels for jumps inside
+// a function and relocations for what the linker resolves.
+
+// The general registers, by their number in the encoding.
+internal const RAX: Int = 0
+internal const RCX: Int = 1
+internal const RDX: Int = 2
+internal const RBX: Int = 3
+internal const RSP: Int = 4
+internal const RBP: Int = 5
+internal const RSI: Int = 6
+internal const RDI: Int = 7
+internal const R8: Int = 8
+internal const R9: Int = 9
+internal const R10: Int = 10
+internal const R11: Int = 11
+
+// Condition codes, as `jcc` and `setcc` number them.
+internal const CC_O: Int = 0
+internal const CC_NO: Int = 1
+internal const CC_B: Int = 2
+internal const CC_AE: Int = 3
+internal const CC_E: Int = 4
+internal const CC_NE: Int = 5
+internal const CC_BE: Int = 6
+internal const CC_A: Int = 7
+internal const CC_P: Int = 10
+internal const CC_NP: Int = 11
+internal const CC_L: Int = 12
+internal const CC_GE: Int = 13
+internal const CC_LE: Int = 14
+internal const CC_G: Int = 15
+
+// The relocation kinds the code needs (ELF x86-64 numbering).
+internal const R_X86_64_64: Int = 1
+internal const R_X86_64_PC32: Int = 2
+internal const R_X86_64_PLT32: Int = 4
+internal const R_X86_64_GOTPCREL: Int = 9
+
+// A place in the code the linker fills: the symbol, the kind and the
+// addend, at `offset`.
+internal value NativeReloc(pub offset: Int, pub symbol: String, pub kind: Int, pub addend: Int)
+
+internal class X64 {
+    pub var code = ByteBuffer()
+    pub var relocs: List<NativeReloc> = []
+    // Each label's offset, -1 while unbound, and the 32-bit jumps to
+    // bind: where the displacement is, and its label.
+    var labels: List<Int> = []
+    var jumps: List<(Int, Int)> = []
+
+    pub get size: Int = code.count
+
+    fun byte(b: Int) {
+        code.add(u8(b & 255))
+    }
+
+    fun u32(v: Int) {
+        code.addU32(v & 4294967295)
+    }
+
+    fun i64(v: Int) {
+        code.addI64(v)
+    }
+
+    // ------------------------------------------------------------ labels
+
+    pub fun newLabel(): Int {
+        labels.add(-1)
+        return labels.count - 1
+    }
+
+    pub fun bind(label: Int) {
+        labels[label] = size
+    }
+
+    // Write each jump's displacement, now that every label is bound.
+    pub fun finish(): Result<Unit, String> {
+        for (at, label) in jumps {
+            let target = labels[label]
+            if target < 0 {
+                return Err("a jump to a label never placed")
+            }
+            code.writeU32(at, (target - (at + 4)) & 4294967295)
+        }
+        jumps = []
+        return Ok(())
+    }
+
+    fun rel32To(label: Int) {
+        jumps.add((size, label))
+        u32(0)
+    }
+
+    // ---------------------------------------------------------- encoding
+
+    // A REX prefix when one is needed: `w` for 64 bits, `reg` and `rm`
+    // the registers of the ModRM byte, `byteRegs` when an 8-bit register
+    // numbered 4 to 7 means SPL..DIL rather than AH..BH.
+    fun rex(w: Bool, reg: Int, index: Int, rm: Int, byteRegs: Bool) {
+        let r = (if w then 8 else 0) + (if reg >= 8 then 4 else 0) + (if index >= 8 then 2 else 0) + (if rm >= 8 then 1 else 0)
+        if r != 0 or byteRegs {
+            byte(64 + r)
+        }
+    }
+
+    fun opcode(ops: List<Int>) {
+        for o in ops {
+            byte(o)
+        }
+    }
+
+    // `ops reg, rm` with both registers.
+    fun rr(prefix: Int, ops: List<Int>, w: Bool, reg: Int, rm: Int, byteRegs: Bool) {
+        if prefix != 0 {
+            byte(prefix)
+        }
+        rex(w, reg, 0, rm, byteRegs and (reg >= 4 or rm >= 4))
+        opcode(ops)
+        byte(192 + (reg & 7) * 8 + (rm & 7))
+    }
+
+    // `ops reg, [base + disp]`.
+    fun rm(prefix: Int, ops: List<Int>, w: Bool, reg: Int, base: Int, disp: Int, byteReg: Bool) {
+        if prefix != 0 {
+            byte(prefix)
+        }
+        rex(w, reg, 0, base, byteReg and reg >= 4 and reg < 8)
+        opcode(ops)
+        let small = disp >= -128 and disp <= 127
+        let mode = if disp == 0 and (base & 7) != RBP then 0 else if small then 64 else 128
+        byte(mode + (reg & 7) * 8 + (base & 7))
+        if (base & 7) == RSP {
+            // A SIB byte with no index.
+            byte(36)
+        }
+        if mode == 64 {
+            byte(disp)
+        } else if mode == 128 {
+            u32(disp)
+        }
+    }
+
+    // `ops reg, [rip + symbol + addend]`.
+    fun ripRel(prefix: Int, ops: List<Int>, w: Bool, reg: Int, symbol: String, addend: Int) {
+        ripRelKind(prefix, ops, w, reg, symbol, addend, R_X86_64_PC32)
+    }
+
+    fun ripRelKind(prefix: Int, ops: List<Int>, w: Bool, reg: Int, symbol: String, addend: Int, kind: Int) {
+        if prefix != 0 {
+            byte(prefix)
+        }
+        rex(w, reg, 0, 0, false)
+        opcode(ops)
+        byte((reg & 7) * 8 + 5)
+        relocs.add(NativeReloc(size, symbol, kind, addend - 4))
+        u32(0)
+    }
+
+    // ------------------------------------------------------ instructions
+
+    pub fun pushRbp() {
+        byte(85)
+    }
+
+    pub fun movRbpRsp() {
+        rr(0, [137], true, RSP, RBP, false)
+    }
+
+    // `sub rsp, n`.
+    pub fun subRsp(n: Int) {
+        rex(true, 0, 0, RSP, false)
+        byte(129)
+        byte(192 + 5 * 8 + RSP)
+        u32(n)
+    }
+
+    pub fun addRsp(n: Int) {
+        rex(true, 0, 0, RSP, false)
+        byte(129)
+        byte(192 + RSP)
+        u32(n)
+    }
+
+    pub fun leave() {
+        byte(201)
+    }
+
+    pub fun ret() {
+        byte(195)
+    }
+
+    pub fun ud2() {
+        byte(15)
+        byte(11)
+    }
+
+    // A byte of padding between functions (`int3`).
+    pub fun pad() {
+        byte(204)
+    }
+
+    // `mov dst, src`, 64 bits.
+    pub fun mov(dst: Int, src: Int) {
+        rr(0, [137], true, src, dst, false)
+    }
+
+    // `mov dst, imm`: the shortest form for the value.
+    pub fun movImm(dst: Int, v: Int) {
+        if v >= 0 and v <= 4294967295 {
+            // `mov r32, imm32` clears the upper half.
+            rex(false, 0, 0, dst, false)
+            byte(184 + (dst & 7))
+            u32(v)
+        } else if v >= -2147483648 and v < 0 {
+            rex(true, 0, 0, dst, false)
+            byte(199)
+            byte(192 + (dst & 7))
+            u32(v)
+        } else {
+            rex(true, 0, 0, dst, false)
+            byte(184 + (dst & 7))
+            i64(v)
+        }
+    }
+
+    // A load of `bytes` bytes at `[base + disp]` into `dst`, zero-extended
+    // to 64 bits.
+    pub fun load(dst: Int, base: Int, disp: Int, bytes: Int) {
+        if bytes == 1 {
+            rm(0, [15, 182], false, dst, base, disp, false)
+        } else if bytes == 2 {
+            rm(0, [15, 183], false, dst, base, disp, false)
+        } else if bytes == 4 {
+            rm(0, [139], false, dst, base, disp, false)
+        } else {
+            rm(0, [139], true, dst, base, disp, false)
+        }
+    }
+
+    // A store of the low `bytes` bytes of `src` at `[base + disp]`.
+    pub fun store(src: Int, base: Int, disp: Int, bytes: Int) {
+        if bytes == 1 {
+            rm(0, [136], false, src, base, disp, true)
+        } else if bytes == 2 {
+            rm(102, [137], false, src, base, disp, false)
+        } else if bytes == 4 {
+            rm(0, [137], false, src, base, disp, false)
+        } else {
+            rm(0, [137], true, src, base, disp, false)
+        }
+    }
+
+    // `lea dst, [base + disp]`.
+    pub fun lea(dst: Int, base: Int, disp: Int) {
+        rm(0, [141], true, dst, base, disp, false)
+    }
+
+    // `lea dst, [rip + symbol + addend]`.
+    pub fun leaSymbol(dst: Int, symbol: String, addend: Int) {
+        ripRel(0, [141], true, dst, symbol, addend)
+    }
+
+    // The address of `symbol`, which may be in a shared library, read
+    // from the global offset table.
+    pub fun loadGot(dst: Int, symbol: String) {
+        ripRelKind(0, [139], true, dst, symbol, 0, R_X86_64_GOTPCREL)
+    }
+
+    // A load of a byte at `[rip + symbol]`, zero-extended.
+    pub fun loadByteSymbol(dst: Int, symbol: String) {
+        ripRel(0, [15, 182], false, dst, symbol, 0)
+    }
+
+    // `dst` sign- or zero-extended from its low `bits` bits.
+    pub fun widen(dst: Int, bits: Int, signed: Bool) {
+        if bits >= 64 {
+            return
+        }
+        if signed {
+            if bits == 8 {
+                rr(0, [15, 190], true, dst, dst, true)
+            } else if bits == 16 {
+                rr(0, [15, 191], true, dst, dst, false)
+            } else {
+                rr(0, [99], true, dst, dst, false)
+            }
+        } else {
+            if bits == 8 {
+                rr(0, [15, 182], false, dst, dst, true)
+            } else if bits == 16 {
+                rr(0, [15, 183], false, dst, dst, false)
+            } else {
+                // `mov r32, r32` clears the upper half.
+                rr(0, [137], false, dst, dst, false)
+            }
+        }
+    }
+
+    // A two-register operation of 64 bits: `dst = dst op src`.
+    pub fun add(dst: Int, src: Int) {
+        rr(0, [1], true, src, dst, false)
+    }
+
+    pub fun sub(dst: Int, src: Int) {
+        rr(0, [41], true, src, dst, false)
+    }
+
+    pub fun andReg(dst: Int, src: Int) {
+        rr(0, [33], true, src, dst, false)
+    }
+
+    pub fun orReg(dst: Int, src: Int) {
+        rr(0, [9], true, src, dst, false)
+    }
+
+    pub fun xorReg(dst: Int, src: Int) {
+        rr(0, [49], true, src, dst, false)
+    }
+
+    pub fun cmp(a: Int, b: Int) {
+        rr(0, [57], true, b, a, false)
+    }
+
+    pub fun test(a: Int, b: Int) {
+        rr(0, [133], true, b, a, false)
+    }
+
+    // `imul dst, src`: the low 64 bits, OF when they are not the product.
+    pub fun imul(dst: Int, src: Int) {
+        rr(0, [15, 175], true, dst, src, false)
+    }
+
+    // `mul src`: rdx:rax = rax * src, unsigned; CF when rdx is not 0.
+    pub fun mulRax(src: Int) {
+        rr(0, [247], true, 4, src, false)
+    }
+
+    // `cqo`: rdx = the sign of rax.
+    pub fun cqo() {
+        byte(72)
+        byte(153)
+    }
+
+    // `idiv src` / `div src`: rax = rdx:rax / src, rdx = the remainder.
+    pub fun idiv(src: Int) {
+        rr(0, [247], true, 7, src, false)
+    }
+
+    pub fun div(src: Int) {
+        rr(0, [247], true, 6, src, false)
+    }
+
+    pub fun neg(dst: Int) {
+        rr(0, [247], true, 3, dst, false)
+    }
+
+    pub fun notReg(dst: Int) {
+        rr(0, [247], true, 2, dst, false)
+    }
+
+    // Shifts of `dst` by `cl`: left, arithmetic right, logical right.
+    pub fun shlCl(dst: Int) {
+        rr(0, [211], true, 4, dst, false)
+    }
+
+    // `shr dst, 1`.
+    pub fun shrOne(dst: Int) {
+        rr(0, [209], true, 5, dst, false)
+    }
+
+    pub fun sarCl(dst: Int) {
+        rr(0, [211], true, 7, dst, false)
+    }
+
+    pub fun shrCl(dst: Int) {
+        rr(0, [211], true, 5, dst, false)
+    }
+
+    // `cmp dst, imm32` (sign-extended).
+    pub fun cmpImm(dst: Int, v: Int) {
+        rex(true, 0, 0, dst, false)
+        byte(129)
+        byte(192 + 7 * 8 + (dst & 7))
+        u32(v)
+    }
+
+    // `setcc` into the low byte of `dst`, then zero-extended.
+    pub fun setcc(cc: Int, dst: Int) {
+        rex(false, 0, 0, dst, dst >= 4)
+        byte(15)
+        byte(144 + cc)
+        byte(192 + (dst & 7))
+        rr(0, [15, 182], false, dst, dst, true)
+    }
+
+    pub fun jcc(cc: Int, label: Int) {
+        byte(15)
+        byte(128 + cc)
+        rel32To(label)
+    }
+
+    pub fun jmp(label: Int) {
+        byte(233)
+        rel32To(label)
+    }
+
+    // `call symbol`, through the procedure linkage table when the linker
+    // needs one.
+    pub fun call(symbol: String) {
+        byte(232)
+        relocs.add(NativeReloc(size, symbol, R_X86_64_PLT32, -4))
+        u32(0)
+    }
+
+    // `call reg`.
+    pub fun callReg(reg: Int) {
+        rr(0, [255], false, 2, reg, false)
+    }
+
+    // ------------------------------------------------------------- floats
+
+    // `movq xmm, r64` and `movq r64, xmm`.
+    pub fun movqToXmm(xmm: Int, reg: Int) {
+        rr(102, [15, 110], true, xmm, reg, false)
+    }
+
+    pub fun movqFromXmm(reg: Int, xmm: Int) {
+        rr(102, [15, 126], true, xmm, reg, false)
+    }
+
+    // `movd xmm, r32` and `movd r32, xmm`.
+    pub fun movdToXmm(xmm: Int, reg: Int) {
+        rr(102, [15, 110], false, xmm, reg, false)
+    }
+
+    pub fun movdFromXmm(reg: Int, xmm: Int) {
+        rr(102, [15, 126], false, xmm, reg, false)
+    }
+
+    // A scalar SSE operation `dst = dst op src`: `op` is 0x58 add, 0x59
+    // mul, 0x5C sub, 0x5E div, 0x51 sqrt; `double` for the 64-bit form.
+    pub fun sse(op: Int, dst: Int, src: Int, double: Bool) {
+        rr(if double then 242 else 243, [15, op], false, dst, src, false)
+    }
+
+    // `ucomisd a, b` / `ucomiss a, b`.
+    pub fun ucomis(a: Int, b: Int, double: Bool) {
+        if double {
+            rr(102, [15, 46], false, a, b, false)
+        } else {
+            rr(0, [15, 46], false, a, b, false)
+        }
+    }
+
+    // `cvtsi2sd xmm, r64` / `cvtsi2ss xmm, r64`.
+    pub fun cvtsi2f(xmm: Int, reg: Int, double: Bool) {
+        rr(if double then 242 else 243, [15, 42], true, xmm, reg, false)
+    }
+
+    // `cvttsd2si r64, xmm` / `cvttss2si r64, xmm`.
+    pub fun cvttf2si(reg: Int, xmm: Int, double: Bool) {
+        rr(if double then 242 else 243, [15, 44], true, reg, xmm, false)
+    }
+
+    // `cvtss2sd` (`toDouble`) or `cvtsd2ss`.
+    pub fun cvtFloat(dst: Int, src: Int, toDouble: Bool) {
+        rr(if toDouble then 243 else 242, [15, 90], false, dst, src, false)
+    }
+}

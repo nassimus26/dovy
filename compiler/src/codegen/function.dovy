@@ -177,9 +177,9 @@ fun constStep(op: BinOp, a: String, b: String): (String, Int)? {
     return null
 }
 
-fun intMin(bits: Int): Int = if bits >= 64 then INT_MIN else -(1 << (bits - 1))
+internal fun intMin(bits: Int): Int = if bits >= 64 then INT_MIN else -(1 << (bits - 1))
 
-fun intMax(bits: Int, signed: Bool): Int = if signed then (if bits >= 64 then 9223372036854775807 else (1 << (bits - 1)) - 1) else (if bits >= 64 then -1 else (1 << bits) - 1)
+internal fun intMax(bits: Int, signed: Bool): Int = if signed then (if bits >= 64 then 9223372036854775807 else (1 << (bits - 1)) - 1) else (if bits >= 64 then -1 else (1 << bits) - 1)
 
 // The largest value of an integer type, as LLVM text.
 fun showMax(bits: Int, signed: Bool): String = if not signed and bits >= 64 then showUnsigned(-1) else "${intMax(bits, signed)}"
@@ -1701,7 +1701,7 @@ fun showMTy(t: MTy): String = match t {
 }
 
 // Whether the largest value of the target type is below the source's.
-fun maxBelow(tb: Int, ts: Bool, fb: Int, fs: Bool): Bool {
+internal fun maxBelow(tb: Int, ts: Bool, fb: Int, fs: Bool): Bool {
     // Compare as unsigned widths: a type of b bits holds up to 2^b - 1
     // without a sign, 2^(b-1) - 1 with one.
     let t = if ts then tb - 1 else tb
@@ -1710,7 +1710,7 @@ fun maxBelow(tb: Int, ts: Bool, fb: Int, fs: Bool): Bool {
 }
 
 // The code the runtime gives each kind of trap (`TrapKind as u32`).
-fun trapCode(kind: TrapKind): Int = match kind {
+internal fun trapCode(kind: TrapKind): Int = match kind {
     TrapKind.Overflow         -> 1
     TrapKind.DivideByZero     -> 2
     TrapKind.ShiftOutOfRange  -> 3
