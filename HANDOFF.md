@@ -79,13 +79,32 @@ that compares their dumps.
    `dovyc build PATH -o OUT` with `DOVY_STD`, `DOVY_PRELUDE` and
    `DOVY_RUNTIME_DIR` set (that is a `.dovy-build` dir from `dovy build` of a
    plain program and of a crypto one). `DOVY_TIMINGS=1` prints the steps.
-   Left: a build cache to beat the Rust compiler's warm builds (checking the
-   bodies takes 2.1 s of the 7.4, lowering 1.3 s, native code 1.1 s, all on
-   one thread); the whole suite in release builds, and the benchmark gates
-   on dovyc builds; native Arm64 and Windows; LLVM through its C API.
-   `dovyc build` still lacks type-check diagnostics: it stops with the names
-   of unported functions instead. It also lacks Python, profiles,
-   `--explain`, and Windows outside a VS prompt.
+   Build cache (`compiler/src/codegen/cache.dovy`, in `OUTDIR/dovyc-cache`,
+   `DOVY_CACHE=0` turns it off, keyed with the compiler's own bytes): an
+   unchanged unit relinks its recorded objects (0.4 s for the compiler on
+   the Mac, Rust warm 6.8 s); clang dev parts are shared out by symbol
+   (`stableSplit`) and keyed by their functions' MIR text with data
+   renumbered (`functionKeyText`, `programSkeleton` in `mir/text.dovy`),
+   constants named by contents and function indices read from
+   `dovy_fi_<hex>` symbols in per-part table objects, so an edit recompiles
+   one part; release parts and whole objects are keyed by their IR. The
+   native generators do not use per-part keys yet (whole-unit stamp only).
+   Diagnostics: `CheckReport`/`reportCheck` (`check/warnings.dovy`) and
+   `shownProblem` in `build.dovy` print checker errors and warnings as
+   diag.rs does, without help lines; a body error has no end, so it is
+   marked over one word (lane 3 owns the full rendering port).
+   Native Arm64 macOS dev builds (`nativea64.dovy`, `a64.dovy`,
+   `machoout.dovy`): every function of the compiler native, no clang,
+   fixed point byte-identical; macOS links pass `-Wl,-S` so the debug map
+   naming scratch objects does not break it. `dovy bench-gate --compiler
+   DOVYC` builds the benchmarks with dovyc. The whole suite passes in
+   release builds by dovyc (365/366 on the Mac; `os_run` gets SIGPIPE there
+   with the Rust compiler too).
+   Left: DWARF and compact unwind for the Arm64 generator; Arm64 Linux
+   (ELF writer for a64); per-part cache keys for native objects; the bench
+   gates' timings on dovyc builds on the reference machine; Windows outside
+   a VS prompt; LLVM through its C API; Python, profiles and `--explain` in
+   `dovyc build`.
 2. **Type checking** (`compiler/src/check`, plus the language additions).
    The checker is ported; `selfhost` compares `bodies`, `evaluated` and
    problems. The language additions done on 2026-12-14 include labelled loops,
