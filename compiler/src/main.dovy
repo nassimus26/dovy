@@ -200,6 +200,9 @@ fun main(args: List<String>): Int {
     if args.count >= 1 and args[0] == "build" {
         return buildCommand(args)
     }
+    if args.count >= 1 and args[0] == "test" {
+        return testCommand(args)
+    }
     if args.count >= 1 and args[0] == "fmt" {
         return fmtCommand(args)
     }
@@ -344,6 +347,14 @@ fun main(args: List<String>): Int {
     if args.count == 4 and args[0] == "unit-mir-lower" {
         // The MIR of a unit `dovy unit` wrote, the program being NAME.
         let unit = readUnit(args[1], args[2])
+        show(lowerUnit(unit.files, unit.layout, unit.displays, args[3]))
+        return 0
+    }
+    if args.count == 4 and args[0] == "unit-test-mir-lower" {
+        // The same as `dovy test` lowers it, without the runner it
+        // generates (`dovy mir-text --tests`).
+        let unit = readUnit(args[1], args[2])
+        unit.layout.tests = true
         show(lowerUnit(unit.files, unit.layout, unit.displays, args[3]))
         return 0
     }
@@ -512,6 +523,7 @@ fun main(args: List<String>): Int {
     }
     print("usage: dovyc build PATH -o OUT [--release] [--std DIR] [--prelude DIR] [--runtime DIR]")
     print("       dovyc fmt [--check] [PATH...]")
+    print("       dovyc test [FILTER] [--jobs N] [--fail-fast] [--tag T] [--skip-tag T] [--coverage] [--coverage-min P] [--format human|teamcity] [--race [N]] [--schedule SEED]")
     print("       dovyc parse FILE")
     print("       dovyc declarations PRELUDE_DIR FILE...")
     print("       dovyc signatures PRELUDE_DIR FILE...")
@@ -524,6 +536,7 @@ fun main(args: List<String>): Int {
     print("       dovyc mir-lower PRELUDE_DIR FILE NAME")
     print("       dovyc unit-mir-lower PRELUDE_DIR UNIT_DIR NAME")
     print("       dovyc unit-test-bodies PRELUDE_DIR UNIT_DIR")
+    print("       dovyc unit-test-mir-lower PRELUDE_DIR UNIT_DIR NAME")
     print("       dovyc unit-warnings PRELUDE_DIR UNIT_DIR")
     print("       dovyc warnings PRELUDE_DIR FILE")
     print("       dovyc incremental PRELUDE_DIR FILE [NEXT_VERSION...]")
