@@ -521,7 +521,33 @@ components:
     write(dir, "bind/badopenapi/dovy.toml", &manifest("badopenapi", ""));
     write(dir, "bind/badopenapi/api.yaml", "openapi: 3.1.0\ninfo:\n  title: x\n   bad: 1\n");
     write(dir, "bind/badopenapi/src/main.dovy", "import openapi \"api.yaml\"\nfun main() {}\n");
-    [
+    // C headers through clang, when it is installed: the system's, local
+    // ones with enums, structs, macros and inline functions (whose shims
+    // are compiled), and a missing one from a `[c-dependencies]` library
+    // that is not installed, with its hint.
+    let clang = std::process::Command::new("clang").arg("--version").output().is_ok_and(|o| o.status.success());
+    if clang {
+        write(
+            dir,
+            "bind/c/dovy.toml",
+            &manifest("cbind", "\n[c-dependencies]\nzzz = { system = \"zzzlib\", header = \"zzz.h\" }\n"),
+        );
+        write(dir, "bind/c/include/c_import.h", include_str!("../../../tests/conformance/run/c_import.h"));
+        write(dir, "bind/c/include/c_inline.h", include_str!("../../../tests/conformance/run/c_inline.h"));
+        write(
+            dir,
+            "bind/c/src/main.dovy",
+            "import c \"stdio.h\"\nimport c \"stdlib.h\"\nimport c \"string.h\"\nimport c \"include/c_import.h\" as local\nimport c \"include/c_inline.h\" as h\nfun main() {}\n",
+        );
+        write(dir, "bind/c/src/more/more.dovy", "import c \"stdio.h\"\n");
+        write(
+            dir,
+            "bind/nolib/dovy.toml",
+            &manifest("nolib", "\n[c-dependencies]\nzzz = { system = \"zzzlib\", header = \"zzz.h\" }\n"),
+        );
+        write(dir, "bind/nolib/src/main.dovy", "import c \"zzz.h\"\nfun main() {}\n");
+    }
+    let mut list: Vec<String> = [
         "scripts/tool.dovy",
         "scripts/plain.dovy",
         "hide",
@@ -552,7 +578,11 @@ components:
     ]
     .iter()
     .map(|s| s.to_string())
-    .collect()
+    .collect();
+    if clang {
+        list.extend(["bind/c".to_string(), "bind/nolib".to_string()]);
+    }
+    list
 }
 
 #[test]
