@@ -726,7 +726,7 @@ impl Resolver<'_> {
                             n += 1;
                         }
                         used.insert(name.clone());
-                        let locked = lock_entry(&name, &need.source, c);
+                        let locked = lock_entry(&name, &need.source, c, &self.root_dir);
                         packages.push(Package {
                             name,
                             root: c.root.clone(),
@@ -765,9 +765,10 @@ impl Resolver<'_> {
     }
 }
 
-fn lock_entry(name: &str, source: &Source, c: &Choice) -> Locked {
+fn lock_entry(name: &str, source: &Source, c: &Choice, root: &Path) -> Locked {
     match source {
-        Source::Path(p) => Locked { name: name.into(), source: format!("path+{}", p.display()), ..Default::default() },
+        // Relative to the project, so the lock file is the same on every machine.
+        Source::Path(p) => Locked { name: name.into(), source: format!("path+{}", relative_path(root, p)), ..Default::default() },
         // Resolution turns registry packages into their repositories first.
         Source::Registry(r) => {
             Locked { name: name.into(), source: format!("registry+{}", r.package), ..Default::default() }
@@ -783,6 +784,36 @@ fn lock_entry(name: &str, source: &Source, c: &Choice) -> Locked {
             checksum: c.checksum.clone(),
         },
     }
+}
+
+/// `path` lexically: `.` dropped and `..` taking off the part before it.
+fn lexical(path: &Path) -> Vec<std::path::Component<'_>> {
+    use std::path::Component;
+    let mut out: Vec<Component<'_>> = Vec::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir if matches!(out.last(), Some(Component::Normal(_))) => {
+                out.pop();
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// `to` as a path from the directory `from`, with `/` between its parts
+/// (`../utils`), worked out without reading the disk; as it is when the
+/// two share no root.
+pub(crate) fn relative_path(from: &Path, to: &Path) -> String {
+    let (a, b) = (lexical(from), lexical(to));
+    let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    if common == 0 || from.is_absolute() != to.is_absolute() {
+        return to.display().to_string();
+    }
+    let mut parts: Vec<String> = vec!["..".to_string(); a.len() - common];
+    parts.extend(b[common..].iter().map(|c| c.as_os_str().to_string_lossy().into_owned()));
+    if parts.is_empty() { ".".to_string() } else { parts.join("/") }
 }
 
 /// A conflict as a chain of who needs what.
