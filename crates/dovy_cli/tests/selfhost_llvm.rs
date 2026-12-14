@@ -331,14 +331,23 @@ fn the_dovy_compiler_builds_the_objects_of_the_rust_compiler() {
 fn runtime_dir(dir: &Path) -> PathBuf {
     let project = dir.join("runtime");
     std::fs::create_dir_all(&project).unwrap();
+    // A program without `crypto` and one with it: each writes its runtime
+    // library (the one with AWS-LC is the compiler's own).
     std::fs::write(project.join("hello.dovy"), "fun main() {\n    print(\"hello\")\n}\n").unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
-        .arg("build")
-        .arg("hello.dovy")
-        .current_dir(&project)
-        .output()
-        .expect("runs dovy");
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    std::fs::write(
+        project.join("digest.dovy"),
+        "import crypto\n\nfun main() {\n    print(crypto.sha256(\"hello\".bytes()).count)\n}\n",
+    )
+    .unwrap();
+    for program in ["hello.dovy", "digest.dovy"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .arg("build")
+            .arg(program)
+            .current_dir(&project)
+            .output()
+            .expect("runs dovy");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
     project.join(".dovy-build")
 }
 
@@ -430,7 +439,7 @@ fn the_dovy_compiler_builds_programs_that_run() {
             continue;
         }
         if !b.status.success() {
-            failures.push(format!("{name}: dovyc build failed\n{errors}"));
+            failures.push(format!("{name}: dovyc build failed ({})\n{}{errors}", b.status, String::from_utf8_lossy(&b.stdout)));
             continue;
         }
         let input = std::fs::read(program.with_extension("in")).ok();
@@ -455,6 +464,42 @@ fn the_dovy_compiler_builds_programs_that_run() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(built >= 10, "only {built} programs built");
     debugs_native_code(&exe, &runtime, dir.path());
+    compiles_itself_to_a_fixed_point(&exe, &runtime, dir.path());
+}
+
+/// The Dovy compiler builds itself (a dev build, by its own code
+/// generator), and the compiler it built builds itself again to the same
+/// bytes (the fixed point of Phase 3).
+fn compiles_itself_to_a_fixed_point(exe: &Path, runtime: &Path, dir: &Path) {
+    let build = |compiler: &Path, out: &Path| {
+        let b = Command::new(compiler)
+            .arg("build")
+            .arg(root().join("compiler"))
+            .arg("-o")
+            .arg(out)
+            .arg("--std")
+            .arg(root().join("std"))
+            .arg("--prelude")
+            .arg(root().join("crates/dovy_hir/src"))
+            .arg("--runtime")
+            .arg(runtime)
+            .output()
+            .expect("runs dovyc");
+        assert!(
+            b.status.success(),
+            "{} build compiler failed ({}):\n{}{}",
+            compiler.display(),
+            b.status,
+            String::from_utf8_lossy(&b.stdout),
+            String::from_utf8_lossy(&b.stderr)
+        );
+        std::fs::read(out).expect("the compiler was written")
+    };
+    let first = dir.join("dovyc-1");
+    let second = dir.join("dovyc-2");
+    let one = build(exe, &first);
+    let two = build(&first, &second);
+    assert!(one == two, "the compiler the Dovy compiler built builds a different compiler");
 }
 
 /// The debug information of the compiler's own dev code generator (chapter
