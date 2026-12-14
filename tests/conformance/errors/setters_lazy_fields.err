@@ -1,0 +1,75 @@
+error: `doubled` is `pub`, so it spells out its type
+ --> setters_lazy_fields.dovy:8:13
+  |
+8 |     pub get doubled = balance * 2
+  |             ^^^^^^^
+  |
+help: write it: `pub get doubled: Type = ...`
+error: `id` is not a `var` field, so nothing writes it after construction
+  --> setters_lazy_fields.dovy:12:9
+   |
+12 |     set id(v) {}
+   |         ^^
+   |
+help: declare it `var id`
+error: `note` has a setter, so it spells out its type
+  --> setters_lazy_fields.dovy:13:9
+   |
+13 |     set note(v) {}
+   |         ^^^^
+   |
+help: write it: `var note: Type = ...`
+error: `doubled` has a setter, so it spells out its type
+  --> setters_lazy_fields.dovy:14:9
+   |
+14 |     set doubled(v) {}
+   |         ^^^^^^^
+   |
+help: write it: `get doubled: Type = ...`
+error: `missing` is not a field or a property of `Account`
+  --> setters_lazy_fields.dovy:15:9
+   |
+15 |     set missing(v) {}
+   |         ^^^^^^^
+   |
+help: a setter sets a `var` field or a `get` declared in the type: `get missing: Type`
+error: `report` is `lazy`, so it is computed once and never set
+  --> setters_lazy_fields.dovy:16:9
+   |
+16 |     set report(v) {}
+   |         ^^^^^^
+error: `balance` has two setters
+  --> setters_lazy_fields.dovy:18:9
+   |
+18 |     set balance(v) { field = v }
+   |         ^^^^^^^
+error: a `lazy` field is computed once, so it is declared `lazy let cached`
+  --> setters_lazy_fields.dovy:22:14
+   |
+22 |     lazy var cached = n
+   |              ^^^^^^
+error: `total` is `pub`, so it spells out its type
+  --> setters_lazy_fields.dovy:23:18
+   |
+23 |     pub lazy let total = n * 2
+   |                  ^^^^^
+   |
+help: write it: `pub lazy let total: Type = ...`
+error: only a class has setters
+  --> setters_lazy_fields.dovy:28:9
+   |
+28 |     set sum(v) {}
+   |         ^^^
+   |
+help: a value is changed by its `mut fun`s, or copied with `copy(...)`
+error: a property without a setter cannot be assigned
+  --> setters_lazy_fields.dovy:33:5
+   |
+33 |     a.label = "other"
+   |     ^^^^^^^
+error: expected `Int`, found `String`
+  --> setters_lazy_fields.dovy:34:17
+   |
+34 |     a.balance = "ten"
+   |                 ^^^^^
+error: could not compile `setters_lazy_fields`: 12 errors

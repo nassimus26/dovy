@@ -98,9 +98,11 @@ that compares their dumps.
    ranges as values (`Range<T>`, `step`, `for c in 'a'..'e'`), and annotations
    with names of their own (kept as `@Name` in the package tables, so `@Range`
    and `Range` coexist).
-   Working branch: `claude/project-thread-4dhba9`. How gaps were found: compile
+   Setters, field guards and `lazy let` fields of classes (4.1, 4.4) landed
+   too (`run/setters_lazy_fields`).
+   Working branch: `claude/type-checking`. How gaps were found: compile
    each `kotlin dovy` block of `spec/02`-`11` with `dovy check` and look for
-   "not compiled yet". Left, in that order: setters and `lazy` fields (4), static
+   "not compiled yet". Left, in that order: static
    functions and fields in traits, delegation with `by` (5), nested types,
    `show()` naming the dynamic class (MIR/runtime), wrapping `mut fun`s (13).
    Each addition: both checkers (Rust `crates/dovy_hir/src/check.rs`, Dovy
