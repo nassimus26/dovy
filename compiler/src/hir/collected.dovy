@@ -53,6 +53,7 @@ pub const ITEM_OTHER: Int = 2
 pub const ITEM_FUNC: Int = 3
 pub const ITEM_CONST: Int = 4
 pub const ITEM_ANNOTATION: Int = 5
+pub const ITEM_ALIAS: Int = 6
 
 // A member of a type: `kind` is one of the constants below, `id` its
 // function, or its place among the fields or the variants.
@@ -909,6 +910,12 @@ pub class Collected(c: Collector) {
         }
         return out
     }
+
+    // The type the alias `id` names (an `ITEM_ALIAS`), in terms of its
+    // own type parameters, and whether it has any.
+    pub fun aliasType(id: Int): Type = c.aliasType(id)
+
+    pub fun aliasIsGeneric(id: Int): Bool = c.aliases[id].generics.count > 0
 
     // The type written at `node`, with the type parameters of `scope`
     // in reach and `selfAdt` (or -1) as `Self`.

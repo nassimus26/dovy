@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An alias cannot name itself, takes exactly its type arguments, and is
+// called only when it names a type made by calling it (2.12).
+
+type Loop = List<Loop>
+type A = B
+type B = A
+type Pair<T> = (T, T)
+type Missing = Nowhere
+type Fn = (Int) -> Int
+
+fun main() {
+    let p: Pair<Int, Int> = (1, 2)
+    let q: Pair = (1, 2)
+    let f = Fn()
+    print("$p $q")
+}

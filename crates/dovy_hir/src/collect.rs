@@ -31,6 +31,20 @@ pub(crate) enum Item {
     Trait(TraitId),
     /// An `annotation` (chapter 13.3).
     Annotation(crate::AnnId),
+    /// A type alias (chapter 2.12), by its index in [`Cx::aliases`].
+    Alias(usize),
+}
+
+/// `type Name<T> = Type` (chapter 2.12): another name for a type.
+pub(crate) struct Alias {
+    pub name: String,
+    pub file: usize,
+    pub node: SyntaxNode,
+    pub generics: Vec<ParamId>,
+    /// The type named, once resolved.
+    pub ty: Option<Ty>,
+    /// Being resolved: met again, the alias names itself.
+    pub busy: bool,
 }
 
 /// A name inside a type.
@@ -160,6 +174,8 @@ pub(crate) struct Cx {
     pub checked: Vec<Progress>,
     /// The type parameters whose names are in scope.
     pub scope: Vec<ParamId>,
+    /// The type aliases, by [`Item::Alias`].
+    pub aliases: Vec<Alias>,
     /// Bounds written on type parameters, resolved once every trait and
     /// type is known: the parameter, its file, the `BOUND` node and the
     /// type parameters in scope there.
@@ -488,6 +504,39 @@ impl Cx {
         Some(t)
     }
 
+    /// The type the alias `id` names, in terms of its own parameters.
+    pub fn alias_type(&mut self, id: usize) -> Ty {
+        if let Some(t) = self.aliases[id].ty {
+            return t;
+        }
+        let (file, node) = (self.aliases[id].file, self.aliases[id].node.clone());
+        if self.aliases[id].busy {
+            let name = self.aliases[id].name.clone();
+            let range = name_of(&node).map_or(node.text_range(), |(_, r)| r);
+            self.error(
+                file,
+                range,
+                format!("the type alias `{name}` names itself"),
+                Some(
+                    "an alias is another name for a type; for a recursive type, declare an `enum` or a `class`".into(),
+                ),
+            );
+            return Ty::Error;
+        }
+        self.aliases[id].busy = true;
+        // The aliased type sees the alias's own type parameters only.
+        let outer = std::mem::replace(&mut self.scope, self.aliases[id].generics.clone());
+        let t = match node.children().find(|n| is_type_node(n.kind())) {
+            Some(target) => self.resolve_type(file, &target, None),
+            None => Ty::Error,
+        };
+        self.scope = outer;
+        self.aliases[id].busy = false;
+        let t = self.aliases[id].ty.unwrap_or(t);
+        self.aliases[id].ty = Some(t);
+        t
+    }
+
     /// Resolve a written type. `self_adt` is what `Self` means.
     pub fn resolve_type(&mut self, file: usize, node: &SyntaxNode, self_adt: Option<AdtId>) -> Ty {
         match node.kind() {
@@ -637,6 +686,33 @@ impl Cx {
                             );
                         }
                         self.dyn_type(file, node, self_adt)
+                    }
+                    Some(Item::Alias(id)) => {
+                        let id = *id;
+                        let t = self.alias_type(id);
+                        let generics = self.aliases[id].generics.clone();
+                        let given = targs.unwrap_or_default();
+                        if given.len() != generics.len() {
+                            let want = generics.len();
+                            let s = if want == 1 { "" } else { "s" };
+                            self.error(
+                                file,
+                                node.text_range(),
+                                format!(
+                                    "`{name}` takes {want} type argument{s}, and {} {} given",
+                                    given.len(),
+                                    if given.len() == 1 { "is" } else { "are" }
+                                ),
+                                None,
+                            );
+                            return Ty::Error;
+                        }
+                        let args: Vec<Ty> = given.iter().map(|g| self.resolve_targ(file, g, self_adt)).collect();
+                        if t == Ty::Error || args.contains(&Ty::Error) {
+                            return Ty::Error;
+                        }
+                        let subst: Vec<(ParamId, Ty)> = generics.into_iter().zip(args).collect();
+                        self.hir.subst(t, &subst)
                     }
                     Some(_) => {
                         self.error(file, node.text_range(), format!("`{name}` is not a type"), None);
@@ -1355,6 +1431,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         trait_extends: Vec::new(),
         primitive_impls: Vec::new(),
         builtin_extends: Vec::new(),
+        aliases: Vec::new(),
         inherited,
         applies: Vec::new(),
         registries: Vec::new(),
@@ -1448,12 +1525,29 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
             }
         }
     }
+    // Type aliases, once every type and trait has its name: each is
+    // resolved when first named, so one may name another declared later.
+    for (file, parse) in prelude_first(files) {
+        for decl in parse.tree().decls().filter(|d| d.kind() == TYPE_ALIAS) {
+            let Some((name, range)) = name_of(&decl) else { continue };
+            if !declare(&mut cx, file, &name, range) {
+                continue;
+            }
+            let generics = type_params(&mut cx, file, &decl);
+            let id = cx.aliases.len();
+            cx.aliases.push(Alias { name: name.clone(), file, node: decl.clone(), generics, ty: None, busy: false });
+            cx.insert_item(file, name, Item::Alias(id));
+        }
+    }
+    for id in 0..cx.aliases.len() {
+        cx.alias_type(id);
+    }
 
     let mut next_test = 0;
     for (file, parse) in prelude_first(files) {
         for decl in parse.tree().decls() {
             match decl.kind() {
-                VALUE_DECL | CLASS_DECL | ENUM_DECL | TRAIT_DECL => {}
+                VALUE_DECL | CLASS_DECL | ENUM_DECL | TRAIT_DECL | TYPE_ALIAS => {}
                 FUN_DECL => {
                     if let Some(m) = modifiers(&decl).into_iter().find(|m| m.kind() != UNSAFE_KW) {
                         cx.not_yet(file, m.text_range(), &format!("`{}` on a function", m.text()));

@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Type aliases (2.12): another name for a type, generic or not, declared
+// in any order; calling one makes the aliased type.
+
+type Headers = Map<String, List<String>>
+type Handler = (String) -> Int
+type Pair<T> = (T, T)
+type Names = List<Name>
+type Name = String
+
+value Point(x: Int, y: Int)
+
+type P = Point
+
+fun swap<T>(p: Pair<T>): Pair<T> = (p.1, p.0)
+
+fun total(h: Headers): Int = h.values.map { it.count }.fold(0) { a, b -> a + b }
+
+fun main() {
+    let h: Headers = ["accept": ["json", "text"]]
+    print(total(h))
+    let f: Handler = { s -> s.byteCount }
+    print(f("four"))
+    print(swap((1, 2)))
+    let ns: Names = ["a", "b"]
+    print(ns)
+    var empty = Headers()
+    empty["x"] = ["y"]
+    print(empty)
+    print(P(1, 2))
+}
