@@ -152,7 +152,7 @@ extend Collector {
 }
 
 // The calls reflection answers on a type, `T.annotation<A>()`.
-internal const META_CALLS: List<String> = ["annotation", "implements"]
+internal const META_CALLS: List<String> = ["annotation", "implements", "construct"]
 
 // `comptime for`, `comptime if`, or a type parameter used as a value
 // (`T.fields`, `T.name`).
