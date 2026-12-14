@@ -69,36 +69,74 @@ fn symbols(exe: &Path, file: &object::File<'_>) -> Vec<Sym> {
 /// (section and offset, name, address, `f` for a function), each as big
 /// as the distance to the next one in its section.
 fn map_symbols(file: &object::File<'_>, map: &str) -> Vec<Sym> {
-    // The sections that take room in the file, by address.
+    // The parts of sections that take room in the file, by address:
+    // `link.exe` puts zeroed statics at the end of `.data`, past the
+    // bytes the file holds, as `.bss` is elsewhere.
     let sections: Vec<(u64, u64, bool)> = file
         .sections()
         .filter(|s| !matches!(s.kind(), SectionKind::UninitializedData | SectionKind::UninitializedTls))
-        .map(|s| (s.address(), s.address() + s.size(), s.kind() == SectionKind::Text))
+        .map(|s| {
+            let stored = s.file_range().map_or(0, |(_, size)| size).min(s.size());
+            (s.address(), s.address() + stored, s.kind() == SectionKind::Text)
+        })
         .collect();
-    let mut by_section: BTreeMap<usize, Vec<(u64, String)>> = BTreeMap::new();
+    // The map's own section table lists the zeroed parts
+    // (`0003:00001a40 00000500H .bss DATA`), which `link.exe` may put in
+    // `.data`; its symbol lines give each section's base address.
+    let mut zeroed: Vec<(u64, u64, u64)> = Vec::new();
+    let mut bases: HashMap<u64, u64> = HashMap::new();
+    let mut symbols: Vec<(u64, u64, String, u64)> = Vec::new();
     for line in map.lines() {
         let mut words = line.split_whitespace();
-        let (Some(at), Some(name), Some(address)) = (words.next(), words.next(), words.next()) else { continue };
-        // Not the lines of the section table (`0001:00000000 0001a2b0H .text CODE`),
-        // nor absolute symbols (section 0).
-        let Some((section, _)) = at.split_once(':') else { continue };
-        if usize::from_str_radix(section, 16).is_ok_and(|s| s == 0) {
+        let (Some(at), Some(name), Some(third)) = (words.next(), words.next(), words.next()) else { continue };
+        let Some((section, offset)) = at.split_once(':') else { continue };
+        let (Ok(section), Ok(offset)) = (u64::from_str_radix(section, 16), u64::from_str_radix(offset, 16)) else {
+            continue;
+        };
+        // Absolute symbols (section 0) take no room.
+        if section == 0 {
             continue;
         }
-        let Ok(address) = u64::from_str_radix(address, 16) else { continue };
+        if let Some(length) = name.strip_suffix('H') {
+            if third.starts_with(".bss")
+                && let Ok(length) = u64::from_str_radix(length, 16)
+            {
+                zeroed.push((section, offset, offset + length));
+            }
+            continue;
+        }
+        let Ok(address) = u64::from_str_radix(third, 16) else { continue };
+        bases.entry(section).or_insert(address.wrapping_sub(offset));
+        symbols.push((section, offset, name.to_string(), address));
+    }
+    let mut by_section: BTreeMap<usize, Vec<(u64, Option<String>)>> = BTreeMap::new();
+    for (section, offset, name, address) in symbols {
+        if zeroed.iter().any(|&(s, lo, hi)| s == section && offset >= lo && offset < hi) {
+            continue;
+        }
         // The section holding it, by its address: a symbol outside all of
         // them (a linker-made marker past a section's end) takes no room.
         let Some(index) = sections.iter().position(|&(lo, hi, _)| address >= lo && address < hi) else { continue };
-        by_section.entry(index).or_default().push((address, name.to_string()));
+        by_section.entry(index).or_default().push((address, Some(name)));
+    }
+    // A zeroed part ends the symbol before it.
+    for &(section, lo, _) in &zeroed {
+        let Some(base) = bases.get(&section) else { continue };
+        let address = base + lo;
+        if let Some(index) = sections.iter().position(|&(l, h, _)| address >= l && address < h) {
+            by_section.entry(index).or_default().push((address, None));
+        }
     }
     let mut out = Vec::new();
     for (index, mut syms) in by_section {
         let (_, end, code) = sections[index];
-        syms.sort();
+        // Ends first, so that a symbol at the same address is dropped.
+        syms.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.is_some().cmp(&b.1.is_some())).then(a.1.cmp(&b.1)));
         syms.dedup_by_key(|s| s.0);
         for i in 0..syms.len() {
+            let Some(name) = &syms[i].1 else { continue };
             let size = syms.get(i + 1).map_or(end, |n| n.0).saturating_sub(syms[i].0);
-            out.push(Sym { name: syms[i].1.clone(), size, code });
+            out.push(Sym { name: name.clone(), size, code });
         }
     }
     out

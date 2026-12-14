@@ -194,8 +194,20 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
         let residues = if analyze {
             let text = std::fs::read_to_string(&optimized)
                 .map_err(|e| Error(format!("cannot read {}: {e}", optimized.display())))?;
-            let own = |f: &str| program.files.iter().any(|p| p.path == f && p.display != "<prelude>");
-            super::residue::find(&text, &own)
+            // The IR's file names, compared as paths: on Windows a verbatim
+            // `\\?\` prefix, the separator and the case may differ.
+            let key = super::residue::path_key;
+            let own_file = |f: &str| {
+                let k = key(f);
+                program.files.iter().find(|p| key(&p.path) == k && p.display != "<prelude>")
+            };
+            let mut found = super::residue::find(&text, &|f: &str| own_file(f).is_some());
+            for r in &mut found {
+                if let Some(p) = own_file(&r.file) {
+                    r.file = p.path.clone();
+                }
+            }
+            found
         } else {
             Vec::new()
         };

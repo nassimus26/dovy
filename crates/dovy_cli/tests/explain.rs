@@ -185,8 +185,28 @@ fn report_lists_what_loops_keep_and_hot_functions_warn() {
     }
     let dir = scratch("loops");
     std::fs::write(dir.join("loops.dovy"), LOOPS).unwrap();
-    let out = dovy(&dir, &["build", "--release", "--explain", "loops.dovy"]);
+    // The optimized IR is kept, to show which files it names when the
+    // report finds nothing.
+    let llvm = dir.join("llvm");
+    std::fs::create_dir_all(&llvm).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["build", "--release", "--explain", "loops.dovy"])
+        .current_dir(&dir)
+        .env("NO_COLOR", "1")
+        .env("DOVY_KEEP_LLVM", "1")
+        .env("TMPDIR", &llvm)
+        .env("TMP", &llvm)
+        .env("TEMP", &llvm)
+        .output()
+        .expect("dovy runs");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let files: Vec<String> = std::fs::read_dir(&llvm)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|d| std::fs::read_to_string(d.path().join("optimized.ll")).ok())
+        .flat_map(|ir| ir.lines().filter(|l| l.contains("!DIFile(")).map(str::to_string).collect::<Vec<_>>())
+        .collect();
     let report = std::fs::read_to_string(dir.join("release/loops.explain.txt")).unwrap();
     assert!(report.contains("Left in loops: "), "{report}");
     for line in [
@@ -198,7 +218,7 @@ fn report_lists_what_loops_keep_and_hot_functions_warn() {
         "    left in a loop: release\n",
         "    left in a loop: a new string\n",
     ] {
-        assert!(report.contains(line), "{line}\n{report}");
+        assert!(report.contains(line), "{line}\n{report}\nfiles in the IR: {files:#?}");
     }
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
