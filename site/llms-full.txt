@@ -117,6 +117,7 @@ A function that calls `add` on a plain `List` parameter does not compile ("chang
 - `T?` may be `null`. `a?.b` reads through it, `a ?? b` gives a fallback, `let x = a ?? return` leaves early, `a ?? fail("...")` stops on a bug.
 - `??` binds tighter than every other binary operator: `a ?? 0 + 1` is `(a ?? 0) + 1`. Using `??` on a type that cannot be null is an error.
 - `let x: T` without a value must be assigned once on every path before it is read (not from a lambda, not again in a loop turn); a `var` always needs a starting value.
+- Patterns take apart values (`Point(x, _)`), enum variants and classes (by the fields in the class header: `User(name, _)`), lists (`[first, ...rest]`) and tuples.
 - `if x != null` narrows a `let`, not a `var`: copy a `var` into a `let` first, or use `??`.
 - `map[key]` gives `V?`. `list[i]` out of range is a failure, not `null`: check `i < list.count` first.
 - An error type is a value implementing the `Error` trait, with a `message`. `Error` itself is a trait and cannot be constructed.
@@ -421,6 +422,12 @@ fun main() {
     same.bump()
     print(c.count)
     print(area(Shape.Rect(2.0, 3.0)) + area(Shape.Circle(1.0)))
+    let Counter(n) = c
+    print(match a {
+        Point(0, y) -> "on the y axis at $y"
+        Point(x, _) -> "at x = $x"
+    })
+    print(n)
 }
 ```
 
@@ -428,7 +435,11 @@ fun main() {
 true
 1
 9
+at x = 1
+1
 ```
+
+Patterns take values and classes apart by their fields: `Point(x, _)`, and `Counter(n)` reads the fields a class declares in its header.
 
 Fields are private unless marked `pub`; `internal` makes a member visible to its whole package. Classes can be `open` and extended, override members and call `super`.
 
@@ -1422,7 +1433,7 @@ Operator overloading is part of the language. A type gets an operator by impleme
 - **Several indices** form a tuple: `m[i, j]` calls `get((i, j))`. Ranges are valid indices, so `t[0..<3, .., 2]` is a slice.
 - There are no user-defined operator symbols, and precedence is fixed.
 
-**Status:** the operator traits `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Pow`, `Neg`, `BitAnd`, `BitOr`, `BitXor`, `BitNot`, `Shl` and `Shr` are in the prelude and implemented: on a type that implements one, and on a type parameter bounded by one, the operator calls its method, the right operand is checked against `Rhs`, and the result has the type `Out`. `a += b` on a local means `a = a + b`. The primitive types implement them built in wherever the operator applies, with `Rhs` and `Out` their own type: numbers have the arithmetic traits, integers also `Pow`, the bitwise traits and the shifts, `Bool` the bitwise traits, and `String` has `Add`. So `fun sum<T: Add>(xs: List<T>, zero: T)` runs on `Int`, `f16` or `String`, and in each specialization the operator is the machine instruction, with the same overflow checks as when written directly. Still to come: several implementations of one trait with different right operands (`Mul<Matrix>` beside `Mul<f64>`), the scalar on the left (`2.0 * m`), compound assignment to fields and elements and the `AddAssign` family, `MatMul`, and `Equal`, `Compare`, `Index`, `IndexSet` and `Contains`.
+**Status:** the operator traits `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Pow`, `Neg`, `BitAnd`, `BitOr`, `BitXor`, `BitNot`, `Shl` and `Shr` are in the prelude and implemented: on a type that implements one, and on a type parameter bounded by one, the operator calls its method, the right operand is checked against `Rhs`, and the result has the type `Out`. `a += b` on a local or a field of one means `a = a + b`. The primitive types implement them built in wherever the operator applies, with `Rhs` and `Out` their own type: numbers have the arithmetic traits and `Pow` (on floats the C library's `pow`), integers also the bitwise traits and the shifts, `Bool` the bitwise traits, and `String` has `Add`. So `fun sum<T: Add>(xs: List<T>, zero: T)` runs on `Int`, `f16` or `String`, and in each specialization the operator is the machine instruction, with the same overflow checks as when written directly. Still to come: several implementations of one trait with different right operands (`Mul<Matrix>` beside `Mul<f64>`), the scalar on the left (`2.0 * m`), compound assignment to elements and the `AddAssign` family, `MatMul`, and `Equal`, `Compare`, `Index`, `IndexSet` and `Contains`.
 
 [Chapter 14](https://dovy.cc/spec/14-numerics-and-ai.md) shows these in mathematical code.
 
@@ -2832,8 +2843,9 @@ match value {
 - **Case decides, never scope.** A name that starts with a lowercase letter or `_` always binds a new variable. A name that starts with an uppercase letter is never a binding: it must resolve to an enum variant, a `const` or a type, and is a compile error otherwise. So a misspelt variant, `Circel`, is an error rather than a catch-all that silently swallows every case, and adding or removing an import can never turn a comparison into a binding. To compare against a value held in a lowercase binding, use a guard: `n if n == limit`.
 - A range pattern may be open at either end, and a bound is a literal or the name of a `const`: `..<0`, `1..`, `0..<LIMIT`. Ranges count toward exhaustiveness: `..<0`, `0` and `1..` cover every `Int`. Status: implemented, open ends and `const` bounds included, and ranges count toward exhaustiveness and unreachable arms.
 - A `const` used as a pattern or a bound is matched by its value, which the compiler computes at compile time (13.4), so `match n { LIMIT -> ... }` behaves like `match n { 10 -> ... }`. Its value must be a number, character, `Bool` or string of the type matched; a constant of any other type is a compile error that suggests a guard (`p if p == ORIGIN`). An arm repeating a constant's value, written either way, is reported as never matching. Status: implemented.
+- A class is taken apart by the fields its constructor's header declares, in their order or by name: `User(name, 36)`, `Node(v, rest)`, `Pair(first = 1)`. A field the code here cannot see is a compile error unless the pattern is `_`. A subclass instance matches its superclass's pattern. The pattern reads the fields where they are; the object is not copied. Status: implemented (`run/class_patterns.dovy`).
 - Patterns nest: `Ok(Point(x, 0))`, `[Circle(r), ...rest]`.
-- Status: literal, range, binding, variant, value, tuple, `null` and type-test (`is T`, `u is T`) and list patterns (`[]`, `[x]`, `[first, ...rest]`, `[..., last]`, `[a, ...middle, z]`) are implemented. List patterns count toward exhaustiveness by length, so `[]` and `[head, ...tail]` cover every list. A `...rest` binding used in a guard or inside `|` alternatives is not yet.
+- Status: literal, range, binding, variant, value, class, tuple, `null` and type-test (`is T`, `u is T`) and list patterns (`[]`, `[x]`, `[first, ...rest]`, `[..., last]`, `[a, ...middle, z]`) are implemented. List patterns count toward exhaustiveness by length, so `[]` and `[head, ...tail]` cover every list. A `...rest` binding used in a guard or inside `|` alternatives is not yet.
 - All alternatives in `a | b` must bind the same names with the same types.
 - A guard `if cond` may use the names the pattern binds.
 

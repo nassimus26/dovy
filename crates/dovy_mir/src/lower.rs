@@ -3383,6 +3383,23 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     self.match_pat(*sub, fp, fty, fail);
                 }
             }
+            hir::PatKind::Fields { adt, fields } if self.l.hir.adt(*adt).kind == AdtKind::Class => {
+                // The fields of a class are in its object, behind the
+                // pointer the place holds.
+                let place = place.expect("classes that are matched take space");
+                let t = self.temp(MTy::Ptr);
+                self.assign(t, Rvalue::Use(Operand::Copy(place)));
+                let Base::Local(tl) = t.base else { unreachable!() };
+                for (i, sub) in fields {
+                    let fty = self.l.field_ty(ty, *i);
+                    let fp = self.l.field(ty, *i).map(|(off, mty)| Place {
+                        base: Base::Deref(tl),
+                        offset: OBJECT_HEADER + off,
+                        ty: mty,
+                    });
+                    self.match_pat(*sub, fp, fty, fail);
+                }
+            }
             hir::PatKind::Fields { fields, .. } => {
                 let place = place.expect("values that are matched take space");
                 for (i, sub) in fields {

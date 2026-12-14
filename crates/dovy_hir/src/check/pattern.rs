@@ -674,6 +674,16 @@ impl BodyCk<'_> {
             }
             None => (def.name.clone(), def.fields.iter().map(|f| (f.name.clone(), f.ty)).collect(), true),
         };
+        // A class is taken apart by the fields its constructor's header
+        // declares, in their order (8.2).
+        let header: Option<Vec<usize>> = (variant.is_none() && def.kind == AdtKind::Class).then(|| {
+            let ctor = &self.cx.hir.funcs[def.ctor.0 as usize];
+            ctor.params.iter().filter_map(|p| def.fields.iter().position(|f| f.name == p.name)).collect()
+        });
+        let fields: Vec<(String, Ty)> = match &header {
+            Some(h) => h.iter().map(|&i| fields[i].clone()).collect(),
+            None => fields,
+        };
         let subst = self.cx.hir.adt_subst(ty);
         let fields: Vec<(String, Ty)> = fields.into_iter().map(|(n, t)| (n, self.cx.hir.subst(t, &subst))).collect();
         let mut out: Vec<(usize, PatId)> = Vec::new();
@@ -715,8 +725,19 @@ impl BodyCk<'_> {
                 }
             };
             let sub = self.pattern(&p, fields[index].1, binds);
+            let fname = fields[index].0.clone();
+            let index = match &header {
+                Some(h) => {
+                    // `_` does not read the field.
+                    if p.kind() != WILDCARD_PAT {
+                        self.check_vis(adt, &fname, f.text_range());
+                    }
+                    h[index]
+                }
+                None => index,
+            };
             if out.iter().any(|(i, _)| *i == index) {
-                self.error(f.text_range(), format!("`{}` is matched twice", fields[index].0));
+                self.error(f.text_range(), format!("`{fname}` is matched twice"));
                 continue;
             }
             out.push((index, sub));
@@ -758,11 +779,8 @@ impl BodyCk<'_> {
                         if self.cx.hir.adt_of(ty).map(|(a, _)| a) != Some(id) {
                             self.pattern_mismatch(ty, id, *range);
                             None
-                        } else if kind == AdtKind::Value {
+                        } else if matches!(kind, AdtKind::Value | AdtKind::Class) {
                             Some((id, None))
-                        } else if kind == AdtKind::Class {
-                            self.not_yet(*range, "taking a class apart in a pattern");
-                            None
                         } else {
                             self.error_help(*range, format!("`{name}` is an enum"), "match one of its variants");
                             None
