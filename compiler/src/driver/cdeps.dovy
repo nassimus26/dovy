@@ -10,7 +10,7 @@
 
 import os
 import fs
-import json.{JsonValue, JsonMember}
+import json.JsonValue
 
 internal const MACOS: Bool = Target.os() == "macos"
 
