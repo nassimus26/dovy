@@ -151,13 +151,31 @@ extend Collector {
     }
 }
 
+// The calls reflection answers on a type, `T.annotation<A>()`.
+internal const META_CALLS: List<String> = ["annotation", "implements"]
+
 // `comptime for`, `comptime if`, or a type parameter used as a value
 // (`T.fields`, `T.name`).
 fun reflects(tree: Tree, node: Int, params: List<String>): Bool {
     var at = node
     let end = tree.afters[node]
+    // `T` in a call `T.name(...)` other than a reflection call: a static
+    // function of a bound of `T` (chapter 5.2).
+    var skip: List<Int> = []
     while at < end {
         if not tree.isToken(at) {
+            if tree.kinds[at] == Kind.CALL_EXPR {
+                let field = tree.firstNode(at)
+                let base = if field >= 0 and tree.kinds[field] == Kind.FIELD_EXPR then tree.firstNode(field) else -1
+                let name = if base >= 0 then tree.child(field, Kind.NAME_REF) else -1
+                if base >= 0 and tree.kinds[base] == Kind.PATH_EXPR and name >= 0 and not META_CALLS.contains(tree.textOf(name)) {
+                    skip.add(base)
+                }
+            }
+            if skip.contains(at) {
+                at += 1
+                continue
+            }
             if tree.kinds[at] == Kind.COMPTIME_EXPR {
                 for c in tree.nodes(at) {
                     if tree.kinds[c] == Kind.FOR_STMT or tree.kinds[c] == Kind.IF_EXPR {

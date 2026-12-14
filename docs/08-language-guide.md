@@ -364,6 +364,66 @@ a shape of area 3
 9
 ```
 
+A trait may also require a `static fun`, called on the type rather than on a value: on the type itself, `Total.empty()`, or on a type parameter, `T.empty()`.
+
+```kotlin dovy
+trait Monoid {
+    static fun empty(): Self
+    fun combine(other: Self): Self
+}
+
+value Total(n: Int) : Monoid {
+    static fun empty() = Total(0)
+    fun combine(other: Total) = Total(n + other.n)
+}
+
+fun sum<T: Monoid>(items: List<T>): T {
+    var acc = T.empty()
+    for x in items {
+        acc = acc.combine(x)
+    }
+    return acc
+}
+
+fun main() {
+    print(sum([Total(2), Total(5)]).n)
+    print(sum<Total>([]).n)
+}
+```
+
+```text
+7
+0
+```
+
+A type can also implement a trait by handing it to a part it holds: `Drivable by engine` forwards every member of `Drivable` that the type does not write itself, and `override` replaces one.
+
+```kotlin dovy
+trait Drivable {
+    fun speed(): Int
+    fun status() = "moving at ${speed()}"
+}
+
+class Engine(var rpm: Int) : Drivable {
+    fun speed() = rpm / 40
+}
+
+class Car(engine: Engine, name: String) : Drivable by engine {
+    override fun status() = "$name: ${engine.status()}"
+}
+
+fun main() {
+    let car = Car(Engine(800), "red car")
+    print(car.speed())
+    print(car.status())
+}
+```
+
+```text
+20
+red car: moving at 20
+```
+
 ## Closures and collections
 
 Lambdas are written in braces, and a lambda that is the last argument goes after the call. `it` names a single parameter, a parameter can take a tuple apart (`{ (name, n) -> ... }`), a function's name alone is a function value (`prices.map(double)`, `names.forEach(print)`, `counts.map(f64)`), and a `fun` declared inside a body is a local function that sees the bindings around it.
