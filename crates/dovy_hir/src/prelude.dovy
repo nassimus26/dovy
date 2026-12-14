@@ -6013,17 +6013,18 @@ pub fun String.byteAt(index: Int): u8 = u8(__byte(index))
 
 /// The Levenshtein distance between this string and `other`: the fewest
 /// insertions, deletions and substitutions of characters that turn one into
-/// the other. When the shorter is ASCII and at most 64 bytes long it runs
-/// the bit-parallel algorithm of Myers and Hyyrö, 64 cells of the table per
-/// step; otherwise the two-row Wagner-Fischer algorithm, on characters.
+/// the other. When both are ASCII it runs the bit-parallel algorithm of
+/// Myers and Hyyrö, 64 cells of the table per step: one word for a shorter
+/// string of up to 64 bytes, a word per 64 bytes of it above that;
+/// otherwise the two-row Wagner-Fischer algorithm, on characters.
 pub fun String.editDistance(other: String): Int {
     let short = if byteCount <= other.byteCount { self } else { other }
     let long = if byteCount <= other.byteCount { other } else { self }
     if short.byteCount == 0 {
         return long.charCount()
     }
-    if short.byteCount <= 64 and __isAscii(short) and __isAscii(long) {
-        return __editDistanceBits(short, long)
+    if __isAscii(short) and __isAscii(long) {
+        return if short.byteCount <= 64 { __editDistanceBits(short, long) } else { __editDistanceBlocks(short, long) }
     }
     let a = short.chars().toList()
     let b = long.chars().toList()
@@ -6097,6 +6098,67 @@ fun __editDistanceBits(pattern: String, text: String): Int {
         mh = mh << 1
         pv = mh | ~(xv | ph)
         mv = ph & xv
+    }
+    return score
+}
+
+// The same over a pattern of any length, a word per 64 bytes of it
+// (Hyyrö 2003, as edlib computes it): for each byte of `text` the words
+// are updated from the first to the last, each passing the change of its
+// bottom cell's horizontal delta to the next, and `score` follows the
+// pattern's last cell.
+fun __editDistanceBlocks(pattern: String, text: String): Int {
+    let m = pattern.byteCount
+    let blocks = (m + 63) / 64
+    let zero: u64 = 0
+    let one: u64 = 1
+    let high = one << 63
+    var peq = List<u64>()
+    for _ in 0..<(128 * blocks) {
+        peq.add(zero)
+    }
+    for i in 0..<m {
+        let k = pattern.__byte(i) * blocks + i / 64
+        peq[k] = peq[k] | (one << u64(i % 64))
+    }
+    var pvs = List<u64>()
+    var mvs = List<u64>()
+    for _ in 0..<blocks {
+        pvs.add(~zero)
+        mvs.add(zero)
+    }
+    let last = one << u64((m - 1) % 64)
+    var score = m
+    for i in 0..<text.byteCount {
+        let row = text.__byte(i) * blocks
+        // The top row grows by one at each byte of the text.
+        var hin = 1
+        for b in 0..<blocks {
+            let pv = pvs[b]
+            let mv = mvs[b]
+            let neg = if hin < 0 { one } else { zero }
+            let pos = if hin > 0 { one } else { zero }
+            var eq = peq[row + b]
+            let xv = eq | mv
+            eq = eq | neg
+            let xh = ((eq & pv).wrappingAdd(pv) ^ pv) | eq
+            var ph = mv | ~(xh | pv)
+            var mh = pv & xh
+            let top = if b == blocks - 1 { last } else { high }
+            var hout = 0
+            if ph & top != 0 {
+                hout = 1
+            }
+            if mh & top != 0 {
+                hout = -1
+            }
+            ph = (ph << 1) | pos
+            mh = (mh << 1) | neg
+            pvs[b] = mh | ~(xv | ph)
+            mvs[b] = ph & xv
+            hin = hout
+        }
+        score += hin
     }
     return score
 }

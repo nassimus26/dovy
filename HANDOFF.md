@@ -175,7 +175,18 @@ that compares their dumps.
    Levenshtein 1.75 G cycles to 1.38 G on the Mac, C 0.99 G);
    `collections.Pool` with generational `Handle` (`run/collections_pool`);
    `@NoSuspend` in both checkers and `dovy check --effects NAME`
-   (`errors/no_suspend`). A Mk column (`main.mk`, Levenshtein only so far).
+   (`errors/no_suspend`); `editDistance` of ASCII strings above 64 bytes
+   bit-parallel a word per 64 bytes (`run/edit_distance_blocks`, 23x fewer
+   cycles at 1000 bytes). A Mk column in `compare.py` with `main.mk` for
+   Levenshtein, n-body and spectral norm (outputs checked, not timed);
+   `chart.py` and the site have Zig and Mk colours, and the site can switch
+   between machines (`deploy.sh` writes `data/machines.json` from the
+   newest `*-languages-<machine>.json` of each machine; Linux stays first).
+   **Full `compare.py` runs moved to the cloud** (owner, 14 Dec): never run
+   the whole comparison or any long benchmark on the Mac, it slows the
+   other lanes; a cloud thread does the full multi-language run and the
+   README, site and HISTORY figures. A quick single-program timing to check
+   a compiler fix is fine.
    Toolchains on the owner's Mac (M5 Pro): `source ~/.dovy-bench/env.sh`
    sets every `BENCH_*` variable (Homebrew clang, rustup rustc, Go, Zig,
    OpenJDK, Node, PHP, Python 3.15, .NET 11 in `~/.dovy-bench/dotnet`, Mk
@@ -184,8 +195,7 @@ that compares their dumps.
    binary, it needs LLVM 18 and has no release tag. On macOS `run/os_run`
    fails before and after this lane's changes (SIGPIPE writing to a child
    that does not read its input): a runtime bug for the platform lane.
-   Left, in order: the Mac `compare.py` run's figures in README, site and
-   HISTORY (see below if done); Mk programs for more benchmarks; `@NoAlloc`
+   Left, in order: Mk programs for more benchmarks (build and output only); `@NoAlloc`
    and `@NoFail` (need allocation and failure inference); error return
    traces; `@MustConsume`; wavefront SIMD kernels; SwissTable maps; `@Soa`;
    fix classes (diagnostics have no structured fixes or JSON output yet, so
