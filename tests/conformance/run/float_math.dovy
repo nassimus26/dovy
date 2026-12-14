@@ -46,4 +46,13 @@ fun main() {
     print((1.0 / 0.0).isInfinite)
     print((1.0 / 0.0).isFinite)
     print(1.0.isFinite)
+    halves()
+}
+
+fun halves() {
+    let h = f16(2.0)
+    print(h.exp())
+    print(h ** f16(3.0))
+    print(bf16(0.5).asin())
+    print((f16(0.0) / f16(0.0)).isNaN)
 }
