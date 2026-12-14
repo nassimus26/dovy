@@ -1,0 +1,198 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Fetching a Git package the lock file pins (chapter 12.4), as
+// `materialize` of crates/dovy_pkg/src/resolve.rs does: its commit is
+// fetched without history into the bare repository that caches `url`
+// (`~/.dovy/cache/git/<hash of the URL>`, the layout of the Rust
+// compiler's client), its files are checked against the lock file's
+// checksum, and kept in the cache under that checksum. This compiler
+// talks to the repository through the `git` program; resolving
+// requirements the lock file does not pin yet is left to `dovy fetch`.
+
+import fs
+import os
+import crypto
+
+fun hexOfBytes(b: Bytes): String {
+    let digits = "0123456789abcdef"
+    var out = StringBuilder()
+    var i = 0
+    while i < b.count {
+        let v = Int(b[i])
+        out.append(digits.__slice(v / 16, v / 16 + 1))
+        out.append(digits.__slice(v % 16, v % 16 + 1))
+        i += 1
+    }
+    return out.build()
+}
+
+// The SHA-256 of `bytes`, in lowercase hexadecimal (`hex_digest`).
+internal fun hexDigest(bytes: Bytes): String = hexOfBytes(crypto.sha256(bytes))
+
+// A package's file: its path relative to the package, with `/`.
+value PkgFile(path: String, bytes: Bytes)
+
+// The checksum of a package's files: SHA-256 over each path and its bytes
+// with line endings normalized, in path order (`checksum`).
+internal fun packageChecksum(files: List<PkgFile>): String {
+    let sorted = files.sortedWith { a, b -> comparePaths(a.path, b.path) }
+    var all: List<u8> = []
+    for f in sorted {
+        let p = f.path.bytes()
+        var i = 0
+        while i < p.count {
+            all.add(p[i])
+            i += 1
+        }
+        all.add(u8(0))
+        var prevCr = false
+        i = 0
+        while i < f.bytes.count {
+            let b = f.bytes[i]
+            if prevCr and Int(b) == 10 {
+                let _ = all.removeLast()
+            }
+            all.add(b)
+            prevCr = Int(b) == 13
+            i += 1
+        }
+        all.add(u8(0))
+    }
+    return "sha256:${hexDigest(Bytes.of(all))}"
+}
+
+// Every file under `dir`, relative to it, in path order.
+internal fun filesUnder(dir: String): Result<List<PkgFile>, String> {
+    var out: List<PkgFile> = []
+    walkFiles(dir, "", &out)?
+    return Ok(out.sortedWith { a, b -> comparePaths(a.path, b.path) })
+}
+
+fun walkFiles(base: String, rel: String, out: inout List<PkgFile>): Result<Unit, String> {
+    let at = if rel == "" then base else joinPath(base, rel)
+    let names = match fs.list(at) {
+        Ok(n) -> n
+        Err(e) -> return Err("cannot read $at: ${e.message}")
+    }
+    for name in names {
+        let r = if rel == "" then name else "$rel/$name"
+        let p = joinPath(base, r)
+        if fs.isDirectory(p) {
+            walkFiles(base, r, &out)?
+        } else {
+            let bytes = match fs.readBytes(p) {
+                Ok(b) -> b
+                Err(e) -> return Err("cannot read $p: ${e.message}")
+            }
+            out.add(PkgFile(r, bytes))
+        }
+    }
+    return Ok(Unit)
+}
+
+// Remove `path` and everything under it.
+internal fun removeTree(path: String) {
+    if fs.isDirectory(path) {
+        for name in fs.list(path).ok() ?? [] {
+            removeTree(joinPath(path, name))
+        }
+        let _ = fs.removeDir(path)
+    } else if fs.exists(path) {
+        let _ = fs.remove(path)
+    }
+}
+
+// Run `git` with `args`; its output, or why it failed.
+fun git(args: List<String>, what: String): Result<String, String> {
+    let out = match os.run("git", args) {
+        Ok(o) -> o
+        Err(e) -> return Err("$what needs `git`, which could not be run (${e.message}); install Git, or run `dovy fetch`")
+    }
+    if not out.success {
+        return Err("$what: ${out.stderr.trim()}")
+    }
+    return Ok(out.stdout)
+}
+
+// The bare repository that caches fetched objects of `url`.
+internal fun cacheRepo(url: String, cache: String): Result<String, String> {
+    let dir = joinPath(joinPath(cache, "git"), hexDigest(url.bytes()).__slice(0, 24))
+    if not isFile(joinPath(dir, "HEAD")) {
+        match fs.createDir(dir, parents = true) {
+            Err(e) -> return Err("cannot create the cache: ${e.message}")
+            else -> {}
+        }
+        git(["init", "--bare", "-q", dir], "cannot create the cache")?
+    }
+    return Ok(dir)
+}
+
+// The source of the package `l` pins, from `url` (its directory `dir` in
+// the repository), fetched into the cache when it is not there: the
+// directory that holds it.
+internal fun fetchPinned(url: String, l: Locked, cache: String): Result<String, String> {
+    let commit = l.commit ?? return Err("dovy.lock pins `${l.name}` without a commit; run `dovy update ${l.name}`")
+    let tag = l.tag
+    let refname = if tag != null then "refs/tags/$tag" else commit
+    let repo = cacheRepo(url, cache)?
+    let gitDir = "--git-dir=$repo"
+    let what = "fetching ${tag ?? commit} of $url"
+    let have = os.run("git", [gitDir, "cat-file", "-e", "$commit^{commit}"]).ok()
+    if have == null or not have.success {
+        let spec = if tag != null then "+$refname:$refname" else commit
+        git([gitDir, "fetch", "-q", "--depth", "1", url, spec], "cannot fetch $refname from $url")?
+        if tag != null {
+            let got = (git([gitDir, "rev-parse", "$refname^{commit}"], "cannot read $refname")?).trim()
+            if got != commit {
+                return Err("the tag $tag of $url moved: it pointed to commit $commit when the lock file was written, and now points to $got; if that is expected, run `dovy update`")
+            }
+        }
+    }
+    // The commit's files under `dir`, through an archive.
+    let stamp = "${os.env("PPID") ?? ""}${hexDigest("$url $commit".bytes()).__slice(0, 12)}"
+    let tmp = joinPath(joinPath(cache, "src"), "fetch-$stamp")
+    removeTree(tmp)
+    match fs.createDir(tmp, parents = true) {
+        Err(e) -> return Err("cannot write the cache: ${e.message}")
+        else -> {}
+    }
+    let tar = "$tmp.tar"
+    let treeish = if l.dir == "" then commit else "$commit:${l.dir}"
+    match git([gitDir, "archive", "--format=tar", "-o", tar, treeish], what) {
+        Err(e) -> {
+            removeTree(tmp)
+            return Err(if l.dir != "" then "commit $commit of $url has no directory ${l.dir}" else e)
+        }
+        else -> {}
+    }
+    let untar = os.run("tar", ["-xf", tar, "-C", tmp]).ok()
+    let _ = fs.remove(tar)
+    if untar == null or not untar.success {
+        removeTree(tmp)
+        return Err("cannot unpack ${tag ?? commit} of $url: ${if untar != null then untar.stderr.trim() else "`tar` could not be run"}")
+    }
+    let files = filesUnder(tmp)?
+    let sum = packageChecksum(files)
+    let expect = l.checksum
+    if expect != null and expect != sum {
+        removeTree(tmp)
+        return Err("the source of $url at commit $commit does not match the lock file's checksum ($expect, found $sum)")
+    }
+    let dest = srcDir(cache, sum)
+    if isFile(joinPath(dest, "dovy.toml")) {
+        removeTree(tmp)
+        return Ok(dest)
+    }
+    match fs.rename(tmp, dest) {
+        Ok(_) -> return Ok(dest)
+        Err(e) -> {
+            removeTree(tmp)
+            // Another build extracted it first.
+            if isFile(joinPath(dest, "dovy.toml")) {
+                return Ok(dest)
+            }
+            return Err("cannot write the cache: ${e.message}")
+        }
+    }
+}

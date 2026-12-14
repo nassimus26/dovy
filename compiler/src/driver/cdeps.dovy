@@ -1,0 +1,363 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `[c-dependencies]` (chapter 12.11): each entry read as
+// crates/dovy_pkg/src/manifest.rs `parse_c_dep` reads it, and the
+// installed libraries found as crates/dovy_cli/src/cimport.rs
+// `system_libs` finds them, through pkg-config or by their name.
+// Libraries that `dovy` builds itself (vcpkg, Conan, Git, archives) are
+// refused here: the compiler written in Rust builds them.
+
+import os
+import fs
+import json.{JsonValue, JsonMember}
+
+internal const MACOS: Bool = Target.os() == "macos"
+
+internal const LINUX: Bool = Target.os() == "linux"
+
+// One entry of `[c-dependencies]`.
+internal class CDep(pub key: String, pub kind: String) {
+    // The library's name for `system`, the port for `vcpkg`, the
+    // reference for `conan`, the URL for `git` and `url`.
+    pub var lib: String = ""
+    pub var header: String? = null
+    pub var version: String? = null
+    pub var install: List<(String, String)> = []
+}
+
+fun isHexDigit(b: Int): Bool = isAsciiDigit(b) or (b >= 97 and b <= 102) or (b >= 65 and b <= 70)
+
+// One entry of `[c-dependencies]` (`parse_c_dep`).
+internal fun parseCDep(key: String, value: JsonValue): Result<CDep, String> {
+    let ctx = "C dependency `$key`"
+    let t = tableOf(value) ?? return Err("$ctx: write it as a table, like `$key = { system = \"$key\", header = \"$key.h\" }`")
+    let allowed = ["system", "vcpkg", "conan", "git", "build", "tag", "branch", "rev", "version", "header", "install", "targets", "options", "libs", "features", "url", "sha256"]
+    for m in sortedMembers(t) {
+        if not allowed.contains(m.key) {
+            return Err("$ctx: unknown key `${m.key}`")
+        }
+    }
+    var sources: List<String> = []
+    for k in ["system", "vcpkg", "conan", "git", "url"] {
+        if hasKey(t, k) {
+            sources.add(k)
+        }
+    }
+    if sources.count == 0 {
+        return Err("$ctx: say where it comes from: `system`, `vcpkg`, `conan`, `git` or `url`")
+    }
+    if sources.count > 1 {
+        return Err("$ctx: give `${sources[0]}` or `${sources[1]}`, not both")
+    }
+    let kind = sources[0]
+    let d = CDep(key, kind)
+    if kind == "system" or kind == "vcpkg" {
+        d.lib = strField(t, kind, ctx)? ?? ""
+    } else if kind == "url" {
+        let url = strField(t, "url", ctx)? ?? ""
+        if not url.startsWith("https://") and not url.startsWith("file://") {
+            return Err("$ctx: an archive is fetched over `https://`")
+        }
+        let sha = strField(t, "sha256", ctx)?
+        if sha != null {
+            var s = sha
+            while s.startsWith("sha256:") {
+                s = s.__slice(7, s.byteCount)
+            }
+            var ok = s.byteCount == 64
+            var i = 0
+            while ok and i < s.byteCount {
+                ok = isHexDigit(s.__byte(i))
+                i += 1
+            }
+            if not ok {
+                return Err("$ctx: `sha256` is 64 hexadecimal digits")
+            }
+        }
+        d.lib = url
+    } else if kind == "conan" {
+        let r = strField(t, "conan", ctx)? ?? ""
+        if not r.contains("/") {
+            return Err("$ctx: a Conan reference names its version: `$r/1.2.3`")
+        }
+        d.lib = r
+    } else {
+        let url = match normalizeUrl(strField(t, "git", ctx)? ?? "") {
+            Ok(u) -> u.0
+            Err(e) -> return Err("$ctx: $e")
+        }
+        var picks: List<String> = []
+        for k in ["tag", "branch", "rev"] {
+            if hasKey(t, k) {
+                picks.add(k)
+            }
+        }
+        if picks.count > 1 {
+            return Err("$ctx: give one of `tag`, `branch` and `rev`")
+        }
+        for k in picks {
+            let _ = strField(t, k, ctx)?
+        }
+        d.lib = url
+    }
+    if kind != "git" {
+        for k in ["tag", "branch", "rev"] {
+            if hasKey(t, k) {
+                return Err("$ctx: `$k` is for a library built from a Git repository")
+            }
+        }
+    }
+    if kind != "git" and kind != "url" and hasKey(t, "build") {
+        return Err("$ctx: `build` is for a library built from a Git repository or an archive")
+    }
+    if kind != "url" and hasKey(t, "sha256") {
+        return Err("$ctx: `sha256` is for an archive given by `url`")
+    }
+    let build = strField(t, "build", ctx)?
+    if build != null and not ["cmake", "meson", "make", "configure"].contains(build) {
+        return Err("$ctx: `build` is `cmake`, `meson`, `make` or `configure`, not `$build`")
+    }
+    let options = memberOf(t, "options")
+    if options != null {
+        let o = tableOf(options) ?? return Err("$ctx: `options` must be a table like `{ BUILD_TESTING = false }`")
+        for m in sortedMembers(o) {
+            let fine = match m.value {
+                JsonValue.Str(s) -> true
+                JsonValue.Bool(b) -> true
+                JsonValue.Integer(n) -> true
+                else -> false
+            }
+            if not fine {
+                return Err("$ctx: `options.${m.key}` must be a string, a number or a boolean")
+            }
+        }
+    }
+    let features = memberOf(t, "features")
+    if features != null {
+        if kind != "vcpkg" {
+            return Err("$ctx: `features` are a vcpkg port's")
+        }
+        stringList(features, ctx, "features")?
+    }
+    let libs = memberOf(t, "libs")
+    if libs != null {
+        stringList(libs, ctx, "libs")?
+    }
+    let install = memberOf(t, "install")
+    if install != null {
+        let i = tableOf(install) ?? return Err("$ctx: `install` must be a table like `{ brew = \"...\", apt = \"...\" }`")
+        for m in sortedMembers(i) {
+            let s = stringOf(m.value) ?? return Err("$ctx: `install.${m.key}` must be a string")
+            d.install.add((m.key, s))
+        }
+    }
+    d.header = strField(t, "header", ctx)?
+    d.version = strField(t, "version", ctx)?
+    return Ok(d)
+}
+
+fun stringList(v: JsonValue, ctx: String, key: String): Result<Unit, String> {
+    match v {
+        JsonValue.Array(items) -> {
+            for item in items {
+                if stringOf(item) == null {
+                    return Err("$ctx: `$key` lists names as strings")
+                }
+            }
+            return Ok(Unit)
+        }
+        else -> return Err("$ctx: `$key` must be a list like `[\"zstd\"]`")
+    }
+}
+
+// What the C libraries of a project add to the compiler and the linker.
+internal class CLibs {
+    // `-I` and `-D` flags for clang.
+    pub var cflags: List<String> = []
+    // `-L` and `-l` flags for the linker.
+    pub var link: List<String> = []
+    // Libraries that pkg-config did not find: their header (or "") and
+    // what to say when clang or the linker cannot find them.
+    pub var unverified: List<(String, String)> = []
+
+    // Why the header, or with "" any library, may be missing.
+    pub fun hints(header: String): String {
+        var out = StringBuilder()
+        for u in unverified {
+            if header == "" or u.0 == header {
+                out.append("\nhelp: ${u.1}")
+            }
+        }
+        return out.build()
+    }
+}
+
+// The C libraries of every package's `[c-dependencies]` (`c_libraries`):
+// the installed ones, found.
+internal fun cLibraries(deps: List<CDep>): Result<CLibs, String> {
+    for d in deps {
+        if d.kind != "system" {
+            return Err("C dependency `${d.key}`: libraries built from source (`${d.kind}`) are not built by this compiler yet; build the project with the compiler written in Rust")
+        }
+    }
+    return systemLibs(deps)
+}
+
+internal fun systemLibs(deps: List<CDep>): Result<CLibs, String> {
+    let out = CLibs()
+    for d in deps {
+        if d.kind != "system" {
+            continue
+        }
+        let lib = d.lib
+        let found = pkgConfig(lib, d.version)
+        if found.state == PKG_FOUND {
+            for f in found.cflags {
+                out.cflags.add(f)
+            }
+            for l in found.libs {
+                out.link.add(l)
+            }
+        } else if found.state == PKG_OLD {
+            return Err("C dependency `${d.key}`: `$lib` ${found.version} is installed, but `${d.version ?? ""}` is required${installHint(d)}")
+        } else if WINDOWS and windowsSdk(lib) != null {
+            // Windows ships it in its SDK, under its own name.
+            out.link.add("-l${windowsSdk(lib) ?? lib}")
+        } else {
+            // Not in pkg-config: a library the linker finds by name, with
+            // Homebrew's prefix when it has one.
+            let prefix = brewPrefix(d)
+            if prefix != null {
+                out.cflags.add("-I${joinPath(prefix, "include")}")
+                out.link.add("-L${joinPath(prefix, "lib")}")
+            }
+            out.link.add("-l${if lib.startsWith("lib") then lib.__slice(3, lib.byteCount) else lib}")
+            out.unverified.add((d.header ?? "", "the C library `$lib` of `${d.key}` may not be installed${installHint(d)}"))
+        }
+    }
+    return Ok(out)
+}
+
+fun windowsSdk(lib: String): String? {
+    let name = if lib.startsWith("lib") then lib.__slice(3, lib.byteCount) else lib
+    return if name == "sqlite3" then "winsqlite3" else null
+}
+
+// How to install a missing library on this machine, from `install`.
+internal fun installHint(d: CDep): String {
+    let managers = if MACOS then ["brew", "port"] else if WINDOWS then ["winget", "choco", "scoop"] else ["apt", "dnf", "pacman", "zypper", "apk"]
+    for m in managers {
+        var pkg: String? = null
+        for i in d.install {
+            if pkg == null and i.0 == m {
+                pkg = i.1
+            }
+        }
+        let p = pkg ?? continue
+        if not MACOS and not WINDOWS and not onPath(m) {
+            continue
+        }
+        let cmd = match m {
+            "brew" -> "brew install $p"
+            "port" -> "sudo port install $p"
+            "apt" -> "sudo apt install $p"
+            "dnf" -> "sudo dnf install $p"
+            "pacman" -> "sudo pacman -S $p"
+            "zypper" -> "sudo zypper install $p"
+            "apk" -> "sudo apk add $p"
+            "winget" -> "winget install $p"
+            "choco" -> "choco install $p"
+            else -> "scoop install $p"
+        }
+        return "; install it with `$cmd`"
+    }
+    return ""
+}
+
+fun onPath(program: String): Bool {
+    let path = os.env("PATH") ?? return false
+    for dir in path.split(if WINDOWS then ";" else ":") {
+        let p = joinPath(dir, program)
+        if fs.exists(p) and not fs.isDirectory(p) {
+            return true
+        }
+    }
+    return false
+}
+
+const PKG_FOUND: Int = 0
+const PKG_OLD: Int = 1
+const PKG_MISSING: Int = 2
+
+value PkgConfig(state: Int, cflags: List<String>, libs: List<String>, version: String)
+
+fun pkgRun(args: List<String>): os.Output? = os.run("pkg-config", args).ok()
+
+fun pkgConfig(lib: String, version: String?): PkgConfig {
+    let missing = PkgConfig(PKG_MISSING, [], [], "")
+    let exists = pkgRun(["--exists", lib]) ?? return missing
+    if not exists.success {
+        return missing
+    }
+    if version != null {
+        let req = version.trim()
+        var flag = "--atleast-version"
+        var v = req
+        if req.startsWith(">=") {
+            v = req.__slice(2, req.byteCount)
+        } else if req.startsWith("^") {
+            v = req.__slice(1, req.byteCount)
+        } else if req.startsWith("=") {
+            flag = "--exact-version"
+            v = req.__slice(1, req.byteCount)
+        }
+        let ran = pkgRun(["$flag=${v.trim()}", lib])
+        let ok = ran != null and ran.success
+        if not ok {
+            let mv = pkgRun(["--modversion", lib])
+            return PkgConfig(PKG_OLD, [], [], if mv != null then mv.stdout.trim() else "")
+        }
+    }
+    return PkgConfig(PKG_FOUND, pkgWords("--cflags", lib), pkgWords("--libs", lib), "")
+}
+
+fun pkgWords(flag: String, lib: String): List<String> {
+    let o = pkgRun([flag, lib]) ?? return []
+    return spaceWords(o.stdout)
+}
+
+fun brewPrefix(d: CDep): String? {
+    if not MACOS {
+        return null
+    }
+    var formula: String? = null
+    for i in d.install {
+        if formula == null and i.0 == "brew" {
+            formula = i.1
+        }
+    }
+    let f = formula ?? return null
+    let out = os.run("brew", ["--prefix", f]).ok() ?? return null
+    let prefix = out.stdout.trim()
+    return if out.success and fs.isDirectory(prefix) then prefix else null
+}
+
+// The words of `s` between whitespace.
+internal fun spaceWords(s: String): List<String> {
+    var words: List<String> = []
+    var i = 0
+    while i < s.byteCount {
+        while i < s.byteCount and isSpaceByte(s.__byte(i)) {
+            i += 1
+        }
+        let start = i
+        while i < s.byteCount and not isSpaceByte(s.__byte(i)) {
+            i += 1
+        }
+        if i > start {
+            words.add(s.__slice(start, i))
+        }
+    }
+    return words
+}
