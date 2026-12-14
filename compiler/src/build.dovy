@@ -24,12 +24,16 @@
 // The program is checked first, and its warnings and errors are printed
 // as `dovy` prints them (driver/diag.dovy).
 //
-// Not yet: C libraries built from source and Python,
+// A program using Python links the interpreter (`python3-config`, or the
+// one `[python] version` pins), and a release build ships its packages
+// and pinned interpreter beside the executable (driver/pyenv.dovy).
+//
+// Not yet: C libraries built from source, Python extension modules,
 // profiles, `--explain`, and Windows outside a Visual Studio developer
 // prompt.
 
 import codegen.{buildObject, buildParts, buildQuick, dotFeatures, emitIr, emitPart, mixedFunctions, releaseParts, BuildOptions, SplitPart}
-import driver.{loadUnit, unitLayout, BuildUnit}
+import driver.{loadUnit, unitLayout, pythonLinkLibs, shipPython, BuildUnit}
 import fs
 import lower.{checkUnitProgram, Checked}
 import driver.{render, renderWarning, colored, Diagnostic}
@@ -218,6 +222,10 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     for l in unit.cLibs.link {
         libs.add(l)
     }
+    // The Python interpreter, when the program uses it (chapter 15.3).
+    for l in pythonLinkLibs(unit)? {
+        libs.add(l)
+    }
     for f in unit.files {
         texts.add(f.text)
         // `tensor` calls the C math library, separate from libc on Linux.
@@ -323,6 +331,9 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         }
         let linked = link(paths, runtime, request.output, triple, libs)
         times.mark("link")
+        if linked.ok() != null {
+            shipPython(unit, request.output)?
+        }
         if os.env("DOVY_KEEP_LLVM") == null {
             for path in paths {
                 let _ = fs.remove(path)
@@ -342,6 +353,9 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     }
     let linked = link([objectPath], runtime, request.output, triple, libs)
     times.mark("link")
+    if linked.ok() != null {
+        shipPython(unit, request.output)?
+    }
     if os.env("DOVY_KEEP_LLVM") == null {
         let _ = fs.remove(objectPath)
     }

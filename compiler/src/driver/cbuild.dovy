@@ -14,24 +14,10 @@
 
 import os
 import fs
-import crypto
-import json.{JsonValue}
-import toml
 
 // Changing how libraries are built makes every cached build stale; the
 // version is the toolchain's (`CARGO_PKG_VERSION` of the Rust compiler).
 const BUILDER: String = "dovy-cbuild 1 0.1.1"
-
-// A foreign artifact of the lock file (`lock::Foreign`), as far as C
-// libraries built from Git or archives use it.
-internal class Foreign(pub kind: String, pub name: String, pub source: String) {
-    pub var version: String? = null
-    pub var tag: String? = null
-    pub var branch: String? = null
-    pub var commit: String? = null
-    pub var baseline: String? = null
-    pub var sha256: String? = null
-}
 
 // What building the C libraries gave (`Built`).
 internal class BuiltLibs {
@@ -47,68 +33,6 @@ internal fun prepended(first: List<String>, rest: List<String>): List<String> {
         out.add(x)
     }
     return out
-}
-
-// The `[[foreign]]` entries of a lock file (`parse_foreign`).
-internal fun parseForeign(text: String): Result<List<Foreign>, String> {
-    let tree = match toml.parse(text) {
-        Ok(t)  -> t
-        Err(e) -> return Err("dovy.lock is not valid TOML: ${e.message}")
-    }
-    let top = tableOf(tree) ?? return Ok([])
-    let list = memberOf(top, "foreign") ?? return Ok([])
-    let items = match list {
-        JsonValue.Array(items) -> items
-        else                   -> return Err("dovy.lock: `foreign` must be a list of tables")
-    }
-    var out: List<Foreign> = []
-    for item in items {
-        let t = tableOf(item) ?? return Err("dovy.lock: each foreign artifact is a table")
-        let kind =
-            stringOf(memberOf(t, "kind")) ?? return Err("dovy.lock: a foreign artifact has no kind")
-        let name =
-            stringOf(memberOf(t, "name")) ?? return Err("dovy.lock: a foreign artifact has no name")
-        let source = stringOf(memberOf(t, "source")) ?? return Err(
-            "dovy.lock: a foreign artifact has no source",
-        )
-        let f = Foreign(kind, name, source)
-        f.version = stringOf(memberOf(t, "version"))
-        f.tag = stringOf(memberOf(t, "tag"))
-        f.branch = stringOf(memberOf(t, "branch"))
-        f.commit = stringOf(memberOf(t, "commit"))
-        f.baseline = stringOf(memberOf(t, "baseline"))
-        f.sha256 = stringOf(memberOf(t, "sha256"))
-        out.add(f)
-    }
-    return Ok(out)
-}
-
-// The C libraries' entries as `lock::write_all` writes them, sorted.
-internal fun writeForeign(entries: List<Foreign>): String {
-    let sorted = entries.sortedWith { a, b ->
-        var c = compareBytes(a.kind, b.kind)
-        if c == 0 {
-            c = compareBytes(a.name, b.name)
-        }
-        if c == 0 {
-            c = compareBytes(a.source, b.source)
-        }
-        c
-    }
-    var out = StringBuilder()
-    for f in sorted {
-        out.append("\n[[foreign]]\n")
-        field(out, "kind", f.kind)
-        field(out, "name", f.name)
-        field(out, "source", f.source)
-        field(out, "version", f.version)
-        field(out, "tag", f.tag)
-        field(out, "branch", f.branch)
-        field(out, "commit", f.commit)
-        field(out, "baseline", f.baseline)
-        field(out, "sha256", f.sha256)
-    }
-    return out.build()
 }
 
 // The `[[foreign]]` entries of `text` that are not C libraries, as
@@ -141,7 +65,7 @@ internal fun buildCLibs(deps: List<CDep>, locked: List<Foreign>): Result<BuiltLi
             let url = d.lib
             let source = "archive+$url"
             let old = findLocked(locked, d.key, source)
-            let fetched = match fetchArchive(url, cache) {
+            let fetched = match fetchArchive(url, cache, false) {
                 Ok(f)  -> f
                 Err(e) -> return Err("C dependency `${d.key}`: $e")
             }
@@ -274,109 +198,6 @@ fun checkoutInto(url: String, commit: String, cache: String, dest: String): Resu
     }
     unpackInto(url, commit, "", cache, dest)?
     return Ok(Unit)
-}
-
-// The bytes of an archive, kept in the cache by URL and reused: the file
-// that holds them, and their SHA-256 as `sha256:<hex>` (`archive::fetch`).
-fun fetchArchive(url: String, cache: String): Result<(String, String), String> {
-    if not url.startsWith("https://") and not url.startsWith("file://") {
-        return Err("`$url` is not fetched: archives come over `https://`")
-    }
-    let dir = joinPath(cache, "archives")
-    let path = joinPath(dir, hexDigest(url.bytes()).__slice(0, 32))
-    if isFile(path) {
-        let b = match fs.readBytes(path) {
-            Ok(b)  -> b
-            Err(e) -> return Err("cannot read $path: ${e.message}")
-        }
-        return Ok((path, "sha256:${hexDigest(b)}"))
-    }
-    match fs.createDir(dir, parents = true) {
-        Err(e) -> return Err("cannot write the cache: ${e.message}")
-        else   -> {}
-    }
-    let tmp = "$path.tmp${os.env("PPID") ?? "0"}"
-    if url.startsWith("file://") {
-        let local = url.__slice(7, url.byteCount)
-        let b = match fs.readBytes(local) {
-            Ok(b)  -> b
-            Err(e) -> return Err("cannot read $local: ${e.message}")
-        }
-        match fs.writeBytes(tmp, b) {
-            Err(e) -> return Err("cannot write the cache: ${e.message}")
-            else   -> {}
-        }
-    } else {
-        // The Rust compiler has an HTTP client built in; this one runs curl.
-        let got = match os.run("curl", ["-fsSL", "--max-filesize", "4294967296", "-o", tmp, url]) {
-            Ok(o)  -> o
-            Err(e) -> return Err("cannot download $url: `curl` could not be run (${e.message})")
-        }
-        if not got.success {
-            let _ = fs.remove(tmp)
-            return Err("cannot download $url: ${got.stderr.trim()}")
-        }
-    }
-    match fs.rename(tmp, path) {
-        Err(e) -> return Err("cannot write the cache: ${e.message}")
-        else   -> {}
-    }
-    let b = match fs.readBytes(path) {
-        Ok(b)  -> b
-        Err(e) -> return Err("cannot read $path: ${e.message}")
-    }
-    return Ok((path, "sha256:${hexDigest(b)}"))
-}
-
-// Unpack the tar archive at `file`, gzipped when `url` says so, into
-// `dest`, leaving out a single directory at the top (`archive::unpack`).
-fun unpackArchive(url: String, file: String, dest: String): Result<Unit, String> {
-    let last = url.split("/").last ?? url
-    let name = last.split("?").first ?? ""
-    if not name.endsWith(".tar.gz") and not name.endsWith(".tgz") and not name.endsWith(".tar") {
-        return Err("`$name` is not an archive `dovy` unpacks: `.tar.gz`, `.tgz` or `.tar`")
-    }
-    let tmp = "$dest.unpack"
-    removeTree(tmp)
-    match fs.createDir(tmp, parents = true) {
-        Err(e) -> return Err("cannot create $tmp: ${e.message}")
-        else   -> {}
-    }
-    let flags = if name.endsWith(".tar") then "-xf" else "-xzf"
-    let untar = match os.run("tar", [flags, file, "-C", tmp]) {
-        Ok(o)  -> o
-        Err(e) -> return Err("cannot read $name: `tar` could not be run (${e.message})")
-    }
-    if not untar.success {
-        removeTree(tmp)
-        return Err("cannot read $name: ${untar.stderr.trim()}")
-    }
-    // AppleDouble files (`._name`) and a `__MACOSX` folder are not part
-    // of the source.
-    dropAppleDouble(tmp)
-    removeTree(joinPath(tmp, "__MACOSX"))
-    let tops = fs.list(tmp).ok() ?? []
-    var from = tmp
-    if tops.count == 1 and fs.isDirectory(joinPath(tmp, tops[0])) and (fs.list(joinPath(tmp, tops[0])).ok() ?? []).count > 0 {
-        from = joinPath(tmp, tops[0])
-    }
-    match fs.rename(from, dest) {
-        Err(e) -> return Err("cannot write $dest: ${e.message}")
-        else   -> {}
-    }
-    removeTree(tmp)
-    return Ok(Unit)
-}
-
-fun dropAppleDouble(dir: String) {
-    for name in fs.list(dir).ok() ?? [] {
-        let p = joinPath(dir, name)
-        if name.startsWith("._") {
-            removeTree(p)
-        } else if fs.isDirectory(p) {
-            dropAppleDouble(p)
-        }
-    }
 }
 
 // `s` as Rust's `{:?}` writes a string.
