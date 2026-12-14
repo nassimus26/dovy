@@ -176,6 +176,7 @@ Err(BadPort(text=http))
 - `return` inside a lambda returns from the lambda, not from the enclosing function.
 - A lambda shares a captured `var` with its scope, but an `async` block cannot capture a `var`: copy it into a `let`.
 - A `fun` inside a body is a local function: typed parameters (no defaults, `inout`, lazy or variadic), it captures like a lambda, and it cannot call itself (put a recursive helper at the top level). A top-level function's name alone is its function value: `xs.map(double)`, and so are `print` and the conversions where the parameter type is known: `xs.forEach(print)`, `xs.map(f64)`.
+- `1..5`, `0..<n`, `2..` are `Range<Int>` values too: `for i in r`, `x in r`, `(0..<100).step(10)`, `r.toList()`; `'a'..'z'` iterates characters.
 - `type Headers = Map<String, List<String>>` (and `type Pair<T> = (T, T)`) names a type; `Headers()` makes one. For a distinct type use a one-field `value`.
 - `x ??= v` sets `x` only when it is null; `cache[key] ??= compute(key)` adds an absent map key.
 - `==` compares a `T?` with a `T` directly (`name == "Ada"` is false when `name` is null).
@@ -415,6 +416,23 @@ pass
 0,0
 1,0
 1,1
+```
+
+A range is also a value, `Range<Int>` or `Range<Char>`, to keep, pass and step through:
+
+```kotlin dovy
+fun main() {
+    let hours = 9..<17
+    print("$hours ${12 in hours} ${hours.size()}")
+    print((0..<100).step(25).toList())
+    print(('a'..'e').toList())
+}
+```
+
+```text
+9..<17 true 8
+[0, 25, 50, 75]
+[a, b, c, d, e]
 ```
 
 ## Classes, values and enums
@@ -2735,6 +2753,8 @@ x in 1..10
 ```
 
 A range is a value of type `Range<T>`. It is iterable when `T` is an integer or a `Char` and it has a lower bound. Open-ended ranges are used for slicing and in patterns, where the arms `..<0`, `0` and `1..` cover every `Int`. In a pattern, each bound is a literal or the name of a `const` ([8.2](https://dovy.cc/spec/08-control-flow.md#82-match)).
+
+`Range<T>` is a prelude `value` with `lower: T?`, `upper: T?` and `inclusive: Bool`, a bound left out being null; it shows as written (`1..5`, `0..<n`, `2..`, `..`). On integers and characters it has `contains`, `iterator()` (so `for x in r` works on a range held in a variable) and `toList()`; on integers also `step(n)`, which iterates every `n`-th value from the lower bound, `size()` and `isEmpty()`. Iterating a range without a lower bound fails. `..` alone has no type of its own, so it needs one written where it is used as a value: `let all: Range<Int> = ..`. In `for`, `in`, slicing and patterns, a range written out is compiled to comparisons and a counting loop, with no `Range` made. Status: implemented (`run/range_values.dovy`, `errors/range_values.dovy`).
 
 ## 7.9 Membership
 

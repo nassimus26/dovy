@@ -62,7 +62,9 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
     if let Some(a) = decl.children().find(|n| n.kind() == ANNOTATION) {
         cx.not_yet(file, a.text_range(), "an annotation on an annotation declaration");
     }
-    if !crate::collect::declare(cx, file, &name, range) {
+    // Annotations have names of their own, kept as `@Name`: an annotation
+    // and a type may share a name (`@Range` and `Range`).
+    if !crate::collect::declare(cx, file, &format!("@{name}"), range) {
         return;
     }
     let mut params: Vec<AnnParam> = Vec::new();
@@ -131,7 +133,7 @@ pub(crate) fn declare(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
         targets,
         builtin,
     });
-    cx.insert_item(file, name, Item::Annotation(id));
+    cx.insert_item(file, format!("@{name}"), Item::Annotation(id));
     if let Some(body) = decl.children().find(|n| n.kind() == BODY) {
         crate::wrap::read_apply(cx, file, id, decl, &body);
     }
@@ -186,10 +188,14 @@ fn read_use(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, targe
         .unwrap_or_default();
     let last = names.last()?;
     let name = last.text().to_string();
+    let key = format!("@{name}");
     let found = match names.len() {
-        1 => cx.item(file, &name, last.text_range()),
+        1 => cx.item(file, &key, last.text_range()).or_else(|| cx.lookup(file, &name)),
         2 => match cx.pkgs.alias(file, &names[0].text().to_string()) {
-            Some(pkg) => cx.qualified_item(file, pkg, &name, last.text_range()),
+            Some(pkg) => match cx.pkgs.exported(pkg, &key) {
+                Some(item) => Some(item),
+                None => cx.qualified_item(file, pkg, &name, last.text_range()),
+            },
             None => {
                 let pkg = names[0].text().to_string();
                 cx.error(file, names[0].text_range(), format!("no package `{pkg}` is imported here"), None);

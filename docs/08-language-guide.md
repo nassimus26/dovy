@@ -165,6 +165,23 @@ pass
 1,1
 ```
 
+A range is also a value, `Range<Int>` or `Range<Char>`, to keep, pass and step through:
+
+```kotlin dovy
+fun main() {
+    let hours = 9..<17
+    print("$hours ${12 in hours} ${hours.size()}")
+    print((0..<100).step(25).toList())
+    print(('a'..'e').toList())
+}
+```
+
+```text
+9..<17 true 8
+[0, 25, 50, 75]
+[a, b, c, d, e]
+```
+
 ## Classes, values and enums
 
 A `value` is copied like a number and compared by its fields. A `class` is shared by reference. An `enum` lists cases, which can carry data, and `match` must cover every case.

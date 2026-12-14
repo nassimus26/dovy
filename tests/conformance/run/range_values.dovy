@@ -1,0 +1,31 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Ranges as values (7.8): `a..b`, `a..<b`, `a..`, `..<b`, `..b` and `..`
+// make a `Range<T>`, which shows as written, holds what lies between its
+// bounds, and is iterated from its lower bound when it holds integers or
+// characters.
+
+fun evens(r: Range<Int>): List<Int> = r.step(2).toList()
+
+fun main() {
+    let r = 1..5
+    print(r)
+    for i in r {
+        print(i)
+    }
+    print(evens(0..<10))
+    print((0..<100).step(25).toList())
+    print("${3 in r} ${7 in r} ${(1..<5).size()} ${(5..<5).isEmpty()}")
+    let open = 10..
+    print("$open ${open.contains(1000)} ${open.contains(9)}")
+    let below: Range<Int> = ..<0
+    print("$below ${-3 in below} ${0 in below}")
+    let all: Range<Int> = ..
+    print("$all ${all.contains(42)}")
+    let letters = 'a'..'e'
+    print(letters.toList())
+    print(('x'..<'z').toList())
+    let ranges = [1..2, 3..4]
+    print(ranges)
+}

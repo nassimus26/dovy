@@ -300,7 +300,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 if at < 0 or kind == Kind.IMPORT or isStatement(kind) or tree.child(decl, Kind.RECEIVER) >= 0 {
                     continue
                 }
-                let name = tree.textOf(at)
+                // Annotations have names of their own: `@Range` beside the
+                // type `Range`.
+                let name = if kind == Kind.ANNOTATION_DECL then "@${tree.textOf(at)}" else tree.textOf(at)
                 if not names.declared.containsKey(name) {
                     names.declared[name] = Declared(visOf(tree, decl), file)
                 }
@@ -805,7 +807,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             return
         }
         let name = tree.textOf(at)
-        if not declare(file, tree, name, at) {
+        // Annotations have names of their own, kept as `@Name`: an
+        // annotation and a type may share a name (`@Range` and `Range`).
+        if not declare(file, tree, "@$name", at) {
             return
         }
         let header = tree.child(decl, Kind.HEADER)
@@ -837,7 +841,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             def.targets = self.targetsOf(file, tree, targets)
         }
         program.annotationDefs.add(def)
-        namesOf(file).items[name] = Item(ANNOTATION, program.annotationDefs.count - 1)
+        namesOf(file).items["@$name"] = Item(ANNOTATION, program.annotationDefs.count - 1)
         let body = tree.child(decl, Kind.BODY)
         if body >= 0 {
             self.readApply(file, tree, program.annotationDefs.count - 1, decl, body)
