@@ -283,7 +283,8 @@ mod imp {
         let len = size * count;
         // One stack more, so that a multiple of `size` is inside.
         // SAFETY: an anonymous private mapping of a fresh range.
-        let p = unsafe { mmap(core::ptr::null_mut(), len + size, PROT_RW, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0) };
+        let p =
+            unsafe { mmap(core::ptr::null_mut(), len + size, PROT_RW, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0) };
         if p as isize == -1 {
             return core::ptr::null_mut();
         }
@@ -359,6 +360,9 @@ mod imp {
     type Key = core::ffi::c_uint;
 
     unsafe extern "C" {
+        fn pthread_attr_init(attr: *mut c_void) -> c_int;
+        fn pthread_attr_setstack(attr: *mut c_void, stack: *mut c_void, size: usize) -> c_int;
+        fn pthread_attr_destroy(attr: *mut c_void) -> c_int;
         fn pthread_create(
             t: *mut usize,
             attr: *const c_void,
@@ -482,7 +486,25 @@ mod imp {
         // SAFETY: `pair` is fresh memory for the pair; the thread frees it.
         unsafe {
             pair.write((f, arg));
-            if pthread_create(&mut t, core::ptr::null(), thread_main, pair.cast()) != 0 {
+            // Where compiled code checks its stack, a thread's stack is
+            // laid out for the check like any other: the thread may run
+            // compiled code (the release of an object, a blocking call).
+            let mut attr = [0u64; 16];
+            let mut given: *const c_void = core::ptr::null();
+            if crate::fiber::CHECKED {
+                let stack = crate::fiber::stack_forever();
+                if !stack.is_null()
+                    && pthread_attr_init(attr.as_mut_ptr().cast()) == 0
+                    && pthread_attr_setstack(attr.as_mut_ptr().cast(), stack.cast(), crate::fiber::STACK_SIZE) == 0
+                {
+                    given = attr.as_ptr().cast();
+                }
+            }
+            let failed = pthread_create(&mut t, given, thread_main, pair.cast()) != 0;
+            if !given.is_null() {
+                pthread_attr_destroy(attr.as_mut_ptr().cast());
+            }
+            if failed {
                 dealloc(pair.cast());
                 return false;
             }

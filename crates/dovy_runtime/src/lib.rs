@@ -48,26 +48,27 @@ pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: e
     fiber::init();
     io::init();
     sys::fault_init(stack_overflow);
-    // Where compiled code checks its stack, `main` runs on a stack laid
-    // out for the check, as deep as the system's own usually is.
-    match fiber::stack_forever() {
-        stack if fiber::CHECKED && !stack.is_null() => {
-            extern "C" fn run(entry: *mut u8) {
-                // SAFETY: `entry` is the function passed below.
-                let entry: extern "C" fn() = unsafe { core::mem::transmute(entry) };
-                entry();
-            }
-            // SAFETY: the stack is new, and no one else's.
-            unsafe { ffi::on_stack(run, entry as *mut u8, stack.add(fiber::STACK_SIZE)) };
-        }
-        _ => entry(),
+    // Where compiled code checks its stack, `main` and what the end of
+    // the program releases run on a stack laid out for the check, as deep
+    // as the system's own usually is.
+    extern "C" fn run(entry: *mut u8) {
+        // SAFETY: `entry` is the function `dovy_rt_main` was given.
+        let entry: extern "C" fn() = unsafe { core::mem::transmute(entry) };
+        entry();
+        fiber::release_main_scope();
+        fiber::release_onces();
+        epoch::flush();
+        // Cycles still alive at the end are freed, so that the leak check
+        // sees only real leaks.
+        cycles::collect_if_linked();
     }
-    fiber::release_main_scope();
-    fiber::release_onces();
-    epoch::flush();
-    // Cycles still alive at the end are freed, so that the leak check sees
-    // only real leaks.
-    cycles::collect_if_linked();
+    match fiber::stack_forever() {
+        // SAFETY: the stack is new, and no one else's.
+        stack if fiber::CHECKED && !stack.is_null() => unsafe {
+            ffi::on_stack(run, entry as *mut u8, stack.add(fiber::STACK_SIZE))
+        },
+        _ => run(entry as *mut u8),
+    }
     check_leaks();
     EXIT_STATUS.load(Ordering::Relaxed) as c_int
 }
