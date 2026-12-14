@@ -188,6 +188,8 @@ pub class LocalDef(pub name: String, pub var ty: Type, pub var mutable: Bool, pu
 pub class Body {
     // `comptime { ... }` blocks, inner ones first (chapter 13.4).
     pub var comptime: List<Int> = []
+    // The conditions of `comptime if`, which run at compile time too.
+    pub var comptimeConds: List<Int> = []
     pub var locals: List<LocalDef> = []
     pub var params: List<Int> = []
     pub var exprs: List<Expr> = []

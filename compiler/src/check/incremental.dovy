@@ -689,6 +689,7 @@ internal fun selfContained(cx: Collected, f: Int, body: Body, errors: List<BodyE
 internal fun movedBody(body: Body, delta: Int): Body {
     let out = Body()
     out.comptime = body.comptime
+    out.comptimeConds = body.comptimeConds
     out.params = body.params
     out.root = body.root
     out.discarded = body.discarded

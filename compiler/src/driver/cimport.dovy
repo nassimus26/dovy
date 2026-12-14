@@ -1,0 +1,1464 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `import c "header.h" as name` (chapter 15.2): clang reads the header,
+// and its functions, enum constants, simple macros and the structs they
+// point to are written as an ordinary Dovy package of bindings, which the
+// import binds, with the same text as crates/dovy_cli/src/cimport.rs
+// writes. The bindings are kept in `target/<profile>/c/` and made again
+// only when the header or a file it includes changes.
+
+import fs
+import os
+import json
+import json.{JsonValue}
+
+// Changing how bindings are written makes every cached one stale. Not
+// the Rust compiler's key: each keeps its own cache.
+const GENERATOR: String = "dovyc-cimport 8"
+
+// Read every header the unit's files import with `import c`, and add its
+// bindings to the unit as a package of each project that imports it
+// (`add_bindings`).
+internal fun addCBindings(unit: BuildUnit): Result<Unit, String> {
+    let wanted = wantedOf(unit, "c", "import")
+    if wanted.count == 0 {
+        return Ok(Unit)
+    }
+    let dir = joinPath(unit.outDir, "c")
+    match fs.createDir(dir, parents = true) {
+        Err(e) -> return Err("cannot create $dir: ${e.message}")
+        else -> {}
+    }
+    var made: Map<String, String> = [:]
+    for w in wanted {
+        let header = w.target
+        let package = bindingPackage("c", header)
+        if not made.containsKey(header) {
+            var flags: List<String> = []
+            for f in unit.cLibs.cflags {
+                flags.add(f)
+            }
+            if unit.root != "" {
+                flags.add("-I${unit.root}")
+            }
+            let first = unit.files[w.first]
+            let parent = parentOf(first.path)
+            if parent != null {
+                flags.add("-I$parent")
+            }
+            let made1 = match cBindings(dir, package, header, flags) {
+                Ok(m) -> m
+                Err(e) -> return Err("${shownOf(first)}: `import c \"$header\"`: $e${unit.cLibs.hints(header)}")
+            }
+            let shims = made1.shims
+            if shims != null {
+                unit.cLibs.link.add(shims)
+            }
+            made[header] = made1.text
+        }
+        addBinding(unit, w, dir, package, made[header] ?? "", "<c \"$header\">")
+    }
+    if LINUX and not unit.cLibs.link.contains("-lm") {
+        // The C math library is separate from libc on Linux.
+        unit.cLibs.link.add("-lm")
+    }
+    return Ok(Unit)
+}
+
+fun clang(): String = os.env("DOVY_CLANG") ?? "clang"
+
+fun noClang(e: String): String = "`import c` reads C headers with clang, which could not be run ($e); install it: `xcode-select --install` on macOS, `sudo apt install clang` on Debian and Ubuntu, or from llvm.org"
+
+// The bindings of a header, with the object of their shims when they
+// have any.
+value Made(text: String, shims: String?)
+
+fun shimOf(text: String, obj: String): String? = if text.contains("through a shim.") then obj else null
+
+// The bindings of `header`, from the cache in `dir` when nothing they
+// were made from has changed (`bindings`).
+fun cBindings(dir: String, package: String, header: String, flags: List<String>): Result<Made, String> {
+    let out = joinPath(dir, "$package.dovy")
+    let shimObj = joinPath(dir, "$package.shims.o")
+    let stamp = joinPath(dir, "$package.stamp")
+    let key = "$GENERATOR\n${clang()}\n${flags.join(" ")}\n$header\n"
+    let cached = fs.readText(out).ok()
+    let s = fs.readText(stamp).ok()
+    if cached != null and s != null and s.startsWith(key) {
+        var fresh = true
+        for l in rustLines(s.__slice(key.byteCount, s.byteCount)) {
+            let tab = l.__find("\t", 0)
+            if tab < 0 or fingerprint(l.__slice(tab + 1, l.byteCount)) != l.__slice(0, tab) {
+                fresh = false
+                break
+            }
+        }
+        let obj = shimOf(cached, shimObj)
+        if fresh and (obj == null or fs.exists(shimObj)) {
+            return Ok(Made(cached, obj))
+        }
+    }
+    let source = joinPath(dir, "$package.c")
+    let depfile = joinPath(dir, "$package.d")
+    match fs.writeText(source, "#include \"$header\"\n") {
+        Err(e) -> return Err("cannot write $source: ${e.message}")
+        else -> {}
+    }
+    var base: List<String> = ["-x", "c"]
+    for f in flags {
+        base.add(f)
+    }
+    base.add(source)
+    // The Universal CRT defines `printf` and the rest of its stdio family
+    // as variadic inline functions, which no shim can forward.
+    if WINDOWS {
+        base.add("-D_NO_CRT_STDIO_INLINE")
+    }
+    var astArgs: List<String> = ["-fsyntax-only", "-Xclang", "-ast-dump=json", "-MD", "-MF", depfile]
+    for b in base {
+        astArgs.add(b)
+    }
+    let ast = match os.run(clang(), astArgs) {
+        Ok(o) -> o
+        Err(e) -> return Err(noClang(e.message))
+    }
+    if not ast.success {
+        return Err("clang could not read the header:\n${ast.stderr.trimEnd()}")
+    }
+    var macroArgs: List<String> = ["-E", "-dD"]
+    for b in base {
+        macroArgs.add(b)
+    }
+    let macros = match os.run(clang(), macroArgs) {
+        Ok(o) -> o
+        Err(e) -> return Err(noClang(e.message))
+    }
+    let tree = match json.parse(ast.stdout) {
+        Ok(t) -> t
+        Err(e) -> return Err("clang's description of the header could not be read: ${e.message}")
+    }
+    let gen = cGenerate(header, package, tree, macros.stdout)
+    if gen.1 != "" {
+        let c = joinPath(dir, "$package.shims.c")
+        match fs.writeText(c, gen.1) {
+            Err(e) -> return Err("cannot write $c: ${e.message}")
+            else -> {}
+        }
+        var ccArgs: List<String> = ["-c", "-O2", "-w", "-x", "c"]
+        for f in flags {
+            ccArgs.add(f)
+        }
+        ccArgs.add(c)
+        ccArgs.add("-o")
+        ccArgs.add(shimObj)
+        if WINDOWS {
+            ccArgs.add("-D_NO_CRT_STDIO_INLINE")
+        } else {
+            // Windows code is position-independent without it, and clang
+            // refuses it for MSVC targets.
+            ccArgs.add("-fPIC")
+        }
+        let done = match os.run(clang(), ccArgs) {
+            Ok(o) -> o
+            Err(e) -> return Err(noClang(e.message))
+        }
+        if not done.success {
+            return Err("clang could not compile the shims of the header's inline functions:\n${done.stderr.trimEnd()}")
+        }
+    }
+    match fs.writeText(out, gen.0) {
+        Err(e) -> return Err("cannot write $out: ${e.message}")
+        else -> {}
+    }
+    var st = StringBuilder()
+    st.append(key)
+    for p in readDepfile(depfile) {
+        st.append("${fingerprint(p)}\t$p\n")
+    }
+    let _ = fs.writeText(stamp, st.build())
+    return Ok(Made(gen.0, shimOf(gen.0, shimObj)))
+}
+
+// What a file the bindings were made from is now: its size and a hash
+// of its bytes, or `missing`.
+fun fingerprint(path: String): String {
+    let bytes = fs.readBytes(path).ok() ?? return "missing"
+    var h = 0
+    var i = 0
+    while i < bytes.count {
+        // FNV-1a, kept within 32 bits so that it never overflows.
+        h = ((h ^ Int(bytes[i])) * 16777619) & 0xffffffff
+        i += 1
+    }
+    return "${bytes.count}:$h"
+}
+
+// The files of a Make rule that clang wrote with `-MD`.
+internal fun readDepfile(path: String): List<String> {
+    let text = fs.readText(path).ok() ?? return []
+    let joined = text.replace("\\\r\n", " ").replace("\\\n", " ")
+    let at = joined.__find(": ", 0)
+    let body = if at < 0 then "" else joined.__slice(at + 2, joined.byteCount)
+    var out: List<String> = []
+    var word = StringBuilder()
+    var has = false
+    var i = 0
+    while i < body.byteCount {
+        let c = body.__byte(i)
+        if c == 92 and i + 1 < body.byteCount and body.__byte(i + 1) == 32 {
+            word.append(" ")
+            has = true
+            i += 2
+            continue
+        }
+        if isSpaceByte(c) {
+            if has {
+                out.add(word.build())
+                word = StringBuilder()
+                has = false
+            }
+        } else {
+            word.append(body.__slice(i, i + 1))
+            has = true
+        }
+        i += 1
+    }
+    if has {
+        out.add(word.build())
+    }
+    return out
+}
+
+// ------------------------------------------------------ C's integers
+
+// An integer of C's constants, as Rust's `i128` holds them: a sign and
+// decimal digits without leading zeros.
+internal value CInt(neg: Bool, mag: String) {
+    pub fun show(): String = if neg then "-$mag" else mag
+}
+
+fun cint(n: Int): CInt {
+    if n < 0 {
+        // `-n` overflows for the smallest Int.
+        return if n == -9223372036854775807 - 1 then CInt(true, "9223372036854775808") else CInt(true, "${-n}")
+    }
+    return CInt(false, "$n")
+}
+
+fun stripZeros(d: String): String {
+    var i = 0
+    while i + 1 < d.byteCount and d.__byte(i) == 48 {
+        i += 1
+    }
+    return d.__slice(i, d.byteCount)
+}
+
+fun magCmp(a: String, b: String): Int {
+    if a.byteCount != b.byteCount {
+        return if a.byteCount < b.byteCount then -1 else 1
+    }
+    return compareBytes(a, b)
+}
+
+internal fun cintCmp(a: CInt, b: CInt): Int {
+    if a.neg != b.neg {
+        return if a.neg then -1 else 1
+    }
+    let m = magCmp(a.mag, b.mag)
+    return if a.neg then -m else m
+}
+
+// `a + 1`.
+fun magInc(d: String): String {
+    var digits: List<Int> = []
+    var i = 0
+    while i < d.byteCount {
+        digits.add(d.__byte(i) - 48)
+        i += 1
+    }
+    var k = digits.count - 1
+    while k >= 0 {
+        if digits[k] < 9 {
+            digits[k] = digits[k] + 1
+            break
+        }
+        digits[k] = 0
+        k -= 1
+    }
+    var out = StringBuilder()
+    if k < 0 {
+        out.append("1")
+    }
+    for x in digits {
+        out.append("$x")
+    }
+    return out.build()
+}
+
+// `a - 1`, for `a` > 0.
+fun magDec(d: String): String {
+    var digits: List<Int> = []
+    var i = 0
+    while i < d.byteCount {
+        digits.add(d.__byte(i) - 48)
+        i += 1
+    }
+    var k = digits.count - 1
+    while k >= 0 {
+        if digits[k] > 0 {
+            digits[k] = digits[k] - 1
+            break
+        }
+        digits[k] = 9
+        k -= 1
+    }
+    var out = StringBuilder()
+    for x in digits {
+        out.append("$x")
+    }
+    return stripZeros(out.build())
+}
+
+internal fun cintNext(v: CInt): CInt {
+    if v.neg {
+        let m = magDec(v.mag)
+        return CInt(m != "0", m)
+    }
+    return CInt(false, magInc(v.mag))
+}
+
+const I128_MAX: String = "170141183460469231731687303715884105727"
+const I128_MIN_MAG: String = "170141183460469231731687303715884105728"
+
+// The decimal digits of `digits` in `radix`, or null when one is not a
+// digit of it or there are none (Rust's `u128::from_str_radix`, a `+`
+// allowed first); `limit` bounds the value.
+fun magOfRadix(written: String, radix: Int): String? {
+    var s = written
+    if s.byteCount > 1 and s.__byte(0) == 43 {
+        s = s.__slice(1, s.byteCount)
+    }
+    if s == "" {
+        return null
+    }
+    // Little-endian decimal digits.
+    var acc: List<Int> = [0]
+    var i = 0
+    while i < s.byteCount {
+        let b = s.__byte(i)
+        var d = -1
+        if isAsciiDigit(b) {
+            d = b - 48
+        } else if b >= 97 and b <= 122 {
+            d = b - 87
+        } else if b >= 65 and b <= 90 {
+            d = b - 55
+        }
+        if d < 0 or d >= radix {
+            return null
+        }
+        var carry = d
+        var k = 0
+        while k < acc.count {
+            let v = acc[k] * radix + carry
+            acc[k] = v % 10
+            carry = v / 10
+            k += 1
+        }
+        while carry > 0 {
+            acc.add(carry % 10)
+            carry = carry / 10
+        }
+        // Past `u128`: from_str_radix fails.
+        if acc.count > 40 {
+            return null
+        }
+        i += 1
+    }
+    var out = StringBuilder()
+    var k = acc.count - 1
+    while k >= 0 {
+        out.append("${acc[k]}")
+        k -= 1
+    }
+    let mag = stripZeros(out.build())
+    if magCmp(mag, "340282366920938463463374607431768211455") > 0 {
+        return null
+    }
+    return mag
+}
+
+// Rust's `str::parse::<i128>`.
+internal fun cintParse(s: String): CInt? {
+    var neg = false
+    var body = s
+    if s.startsWith("-") {
+        neg = true
+        body = s.__slice(1, s.byteCount)
+    } else if s.startsWith("+") {
+        body = s.__slice(1, s.byteCount)
+    }
+    if body == "" {
+        return null
+    }
+    var i = 0
+    while i < body.byteCount {
+        if not isAsciiDigit(body.__byte(i)) {
+            return null
+        }
+        i += 1
+    }
+    let mag = stripZeros(body)
+    if magCmp(mag, if neg then I128_MIN_MAG else I128_MAX) > 0 {
+        return null
+    }
+    return CInt(neg and mag != "0", mag)
+}
+
+// Whether `value` is in range of the integer type `ty`.
+internal fun fits(ty: String, value: CInt): Bool {
+    var lo = "9223372036854775808"
+    var loNeg = true
+    var hi = "9223372036854775807"
+    if ty == "c.SChar" or ty == "i8" {
+        lo = "128"
+        hi = "127"
+    } else if ty == "c.UChar" or ty == "u8" {
+        lo = "0"
+        loNeg = false
+        hi = "255"
+    } else if ty == "c.Short" or ty == "i16" {
+        lo = "32768"
+        hi = "32767"
+    } else if ty == "c.UShort" or ty == "u16" {
+        lo = "0"
+        loNeg = false
+        hi = "65535"
+    } else if ty == "c.Int" or ty == "i32" or (ty == "c.Long" and WINDOWS) {
+        lo = "2147483648"
+        hi = "2147483647"
+    } else if ty == "c.UInt" or ty == "u32" or (ty == "c.ULong" and WINDOWS) {
+        lo = "0"
+        loNeg = false
+        hi = "4294967295"
+    } else if ty == "c.ULong" or ty == "c.ULongLong" or ty == "c.Size" or ty == "u64" {
+        lo = "0"
+        loNeg = false
+        hi = "18446744073709551615"
+    }
+    return cintCmp(value, CInt(loNeg and lo != "0", lo)) >= 0 and cintCmp(value, CInt(false, hi)) <= 0
+}
+
+// --------------------------------------------------------------- C's types
+
+// What a C type is, once its typedefs are followed.
+const B_VOID: Int = 0
+const B_CHAR: Int = 1
+// A number or `Bool`: the Dovy type's name.
+const B_NUM: Int = 2
+// A struct or union: a `@Layout(C)` value when its fields cross, or an
+// opaque value used through pointers.
+const B_RECORD: Int = 3
+// A C enum bound as a `@Layout(C)` enum.
+const B_ENUM: Int = 4
+
+internal value CBase(kind: Int, name: String)
+
+// A C type: its base, whether the pointed-to type is `const`, and its
+// pointer levels, innermost first, each with whether C says it is never
+// null.
+internal value CType(base: CBase, konst: Bool, ptrs: List<Bool>)
+
+// Whether a type is a parameter, a result (null unless C says otherwise)
+// or a field of a struct.
+const P_PARAM: Int = 0
+const P_RESULT: Int = 1
+const P_FIELD: Int = 2
+
+value CPos(kind: Int, nonnull: Bool)
+
+value CField(name: String, ty: String)
+
+internal fun cBuiltin(words: String): CBase? {
+    let n = match words {
+        "void" -> return CBase(B_VOID, "")
+        "char" -> return CBase(B_CHAR, "")
+        "signed char" -> "c.SChar"
+        "unsigned char" -> "c.UChar"
+        "short" | "short int" | "signed short" | "signed short int" -> "c.Short"
+        "unsigned short" | "unsigned short int" -> "c.UShort"
+        "int" | "signed" | "signed int" -> "c.Int"
+        "unsigned" | "unsigned int" -> "c.UInt"
+        "long" | "long int" | "signed long" | "signed long int" -> "c.Long"
+        "unsigned long" | "unsigned long int" -> "c.ULong"
+        "long long" | "long long int" | "signed long long" | "signed long long int" -> "c.LongLong"
+        "unsigned long long" | "unsigned long long int" -> "c.ULongLong"
+        "float" -> "c.Float"
+        "double" -> "c.Double"
+        "_Bool" | "bool" -> "c.Bool"
+        "size_t" | "__size_t" -> "c.Size"
+        "ssize_t" | "__signed_size_t" -> "c.SSize"
+        "intptr_t" -> "c.IntPtr"
+        "uintptr_t" -> "c.UIntPtr"
+        "ptrdiff_t" | "__ptrdiff_t" -> "c.PtrDiff"
+        "int8_t" -> "i8"
+        "int16_t" -> "i16"
+        "int32_t" -> "i32"
+        "int64_t" -> "i64"
+        "uint8_t" -> "u8"
+        "uint16_t" -> "u16"
+        "uint32_t" -> "u32"
+        "uint64_t" -> "u64"
+        else -> return null
+    }
+    return CBase(B_NUM, n)
+}
+
+value CSplit(words: String, konst: Bool, ptrs: List<Bool>)
+
+// Split a type as clang writes it, `const char *const _Nonnull`, into its
+// base words, whether the base is `const`, and its pointer levels.
+internal fun cSplit(ty: String): CSplit? {
+    if ty.contains("(") or ty.contains("[") or ty.contains("<") or ty.contains(":") or ty.contains("__attribute__") {
+        return null
+    }
+    var words: List<String> = []
+    var konst = false
+    var ptrs: List<Bool> = []
+    for w in spaceWords(ty.replace("*", " * ")) {
+        if w == "*" {
+            ptrs.add(false)
+        } else if w == "_Nonnull" {
+            if ptrs.count > 0 {
+                ptrs[ptrs.count - 1] = true
+            }
+        } else if w == "const" and ptrs.count == 0 {
+            konst = true
+        } else if ["const", "volatile", "restrict", "__restrict", "__restrict__", "_Nullable", "_Null_unspecified", "__unaligned"].contains(w) {
+        } else if ptrs.count == 0 {
+            words.add(w)
+        } else {
+            // A word after a `*` that is not a qualifier.
+            return null
+        }
+    }
+    return CSplit(words.join(" "), konst, ptrs)
+}
+
+value FnPtr(ret: String, params: List<String>, nonnull: Bool)
+
+fun splitOnceAt(s: String, sep: String): (String, String)? {
+    let at = s.__find(sep, 0)
+    if at < 0 {
+        return null
+    }
+    return (s.__slice(0, at), s.__slice(at + sep.byteCount, s.byteCount))
+}
+
+fun initOf(l: List<Bool>): List<Bool> {
+    var out: List<Bool> = []
+    var i = 0
+    while i + 1 < l.count {
+        out.add(l[i])
+        i += 1
+    }
+    return out
+}
+
+internal class CGen(pub package: String) {
+    pub var typedefs: Map<String, String> = [:]
+    // The name each struct's opaque value gets: a typedef's name when
+    // there is one, preferring one without a leading `_`.
+    pub var records: Map<String, String> = [:]
+    // Opaque values to declare, in order.
+    pub var opaque: List<String> = []
+    // Which structs C defines, and the fields of those whose layout is
+    // plain C's, by their Dovy name.
+    pub var fieldsKnown: Map<String, Bool> = [:]
+    pub var fieldLists: Map<String, List<CField>> = [:]
+    // Whether each struct is a `@Layout(C)` value: 0 while its fields are
+    // being read, 1 for no, 2 for yes.
+    pub var bound: Map<String, Int> = [:]
+    // The `@Layout(C)` values and enums to declare, in order.
+    pub var structs: List<String> = []
+    // What each C enum is, by its tag.
+    pub var enums: Map<String, CBase> = [:]
+    pub var names: Map<String, Bool> = [:]
+    pub var skipped: List<String> = []
+    // C functions that call the header's inline functions.
+    pub var shims: List<String> = []
+
+    // Add `name` to the names taken; whether it was free.
+    pub fun take(name: String): Bool {
+        if names.containsKey(name) {
+            return false
+        }
+        names[name] = true
+        return true
+    }
+
+    // Follow typedefs to what a C type is.
+    pub fun resolve(ty: String, depth: Int): CType? {
+        let sp = cSplit(ty) ?? return null
+        let b = cBuiltin(sp.words)
+        if b != null {
+            return CType(b, sp.konst, sp.ptrs)
+        }
+        var tag: String? = null
+        if sp.words.startsWith("struct ") {
+            tag = sp.words.__slice(7, sp.words.byteCount)
+        } else if sp.words.startsWith("union ") {
+            tag = sp.words.__slice(6, sp.words.byteCount)
+        }
+        let t0 = tag
+        if t0 != null {
+            return CType(CBase(B_RECORD, records[t0] ?? t0), sp.konst, sp.ptrs)
+        }
+        if sp.words.startsWith("enum ") {
+            let e = sp.words.__slice(5, sp.words.byteCount)
+            return CType(enums[e] ?? CBase(B_NUM, "c.Int"), sp.konst, sp.ptrs)
+        }
+        let under = typedefs[sp.words] ?? return null
+        if depth > 32 {
+            return null
+        }
+        let t = resolve(under, depth + 1) ?? return null
+        var ptrs = t.ptrs
+        for p in sp.ptrs {
+            ptrs.add(p)
+        }
+        return CType(t.base, t.konst or sp.konst, ptrs)
+    }
+
+    // A function pointer, maybe behind typedefs: its result, its
+    // parameters and whether C says it is never null.
+    pub fun fnPtr(ty: String): FnPtr? {
+        var t = ty.trim()
+        var round = 0
+        while round < 32 {
+            let under = typedefs[t] ?? break
+            t = under.trim()
+            round += 1
+        }
+        // The C calling convention, which Windows' headers spell out, is
+        // the one `@Convention(C)` means.
+        t = t.replace(" __attribute__((cdecl))", "").replace("__attribute__((cdecl)) ", "").trim()
+        let a = splitOnceAt(t, "(*") ?? return null
+        let b = splitOnceAt(a.1, ")(") ?? return null
+        let quals = b.0
+        if not b.1.endsWith(")") {
+            return null
+        }
+        let params = b.1.__slice(0, b.1.byteCount - 1)
+        if quals.contains("*") or quals.contains("(") or quals.contains("[") {
+            return null
+        }
+        var list: List<String> = []
+        var depth = 0
+        var start = 0
+        var i = 0
+        while i < params.byteCount {
+            let c = params.__byte(i)
+            if c == 40 {
+                depth += 1
+            } else if c == 41 {
+                depth -= 1
+            } else if c == 44 and depth == 0 {
+                list.add(params.__slice(start, i).trim())
+                start = i + 1
+            }
+            i += 1
+        }
+        list.add(params.__slice(start, params.byteCount).trim())
+        if list.count == 1 and (list[0] == "void" or list[0] == "") {
+            list = []
+        }
+        return FnPtr(a.0.trim(), list, quals.contains("_Nonnull"))
+    }
+
+    // `@Convention(C) (A) -> R` for a function pointer C passes or takes.
+    pub fun callbackType(ty: String, depth: Int): Result<String?, String> {
+        let f = fnPtr(ty) ?? return Ok(null)
+        if depth > 0 or f.params.contains("...") {
+            return Err("a function pointer that is variadic or nested")
+        }
+        var shown: List<String> = []
+        for p in f.params {
+            shown.add(dovyAt(p, CPos(P_PARAM, false), depth + 1)?)
+        }
+        let ret = dovyAt(f.ret, CPos(P_RESULT, false), depth + 1)?
+        let text = "@Convention(C) (${shown.join(", ")}) -> $ret"
+        return Ok(if f.nonnull then text else "($text)?")
+    }
+
+    // The Dovy type of a C type at `pos`, or why it does not cross.
+    pub fun dovy(ty: String, pos: CPos): Result<String, String> = dovyAt(ty, pos, 0)
+
+    pub fun dovyAt(ty: String, pos: CPos, depth: Int): Result<String, String> {
+        let f = callbackType(ty, depth)?
+        if f != null {
+            return Ok(f)
+        }
+        let t = resolve(ty, 0) ?? return Err(unbound(ty))
+        let base = t.base
+        if t.ptrs.count == 0 {
+            if base.kind == B_VOID {
+                return if pos.kind == P_RESULT then Ok("Unit") else Err("a `void` parameter or field")
+            }
+            if base.kind == B_CHAR {
+                return Ok("c.Char")
+            }
+            if base.kind == B_NUM or base.kind == B_ENUM {
+                return Ok(base.name)
+            }
+            if record(base.name) == 2 {
+                return Ok(base.name)
+            }
+            return Err("the struct `${base.name}` by value")
+        }
+        let outer = t.ptrs[t.ptrs.count - 1]
+        let inner = initOf(t.ptrs)
+        let nonnull = outer or (pos.kind == P_RESULT and pos.nonnull)
+        let q = if nonnull then "" else "?"
+        if inner.count == 0 and base.kind == B_CHAR and t.konst {
+            return Ok("c.Str$q")
+        }
+        return Ok("Ptr<${pointee(base, t.konst, inner)}>$q")
+    }
+
+    // Why a type does not cross: a function pointer, maybe behind
+    // typedefs, or the type itself.
+    pub fun unbound(ty: String): String {
+        var t = ty
+        var round = 0
+        while round < 32 {
+            if t.contains("(*") {
+                return "a function pointer"
+            }
+            let sp = cSplit(t) ?? break
+            t = typedefs[sp.words] ?? break
+            round += 1
+        }
+        return "`${ty.trim()}`"
+    }
+
+    // What a pointer points to, with `levels` more pointers in between.
+    pub fun pointee(base: CBase, konst: Bool, levels: List<Bool>): String {
+        if levels.count > 0 {
+            let outer = levels[levels.count - 1]
+            let inner = initOf(levels)
+            let q = if outer then "" else "?"
+            if inner.count == 0 and base.kind == B_CHAR and konst {
+                return "c.Str$q"
+            }
+            return "Ptr<${pointee(base, konst, inner)}>$q"
+        }
+        if base.kind == B_VOID {
+            return "Unit"
+        }
+        if base.kind == B_CHAR {
+            return "c.Char"
+        }
+        if base.kind == B_RECORD {
+            if record(base.name) == 1 and not opaque.contains(base.name) {
+                opaque.add(base.name)
+            }
+        }
+        return base.name
+    }
+
+    // Whether the struct `r` is bound as a `@Layout(C)` value, which its
+    // fields decide: 0 while they are read, as for `struct node { struct
+    // node *next; }`, 1 for no, 2 for yes.
+    pub fun record(r: String): Int {
+        let b = bound[r]
+        if b != null {
+            return b
+        }
+        let fields = fieldLists[r]
+        if fields == null {
+            bound[r] = 1
+            return 1
+        }
+        bound[r] = 0
+        var shown: List<String> = []
+        for f in fields {
+            match dovy(f.ty, CPos(P_FIELD, false)) {
+                Ok(t) -> shown.add("pub ${f.name}: $t")
+                Err(e) -> {
+                    bound[r] = 1
+                    return 1
+                }
+            }
+        }
+        bound[r] = 2
+        structs.add("/// The C struct `$r`.\n@Layout(C)\npub value $r(${shown.join(", ")})")
+        return 2
+    }
+
+    pub fun claim(name: String): Bool = isCName(name) and not opaque.contains(name) and not bound.containsKey(name) and take(name)
+}
+
+// ------------------------------------------------------ clang's tree
+
+fun jStr(v: JsonValue?, key: String): String? {
+    let n = v ?? return null
+    return stringOf(n.get(key))
+}
+
+fun jItems(v: JsonValue?): List<JsonValue> = match v {
+    JsonValue.Array(items) -> items
+    else -> []
+}
+
+fun jTrue(v: JsonValue?, key: String): Bool {
+    let n = v ?? return false
+    return match n.get(key) {
+        JsonValue.Bool(b) -> b
+        else -> false
+    }
+}
+
+fun kindOf(n: JsonValue): String? = stringOf(n.get("kind"))
+
+fun isKind(n: JsonValue, k: String): Bool = (kindOf(n) ?? "") == k
+
+fun qualType(n: JsonValue?): String? {
+    let v = n ?? return null
+    return jStr(v.get("type"), "qualType")
+}
+
+// The fields of a struct's declaration, or none when its layout is not
+// plain C's: a union, packed, aligned, bit fields, arrays.
+fun recordFields(d: JsonValue): List<CField>? {
+    if (jStr(d, "tagUsed") ?? "") != "struct" {
+        return null
+    }
+    var fields: List<CField> = []
+    for f in jItems(d.get("inner")) {
+        if not isKind(f, "FieldDecl") {
+            // An attribute, or a nested declaration such as a struct
+            // defined inside.
+            return null
+        }
+        let name = jStr(f, "name") ?? return null
+        let ty = qualType(f) ?? return null
+        if not isCName(name) or jTrue(f, "isBitfield") or ty.contains("[") {
+            return null
+        }
+        fields.add(CField(name, ty))
+    }
+    return fields
+}
+
+// Whether `s` is a C identifier.
+internal fun isCIdent(s: String): Bool {
+    if s == "" {
+        return false
+    }
+    let b = s.__byte(0)
+    if not (isAsciiAlpha(b) or b == 95) {
+        return false
+    }
+    var i = 1
+    while i < s.byteCount {
+        let c = s.__byte(i)
+        if not (isAsciiAlpha(c) or isAsciiDigit(c) or c == 95) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+internal fun isCName(s: String): Bool {
+    if not isCIdent(s) or isReservedWord(s) or s.startsWith("__") {
+        return false
+    }
+    if ["print", "require", "fail", "f32", "f64"].contains(s) {
+        return false
+    }
+    if s.startsWith("i") or s.startsWith("u") {
+        if ["8", "16", "32", "64", "128"].contains(s.__slice(1, s.byteCount)) {
+            return false
+        }
+    }
+    return true
+}
+
+fun stripTag(ty: String, prefix: String): String? = if ty.startsWith(prefix) then ty.__slice(prefix.byteCount, ty.byteCount) else null
+
+// Write the bindings of a header from clang's AST and its `-E -dD`
+// output, with the C source of the shims they call.
+internal fun cGenerate(header: String, package: String, tree: JsonValue, macros: String): (String, String) {
+    let decls = jItems(tree.get("inner"))
+    let g = CGen(package)
+    for d in decls {
+        if not isKind(d, "TypedefDecl") {
+            continue
+        }
+        let name = jStr(d, "name") ?? continue
+        let ty = qualType(d) ?? continue
+        if not g.typedefs.containsKey(name) {
+            g.typedefs[name] = ty
+        }
+        let tag = stripTag(ty, "struct ") ?? stripTag(ty, "union ")
+        if tag != null and isCIdent(tag) and isCName(name) {
+            let old = g.records[tag]
+            let better = old == null or (old.startsWith("_") and not name.startsWith("_"))
+            if better {
+                g.records[tag] = name
+            }
+        }
+    }
+
+    // Each struct's fields, by the name its value gets. A struct without
+    // a tag takes the name of the typedef that follows it.
+    var i = 0
+    while i < decls.count {
+        let d = decls[i]
+        i += 1
+        if not isKind(d, "RecordDecl") or not jTrue(d, "completeDefinition") {
+            continue
+        }
+        var tag = jStr(d, "name")
+        if tag == null {
+            if i < decls.count and isKind(decls[i], "TypedefDecl") {
+                tag = stripTag(qualType(decls[i]) ?? "", "struct ")
+            }
+        }
+        let t = tag ?? continue
+        let name = g.records[t] ?? t
+        g.fieldsKnown[name] = true
+        let fields = recordFields(d)
+        if fields != null {
+            g.fieldLists[name] = fields
+        } else {
+            let _ = g.fieldLists.remove(name)
+        }
+    }
+
+    // Each enum with a name, from its tag or the typedef that follows it,
+    // is a `@Layout(C)` enum when its values make one.
+    i = 0
+    while i < decls.count {
+        let d = decls[i]
+        i += 1
+        if not isKind(d, "EnumDecl") {
+            continue
+        }
+        var tdName: String? = null
+        var tdOf: String? = null
+        if i < decls.count and isKind(decls[i], "TypedefDecl") {
+            let n = jStr(decls[i], "name")
+            let of = stripTag(qualType(decls[i]) ?? "", "enum ")
+            if n != null and of != null {
+                tdName = n
+                tdOf = of
+            }
+        }
+        var tag = ""
+        var name = ""
+        let own = jStr(d, "name")
+        if own != null {
+            tag = own
+            name = own
+            let tn = tdName ?? ""
+            if tdName != null and (tdOf ?? "") == own and isCName(tn) and not tn.startsWith("_") {
+                name = tn
+            }
+        } else {
+            let tn = tdName ?? continue
+            tag = tdOf ?? ""
+            name = tn
+        }
+        let vals = enumValues(d) ?? continue
+        let free = (not g.fieldsKnown.containsKey(name) and not g.typedefs.containsKey(name)) or (tdName != null and (tdName ?? "") == name)
+        var base = CBase(B_NUM, vals.ty)
+        if isCName(name) and free and distinct(vals.list) and g.take(name) {
+            var seen: List<String> = []
+            var body: List<String> = []
+            for v in vals.list {
+                let shown = v.1.show()
+                if not seen.contains(shown) {
+                    seen.add(shown)
+                    body.add("    ${v.0} = $shown")
+                }
+            }
+            g.structs.add("/// The C enum `$tag`.\n@Layout(C)\npub enum $name: ${vals.ty} {\n${body.join("\n")}\n}")
+            base = CBase(B_ENUM, name)
+        }
+        g.enums[tag] = base
+    }
+
+    var consts = StringBuilder()
+    var funcs = StringBuilder()
+    for d in decls {
+        if isKind(d, "EnumDecl") {
+            enumConsts(g, d, &consts)
+        } else if isKind(d, "FunctionDecl") {
+            cFunction(g, d, &funcs)
+        }
+    }
+    let macroText = macroConsts(g, macros)
+
+    var out = StringBuilder()
+    out.append("// The bindings of the C header \"$header\", written by `dovy` with clang\n// (chapter 15.2). They are made again when the header changes.\n")
+    for st in g.structs {
+        out.append("\n")
+        out.append(st)
+        out.append("\n")
+    }
+    if g.opaque.count > 0 {
+        out.append("\n")
+        for r in g.opaque {
+            out.append("/// The C struct `$r`, used through `Ptr<$r>`.\npub(read) value $r()\n")
+        }
+    }
+    for part in [consts.build(), macroText, funcs.build()] {
+        if part != "" {
+            out.append("\n")
+            out.append(part)
+        }
+    }
+    if g.skipped.count > 0 {
+        out.append("\n// Not bound yet:\n")
+        for s in g.skipped {
+            out.append("// - $s\n")
+        }
+    }
+    let shims = if g.shims.count == 0 then "" else "// Shims for the inline functions of \"$header\", written by `dovy`.\n#include \"$header\"\n\n${g.shims.join("\n")}"
+    return (out.build(), shims)
+}
+
+value EnumVals(ty: String, list: List<(String, CInt)>)
+
+// The value written for an enum constant, when it has one.
+fun explicitValue(c: JsonValue): CInt? {
+    let inner = jItems(c.get("inner"))
+    if inner.count == 0 {
+        return null
+    }
+    let v = jStr(inner[0], "value") ?? return null
+    return cintParse(v)
+}
+
+// An enum's integer type and its constants' values, in order.
+fun enumValues(d: JsonValue): EnumVals? {
+    var next = cint(0)
+    var out: List<(String, CInt)> = []
+    for c in jItems(d.get("inner")) {
+        if not isKind(c, "EnumConstantDecl") {
+            continue
+        }
+        let value = explicitValue(c) ?? next
+        next = cintNext(value)
+        let name = jStr(c, "name") ?? return null
+        out.add((name, value))
+    }
+    if out.count == 0 {
+        return null
+    }
+    var ty = ""
+    let fixed = jStr(d.get("fixedUnderlyingType"), "qualType")
+    if fixed != null {
+        let b = cBuiltin(fixed) ?? return null
+        if b.kind == B_NUM and b.name != "c.Bool" and not b.name.startsWith("c.Float") and b.name != "c.Double" {
+            ty = b.name
+        } else if b.kind == B_CHAR {
+            ty = "c.Char"
+        } else {
+            return null
+        }
+    } else if allFit(out, "c.Int") {
+        // C's rule: `int` when every value fits, else `unsigned int`.
+        ty = "c.Int"
+    } else if allFit(out, "c.UInt") {
+        ty = "c.UInt"
+    } else if WINDOWS {
+        // Beyond both, gcc and clang widen to 64 bits; MSVC does not.
+        return null
+    } else {
+        ty = "c.LongLong"
+    }
+    return if allFit(out, ty) then EnumVals(ty, out) else null
+}
+
+fun allFit(list: List<(String, CInt)>, ty: String): Bool {
+    for v in list {
+        if not fits(ty, v.1) {
+            return false
+        }
+    }
+    return true
+}
+
+// Whether an enum's constants can be a Dovy enum's variants.
+fun distinct(variants: List<(String, CInt)>): Bool {
+    var names: List<String> = []
+    for v in variants {
+        let n = v.0
+        if not isCName(n) or ["name", "parse", "all", "raw", "fromRaw"].contains(n) or names.contains(n) {
+            return false
+        }
+        names.add(n)
+    }
+    return true
+}
+
+fun enumConsts(g: CGen, d: JsonValue, out: inout StringBuilder) {
+    var next = cint(0)
+    for c in jItems(d.get("inner")) {
+        if not isKind(c, "EnumConstantDecl") {
+            continue
+        }
+        let value = explicitValue(c) ?? next
+        next = cintNext(value)
+        let name = jStr(c, "name") ?? continue
+        var ty = "c.Int"
+        let q = qualType(c)
+        if q != null {
+            let b = cBuiltin(q)
+            if b != null and b.kind == B_NUM {
+                ty = b.name
+            }
+        }
+        if fits(ty, value) and g.claim(name) {
+            out.append("pub const $name: $ty = ${value.show()}\n")
+        }
+    }
+}
+
+fun trimUnderscores(s: String): String {
+    var i = 0
+    while i < s.byteCount and s.__byte(i) == 95 {
+        i += 1
+    }
+    return s.__slice(i, s.byteCount)
+}
+
+// A C type written plainly before a name: no function pointer or array.
+fun plainC(t: String): Bool = not t.contains("(") and not t.contains("[") and t != ""
+
+fun cFunction(g: CGen, d: JsonValue, out: inout StringBuilder) {
+    let name = jStr(d, "name") ?? return
+    if jTrue(d, "isImplicit") or not isCName(name) or g.names.containsKey(name) {
+        return
+    }
+    let inner = jItems(d.get("inner"))
+    // Defined in the header, or `static`: an inline function, which may
+    // have no symbol. A shim compiled with the program calls it.
+    var inline = (jStr(d, "storageClass") ?? "") == "static"
+    var nonnull = false
+    for n in inner {
+        if isKind(n, "CompoundStmt") {
+            inline = true
+        }
+        if isKind(n, "ReturnsNonNullAttr") {
+            nonnull = true
+        }
+    }
+    let fnTy = qualType(d) ?? return
+    let paren = fnTy.__find("(", 0)
+    let retTy = if paren < 0 then "" else fnTy.__slice(0, paren).trim()
+    var params: List<String> = []
+    var cParams: List<(String, String)> = []
+    var used: List<String> = []
+    var i = 0
+    for p in inner {
+        if not isKind(p, "ParmVarDecl") {
+            continue
+        }
+        let q = qualType(p) ?? return
+        let ty = match g.dovy(q, CPos(P_PARAM, false)) {
+            Ok(t) -> t
+            Err(why) -> {
+                g.skipped.add("`$name`: $why as parameter ${i + 1}")
+                let _ = g.take(name)
+                return
+            }
+        }
+        // glibc names parameters `__nptr`: the name without the
+        // underscores reads better.
+        var pname = "arg${i + 1}"
+        let written = jStr(p, "name")
+        if written != null {
+            let n = trimUnderscores(written)
+            if isCName(n) and not used.contains(n) {
+                pname = n
+            }
+        }
+        used.add(pname)
+        cParams.add((q, pname))
+        params.add("$pname: $ty")
+        i += 1
+    }
+    let variadic = jTrue(d, "variadic")
+    // C's `...` (chapter 15.2).
+    if variadic {
+        var rest = "more"
+        for n in ["args", "rest", "varargs"] {
+            if rest == "more" and not used.contains(n) {
+                rest = n
+            }
+        }
+        params.add("$rest: c.Arg...")
+    }
+    let ret = match g.dovy(retTy, CPos(P_RESULT, nonnull)) {
+        Ok(t) -> t
+        Err(why) -> {
+            g.skipped.add("`$name`: $why as its result")
+            let _ = g.take(name)
+            return
+        }
+    }
+    if inline {
+        var plain = plainC(retTy)
+        for c in cParams {
+            if not plainC(c.0) {
+                plain = false
+            }
+        }
+        if variadic or not plain {
+            g.skipped.add("`$name`: an inline function whose shim needs a C declarator")
+            let _ = g.take(name)
+            return
+        }
+        if not g.claim(name) {
+            return
+        }
+        let symbol = "dovy_${trimUnderscores(g.package)}_$name"
+        var args: List<String> = []
+        var decl: List<String> = []
+        for c in cParams {
+            args.add(c.1)
+            decl.add("${c.0} ${c.1}")
+        }
+        let declText = if decl.count == 0 then "void" else decl.join(", ")
+        let call = "$name(${args.join(", ")})"
+        let body = if retTy == "void" then "$call;" else "return $call;"
+        g.shims.add("$retTy $symbol($declText) { $body }\n")
+        out.append("@Foreign\nunsafe fun $symbol(${params.join(", ")}): $ret\n/// `$name`, an inline function of the header, called through a shim.\npub unsafe fun $name(${params.join(", ")}): $ret = unsafe { $symbol(${args.join(", ")}) }\n")
+        return
+    }
+    if not g.claim(name) {
+        return
+    }
+    out.append("@Foreign\npub unsafe fun $name(${params.join(", ")}): $ret\n")
+}
+
+// `#define NAME value` with a number or a string as its value.
+fun macroConsts(g: CGen, text: String): String {
+    var out = StringBuilder()
+    var builtinFile = false
+    for line in rustLines(text) {
+        if line.startsWith("# ") {
+            let parts = line.__slice(2, line.byteCount).split("\"")
+            let file = if parts.count > 1 then parts[1] else ""
+            builtinFile = file.startsWith("<")
+            continue
+        }
+        if not line.startsWith("#define ") {
+            continue
+        }
+        let def = line.__slice(8, line.byteCount)
+        if builtinFile {
+            continue
+        }
+        let sp = splitOnceAt(def, " ") ?? (def, "")
+        var name = sp.0
+        let value = sp.1
+        var params = false
+        let p = splitOnceAt(name, "(")
+        if p != null {
+            name = p.0
+            params = true
+        }
+        if name.startsWith("_") or g.names.containsKey(name) or not isCName(name) {
+            continue
+        }
+        let lit = if params then null else cLiteral(value)
+        if lit == null {
+            // An include guard or a flag defined empty says nothing.
+            if value.trim() != "" {
+                let why = if params then "a macro with parameters" else "a macro that is not a plain constant"
+                g.skipped.add("`$name`: $why")
+                let _ = g.take(name)
+            }
+            continue
+        }
+        let l = lit
+        if g.claim(name) {
+            out.append("pub const $name: ${l.0} = ${l.1}\n")
+        }
+    }
+    return out.build()
+}
+
+fun trimEndAny(s: String, chars: String): String {
+    var end = s.byteCount
+    while end > 0 and chars.contains(s.__slice(end - 1, end)) {
+        end -= 1
+    }
+    return s.__slice(0, end)
+}
+
+// A C constant expression that is a plain literal: its Dovy type and
+// text.
+internal fun cLiteral(value: String): (String, String)? {
+    var v = value.trim()
+    while v.startsWith("(") and v.byteCount >= 2 and v.endsWith(")") {
+        v = v.__slice(1, v.byteCount - 1).trim()
+    }
+    if v == "" {
+        return null
+    }
+    if v.startsWith("\"") and v.byteCount >= 2 and v.endsWith("\"") {
+        let s = cString(v.__slice(1, v.byteCount - 1)) ?? return null
+        return ("String", s)
+    }
+    var neg = false
+    var digits = v
+    if v.startsWith("-") {
+        neg = true
+        digits = v.__slice(1, v.byteCount).trim()
+    }
+    let lower = lowerAsciiText(digits)
+    let body = trimEndAny(lower, "ul")
+    let suffix = lower.__slice(body.byteCount, lower.byteCount)
+    var parsed: String? = null
+    var allDigits = true
+    var k = 0
+    while k < body.byteCount {
+        if not isAsciiDigit(body.__byte(k)) {
+            allDigits = false
+        }
+        k += 1
+    }
+    if body.startsWith("0x") {
+        parsed = magOfRadix(body.__slice(2, body.byteCount), 16)
+    } else if body.startsWith("0b") {
+        parsed = magOfRadix(body.__slice(2, body.byteCount), 2)
+    } else if body.byteCount > 1 and body.startsWith("0") and allDigits {
+        parsed = magOfRadix(body.__slice(1, body.byteCount), 8)
+    } else if allDigits and body != "" {
+        // `u128`'s `parse` reads no sign here: the digits are all digits.
+        parsed = magOfRadix(body, 10)
+    }
+    let mag = parsed
+    if mag != null {
+        if magCmp(mag, I128_MAX) > 0 {
+            return null
+        }
+        let n = CInt(neg and mag != "0", mag)
+        let unsigned = suffix.contains("u")
+        let long = suffix.contains("l")
+        var ty = "c.LongLong"
+        if unsigned and not long and fits("c.UInt", n) {
+            ty = "c.UInt"
+        } else if unsigned {
+            ty = "c.ULongLong"
+        } else if not long and fits("c.Int", n) {
+            ty = "c.Int"
+        }
+        return if fits(ty, n) then (ty, n.show()) else null
+    }
+    let float = trimEndAny(lower, "fl")
+    if (float.contains(".") or float.contains("e")) and not float.startsWith("0x") {
+        if not rustFloat(float) {
+            return null
+        }
+        let f = float.toFloat() ?? return null
+        if f == f and f - f == 0.0 {
+            let text = rustDebugFloat(f)
+            return ("f64", if neg then "-$text" else text)
+        }
+    }
+    return null
+}
+
+// A float as Rust's `{:?}` writes it: the shortest digits that read back,
+// in scientific notation below 1e-4 and from 1e16, else with a `.0` when
+// it has no fraction.
+internal fun rustDebugFloat(f: f64): String {
+    if f < 0.0 {
+        return "-${rustDebugFloat(-f)}"
+    }
+    let plain = "$f"
+    if f == 0.0 {
+        return "0.0"
+    }
+    if f >= 0.0001 and f < 10000000000000000.0 {
+        return if plain.contains(".") or plain.contains("e") then plain else "$plain.0"
+    }
+    // The digits and where the point goes, from the plain writing.
+    let dot = plain.__find(".", 0)
+    let whole = if dot < 0 then plain else plain.__slice(0, dot)
+    let frac = if dot < 0 then "" else plain.__slice(dot + 1, plain.byteCount)
+    var all = "$whole$frac"
+    var lead = 0
+    while lead < all.byteCount and all.__byte(lead) == 48 {
+        lead += 1
+    }
+    let exp = whole.byteCount - 1 - lead
+    var sig = all.__slice(lead, all.byteCount)
+    var end = sig.byteCount
+    while end > 1 and sig.__byte(end - 1) == 48 {
+        end -= 1
+    }
+    sig = sig.__slice(0, end)
+    let mantissa = if sig.byteCount == 1 then sig else "${sig.__slice(0, 1)}.${sig.__slice(1, sig.byteCount)}"
+    return "${mantissa}e$exp"
+}
+
+// A C string literal's body as a Dovy literal, when its escapes are
+// simple.
+internal fun cString(body: String): String? {
+    var out = StringBuilder()
+    out.append("\"")
+    var i = 0
+    let n = body.byteCount
+    while i < n {
+        let c = body.__byte(i)
+        if c == 92 {
+            if i + 1 >= n {
+                return null
+            }
+            let e = body.__byte(i + 1)
+            if e == 110 {
+                out.append("\\n")
+            } else if e == 116 {
+                out.append("\\t")
+            } else if e == 114 {
+                out.append("\\r")
+            } else if e == 92 {
+                out.append("\\\\")
+            } else if e == 34 {
+                out.append("\\\"")
+            } else if e == 39 {
+                out.append("'")
+            } else {
+                return null
+            }
+            i += 2
+            continue
+        }
+        if c == 34 {
+            return null
+        }
+        if c == 36 {
+            out.append("\\\$")
+            i += 1
+            continue
+        }
+        // C0 and C1 control characters.
+        if c < 32 or c == 127 or (c == 0xc2 and i + 1 < n and body.__byte(i + 1) >= 0x80 and body.__byte(i + 1) <= 0x9f) {
+            return null
+        }
+        out.append(body.__slice(i, i + 1))
+        i += 1
+    }
+    out.append("\"")
+    return out.build()
+}

@@ -114,6 +114,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // Where each function the program writes is declared; the ones the
     // compiler wrote have none.
     internal var funcSpots: Map<Int, Spot> = [:]
+    // The length of each file as written: what lies after it was
+    // generated.
+    internal var written: List<Int> = []
     // What each acting annotation does, the functions made for the wrap
     // ones, by their number, and the compile-time registries.
     internal var applies: List<Apply> = []
@@ -192,6 +195,15 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal fun isPrelude(file: Int): Bool = file + 1 == files.count
 
     internal fun namesOf(file: Int): Names = pkgs.declared[pkgs.pkgOf(file)]
+
+    // A tuple of more than three elements, written in the program, draws
+    // a lint.
+    internal fun lintTuple(file: Int, start: Int, end: Int, n: Int) {
+        let generated = file < written.count and start >= written[file]
+        if n > 3 and n <= MAX_TUPLE and pkgs.pkgOf(file) != pkgs.prelude and not generated {
+            program.warnings.add(Problem(file, start, end, "a tuple of $n elements is hard to read"))
+        }
+    }
 
     internal fun problem(file: Int, tree: Tree, node: Int, message: String) {
         program.problems.add(Problem(file, tree.starts[node], tree.ends[node], message))
@@ -1401,6 +1413,25 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         // A repository's parent gives its members, written out (24.6).
         let fromParent = inheritedTree(file, def.name)
         let parents = tree.child(node, Kind.PARENTS)
+        if fromParent != null and parents >= 0 {
+            // The parent is read here, so the import naming it is used.
+            var names: List<String> = []
+            var at = parents
+            while at < tree.afters[parents] {
+                if not tree.isToken(at) and tree.kinds[at] == Kind.NAME_REF {
+                    names.add(tree.textOf(at))
+                }
+                at += 1
+            }
+            var k = 0
+            while k < pkgs.imports.count {
+                let imp = pkgs.imports[k]
+                if imp.file == file and names.contains(imp.bind) {
+                    pkgs.markUsed(k)
+                }
+                k += 1
+            }
+        }
         if parents >= 0 and fromParent == null {
             var supers: List<TraitRef> = []
             for parent in tree.nodes(parents) {
@@ -2734,6 +2765,7 @@ pub fun collect(files: List<Tree>): Program = collectProject(files, Layout())
 pub fun collectProject(files: List<Tree>, layout: Layout): Program {
     let g = withGeneratedFor(files, schemaOf(layout.migrations))
     let c = Collector(g.files, layout)
+    c.written = writtenLengths(files)
     c.prelude = c.pkgs.declared[c.pkgs.prelude]
     c.inheritedKeys = g.inheritedKeys
     c.inheritedTrees = g.inheritedTrees
@@ -3182,4 +3214,13 @@ internal fun Collector.holdsTask(task: Int, ty: Type, seen: inout List<Type>): B
         }
     }
     return false
+}
+
+// The length of each of `files`, before anything is generated into them.
+internal fun writtenLengths(files: List<Tree>): List<Int> {
+    var out: List<Int> = []
+    for t in files {
+        out.add(t.text.byteCount)
+    }
+    return out
 }

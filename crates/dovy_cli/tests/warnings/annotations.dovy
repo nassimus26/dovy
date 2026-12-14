@@ -1,0 +1,51 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Warnings about annotations: `@Data` where it adds nothing, a key field
+// that can change, and uses of `@Deprecated` declarations.
+
+@Data
+value Point(x: Int, y: Int)
+
+@Data
+enum Color { Red, Green }
+
+@Data
+class User(@Key var id: Int, name: String)
+
+@Deprecated("use newTotal")
+fun total(xs: List<Int>): Int = xs.count
+
+fun newTotal(xs: List<Int>): Int = xs.count
+
+@Deprecated
+class Old() {
+    pub fun go(): Int = 1
+}
+
+enum Mode {
+    Fast,
+    @Deprecated("too slow") Slow,
+}
+
+value Box(@Deprecated("read size") n: Int, size: Int)
+
+fun uses(): Int {
+    let a = total([1, 2])
+    let o = Old()
+    let m = Mode.Slow
+    let b = Box(1, 2)
+    return a + o.go() + b.n + (if m == Mode.Fast then 1 else 0)
+}
+
+@Suppress("deprecation")
+fun quiet(): Int = total([3])
+
+@Deprecated("gone soon")
+fun selfUse(): Int = selfUse2()
+
+fun selfUse2(): Int = 2
+
+fun main() {
+    print(uses() + quiet() + selfUse())
+}
