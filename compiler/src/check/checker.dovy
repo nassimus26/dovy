@@ -11,14 +11,14 @@
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, TypeTable, TypeNames, TraitRef, Bind, primitive, paramType, adtType, intSigned, ERROR, UNIT, NEVER, BOOL, CHAR, STR, INT, FLOAT, NULL, F16, BF16, F32}
 import hir.{Program, FuncDef, FieldDef, Param, FuncKind, AdtKind, Collected, FuncSource, ItemRef, MemberRef, Vis, visOf, initializer}
-import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_FIELD_GETTER, SOURCE_PARENT_INIT, SOURCE_SCRIPT}
+import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_FIELD_GETTER, SOURCE_PARENT_INIT, SOURCE_SCRIPT, SOURCE_TEST}
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION}
 import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VARIANT, MEMBER_STATIC_GETTER}
 
 // Where a body stands: not started, being checked, or done.
 internal const NOT_STARTED: Int = 0
-const RUNNING: Int = 1
-const DONE: Int = 2
+internal const RUNNING: Int = 1
+internal const DONE: Int = 2
 
 // Whether a function's result is written, to be inferred from its body,
 // or being inferred.
@@ -90,6 +90,8 @@ pub class Checker(pub cx: Collected) {
     // The entry points of the remote tasks made, for the manifest and
     // for `cluster.runTask` (`remoteDispatch`).
     pub var remoteEntries: List<RemoteTask> = []
+    // The incremental state, when a session checks (incremental.dovy).
+    internal var incr: Incr? = null
     // The stages of distributed collections, as `distributedStage` made
     // them.
     pub var distributedStages: List<DistributedStage> = []
@@ -370,13 +372,28 @@ pub class Checker(pub cx: Collected) {
         if checked[f] != NOT_STARTED {
             return
         }
+        let incr = self.incr
+        if incr != null and self.reuseBody(f) {
+            return
+        }
+        if incr != null {
+            incr.reading.add([])
+        }
+        let funcsBefore = program.funcs.count
+        let problemsBefore = program.problems.count
+        let madeBefore = made.count
+        let stagesBefore = distributedStages.count
+        let tasksBefore = remoteTasks
+        let nestedMark = if incr != null then incr.nested.count else 0
         checked[f] = RUNNING
         if retState[f] == RET_INFER {
             retState[f] = RET_INFERRING
         }
         let ck = BodyCk(self, f)
         let outerGenerated = cx.inGenerated
+        let outerTest = cx.inTestBody
         cx.inGenerated = cx.source(f).kind == SOURCE_GENERATED
+        cx.inTestBody = cx.source(f).kind == SOURCE_TEST
         let errorsBefore = errors.count
         // This body's errors, apart from those of bodies it makes check,
         // start here: an expansion's mistakes are reported once per body.
@@ -385,6 +402,7 @@ pub class Checker(pub cx: Collected) {
         let body = ck.run()
         bodyStart = outerStart
         cx.inGenerated = outerGenerated
+        cx.inTestBody = outerTest
         // Generated code has the position of what asked for it.
         let at = self.generatedAt(f)
         if at >= 0 {
@@ -406,6 +424,72 @@ pub class Checker(pub cx: Collected) {
         }
         if body != null {
             bodies[f] = body
+        }
+        if incr != null {
+            var reads = incr.reading.removeLast() ?? []
+            incr.stats.checked += 1
+            // Its own errors: those of the bodies it made check, or took
+            // from the last check, are theirs.
+            let ownEnd = errors.count
+            var own: List<BodyError> = []
+            var i = errorsBefore
+            while i < ownEnd {
+                var inner = false
+                var k = nestedMark
+                while k + 1 < incr.nested.count {
+                    if i >= incr.nested[k] and i < incr.nested[k + 1] {
+                        inner = true
+                        break
+                    }
+                    k += 2
+                }
+                if not inner {
+                    own.add(errors[i])
+                }
+                i += 1
+            }
+            incr.nested.add(errorsBefore)
+            incr.nested.add(ownEnd)
+            // A body read before its turn is checked now, so its facts are
+            // there to compare.
+            for g in reads {
+                if checked[g] == NOT_STARTED and not self.genericOnly(g) {
+                    self.ensure(g)
+                }
+            }
+            let key = bodyKey(cx, f)
+            // Bodies that leave records outside themselves, or call what
+            // the checker writes afresh each time, are checked each time.
+            var settled = key != null and body != null and ck.unported == "" and expansions[f] == null and program.funcs.count == funcsBefore and program.problems.count == problemsBefore and made.count == madeBefore and distributedStages.count == stagesBefore and remoteTasks == tasksBefore and self.generatedAt(f) < 0
+            for g in reads {
+                if g != f and checked[g] != DONE and not self.genericOnly(g) {
+                    settled = false
+                }
+            }
+            if settled and body != null and key != null {
+                for e in body.exprs {
+                    if e.kind == E_CALL and expansions[e.a] != null {
+                        settled = false
+                        break
+                    }
+                }
+                if settled and selfContained(cx, f, body, own) {
+                    let c = Cached(key, declStartOf(cx, f), movedBody(body, 0))
+                    c.exports = self.exportsOf(f)
+                    c.reflective = reflective[f] ?? false
+                    c.errors = own
+                    c.idents = identsOf(cx, f)
+                    var seen: Map<Int, Bool> = [:]
+                    for g in reads {
+                        if g != f and seen[g] == null {
+                            seen[g] = true
+                            c.reads.add(g)
+                            c.readExports.add(self.exportsOf(g))
+                        }
+                    }
+                    incr.produced[f] = c
+                }
+            }
         }
     }
 
@@ -1095,6 +1179,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             ctorBody(source.node, false)
         } else if source.kind == SOURCE_PARENT_INIT {
             ctorBody(source.node, true)
+        } else if source.kind == SOURCE_TEST {
+            testBody(source.node)
         }
         var r = 0
         while r < inoutRoots.count {
@@ -1105,6 +1191,34 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             r += 1
         }
         return body
+    }
+
+    // A `test` block: its block, then `Ok(())` (`test_body` of check.rs).
+    internal fun testBody(decl: Int) {
+        let blk = tree.child(decl, Kind.BLOCK)
+        if blk < 0 {
+            return
+        }
+        let r = ret ?? ERROR
+        let start = tree.starts[blk]
+        let end = tree.ends[blk]
+        let inner = block(blk, DISCARD)
+        if program.result < 0 {
+            return
+        }
+        let unit = alloc(E_LIT, UNIT, end, end)
+        unit.lit = UNIT_LIT
+        let unitId = body.exprs.count - 1
+        let ok = alloc(E_VARIANT, r, end, end)
+        ok.a = program.result
+        ok.b = 0
+        ok.items.add(unitId)
+        ok.places.add(0)
+        let okId = body.exprs.count - 1
+        let root = alloc(E_BLOCK, r, start, end)
+        root.stmts.add(exprStmt(inner))
+        root.a = okId
+        body.root = body.exprs.count - 1
     }
 
     // The getter of `lazy let NAME = ...`: no body, the type of its
@@ -1830,7 +1944,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             let adef = program.adts[adt]
             let field = adef.fields[e.b]
-            let inside = selfAdt == adt
+            let inside = selfAdt == adt or ck.cx.testsSee(file, adt)
             if not inside and (ck.cx.memberVis(adt, field.name) ?? Vis.Private) == Vis.PubRead {
                 return "`${field.name}` is `pub(read)`, so only `${adef.name}` can assign it"
             }
@@ -2640,6 +2754,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // The result of `f`, inferred from its body if need be; null after
     // reporting that it depends on itself.
     internal fun retOf(f: Int, at: Int): Type? {
+        ck.noteRead(f)
         let t = ck.retOf(f)
         // Only a result inferred from the body depends on it.
         let why = if program.funcs[f].known then null else ck.leftOut(f)
@@ -2695,6 +2810,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // The type of a field of `adt`, which its constructor may infer; null
     // when that is not ported.
     internal fun fieldTy(adt: Int, index: Int): Type? {
+        ck.noteFields(adt)
         let t = program.adts[adt].fields[index].ty
         if t.kind != TypeKind.Error {
             return t
@@ -2760,7 +2876,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal fun checkVis(adt: Int, name: String, at: Int) {
         // An inherited member is judged from the class that declares it.
         let owner = self.memberOwner(adt, name)
-        if selfAdt == owner {
+        if selfAdt == owner or ck.cx.testsSee(file, owner) {
             return
         }
         let v = ck.cx.memberVis(adt, name) ?? return
@@ -2769,8 +2885,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let adtName = program.adts[owner].name
         if v == Vis.Internal {
-            if ck.cx.adtInPrelude(owner) != ck.cx.isPrelude(file) {
-                error(at, "`$name` of `$adtName` is `internal` to its package")
+            if ck.cx.adtPkg(owner) != ck.cx.pkgOf(file) {
+                error(at, "`$name` of `$adtName` is `internal` to ${ck.cx.pkgShown(ck.cx.adtPkg(owner))}")
             }
             return
         }
@@ -3504,7 +3620,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     internal fun returnExpr(node: Int): Int {
-        if source.kind != SOURCE_FUN and source.kind != SOURCE_GENERATED and source.kind != SOURCE_SCRIPT {
+        if source.kind != SOURCE_FUN and source.kind != SOURCE_GENERATED and source.kind != SOURCE_SCRIPT and source.kind != SOURCE_TEST {
             errorAt(node, "`return` is allowed only in functions")
             return errorAtNode(node)
         }
@@ -3868,7 +3984,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if vt.kind == TypeKind.Error or vt == NEVER {
             return errorAtNode(node)
         }
-        if source.kind != SOURCE_FUN and source.kind != SOURCE_GENERATED and source.kind != SOURCE_SCRIPT {
+        if source.kind != SOURCE_FUN and source.kind != SOURCE_GENERATED and source.kind != SOURCE_SCRIPT and source.kind != SOURCE_TEST {
             errorAt(node, "`?` is allowed only in functions, since it returns from one")
             return errorAtNode(node)
         }
@@ -4567,7 +4683,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 error(nameAt, "`$name` is an enum")
                 return errorExpr(start, end)
             }
-            if ck.cx.isReadOnly(item.id) and selfAdt != item.id {
+            if ck.cx.isReadOnly(item.id) and selfAdt != item.id and not ck.cx.testsSee(file, item.id) {
                 error(nameAt, "`$name` is `pub(read)`, so only `$name` itself can make one")
             }
             return finishCall(adef.ctor, -1, args, start, end, expect)

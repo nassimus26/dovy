@@ -1,0 +1,309 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The passes that run once every body is checked, as `after_bodies` of
+// lib.rs: `@MustUse` (annotations.rs), the entry point, a checker that
+// gave up without a reason, the build facts known only at compile time,
+// initialization cycles (init_cycles.rs), then constants and the proofs
+// about object locks. Each runs only while there are no errors.
+
+import types.{TypeKind}
+import hir.{FuncKind, Collected, SOURCE_CONST, SOURCE_DEFAULT}
+
+// Every error of the passes after the bodies; `known` holds the errors
+// found so far, which stop each pass but the first.
+pub fun afterBodies(ck: Checker, known: Int, needsMain: Bool): List<BodyError> {
+    let cx = ck.cx
+    var found = mustUse(ck)
+    if needsMain and cx.program.entry < 0 and known == 0 and found.count == 0 {
+        found.add(BodyError(0, 0, "this program has no `fun main`"))
+    }
+    if known > 0 or found.count > 0 {
+        return found
+    }
+    found = unreportedError(ck)
+    if found.count == 0 {
+        found = factsAtCompileTime(ck)
+    }
+    if found.count == 0 {
+        found = initCycles(ck)
+    }
+    // Constants are computed by the compiler (chapter 13.4).
+    if found.count == 0 {
+        found = evaluateConsts(ck)
+    }
+    // The proofs about object locks need every body checked (chapter 11.6).
+    if found.count == 0 {
+        let locks = LockPass(ck)
+        locks.run()
+        found = locks.errors
+        if found.count == 0 {
+            locks.markPureStages()
+        }
+    }
+    return found
+}
+
+// A call whose result is dropped, when the function or the type of its
+// result is marked `@MustUse`.
+fun mustUse(ck: Checker): List<BodyError> {
+    let cx = ck.cx
+    let program = cx.program
+    var out: List<BodyError> = []
+    var f = 0
+    while f < program.funcs.count {
+        let body = ck.bodies[f]
+        if body != null {
+            let file = cx.source(f).file
+            for e in body.exprs {
+                if e.kind != E_BLOCK {
+                    continue
+                }
+                for s in e.stmts {
+                    if s.kind != S_EXPR or body.discarded.contains(s.a) {
+                        continue
+                    }
+                    let x = body.exprs[s.a]
+                    if x.kind != E_CALL {
+                        continue
+                    }
+                    let adt = program.types.adtOf(x.ty)
+                    let byType = adt >= 0 and cx.adtHas(adt, "MustUse")
+                    if cx.funcHas(x.a, "MustUse") or byType {
+                        let what = if byType then "its result, a `${program.types.show(x.ty, ck.names)}`, is marked `@MustUse`" else "`${program.funcs[x.a].name}` is marked `@MustUse`"
+                        out.add(BodyError(file, x.start, "the result of this call is dropped, but $what"))
+                    }
+                }
+            }
+        }
+        f += 1
+    }
+    return out
+}
+
+// A checker that gives up on an expression reports why. If one gave up
+// silently, report it as a compiler bug at the place it happened.
+fun unreportedError(ck: Checker): List<BodyError> {
+    let cx = ck.cx
+    let program = cx.program
+    let message = "internal compiler error: this was rejected without a reason"
+    var f = 0
+    while f < program.funcs.count {
+        let body = ck.bodies[f]
+        if body != null {
+            let file = cx.source(f).file
+            if program.funcs[f].ret.kind == TypeKind.Error {
+                return [BodyError(file, declStart(cx, f), message)]
+            }
+            for e in body.exprs {
+                if e.ty.kind == TypeKind.Error or e.kind == E_ERROR {
+                    return [BodyError(file, e.start, message)]
+                }
+            }
+            for l in body.locals {
+                if l.ty.kind == TypeKind.Error {
+                    return [BodyError(file, declStart(cx, f), message)]
+                }
+            }
+        }
+        f += 1
+    }
+    return []
+}
+
+// Where the declaration of `f` starts.
+fun declStart(cx: Collected, f: Int): Int {
+    let src = cx.source(f)
+    return if src.node >= 0 then src.tree.starts[src.node] else 0
+}
+
+// `Feature.enabled(...)`, `Target.os()` and the like describe the build:
+// outside the prelude they are read only in a constant, an annotation's
+// argument or a `comptime` block.
+fun factsAtCompileTime(ck: Checker): List<BodyError> {
+    let cx = ck.cx
+    let program = cx.program
+    var facts: Map<Int, Bool> = [:]
+    var f = 0
+    while f < program.funcs.count {
+        let def = program.funcs[f]
+        if def.kind == FuncKind.Static and def.owner >= 0 and cx.isPrelude(cx.source(f).file) {
+            let name = program.adts[def.owner].name
+            if name == "Feature" or name == "Target" {
+                facts[f] = true
+            }
+        }
+        f += 1
+    }
+    var out: List<BodyError> = []
+    if facts.count == 0 {
+        return out
+    }
+    f = 0
+    while f < program.funcs.count {
+        let src = cx.source(f)
+        let body = ck.bodies[f]
+        if body != null and src.kind != SOURCE_CONST and src.kind != SOURCE_DEFAULT and not cx.isPrelude(src.file) {
+            for e in body.exprs {
+                if e.kind == E_CALL and facts[e.a] != null and not insideComptime(body, e.start, e.end) {
+                    out.add(BodyError(src.file, e.start, "`${program.funcs[e.a].name}` describes the build, so it is known only at compile time"))
+                }
+            }
+        }
+        f += 1
+    }
+    return out
+}
+
+fun insideComptime(body: Body, start: Int, end: Int): Bool {
+    for b in body.comptime {
+        let block = body.exprs[b]
+        if block.start <= start and end <= block.end {
+            return true
+        }
+    }
+    return false
+}
+
+// A statically known call of one function from another, and where.
+value CallEdge(to: Int, start: Int)
+
+// Initialization cycles (chapter 12.2): a top-level value whose
+// initializer needs that same value, directly or through other values and
+// the functions their initializers call.
+fun initCycles(ck: Checker): List<BodyError> {
+    let cx = ck.cx
+    let program = cx.program
+    let n = program.funcs.count
+    var edges: List<List<CallEdge>> = []
+    var isValue: List<Bool> = []
+    var f = 0
+    while f < n {
+        isValue.add(cx.source(f).kind == SOURCE_CONST)
+        var calls: List<CallEdge> = []
+        let body = ck.bodies[f]
+        if body != null {
+            for e in body.exprs {
+                if e.kind != E_CALL {
+                    continue
+                }
+                if not hasEdge(calls, e.a) {
+                    calls.add(CallEdge(e.a, e.start))
+                }
+                // Omitted arguments run their parameters' defaults.
+                for d in e.more {
+                    let params = program.funcs[e.a].params
+                    if d >= 0 and d < params.count {
+                        let def = params[d].fallback
+                        if def >= 0 and not hasEdge(calls, def) {
+                            calls.add(CallEdge(def, e.start))
+                        }
+                    }
+                }
+            }
+        }
+        edges.add(calls)
+        f += 1
+    }
+    var out: List<BodyError> = []
+    var reported: Map<String, Bool> = [:]
+    var start = 0
+    while start < n {
+        if not isValue[start] {
+            start += 1
+            continue
+        }
+        // The shortest way back to `start`, by breadth-first search.
+        var prev: Map<Int, Int> = [:]
+        var seen: Map<Int, Bool> = [:]
+        seen[start] = true
+        var queue: List<Int> = [start]
+        var head = 0
+        var closing = -1
+        while head < queue.count and closing < 0 {
+            let g = queue[head]
+            head += 1
+            for edge in edges[g] {
+                if edge.to == start {
+                    closing = g
+                    break
+                }
+                if seen[edge.to] == null {
+                    seen[edge.to] = true
+                    prev[edge.to] = g
+                    queue.add(edge.to)
+                }
+            }
+        }
+        if closing < 0 {
+            start += 1
+            continue
+        }
+        var chain: List<Int> = [closing]
+        while true {
+            let p = prev[chain[chain.count - 1]] ?? break
+            chain.add(p)
+        }
+        chain = chain.reversed()  // start, ..., closing
+        var values: List<Int> = []
+        for c in chain {
+            if isValue[c] {
+                values.add(c)
+            }
+        }
+        var key = StringBuilder()
+        for v in values.sorted() {
+            key.append("$v,")
+        }
+        let k = key.build()
+        if reported[k] != null {
+            start += 1
+            continue
+        }
+        reported[k] = true
+        var path = chain
+        path.add(start)
+        var text = StringBuilder()
+        text.append("`${program.funcs[start].name}`")
+        var i = 0
+        while i + 1 < path.count {
+            let verb = if isValue[path[i + 1]] then "reads" else "calls"
+            let which = if path[i] == start then "" else ", which"
+            text.append("$which $verb ${shownInChain(program.funcs[path[i + 1]].name)}")
+            i += 1
+        }
+        var file = cx.source(start).file
+        var at = declStart(cx, start)
+        for edge in edges[start] {
+            if edge.to == path[1] {
+                at = edge.start
+                break
+            }
+        }
+        out.add(BodyError(file, at, "`${program.funcs[start].name}` needs its own value to be computed: ${text.build()}"))
+        start += 1
+    }
+    return out
+}
+
+// A function as the chain shows it: a parameter's default is "the
+// default of `y` in `add`", not the name of the function computing it.
+fun shownInChain(name: String): String {
+    if name.endsWith("\$default") {
+        let base = name.dropLast(8)
+        let pieces = base.split(".")
+        if pieces.count > 1 {
+            return "the default of `${pieces[pieces.count - 1]}` in `${pieces.take(pieces.count - 1).join(".")}`"
+        }
+    }
+    return "`$name`"
+}
+
+fun hasEdge(calls: List<CallEdge>, to: Int): Bool {
+    for c in calls {
+        if c.to == to {
+            return true
+        }
+    }
+    return false
+}

@@ -8,7 +8,7 @@
 // gives them out without changing it.
 
 import syntax.{Tree, Kind, parse}
-import types.{Type, TypeKind, TraitRef, Bind, sizeType, paramType, ERROR}
+import types.{Type, TypeKind, TraitRef, Bind, sizeType, paramType, ERROR, TypeTable}
 
 // What a function's body is, as `Source` of the compiler written in Rust
 // (crates/dovy_hir/src/collect.rs) tells it.
@@ -39,6 +39,8 @@ pub const SOURCE_PARENT_INIT: Int = 9
 // its file, then the body of the declaration made for it (node, in a
 // tree of its own).
 pub const SOURCE_SCRIPT: Int = 12
+// A `test` block (node = the declaration), checked by `dovy test`.
+pub const SOURCE_TEST: Int = 10
 
 pub value FuncSource(pub kind: Int, pub file: Int, pub tree: Tree, pub node: Int)
 
@@ -101,7 +103,10 @@ pub class Collected(c: Collector) {
             let spot = c.funcSpots[i]
             let value = c.constExprs[i]
             let arg = c.argExprs[i]
-            if spot != null {
+            let test = c.testExprs[i]
+            if test != null {
+                sources[i] = FuncSource(SOURCE_TEST, test.file, test.tree, test.node)
+            } else if spot != null {
                 sources[i] = FuncSource(SOURCE_FUN, spot.file, spot.tree, spot.node)
             } else if value != null {
                 sources[i] = FuncSource(SOURCE_CONST, value.file, value.tree, value.node)
@@ -844,7 +849,7 @@ pub class Collected(c: Collector) {
         let owner = if found.kind == OTHER then "Result" else name
         let own = c.namesOf(file)
         let how = own.declared[owner]
-        if how != null and how.vis == Vis.Private and own.items.containsKey(owner) and how.file != file {
+        if how != null and how.vis == Vis.Private and own.items.containsKey(owner) and how.file != file and not self.testAccess(file) {
             return "`$owner` is private to the file that declares it"
         }
         return ""
@@ -852,6 +857,25 @@ pub class Collected(c: Collector) {
 
     // Whether the body being checked is one the compiler wrote.
     pub var inGenerated = false
+
+    // Whether the body being checked is a `test` block.
+    pub var inTestBody = false
+
+    // Whether code in `file` is test code, which sees every declaration
+    // of its project whatever its visibility (chapter 19.2).
+    pub fun testAccess(file: Int): Bool = inTestBody or (c.layout.tests and file >= 0 and file < c.layout.testFiles.count and c.layout.testFiles[file])
+
+    // Whether test code in `file` sees every member of `adt`.
+    pub fun testsSee(file: Int, adt: Int): Bool = self.testAccess(file) and c.pkgs.sameProject(file, self.adtPkg(adt))
+
+    // Whether `pkg` is in the project of `file`.
+    pub fun sameProject(file: Int, pkg: Int): Bool = c.pkgs.sameProject(file, pkg)
+
+    // How messages name the package `pkg`.
+    pub fun pkgShown(pkg: Int): String = c.pkgs.shown(pkg)
+
+    // The `test` blocks: their functions and names, in order.
+    pub fun tests(): List<TestFn> = c.tests
 
     // The member `name` of the type `adt`.
     pub fun member(adt: Int, name: String): MemberRef? {
@@ -1057,8 +1081,6 @@ pub class Collected(c: Collector) {
 
     pub fun preludeTrait(name: String): Int = c.preludeTrait(name)
 
-    pub fun funcHas(f: Int, name: String): Bool = c.hasBuiltin(ON_FUNC, f, 0, name)
-
     pub fun isForeign(f: Int): Bool {
         let src = source(f)
         return src.kind == SOURCE_FUN and src.node >= 0 and isForeignDecl(src.tree, src.node)
@@ -1149,6 +1171,12 @@ pub class Collected(c: Collector) {
 
     // Whether the built-in annotation `name` is written on the type `adt`.
     pub fun adtHas(adt: Int, name: String): Bool = c.hasBuiltin(ON_ADT, adt, 0, name)
+
+    // Whether the project is a library, which has no `fun main`.
+    pub get library: Bool = c.layout.library
+
+    // Whether the built-in annotation `name` is written on the function `f`.
+    pub fun funcHas(f: Int, name: String): Bool = c.hasBuiltin(ON_FUNC, f, 0, name)
 
     // Whether the type `adt` is `@Layout(C)`.
     pub fun layoutC(adt: Int): Bool = c.layoutC[adt] ?? false
@@ -1249,6 +1277,12 @@ pub class Collected(c: Collector) {
         if found != null {
             return ItemRef(found.kind, found.id)
         }
+        if self.testAccess(file) and c.pkgs.sameProject(file, pkg) {
+            let any = c.pkgs.declared[pkg].items[name]
+            if any != null {
+                return ItemRef(any.kind, any.id)
+            }
+        }
         let shown = c.pkgs.shown(pkg)
         let how = c.pkgs.declared[pkg].declared[name]
         if how == null {
@@ -1337,9 +1371,16 @@ pub fun collected(files: List<Tree>): Collected {
 
 // The first pass over a whole project laid out by `layout`, the prelude
 // being the last of `files`, with what the body checker needs.
-pub fun collectedProject(files: List<Tree>, layout: Layout): Collected {
+pub fun collectedProject(files: List<Tree>, layout: Layout): Collected = collectedWith(files, layout, null)
+
+// The same, interning types in `types` when given: a table kept across
+// checks keeps every type's id (incremental checking, chapter 21.3).
+pub fun collectedWith(files: List<Tree>, layout: Layout, types: TypeTable?): Collected {
     let g = withGenerated(files)
     let c = Collector(g.files, layout)
+    if types != null {
+        c.program.types = types
+    }
     c.prelude = c.pkgs.declared[c.pkgs.prelude]
     c.inheritedKeys = g.inheritedKeys
     c.inheritedTrees = g.inheritedTrees

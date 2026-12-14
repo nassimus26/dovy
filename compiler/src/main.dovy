@@ -17,11 +17,11 @@ import fs
 import hir.{collect, collectProject, Layout, ProjectScope}
 import hir.expanded
 import check.bodies
-import check.{evaluated, unitBodies}
+import check.{evaluated, unitBodies, Session}
 import codegen.{buildObject, objectTraceTable, emitIr, emitPart, mixedFunctions, splitFunctions, BuildOptions, DotFeatures, SplitPart}
 import lower.{lowerProgram, lowerUnit}
 import mir.{optimize, readMir, Report, showReport, verify, verifyFunction, writeMir}
-import syntax.{parse, parseSnippet, Tree}
+import syntax.{parse, parseSnippet, Tree, Kind}
 
 // The prelude every program sees, as the compiler written in Rust puts
 // it together from its three files.
@@ -83,10 +83,11 @@ fun readUnit(preludeDir: String, dir: String): SavedUnit {
             let parts = line.drop(5).split("\t")
             layout.fileScope.add(parts[0].toInt(10) ?? 0)
             layout.packages.add(if parts.count > 1 then parts[1] else "")
+            layout.testFiles.add(parts.count > 2 and parts[2] == "1")
             let text = fs.readText("$dir/files/${files.count}.dovy").ok() ?? ""
             // A file outside any project may be a script (chapter 18.7).
-            let script = parts.count > 3 and parts[3] == "1"
-            displays.add(if parts.count > 2 then parts[2] else "")
+            let script = parts.count > 4 and parts[4] == "1"
+            displays.add(if parts.count > 3 then parts[3] else "")
             files.add(if script then parseSnippet(text) else parse(text))
         }
     }
@@ -96,7 +97,73 @@ fun readUnit(preludeDir: String, dir: String): SavedUnit {
     return unit
 }
 
+// Edit `file` and check it after each edit, incrementally and from
+// scratch: the results must be the same (chapter 21.3). The edits move
+// every declaration, then change the bodies one at a time.
+// With more than one file, the files are the versions to check in turn.
+fun incrementalCheck(preludeDir: String, paths: List<String>): Int {
+    let prelude = parse(preludeText(preludeDir))
+    let text = fs.readText(paths[0]).ok() ?? ""
+    var edits: List<String> = [text, "\n" + text]
+    let tree = parse(text)
+    var at = 0
+    var bodies = 0
+    while at < tree.count and bodies < 4 {
+        if not tree.isToken(at) and tree.kinds[at] == Kind.FUN_BODY {
+            let block = tree.child(at, Kind.BLOCK)
+            if block >= 0 {
+                let open = tree.starts[block] + 1
+                edits.add("\n" + text.__slice(0, open) + " " + text.__slice(open, text.byteCount))
+                bodies += 1
+            }
+        }
+        at += 1
+    }
+    edits.add(text)
+    if paths.count > 1 {
+        edits = []
+        for p in paths {
+            edits.add(fs.readText(p).ok() ?? "")
+        }
+    }
+    let session = Session()
+    var reused = 0
+    var checked = 0
+    var n = 0
+    for edited in edits {
+        let file = parse(edited)
+        let got = session.evaluated([file, prelude])
+        let want = evaluated([file, prelude])
+        if got != want {
+            let a = want.split("\n")
+            let b = got.split("\n")
+            var i = 0
+            while i < a.count and i < b.count and a[i] == b[i] {
+                i += 1
+            }
+            print("edit $n differs at line ${i + 1}:")
+            print("  scratch:     ${if i < a.count then a[i] else "(end)"}")
+            print("  incremental: ${if i < b.count then b[i] else "(end)"}")
+            return 1
+        }
+        if n > 0 {
+            reused += session.stats.reused
+            checked += session.stats.checked
+        }
+        if paths.count > 1 {
+            let st = session.stats
+            print("version ${n + 1}: reused ${st.reused} checked ${st.checked}${if st.itemsChanged then ", declarations changed" else if st.signaturesChanged > 0 then ", ${st.signaturesChanged} signatures changed" else ""}")
+        }
+        n += 1
+    }
+    print("edits $n same $n reused $reused checked $checked")
+    return 0
+}
+
 fun main(args: List<String>): Int {
+    if args.count >= 3 and args[0] == "incremental" {
+        return incrementalCheck(args[1], args.drop(2))
+    }
     if args.count == 2 and args[0] == "parse" {
         let tree = parse(fs.readText(args[1]).ok() ?? "")
         show(tree.dump())
@@ -144,8 +211,9 @@ fun main(args: List<String>): Int {
         }
         return 0
     }
-    if args.count == 3 and args[0] == "unit-bodies" {
+    if args.count == 3 and (args[0] == "unit-bodies" or args[0] == "unit-test-bodies") {
         let unit = readUnit(args[1], args[2])
+        unit.layout.tests = args[0] == "unit-test-bodies"
         show(unitBodies(unit.files, unit.layout))
         return 0
     }
@@ -343,6 +411,8 @@ fun main(args: List<String>): Int {
     print("       dovyc unit-bodies PRELUDE_DIR UNIT_DIR")
     print("       dovyc mir-lower PRELUDE_DIR FILE NAME")
     print("       dovyc unit-mir-lower PRELUDE_DIR UNIT_DIR NAME")
+    print("       dovyc unit-test-bodies PRELUDE_DIR UNIT_DIR")
+    print("       dovyc incremental PRELUDE_DIR FILE [NEXT_VERSION...]")
     print("       dovyc mir MIR_TEXT")
     print("       dovyc mir-optimized MIR_TEXT")
     print("       dovyc mir-verify MIR_TEXT [FUNCTION]")
