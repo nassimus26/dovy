@@ -1121,6 +1121,19 @@ pub class Collected(c: Collector) {
     // The function of argument `index` of the built-in annotation `name`
     // written on the function `f`; -1 when it is not written or has no
     // such argument.
+    // Whether the function `f` carries the built-in annotation `name`.
+    pub fun funcHasBuiltin(f: Int, name: String): Bool {
+        for u in c.program.annotations {
+            if u.on == ON_FUNC and u.id == f {
+                let def = c.program.annotationDefs[u.ann]
+                if def.builtin and def.name == name {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     pub fun funcAnnotationArg(f: Int, name: String, index: Int): Int {
         for u in c.program.annotations {
             if u.on == ON_FUNC and u.id == f {

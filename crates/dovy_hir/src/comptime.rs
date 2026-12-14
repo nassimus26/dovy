@@ -203,6 +203,27 @@ impl<'h> Interp<'h> {
         if matches!(def.kind, FuncKind::Ctor { adt } if Some(adt) == self.hir.list) {
             return Ok((V::List(Rc::new(Vec::new())), Vec::new(), f));
         }
+        // The C math library's functions the prelude declares (14.4).
+        let name = def.name.clone();
+        if def.body.as_ref().is_none_or(|b| b.root.is_none())
+            && let Some(symbol) = self.hir.builtin_on(crate::Annotated::Func(f), "Foreign").map(|u| {
+            self.hir.annotation_str(u, 0).filter(|s| !s.is_empty()).unwrap_or_else(|| {
+                name.rsplit('.').next().unwrap_or(&name).to_string()
+            })
+        }) {
+            let xs: Option<Vec<(f64, FloatTy)>> =
+                args.iter().map(|a| if let V::Float(x, t) = a { Some((*x, *t)) } else { None }).collect();
+            if let Some(xs) = xs
+                && let Some((_, t)) = xs.first().copied()
+            {
+                let vals: Vec<f64> = xs.iter().map(|(x, _)| *x).collect();
+                if let Some(r) = crate::libm::call(&symbol, &vals) {
+                    return Ok((V::Float(r, t), Vec::new(), f));
+                }
+            }
+            return self.fail(at, format!("`{name}` calls C, which cannot run at compile time"));
+        }
+        let def = &self.hir.funcs[f.0 as usize];
         let Some(body) = def.body.as_ref() else {
             let name = def.name.clone();
             return self.fail(at, format!("`{name}` has no body to run at compile time"));

@@ -15,24 +15,13 @@
 // its `Kind`, the conversions its methods need, until compile-time
 // reflection works inside generic types and they become `Tensor.zeros`.
 
-@Foreign
-unsafe fun exp(x: f64): f64
-@Foreign
-unsafe fun log(x: f64): f64
-@Foreign
-unsafe fun tanh(x: f64): f64
-@Foreign
-unsafe fun cos(x: f64): f64
-@Foreign
-unsafe fun sin(x: f64): f64
-
-// The C library's functions under names no method hides; `ml` uses them
-// too, since a foreign function is declared once per program.
-pub fun expOf(x: f64): f64 = unsafe { exp(x) }
-pub fun logOf(x: f64): f64 = unsafe { log(x) }
-pub fun tanhOf(x: f64): f64 = unsafe { tanh(x) }
-pub fun cosOf(x: f64): f64 = unsafe { cos(x) }
-pub fun sinOf(x: f64): f64 = unsafe { sin(x) }
+// The C library's functions, through the prelude's methods (14.4), under
+// names no method of `Tensor` hides; `ml` and `math` use them too.
+pub fun expOf(x: f64): f64 = x.exp()
+pub fun logOf(x: f64): f64 = x.log()
+pub fun tanhOf(x: f64): f64 = x.tanh()
+pub fun cosOf(x: f64): f64 = x.cos()
+pub fun sinOf(x: f64): f64 = x.sin()
 
 // The lanes of the vector loops: `Simd<T, 8>`.
 const LANES = 8
@@ -139,11 +128,11 @@ pub fun randn<T: Add + Sub + Mul + Div + Ord>(shape: List<Int>, seed: Int = 0): 
         // Box-Muller: two samples from two uniform numbers.
         let u = random.unit()
         let v = random.unit()
-        let r = (-2.0 * unsafe { log(u) }).sqrt()
+        let r = (-2.0 * u.log()).sqrt()
         let a = 6.283185307179586 * v
-        values.add(k.fromFloat(r * unsafe { cos(a) }))
+        values.add(k.fromFloat(r * a.cos()))
         if values.count < n {
-            values.add(k.fromFloat(r * unsafe { sin(a) }))
+            values.add(k.fromFloat(r * a.sin()))
         }
     }
     return Tensor(values, shape, rowMajor(shape), 0, k)

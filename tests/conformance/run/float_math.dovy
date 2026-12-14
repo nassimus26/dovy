@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The float functions of the prelude and `**` on floats (14.4, 7.3):
+// the C math library's, the same compiled, interpreted and at compile
+// time.
+
+import math.{PI, TAU, E}
+
+const QUARTER: f64 = 1.0.atan2(1.0)
+const CUBE: f32 = f32(27.0).cbrt()
+
+fun show(x: f64): String = "${(x * 1000000.0).round() / 1000000.0}"
+
+@Foreign("cos")
+unsafe fun cCos(x: f64): f64
+
+fun main() {
+    print(show(QUARTER * 4.0 - PI))
+    print(CUBE)
+    print(show(E.log()))
+    print(show(2.0.exp()))
+    print(show((PI / 6.0).sin()))
+    print(show(unsafe { cCos(TAU) }))
+    print(show(1.0.tan() - 1.0.sin() / 1.0.cos()))
+    print(show(0.5.asin() + 0.5.acos()))
+    print(show(100.0.log10()))
+    print(show(8.0.log2()))
+    print(show(1.0.sinh().asinh()))
+    print(2.5.floor())
+    print(2.5.ceil())
+    print(2.5.round())
+    print((-2.5).round())
+    print((-2.7).trunc())
+    print((-3.0).abs())
+    print(3.0.hypot(4.0))
+    print(2.0 ** 10.0)
+    print(show(2.0 ** 0.5))
+    var g = 3.0
+    g **= 2.0
+    print(g)
+    let h = f32(1.5)
+    print(h ** f32(2.0))
+    print(f32(-1.0).abs())
+    print((0.0 / 0.0).isNaN)
+    print((1.0 / 0.0).isInfinite)
+    print((1.0 / 0.0).isFinite)
+    print(1.0.isFinite)
+}
