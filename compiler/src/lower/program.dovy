@@ -17,6 +17,7 @@ import syntax.Tree
 import types.{Type, TypeKind, Bind, UNIT, ERROR, adtType, intBits, intSigned}
 import mir.{Block, Function, Inline, Loc, LocalFlag, LocalKind, LocalNumber, MTy, Operand, Place, Program, RcKind, RuntimeFn, SourceFile, Stmt, Terminator, Var, ByRef}
 import mir.{writeMir, hexOf, localPlace, Rvalue, OBJECT_HEADER}
+import os
 
 // A function and the type arguments it is called with.
 internal value Target(pub func: Int, pub targs: List<Type>)
@@ -786,9 +787,22 @@ fun textsOf(files: List<Tree>): List<String> {
 pub fun lowerUnit(files: List<Tree>, layout: Layout, displays: List<String>, name: String): String = writeMir(lowerUnitProgram(files, layout, displays, name))
 
 // The MIR of a unit, without going through its text (`dovyc build`).
-pub fun lowerUnitProgram(files: List<Tree>, layout: Layout, displays: List<String>, name: String): Program = lowerCollected(textsOf(files), collectedProject(files, layout), displays, name)
+pub fun lowerUnitProgram(files: List<Tree>, layout: Layout, displays: List<String>, name: String): Program {
+    let start = __monotonicNanos()
+    let cx = collectedProject(files, layout)
+    lap("collect", start)
+    return lowerCollected(textsOf(files), cx, displays, name)
+}
+
+// With `DOVY_TIMINGS`, how long a step of lowering took since `start`.
+fun lap(step: String, start: Int) {
+    if os.env("DOVY_TIMINGS") != null {
+        printError("  ${step}: ${(__monotonicNanos() - start) / 1000000} ms")
+    }
+}
 
 fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name: String): Program {
+    var t = __monotonicNanos()
     let ck = Checker(cx)
     ck.start()
     // Every body, in the order the compiler written in Rust checks them:
@@ -801,6 +815,8 @@ fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         }
         f += 1
     }
+    lap("check bodies", t)
+    t = __monotonicNanos()
     remoteDispatch(ck)
     settleFields(cx)
     // Constants and `comptime` blocks are computed when nothing is wrong
@@ -809,6 +825,8 @@ fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name
     if cx.program.problems.count == 0 and ck.errors.count == 0 {
         computed = afterBodies(ck, 0, false).count == 0
     }
+    lap("comptime", t)
+    t = __monotonicNanos()
     let l = Lower(cx, ck, [name])
     l.constsComputed = computed
     l.texts = texts
@@ -841,6 +859,8 @@ fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         }
         f += 1
     }
+    lap("lower start", t)
+    t = __monotonicNanos()
     l.exportAll()
     while l.nextWork < l.queue.count {
         let work = l.queue[l.nextWork]
@@ -924,5 +944,6 @@ fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name
     if l.hir.entry >= 0 {
         l.program.entry = l.funcs[fkey(l.hir.entry, [])]
     }
+    lap("lower functions", t)
     return l.program
 }
