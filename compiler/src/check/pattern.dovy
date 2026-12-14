@@ -843,7 +843,7 @@ extend BodyCk {
             max = Lit(L_CHAR, 0x10FFFF, "")
         } else {
             if t.kind != TypeKind.Error {
-                error(start, "a range pattern needs integers or characters")
+                error(start, "a range pattern needs integers or characters", end)
             }
             return simplePat(P_WILD, ERROR, node)
         }
@@ -867,7 +867,7 @@ extend BodyCk {
         let numeric = (lo.kind == L_INT and hiv.kind == L_INT) or (lo.kind == L_CHAR and hiv.kind == L_CHAR)
         if not numeric {
             if t.kind != TypeKind.Error {
-                error(start, "a range pattern needs integers or characters")
+                error(start, "a range pattern needs integers or characters", end)
             }
             return simplePat(P_WILD, ERROR, node)
         }

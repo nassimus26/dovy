@@ -38,7 +38,7 @@ extend BodyCk {
             return errorExpr(start, end)
         }
         if elems.count > MAX_TUPLE {
-            error(start, "a tuple has at most $MAX_TUPLE elements, and this one has ${elems.count}")
+            error(start, "a tuple has at most $MAX_TUPLE elements, and this one has ${elems.count}", help = "declare a `value` with named fields")
             return errorExpr(start, end)
         }
         ck.cx.lintTuple(file, start, end, elems.count)
@@ -348,7 +348,7 @@ extend BodyCk {
             tys.add(self.shapeTy(p) ?? return null)
         }
         if tys.count > MAX_TUPLE {
-            self.error(shape.start, "a tuple has at most $MAX_TUPLE elements, and this one has ${tys.count}")
+            self.error(shape.start, "a tuple has at most $MAX_TUPLE elements, and this one has ${tys.count}", help = "declare a `value` with named fields")
             return null
         }
         self.ck.cx.lintTuple(self.file, shape.start, shape.end, tys.count)

@@ -416,6 +416,21 @@ fun link(objects: List<String>, runtime: String, output: String, triple: String,
     return Ok(Unit)
 }
 
+// Check `unit` without lowering it, printing what checking found, as
+// `dovy test` checks the program without its tests first.
+internal fun checkProgram(request: BuildRequest, unit: BuildUnit): Result<Unit, String> {
+    var texts: List<String> = []
+    for f in unit.files {
+        texts.add(f.text)
+    }
+    let saved = savedUnit(request.prelude, unitLayout(unit), texts)
+    let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name, false)
+    if not reported(checked, unit, saved.files, saved.displays) {
+        return Err("")
+    }
+    return Ok(Unit)
+}
+
 // How many errors are shown; the others are counted.
 const SHOWN_ERRORS: Int = 200
 

@@ -821,13 +821,14 @@ pub class Checked {
     pub var program: Program? = null
 }
 
-// A unit checked, then lowered when nothing is wrong with it, as
-// `check_and_lower` of crates/dovy_cli/src/main.rs (`dovyc build`).
-pub fun checkUnitProgram(files: List<Tree>, layout: Layout, displays: List<String>, name: String): Checked {
+// A unit checked, then lowered when nothing is wrong with it and `lower`,
+// as `check_and_lower` of crates/dovy_cli/src/main.rs (`dovyc build`).
+pub fun checkUnitProgram(files: List<Tree>, layout: Layout, displays: List<String>, name: String, lower: Bool = true): Checked {
     let start = __monotonicNanos()
     let cx = collectedProject(files, layout)
     lap("collect", start)
-    return checkCollected(textsOf(files), cx, displays, name, true)
+    let checked = checkCollected(textsOf(files), cx, displays, name, true, lower)
+    return checked
 }
 
 // `errors` sorted by file, then by start, keeping the order of equal ones.
@@ -845,7 +846,7 @@ fun inOrder(errors: List<Problem>): List<Problem> {
 
 // Check the collected unit `cx`, then lower it, unless `stop` and
 // something is wrong.
-fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name: String, stop: Bool): Checked {
+fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name: String, stop: Bool, lower: Bool = true): Checked {
     var t = __monotonicNanos()
     let ck = Checker(cx)
     ck.start()
@@ -886,7 +887,7 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         computed = known == 0 and found.count == 0
         report.errors = inOrder(report.errors)
         report.warnings = finishWarnings(ck, report.errors.count)
-        if report.errors.count > 0 {
+        if report.errors.count > 0 or not lower {
             lap("check", t)
             return report
         }
