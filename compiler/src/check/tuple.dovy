@@ -126,7 +126,7 @@ extend BodyCk {
             indexes.add(part.toInt() ?? 0)
         }
         if not ok {
-            error(tree.starts[tok], "`.$text` is not an element of a tuple")
+            errorAt(tok, "`.$text` is not an element of a tuple")
             return errorExpr(start, end)
         }
         let base = expr(baseNode, INFER)

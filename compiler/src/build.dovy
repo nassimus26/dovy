@@ -21,15 +21,20 @@
 // `DOVY_RUNTIME_DIR` stand for the options, and the repository's layout
 // around the executable is the default.
 //
-// Not yet: type checking and its diagnostics before lowering (a program
-// is assumed to check), C libraries built from source and Python,
+// The program is checked first, and its warnings and errors are printed
+// as `dovy` prints them (driver/diag.dovy).
+//
+// Not yet: C libraries built from source and Python,
 // profiles, `--explain`, and Windows outside a Visual Studio developer
 // prompt.
 
 import codegen.{buildObject, buildParts, buildQuick, dotFeatures, emitIr, emitPart, mixedFunctions, releaseParts, BuildOptions, SplitPart}
 import driver.{loadUnit, unitLayout, BuildUnit}
 import fs
-import lower.lowerUnitProgram
+import lower.{checkUnitProgram, Checked}
+import driver.{render, renderWarning, colored, Diagnostic}
+import hir.Problem
+import syntax.Tree
 import mir.{cover, hexOf, optimize, readMir, writeMir, Program, SourceFile, textOf}
 import os
 
@@ -154,7 +159,10 @@ internal fun buildCommand(args: List<String>): Int {
     match buildProgram(request) {
         Ok(_) -> return 0
         Err(e) -> {
-            printError("error: $e")
+            // "" for errors already reported.
+            if e != "" {
+                printError("error: $e")
+            }
             return 1
         }
     }
@@ -231,9 +239,15 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         saved.layout.runner = tests.runner
         saved.layout.testFiles[tests.runner] = true
     }
+    // The program is checked, its warnings and errors printed as `dovy`
+    // prints them, and it is lowered when nothing is wrong.
+    let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name)
+    times.mark("check and lower")
+    if not reported(checked, unit, saved.files, saved.displays) {
+        return Err("")
+    }
     // `DOVY_MIR_TEXT=1` goes through the MIR's text, as the tests compare it.
-    var program = lowerUnitProgram(saved.files, saved.layout, saved.displays, unit.name)
-    times.mark("lower")
+    var program = checked.program ?? return Err("the program was not lowered")
     // What lowering could not do (a program with errors, or a part of the
     // language not lowered yet) stops the build, as the compiler written
     // in Rust reports it, instead of failing when it runs.
@@ -400,4 +414,69 @@ fun link(objects: List<String>, runtime: String, output: String, triple: String,
         return Err("linking failed\n  command: $program ${args.join(" ")}\n${out.stdout}${out.stderr}")
     }
     return Ok(Unit)
+}
+
+// How many errors are shown; the others are counted.
+const SHOWN_ERRORS: Int = 200
+
+// How the prelude's file is named in messages.
+const PRELUDE_NAME: String = "<prelude>"
+
+// Print what checking found, as `check_and_lower` of
+// crates/dovy_cli/src/main.rs does: the warnings outside generated files
+// when there is no error, else the errors and how many there are.
+// Whether the unit has no error.
+internal fun reported(checked: Checked, unit: BuildUnit, trees: List<Tree>, displays: List<String>): Bool {
+    let color = colored()
+    let diagnostic = { p: Problem ->
+        let path = if p.file < displays.count then displays[p.file] else PRELUDE_NAME
+        let tree = trees[if p.file < trees.count then p.file else trees.count - 1]
+        let end = if p.end >= 0 then p.end else spanEnd(tree, p.start)
+        Diagnostic(path, tree.text, p.start, end, p.message, p.help)
+    }
+    if checked.errors.isEmpty {
+        for w in checked.warnings {
+            if w.file < unit.files.count and unit.files[w.file].generated {
+                continue
+            }
+            printRendered(renderWarning(diagnostic(w), color))
+        }
+        return true
+    }
+    let errors = checked.errors.count
+    var i = 0
+    while i < errors and i < SHOWN_ERRORS {
+        printRendered(render(diagnostic(checked.errors[i]), color))
+        i += 1
+    }
+    if errors > SHOWN_ERRORS {
+        printError("... and ${errors - SHOWN_ERRORS} more")
+    }
+    printError("error: could not compile `${unit.name}`: $errors error${if errors == 1 then "" else "s"}")
+    return false
+}
+
+// Print a rendered diagnostic, which ends its last line, on standard error.
+fun printRendered(text: String) {
+    printError(if text.endsWith("\n") then text.__slice(0, text.byteCount - 1) else text)
+}
+
+// Where the span of an error that says only where it starts ends: the
+// syntax node starting there.
+fun spanEnd(tree: Tree, start: Int): Int {
+    var i = 1
+    while i < tree.count {
+        if tree.starts[i] == start and not tree.isToken(i) {
+            return tree.ends[i]
+        }
+        i += 1
+    }
+    i = 0
+    while i < tree.count {
+        if tree.starts[i] == start {
+            return tree.ends[i]
+        }
+        i += 1
+    }
+    return start
 }

@@ -9,7 +9,7 @@ extend BodyCk {
         let adt = selfAdt
         let me = selfLocal
         if adt < 0 or me < 0 {
-            error(tree.starts[base], "`super` is available only in methods")
+            errorAt(base, "`super` is available only in methods")
             return errorExpr(start, end)
         }
         let selfT = body.locals[me].ty
@@ -86,7 +86,7 @@ extend BodyCk {
             }
         }
         if not implemented {
-            error(tree.starts[tnode], "`${def.name}` does not implement `$tname`")
+            errorAt(tnode, "`${def.name}` does not implement `$tname`")
             return -1
         }
         for m in program.traits[tr.id].members {

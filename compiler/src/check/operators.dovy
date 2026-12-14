@@ -107,7 +107,7 @@ extend BodyCk {
         }
         let given = ck.cx.typeArgNodes(tree, base)
         if given.count != 1 {
-            error(tree.starts[base], "name the right operand: `$traitName<Type>.$name(x, y)`")
+            errorAt(base, "name the right operand: `$traitName<Type>.$name(x, y)`")
             return errorExpr(start, end)
         }
         let rhs = self.resolveTargBound(given[0])

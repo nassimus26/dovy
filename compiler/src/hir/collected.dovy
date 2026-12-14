@@ -1051,8 +1051,8 @@ pub class Collected(c: Collector) {
     }
 
     // A warning `message` from `start` to `end` of `file`.
-    pub fun warn(file: Int, start: Int, end: Int, message: String) {
-        c.program.warnings.add(Problem(file, start, end, message))
+    pub fun warn(file: Int, start: Int, end: Int, message: String, help: String = "") {
+        c.program.warnings.add(Problem(file, start, end, message, help))
     }
 
     // The lint on a tuple of `n` elements, from `start` to `end` of `file`.
@@ -1298,7 +1298,7 @@ pub class Collected(c: Collector) {
                     continue
                 }
                 let what = if i.kind == IMPORT_STAR then "nothing from `${c.pkgs.names[i.pkg]}` is used" else "`${i.bind}` is imported but never used"
-                out.add(Problem(file, i.start, i.end, what))
+                out.add(Problem(file, i.start, i.end, what, "remove the import"))
             }
             file += 1
         }

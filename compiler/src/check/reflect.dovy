@@ -415,7 +415,7 @@ extend BodyCk {
 
     // A meta-object where a value is needed.
     internal fun metaAsValue(node: Int): Int {
-        error(tree.starts[node], "`${tree.textOf(node)}` exists only while the program is compiled, so it has no value at run time")
+        errorAt(node, "`${tree.textOf(node)}` exists only while the program is compiled, so it has no value at run time")
         return errorAtNode(node)
     }
 
@@ -589,7 +589,7 @@ extend BodyCk {
             i += 1
         }
         if k < 0 {
-            error(tree.starts[nameN], "the annotation `${ck.cx.annotationName(annId)}` has no `$pname`")
+            errorAt(nameN, "the annotation `${ck.cx.annotationName(annId)}` has no `$pname`")
             return errorExpr(start, end)
         }
         let t = ck.cx.annotationParamType(annId, k)
@@ -806,7 +806,7 @@ extend BodyCk {
             return notPorted("this form of `comptime for`")
         }
         let items = self.metaList(list) ?? {
-            error(tree.starts[list], "`comptime for` goes over what reflection lists")
+            errorAt(list, "`comptime for` goes over what reflection lists")
             return errorExpr(start, end)
         }
         var stmts: List<Stmt> = []
@@ -1313,7 +1313,7 @@ extend BodyCk {
             }
         }
         if written.count != 1 {
-            error(tree.starts[lambda], "the block of `construct` names the field it gives a value for")
+            errorAt(lambda, "the block of `construct` names the field it gives a value for")
             return ""
         }
         return tree.textOf(written[0])

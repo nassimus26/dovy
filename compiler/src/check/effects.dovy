@@ -1382,14 +1382,14 @@ extend LockPass {
         }
         let bad = w.badLocked
         if bad != null {
-            moved.badLocked = BodyError(bad.file, bad.start + delta, bad.message)
-            self.errors.add(BodyError(bad.file, bad.start + delta, bad.message))
+            moved.badLocked = bad.moved(delta)
+            self.errors.add(bad.moved(delta))
         }
         let p = w.parked
         if p != null {
-            moved.parked = BodyError(p.file, p.start + delta, p.message)
+            moved.parked = p.moved(delta)
             if not self.parksLocked(f) {
-                self.errors.add(BodyError(p.file, p.start + delta, p.message))
+                self.errors.add(p.moved(delta))
             }
         }
         c.walk = moved

@@ -297,7 +297,7 @@ extend BodyCk {
             ck.errors.removeLast()
         }
         if types.adtOf(held) >= 0 and types.adtOf(held) == preludeAdt("Map") {
-            error(tree.starts[node], "`${tree.textOf(op)}` on a map's entry: `map[key]` is `null` when the map has no such key")
+            errorAt(node, "`${tree.textOf(op)}` on a map's entry: `map[key]` is `null` when the map has no such key")
             return null
         }
         let start = ck.errors.count
@@ -339,7 +339,7 @@ extend BodyCk {
         let rt = ty(read)
         let inner = types.inner(rt) ?? {
             if rt.kind != TypeKind.Error {
-                error(tree.starts[lhs], "`??=` sets what may be null, and this element is ${articled(show(rt))}, never null")
+                errorAt(lhs, "`??=` sets what may be null, and this element is ${articled(show(rt))}, never null")
             }
             dropGivenLocals(mark)
             return null
@@ -507,13 +507,13 @@ extend BodyCk {
             alloc(E_LIT, INT, tree.starts[bounds], tree.ends[bounds]).lit = Lit(L_INT, 0, "")
             from = body.exprs.count - 1
         } else {
-            error(tree.starts[bounds], "a slice of ${articled(show(rt))} says where it starts")
+            errorAt(bounds, "a slice of ${articled(show(rt))} says where it starts")
             return errorExpr(start, end)
         }
         var until = -1
         if last >= 0 and inclusive {
             if (types.inner(untilTy) ?? untilTy) != INT {
-                error(tree.starts[bounds], "`..` counts its end in, which only integer positions can")
+                errorAt(bounds, "`..` counts its end in, which only integer positions can")
                 return errorExpr(start, end)
             }
             let l = expr(last, want(INT))
@@ -531,7 +531,7 @@ extend BodyCk {
             alloc(E_LIT, untilTy, tree.starts[bounds], tree.ends[bounds]).lit = NULL_LIT
             until = body.exprs.count - 1
         } else {
-            error(tree.starts[bounds], "a slice of ${articled(show(rt))} says where it ends")
+            errorAt(bounds, "a slice of ${articled(show(rt))} says where it ends")
             return errorExpr(start, end)
         }
         let receiver = receiverFor(func, recv)
