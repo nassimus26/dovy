@@ -296,7 +296,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool): Result<BuildUnit, String
             cDeps.add(d)
         }
     }
-    unit.cLibs = cLibraries(cDeps)?
+    unit.cLibs = cLibraries(root, cDeps)?
     // The environment of `[python-dependencies]` and the pinned
     // interpreter, for the machine this compiler runs on.
     let host = hostTargetName()

@@ -422,19 +422,19 @@ fun pipCommand(tool: String, target: String?, version: String): PyCommand {
 }
 
 // The environment markers of a target (PEP 508).
-fun pipMarkers(target: String): List<(String, String)>? {
-    let v: (String, String, String, String) = match target {
-        "linux-x64" | "linux-x64-musl" -> ("posix", "linux", "Linux", "x86_64")
-        "linux-arm64" | "linux-arm64-musl" -> ("posix", "linux", "Linux", "aarch64")
-        "macos-arm64" -> ("posix", "darwin", "Darwin", "arm64")
-        "macos-x64" -> ("posix", "darwin", "Darwin", "x86_64")
-        "windows-x64" | "windows-x64-gnu" -> ("nt", "win32", "Windows", "AMD64")
-        "windows-arm64" -> ("nt", "win32", "Windows", "ARM64")
-        "wasm32-wasi" -> ("posix", "wasi", "", "wasm32")
-        else -> return null
-    }
-    return [("os_name", v.0), ("sys_platform", v.1), ("platform_system", v.2), ("platform_machine", v.3)]
+fun pipMarkers(target: String): List<(String, String)>? = match target {
+    "linux-x64" | "linux-x64-musl" -> markerList("posix", "linux", "Linux", "x86_64")
+    "linux-arm64" | "linux-arm64-musl" -> markerList("posix", "linux", "Linux", "aarch64")
+    "macos-arm64" -> markerList("posix", "darwin", "Darwin", "arm64")
+    "macos-x64" -> markerList("posix", "darwin", "Darwin", "x86_64")
+    "windows-x64" | "windows-x64-gnu" -> markerList("nt", "win32", "Windows", "AMD64")
+    "windows-arm64" -> markerList("nt", "win32", "Windows", "ARM64")
+    "wasm32-wasi" -> markerList("posix", "wasi", "", "wasm32")
+    else -> null
 }
+
+fun markerList(os: String, sys: String, system: String, machine: String): List<(String, String)> =
+    [("os_name", os), ("sys_platform", sys), ("platform_system", system), ("platform_machine", machine)]
 
 // The wheel platform tags a target accepts (12.11).
 fun platformTags(target: String): Result<List<String>, String> {
@@ -801,7 +801,7 @@ fun archivePath(url: String, cache: String): String = joinPath(joinPath(cache, "
 
 // The file holding the bytes at `url`, kept in `cache` by URL and reused,
 // with their SHA-256 as `sha256:<hex>` (`archive::fetch`).
-fun fetchArchive(url: String, cache: String, offline: Bool): Result<(String, String), String> {
+internal fun fetchArchive(url: String, cache: String, offline: Bool): Result<(String, String), String> {
     if not url.startsWith("https://") and not url.startsWith("file://") {
         return Err("`$url` is not fetched: archives come over `https://`")
     }
@@ -827,9 +827,9 @@ fun fetchArchive(url: String, cache: String, offline: Bool): Result<(String, Str
                 else -> {}
             }
         } else {
-            let out = match os.run("curl", ["-fsSL", "-o", tmp, url]) {
+            let out = match os.run("curl", ["-fsSL", "--max-filesize", "4294967296", "-o", tmp, url]) {
                 Ok(o) -> o
-                Err(e) -> return Err("cannot download $url: ${e.message}")
+                Err(e) -> return Err("cannot download $url: `curl` could not be run (${e.message})")
             }
             if not out.success {
                 let _ = fs.remove(tmp)
@@ -850,7 +850,7 @@ fun fetchArchive(url: String, cache: String, offline: Bool): Result<(String, Str
 
 // Unpack the tar archive at `file` (gzipped when `url` says so) into
 // `dest`; a single directory at the top is left out (`archive::unpack`).
-fun unpackArchive(url: String, file: String, dest: String): Result<Unit, String> {
+internal fun unpackArchive(url: String, file: String, dest: String): Result<Unit, String> {
     let q = url.__find("?", 0)
     let clean = if q >= 0 then url.__slice(0, q) else url
     let slash = (clean.lastIndexOf("/")?.byte ?? -1)
@@ -910,6 +910,9 @@ fun unpackArchive(url: String, file: String, dest: String): Result<Unit, String>
     return Ok(Unit)
 }
 
+// What the lock file has of the interpreter for one target.
+value LockedInterpreter(source: String, file: String, sha256: String, version: String)
+
 // The interpreter `[python] version` pins for `target`, downloaded into
 // `dovy`'s cache and recorded in the lock file with one archive and its
 // hash per target, or null for "system" (`pinned`).
@@ -936,14 +939,14 @@ internal fun pinnedPython(root: String, graph: Graph, offline: Bool, update: Lis
         updating = update.isEmpty or update.contains("python") or update.contains("cpython")
     }
     // What the lock file has for this target: source, file, hash, version.
-    var locked: (String, String, String, String)? = null
+    var locked: LockedInterpreter? = null
     if at >= 0 and not updating {
         let f = foreign[at]
         let v = f.version
         if v != null and (v == version or v.startsWith("$version.")) {
             let a = f.artifact(target)
             if a != null {
-                locked = (f.source, a.file, a.sha256, v)
+                locked = LockedInterpreter(f.source, a.file, a.sha256, v)
             }
         }
     }
@@ -952,14 +955,14 @@ internal fun pinnedPython(root: String, graph: Graph, offline: Bool, update: Lis
     var full = ""
     let l = locked
     if l != null {
-        let url = "${l.0}/${l.1}"
+        let url = "${l.source}/${l.file}"
         let fetched = fetchArchive(url, cache, offline)?
-        if fetched.1 != "sha256:${l.2}" {
+        if fetched.1 != "sha256:${l.sha256}" {
             let _ = fs.remove(archivePath(url, cache))
-            return Err("$url has the checksum ${fetched.1}, but dovy.lock requires sha256:${l.2}; the interpreter changed")
+            return Err("$url has the checksum ${fetched.1}, but dovy.lock requires sha256:${l.sha256}; the interpreter changed")
         }
-        file = l.1
-        full = l.3
+        file = l.file
+        full = l.version
     } else {
         if offline {
             return Err("the Python $version interpreter for $target is not in dovy.lock, and fetching it needs the network; run without --offline")
@@ -1005,7 +1008,7 @@ internal fun pinnedPython(root: String, graph: Graph, offline: Bool, update: Lis
     let prefix = joinPath(joinPath(cache, "python"), stem)
     let marker = joinPath(prefix, ".dovy-unpacked")
     if not fs.exists(marker) {
-        let base = if l != null then l.0 else source
+        let base = if l != null then l.source else source
         let url = "$base/$file"
         let fetched = fetchArchive(url, cache, offline)?
         if fs.exists(prefix) {

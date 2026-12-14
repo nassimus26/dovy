@@ -5,7 +5,8 @@
 // graph, pinned; read and written as crates/dovy_pkg/src/lock.rs does,
 // byte for byte. The `[[foreign]]` entries (C libraries, Python packages
 // and interpreters) are kept as they are, or read and written again
-// (`parseForeign`, `writeForeign`) when the Python environment pins them.
+// (`parseForeign`, `writeForeign`) when cbuild.dovy or pyenv.dovy pins
+// them.
 
 import json.{JsonValue}
 import toml
@@ -144,7 +145,7 @@ fun compareOptional(a: String?, b: String?): Int {
     return compareBytes(a, b)
 }
 
-fun field(out: StringBuilder, key: String, value: String?) {
+internal fun field(out: StringBuilder, key: String, value: String?) {
     if value != null {
         var padded = key
         while padded.byteCount < 8 {
