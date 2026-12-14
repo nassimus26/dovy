@@ -6156,11 +6156,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal fun paramStaticCall(p: Int, name: String, nameAt: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
         let f = boundMember(p, name)
         if f < 0 {
-            error(nameAt, "`${program.params[p].name}` has no member `$name`")
+            let pname = program.params[p].name
+            error(nameAt, "`$pname` has no member `$name`", help = if program.params[p].bounds.count == 0 then "`$pname` can be any type; a bound names a trait that has `$name`: `<$pname: Trait>`" else "")
             return errorExpr(start, end)
         }
         if boundGetter or not isStaticMember(f) {
-            error(nameAt, "`$name` belongs to each `${program.params[p].name}`, not to the type")
+            error(nameAt, "`$name` belongs to each `${program.params[p].name}`, not to the type", help = "call it on an instance: `x.$name(...)`")
             return errorExpr(start, end)
         }
         typeTargs = staticTargs(f, paramType(p))
@@ -6482,7 +6483,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return errorExpr(start, end)
             }
             if self.isStaticMember(f2) {
-                error(nameAt, "`$name` is a static function, called on the type")
+                error(nameAt, "`$name` is a static function, called on the type", help = "write `${program.params[rt.id].name}.$name(...)`")
                 return errorExpr(start, end)
             }
             if program.traits[program.funcs[f2].owner].members[program.funcs[f2].index].mutates {
@@ -6627,7 +6628,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if m.kind == MEMBER_STATIC {
                 error(nameAt, "`$name` is a function", help = "call it: `$name(...)`")
             } else {
-                error(nameAt, "`$name` belongs to each `${program.adts[adt].name}`, not to the type")
+                error(nameAt, "`$name` belongs to each `${program.adts[adt].name}`, not to the type", help = "call it on an instance: `x.$name(...)`")
             }
             return errorExpr(start, end)
         }
