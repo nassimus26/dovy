@@ -115,6 +115,12 @@ pub trait LogStore {
     // Drops the entries the snapshot covers.
     fun compact(snapshot: Snapshot)
     fun sync()
+    // Lets go of what the log holds open, such as its file, once its group
+    // no longer runs on this node; the log is not used after. Waiting for
+    // the log's last reference to go would keep its file open for as long
+    // as a cycle keeps it, and Windows refuses to replace an open file,
+    // which a node does when the group comes back to it.
+    fun close() {}
 }
 
 // A log in memory: for tests, simulations, and state that a group can

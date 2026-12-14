@@ -202,6 +202,41 @@ Consequences:
 - **No shared memory between machines.** Two nodes never see the same object, so the concurrent memory model of [25](25-semantics.md) needs no extension and there are no data races across machines.
 - **Destruction stays local.** An object is destroyed on its own node by the rules above; the nodes that held addresses of it learn of it only when they next call it.
 
+## 10.14 Types that must be consumed
+
+Some objects are wrong to forget: a transaction never committed or rolled back, a builder never finished, a reply never sent. Destruction would free them, silently. A type marked `@MustConsume` makes forgetting one a compile error: each instance must reach one of the type's methods marked `@Consumes` on every path that leaves the local holding it normally.
+
+```kotlin dovy
+@MustConsume
+class Tx(pub name: String) {
+    pub fun put(x: Int) { ... }
+
+    @Consumes
+    pub fun commit() { ... }
+
+    @Consumes
+    pub fun rollback() { ... }
+}
+
+fun transfer(flag: Bool) {
+    let tx = begin()
+    tx.put(1)
+    if flag {
+        tx.commit()
+    }
+}   // error: `tx` holds a `Tx`, which is `@MustConsume`, and reaches the end of its block without being consumed
+```
+
+The rules, which the compiler checks over each function body:
+
+- A call of a `@Consumes` method on the local consumes the instance. Calling its other methods and reading its fields keep it to consume.
+- Any other use of the local as a value hands the obligation on, and the local is done: passing it as an argument, storing it in a field, a list or another local, returning it, making it the value of a block, or capturing it in a lambda. The receiver of the obligation is checked where it is a local; a parameter or a field is not checked, so a function that takes one is trusted to consume or hand it on.
+- Where branches join, an instance not consumed on one of them is still to consume. A `for` or `while` loop may run no time, so consuming inside one does not count after it, except in `while true`, which is left only by `break`.
+- A local still holding an instance to consume where its block ends, at a `return`, at a `break` or `continue` that leaves its loop, or when it is assigned another instance, is an error. So is an instance made and dropped in one statement, `begin()` or `let _ = begin()`.
+- Paths that leave by a failure or by `?` with an error are exempt. Cleanup on those paths is what `use` and `close` are for ([9.7](09-errors.md#97-deterministic-cleanup)): a type can be both `@MustConsume` and `Closeable`, the second covering the failure paths.
+
+`@MustConsume` is a compile-time rule only: it changes neither the layout nor the destruction of the type (`errors/must_consume.dovy`).
+
 ---
 
 This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

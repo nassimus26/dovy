@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+import os
+
 fun Result<T, KafkaError>.mustOk<T>(): T = match self {
     Ok(v) -> v
     Err(e) -> fail("${e.name}: ${e.detail}")
@@ -146,4 +148,56 @@ test "settings librdkafka does not know are refused by name" {
         Err(e) -> e.detail
     }
     assert refused.contains("no.such.setting")
+}
+
+// Against a real broker, when `KAFKA_BOOTSTRAP` names one (for example a
+// single-node Apache Kafka in KRaft mode on localhost:9092): the mock
+// cluster answers no CreateTopics or DeleteTopics requests, so admin
+// creation and deletion are checked here. Without it the test does nothing.
+test "admin creates and deletes topics on a broker" {
+    let bootstrap = os.env("KAFKA_BOOTSTRAP") ?? ""
+    if bootstrap.isEmpty {
+        return Ok(())
+    }
+    var s: Map<String, String> = Map()
+    s["bootstrap.servers"] = bootstrap
+    let admin = Admin.open(s).mustOk()
+    let name = "dovy-admin-test"
+    // A topic left by an earlier run that stopped half way.
+    let _ = admin.deleteTopic(name)
+    sleep(500ms)
+    admin.createTopic(name, 3).mustOk()
+    // Topics appear in metadata once the controller has placed them.
+    var listed = false
+    for _ in 0..<50 {
+        let found = admin.topics().mustOk().any { it.name == name and it.partitions == 3 }
+        if found {
+            listed = true
+            break
+        }
+        sleep(100ms)
+    }
+    assert listed
+    let again = match admin.createTopic(name, 3) {
+        Ok(_) -> ""
+        Err(e) -> e.name
+    }
+    assert again == "TOPIC_ALREADY_EXISTS"
+    admin.deleteTopic(name).mustOk()
+    var gone = false
+    for _ in 0..<50 {
+        let present = admin.topics().mustOk().any { it.name == name }
+        if not present {
+            gone = true
+            break
+        }
+        sleep(100ms)
+    }
+    assert gone
+    let missing = match admin.deleteTopic(name) {
+        Ok(_) -> ""
+        Err(e) -> e.name
+    }
+    assert missing == "UNKNOWN_TOPIC_OR_PART"
+    admin.close()
 }

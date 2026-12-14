@@ -29,6 +29,11 @@ type Mutation {
   addTodo(input: NewTodoInput!): Todo!
 }
 
+type Subscription {
+  ticks(count: Int! = 3): Todo!
+  failing: Int!
+}
+
 type User {
   id: Int!
   name: String!
@@ -56,7 +61,21 @@ input NewTodoInput {
   tags: [String!]!
 }
 
-{"data":{"__schema":{"queryType":{"name":"Query"},"types":[{"name":"Int","kind":"SCALAR"},{"name":"Float","kind":"SCALAR"},{"name":"String","kind":"SCALAR"},{"name":"Boolean","kind":"SCALAR"},{"name":"ID","kind":"SCALAR"},{"name":"Query","kind":"OBJECT"},{"name":"Mutation","kind":"OBJECT"},{"name":"User","kind":"OBJECT"},{"name":"State","kind":"ENUM"},{"name":"Todo","kind":"OBJECT"},{"name":"Hit","kind":"UNION"},{"name":"NewTodoInput","kind":"INPUT_OBJECT"}]}}}
+{"data":{"__schema":{"queryType":{"name":"Query"},"types":[{"name":"Int","kind":"SCALAR"},{"name":"Float","kind":"SCALAR"},{"name":"String","kind":"SCALAR"},{"name":"Boolean","kind":"SCALAR"},{"name":"ID","kind":"SCALAR"},{"name":"Query","kind":"OBJECT"},{"name":"Mutation","kind":"OBJECT"},{"name":"Subscription","kind":"OBJECT"},{"name":"User","kind":"OBJECT"},{"name":"State","kind":"ENUM"},{"name":"Todo","kind":"OBJECT"},{"name":"Hit","kind":"UNION"},{"name":"NewTodoInput","kind":"INPUT_OBJECT"}]}}}
 {"data":{"__type":{"name":"Todo","fields":[{"name":"id","args":[],"type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"SCALAR","name":"Int"}}},{"name":"title","args":[],"type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"SCALAR","name":"String"}}},{"name":"state","args":[],"type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"ENUM","name":"State"}}},{"name":"author","args":[],"type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"OBJECT","name":"User"}}},{"name":"tags","args":[],"type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"LIST","name":null}}},{"name":"owner","args":[],"type":{"kind":"OBJECT","name":"User","ofType":null}},{"name":"shout","args":[{"name":"times","defaultValue":"1"}],"type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"SCALAR","name":"String"}}}]}}}
+{"data":{"ticks":{"id":101,"title":"tick 1","shout":"TICK 1TICK 1"}}}
+{"data":{"ticks":{"id":102,"title":"tick 2","shout":"TICK 2TICK 2"}}}
+{"data":{"failing":1}}
+{"errors":[{"message":"no more","path":["failing"]}]}
+{"errors":[{"message":"a subscription selects one root field, not 2"}]}
+{"errors":[{"message":"`Subscription` has no field `nope`","path":["nope"]}]}
 {"data":{"todo":{"title":"tea"}}}
 {"data":{"todos":[{"id":1},{"id":2},{"id":3}]}}
+protocol graphql-transport-ws
+{"type":"connection_ack"}
+{"type":"next","id":"s1","payload":{"data":{"ticks":{"title":"tick 1"}}}}
+{"type":"next","id":"s1","payload":{"data":{"ticks":{"title":"tick 2"}}}}
+{"type":"complete","id":"s1"}
+next: {"data":{"ticks":{"id":101}}}
+next: {"data":{"ticks":{"id":102}}}
+complete: 
