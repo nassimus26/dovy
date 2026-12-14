@@ -839,6 +839,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // The next lambda is the block of `seq { ... }`: its `it` is the
     // emitter that `yield` sends to.
     internal var seqBlock = false
+    // While a `seq { ... }` block without a written type is checked to
+    // learn its type: the types of its `yield`s, and the errors its `?`s
+    // return.
+    internal var probing = false
+    internal var probeItems: List<Type> = []
+    internal var probeErrors: List<Type> = []
+    // The next block is that of a `seq { ... }` of a `Seq<T, E>`: when it
+    // ends without a value, its value is `Ok(())`.
+    internal var okTail = false
     // The `TaskScope` of `scope.spawn(on = ...)` while its task is made.
     internal var placedScope = -1
     // Whether the captures of the remote task being made were refused.
@@ -1526,6 +1535,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // ---------------------------------------------------------- blocks
 
     internal fun block(node: Int, expect: Expect): Int {
+        // The block of a `seq { ... }` of a `Seq<T, E>` that ends without
+        // a value ends with `Ok(())` (8.6).
+        let withOk = okTail
+        okTail = false
         scopes.push()
         let narrowed = narrow.count
         var children: List<Int> = []
@@ -1548,6 +1561,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     if expect.kind == X_TY {
                         let w = expect.ty
                         let t = expr(e, hintOf(w))
+                        if withOk and ty(t) == UNIT {
+                            stmts.add(exprStmt(t))
+                            continue
+                        }
                         if ty(t) == UNIT and w != UNIT and w.kind != TypeKind.Error {
                             noValue(node, w)
                         } else {
@@ -1572,6 +1589,17 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         scopes.pop()
         while narrow.count > narrowed {
             narrow.removeLast()
+        }
+        if withOk and tail < 0 and not diverges and expect.kind == X_TY and program.result >= 0 {
+            let at = tree.ends[node]
+            let unit = alloc(E_LIT, UNIT, at, at)
+            unit.lit = UNIT_LIT
+            let ok = alloc(E_VARIANT, expect.ty, at, at)
+            ok.a = program.result
+            ok.b = 0
+            ok.items = [body.exprs.count - 2]
+            ok.places = [0]
+            tail = body.exprs.count - 1
         }
         let t = if tail >= 0 then ty(tail) else if diverges then NEVER else UNIT
         let e = mk(E_BLOCK, t, node)
@@ -4221,6 +4249,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 let f = retResult[1]
                 let e = va[1]
                 if f == e or f.kind == TypeKind.Error or e.kind == TypeKind.Error {
+                    // In a `seq` block checked to learn its type.
+                    if f.kind == TypeKind.Error and probing {
+                        probeErrors.add(e)
+                    }
                     t = va[0]
                 } else if f.kind == TypeKind.Dyn and self.implements(e, types.dynOf(f) ?? TraitRef(-1, [])) {
                     t = va[0]
@@ -4896,6 +4928,22 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if name == "yield" {
                 let y = lookupLocal("__yield")
                 if y >= 0 {
+                    // Checked to learn the type of the elements: the value
+                    // yielded is noted.
+                    let ya = types.argsOf(body.locals[y].ty)
+                    if probing and ya.count > 0 and ya[0].kind == TypeKind.Error {
+                        var yt = ERROR
+                        if args.count == 1 {
+                            let x = tree.firstNode(args[0])
+                            if x >= 0 {
+                                yt = ty(expr(x, INFER))
+                            }
+                        }
+                        probeItems.add(yt)
+                        let u = alloc(E_LIT, UNIT, start, end)
+                        u.lit = UNIT_LIT
+                        return body.exprs.count - 1
+                    }
                     let recv = localExpr(y, nameAt, tree.ends[callee])
                     return methodOf(recv, "emit", nameAt, args, start, end, expect)
                 }
