@@ -14,6 +14,9 @@ pub class SourceFile(pub path: String, pub text: String, pub package: String) {
     pub var generated: Bool = false
     // A file outside any project, which may be a script (chapter 18.7).
     pub var script: Bool = false
+    // How messages name it, when not by its path: `<std>/fs/fs.dovy`,
+    // `<proto "orders.proto">`.
+    pub var display: String = ""
 }
 
 // A project of the unit (`ProjectScope`): the prefix of its packages,
@@ -33,6 +36,9 @@ pub class BuildUnit(pub name: String) {
     pub var scopes: List<Scope> = []
     // The project's directory; empty for a single file.
     pub var root: String = ""
+    // Where build output goes: `target/dev` of the project, or
+    // `.dovy-build` beside a single file's executable.
+    pub var outDir: String = ""
     // A C library or Python module, built from `src/lib.dovy`.
     pub var library: Bool = false
     pub var pythonModule: Bool = false
@@ -208,6 +214,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool): Result<BuildUnit, String
             Err(e) -> return Err("cannot read $path: ${e.message}")
         }
         let unit = BuildUnit(packageName(fileStem(path)))
+        unit.outDir = joinPath(tempDir(), ".dovy-build")
         let file = SourceFile(absolute(path), text, "")
         file.script = true
         unit.files.add(file)
@@ -220,6 +227,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool): Result<BuildUnit, String
     let top = graph.packages[0].manifest
     let unit = BuildUnit(packageName(top.name))
     unit.root = root
+    unit.outDir = joinPath(joinPath(root, "target"), "dev")
     unit.graph = graph
     let src = joinPath(root, "src")
     let libType = top.libType
@@ -269,17 +277,17 @@ pub fun loadUnit(path: String, std: String, dev: Bool): Result<BuildUnit, String
     return Ok(unit)
 }
 
-// The bindings of `import c`, `import openapi`, `import proto` and
-// `import py`, which the compiler written in Rust generates; refused
-// until they are ported.
+// The bindings of the unit's imports from other languages, in the order
+// `load` adds them; those not written by this compiler yet are refused.
 fun foreignBindings(unit: BuildUnit): Result<Unit, String> {
     var i = 0
     while i < unit.files.count {
         let lang = foreignImport(unit.files[i].text)
-        if lang != null {
+        if lang != null and lang != "proto" {
             return Err("${unit.files[i].path}: `import $lang` bindings are not written by this compiler yet; build the project with the compiler written in Rust")
         }
         i += 1
     }
+    addProtoBindings(unit)?
     return Ok(Unit)
 }

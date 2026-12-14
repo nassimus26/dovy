@@ -299,6 +299,49 @@ fn fixtures(dir: &Path) -> Vec<String> {
             "\n[dependencies]\nu = { path = \"../deps/util\" }\n[dev-dependencies]\nu = { path = \"../deps/util\" }\n",
         ),
     );
+    // Imports from other languages: a Protocol Buffers file with an
+    // import, nested types, oneofs, maps and every kind of call, a missing
+    // one, and one that does not parse.
+    write(dir, "bind/proto/dovy.toml", &manifest("protoshop", ""));
+    write(
+        dir,
+        "bind/proto/protos/shop.proto",
+        r#"syntax = "proto3";
+package shop.v1;
+import "common.proto";
+// c
+message Order {
+  string id = 1;
+  repeated Line lines = 2;
+  Status status = 3;
+  map<string, int64> tags = 4;
+  oneof payment { string card = 5; int64 cash = 6; Money money = 9; }
+  optional int32 count = 7;
+  repeated Status history = 8;
+  map<int32, Line> byIndex = 10;
+  Order parent = 11;
+  message Line { string sku = 1; int32 quantity = 2 [packed = false]; repeated double prices = 3; }
+  enum Status { STATUS_UNSPECIFIED = 0; STATUS_PLACED = 1; ALIAS = 1; }
+}
+service Shop { rpc Place (Order) returns (Order); rpc Watch (Order) returns (stream Order) {} rpc Upload (stream Order) returns (Order); rpc Chat (stream Order) returns (stream Order); }
+"#,
+    );
+    write(
+        dir,
+        "bind/proto/protos/common.proto",
+        r#"syntax = "proto3";
+package shop.v1;
+message Money { int64 cents = 1; string currency = 2; bytes raw = 3; }
+enum Empty { EMPTY_NONE = 0; }
+"#,
+    );
+    write(dir, "bind/proto/src/main.dovy", "import proto \"protos/shop.proto\"\nfun main() {}\n");
+    write(dir, "bind/proto/src/more/more.dovy", "import proto \"protos/common.proto\" as money\n");
+    write(dir, "bind/noproto/dovy.toml", &manifest("noproto", ""));
+    write(dir, "bind/noproto/src/main.dovy", "import proto \"gone.proto\"\nfun main() {}\n");
+    write(dir, "bind/badproto/dovy.toml", &manifest("badproto", ""));
+    write(dir, "bind/badproto/x.proto", "syntax = \"proto3\";\nmessage X { int32 a = ; }\n");
+    write(dir, "bind/badproto/src/main.dovy", "import proto \"x.proto\"\nfun main() {}\n");
     [
         "scripts/tool.dovy",
         "scripts/plain.dovy",
@@ -319,6 +362,9 @@ fn fixtures(dir: &Path) -> Vec<String> {
         "badversion",
         "both",
         "nothing/here",
+        "bind/proto",
+        "bind/noproto",
+        "bind/badproto",
     ]
     .iter()
     .map(|s| s.to_string())

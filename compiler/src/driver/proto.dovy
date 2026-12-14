@@ -1,0 +1,1150 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `import proto "orders.proto"` (chapters 18.8 and 24.5): a Protocol
+// Buffers file (proto3, and proto2's `optional` and `required`) read into
+// a package of Dovy declarations, which the import binds, with the same
+// text as crates/dovy_cli/src/proto.rs writes:
+//
+// - each message as a value (a class when it contains itself) with
+//   `encode(): Bytes` and `static decode(Bytes)`, in the wire format of
+//   the `grpc` package; nested messages and enums as `OuterInner`;
+// - each enum as an `enum X: Int` whose variants carry their numbers;
+// - each `oneof` as an enum with a variant per field, held as `T?`;
+// - each service as a trait with a method per call, a client class
+//   `<Service>Client(target)` implementing it over gRPC, and
+//   `<service>Router(service)` serving an implementation.
+
+import fs
+
+// ------------------------------------------------------------- the language
+
+// A token: a name, a number, a string or a symbol, with its line.
+enum ProtoTokKind { Ident, Int, Str, Sym }
+
+value ProtoTok(kind: ProtoTokKind, text: String, number: Int, line: Int)
+
+fun isAsciiAlpha(b: Int): Bool = (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+
+fun isAsciiDigit(b: Int): Bool = b >= 48 and b <= 57
+
+fun isAsciiSpace(b: Int): Bool = b == 32 or b == 9 or b == 10 or b == 12 or b == 13
+
+// The value of `digits` in `radix`, or null when it is not one or is too
+// large for an `Int`.
+fun digitsIn(digits: String, radix: Int): Int? {
+    if digits == "" {
+        return null
+    }
+    var n = 0
+    var i = 0
+    while i < digits.byteCount {
+        let b = digits.__byte(i)
+        var d = -1
+        if isAsciiDigit(b) {
+            d = b - 48
+        } else if b >= 97 and b <= 102 {
+            d = b - 87
+        } else if b >= 65 and b <= 70 {
+            d = b - 55
+        }
+        if d < 0 or d >= radix {
+            return null
+        }
+        if n > (9223372036854775807 - d) / radix {
+            return null
+        }
+        n = n * radix + d
+        i += 1
+    }
+    return n
+}
+
+fun protoLex(text: String): Result<List<ProtoTok>, String> {
+    var out: List<ProtoTok> = []
+    var i = 0
+    var line = 1
+    let n = text.byteCount
+    while i < n {
+        let c = text.__byte(i)
+        if c == 10 {
+            line += 1
+            i += 1
+        } else if isAsciiSpace(c) {
+            i += 1
+        } else if c == 47 and i + 1 < n and text.__byte(i + 1) == 47 {
+            while i < n and text.__byte(i) != 10 {
+                i += 1
+            }
+        } else if c == 47 and i + 1 < n and text.__byte(i + 1) == 42 {
+            let end = text.__find("*/", i + 2)
+            if end < 0 {
+                return Err("line $line: a comment that does not end")
+            }
+            var k = i
+            while k < end {
+                if text.__byte(k) == 10 {
+                    line += 1
+                }
+                k += 1
+            }
+            i = end + 2
+        } else if isAsciiAlpha(c) or c == 95 {
+            let s = i
+            while i < n and (isAsciiAlpha(text.__byte(i)) or isAsciiDigit(text.__byte(i)) or text.__byte(i) == 95 or text.__byte(i) == 46) {
+                i += 1
+            }
+            out.add(ProtoTok(ProtoTokKind.Ident, text.__slice(s, i), 0, line))
+        } else if isAsciiDigit(c) or (c == 45 and i + 1 < n and isAsciiDigit(text.__byte(i + 1))) {
+            let s = i
+            i += 1
+            while i < n and (isAsciiAlpha(text.__byte(i)) or isAsciiDigit(text.__byte(i)) or text.__byte(i) == 46) {
+                i += 1
+            }
+            let t = text.__slice(s, i)
+            let neg = t.startsWith("-")
+            let body = if neg then t.__slice(1, t.byteCount) else t
+            var v: Int? = null
+            if body.startsWith("0x") or body.startsWith("0X") {
+                v = digitsIn(body.__slice(2, body.byteCount), 16)
+            } else if body.byteCount > 1 and body.startsWith("0") and digitsIn(body, 10) != null {
+                v = digitsIn(body.__slice(1, body.byteCount), 8)
+            } else {
+                v = digitsIn(body, 10)
+            }
+            let value = v
+            if value != null {
+                out.add(ProtoTok(ProtoTokKind.Int, t, if neg then -value else value, line))
+            } else {
+                // A float, in an option: kept as a name, never read.
+                out.add(ProtoTok(ProtoTokKind.Ident, t, 0, line))
+            }
+        } else if c == 34 or c == 39 {
+            let q = c
+            i += 1
+            var s = StringBuilder()
+            while i < n and text.__byte(i) != q {
+                if text.__byte(i) == 92 and i + 1 < n {
+                    i += 1
+                    let e = text.__byte(i)
+                    if e == 110 {
+                        s.append("\n")
+                    } else if e == 116 {
+                        s.append("\t")
+                    } else {
+                        s.append(text.__slice(i, i + 1))
+                    }
+                } else {
+                    s.append(text.__slice(i, i + 1))
+                }
+                i += 1
+            }
+            i += 1
+            out.add(ProtoTok(ProtoTokKind.Str, s.build(), 0, line))
+        } else {
+            out.add(ProtoTok(ProtoTokKind.Sym, text.__slice(i, i + 1), 0, line))
+            i += 1
+        }
+    }
+    return Ok(out)
+}
+
+enum ProtoLabel { Plain, Optional, Repeated }
+
+class ProtoField(pub name: String, pub number: Int, pub ty: String, pub label: ProtoLabel) {
+    // `map<K, V>`: the key's type; empty otherwise.
+    pub var key: String = ""
+    // The index of the oneof that holds it, or -1.
+    pub var oneof: Int = -1
+    // `[packed = false]`.
+    pub var unpacked: Bool = false
+}
+
+class ProtoEnum(pub full: String) {
+    pub var values: List<(String, Int)> = []
+}
+
+class ProtoMessage(pub full: String) {
+    pub var fields: List<ProtoField> = []
+    pub var oneofs: List<String> = []
+    pub var messages: List<ProtoMessage> = []
+    pub var enums: List<ProtoEnum> = []
+}
+
+value ProtoRpc(name: String, input: String, inputStream: Bool, output: String, outputStream: Bool)
+
+class ProtoService(pub name: String, pub full: String) {
+    pub var rpcs: List<ProtoRpc> = []
+}
+
+class ProtoFile {
+    pub var package: String = ""
+    pub var imports: List<String> = []
+    pub var messages: List<ProtoMessage> = []
+    pub var enums: List<ProtoEnum> = []
+    pub var services: List<ProtoService> = []
+}
+
+class ProtoParser(pub toks: List<ProtoTok>) {
+    pub var at: Int = 0
+
+    pub fun line(): Int {
+        if at < toks.count {
+            return toks[at].line
+        }
+        return if toks.count > 0 then toks[toks.count - 1].line else 0
+    }
+
+    pub fun err(m: String): String = "line ${line()}: $m"
+
+    pub fun peek(): ProtoTok? = if at < toks.count then toks[at] else null
+
+    pub fun take(): ProtoTok? {
+        let t = peek()
+        at += 1
+        return t
+    }
+
+    pub fun isSym(c: String): Bool {
+        let t = peek() ?? return false
+        return t.kind == ProtoTokKind.Sym and t.text == c
+    }
+
+    pub fun eat(c: String): Bool {
+        if isSym(c) {
+            at += 1
+            return true
+        }
+        return false
+    }
+
+    pub fun expect(c: String): Result<Unit, String> {
+        if eat(c) {
+            return Ok(Unit)
+        }
+        return Err(err("expected `$c`"))
+    }
+
+    pub fun ident(): Result<String, String> {
+        let t = take()
+        if t != null and t.kind == ProtoTokKind.Ident {
+            return Ok(t.text)
+        }
+        at -= 1
+        return Err(err("expected a name"))
+    }
+
+    pub fun word(w: String): Bool {
+        let t = peek() ?? return false
+        return t.kind == ProtoTokKind.Ident and t.text == w
+    }
+
+    pub fun int(): Result<Int, String> {
+        let t = take()
+        if t != null and t.kind == ProtoTokKind.Int {
+            return Ok(t.number)
+        }
+        at -= 1
+        return Err(err("expected a number"))
+    }
+
+    // Skip to the end of the statement: past `;`, or past a balanced
+    // `{ ... }`.
+    pub fun skipStatement(): Result<Unit, String> {
+        var depth = 0
+        while true {
+            let t = take() ?? break
+            if t.kind == ProtoTokKind.Sym {
+                if t.text == "{" {
+                    depth += 1
+                } else if t.text == "}" {
+                    depth -= 1
+                    if depth <= 0 {
+                        eat(";")
+                        return Ok(Unit)
+                    }
+                } else if t.text == ";" and depth == 0 {
+                    return Ok(Unit)
+                }
+            }
+        }
+        return Err(err("the file ends inside a statement"))
+    }
+
+    // `[ name = value, ... ]` after a field, with whether it says
+    // `packed = false`.
+    pub fun fieldOptions(): Result<Bool, String> {
+        var unpacked = false
+        if not eat("[") {
+            return Ok(false)
+        }
+        var depth = 1
+        var last = ""
+        while depth > 0 {
+            let t = take() ?? return Err(err("the file ends inside options"))
+            if t.kind == ProtoTokKind.Sym and t.text == "[" {
+                depth += 1
+            } else if t.kind == ProtoTokKind.Sym and t.text == "]" {
+                depth -= 1
+            } else if t.kind == ProtoTokKind.Ident and t.text == "false" and last == "packed" {
+                unpacked = true
+            }
+            if t.kind == ProtoTokKind.Ident and t.text != "false" {
+                last = t.text
+            }
+        }
+        return Ok(unpacked)
+    }
+}
+
+fun protoParse(text: String): Result<ProtoFile, String> {
+    let p = ProtoParser(protoLex(text)?)
+    let file = ProtoFile()
+    while true {
+        let t = p.peek() ?? break
+        let w = if t.kind == ProtoTokKind.Ident then t.text else ""
+        if w == "syntax" or w == "edition" {
+            p.at += 1
+            p.expect("=")?
+            let s = p.take()
+            if s == null or s.kind != ProtoTokKind.Str {
+                return Err(p.err("expected the syntax's name"))
+            }
+            if s.text != "proto3" and s.text != "proto2" {
+                return Err(p.err("`${s.text}` files are not read; Dovy reads proto3 and proto2"))
+            }
+            p.expect(";")?
+        } else if w == "package" {
+            p.at += 1
+            file.package = p.ident()?
+            p.expect(";")?
+        } else if w == "import" {
+            p.at += 1
+            if p.word("public") or p.word("weak") {
+                p.at += 1
+            }
+            let s = p.take()
+            if s == null or s.kind != ProtoTokKind.Str {
+                return Err(p.err("expected the imported file's name"))
+            }
+            file.imports.add(s.text)
+            p.expect(";")?
+        } else if w == "option" or w == "extend" {
+            p.skipStatement()?
+        } else if w == "message" {
+            p.at += 1
+            file.messages.add(protoMessage(p, file.package)?)
+        } else if w == "enum" {
+            p.at += 1
+            file.enums.add(protoEnumeration(p, file.package)?)
+        } else if w == "service" {
+            p.at += 1
+            file.services.add(protoService(p, file.package)?)
+        } else if t.kind == ProtoTokKind.Sym and t.text == ";" {
+            p.at += 1
+        } else {
+            return Err(p.err("expected `message`, `enum`, `service`, `import`, `package`, `option` or `syntax`"))
+        }
+    }
+    return Ok(file)
+}
+
+fun qualify(prefix: String, name: String): String = if prefix == "" then name else "$prefix.$name"
+
+fun protoMessage(p: ProtoParser, prefix: String): Result<ProtoMessage, String> {
+    let name = p.ident()?
+    let m = ProtoMessage(qualify(prefix, name))
+    p.expect("{")?
+    protoBody(p, m, -1)?
+    return Ok(m)
+}
+
+// A message's body up to its `}`; inside a `oneof` when `oneof` is not -1.
+fun protoBody(p: ProtoParser, m: ProtoMessage, oneof: Int): Result<Unit, String> {
+    while true {
+        if p.eat("}") {
+            return Ok(Unit)
+        }
+        if p.eat(";") {
+            continue
+        }
+        let t = p.peek()
+        if t == null or t.kind != ProtoTokKind.Ident {
+            return Err(p.err("expected a field"))
+        }
+        let w = t.text
+        if w == "message" and oneof < 0 {
+            p.at += 1
+            m.messages.add(protoMessage(p, m.full)?)
+        } else if w == "enum" and oneof < 0 {
+            p.at += 1
+            m.enums.add(protoEnumeration(p, m.full)?)
+        } else if w == "oneof" and oneof < 0 {
+            p.at += 1
+            m.oneofs.add(p.ident()?)
+            p.expect("{")?
+            protoBody(p, m, m.oneofs.count - 1)?
+        } else if w == "option" or w == "reserved" or w == "extensions" or w == "extend" {
+            p.skipStatement()?
+        } else if w == "group" {
+            return Err(p.err("groups are not read"))
+        } else if w == "map" {
+            p.at += 1
+            p.expect("<")?
+            let key = p.ident()?
+            p.expect(",")?
+            let value = p.ident()?
+            p.expect(">")?
+            let name = p.ident()?
+            p.expect("=")?
+            let number = p.int()?
+            p.fieldOptions()?
+            p.expect(";")?
+            let f = ProtoField(name, number, value, ProtoLabel.Repeated)
+            f.key = key
+            m.fields.add(f)
+        } else {
+            var label = ProtoLabel.Plain
+            if w == "repeated" {
+                label = ProtoLabel.Repeated
+                p.at += 1
+            } else if w == "optional" {
+                label = ProtoLabel.Optional
+                p.at += 1
+            } else if w == "required" {
+                p.at += 1
+            }
+            let ty = p.ident()?
+            let name = p.ident()?
+            p.expect("=")?
+            let number = p.int()?
+            let unpacked = p.fieldOptions()?
+            p.expect(";")?
+            let f = ProtoField(name, number, ty, label)
+            f.oneof = oneof
+            f.unpacked = unpacked
+            m.fields.add(f)
+        }
+    }
+    return Ok(Unit)
+}
+
+fun protoEnumeration(p: ProtoParser, prefix: String): Result<ProtoEnum, String> {
+    let name = p.ident()?
+    let e = ProtoEnum(qualify(prefix, name))
+    p.expect("{")?
+    while true {
+        if p.eat("}") {
+            return Ok(e)
+        }
+        if p.eat(";") {
+            continue
+        }
+        if p.word("option") or p.word("reserved") {
+            p.skipStatement()?
+            continue
+        }
+        let v = p.ident()?
+        p.expect("=")?
+        let n = p.int()?
+        p.fieldOptions()?
+        p.expect(";")?
+        e.values.add((v, n))
+    }
+    return Ok(e)
+}
+
+fun protoService(p: ProtoParser, prefix: String): Result<ProtoService, String> {
+    let name = p.ident()?
+    let s = ProtoService(name, qualify(prefix, name))
+    p.expect("{")?
+    while true {
+        if p.eat("}") {
+            return Ok(s)
+        }
+        if p.eat(";") {
+            continue
+        }
+        if p.word("option") {
+            p.skipStatement()?
+            continue
+        }
+        if not p.word("rpc") {
+            return Err(p.err("expected `rpc`"))
+        }
+        p.at += 1
+        let rpc = p.ident()?
+        p.expect("(")?
+        var inputStream = false
+        if p.word("stream") {
+            p.at += 1
+            inputStream = true
+        }
+        let input = p.ident()?
+        p.expect(")")?
+        if not p.word("returns") {
+            return Err(p.err("expected `returns`"))
+        }
+        p.at += 1
+        p.expect("(")?
+        var outputStream = false
+        if p.word("stream") {
+            p.at += 1
+            outputStream = true
+        }
+        let output = p.ident()?
+        p.expect(")")?
+        if p.isSym("{") {
+            p.skipStatement()?
+        } else {
+            p.expect(";")?
+        }
+        s.rpcs.add(ProtoRpc(rpc, input, inputStream, output, outputStream))
+    }
+    return Ok(s)
+}
+
+// ------------------------------------------------------- the generated package
+
+// How a scalar type is written and read: the Dovy type, the writer and
+// reader methods, the packed writer and reader, and the default.
+value Scalar(ty: String, write: String, read: String, packedWrite: String, packedRead: String, fallback: String)
+
+fun scalar(ty: String): Scalar? = match ty {
+    "int32" -> Scalar("Int", "int", "int32", "ints", "int32s", "0")
+    "int64" -> Scalar("Int", "int", "int", "ints", "ints", "0")
+    "uint64" -> Scalar("Int", "int", "int", "ints", "ints", "0")
+    "uint32" -> Scalar("Int", "int", "uint32", "ints", "uint32s", "0")
+    "sint32" -> Scalar("Int", "sint", "sint", "sints", "sints", "0")
+    "sint64" -> Scalar("Int", "sint", "sint", "sints", "sints", "0")
+    "bool" -> Scalar("Bool", "bool", "bool", "bools", "bools", "false")
+    "fixed32" -> Scalar("Int", "fixed32", "fixed32", "fixed32s", "fixed32s", "0")
+    "sfixed32" -> Scalar("Int", "fixed32", "sfixed32", "fixed32s", "sfixed32s", "0")
+    "fixed64" -> Scalar("Int", "fixed64", "fixed64", "fixed64s", "fixed64s", "0")
+    "sfixed64" -> Scalar("Int", "fixed64", "fixed64", "fixed64s", "fixed64s", "0")
+    "float" -> Scalar("f64", "float", "float", "floats", "floats", "0.0")
+    "double" -> Scalar("f64", "double", "double", "doubles", "doubles", "0.0")
+    "string" -> Scalar("String", "string", "string", "", "", "\"\"")
+    "bytes" -> Scalar("Bytes", "bytes", "bytes", "", "", "Bytes.empty()")
+    else -> null
+}
+
+// A declared type: a message, or an enum with its first variant.
+value ProtoType(isEnum: Bool, name: String, first: String)
+
+fun upperFirst(part: String): String {
+    if part == "" {
+        return ""
+    }
+    let b = part.__byte(0)
+    let head = part.__slice(0, 1)
+    let up = if b >= 97 and b <= 122 then "ABCDEFGHIJKLMNOPQRSTUVWXYZ".__slice(b - 97, b - 96) else head
+    return "$up${part.__slice(1, part.byteCount)}"
+}
+
+fun lowerFirst(part: String): String {
+    if part == "" {
+        return ""
+    }
+    let b = part.__byte(0)
+    let low = if b >= 65 and b <= 90 then "abcdefghijklmnopqrstuvwxyz".__slice(b - 65, b - 64) else part.__slice(0, 1)
+    return "$low${part.__slice(1, part.byteCount)}"
+}
+
+fun upperAscii(s: String): String {
+    var out = StringBuilder()
+    var i = 0
+    while i < s.byteCount {
+        let b = s.__byte(i)
+        out.append(if b >= 97 and b <= 122 then "ABCDEFGHIJKLMNOPQRSTUVWXYZ".__slice(b - 97, b - 96) else s.__slice(i, i + 1))
+        i += 1
+    }
+    return out.build()
+}
+
+// A full proto name as a Dovy type name: `shop.v1.Order.Line` in package
+// `shop.v1` is `OrderLine`.
+fun protoTypeName(full: String, package: String): String {
+    var local = full
+    if full.startsWith(package) {
+        local = full.__slice(package.byteCount, full.byteCount)
+        while local.startsWith(".") {
+            local = local.__slice(1, local.byteCount)
+        }
+    }
+    var out = StringBuilder()
+    for part in local.split(".") {
+        out.append(upperFirst(part))
+    }
+    return out.build()
+}
+
+// The words Dovy reserves, which a field cannot be named.
+fun isReservedWord(s: String): Bool = [
+    "and", "as", "assert", "async", "await", "break", "class", "const", "continue", "else", "enum", "extend",
+    "false", "for", "fun", "if", "import", "in", "inout", "is", "let", "match", "mut", "not", "null", "or",
+    "override", "internal", "protected", "pub", "return", "self", "Self", "static", "super", "then", "trait",
+    "true", "unsafe", "var", "weak", "where", "while",
+].contains(s)
+
+// `order_id` as `orderId`.
+fun protoFieldName(s: String): String {
+    var out = StringBuilder()
+    var count = 0
+    var up = false
+    var i = 0
+    while i < s.byteCount {
+        let c = s.__slice(i, i + 1)
+        if c == "_" {
+            up = count > 0
+        } else if up {
+            out.append(upperAscii(c))
+            count += 1
+            up = false
+        } else {
+            out.append(c)
+            count += 1
+        }
+        i += 1
+    }
+    var name = out.build()
+    if name == "" {
+        name = "n"
+    }
+    name = lowerFirst(name)
+    if isReservedWord(name) or name == "self" {
+        name = "${name}_"
+    }
+    return name
+}
+
+// `ORDER_STATUS_PLACED` in enum `OrderStatus` as `Placed`.
+fun variantName(value: String, enumName: String): String {
+    var screaming = StringBuilder()
+    var i = 0
+    while i < enumName.byteCount {
+        let b = enumName.__byte(i)
+        if b >= 65 and b <= 90 and i > 0 {
+            screaming.append("_")
+        }
+        screaming.append(upperAscii(enumName.__slice(i, i + 1)))
+        i += 1
+    }
+    screaming.append("_")
+    let prefix = screaming.build()
+    var rest = value
+    if value.startsWith(prefix) {
+        let r = value.__slice(prefix.byteCount, value.byteCount)
+        if r.byteCount > 0 and isAsciiAlpha(r.__byte(0)) {
+            rest = r
+        }
+    }
+    var out = StringBuilder()
+    for w in rest.split("_") {
+        if w != "" {
+            out.append(upperFirst(lowerAsciiText(w)))
+        }
+    }
+    let name = out.build()
+    if name.byteCount > 0 and name.__byte(0) >= 65 and name.__byte(0) <= 90 {
+        return name
+    }
+    return "V$name"
+}
+
+fun lowerAsciiText(s: String): String {
+    var out = StringBuilder()
+    var i = 0
+    while i < s.byteCount {
+        let b = s.__byte(i)
+        out.append(if b >= 65 and b <= 90 then "abcdefghijklmnopqrstuvwxyz".__slice(b - 65, b - 64) else s.__slice(i, i + 1))
+        i += 1
+    }
+    return out.build()
+}
+
+fun lastDotPart(full: String): String {
+    var at = full.byteCount - 1
+    while at >= 0 and full.__byte(at) != 46 {
+        at -= 1
+    }
+    return full.__slice(at + 1, full.byteCount)
+}
+
+class ProtoGen {
+    // Full proto name to its Dovy type.
+    pub var types: Map<String, ProtoType> = [:]
+    pub var out: StringBuilder = StringBuilder()
+
+    // The full name `name` refers to from inside `scope`.
+    pub fun resolve(name: String, scope: String): String? {
+        if name.startsWith(".") {
+            let abs = name.__slice(1, name.byteCount)
+            return if types.containsKey(abs) then abs else null
+        }
+        var s = scope
+        while true {
+            let c = qualify(s, name)
+            if types.containsKey(c) {
+                return c
+            }
+            if s == "" {
+                return null
+            }
+            var at = s.byteCount - 1
+            while at >= 0 and s.__byte(at) != 46 {
+                at -= 1
+            }
+            s = if at < 0 then "" else s.__slice(0, at)
+        }
+        return null
+    }
+
+    pub fun kind(name: String, scope: String): Result<ProtoType, String> {
+        let full = resolve(name, scope) ?? return Err("the type `$name` is not declared")
+        return Ok(types[full] ?? fail("declared"))
+    }
+
+    pub fun message(m: ProtoMessage, cyclic: Bool): Result<Unit, String> {
+        let name = (types[m.full] ?? fail("declared")).name
+        let scope = m.full
+        var params: List<String> = []
+        var writes: List<String> = []
+        var reads: List<String> = []
+        var locals: List<String> = []
+        var args: List<String> = []
+        var used: Map<String, Bool> = [:]
+        let modifier = if cyclic then "pub let" else "pub"
+        var oneofNames: List<(String, String)> = []
+        var oneofVariants: List<String> = []
+        var oneofWrites: List<String> = []
+        var oneofDone: List<Bool> = []
+        for o in m.oneofs {
+            var fname = protoFieldName(o)
+            while used.containsKey(fname) {
+                fname = "${fname}_"
+            }
+            used[fname] = true
+            oneofNames.add((fname, "$name${protoTypeName(o, "")}"))
+            oneofVariants.add("")
+            oneofWrites.add("")
+            oneofDone.add(false)
+        }
+        for f in m.fields {
+            let n = f.number
+            if f.oneof >= 0 {
+                let o = f.oneof
+                let oname = oneofNames[o].0
+                let oty = oneofNames[o].1
+                if not oneofDone[o] {
+                    oneofDone[o] = true
+                    params.add("    $modifier $oname: $oty? = null")
+                    locals.add("        var $oname: $oty? = null")
+                    args.add(oname)
+                }
+                let variant = protoTypeName(f.name, "")
+                var ty = ""
+                var write = ""
+                var read = ""
+                let sc = scalar(f.ty)
+                if sc != null {
+                    ty = sc.ty
+                    write = "w.${sc.write}($n, value, true)"
+                    read = "r.${sc.read}(tag)?"
+                } else {
+                    let k = kind(f.ty, scope)?
+                    ty = k.name
+                    if k.isEnum {
+                        write = "w.int($n, value.raw, true)"
+                        read = "${k.name}.fromRaw(r.int32(tag)?) ?? ${k.name}.${k.first}"
+                    } else {
+                        write = "w.message($n, value.encode())"
+                        read = "${k.name}.decode(r.message(tag)?)?"
+                    }
+                }
+                oneofVariants[o] = "${oneofVariants[o]}    $variant(value: $ty)\n"
+                oneofWrites[o] = "${oneofWrites[o]}                $variant(value) -> { $write }\n"
+                reads.add("        } else if field == $n {\n            $oname = $oty.$variant($read)\n")
+                continue
+            }
+            var fname = protoFieldName(f.name)
+            while used.containsKey(fname) {
+                fname = "${fname}_"
+            }
+            used[fname] = true
+            args.add(fname)
+            if f.key != "" {
+                let ks = scalar(f.key) ?? return Err("a map key of type `${f.key}`")
+                var vt = ""
+                var vw = ""
+                var vr = ""
+                var vdefault = ""
+                let vs = scalar(f.ty)
+                if vs != null {
+                    vt = vs.ty
+                    vw = "e.${vs.write}(2, value)"
+                    vr = "v = er.${vs.read}(t)?"
+                    vdefault = vs.fallback
+                } else {
+                    let k = kind(f.ty, scope)?
+                    vt = k.name
+                    if k.isEnum {
+                        vw = "e.int(2, value.raw)"
+                        vr = "v = ${k.name}.fromRaw(er.int32(t)?) ?? v"
+                        vdefault = "${k.name}.${k.first}"
+                    } else {
+                        vw = "e.message(2, value.encode())"
+                        vr = "v = ${k.name}.decode(er.message(t)?)?"
+                        vdefault = "${k.name}()"
+                    }
+                }
+                let kt = ks.ty
+                params.add("    $modifier $fname: Map<$kt, $vt> = Map()")
+                locals.add("        var $fname = Map<$kt, $vt>()")
+                writes.add("        for (key, value) in $fname.entries {\n            let e = grpc.ProtoWriter()\n            e.${ks.write}(1, key)\n            $vw\n            w.message($n, e.toBytes())\n        }\n")
+                reads.add("        } else if field == $n {\n            let er = grpc.ProtoReader(r.message(tag)?)\n            var k = ${ks.fallback}\n            var v = $vdefault\n            while er.more() {\n                let t = er.next()?\n                if t >> 3 == 1 {\n                    k = er.${ks.read}(t)?\n                } else if t >> 3 == 2 {\n                    $vr\n                } else {\n                    er.skip(t)?\n                }\n            }\n            $fname.set(k, v)\n")
+                continue
+            }
+            let sc = scalar(f.ty)
+            if sc != null {
+                let ty = sc.ty
+                if f.label == ProtoLabel.Repeated {
+                    params.add("    $modifier $fname: List<$ty> = []")
+                    locals.add("        var $fname = List<$ty>()")
+                    if sc.packedWrite == "" or f.unpacked {
+                        writes.add("        for value in $fname {\n            w.${sc.write}($n, value, true)\n        }\n")
+                    } else {
+                        writes.add("        w.${sc.packedWrite}($n, $fname)\n")
+                    }
+                    if sc.packedRead == "" {
+                        reads.add("        } else if field == $n {\n            $fname.add(r.${sc.read}(tag)?)\n")
+                    } else {
+                        reads.add("        } else if field == $n {\n            $fname.addAll(r.${sc.packedRead}(tag)?)\n")
+                    }
+                } else if f.label == ProtoLabel.Optional {
+                    params.add("    $modifier $fname: $ty? = null")
+                    locals.add("        var $fname: $ty? = null")
+                    writes.add("        let ${fname}Set = $fname\n        if ${fname}Set != null {\n            w.${sc.write}($n, ${fname}Set, true)\n        }\n")
+                    reads.add("        } else if field == $n {\n            $fname = r.${sc.read}(tag)?\n")
+                } else {
+                    params.add("    $modifier $fname: $ty = ${sc.fallback}")
+                    locals.add("        var $fname: $ty = ${sc.fallback}")
+                    writes.add("        w.${sc.write}($n, $fname)\n")
+                    reads.add("        } else if field == $n {\n            $fname = r.${sc.read}(tag)?\n")
+                }
+                continue
+            }
+            let k = kind(f.ty, scope)?
+            let t = k.name
+            if not k.isEnum {
+                if f.label == ProtoLabel.Repeated {
+                    params.add("    $modifier $fname: List<$t> = []")
+                    locals.add("        var $fname = List<$t>()")
+                    writes.add("        for value in $fname {\n            w.message($n, value.encode())\n        }\n")
+                    reads.add("        } else if field == $n {\n            $fname.add($t.decode(r.message(tag)?)?)\n")
+                } else {
+                    params.add("    $modifier $fname: $t? = null")
+                    locals.add("        var $fname: $t? = null")
+                    writes.add("        let ${fname}Set = $fname\n        if ${fname}Set != null {\n            w.message($n, ${fname}Set.encode())\n        }\n")
+                    reads.add("        } else if field == $n {\n            $fname = $t.decode(r.message(tag)?)?\n")
+                }
+            } else {
+                let first = k.first
+                if f.label == ProtoLabel.Repeated {
+                    params.add("    $modifier $fname: List<$t> = []")
+                    locals.add("        var $fname = List<$t>()")
+                    writes.add("        w.ints($n, $fname.map { v -> v.raw })\n")
+                    reads.add("        } else if field == $n {\n            for v in r.int32s(tag)? {\n                $fname.add($t.fromRaw(v) ?? $t.$first)\n            }\n")
+                } else if f.label == ProtoLabel.Optional {
+                    params.add("    $modifier $fname: $t? = null")
+                    locals.add("        var $fname: $t? = null")
+                    writes.add("        let ${fname}Set = $fname\n        if ${fname}Set != null {\n            w.int($n, ${fname}Set.raw, true)\n        }\n")
+                    reads.add("        } else if field == $n {\n            $fname = $t.fromRaw(r.int32(tag)?) ?? $t.$first\n")
+                } else {
+                    params.add("    $modifier $fname: $t = $t.$first")
+                    locals.add("        var $fname: $t = $t.$first")
+                    writes.add("        w.int($n, $fname.raw)\n")
+                    reads.add("        } else if field == $n {\n            $fname = $t.fromRaw(r.int32(tag)?) ?? $t.$first\n")
+                }
+            }
+        }
+        var o = 0
+        while o < oneofNames.count {
+            let oname = oneofNames[o].0
+            let oty = oneofNames[o].1
+            out.append("// One of the fields of `$name`'s oneof `${m.oneofs[o]}`.\npub enum $oty {\n${oneofVariants[o]}}\n\n")
+            writes.add("        let ${oname}Set = $oname\n        if ${oname}Set != null {\n            match ${oname}Set {\n${oneofWrites[o]}            }\n        }\n")
+            o += 1
+        }
+        let kindWord = if cyclic then "class" else "value"
+        let fields = if params.count == 0 then "" else "\n${params.join(",\n")}\n"
+        var text = StringBuilder()
+        text.append("// The message `${m.full}`.\npub $kindWord $name($fields) {\n")
+        text.append("    // The message in the Protocol Buffers wire format.\n    pub fun encode(): Bytes {\n        let w = grpc.ProtoWriter()\n${writes.join("")}        return w.toBytes()\n    }\n\n")
+        var body = ""
+        if reads.count == 0 {
+            body = "        r.skip(r.next()?)?\n"
+        } else {
+            var b = StringBuilder()
+            b.append("        let tag = r.next()?\n        let field = tag >> 3\n        if false {\n")
+            for r in reads {
+                b.append(r)
+            }
+            b.append("        } else {\n            r.skip(tag)?\n        }\n")
+            body = b.build()
+        }
+        var indented = StringBuilder()
+        for l in rustLines(body) {
+            indented.append("    $l\n")
+        }
+        var localText = StringBuilder()
+        for l in locals {
+            localText.append("$l\n")
+        }
+        text.append("    // The message that `data` holds; fields it does not know are passed over.\n    pub static fun decode(data: Bytes): Result<$name, grpc.ProtoError> {\n        let r = grpc.ProtoReader(data)\n${localText.build()}        while r.more() {\n${indented.build()}        }\n        return Ok($name(${args.join(", ")}))\n    }\n}\n\n")
+        out.append(text.build())
+        return Ok(Unit)
+    }
+}
+
+// The lines of `text` as Rust's `str::lines` gives them: split at `\n`,
+// a `\r` before it dropped, and no empty line after a final `\n`.
+internal fun rustLines(text: String): List<String> {
+    var out: List<String> = []
+    var start = 0
+    var i = 0
+    while i < text.byteCount {
+        if text.__byte(i) == 10 {
+            var end = i
+            if end > start and text.__byte(end - 1) == 13 {
+                end -= 1
+            }
+            out.add(text.__slice(start, end))
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < text.byteCount {
+        var end = text.byteCount
+        if end > start and text.__byte(end - 1) == 13 {
+            end -= 1
+        }
+        out.add(text.__slice(start, end))
+    }
+    return out
+}
+
+fun allMessages(ms: List<ProtoMessage>, out: inout List<ProtoMessage>) {
+    for m in ms {
+        out.add(m)
+        allMessages(m.messages, &out)
+    }
+}
+
+// Whether message `m` contains itself, through its fields.
+fun isCyclic(m: ProtoMessage, byName: Map<String, ProtoMessage>, g: ProtoGen): Bool {
+    var seen: Map<String, Bool> = [:]
+    var todo: List<(String, String)> = []
+    for f in m.fields {
+        todo.add((f.ty, m.full))
+    }
+    while todo.count > 0 {
+        let item = todo.removeLast() ?? break
+        let full = g.resolve(item.0, item.1) ?? continue
+        if full == m.full {
+            return true
+        }
+        if not seen.containsKey(full) {
+            seen[full] = true
+            let inner = byName[full]
+            if inner != null {
+                for f in inner.fields {
+                    todo.add((f.ty, inner.full))
+                }
+            }
+        }
+    }
+    return false
+}
+
+fun protoGenerate(files: List<ProtoFile>, target: String): Result<String, String> {
+    let package = if files.count > 0 then files[0].package else ""
+    let g = ProtoGen()
+    var messages: List<ProtoMessage> = []
+    var enums: List<ProtoEnum> = []
+    for f in files {
+        var ms: List<ProtoMessage> = []
+        allMessages(f.messages, &ms)
+        for e in f.enums {
+            enums.add(e)
+        }
+        for m in ms {
+            for e in m.enums {
+                enums.add(e)
+            }
+            messages.add(m)
+        }
+    }
+    var taken: Map<String, Bool> = [:]
+    for m in messages {
+        let name = protoTypeName(m.full, package)
+        if taken.containsKey(name) {
+            return Err("two types are named `$name` once nested names are joined")
+        }
+        taken[name] = true
+        g.types[m.full] = ProtoType(false, name, "")
+    }
+    for e in enums {
+        let name = protoTypeName(e.full, package)
+        if taken.containsKey(name) {
+            return Err("two types are named `$name` once nested names are joined")
+        }
+        taken[name] = true
+        if e.values.count == 0 {
+            return Err("the enum `${e.full}` has no values")
+        }
+        g.types[e.full] = ProtoType(true, name, variantName(e.values[0].0, lastDotPart(e.full)))
+    }
+    var hasServices = false
+    for f in files {
+        if f.services.count > 0 {
+            hasServices = true
+        }
+    }
+    let packageNote = if package == "" then "" else ", package `$package`"
+    g.out.append("// Generated from the Protocol Buffers file \"$target\"$packageNote (chapter 24.5).\n// Edit the file, not this one.\n\nimport grpc\n${if hasServices then "import http\n" else ""}\n")
+    for e in enums {
+        let name = (g.types[e.full] ?? fail("declared")).name
+        let short = lastDotPart(e.full)
+        var used: Map<String, Bool> = [:]
+        var values = StringBuilder()
+        for v in e.values {
+            let vn = variantName(v.0, short)
+            if used.containsKey(vn) {
+                // An alias of an earlier number keeps that variant.
+                used["$vn${v.1}"] = true
+                continue
+            }
+            used[vn] = true
+            values.append("    $vn = ${v.1}\n")
+        }
+        g.out.append("// The enum `${e.full}`.\npub enum $name: Int {\n${values.build()}}\n\n")
+    }
+    var byName: Map<String, ProtoMessage> = [:]
+    for m in messages {
+        byName[m.full] = m
+    }
+    for m in messages {
+        g.message(m, isCyclic(m, byName, g))?
+    }
+    for f in files {
+        for s in f.services {
+            var methods = StringBuilder()
+            var client = StringBuilder()
+            var routes = StringBuilder()
+            let tname = protoTypeName(s.name, "")
+            for r in s.rpcs {
+                let ik = g.kind(r.input, f.package)?
+                if ik.isEnum {
+                    return Err("`${r.name}` takes an enum")
+                }
+                let ok = g.kind(r.output, f.package)?
+                if ok.isEnum {
+                    return Err("`${r.name}` returns an enum")
+                }
+                let input = ik.name
+                let output = ok.name
+                let path = "/${s.full}/${r.name}"
+                let fname = protoFieldName(r.name)
+                let ins = r.inputStream
+                let outs = r.outputStream
+                let param = if ins then "requests: List<$input>" else "request: $input"
+                let ret = if outs then "Result<List<$output>>" else "Result<$output>"
+                if not ins and not outs {
+                    client.append("    pub fun $fname(request: $input): Result<$output> {\n        let out = grpc.callOn(connection, target, \"$path\", request.encode(), metadata, timeout)?\n        return Ok($output.decode(out)?)\n    }\n")
+                    routes.append("\n        .route(\"POST\", \"$path\") { request -> grpc.answer(request) { body -> Ok((service.$fname($input.decode(body)?)?).encode()) } }")
+                } else {
+                    // Streams are whole lists until the language has `Seq`.
+                    let sent = if ins then "        var sent = List<Bytes>()\n        for r in requests {\n            sent.add(r.encode())\n        }\n" else "        let sent = [request.encode()]\n"
+                    let back = if outs then "        return Ok(got)\n" else "        if got.count != 1 {\n            return Err(grpc.GrpcStatus(grpc.INTERNAL, \"\${got.count} response messages to `${r.name}`\"))\n        }\n        return Ok(got[0])\n"
+                    client.append("    pub fun $fname($param): $ret {\n$sent        let out = grpc.callAllOn(connection, target, \"$path\", sent, metadata, timeout)?\n        var got = List<$output>()\n        for b in out {\n            got.add($output.decode(b)?)\n        }\n$back    }\n")
+                    let arg = if ins then "var ins = List<$input>()\n            for b in bodies {\n                ins.add($input.decode(b)?)\n            }\n            " else "let ins = $input.decode(bodies[0])?\n            "
+                    let reply = if outs then "var outs = List<Bytes>()\n            for o in service.$fname(ins)? {\n                outs.add(o.encode())\n            }\n            Ok(outs)" else "Ok([(service.$fname(ins)?).encode()])"
+                    routes.append("\n        .route(\"POST\", \"$path\") { request -> grpc.answerAll(request, ${if ins then "false" else "true"}) { bodies ->\n            $arg$reply\n        } }")
+                }
+                var kindText = ""
+                if not ins and outs {
+                    kindText = ", streaming its responses (a whole list until `Seq`)"
+                } else if ins and not outs {
+                    kindText = ", streaming its requests (a whole list until `Seq`)"
+                } else if ins and outs {
+                    kindText = ", streaming both ways (whole lists until `Seq`)"
+                }
+                methods.append("    // `rpc ${r.name}` of `${s.full}`$kindText.\n    fun $fname($param): $ret\n")
+            }
+            g.out.append("// The service `${s.full}`.\npub trait $tname {\n${methods.build()}}\n\n")
+            g.out.append("// Calls `${s.full}` on the server at `target`, on one kept connection: `http://host:port` for HTTP/2 in the clear, `https://` over TLS.\npub class ${tname}Client(pub target: String, pub metadata: http.Headers = http.Headers(), pub timeout: Duration? = null) : $tname, Closeable {\n    // One HTTP/2 connection, kept for every call.\n    internal let connection = http.Client(priorKnowledge = true)\n\n    // How many connections it opened.\n    pub fun opened(): Int = connection.opened\n\n    // Close its connection.\n    pub fun close() {\n        connection.close()\n    }\n\n${client.build()}}\n\n")
+            let lower = protoFieldName(tname)
+            g.out.append("// The routes that serve `${s.full}` from `service`, for `http.Server.serve`.\npub fun ${lower}Router<S: $tname>(service: S): http.Router {\n    return http.Router()${routes.build()}\n        .route(\"POST\", \"/grpc.health.v1.Health/Check\") { request -> grpc.health(request) }\n}\n\n")
+        }
+    }
+    return Ok(g.out.build())
+}
+
+// The file `target` names: as written when absolute, else under the
+// first of `bases` that has it.
+internal fun findUnder(target: String, bases: List<String>): String? {
+    if isAbsolute(target) {
+        return if fs.exists(target) then target else null
+    }
+    for b in bases {
+        let c = joinPath(b, target)
+        if fs.exists(c) {
+            return c
+        }
+    }
+    return null
+}
+
+// Read `target` and the files it imports, and generate their package.
+internal fun protoBindings(target: String, at: String?, root: String?): Result<String, String> {
+    var bases: List<String> = []
+    if at != null {
+        bases.add(at)
+    }
+    if root != null {
+        bases.add(root)
+    }
+    let path = findUnder(target, bases) ?? return Err("cannot find `$target`")
+    var files: List<ProtoFile> = []
+    var seen: Map<String, Bool> = [:]
+    var todo: List<String> = [path]
+    while todo.count > 0 {
+        let p = todo.removeLast() ?? break
+        if seen.containsKey(p) {
+            continue
+        }
+        seen[p] = true
+        let text = match fs.readText(p) {
+            Ok(t) -> t
+            Err(e) -> return Err("cannot read $p: ${e.message}")
+        }
+        let file = match protoParse(text) {
+            Ok(f) -> f
+            Err(e) -> return Err("$p: $e")
+        }
+        let dir = parentOf(p) ?? ""
+        for imp in file.imports {
+            if imp.startsWith("google/protobuf/") {
+                return Err("the well-known types (`$imp`) are not read yet")
+            }
+            var b: List<String> = [dir]
+            for x in bases {
+                b.add(x)
+            }
+            todo.add(findUnder(imp, b) ?? return Err("cannot find the import `$imp`"))
+        }
+        files.add(file)
+    }
+    return protoGenerate(files, target)
+}
