@@ -699,6 +699,10 @@ internal fun movedBody(body: Body, delta: Int): Body {
         let c = LocalDef(l.name, l.ty, l.mutable, l.isSelf)
         c.boxed = l.boxed
         c.isInout = l.isInout
+        if l.defStart >= 0 {
+            c.defStart = l.defStart + delta
+            c.defEnd = l.defEnd + delta
+        }
         out.locals.add(c)
     }
     for e in body.exprs {
