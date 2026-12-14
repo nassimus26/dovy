@@ -55,6 +55,11 @@ pub fn link(
     cmd.args(extra);
     if !crate::targets::cross() {
         add_libs(&mut cmd, libs);
+        // The prelude's float functions (`x.exp()`, 14.4) call the C math
+        // library, separate from libc on Linux.
+        if triple.contains("linux") && !libs.iter().any(|l| l == "-lm") {
+            cmd.arg("-lm");
+        }
     }
     let shown = format!("{cmd:?}");
     let mut result = cmd.output().map_err(|e| missing_linker(triple, &e.to_string()))?;

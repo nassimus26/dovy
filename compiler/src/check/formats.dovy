@@ -1,0 +1,228 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `"${x:spec}"` (chapter 7.14): a format specification, checked against
+// the value's type and turned into calls of the prelude's `__fmtFixed`,
+// `__fmtRadix` and `__fmtPad` (`formatted` in check.rs of the compiler
+// written in Rust).
+
+import types.{Type, TypeKind, BOOL, CHAR, STR, INT, FLOAT, ERROR, U64}
+
+// The widest a format specification may pad.
+const FORMAT_WIDTH_LIMIT: Int = 10000
+
+// `[[fill]align][0][width][,][.digits][x|X|b|o]`; `error` is empty when
+// the text is one.
+internal class FormatSpec() {
+    internal var fill: Int = 32
+    // 0 by default, 1 left, 2 right, 3 centre.
+    internal var align: Int = 0
+    internal var zero: Bool = false
+    internal var width: Int = 0
+    internal var group: Bool = false
+    internal var precision: Int = -1
+    internal var radix: Int = 0
+    internal var upper: Bool = false
+    internal var radixText: String = ""
+    internal var error: String = ""
+}
+
+fun formatAlign(c: Char): Int {
+    if c == '<' {
+        return 1
+    }
+    if c == '>' {
+        return 2
+    }
+    if c == '^' {
+        return 3
+    }
+    return 0
+}
+
+fun formatDigit(c: Char): Int {
+    let n = Int(c)
+    return if n >= 48 and n <= 57 then n - 48 else -1
+}
+
+internal fun parseFormatSpec(text: String): FormatSpec {
+    let spec = FormatSpec()
+    var chars: List<Char> = []
+    for c in text.chars() {
+        chars.add(c)
+    }
+    var i = 0
+    if chars.count >= 2 and formatAlign(chars[1]) != 0 {
+        spec.fill = Int(chars[0])
+        spec.align = formatAlign(chars[1])
+        i = 2
+    } else if chars.count >= 1 and formatAlign(chars[0]) != 0 {
+        spec.align = formatAlign(chars[0])
+        i = 1
+    }
+    if i < chars.count and chars[i] == '0' {
+        if spec.align != 0 {
+            spec.error = "`0` pads a number with zeros after its sign, so it takes no alignment"
+            return spec
+        }
+        spec.zero = true
+        i += 1
+    }
+    var w = 0
+    while i < chars.count and formatDigit(chars[i]) >= 0 {
+        w = w * 10 + formatDigit(chars[i])
+        if w > FORMAT_WIDTH_LIMIT + 1 {
+            w = FORMAT_WIDTH_LIMIT + 1
+        }
+        i += 1
+    }
+    spec.width = w
+    if spec.width > FORMAT_WIDTH_LIMIT {
+        spec.error = "a format specification pads to at most $FORMAT_WIDTH_LIMIT characters"
+        return spec
+    }
+    if spec.zero and spec.width == 0 {
+        spec.error = "`$text` pads with zeros but gives no width to pad to"
+        return spec
+    }
+    if i < chars.count and chars[i] == ',' {
+        spec.group = true
+        i += 1
+    }
+    if i < chars.count and chars[i] == '.' {
+        i += 1
+        let start = i
+        var d = 0
+        while i < chars.count and formatDigit(chars[i]) >= 0 {
+            d = d * 10 + formatDigit(chars[i])
+            if d > FORMAT_WIDTH_LIMIT + 1 {
+                d = FORMAT_WIDTH_LIMIT + 1
+            }
+            i += 1
+        }
+        if i == start {
+            spec.error = "`.` in a format specification needs the number of decimals, as in `.2`"
+            return spec
+        }
+        if d > 100 {
+            spec.error = "a format specification gives at most 100 decimals"
+            return spec
+        }
+        spec.precision = d
+    }
+    if i < chars.count {
+        let c = chars[i]
+        if c == 'x' or c == 'X' or c == 'b' or c == 'o' {
+            spec.radix = if c == 'b' then 2 else if c == 'o' then 8 else 16
+            spec.upper = c == 'X'
+            spec.radixText = "$c"
+            i += 1
+        }
+    }
+    if i != chars.count {
+        spec.error = "`$text` is not a format specification"
+        return spec
+    }
+    if spec.radix > 0 and spec.group {
+        spec.error = "`,` groups decimal digits, not those of another base"
+        return spec
+    }
+    if spec.radix > 0 and spec.precision >= 0 {
+        spec.error = "an integer in another base has no decimals"
+    }
+    return spec
+}
+
+extend BodyCk {
+    // `${e:spec}`: the text of `e` as the specification says.
+    internal fun formatted(e: Int, text: String, start: Int, end: Int): Int {
+        let t = ty(e)
+        if t.kind == TypeKind.Error {
+            return e
+        }
+        let spec = parseFormatSpec(text)
+        if spec.error != "" {
+            error(start, spec.error)
+            return errorExpr(start, end)
+        }
+        let shown = articled(show(t))
+        let number = t.kind == TypeKind.Int or t.kind == TypeKind.Float
+        if not number and (spec.zero or spec.group) {
+            let what = if spec.zero then "`0`" else "`,`"
+            error(start, "$what in a format specification is for numbers, and this is $shown")
+            return errorExpr(start, end)
+        }
+        if spec.precision >= 0 and t.kind != TypeKind.Float {
+            error(start, "`.N` is for floats, and this is $shown")
+            return errorExpr(start, end)
+        }
+        if spec.radix > 0 and t.kind != TypeKind.Int {
+            error(start, "`${spec.radixText}` writes an integer in another base, and this is $shown")
+            return errorExpr(start, end)
+        }
+        var made = -1
+        if spec.radix > 0 {
+            var name = "__fmtRadix"
+            var v = e
+            if t == Type(TypeKind.Int, U64) {
+                name = "__fmtRadixU64"
+            } else if t != INT {
+                v = self.formatConvert(e, INT, start, end)
+            }
+            made = self.formatCall(name, [v, self.formatInt(spec.radix, start, end), self.formatBool(spec.upper, start, end)], start, end)
+        } else if spec.precision >= 0 {
+            let v = if t == FLOAT then e else self.formatConvert(e, FLOAT, start, end)
+            made = self.formatCall("__fmtFixed", [v, self.formatInt(spec.precision, start, end)], start, end)
+        } else {
+            let s = alloc(E_INTERP, STR, start, end)
+            s.items = [e]
+            s.texts = [""]
+            made = body.exprs.count - 1
+        }
+        if spec.width == 0 and not spec.group {
+            return made
+        }
+        var args = [made, self.formatBool(number, start, end), self.formatBool(spec.group, start, end), self.formatBool(spec.zero, start, end), self.formatInt(spec.width, start, end), self.formatInt(spec.align, start, end)]
+        let fill = alloc(E_LIT, CHAR, start, end)
+        fill.lit = Lit(L_CHAR, spec.fill, "")
+        args.add(body.exprs.count - 1)
+        return self.formatCall("__fmtPad", args, start, end)
+    }
+
+    internal fun formatCall(name: String, args: List<Int>, start: Int, end: Int): Int {
+        let f = self.preludeFunc(name)
+        if f < 0 {
+            return errorExpr(start, end)
+        }
+        let c = alloc(E_CALL, STR, start, end)
+        c.a = f
+        c.items = args
+        var places: List<Int> = []
+        var i = 0
+        while i < args.count {
+            places.add(i)
+            i += 1
+        }
+        c.places = places
+        return body.exprs.count - 1
+    }
+
+    internal fun formatConvert(e: Int, target: Type, start: Int, end: Int): Int {
+        let b = alloc(E_BUILTIN, target, start, end)
+        b.a = BI_CONVERT
+        b.items = [e]
+        return body.exprs.count - 1
+    }
+
+    internal fun formatInt(v: Int, start: Int, end: Int): Int {
+        let l = alloc(E_LIT, INT, start, end)
+        l.lit = Lit(L_INT, v, "")
+        return body.exprs.count - 1
+    }
+
+    internal fun formatBool(b: Bool, start: Int, end: Int): Int {
+        let l = alloc(E_LIT, BOOL, start, end)
+        l.lit = boolLit(b)
+        return body.exprs.count - 1
+    }
+}

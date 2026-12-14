@@ -904,6 +904,79 @@ impl BodyCk<'_> {
         }
     }
 
+    /// The value of the constant `name` (its function `f`), computed now,
+    /// as a pattern matching a `ty` (8.2): a number, character, `Bool` or
+    /// string of that type.
+    pub(super) fn const_pattern(&mut self, f: FuncId, name: &str, ty: Ty, range: TextRange) -> Option<Lit> {
+        if f == self.func {
+            self.error(range, format!("the constant `{name}` cannot be a pattern in its own value"));
+            return None;
+        }
+        // The constant and what it calls must be checked before it runs.
+        let mut seen = std::collections::HashSet::new();
+        let mut work = vec![f];
+        while let Some(g) = work.pop() {
+            if !seen.insert(g) || g == self.func {
+                continue;
+            }
+            ensure_body(self.cx, g);
+            if let Some(b) = self.cx.hir.funcs[g.0 as usize].body.as_ref() {
+                work.extend(self.calls_in(b));
+            }
+        }
+        let cty = self.cx.hir.funcs[f.0 as usize].ret;
+        if cty == Ty::Error || ty == Ty::Error {
+            return None;
+        }
+        if !super::fits(cty, ty) {
+            let (g, w) = (self.show(cty), self.show(ty));
+            self.error(range, format!("the constant `{name}` is {}, but the value matched is {}", super::a(g.as_str()), super::a(w.as_str())));
+            return None;
+        }
+        let Some(root) = self.cx.hir.funcs[f.0 as usize].body.as_ref().and_then(|b| b.root) else { return None };
+        let is_const: Vec<bool> =
+            self.cx.sources.iter().map(|s| matches!(s, crate::collect::Source::Const { .. })).collect();
+        let hir = &mut self.cx.hir;
+        let result = std::thread::scope(|s| {
+            std::thread::Builder::new()
+                .name("dovy-const-pattern".into())
+                .stack_size(crate::comptime::STACK_SIZE)
+                .spawn_scoped(s, move || {
+                    let mut it =
+                        Interp::new(hir, Box::new(move |f| is_const.get(f.0 as usize).copied().unwrap_or(false)));
+                    it.eval_in(f, root).map(|v| match v {
+                        V::Int(i, _) => Some(Lit::Int(i)),
+                        V::Float(x, _) => Some(Lit::Float(x)),
+                        V::Bool(b) => Some(Lit::Bool(b)),
+                        V::Char(c) => Some(Lit::Char(c)),
+                        V::Str(s) => Some(Lit::Str(s.to_string())),
+                        _ => None,
+                    })
+                })
+                .expect("the compile-time interpreter's thread starts")
+                .join()
+        });
+        let result = match result {
+            Ok(r) => r,
+            Err(panic) => std::panic::resume_unwind(panic),
+        };
+        match result {
+            Ok(Some(lit)) => Some(lit),
+            Ok(None) => {
+                self.error_help(
+                    range,
+                    format!("the constant `{name}` is not a number, character, `Bool` or string, so it cannot be a pattern"),
+                    format!("match on its fields, or compare in a guard: `x if x == {name} ->`"),
+                );
+                None
+            }
+            Err(e) => {
+                self.error(range, format!("the constant `{name}` cannot be computed at compile time: {}", e.message));
+                None
+            }
+        }
+    }
+
     fn calls_in(&self, body: &crate::Body) -> Vec<FuncId> {
         body.exprs
             .iter()

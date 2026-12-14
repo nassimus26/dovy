@@ -2405,7 +2405,7 @@ impl<'a> BodyCk<'a> {
                 return self.index_compound(node, &lhs, &rhs, &op);
             }
             if token(&lhs, QUESTION_BRACK).is_some() {
-                self.not_yet(lhs.text_range(), "`?[`");
+                self.optional_target(&lhs);
                 return None;
             }
             let mut kids = lhs.children();
@@ -2553,7 +2553,7 @@ impl<'a> BodyCk<'a> {
             return None;
         };
         if token(lhs, QUESTION_BRACK).is_some() {
-            self.not_yet(lhs.text_range(), "`?[`");
+            self.optional_target(lhs);
             return None;
         }
         let base = lhs.children().next()?;
@@ -2633,7 +2633,17 @@ impl<'a> BodyCk<'a> {
         match bin {
             None => Some(Stmt::Assign { target, value }),
             Some(op_kind) => {
-                self.binary_result(op_kind, op.text(), target, value, op.text_range());
+                let ty = self.binary_result(op_kind, op.text(), target, value, op.text_range());
+                if op_kind == BinOp::Pow && matches!(ty, Ty::Float(_)) {
+                    // `x **= y` is `x = x.pow(y)`, on a variable.
+                    let ExprKind::Local(local) = *self.kind(target) else {
+                        self.not_yet(op.text_range(), "`**=` on a field or element");
+                        return None;
+                    };
+                    let read = self.alloc(ExprKind::Local(local), ty, self.range(target));
+                    let call = self.float_pow(read, value, ty, op.text_range());
+                    return Some(Stmt::Assign { target, value: call });
+                }
                 Some(Stmt::CompoundAssign { target, op: op_kind, value })
             }
         }
@@ -3330,8 +3340,7 @@ impl<'a> BodyCk<'a> {
     fn index(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
         let range = node.text_range();
         if token(node, QUESTION_BRACK).is_some() {
-            self.not_yet(range, "`?[`");
-            return self.error_expr(range);
+            return self.optional_index(node);
         }
         let mut kids = node.children();
         let Some(base) = kids.next() else { return self.error_expr(range) };
@@ -3442,21 +3451,86 @@ impl<'a> BodyCk<'a> {
     }
 
     /// `get` or `set` for an index expression on `recv`.
-    fn index_call(&mut self, recv: ExprId, name: &str, args: &[ast::Arg], range: TextRange, expect: Expect) -> ExprId {
+    /// `a?[i]` (7.7): element `i`, or null when `a` is null, `i` is out
+    /// of range or the key is absent. `a.getOrNull(i)` where the type has
+    /// it (`Indexed`), else `a.get(i)` where that already may be null
+    /// (`Keyed`); on a nullable `a`, on the value inside, like `?.`.
+    fn optional_index(&mut self, node: &SyntaxNode) -> ExprId {
+        let range = node.text_range();
+        let mut kids = node.children();
+        let Some(base) = kids.next() else { return self.error_expr(range) };
+        let args: Vec<ast::Arg> = kids.filter_map(ast::Arg::cast).collect();
+        let recv = self.expr(&base, Expect::Infer);
+        if let [arg] = args.as_slice()
+            && let Some(bounds) = arg.expr().filter(|e| e.kind() == RANGE_EXPR)
+        {
+            self.error_help(
+                bounds.text_range(),
+                "`?[` reads one element, not a slice",
+                "slice with `[a..<b]`, whose bounds must be in range",
+            );
+            return self.error_expr(range);
+        }
+        let bt = self.ty(recv);
+        if bt == Ty::Error {
+            return self.error_expr(range);
+        }
+        if self.cx.hir.inner(bt).is_some() {
+            return self.safe_access(recv, range, |s, r| s.optional_element(r, &args, range));
+        }
+        self.optional_element(recv, &args, range)
+    }
+
+    /// `recv?[args]` on a `recv` that is not null.
+    fn optional_element(&mut self, recv: ExprId, args: &[ast::Arg], range: TextRange) -> ExprId {
         let t = self.ty(recv);
+        if self.has_index_method(t, "getOrNull") {
+            return self.method_of(recv, "getOrNull", range, args, range, Expect::Infer);
+        }
+        if !self.has_index_method(t, "get") {
+            return self.index_call(recv, "get", args, range, Expect::Infer);
+        }
+        let e = self.method_of(recv, "get", range, args, range, Expect::Infer);
+        let et = self.ty(e);
+        if et == Ty::Error || self.cx.hir.inner(et).is_some() {
+            return e;
+        }
+        let shown = self.show(t);
+        self.error_help(
+            range,
+            format!("{} has no `getOrNull`, and its `get` never gives null, so `?[` cannot read it", a(&shown)),
+            "use `[ ]`, or give the type a `getOrNull` that gives null for a missing element",
+        );
+        self.error_expr(range)
+    }
+
+    /// `a?[i] = v` and `a?[i] += v`: there may be no element to change.
+    fn optional_target(&mut self, lhs: &SyntaxNode) {
+        self.error_help(
+            lhs.text_range(),
+            "`?[` reads an element that may be missing, so it cannot be assigned to",
+            "check that the element is there first, then assign with `[ ]`",
+        );
+    }
+
+    /// Whether a `t` has the method `name`, itself or through the trait
+    /// of a type parameter or trait type (`Indexed`, `Keyed`).
+    fn has_index_method(&mut self, t: Ty, name: &str) -> bool {
         let has = self
             .cx
             .hir
             .adt_of(t)
             .is_some_and(|(a, _)| matches!(self.cx.members[a.0 as usize].get(name), Some(Member::Method(_))));
-        // A type parameter or trait type whose trait has it (`Indexed`, `Keyed`).
-        let has = has
-            || match t {
-                Ty::Param(p) => self.bound_member(p, name).is_some(),
-                Ty::Dyn(_) => self.dyn_member(t, name).is_some(),
-                _ => false,
-            };
-        if has {
+        has || match t {
+            Ty::Param(p) => self.bound_member(p, name).is_some(),
+            Ty::Dyn(_) => self.dyn_member(t, name).is_some(),
+            _ => false,
+        }
+    }
+
+    fn index_call(&mut self, recv: ExprId, name: &str, args: &[ast::Arg], range: TextRange, expect: Expect) -> ExprId {
+        let t = self.ty(recv);
+        if self.has_index_method(t, name) {
             return self.method_of(recv, name, range, args, range, expect);
         }
         if t != Ty::Error {
@@ -3778,17 +3852,102 @@ impl<'a> BodyCk<'a> {
             match p {
                 StringPart::Text(t) => out.push(InterpPart::Text(t)),
                 StringPart::Interp(i) => {
-                    if i.format_spec().is_some() {
-                        self.not_yet(i.syntax().text_range(), "a format specification");
-                    }
                     let Some(e) = i.expr() else { continue };
                     let e = self.expr(&e, Expect::Infer);
                     self.check_showable(e);
+                    let e = match i.format_spec() {
+                        Some(spec) => self.formatted(e, &spec, i.syntax().text_range()),
+                        None => e,
+                    };
                     out.push(InterpPart::Expr(e));
                 }
             }
         }
         self.alloc(ExprKind::Interp(out), Ty::Str, range)
+    }
+
+    /// `${e:spec}` (7.14): the text of `e` as the specification says, made
+    /// by the prelude's `__fmtFixed`, `__fmtRadix` and `__fmtPad`.
+    fn formatted(&mut self, e: ExprId, text: &str, range: TextRange) -> ExprId {
+        let ty = self.ty(e);
+        if ty == Ty::Error {
+            return e;
+        }
+        let spec = match parse_format_spec(text) {
+            Ok(s) => s,
+            Err((msg, help)) => {
+                self.error_help(range, msg, help);
+                return self.error_expr(range);
+            }
+        };
+        let shown_ty = self.show(ty);
+        let number = matches!(ty, Ty::Int(_) | Ty::Float(_));
+        let fail = |s: &mut Self, msg: String, help: &str| {
+            s.error_help(range, msg, help);
+            s.error_expr(range)
+        };
+        if !number && (spec.zero || spec.group) {
+            let what = if spec.zero { "`0`" } else { "`,`" };
+            return fail(
+                self,
+                format!("{what} in a format specification is for numbers, and this is {}", a(&shown_ty)),
+                "align text with `<`, `>` or `^` and a width, as in `${name:>10}`",
+            );
+        }
+        if spec.precision.is_some() && !matches!(ty, Ty::Float(_)) {
+            let help = if number { "convert it first: `${f64(n):.2}`" } else { "`.N` gives a float its decimals" };
+            return fail(self, format!("`.N` is for floats, and this is {}", a(&shown_ty)), help);
+        }
+        if spec.radix.is_some() && !matches!(ty, Ty::Int(_)) {
+            return fail(
+                self,
+                format!("`{}` writes an integer in another base, and this is {}", spec.radix_text, a(&shown_ty)),
+                "`x`, `X`, `b` and `o` are for integers",
+            );
+        }
+        let call = |s: &mut Self, name: &str, args: Vec<ExprId>| -> ExprId {
+            let Some(Item::Func(func)) = s.cx.prelude_item(name) else { return s.error_expr(range) };
+            let args = args.into_iter().enumerate().collect();
+            s.alloc(ExprKind::Call { func, receiver: None, args, defaults: Vec::new(), targs: Vec::new() }, Ty::Str, range)
+        };
+        let int = |s: &mut Self, v: i128| s.alloc(ExprKind::Lit(Lit::Int(v)), Ty::INT, range);
+        let boolean = |s: &mut Self, b: bool| s.alloc(ExprKind::Lit(Lit::Bool(b)), Ty::Bool, range);
+        let text = match (spec.radix, spec.precision, ty) {
+            (Some((radix, upper)), _, Ty::Int(t)) => {
+                let (name, v) = if t == IntTy::U64 {
+                    ("__fmtRadixU64", e)
+                } else if ty == Ty::INT {
+                    ("__fmtRadix", e)
+                } else {
+                    ("__fmtRadix", self.alloc(ExprKind::Builtin(Builtin::Convert, vec![e]), Ty::INT, range))
+                };
+                let (r, u) = (int(self, radix), boolean(self, upper));
+                call(self, name, vec![v, r, u])
+            }
+            (_, Some(digits), _) => {
+                let v = if ty == Ty::FLOAT {
+                    e
+                } else {
+                    self.alloc(ExprKind::Builtin(Builtin::Convert, vec![e]), Ty::FLOAT, range)
+                };
+                let d = int(self, digits);
+                call(self, "__fmtFixed", vec![v, d])
+            }
+            _ => self.alloc(ExprKind::Interp(vec![InterpPart::Expr(e)]), Ty::Str, range),
+        };
+        if spec.width == 0 && !spec.group {
+            return text;
+        }
+        let args = vec![
+            text,
+            boolean(self, number),
+            boolean(self, spec.group),
+            boolean(self, spec.zero),
+            int(self, spec.width),
+            int(self, spec.align),
+            self.alloc(ExprKind::Lit(Lit::Char(spec.fill)), Ty::Char, range),
+        ];
+        call(self, "__fmtPad", args)
     }
 
     /// Whether `ty` has a generated or built-in order: numbers, characters,
@@ -4532,7 +4691,24 @@ impl<'a> BodyCk<'a> {
         if ty == Ty::Error {
             return self.error_expr(range);
         }
+        if kind == BinOp::Pow && matches!(ty, Ty::Float(_)) {
+            return self.float_pow(l, r, ty, range);
+        }
         self.alloc(ExprKind::Binary(kind, l, r), ty, range)
+    }
+
+    /// `a ** b` on floats (7.3): the prelude's `a.pow(b)`, C's `pow`.
+    fn float_pow(&mut self, l: ExprId, r: ExprId, ty: Ty, range: TextRange) -> ExprId {
+        let found = self.cx.extensions.get("pow").cloned().unwrap_or_default().into_iter().map(|e| e.func).find(|f| {
+            let file = self.cx.hir.funcs[f.0 as usize].span.file;
+            self.cx.pkgs.pkg_of(file) == self.cx.pkgs.prelude && self.ext_recv(*f) == ty
+        });
+        let Some(func) = found else {
+            self.not_yet(range, "`**` on this floating-point type");
+            return self.error_expr(range);
+        };
+        let call = ExprKind::Call { func, receiver: Some(l), args: vec![(0, r)], defaults: Vec::new(), targs: Vec::new() };
+        self.alloc(call, ty, range)
     }
 
     /// `a == b` on two maps or two sets of the same type whose values
@@ -4568,13 +4744,7 @@ impl<'a> BodyCk<'a> {
         let ok = match op {
             BinOp::Add => ty.is_numeric() || ty == Ty::Str,
             BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => ty.is_numeric(),
-            BinOp::Pow => {
-                if matches!(ty, Ty::Float(_)) {
-                    self.not_yet(range, "`**` on floating-point numbers");
-                    return Ty::Error;
-                }
-                matches!(ty, Ty::Int(_))
-            }
+            BinOp::Pow => matches!(ty, Ty::Int(_) | Ty::Float(_)),
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => matches!(ty, Ty::Int(_)),
             // Numbers have no matrix product: only a `MatMul` implementation.
             BinOp::MatMul => false,
@@ -7315,4 +7485,126 @@ fn element_of(target: &SyntaxNode) -> Option<SyntaxNode> {
         at = at.children().next()?;
     }
     (at.kind() == INDEX_EXPR && token(&at, QUESTION_BRACK).is_none()).then_some(at)
+}
+
+/// A format specification (7.14): `[[fill]align][0][width][,][.digits][x|X|b|o]`.
+struct FormatSpec {
+    fill: char,
+    /// 0 by default, 1 left, 2 right, 3 centre.
+    align: i128,
+    zero: bool,
+    width: i128,
+    group: bool,
+    precision: Option<i128>,
+    radix: Option<(i128, bool)>,
+    radix_text: String,
+}
+
+/// The widest a format specification may pad.
+const FORMAT_WIDTH_LIMIT: i128 = 10_000;
+
+fn parse_format_spec(text: &str) -> Result<FormatSpec, (String, String)> {
+    let bad = |what: String| {
+        Err((what, "a specification is `[[fill]align][0][width][,][.decimals][x|X|b|o]`, as in `${x:>8.2}`".to_string()))
+    };
+    let chars: Vec<char> = text.chars().collect();
+    let align_of = |c: char| match c {
+        '<' => 1,
+        '>' => 2,
+        '^' => 3,
+        _ => 0,
+    };
+    let mut spec = FormatSpec {
+        fill: ' ',
+        align: 0,
+        zero: false,
+        width: 0,
+        group: false,
+        precision: None,
+        radix: None,
+        radix_text: String::new(),
+    };
+    let mut i = 0;
+    if chars.len() >= 2 && align_of(chars[1]) != 0 {
+        spec.fill = chars[0];
+        spec.align = align_of(chars[1]);
+        i = 2;
+    } else if !chars.is_empty() && align_of(chars[0]) != 0 {
+        spec.align = align_of(chars[0]);
+        i = 1;
+    }
+    if chars.get(i) == Some(&'0') {
+        if spec.align != 0 {
+            return Err((
+                "`0` pads a number with zeros after its sign, so it takes no alignment".to_string(),
+                "pad with zeros (`${n:05}`), or align with a fill character (`${n:0>5}`)".to_string(),
+            ));
+        }
+        spec.zero = true;
+        i += 1;
+    }
+    let number = |i: &mut usize| -> Option<i128> {
+        let start = *i;
+        let mut v: i128 = 0;
+        while let Some(d) = chars.get(*i).and_then(|c| c.to_digit(10)) {
+            v = (v * 10 + i128::from(d)).min(FORMAT_WIDTH_LIMIT + 1);
+            *i += 1;
+        }
+        (*i > start).then_some(v)
+    };
+    if let Some(w) = number(&mut i) {
+        spec.width = w;
+    }
+    if spec.width > FORMAT_WIDTH_LIMIT {
+        return Err((
+            format!("a format specification pads to at most {FORMAT_WIDTH_LIMIT} characters"),
+            "pad longer text with `padStart` or `padEnd`".to_string(),
+        ));
+    }
+    if spec.zero && spec.width == 0 {
+        return bad(format!("`{text}` pads with zeros but gives no width to pad to"));
+    }
+    if chars.get(i) == Some(&',') {
+        spec.group = true;
+        i += 1;
+    }
+    if chars.get(i) == Some(&'.') {
+        i += 1;
+        match number(&mut i) {
+            Some(d) if d <= 100 => spec.precision = Some(d),
+            Some(_) => {
+                return Err((
+                    "a format specification gives at most 100 decimals".to_string(),
+                    "100 decimals already show a `f64` exactly in most cases".to_string(),
+                ));
+            }
+            None => return bad("`.` in a format specification needs the number of decimals, as in `.2`".to_string()),
+        }
+    }
+    if let Some(&c) = chars.get(i) {
+        let radix = match c {
+            'x' | 'X' => Some((16, c == 'X')),
+            'b' => Some((2, false)),
+            'o' => Some((8, false)),
+            _ => None,
+        };
+        if let Some(r) = radix {
+            spec.radix = Some(r);
+            spec.radix_text = c.to_string();
+            i += 1;
+        }
+    }
+    if i != chars.len() {
+        return bad(format!("`{text}` is not a format specification"));
+    }
+    if spec.radix.is_some() && spec.group {
+        return Err((
+            "`,` groups decimal digits, not those of another base".to_string(),
+            "leave out `,`, or the base".to_string(),
+        ));
+    }
+    if spec.radix.is_some() && spec.precision.is_some() {
+        return bad("an integer in another base has no decimals".to_string());
+    }
+    Ok(spec)
 }

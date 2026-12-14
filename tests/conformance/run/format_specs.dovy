@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Format specifications in interpolation (7.14).
+
+fun main() {
+    let x = 3.14159
+    let name = "Ada"
+    let n = 1234567
+    print("[${x:.2}] [${2.675:.2}] [${7:03}] [${name:>10}] [${name:<6}] [${name:^7}] [${255:x}] [${255:X}] [${5:b}] [${8:o}] [${n:,}]")
+    print("[${-1234.5:,.1}] [${x:*^12.3}] [${u64(18446744073709551615):x}] [${i8(-5):x}] [${f32(0.1):.10}] [${-7:05}] [${true:>6}] [${'c':3}]")
+    print("[${x}] [${n:12,}] [${12.0:08.2}]")
+    table()
+}
+
+fun table() {
+    let rows = [("apples", 3, 1.5), ("kiwis", 12, 0.25), ("melons", 1250, 3.0)]
+    for (name, count, price) in rows {
+        print("${name:<8}|${count:>6,}|${price:>7.2}|${count:08b}")
+    }
+    print("${0.0:.3} ${-0.0004:.3} ${1e21:.1} ${0.5:.0} ${1.5:.0} ${2.5:.0}")
+    print("${-9223372036854775807 - 1:x} ${9223372036854775807:,}")
+}

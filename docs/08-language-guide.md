@@ -25,8 +25,42 @@ Ada visited 2 times, ratio true, 9000000000, 100
 ```
 
 - Integers are `Int` (64 bits), `i8` to `i64`, `u8` to `u64`; floats are `f64`, `f32`, `f16` and `bf16`.
+- Floats have the usual functions as methods, with no import: `x.sqrt()`, `x.exp()`, `x.log()`, `x.sin()`, `y.atan2(x)`, `x.floor()`, `x.round()`, `x ** y` and the others of the C math library; `math` gives `PI`, `TAU` and `E`.
+
+```kotlin dovy
+import math.{PI}
+
+fun main() {
+    let r = 2.0
+    print((PI * r ** 2.0).round())
+    print((PI / 2.0).sin())
+    print(10.0.log10())
+}
+```
+
+```text
+13
+1
+1
+```
+
 - Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too.
-- `String` is UTF-8; `"$x"` and `"${expr}"` interpolate.
+- `String` is UTF-8; `"$x"` and `"${expr}"` interpolate, and a format specification after a colon pads, aligns, rounds and groups: `"${price:.2}"`, `"${total:>12,.2}"`, `"${name:<10}"`, `"${n:08b}"`.
+
+```kotlin dovy
+fun main() {
+    for (item, price) in [("tea", 3.5), ("cake", 12.25)] {
+        print("${item:<6}${price:>8.2}")
+    }
+    print("${1234567:,} ${255:x} ${7:03}")
+}
+```
+
+```text
+tea       3.50
+cake     12.25
+1,234,567 ff 007
+```
 
 ## Functions
 
@@ -52,7 +86,42 @@ fun main() {
 Hi, Bob
 ```
 
-`if` and `match` are expressions, `for` walks ranges and collections, and `while` loops.
+`if` and `match` are expressions, `for` walks ranges and collections, and `while` loops. A `match` arm can name a `const`, alone or as a range bound, and a label on a loop lets `break` and `continue` leave or resume an outer one.
+
+```kotlin dovy
+const PASS = 50
+const TOP = 90
+
+fun mark(score: Int): String = match score {
+    TOP.. -> "excellent"
+    PASS..<TOP -> "pass"
+    else -> "fail"
+}
+
+fun main() {
+    print(mark(95))
+    print(mark(PASS))
+    rows: for r in 0..<3 {
+        for c in 0..<3 {
+            if c > r {
+                continue rows
+            }
+            if r == 2 {
+                break rows
+            }
+            print("$r,$c")
+        }
+    }
+}
+```
+
+```text
+excellent
+pass
+0,0
+1,0
+1,1
+```
 
 ## Classes, values and enums
 
@@ -134,7 +203,20 @@ Err(BadPort(text=http))
 80
 ```
 
-A bug, such as an index out of range, is not an error to handle: it is a *failure*, which stops the program with a stack trace. `catchFailure` catches one at a boundary, such as a request handler.
+A bug, such as an index out of range, is not an error to handle: it is a *failure*, which stops the program with a stack trace. `catchFailure` catches one at a boundary, such as a request handler. When an index may be out of range on purpose, `?[` reads the element as a `T?` instead:
+
+```kotlin dovy
+fun main() {
+    let args = ["build"]
+    print(args?[0] ?? "help")
+    print(args?[1] ?? "no target")
+}
+```
+
+```text
+build
+no target
+```
 
 ## Traits and generics
 

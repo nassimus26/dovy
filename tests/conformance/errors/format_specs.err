@@ -1,0 +1,85 @@
+error: `0` in a format specification is for numbers, and this is a `String`
+ --> format_specs.dovy:9:12
+  |
+9 |     print("${name:05}")
+  |            ^^^^^^^^^^
+  |
+help: align text with `<`, `>` or `^` and a width, as in `${name:>10}`
+error: `,` in a format specification is for numbers, and this is a `String`
+  --> format_specs.dovy:10:12
+   |
+10 |     print("${name:,}")
+   |            ^^^^^^^^^
+   |
+help: align text with `<`, `>` or `^` and a width, as in `${name:>10}`
+error: `.N` is for floats, and this is an `Int`
+  --> format_specs.dovy:11:12
+   |
+11 |     print("${n:.2}")
+   |            ^^^^^^^
+   |
+help: convert it first: `${f64(n):.2}`
+error: `.N` is for floats, and this is a `String`
+  --> format_specs.dovy:12:12
+   |
+12 |     print("${name:.2}")
+   |            ^^^^^^^^^^
+   |
+help: `.N` gives a float its decimals
+error: `x` writes an integer in another base, and this is an `f64`
+  --> format_specs.dovy:13:12
+   |
+13 |     print("${1.5:x}")
+   |            ^^^^^^^^
+   |
+help: `x`, `X`, `b` and `o` are for integers
+error: `,` groups decimal digits, not those of another base
+  --> format_specs.dovy:14:12
+   |
+14 |     print("${n:,x}")
+   |            ^^^^^^^
+   |
+help: leave out `,`, or the base
+error: `0` pads a number with zeros after its sign, so it takes no alignment
+  --> format_specs.dovy:15:12
+   |
+15 |     print("${n:>05}")
+   |            ^^^^^^^^
+   |
+help: pad with zeros (`${n:05}`), or align with a fill character (`${n:0>5}`)
+error: `q` is not a format specification
+  --> format_specs.dovy:16:12
+   |
+16 |     print("${n:q}")
+   |            ^^^^^^
+   |
+help: a specification is `[[fill]align][0][width][,][.decimals][x|X|b|o]`, as in `${x:>8.2}`
+error: `.` in a format specification needs the number of decimals, as in `.2`
+  --> format_specs.dovy:17:12
+   |
+17 |     print("${n:.}")
+   |            ^^^^^^
+   |
+help: a specification is `[[fill]align][0][width][,][.decimals][x|X|b|o]`, as in `${x:>8.2}`
+error: a format specification pads to at most 10000 characters
+  --> format_specs.dovy:18:12
+   |
+18 |     print("${n:99999}")
+   |            ^^^^^^^^^^
+   |
+help: pad longer text with `padStart` or `padEnd`
+error: `0` pads with zeros but gives no width to pad to
+  --> format_specs.dovy:19:12
+   |
+19 |     print("${n:0}")
+   |            ^^^^^^
+   |
+help: a specification is `[[fill]align][0][width][,][.decimals][x|X|b|o]`, as in `${x:>8.2}`
+error: an integer in another base has no decimals
+  --> format_specs.dovy:20:12
+   |
+20 |     print("${n:.2x}")
+   |            ^^^^^^^^
+   |
+help: a specification is `[[fill]align][0][width][,][.decimals][x|X|b|o]`, as in `${x:>8.2}`
+error: could not compile `format_specs`: 12 errors

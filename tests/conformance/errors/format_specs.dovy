@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Format specifications (7.14): each part on the values it fits.
+
+fun main() {
+    let name = "Ada"
+    let n = 5
+    print("${name:05}")
+    print("${name:,}")
+    print("${n:.2}")
+    print("${name:.2}")
+    print("${1.5:x}")
+    print("${n:,x}")
+    print("${n:>05}")
+    print("${n:q}")
+    print("${n:.}")
+    print("${n:99999}")
+    print("${n:0}")
+    print("${n:.2x}")
+}
