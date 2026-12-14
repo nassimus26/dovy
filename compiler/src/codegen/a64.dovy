@@ -1,0 +1,484 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An Arm64 (AArch64) assembler for the quick code generator
+// (nativea64.dovy): the instructions it uses, encoded as 32-bit words,
+// with labels for branches inside a function and relocations for what
+// the linker resolves (Mach-O numbering).
+
+// The general registers. 31 is the stack pointer as a base or in
+// `add`/`sub` with an immediate, and the zero register elsewhere.
+internal const X0: Int = 0
+internal const X1: Int = 1
+internal const X2: Int = 2
+internal const X3: Int = 3
+internal const X8: Int = 8
+internal const X9: Int = 9
+internal const X10: Int = 10
+internal const X11: Int = 11
+internal const X12: Int = 12
+internal const X16: Int = 16
+internal const X17: Int = 17
+internal const XFP: Int = 29
+internal const XLR: Int = 30
+internal const XSP: Int = 31
+internal const XZR: Int = 31
+
+// Condition codes.
+internal const A_EQ: Int = 0
+internal const A_NE: Int = 1
+internal const A_HS: Int = 2
+internal const A_LO: Int = 3
+internal const A_MI: Int = 4
+internal const A_PL: Int = 5
+internal const A_VS: Int = 6
+internal const A_VC: Int = 7
+internal const A_HI: Int = 8
+internal const A_LS: Int = 9
+internal const A_GE: Int = 10
+internal const A_LT: Int = 11
+internal const A_GT: Int = 12
+internal const A_LE: Int = 13
+
+// The relocation kinds of Mach-O on Arm64.
+internal const ARM64_RELOC_UNSIGNED: Int = 0
+internal const ARM64_RELOC_BRANCH26: Int = 2
+internal const ARM64_RELOC_PAGE21: Int = 3
+internal const ARM64_RELOC_PAGEOFF12: Int = 4
+internal const ARM64_RELOC_GOT_LOAD_PAGE21: Int = 5
+internal const ARM64_RELOC_GOT_LOAD_PAGEOFF12: Int = 6
+
+internal class A64 {
+    // The instructions, one word each.
+    pub var words: List<Int> = []
+    pub var relocs: List<NativeReloc> = []
+    // Each label's offset, -1 while unbound, and the branches to bind:
+    // the word's index, its label, and its kind (0 `b`/`bl`, 1 the
+    // 19-bit forms).
+    var labels: List<Int> = []
+    var jumps: List<(Int, Int, Int)> = []
+
+    pub get size: Int = words.count * 4
+
+    fun emit(w: Int) {
+        words.add(w & 0xFFFFFFFF)
+    }
+
+    // ------------------------------------------------------------ labels
+
+    pub fun newLabel(): Int {
+        labels.add(-1)
+        return labels.count - 1
+    }
+
+    pub fun bind(label: Int) {
+        labels[label] = size
+    }
+
+    // Write each branch's displacement, now that every label is bound.
+    pub fun finish(): Result<Unit, String> {
+        for (at, label, kind) in jumps {
+            let target = labels[label]
+            if target < 0 {
+                return Err("a branch to a label never placed")
+            }
+            let delta = (target - at * 4) / 4
+            if kind == 0 {
+                words[at] = words[at] | (delta & 0x3FFFFFF)
+            } else {
+                if delta < -262144 or delta >= 262144 {
+                    return Err("a conditional branch too far for its 19 bits")
+                }
+                words[at] = words[at] | ((delta & 0x7FFFF) << 5)
+            }
+        }
+        jumps = []
+        return Ok(())
+    }
+
+    // The code as bytes.
+    pub fun bytes(): ByteBuffer {
+        var out = ByteBuffer(words.count * 4)
+        for w in words {
+            out.addU32(w)
+        }
+        return out
+    }
+
+    // ------------------------------------------------------- the frame
+
+    // `stp x29, x30, [sp, #-16]!` then `mov x29, sp`.
+    pub fun enter() {
+        emit(0xA9BF7BFD)
+        emit(0x910003FD)
+    }
+
+    // `mov sp, x29`, `ldp x29, x30, [sp], #16`, `ret`.
+    pub fun leave() {
+        emit(0x910003BF)
+        emit(0xA8C17BFD)
+        emit(0xD65F03C0)
+    }
+
+    // `sub sp, sp, #n`, for `n` below 2^24.
+    pub fun subSp(n: Int) {
+        let hi = n >> 12
+        let lo = n & 4095
+        if hi > 0 {
+            emit(0xD1400000 | (hi << 10) | (XSP << 5) | XSP)
+        }
+        if lo > 0 {
+            emit(0xD1000000 | (lo << 10) | (XSP << 5) | XSP)
+        }
+    }
+
+    pub fun ret() {
+        emit(0xD65F03C0)
+    }
+
+    pub fun brk() {
+        emit(0xD4200000)
+    }
+
+    // ------------------------------------------------------- moves
+
+    // `mov dst, src`, neither the stack pointer.
+    pub fun mov(dst: Int, src: Int) {
+        if dst != src {
+            emit(0xAA000000 | (src << 16) | (XZR << 5) | dst)
+        }
+    }
+
+    // `add dst, src, #0`: a move that may name the stack pointer.
+    pub fun movSp(dst: Int, src: Int) {
+        emit(0x91000000 | (src << 5) | dst)
+    }
+
+    // `dst = v`, in the fewest `movz`/`movn`/`movk`.
+    pub fun movImm(dst: Int, v: Int) {
+        var zeros = 0
+        var ones = 0
+        var k = 0
+        while k < 4 {
+            let h = (v >> (k * 16)) & 0xFFFF
+            if h == 0 {
+                zeros += 1
+            } else if h == 0xFFFF {
+                ones += 1
+            }
+            k += 1
+        }
+        let inverted = ones > zeros
+        let skip = if inverted then 0xFFFF else 0
+        var first = true
+        k = 0
+        while k < 4 {
+            let h = (v >> (k * 16)) & 0xFFFF
+            if h != skip {
+                if first {
+                    if inverted {
+                        emit(0x92800000 | (k << 21) | (((h ^ 0xFFFF) & 0xFFFF) << 5) | dst)
+                    } else {
+                        emit(0xD2800000 | (k << 21) | (h << 5) | dst)
+                    }
+                    first = false
+                } else {
+                    emit(0xF2800000 | (k << 21) | (h << 5) | dst)
+                }
+            }
+            k += 1
+        }
+        if first {
+            // 0 or -1.
+            emit(if inverted then 0x92800000 | dst else 0xD2800000 | dst)
+        }
+    }
+
+    // ------------------------------------------------------- memory
+
+    // Load (`load`) or store `bytes` bytes of `reg` at `[base + disp]`
+    // (base may be the stack pointer), in the shortest form; loads
+    // zero-extend, or sign-extend with `signed`. Uses x17 for a far
+    // displacement.
+    fun access(load: Bool, signed: Bool, reg: Int, base: Int, disp: Int, bytes: Int) {
+        let size = if bytes == 1 then 0 else if bytes == 2 then 1 else if bytes == 4 then 2 else 3
+        // opc: 0 store, 1 load (zero), 2 load signed to 64 bits.
+        let opc = if not load then 0 else if signed and bytes < 8 then 2 else 1
+        let head = (size << 30) | (opc << 22)
+        if disp >= 0 and disp % bytes == 0 and disp / bytes < 4096 {
+            emit(0x39000000 | head | ((disp / bytes) << 10) | (base << 5) | reg)
+        } else if disp >= -256 and disp < 256 {
+            emit(0x38000000 | head | ((disp & 0x1FF) << 12) | (base << 5) | reg)
+        } else {
+            movImm(X17, disp)
+            emit(0x38206800 | head | (X17 << 16) | (base << 5) | reg)
+        }
+    }
+
+    // A load of `bytes` bytes, zero-extended to 64 bits.
+    pub fun load(dst: Int, base: Int, disp: Int, bytes: Int) {
+        access(true, false, dst, base, disp, bytes)
+    }
+
+    // A load of `bytes` bytes, sign-extended to 64 bits.
+    pub fun loadSigned(dst: Int, base: Int, disp: Int, bytes: Int) {
+        access(true, true, dst, base, disp, bytes)
+    }
+
+    pub fun store(src: Int, base: Int, disp: Int, bytes: Int) {
+        access(false, false, src, base, disp, bytes)
+    }
+
+    // `dst = base + disp` (base may be the stack pointer).
+    pub fun lea(dst: Int, base: Int, disp: Int) {
+        if disp >= 0 and disp < 4096 {
+            emit(0x91000000 | (disp << 10) | (base << 5) | dst)
+        } else if disp < 0 and disp > -4096 {
+            emit(0xD1000000 | ((-disp) << 10) | (base << 5) | dst)
+        } else {
+            movImm(X17, disp)
+            // `add dst, base, x17` (extended register form, which takes
+            // the stack pointer as base).
+            emit(0x8B206000 | (X17 << 16) | (base << 5) | dst)
+        }
+    }
+
+    // `dst = &symbol + addend` through `adrp` and `add`.
+    pub fun leaSymbol(dst: Int, symbol: String, addend: Int) {
+        relocs.add(NativeReloc(size, symbol, ARM64_RELOC_PAGE21, 0))
+        emit(0x90000000 | dst)
+        relocs.add(NativeReloc(size, symbol, ARM64_RELOC_PAGEOFF12, 0))
+        emit(0x91000000 | (dst << 5) | dst)
+        if addend != 0 {
+            lea(dst, dst, addend)
+        }
+    }
+
+    // The address of `symbol`, which may be in a shared library, read
+    // from the global offset table.
+    pub fun loadGot(dst: Int, symbol: String) {
+        relocs.add(NativeReloc(size, symbol, ARM64_RELOC_GOT_LOAD_PAGE21, 0))
+        emit(0x90000000 | dst)
+        relocs.add(NativeReloc(size, symbol, ARM64_RELOC_GOT_LOAD_PAGEOFF12, 0))
+        emit(0xF9400000 | (dst << 5) | dst)
+    }
+
+    // ------------------------------------------------------- arithmetic
+
+    // `dst` sign- or zero-extended from its low `bits` bits.
+    pub fun widen(dst: Int, bits: Int, signed: Bool) {
+        if bits >= 64 {
+            return
+        }
+        // sbfm / ubfm dst, dst, #0, #(bits - 1)
+        emit((if signed then 0x93400000 else 0xD3400000) | ((bits - 1) << 10) | (dst << 5) | dst)
+    }
+
+    // `dst = a op b`, 64 bits, by the operation's base word.
+    fun three(op: Int, dst: Int, a: Int, b: Int) {
+        emit(op | (b << 16) | (a << 5) | dst)
+    }
+
+    pub fun add(dst: Int, a: Int, b: Int) {
+        three(0x8B000000, dst, a, b)
+    }
+
+    pub fun adds(dst: Int, a: Int, b: Int) {
+        three(0xAB000000, dst, a, b)
+    }
+
+    pub fun sub(dst: Int, a: Int, b: Int) {
+        three(0xCB000000, dst, a, b)
+    }
+
+    pub fun subs(dst: Int, a: Int, b: Int) {
+        three(0xEB000000, dst, a, b)
+    }
+
+    pub fun andReg(dst: Int, a: Int, b: Int) {
+        three(0x8A000000, dst, a, b)
+    }
+
+    pub fun orReg(dst: Int, a: Int, b: Int) {
+        three(0xAA000000, dst, a, b)
+    }
+
+    pub fun eor(dst: Int, a: Int, b: Int) {
+        three(0xCA000000, dst, a, b)
+    }
+
+    pub fun mul(dst: Int, a: Int, b: Int) {
+        emit(0x9B000000 | (b << 16) | (XZR << 10) | (a << 5) | dst)
+    }
+
+    // `dst = c - a * b`.
+    pub fun msub(dst: Int, a: Int, b: Int, c: Int) {
+        emit(0x9B008000 | (b << 16) | (c << 10) | (a << 5) | dst)
+    }
+
+    pub fun smulh(dst: Int, a: Int, b: Int) {
+        emit(0x9B400000 | (b << 16) | (XZR << 10) | (a << 5) | dst)
+    }
+
+    pub fun umulh(dst: Int, a: Int, b: Int) {
+        emit(0x9BC00000 | (b << 16) | (XZR << 10) | (a << 5) | dst)
+    }
+
+    pub fun sdiv(dst: Int, a: Int, b: Int) {
+        three(0x9AC00C00, dst, a, b)
+    }
+
+    pub fun udiv(dst: Int, a: Int, b: Int) {
+        three(0x9AC00800, dst, a, b)
+    }
+
+    pub fun lslv(dst: Int, a: Int, b: Int) {
+        three(0x9AC02000, dst, a, b)
+    }
+
+    pub fun lsrv(dst: Int, a: Int, b: Int) {
+        three(0x9AC02400, dst, a, b)
+    }
+
+    pub fun asrv(dst: Int, a: Int, b: Int) {
+        three(0x9AC02800, dst, a, b)
+    }
+
+    // `dst = src >> n`, logical.
+    pub fun lsrImm(dst: Int, src: Int, n: Int) {
+        emit(0xD3400000 | (n << 16) | (63 << 10) | (src << 5) | dst)
+    }
+
+    pub fun neg(dst: Int, src: Int) {
+        three(0xCB000000, dst, XZR, src)
+    }
+
+    pub fun mvn(dst: Int, src: Int) {
+        emit(0xAA200000 | (src << 16) | (XZR << 5) | dst)
+    }
+
+    pub fun cmp(a: Int, b: Int) {
+        three(0xEB000000, XZR, a, b)
+    }
+
+    // `cmp a, b, asr #63`.
+    pub fun cmpAsr63(a: Int, b: Int) {
+        emit(0xEB800000 | (b << 16) | (63 << 10) | (a << 5) | XZR)
+    }
+
+    // `cmp a, #imm`, for an immediate of 12 bits.
+    pub fun cmpImm(a: Int, imm: Int) {
+        emit(0xF1000000 | (imm << 10) | (a << 5) | XZR)
+    }
+
+    // `dst = cond ? 1 : 0`.
+    pub fun cset(cond: Int, dst: Int) {
+        emit(0x9A800400 | (XZR << 16) | ((cond ^ 1) << 12) | (XZR << 5) | dst)
+    }
+
+    // `dst = cond ? a : b`.
+    pub fun csel(cond: Int, dst: Int, a: Int, b: Int) {
+        emit(0x9A800000 | (b << 16) | (cond << 12) | (a << 5) | dst)
+    }
+
+    // ------------------------------------------------------- branches
+
+    pub fun b(label: Int) {
+        jumps.add((words.count, label, 0))
+        emit(0x14000000)
+    }
+
+    pub fun bcond(cond: Int, label: Int) {
+        jumps.add((words.count, label, 1))
+        emit(0x54000000 | cond)
+    }
+
+    pub fun cbz(reg: Int, label: Int) {
+        jumps.add((words.count, label, 1))
+        emit(0xB4000000 | reg)
+    }
+
+    pub fun cbnz(reg: Int, label: Int) {
+        jumps.add((words.count, label, 1))
+        emit(0xB5000000 | reg)
+    }
+
+    // `bl symbol`, through a stub when the linker needs one.
+    pub fun call(symbol: String) {
+        relocs.add(NativeReloc(size, symbol, ARM64_RELOC_BRANCH26, 0))
+        emit(0x94000000)
+    }
+
+    pub fun callReg(reg: Int) {
+        emit(0xD63F0000 | (reg << 5))
+    }
+
+    // ------------------------------------------------------- floats
+
+    // `fmov dN, x` / `fmov sN, w`.
+    pub fun toFp(fp: Int, reg: Int, double: Bool) {
+        emit((if double then 0x9E670000 else 0x1E270000) | (reg << 5) | fp)
+    }
+
+    // `fmov x, dN` / `fmov w, sN` (which clears the upper half).
+    pub fun fromFp(reg: Int, fp: Int, double: Bool) {
+        emit((if double then 0x9E660000 else 0x1E260000) | (fp << 5) | reg)
+    }
+
+    // A two-operand float operation by its single-precision word.
+    fun fp3(op: Int, dst: Int, a: Int, b: Int, double: Bool) {
+        emit(op | (if double then 0x00400000 else 0) | (b << 16) | (a << 5) | dst)
+    }
+
+    pub fun fadd(dst: Int, a: Int, b: Int, double: Bool) {
+        fp3(0x1E202800, dst, a, b, double)
+    }
+
+    pub fun fsub(dst: Int, a: Int, b: Int, double: Bool) {
+        fp3(0x1E203800, dst, a, b, double)
+    }
+
+    pub fun fmul(dst: Int, a: Int, b: Int, double: Bool) {
+        fp3(0x1E200800, dst, a, b, double)
+    }
+
+    pub fun fdiv(dst: Int, a: Int, b: Int, double: Bool) {
+        fp3(0x1E201800, dst, a, b, double)
+    }
+
+    pub fun fsqrt(dst: Int, src: Int, double: Bool) {
+        fp3(0x1E21C000, dst, src, 0, double)
+    }
+
+    pub fun fabs(dst: Int, src: Int, double: Bool) {
+        fp3(0x1E20C000, dst, src, 0, double)
+    }
+
+    pub fun fneg(dst: Int, src: Int, double: Bool) {
+        fp3(0x1E214000, dst, src, 0, double)
+    }
+
+    pub fun fcmp(a: Int, b: Int, double: Bool) {
+        fp3(0x1E202000, 0, a, b, double)
+    }
+
+    // `dst = a * b + c`, rounded once.
+    pub fun fmadd(dst: Int, a: Int, b: Int, c: Int, double: Bool) {
+        emit(0x1F000000 | (if double then 0x00400000 else 0) | (b << 16) | (c << 10) | (a << 5) | dst)
+    }
+
+    // `fcvtzs`/`fcvtzu` x, dN or sN: toward zero, saturating.
+    pub fun fcvtz(reg: Int, fp: Int, double: Bool, signed: Bool) {
+        emit((if signed then 0x9E380000 else 0x9E390000) | (if double then 0x00400000 else 0) | (fp << 5) | reg)
+    }
+
+    // `scvtf`/`ucvtf` dN or sN, x.
+    pub fun cvtf(fp: Int, reg: Int, double: Bool, signed: Bool) {
+        emit((if signed then 0x9E220000 else 0x9E230000) | (if double then 0x00400000 else 0) | (reg << 5) | fp)
+    }
+
+    // `fcvt dN, sM` (`toDouble`) or `fcvt sN, dM`.
+    pub fun fcvt(dst: Int, src: Int, toDouble: Bool) {
+        emit((if toDouble then 0x1E22C000 else 0x1E624000) | (src << 5) | dst)
+    }
+}

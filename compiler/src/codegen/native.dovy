@@ -21,7 +21,7 @@ import mir.{TableEntry, GLOBAL_BYTES, Abi, BinOp, CType, Export, Foreign, Lane, 
 fun argRegs(): List<Int> = [RDI, RSI, RDX, RCX, R8, R9]
 
 // The bits of 2^n as a double.
-fun powerBits(n: Int): Int = (1023 + n) << 52
+internal fun powerBits(n: Int): Int = (1023 + n) << 52
 
 // Whether the quick code generator compiles `func`.
 internal fun nativeSupports(program: Program, func: Function): Bool = nativeGap(program, func) == null
@@ -75,34 +75,34 @@ fun isAggregate(t: MTy): Bool = match t {
     else       -> false
 }
 
-fun scalarOrAgg(t: MTy): Bool = match t {
+internal fun scalarOrAgg(t: MTy): Bool = match t {
     MTy.Vec(_, _) -> false
     else          -> true
 }
 
-fun placeSupported(p: Place): Bool = scalarOrAgg(p.ty)
+internal fun placeSupported(p: Place): Bool = scalarOrAgg(p.ty)
 
-fun operandSupported(o: Operand): Bool = match o {
+internal fun operandSupported(o: Operand): Bool = match o {
     Operand.Copy(p) -> placeSupported(p)
     Operand.Addr(p) -> placeSupported(p)
     Operand.Const(_) -> true
 }
 
-fun isVecCopy(o: Operand): Bool = match o {
+internal fun isVecCopy(o: Operand): Bool = match o {
     Operand.Copy(p) -> not scalarOrAgg(p.ty)
     else            -> false
 }
 
-fun isFloatNum(num: Num): Bool = match num {
+internal fun isFloatNum(num: Num): Bool = match num {
     Num.Float(_) -> true
     else         -> false
 }
 
 // The operations LLVM's backend computes on vectors.
-fun vectorOp(op: BinOp, num: Num): Bool = if isFloatNum(num) then (op == BinOp.Add or op == BinOp.Sub or op == BinOp.Mul or op == BinOp.Div) else (op == BinOp.And or op == BinOp.Or or op == BinOp.Xor)
+internal fun vectorOp(op: BinOp, num: Num): Bool = if isFloatNum(num) then (op == BinOp.Add or op == BinOp.Sub or op == BinOp.Mul or op == BinOp.Div) else (op == BinOp.And or op == BinOp.Or or op == BinOp.Xor)
 
 // The scalar type of a vector's lanes, and their count.
-fun laneOf(t: MTy): (MTy, Int) = match t {
+internal fun laneOf(t: MTy): (MTy, Int) = match t {
     MTy.Vec(lane, n) -> (match lane {
         Lane.I8  -> MTy.I8
         Lane.I16 -> MTy.I16
@@ -114,7 +114,7 @@ fun laneOf(t: MTy): (MTy, Int) = match t {
     else -> (t, 1)
 }
 
-fun numSupported(num: Num): Bool = match num {
+internal fun numSupported(num: Num): Bool = match num {
     Num.Half(_) -> false
     else        -> true
 }
@@ -131,7 +131,7 @@ fun foreignGap(program: Program, c: Foreign): String? {
     return cPlanGap(program, ps, if r != null then r.ty else null, c.variadic != null)
 }
 
-fun funcParams(func: Function): List<MTy> {
+internal fun funcParams(func: Function): List<MTy> {
     var out: List<MTy> = []
     for p in func.params {
         out.add(func.locals[p])
@@ -444,7 +444,7 @@ internal fun lapNative(step: String, start: Int) {
 }
 
 // How function `index` is exported to C, if it is.
-fun exportOf(program: Program, index: Int): Export? {
+internal fun exportOf(program: Program, index: Int): Export? {
     for e in program.exports {
         if e.func == index {
             return e

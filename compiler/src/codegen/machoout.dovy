@@ -1,0 +1,224 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A Mach-O relocatable object for Arm64 (MH_OBJECT), as the quick code
+// generator writes it on macOS: its code in __TEXT,__text, its read-only
+// data in __TEXT,__const, the functions it defines and the relocations the
+// linker resolves against other objects. C symbols carry a leading
+// underscore; the data's own symbols, local to the object, do not.
+
+const MH_MAGIC_64: Int = 0xFEEDFACF
+const CPU_TYPE_ARM64: Int = 0x0100000C
+const LC_SEGMENT_64: Int = 0x19
+const LC_SYMTAB: Int = 0x2
+const LC_DYSYMTAB: Int = 0xB
+const LC_BUILD_VERSION: Int = 0x32
+
+// Names in a symbol table, each once.
+class MachStrings {
+    pub var bytes = ByteBuffer()
+    var index: Map<String, Int> = [:]
+
+    internal fun add(name: String): Int {
+        if bytes.count == 0 {
+            bytes.add(u8(0))
+        }
+        let known = index[name]
+        if known != null {
+            return known
+        }
+        let at = bytes.count
+        bytes.addText(name)
+        bytes.add(u8(0))
+        index[name] = at
+        return at
+    }
+}
+
+fun fixed16(out: ByteBuffer, name: String) {
+    out.addText(name)
+    var k = name.byteCount
+    while k < 16 {
+        out.add(u8(0))
+        k += 1
+    }
+}
+
+fun padTo(out: ByteBuffer, n: Int) {
+    while out.count % n != 0 {
+        out.add(u8(0))
+    }
+}
+
+fun alignUp(n: Int, to: Int): Int = (n + to - 1) / to * to
+
+// `text` and `rodata`, with the relocations of the code, the functions it
+// defines and `dataSymbols`, local names of places in `rodata`.
+internal fun writeMachO(text: ByteBuffer, rodata: ByteBuffer, relocs: List<NativeReloc>, functions: List<DefinedFunction>, dataSymbols: List<(String, Int)>): Bytes {
+    let headerSize = 32
+    let segmentSize = 72 + 80 * 2
+    let commandsSize = segmentSize + 24 + 24 + 80
+    let textOff = alignUp(headerSize + commandsSize, 16)
+    let constAddr = alignUp(text.count, 16)
+    let constOff = textOff + constAddr
+    let segmentBytes = constAddr + rodata.count
+    // The symbols: local ones, those defined for the program's other
+    // objects (sorted by name), then those the object uses.
+    var strings = MachStrings()
+    var symtab = ByteBuffer()
+    var bySymbol: Map<String, Int> = [:]
+    var count = 0
+    let nlist = { name: String, kind: Int, sect: Int, value: Int ->
+        symtab.addU32(strings.add(name))
+        symtab.add(u8(kind))
+        symtab.add(u8(sect))
+        symtab.addU16(0)
+        symtab.addI64(value)
+    }
+    var local: Set<String> = []
+    for (name, offset) in dataSymbols {
+        // N_SECT, in section 2.
+        nlist(name, 0x0E, 2, constAddr + offset)
+        bySymbol[name] = count
+        local.add(name)
+        count += 1
+    }
+    for f in functions {
+        if not f.global {
+            nlist("_${f.symbol}", 0x0E, 1, f.offset)
+            bySymbol[f.symbol] = count
+            count += 1
+        }
+    }
+    let nLocal = count
+    var globals: List<DefinedFunction> = []
+    for f in functions {
+        if f.global {
+            globals.add(f)
+        }
+    }
+    let sortedGlobals = globals.sortedBy({ it.symbol })
+    for f in sortedGlobals {
+        // N_SECT | N_EXT, and N_PEXT when only the program's other
+        // objects see it.
+        nlist("_${f.symbol}", if f.hidden then 0x1F else 0x0F, 1, f.offset)
+        bySymbol[f.symbol] = count
+        count += 1
+    }
+    let nGlobal = count - nLocal
+    var wanted: Set<String> = []
+    var undefined: List<String> = []
+    for r in relocs {
+        if bySymbol[r.symbol] == null and not wanted.contains(r.symbol) {
+            wanted.add(r.symbol)
+            undefined.add(r.symbol)
+        }
+    }
+    undefined.sort()
+    for name in undefined {
+        // N_UNDF | N_EXT.
+        nlist("_$name", 0x01, 0, 0)
+        bySymbol[name] = count
+        count += 1
+    }
+    var reloc = ByteBuffer()
+    for r in relocs {
+        let index = bySymbol[r.symbol] ?? 0
+        let pcrel = if r.kind == ARM64_RELOC_BRANCH26 or r.kind == ARM64_RELOC_PAGE21 or r.kind == ARM64_RELOC_GOT_LOAD_PAGE21 then 1 else 0
+        let length = if r.kind == ARM64_RELOC_UNSIGNED then 3 else 2
+        reloc.addU32(r.offset)
+        reloc.addU32(index | (pcrel << 24) | (length << 25) | (1 << 27) | (r.kind << 28))
+    }
+    let relocOff = alignUp(constOff + rodata.count, 8)
+    let symOff = alignUp(relocOff + reloc.count, 8)
+    let strOff = symOff + symtab.count
+    padTo(strings.bytes, 8)
+
+    var out = ByteBuffer()
+    // mach_header_64
+    out.addU32(MH_MAGIC_64)
+    out.addU32(CPU_TYPE_ARM64)
+    out.addU32(0)
+    out.addU32(1)
+    out.addU32(4)
+    out.addU32(commandsSize)
+    out.addU32(0)
+    out.addU32(0)
+    // LC_SEGMENT_64, unnamed, with its two sections.
+    out.addU32(LC_SEGMENT_64)
+    out.addU32(segmentSize)
+    fixed16(out, "")
+    out.addI64(0)
+    out.addI64(segmentBytes)
+    out.addI64(textOff)
+    out.addI64(segmentBytes)
+    out.addU32(7)
+    out.addU32(7)
+    out.addU32(2)
+    out.addU32(0)
+    fixed16(out, "__text")
+    fixed16(out, "__TEXT")
+    out.addI64(0)
+    out.addI64(text.count)
+    out.addU32(textOff)
+    out.addU32(4)
+    out.addU32(if relocs.isEmpty then 0 else relocOff)
+    out.addU32(relocs.count)
+    // S_REGULAR, S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS.
+    out.addU32(0x80000400)
+    out.addU32(0)
+    out.addU32(0)
+    out.addU32(0)
+    fixed16(out, "__const")
+    fixed16(out, "__TEXT")
+    out.addI64(constAddr)
+    out.addI64(rodata.count)
+    out.addU32(constOff)
+    out.addU32(4)
+    out.addU32(0)
+    out.addU32(0)
+    out.addU32(0)
+    out.addU32(0)
+    out.addU32(0)
+    out.addU32(0)
+    // LC_BUILD_VERSION: macOS 11.0, the first on Arm64.
+    out.addU32(LC_BUILD_VERSION)
+    out.addU32(24)
+    out.addU32(1)
+    out.addU32(0x000B0000)
+    out.addU32(0)
+    out.addU32(0)
+    // LC_SYMTAB
+    out.addU32(LC_SYMTAB)
+    out.addU32(24)
+    out.addU32(symOff)
+    out.addU32(count)
+    out.addU32(strOff)
+    out.addU32(strings.bytes.count)
+    // LC_DYSYMTAB
+    out.addU32(LC_DYSYMTAB)
+    out.addU32(80)
+    out.addU32(0)
+    out.addU32(nLocal)
+    out.addU32(nLocal)
+    out.addU32(nGlobal)
+    out.addU32(nLocal + nGlobal)
+    out.addU32(undefined.count)
+    var k = 0
+    while k < 12 {
+        out.addU32(0)
+        k += 1
+    }
+    padTo(out, 16)
+    out.addBytes(text.toBytes())
+    while out.count < constOff {
+        out.add(u8(0))
+    }
+    out.addBytes(rodata.toBytes())
+    padTo(out, 8)
+    out.addBytes(reloc.toBytes())
+    padTo(out, 8)
+    out.addBytes(symtab.toBytes())
+    out.addBytes(strings.bytes.toBytes())
+    return out.toBytes()
+}
