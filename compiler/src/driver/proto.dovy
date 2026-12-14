@@ -178,6 +178,10 @@ class ProtoService(pub name: String, pub full: String) {
 }
 
 class ProtoFile {
+    // The name it was imported by (the root: as `import proto` wrote it).
+    pub var name: String = ""
+    // `syntax = "proto2"`.
+    pub var proto2: Bool = false
     pub var package: String = ""
     pub var imports: List<String> = []
     pub var messages: List<ProtoMessage> = []
@@ -313,6 +317,7 @@ fun protoParse(text: String): Result<ProtoFile, String> {
             if s.text != "proto3" and s.text != "proto2" {
                 return Err(p.err("`${s.text}` files are not read; Dovy reads proto3 and proto2"))
             }
+            file.proto2 = s.text == "proto2"
             p.expect(";")?
         } else if w == "package" {
             p.at += 1
@@ -700,6 +705,138 @@ class ProtoGen {
         return null
     }
 
+    // A field's type and type name, the name fully qualified with a
+    // leading dot ("" for a scalar).
+    pub fun fieldType(ty: String, scope: String): Result<(Int, String), String> {
+        let n = protoScalarNumber(ty)
+        if n > 0 {
+            return Ok((n, ""))
+        }
+        let full = resolve(ty, scope) ?? return Err("the type `$ty` is not declared")
+        let t = types[full] ?? fail("declared")
+        return Ok((if t.isEnum then 14 else 11, ".$full"))
+    }
+
+    pub fun fieldDescriptor(name: String, number: Int, label: Int, ty: String, scope: String): Result<List<u8>, String> {
+        var f: List<u8> = []
+        putProtoText(&f, 1, name)
+        putProtoInt(&f, 3, number)
+        putProtoInt(&f, 4, label)
+        let (t, typeName) = fieldType(ty, scope)?
+        putProtoInt(&f, 5, t)
+        if typeName != "" {
+            putProtoText(&f, 6, typeName)
+        }
+        return Ok(f)
+    }
+
+    pub fun messageDescriptor(m: ProtoMessage, proto2: Bool): Result<List<u8>, String> {
+        var out: List<u8> = []
+        putProtoText(&out, 1, lastDotPart(m.full))
+        var entries: List<List<u8>> = []
+        // proto3's `optional` fields each get a oneof of their own, after
+        // the written ones.
+        var synthetic: List<String> = []
+        for field in m.fields {
+            var f: List<u8> = []
+            if field.key != "" {
+                let entry = protoEntryName(field.name)
+                var e: List<u8> = []
+                putProtoText(&e, 1, entry)
+                putProtoBytes(&e, 2, fieldDescriptor("key", 1, 1, field.key, m.full)?)
+                putProtoBytes(&e, 2, fieldDescriptor("value", 2, 1, field.ty, m.full)?)
+                var options: List<u8> = []
+                putProtoInt(&options, 7, 1)
+                putProtoBytes(&e, 7, options)
+                entries.add(e)
+                putProtoText(&f, 1, field.name)
+                putProtoInt(&f, 3, field.number)
+                putProtoInt(&f, 4, 3)
+                putProtoInt(&f, 5, 11)
+                putProtoText(&f, 6, ".${m.full}.$entry")
+            } else {
+                let label = if field.label == ProtoLabel.Repeated then 3 else 1
+                f = fieldDescriptor(field.name, field.number, label, field.ty, m.full)?
+            }
+            let optional = field.label == ProtoLabel.Optional and not proto2
+            if field.oneof >= 0 {
+                putProtoInt(&f, 9, field.oneof)
+            } else if optional {
+                putProtoInt(&f, 9, m.oneofs.count + synthetic.count)
+                synthetic.add("_${field.name}")
+            }
+            putProtoText(&f, 10, protoJsonName(field.name))
+            if optional and field.oneof < 0 {
+                putProtoInt(&f, 17, 1)
+            }
+            if field.unpacked {
+                var options: List<u8> = []
+                putProtoInt(&options, 2, 0)
+                putProtoBytes(&f, 8, options)
+            }
+            putProtoBytes(&out, 2, f)
+        }
+        for inner in m.messages {
+            putProtoBytes(&out, 3, messageDescriptor(inner, proto2)?)
+        }
+        for e in entries {
+            putProtoBytes(&out, 3, e)
+        }
+        for e in m.enums {
+            putProtoBytes(&out, 4, protoEnumDescriptor(e))
+        }
+        for o in m.oneofs {
+            var d: List<u8> = []
+            putProtoText(&d, 1, o)
+            putProtoBytes(&out, 8, d)
+        }
+        for o in synthetic {
+            var d: List<u8> = []
+            putProtoText(&d, 1, o)
+            putProtoBytes(&out, 8, d)
+        }
+        return Ok(out)
+    }
+
+    pub fun fileDescriptor(f: ProtoFile): Result<List<u8>, String> {
+        var out: List<u8> = []
+        putProtoText(&out, 1, f.name)
+        if f.package != "" {
+            putProtoText(&out, 2, f.package)
+        }
+        for i in f.imports {
+            putProtoText(&out, 3, i)
+        }
+        for m in f.messages {
+            putProtoBytes(&out, 4, messageDescriptor(m, f.proto2)?)
+        }
+        for e in f.enums {
+            putProtoBytes(&out, 5, protoEnumDescriptor(e))
+        }
+        for sv in f.services {
+            var d: List<u8> = []
+            putProtoText(&d, 1, sv.name)
+            for r in sv.rpcs {
+                var m: List<u8> = []
+                putProtoText(&m, 1, r.name)
+                let input = resolve(r.input, f.package) ?? return Err("the type `${r.input}` is not declared")
+                putProtoText(&m, 2, ".$input")
+                let output = resolve(r.output, f.package) ?? return Err("the type `${r.output}` is not declared")
+                putProtoText(&m, 3, ".$output")
+                if r.inputStream {
+                    putProtoInt(&m, 5, 1)
+                }
+                if r.outputStream {
+                    putProtoInt(&m, 6, 1)
+                }
+                putProtoBytes(&d, 2, m)
+            }
+            putProtoBytes(&out, 6, d)
+        }
+        putProtoText(&out, 12, if f.proto2 then "proto2" else "proto3")
+        return Ok(out)
+    }
+
     pub fun kind(name: String, scope: String): Result<ProtoType, String> {
         let full = resolve(name, scope) ?? return Err("the type `$name` is not declared")
         return Ok(types[full] ?? fail("declared"))
@@ -1013,6 +1150,27 @@ fun protoGenerate(files: List<ProtoFile>, target: String): Result<String, String
     }
     let packageNote = if package == "" then "" else ", package `$package`"
     g.out.append("// Generated from the Protocol Buffers file \"$target\"$packageNote (chapter 24.5).\n// Edit the file, not this one.\n\nimport grpc\n${if hasServices then "import http\n" else ""}\n")
+    var reflection = ""
+    if hasServices {
+        var set = StringBuilder()
+        var services: List<String> = []
+        for i in 0..<files.count {
+            let f = files[i]
+            let d = g.fileDescriptor(f)?
+            var names: List<String> = []
+            protoSymbols(f, &names)
+            var quoted: List<String> = []
+            for n in names {
+                quoted.add("\"$n\"")
+            }
+            set.append("        grpc.FileDescriptor(\"${f.name}\", Bytes.fromHex(\"${protoHex(d)}\") ?? Bytes.empty(), [${quoted.join(", ")}])${if i + 1 < files.count then "," else ""}\n")
+            for sv in f.services {
+                services.add("\"${sv.full}\"")
+            }
+        }
+        g.out.append("// The files of this package and the files they import, described for reflection.\npub fun descriptors(): grpc.Descriptors = grpc.Descriptors([\n${set.build()}    ], [${services.join(", ")}])\n\n")
+        reflection = "\n        .stream(\"POST\", \"/grpc.reflection.v1.ServerReflection/ServerReflectionInfo\") { exchange -> grpc.serveStream(exchange) { ins -> grpc.reflection(ins, descriptors()) } }\n        .stream(\"POST\", \"/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo\") { exchange -> grpc.serveStream(exchange) { ins -> grpc.reflection(ins, descriptors()) } }"
+    }
     for e in enums {
         let name = (g.types[e.full] ?? fail("declared")).name
         let short = lastDotPart(e.full)
@@ -1058,34 +1216,37 @@ fun protoGenerate(files: List<ProtoFile>, target: String): Result<String, String
                 let fname = protoFieldName(r.name)
                 let ins = r.inputStream
                 let outs = r.outputStream
-                let param = if ins then "requests: List<$input>" else "request: $input"
-                let ret = if outs then "Result<List<$output>>" else "Result<$output>"
+                let param = if ins then "requests: Seq<$input, any Error>" else "request: $input"
+                let ret = if outs then "Seq<$output, any Error>" else "Result<$output>"
                 if not ins and not outs {
                     client.append("    pub fun $fname(request: $input): Result<$output> {\n        let out = grpc.callOn(connection, target, \"$path\", request.encode(), metadata, timeout)?\n        return Ok($output.decode(out)?)\n    }\n")
                     routes.append("\n        .route(\"POST\", \"$path\") { request -> grpc.answer(request) { body -> Ok((service.$fname($input.decode(body)?)?).encode()) } }")
                 } else {
-                    // Streams are whole lists until the language has `Seq`.
-                    let sent = if ins then "        var sent = List<Bytes>()\n        for r in requests {\n            sent.add(r.encode())\n        }\n" else "        let sent = [request.encode()]\n"
-                    let back = if outs then "        return Ok(got)\n" else "        if got.count != 1 {\n            return Err(grpc.GrpcStatus(grpc.INTERNAL, \"\${got.count} response messages to `${r.name}`\"))\n        }\n        return Ok(got[0])\n"
-                    client.append("    pub fun $fname($param): $ret {\n$sent        let out = grpc.callAllOn(connection, target, \"$path\", sent, metadata, timeout)?\n        var got = List<$output>()\n        for b in out {\n            got.add($output.decode(b)?)\n        }\n$back    }\n")
-                    let arg = if ins then "var ins = List<$input>()\n            for b in bodies {\n                ins.add($input.decode(b)?)\n            }\n            " else "let ins = $input.decode(bodies[0])?\n            "
-                    let reply = if outs then "var outs = List<Bytes>()\n            for o in service.$fname(ins)? {\n                outs.add(o.encode())\n            }\n            Ok(outs)" else "Ok([(service.$fname(ins)?).encode()])"
-                    routes.append("\n        .route(\"POST\", \"$path\") { request -> grpc.answerAll(request, ${if ins then "false" else "true"}) { bodies ->\n            $arg$reply\n        } }")
+                    // Streams are sequences, each message sent and read as
+                    // it comes (24.5).
+                    let sent = if ins then "grpc.encodedAll(requests) { r -> r.encode() }" else "grpc.single(request.encode())"
+                    let call = "grpc.streamOn(connection, target, \"$path\", $sent, metadata, timeout)"
+                    let back = if outs then "        return grpc.decodedAll($call) { b -> $output.decode(b) }\n" else "        return grpc.onlyOf($call) { b -> $output.decode(b) }\n"
+                    client.append("    pub fun $fname($param): $ret {\n$back    }\n")
+                    let arg = if ins then "grpc.decodedAll(ins) { b -> $input.decode(b) }" else "r"
+                    let reply = if outs then "grpc.encodedAll(service.$fname($arg)) { o -> o.encode() }" else "grpc.singleEncoded(service.$fname($arg)) { o -> o.encode() }"
+                    let body = if ins then reply else "grpc.withFirst(ins, { b -> $input.decode(b) }) { r: $input -> $reply }"
+                    routes.append("\n        .stream(\"POST\", \"$path\") { exchange -> grpc.serveStream(exchange, ${if ins then "false" else "true"}) { ins -> $body } }")
                 }
                 var kindText = ""
                 if not ins and outs {
-                    kindText = ", streaming its responses (a whole list until `Seq`)"
+                    kindText = ", streaming its responses"
                 } else if ins and not outs {
-                    kindText = ", streaming its requests (a whole list until `Seq`)"
+                    kindText = ", streaming its requests"
                 } else if ins and outs {
-                    kindText = ", streaming both ways (whole lists until `Seq`)"
+                    kindText = ", streaming both ways"
                 }
                 methods.append("    // `rpc ${r.name}` of `${s.full}`$kindText.\n    fun $fname($param): $ret\n")
             }
             g.out.append("// The service `${s.full}`.\npub trait $tname {\n${methods.build()}}\n\n")
             g.out.append("// Calls `${s.full}` on the server at `target`, on one kept connection: `http://host:port` for HTTP/2 in the clear, `https://` over TLS.\npub class ${tname}Client(pub target: String, pub metadata: http.Headers = http.Headers(), pub timeout: Duration? = null) : $tname, Closeable {\n    // One HTTP/2 connection, kept for every call.\n    internal let connection = http.Client(priorKnowledge = true)\n\n    // How many connections it opened.\n    pub fun opened(): Int = connection.opened\n\n    // Close its connection.\n    pub fun close() {\n        connection.close()\n    }\n\n${client.build()}}\n\n")
             let lower = protoFieldName(tname)
-            g.out.append("// The routes that serve `${s.full}` from `service`, for `http.Server.serve`.\npub fun ${lower}Router<S: $tname>(service: S): http.Router {\n    return http.Router()${routes.build()}\n        .route(\"POST\", \"/grpc.health.v1.Health/Check\") { request -> grpc.health(request) }\n}\n\n")
+            g.out.append("// The routes that serve `${s.full}` from `service`, for `http.Server.serve`, with health checking and reflection.\npub fun ${lower}Router<S: $tname>(service: S): http.Router {\n    return http.Router()${routes.build()}\n        .route(\"POST\", \"/grpc.health.v1.Health/Check\") { request -> grpc.health(request) }$reflection\n}\n\n")
         }
     }
     return Ok(g.out.build())
@@ -1118,9 +1279,9 @@ internal fun protoBindings(target: String, at: String?, root: String?): Result<S
     let path = findUnder(target, bases) ?? return Err("cannot find `$target`")
     var files: List<ProtoFile> = []
     var seen: Map<String, Bool> = [:]
-    var todo: List<String> = [path]
+    var todo: List<(String, String)> = [(path, target)]
     while todo.count > 0 {
-        let p = todo.removeLast() ?? break
+        let (p, fileName) = todo.removeLast() ?? break
         if seen.containsKey(p) {
             continue
         }
@@ -1133,6 +1294,7 @@ internal fun protoBindings(target: String, at: String?, root: String?): Result<S
             Ok(f) -> f
             Err(e) -> return Err("$p: $e")
         }
+        file.name = fileName
         let dir = parentOf(p) ?? ""
         for imp in file.imports {
             if imp.startsWith("google/protobuf/") {
@@ -1142,9 +1304,153 @@ internal fun protoBindings(target: String, at: String?, root: String?): Result<S
             for x in bases {
                 b.add(x)
             }
-            todo.add(findUnder(imp, b) ?? return Err("cannot find the import `$imp`"))
+            todo.add((findUnder(imp, b) ?? return Err("cannot find the import `$imp`"), imp))
         }
         files.add(file)
     }
     return protoGenerate(files, target)
+}
+
+// Descriptors, for reflection: each file as a `FileDescriptorProto` in the
+// binary format, as `protoc` would describe it.
+
+fun putProtoVarint(out: inout List<u8>, value: Int) {
+    var v = value
+    // A negative number is its 64 bits, unsigned: ten bytes.
+    var first = true
+    while v < 0 or v >= 128 {
+        out.add(u8((v & 127) | 128))
+        v = if first and v < 0 then (v >> 7) & 0x01FFFFFFFFFFFFFF else v >> 7
+        first = false
+    }
+    out.add(u8(v))
+}
+
+fun putProtoInt(out: inout List<u8>, field: Int, v: Int) {
+    putProtoVarint(&out, field * 8)
+    putProtoVarint(&out, v)
+}
+
+fun putProtoBytes(out: inout List<u8>, field: Int, b: List<u8>) {
+    putProtoVarint(&out, field * 8 + 2)
+    putProtoVarint(&out, b.count)
+    for x in b {
+        out.add(x)
+    }
+}
+
+fun putProtoText(out: inout List<u8>, field: Int, text: String) {
+    var b: List<u8> = []
+    for i in 0..<text.byteCount {
+        b.add(u8(text.__byte(i)))
+    }
+    putProtoBytes(&out, field, b)
+}
+
+// The JSON name `protoc` gives a field: underscores dropped, the letter
+// after each one upper-cased.
+fun protoJsonName(name: String): String {
+    var out = StringBuilder()
+    var up = false
+    for i in 0..<name.byteCount {
+        let c = name.__slice(i, i + 1)
+        if c == "_" {
+            up = true
+        } else if up {
+            out.append(c.upper())
+            up = false
+        } else {
+            out.append(c)
+        }
+    }
+    return out.build()
+}
+
+// The name of a map field's entry type: `my_map` is `MyMapEntry`.
+fun protoEntryName(field: String): String {
+    var out = StringBuilder()
+    var up = true
+    for i in 0..<field.byteCount {
+        let c = field.__slice(i, i + 1)
+        if c == "_" {
+            up = true
+        } else if up {
+            out.append(c.upper())
+            up = false
+        } else {
+            out.append(c)
+        }
+    }
+    out.append("Entry")
+    return out.build()
+}
+
+// `FieldDescriptorProto.Type` of a scalar, or 0.
+fun protoScalarNumber(ty: String): Int = match ty {
+    "double" -> 1
+    "float" -> 2
+    "int64" -> 3
+    "uint64" -> 4
+    "int32" -> 5
+    "fixed64" -> 6
+    "fixed32" -> 7
+    "bool" -> 8
+    "string" -> 9
+    "bytes" -> 12
+    "uint32" -> 13
+    "sfixed32" -> 15
+    "sfixed64" -> 16
+    "sint32" -> 17
+    "sint64" -> 18
+    else -> 0
+}
+
+fun protoEnumDescriptor(e: ProtoEnum): List<u8> {
+    var out: List<u8> = []
+    putProtoText(&out, 1, lastDotPart(e.full))
+    for v in e.values {
+        var d: List<u8> = []
+        putProtoText(&d, 1, v.0)
+        putProtoInt(&d, 2, v.1)
+        putProtoBytes(&out, 2, d)
+    }
+    return out
+}
+
+// Every name a file declares, for `file_containing_symbol`: its
+// messages, enums, services and methods, fully qualified.
+fun protoSymbols(f: ProtoFile, out: inout List<String>) {
+    for m in f.messages {
+        protoMessageSymbols(m, &out)
+    }
+    for e in f.enums {
+        out.add(e.full)
+    }
+    for sv in f.services {
+        out.add(sv.full)
+        for r in sv.rpcs {
+            out.add("${sv.full}.${r.name}")
+        }
+    }
+}
+
+fun protoMessageSymbols(m: ProtoMessage, out: inout List<String>) {
+    out.add(m.full)
+    for inner in m.messages {
+        protoMessageSymbols(inner, &out)
+    }
+    for e in m.enums {
+        out.add(e.full)
+    }
+}
+
+fun protoHex(b: List<u8>): String {
+    let digits = "0123456789abcdef"
+    var out = StringBuilder()
+    for x in b {
+        let v = Int(x)
+        out.append(digits.__slice(v >> 4, (v >> 4) + 1))
+        out.append(digits.__slice(v & 15, (v & 15) + 1))
+    }
+    return out.build()
 }

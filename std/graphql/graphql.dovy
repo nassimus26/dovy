@@ -12,7 +12,7 @@
 import json
 import json.{JsonValue, JsonMember}
 import http
-import http.{Request, Response, Headers}
+import http.{Request, Response, Headers, WebSocket, WsMessage, EventSink}
 
 // An error of a request, with where it happened: `todos.0.author`.
 pub value GraphQLFailure(pub text: String, pub path: String = "") : Error {
@@ -484,9 +484,6 @@ pub fun prepare(query: String, variables: JsonValue = JsonValue.Null, operationN
         }
     }
     let chosen = op ?? return Err(GraphQLFailure(if operationName == null { "the document has no operation" } else { "no operation is named `$operationName`" }))
-    if chosen.kind == "subscription" {
-        return Err(GraphQLFailure("subscriptions are not served yet"))
-    }
     let given = match variables {
         JsonValue.Object(ms) -> ms
         else -> List<JsonMember>()
@@ -513,6 +510,9 @@ pub fun prepare(query: String, variables: JsonValue = JsonValue.Null, operationN
     let cost = costOf(fields)
     if cost > maxCost {
         return Err(GraphQLFailure("the query selects $cost fields, more than the $maxCost allowed"))
+    }
+    if chosen.kind == "subscription" and fields.count != 1 {
+        return Err(GraphQLFailure("a subscription selects one root field, not ${fields.count}"))
     }
     return Ok(GOperation(chosen.kind, fields))
 }
@@ -764,7 +764,8 @@ pub class SchemaBuilder() {
         return true
     }
 
-    // A root type: `Query` or `Mutation`, with its fields as written.
+    // A root type: `Query`, `Mutation` or `Subscription`, with its fields
+    // as written.
     pub fun root(name: String, fields: List<String>) {
         if not fields.isEmpty {
             roots.add("type $name {\n${fields.map { f -> "  $f" }.join("\n")}\n}\n")
@@ -965,6 +966,7 @@ pub fun schemaOf(sdl: String): ISchema {
     }
     var query: IType? = null
     var mutation: IType? = null
+    var subscription: IType? = null
     var head = List<String>()
     var body = List<String>()
     for line in sdl.split("\n") {
@@ -1005,6 +1007,8 @@ pub fun schemaOf(sdl: String): ISchema {
                 query = made
             } else if name == "Mutation" {
                 mutation = made
+            } else if name == "Subscription" {
+                subscription = made
             }
             head = List<String>()
         } else if not line.trim().isEmpty and head.count >= 2 {
@@ -1016,7 +1020,7 @@ pub fun schemaOf(sdl: String): ISchema {
         IDirective("skip", locations = ["FIELD", "FRAGMENT_SPREAD", "INLINE_FRAGMENT"], args = ifArg),
         IDirective("include", locations = ["FIELD", "FRAGMENT_SPREAD", "INLINE_FRAGMENT"], args = ifArg)
     ]
-    return ISchema(types = types, queryType = query ?? IType("OBJECT", name = "Query", fields = []), mutationType = mutation, directives = directives)
+    return ISchema(types = types, queryType = query ?? IType("OBJECT", name = "Query", fields = []), mutationType = mutation, subscriptionType = subscription, directives = directives)
 }
 
 // `__schema` and `__type(name:)` of the schema `sdl`.
@@ -1097,9 +1101,218 @@ pub fun validate(op: GOperation, sdl: String): Result<Unit, GraphQLFailure> {
     for t in schema.types {
         types.set(t.name ?? "", t)
     }
-    let root = if op.kind == "mutation" { "Mutation" } else { "Query" }
+    let root = if op.kind == "mutation" { "Mutation" } else if op.kind == "subscription" { "Subscription" } else { "Query" }
     if types.get(root) == null {
         return Err(GraphQLFailure("this schema has no `${op.kind}` operations", ""))
     }
     return validateOn(types, root, op.fields, "", true)
+}
+
+// ---------------------------------------------------------------- subscriptions
+
+// The responses of a subscription: each event of `events`, as `each`
+// writes it, when it comes.
+pub fun responses<T>(events: Seq<T>, each: (T) -> JsonValue): Seq<JsonValue> {
+    let up = events
+    return Seq<JsonValue>.pulling({ -> Ok(nextResponse(up, each)) }, { -> up.close() })
+}
+
+internal fun nextResponse<T>(events: Seq<T>, each: (T) -> JsonValue): JsonValue? {
+    let got = match events.next() {
+        Ok(x) -> x
+        Err(_) -> null
+    }
+    let v = got ?? return null
+    return each(v)
+}
+
+// The same, for events that may end with an error: the error is the last
+// response, written by `failed`.
+pub fun responsesOr<T, E>(events: Seq<T, E>, each: (T) -> JsonValue, failed: (E) -> GraphQLFailure): Seq<JsonValue> {
+    let state = EventsState<T, E>(events)
+    return Seq<JsonValue>.pulling({ -> Ok(state.next(each, failed)) }, { -> state.close() })
+}
+
+internal class EventsState<T, E>(internal events: Seq<T, E>) {
+    var over = false
+
+    internal fun next(each: (T) -> JsonValue, failed: (E) -> GraphQLFailure): JsonValue? {
+        if over {
+            return null
+        }
+        return match events.next() {
+            Ok(x) -> {
+                let v = x ?? return null
+                each(v)
+            }
+            Err(e) -> {
+                over = true
+                result(null, [failed(e)])
+            }
+        }
+    }
+
+    internal fun close() {
+        events.close()
+    }
+}
+
+// Serves the `graphql-transport-ws` protocol on `socket`: the client
+// initialises, then starts operations, each by an id, and gets each
+// response of a subscription as a `next` message, until the stream ends
+// (`complete`) or the client stops it. Queries and mutations get their one
+// response the same way. `subscribe` runs an operation.
+pub fun serveSocket(socket: WebSocket, subscribe: (GRequest) -> Seq<JsonValue>) {
+    var acked = false
+    var ids = List<String>()
+    var running = List<Seq<JsonValue>>()
+    var open = true
+    while open {
+        // What the running operations have ready, without waiting.
+        var i = 0
+        while i < running.count {
+            var ended = false
+            while true {
+                let got = timeout(Duration(0)) { running[i].next() } ?? break
+                let response = match got {
+                    Ok(v) -> v
+                    Err(_) -> null
+                }
+                if response == null {
+                    ended = true
+                    break
+                }
+                if socket.send(wsMessage("next", ids[i], response)).ok() == null {
+                    open = false
+                    break
+                }
+            }
+            if ended {
+                _ = socket.send(wsMessage("complete", ids[i], null))
+                running.removeAt(i).close()
+                _ = ids.removeAt(i)
+            } else {
+                i += 1
+            }
+        }
+        if not open {
+            break
+        }
+        let arrived = if running.isEmpty { true } else { socket.waitFor(5ms).ok() ?? false }
+        if not arrived {
+            continue
+        }
+        let message = match socket.receive() {
+            Ok(m) -> m
+            Err(_) -> null
+        }
+        let m = message ?? break
+        let text = match m {
+            WsMessage.Text(t) -> t
+            else -> ""
+        }
+        let parsed = match json.parse(text) {
+            Ok(v) -> v
+            Err(_) -> JsonValue.Null
+        }
+        let kind = memberText(parsed, "type") ?? ""
+        if kind == "connection_init" {
+            if acked {
+                socket.closeWith(4429)
+                break
+            }
+            acked = true
+            _ = socket.send(wsMessage("connection_ack", null, null))
+        } else if kind == "ping" {
+            _ = socket.send(wsMessage("pong", null, null))
+        } else if kind == "pong" {
+        } else if kind == "subscribe" {
+            if not acked {
+                socket.closeWith(4401)
+                break
+            }
+            let id = memberText(parsed, "id") ?? ""
+            if id.isEmpty or ids.contains(id) {
+                // 4409: an operation with this id is already running.
+                socket.closeWith(if id.isEmpty { 4400 } else { 4409 })
+                break
+            }
+            let payload = member(parsed, "payload") ?? JsonValue.Null
+            let query = memberText(payload, "query") ?? ""
+            let request = GRequest(query, member(payload, "variables") ?? JsonValue.Null, memberText(payload, "operationName"))
+            // Pulled by a task of its own, so this fiber never waits on it.
+            ids.add(id)
+            running.add(subscribe(request).buffer(16))
+        } else if kind == "complete" {
+            let id = memberText(parsed, "id") ?? ""
+            for j in 0..<ids.count {
+                if ids[j] == id {
+                    running.removeAt(j).close()
+                    _ = ids.removeAt(j)
+                    break
+                }
+            }
+        } else {
+            socket.closeWith(4400)
+            break
+        }
+    }
+    for r in running {
+        r.close()
+    }
+}
+
+// The subprotocol `serveSocket` speaks.
+pub const TRANSPORT_WS: String = "graphql-transport-ws"
+
+internal fun wsMessage(kind: String, id: String?, payload: JsonValue?): String {
+    var ms = List<JsonMember>()
+    ms.add(JsonMember("type", JsonValue.Str(kind)))
+    if id != null {
+        ms.add(JsonMember("id", JsonValue.Str(id)))
+    }
+    if payload != null {
+        ms.add(JsonMember("payload", payload))
+    }
+    return json.encode(JsonValue.Object(ms))
+}
+
+internal fun member(v: JsonValue, name: String): JsonValue? = match v {
+    JsonValue.Object(ms) -> {
+        var found: JsonValue? = null
+        for m in ms {
+            if m.key == name {
+                found = m.value
+            }
+        }
+        found
+    }
+    else -> null
+}
+
+internal fun memberText(v: JsonValue, name: String): String? = match member(v, name) {
+    JsonValue.Str(s) -> s
+    else -> null
+}
+
+// Serves an operation over server-sent events: each response is a `next`
+// event, and a `complete` event ends the stream. The request is read as a
+// GET's is: `query`, `variables` and `operationName` in the URL.
+pub fun serveEvents(sink: EventSink, subscribe: (GRequest) -> Seq<JsonValue>) {
+    let request = match requestOf(sink.request) {
+        Ok(q) -> q
+        Err(_) -> {
+            _ = sink.send(json.encode(result(null, [GraphQLFailure("a GraphQL request needs `query`")])), "next")
+            _ = sink.send("", "complete")
+            return
+        }
+    }
+    let responses = subscribe(request)
+    for r in responses {
+        if sink.send(json.encode(r), "next") is Err {
+            responses.close()
+            return
+        }
+    }
+    _ = sink.send("", "complete")
 }
