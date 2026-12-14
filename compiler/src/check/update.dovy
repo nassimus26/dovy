@@ -242,7 +242,7 @@ extend BodyCk {
         let t = self.ty(recv)
         let def = program.adts[adt]
         let ctor = def.ctor
-        if self.ck.cx.isReadOnly(adt) and selfAdt != adt {
+        if self.ck.cx.isReadOnly(adt) and selfAdt != adt and not self.ck.cx.testsSee(file, adt) {
             self.error(nameAt, "`copy` makes a new `${def.name}` with its constructor, which is private to it")
         }
         let subst = self.adtSubst(t)

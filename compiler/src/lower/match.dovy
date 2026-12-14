@@ -1,0 +1,654 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Nullable values and results taken apart, enum values, `match` and its
+// patterns, and the built-in operations, as in
+// crates/dovy_mir/src/lower.rs.
+
+import check.{Body, Expr, Pat, Lit}
+import check.{E_LOCAL, E_BLOCK, E_CALL}
+import check.{P_WILD, P_BIND, P_LIT, P_RANGE, P_LIST, P_VARIANT, P_FIELDS, P_OR, P_NULL, P_SOME, P_TYPE}
+import check.{L_INT, L_FLOAT, L_BOOL, L_CHAR, L_STR, L_UNIT, L_NULL}
+import check.{B_EQ, B_GE, B_LE, B_LT}
+import check.{BI_REQUIRE, BI_ASSERT, BI_CONVERT, BI_BYTE_COUNT, BI_CHAR_COUNT, BI_IDENTITY, BI_ADDRESS, BI_TAG, BI_WAIT_UNTIL, BI_TO_C, BI_FROM_C}
+import hir.{AdtKind, FuncKind, MEMBER_METHOD}
+import types.{Type, TypeKind, STR, CHAR, intBits, intSigned}
+import mir.{BinOp, Callee, DbgTy, Layout, LayoutField, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TrapKind}
+import mir.{localPlace, runtimeSymbol, hexOf, numTy, STRING_LAYOUT, VTABLE_HEADER_WORDS}
+
+extend Lower {
+    // Room for the digits of a number shown in a function's own memory.
+    internal fun digitsLayoutId(): Int {
+        if digitsLayout >= 0 {
+            return digitsLayout
+        }
+        let id = program.layouts.count
+        let layout = Layout(hexOf("digits"), 40, 8, false)
+        var i = 0
+        while i < 5 {
+            layout.fields.add(LayoutField(hexOf("w$i"), i * 8, DbgTy.Int(64, false)))
+            i += 1
+        }
+        program.layouts.add(layout)
+        digitsLayout = id
+        return id
+    }
+
+    // The number a variant of an enum is stored as.
+    internal fun tagValue(adt: Int, variant: Int): Int {
+        if cx.cEnumInt(adt) >= 0 {
+            // A `@Layout(C)` enum's tag is its backing value (25.8).
+            let written = cx.backingValue(adt, variant)
+            if written != null {
+                let n = written.toInt(10)
+                if n != null {
+                    return n
+                }
+            }
+        }
+        return variant
+    }
+}
+
+extend FnLower {
+    // --------------------------------------------------------------- shown
+
+    // The text of an integer joined to others and not kept: it lies in
+    // this function's memory, and its header says that no count is kept,
+    // so there is nothing to release.
+    internal fun showInFrame(v: Val, t: Type): Place {
+        let from = l.num(t)
+        let signed = intSigned(t.id)
+        var o = op(v, numTy(from))
+        if intBits(t.id) != 64 {
+            // Widening always fits; the site is never used.
+            let s = l.noSite()
+            o = compute(MTy.I64, Rvalue.Cast(from, Num.Int(64, signed), o, s))
+        }
+        let layout = l.digitsLayoutId()
+        let room = temp(MTy.Agg(layout))
+        let out = temp(MTy.Agg(STRING_LAYOUT))
+        let f = if signed then RuntimeFn.FmtI64In else RuntimeFn.FmtU64In
+        push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(f)), [Operand.Addr(out), o, Operand.Addr(room)]))
+        return out
+    }
+
+    // ------------------------------------------------------------ builtins
+
+    internal fun builtinMore(e: Int, x: Expr): Val {
+        let b = x.a
+        let args = x.items
+        if b == BI_TAG {
+            let t = ty(args[0])
+            let v = expr(args[0])
+            let adt = l.adtOf(t)
+            let m = l.mty(t) ?? return Val.None
+            let tag = l.tagMty(adt)
+            let p = mem(v, m)
+            let num = Num.Int(l.program.sizeOf(tag) * 8, false)
+            let s = l.noSite()
+            return Val.Op(compute(MTy.I64, Rvalue.Cast(num, Num.Int(64, true), Operand.Copy(p.field(0, tag)), s)))
+        }
+        if b == BI_ADDRESS {
+            let t = ty(args[0])
+            // A list's address is its block's, for the runtime's use: 0
+            // when empty.
+            if not l.isClass(t) and not l.isList(t) {
+                // Only a class instance has an identity: an identity
+                // collection of values fails when it is first used.
+                let s = strLit("`${l.show(t)}` is not a class: only class instances have an identity")
+                let st = site(e)
+                term(Terminator.Fail(Operand.Addr(s), st))
+                return Val.None
+            }
+            let v = expr(args[0])
+            let p = op(v, MTy.Ptr)
+            return Val.Op(compute(MTy.I64, Rvalue.Use(p)))
+        }
+        if b == BI_IDENTITY {
+            let v = expr(args[0])
+            let p = op(v, MTy.Ptr)
+            let n = compute(MTy.I64, Rvalue.Use(p))
+            let out = temp(MTy.Agg(STRING_LAYOUT))
+            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.FmtHex)), [Operand.Addr(out), n]))
+            return own(Val.Mem(out), STR)
+        }
+        if b == BI_REQUIRE or b == BI_ASSERT {
+            let cv = expr(args[0])
+            let c = op(cv, MTy.I8)
+            let ok = newBlock()
+            let bad = newBlock()
+            termTo(Terminator.Branch(c, ok, bad), bad)
+            let st = site(e)
+            if args.count > 1 {
+                // The failure's handler releases the message; the code
+                // after the failure never does.
+                openTemps()
+                let v = expr(args[1])
+                let s = mem(v, MTy.Agg(STRING_LAYOUT))
+                termTo(Terminator.Fail(Operand.Addr(s), st), ok)
+                forgetTemps()
+            } else {
+                termTo(Terminator.Trap(if b == BI_ASSERT then TrapKind.Assertion else TrapKind.Requirement, st), ok)
+            }
+            return Val.None
+        }
+        if b == BI_CONVERT {
+            let v = expr(args[0])
+            let from = l.num(ty(args[0]))
+            let to = l.num(ty(e))
+            if from == to {
+                return v
+            }
+            let value = op(v, numTy(from))
+            let st = site(e)
+            let out = compute(numTy(to), Rvalue.Cast(from, to, value, st))
+            if ty(e) == CHAR {
+                // A Unicode scalar value: at most 0x10FFFF, and not a
+                // surrogate, 0xD800 to 0xDFFF.
+                let u = Num.Int(32, false)
+                let low = compute(MTy.I8, Rvalue.Bin(BinOp.Le, u, out, intOp(1114111, MTy.I32), st))
+                let below = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, u, out, intOp(55296, MTy.I32), st))
+                let above = compute(MTy.I8, Rvalue.Bin(BinOp.Gt, u, out, intOp(57343, MTy.I32), st))
+                let byte = Num.Int(8, false)
+                let notSur = compute(MTy.I8, Rvalue.Bin(BinOp.Or, byte, below, above, st))
+                let ok = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, low, notSur, st))
+                let good = newBlock()
+                let bad = newBlock()
+                termTo(Terminator.Branch(ok, good, bad), bad)
+                termTo(Terminator.Trap(TrapKind.LossyConversion, st), good)
+            }
+            return Val.Op(out)
+        }
+        if b == BI_BYTE_COUNT {
+            let v = expr(args[0])
+            let s = mem(v, MTy.Agg(STRING_LAYOUT))
+            let len = Operand.Copy(s.field(l.program.ptrBytes, MTy.Ptr))
+            if l.program.ptrBytes == 8 {
+                // Lengths never reach 2^63; the bits are the same.
+                return Val.Op(compute(MTy.I64, Rvalue.Use(len)))
+            }
+            let st = site(e)
+            return Val.Op(compute(MTy.I64, Rvalue.Cast(l.ptrNum(), Num.Int(64, true), len, st)))
+        }
+        if b == BI_CHAR_COUNT {
+            let v = expr(args[0])
+            let s = mem(v, MTy.Agg(STRING_LAYOUT))
+            let out = temp(MTy.I64)
+            push(Stmt.Call(out, Callee.Runtime(runtimeSymbol(RuntimeFn.StrCount)), [Operand.Addr(s)]))
+            return Val.Op(Operand.Copy(out))
+        }
+        if b == BI_WAIT_UNTIL {
+            return self.waitUntil(args[0], args[1])
+        }
+        if b == BI_TO_C or b == BI_FROM_C {
+            return self.cString(b == BI_TO_C, args[0])
+        }
+        return unported("builtin $b")
+    }
+
+    // ------------------------------------------------------------ results
+
+    // The only field of variant `variant` of the `Result` `v`.
+    internal fun variantPayload(v: Val, t: Type, variant: Int): Val {
+        let m = l.mty(t) ?? return Val.None
+        let p = mem(v, m)
+        let f = l.variantField(t, variant, 0) ?? return Val.None
+        return at(p.field(f.offset, f.ty))
+    }
+
+    // The place of the `T` inside the `T?` at `place`.
+    internal fun payloadPlace(place: Place, t: Type): Place? {
+        if l.niche(t) {
+            return place
+        }
+        let inner = l.tys.inner(t) ?? return null
+        let imty = l.mty(inner) ?? return null
+        let nl = l.nullableLayout(t)
+        return place.field(nl.offset, imty)
+    }
+
+    // `value ?: default`.
+    internal fun elvis(t: Type, value: Int, default: Int): Val {
+        let vt = ty(value)
+        let rm = l.mty(t)
+        let result = if rm != null then temp(rm) else null
+        let v = expr(value)
+        let some = someFlag(v, vt)
+        let yes = newBlock()
+        let no = newBlock()
+        let join = newBlock()
+        termTo(Terminator.Branch(some, yes, no), yes)
+        var inner = l.tys.inner(vt) ?? vt
+        if isResult(vt) {
+            inner = l.tys.argsOf(vt)[0]
+        }
+        openTemps()
+        var taken = v
+        if not (t == vt) {
+            if not (t == inner) {
+                // `r.ok()`: the payload as a `T?`.
+                let p = payload(v, vt)
+                taken = wrapNullable(p, t)
+            } else {
+                taken = payload(v, vt)
+            }
+        }
+        branchEnd(result, t, taken)
+        termTo(Terminator.Goto(join), no)
+        branchInto(result, t, default)
+        termTo(Terminator.Goto(join), join)
+        return own(resultOf(result), t)
+    }
+
+    // `value?`: the value, or the function returns what is missing.
+    internal fun tryExpr(x: Int): Val {
+        let vt = ty(x)
+        let v = expr(x)
+        let ok = someFlag(v, vt)
+        let failB = newBlock()
+        let cont = newBlock()
+        termTo(Terminator.Branch(ok, cont, failB), failB)
+        if func.retLocal != null {
+            var out = Val.None
+            if l.tys.inner(vt) != null {
+                out = nullOf(retTy)
+            } else {
+                // Checked: the error types are the same, or the function
+                // returns a trait type the error implements.
+                let err = variantPayload(v, vt, 1)
+                let want = l.tys.argsOf(retTy)[1]
+                let boxed = if want.kind == TypeKind.Dyn then self.boxVal(err, l.tys.argsOf(vt)[1], want) else err
+                out = makeVariant(l.adtOf(retTy), retTy, 1, [0], [boxed])
+            }
+            storeRet(out)
+        }
+        unwind(0, 0)
+        termTo(Terminator.Return, cont)
+        return payload(v, vt)
+    }
+
+    // `base?.access`.
+    internal fun safeAccess(t: Type, base: Int, tmp: Int, access: Int): Val {
+        let bt = ty(base)
+        let rm = l.mty(t)
+        let result = if rm != null then temp(rm) else null
+        let v = expr(base)
+        let some = someFlag(v, bt)
+        let yes = newBlock()
+        let no = newBlock()
+        let join = newBlock()
+        termTo(Terminator.Branch(some, yes, no), yes)
+        openTemps()
+        let inner = payload(v, bt)
+        if locals[tmp] >= 0 {
+            let id = locals[tmp]
+            store(localPlace(id, func.locals[id]), inner)
+        }
+        var a = expr(access)
+        if result != null and not (ty(access) == t) {
+            a = wrapNullable(a, t)
+        }
+        branchEnd(result, t, a)
+        termTo(Terminator.Goto(join), no)
+        if result != null {
+            let n = nullOf(t)
+            store(result, n)
+        }
+        termTo(Terminator.Goto(join), join)
+        return own(resultOf(result), t)
+    }
+
+    // -------------------------------------------------------------- enums
+
+    internal fun variant(x: Expr, t: Type): Val {
+        let vals = evalArgs(x.items, 0, false)
+        return makeVariant(x.a, t, x.b, x.places, vals)
+    }
+
+    internal fun makeVariant(adt: Int, t: Type, variant: Int, fields: List<Int>, vals: List<Val>): Val {
+        let m = MTy.Agg(l.layout(t))
+        let out = temp(m)
+        let tag = l.tagMty(adt)
+        assign(out.field(0, tag), Rvalue.Use(intOp(l.tagValue(adt, variant), tag)))
+        var i = 0
+        while i < fields.count {
+            let f = l.variantField(t, variant, fields[i])
+            if f != null {
+                let vty = l.variantFieldTy(t, variant, fields[i])
+                let v = take(vals[i], vty)
+                store(out.field(f.offset, f.ty), v)
+            }
+            i += 1
+        }
+        return own(Val.Mem(out), t)
+    }
+
+    // --------------------------------------------------------------- match
+
+    // Arms are tried in order: each tests its pattern, binding as it
+    // goes, then its guard; a failed test moves on to the next arm.
+    internal fun matchExpr(t: Type, x: Expr): Val {
+        var place: Place? = null
+        var sty = t
+        if x.a >= 0 {
+            sty = ty(x.a)
+            var v = expr(x.a)
+            // A guard may change the variable matched; later arms test the
+            // value as it was.
+            var guardWrites = false
+            var writes = false
+            for arm in x.arms {
+                if arm.guard >= 0 and mayWrite(arm.guard) {
+                    guardWrites = true
+                }
+            }
+            // Bindings borrow from the value; an arm that could release it
+            // gets it pinned.
+            if l.managed(sty) {
+                writes = guardWrites
+                for arm in x.arms {
+                    if not writes and mayWrite(arm.body) {
+                        writes = true
+                    }
+                }
+                if writes {
+                    v = pin(v, sty)
+                }
+            } else if guardWrites {
+                v = snapshot(v)
+            }
+            place = placeIn(v, l.mty(sty))
+        }
+        let rm = l.mty(t)
+        let result = if rm != null then temp(rm) else null
+        let join = newBlock()
+        for arm in x.arms {
+            let next = newBlock()
+            if arm.pat >= 0 and x.a >= 0 {
+                matchPat(arm.pat, place, sty, next)
+            }
+            if arm.guard >= 0 {
+                openTemps()
+                let cv = expr(arm.guard)
+                let c = op(cv, MTy.I8)
+                closeTemps()
+                let bodyB = newBlock()
+                termTo(Terminator.Branch(c, bodyB, next), bodyB)
+            }
+            branchInto(result, t, arm.body)
+            termTo(Terminator.Goto(join), next)
+        }
+        // Checked: some arm always matches.
+        termTo(Terminator.Unreachable, join)
+        return own(resultOf(result), t)
+    }
+
+    // Where a value is: its place, or a temporary holding it.
+    fun placeIn(v: Val, m: MTy?): Place? {
+        match v {
+            Val.Mem(p) -> return p
+            Val.Op(o) -> {
+                match o {
+                    Operand.Copy(p) -> return p
+                    else -> {}
+                }
+                let t = temp(m ?? MTy.I64)
+                assign(t, Rvalue.Use(o))
+                return t
+            }
+            Val.None -> return null
+        }
+    }
+
+    // Continue in a new block if `cond` holds; otherwise go to `fail`.
+    internal fun guardOr(cond: Operand, failB: Int) {
+        let ok = newBlock()
+        termTo(Terminator.Branch(cond, ok, failB), ok)
+    }
+
+    fun valueAt(p: Place?): Val = if p != null then at(p) else Val.None
+
+    fun patSite(id: Int): Int = l.siteAt(file, if fixedAt >= 0 then fixedAt else body.pats[id].start)
+
+    fun patLit(lit: Lit, t: Type): Val {
+        let x = Expr(0, t, 0, 0)
+        x.lit = lit
+        return self.lit(x, t)
+    }
+
+    // Test `place` (of type `t`) against a pattern, binding its names;
+    // jump to `fail` when it does not match.
+    internal fun matchPat(id: Int, place: Place?, t: Type, failB: Int) {
+        let pat = body.pats[id]
+        let k = pat.kind
+        if k == P_WILD {
+            return
+        }
+        if k == P_BIND {
+            let p = varPlace(pat.a)
+            if p != null {
+                store(p, valueAt(place))
+            }
+            return
+        }
+        if k == P_LIT {
+            let st = patSite(id)
+            let lv = patLit(pat.lit, t)
+            let eq = binary(st, B_EQ, t, valueAt(place), lv)
+            guardOr(op(eq, MTy.I8), failB)
+            return
+        }
+        if k == P_RANGE {
+            let st = patSite(id)
+            let lo = patLit(pat.lit, t)
+            let ge = binary(st, B_GE, t, valueAt(place), lo)
+            guardOr(op(ge, MTy.I8), failB)
+            let hi = patLit(pat.hi, t)
+            let le = binary(st, if pat.flag then B_LE else B_LT, t, valueAt(place), hi)
+            guardOr(op(le, MTy.I8), failB)
+            return
+        }
+        if k == P_VARIANT {
+            let at0 = place ?? return
+            let tag = l.tagMty(pat.a)
+            let st = patSite(id)
+            let num = Num.Int(l.program.sizeOf(tag) * 8, false)
+            let eq = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, num, Operand.Copy(at0.field(0, tag)), intOp(l.tagValue(pat.a, pat.b), tag), st))
+            guardOr(eq, failB)
+            var i = 0
+            while i < pat.items.count {
+                let fty = l.variantFieldTy(t, pat.b, pat.places[i])
+                let f = l.variantField(t, pat.b, pat.places[i])
+                matchPat(pat.items[i], if f != null then at0.field(f.offset, f.ty) else null, fty, failB)
+                i += 1
+            }
+            return
+        }
+        if k == P_FIELDS {
+            let at0 = place ?? return
+            var i = 0
+            while i < pat.items.count {
+                let fty = l.fieldTy(t, pat.places[i])
+                let f = l.field(t, pat.places[i])
+                matchPat(pat.items[i], if f != null then at0.field(f.offset, f.ty) else null, fty, failB)
+                i += 1
+            }
+            return
+        }
+        if k == P_NULL {
+            let some = someFlag(valueAt(place), t)
+            let ok = newBlock()
+            termTo(Terminator.Branch(some, failB, ok), ok)
+            return
+        }
+        if k == P_SOME {
+            let at0 = place ?? return
+            let some = someFlag(valueAt(place), t)
+            guardOr(some, failB)
+            let inner = l.tys.inner(t) ?? t
+            matchPat(pat.a, payloadPlace(at0, t), inner, failB)
+            return
+        }
+        if k == P_LIST {
+            let elem = l.listElem(t)
+            if elem == null or place == null {
+                unported("a list pattern on what is not a list")
+                return
+            }
+            let list = Operand.Copy(place)
+            let st = patSite(id)
+            let len = self.listLen(list)
+            let want = intOp(pat.items.count + pat.more.count, MTy.I64)
+            let num = Num.Int(64, false)
+            let ok = compute(MTy.I8, Rvalue.Bin(if pat.flag then BinOp.Ge else BinOp.Eq, num, len, want, st))
+            guardOr(ok, failB)
+            var i = 0
+            while i < pat.items.count {
+                let ep = self.elemPlace(list, intOp(i, MTy.Ptr), elem)
+                matchPat(pat.items[i], ep, elem, failB)
+                i += 1
+            }
+            var j = 0
+            while j < pat.more.count {
+                let index = compute(MTy.I64, Rvalue.Bin(BinOp.Sub, num, len, intOp(pat.more.count - j, MTy.I64), st))
+                let ep = self.elemPlace(list, index, elem)
+                matchPat(pat.more[j], ep, elem, failB)
+                j += 1
+            }
+            if pat.a >= 0 {
+                let p = varPlace(pat.a)
+                if p != null {
+                    store(p, Val.Op(list))
+                }
+            }
+            return
+        }
+        if k == P_OR {
+            let ok = newBlock()
+            var i = 0
+            while i < pat.items.count {
+                let last = i + 1 == pat.items.count
+                let next = if last then failB else newBlock()
+                matchPat(pat.items[i], place, t, next)
+                termTo(Terminator.Goto(ok), if last then ok else next)
+                i += 1
+            }
+            return
+        }
+        if k == P_TYPE {
+            let test = self.typeTest(valueAt(place), t, pat.target)
+            guardOr(test, failB)
+            if pat.a >= 0 {
+                let p = varPlace(pat.a)
+                if p != null {
+                    let d = self.downcast(valueAt(place), t, pat.target)
+                    store(p, d)
+                }
+            }
+            return
+        }
+        unported("a pattern")
+    }
+
+    // `x is pattern`.
+    internal fun matches(value: Int, pat: Int): Val {
+        let t = ty(value)
+        let v = expr(value)
+        let place = placeIn(v, l.mty(t))
+        let r = temp(MTy.I8)
+        assign(r, Rvalue.Use(intOp(0, MTy.I8)))
+        let failB = newBlock()
+        let join = newBlock()
+        matchPat(pat, place, t, failB)
+        assign(r, Rvalue.Use(intOp(1, MTy.I8)))
+        termTo(Terminator.Goto(join), failB)
+        termTo(Terminator.Goto(join), join)
+        return Val.Op(Operand.Copy(r))
+    }
+}
+
+extend Lower {
+    // The `show()` a type has, written or generated (chapter 4.8), or -1.
+    internal fun showMethod(adt: Int): Int {
+        let m = cx.member(adt, "show") ?? return -1
+        if m.kind != MEMBER_METHOD {
+            return -1
+        }
+        let def = hir.funcs[m.id]
+        return if def.params.count == 0 and def.ret == STR then m.id else -1
+    }
+}
+
+extend FnLower {
+    // `show` for what is not a number or text: a nullable, a function,
+    // and values, enums, classes and lists by their `show()`.
+    internal fun showMore(v: Val, t: Type): Place {
+        let k = t.kind
+        if k == TypeKind.Nullable {
+            let out = temp(MTy.Agg(STRING_LAYOUT))
+            let some = someFlag(v, t)
+            let yes = newBlock()
+            let no = newBlock()
+            let join = newBlock()
+            termTo(Terminator.Branch(some, yes, no), yes)
+            openTemps()
+            let inner = payload(v, t)
+            let s = show(inner, l.tys.inner(t) ?? t)
+            branchEnd(out, STR, Val.Mem(s))
+            termTo(Terminator.Goto(join), no)
+            openTemps()
+            branchEnd(out, STR, Val.Mem(strLit("null")))
+            termTo(Terminator.Goto(join), join)
+            own(Val.Mem(out), STR)
+            return out
+        }
+        if k == TypeKind.Fn {
+            return strLit("<${l.show(t)}>")
+        }
+        if k == TypeKind.Dyn {
+            // An error shows its message.
+            let tr = l.tys.dynOf(t)
+            var index = -1
+            if tr != null and l.hir.traits[tr.id].name == "Error" {
+                var i = 0
+                for m in l.hir.traits[tr.id].members {
+                    if m.name == "message" and index < 0 {
+                        index = i
+                    }
+                    i += 1
+                }
+            }
+            let fm = l.mty(t)
+            if index < 0 or fm == null {
+                // Reached through a type parameter.
+                return strLit("<${l.show(t)}>")
+            }
+            let p = l.program.ptrBytes
+            let fat = mem(v, fm)
+            let table = temp(MTy.Ptr)
+            assign(table, Rvalue.Use(Operand.Copy(fat.field(p, MTy.Ptr))))
+            let slot = Place(true, table.local, p * (VTABLE_HEADER_WORDS + index), MTy.Ptr)
+            let out = temp(MTy.Agg(STRING_LAYOUT))
+            push(Stmt.Call(out, Callee.Indirect(slot), [Operand.Copy(fat.field(0, MTy.Ptr))]))
+            own(Val.Mem(out), STR)
+            return out
+        }
+        let adt = l.adtOf(t)
+        let f = if adt >= 0 then l.showMethod(adt) else -1
+        if f < 0 {
+            unported("showing `${l.show(t)}`")
+            return temp(MTy.Agg(STRING_LAYOUT))
+        }
+        let callee = Callee.Func(l.funcId(f, l.tys.argsOf(t)))
+        let m = l.mty(t)
+        var recv: List<Operand> = []
+        if m != null {
+            recv.add(arg(v, m))
+        }
+        let out = temp(MTy.Agg(STRING_LAYOUT))
+        push(Stmt.Call(out, callee, recv))
+        own(Val.Mem(out), STR)
+        return out
+    }
+}

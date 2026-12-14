@@ -188,7 +188,7 @@ fun listName(v: String): String {
 }
 
 // The `@Differentiable` functions and the declarations of a file.
-fun isDifferentiable(tree: Tree, f: Int): Bool {
+pub fun isDifferentiable(tree: Tree, f: Int): Bool {
     for a in tree.nodes(f) {
         if tree.kinds[a] == Kind.ANNOTATION and tree.textOf(a).trim() == "@Differentiable" {
             return true

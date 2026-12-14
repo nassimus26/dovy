@@ -1,0 +1,962 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Fused collection pipelines (chapter 28.5;
+// crates/dovy_mir/src/lower/fuse.rs).
+//
+// `xs.map { .. }.filter { .. }.fold(init) { .. }` runs as one loop over
+// `xs`, with the lambdas' bodies written into it, and builds no list in
+// between. A chain is fused when every lambda is written in place and
+// only computes: names, literals, operators, `if` and `let`, so that no
+// stage can see in what order the others ran. Its elements and its
+// accumulator hold no reference, so nothing in the loop is counted.
+//
+// A failure is the one thing a stage shows of its order: stage by stage,
+// the first stage that fails on any element fails the chain, where one
+// loop meets the first element that fails any stage. With at most one
+// part that can fail the two agree. With more, the loop sends its
+// failures to a block that drops the failure and runs the chain again
+// stage by stage, from the source already computed, which fails as
+// written; the loop itself is unchanged. Before a `forEach`, whose
+// action is seen, stages that can fail are not fused with it.
+
+import check.{E_LIT, E_LOCAL, E_LAMBDA, E_CALL, E_BUILTIN, E_LIFT, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF}
+import check.{S_LET, S_EXPR, L_INT, U_NEG, BI_BYTE_COUNT, B_ADD, B_SUB, B_MUL, B_DIV, B_REM, B_POW, B_SHL, B_SHR, B_MAT_MUL}
+import hir.{FuncKind}
+import types.{Type, TypeKind, INT, FLOAT, STR}
+import mir.{BinOp, Callee, Const, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator}
+import mir.{localPlace, runtimeSymbol, LIST_LEN}
+
+// How a fused chain ends.
+const END_FOLD: Int = 0     // a: the first value, b: the step
+const END_SUM: Int = 1      // `sum()` of a list of numbers
+const END_SUM_OF: Int = 2   // a: the term
+const END_COUNT: Int = 3    // a: the test
+// `forEach(action)`, a: the action, which is called, not written in, so
+// it may do anything; the stages before it only compute.
+const END_FOR_EACH: Int = 4
+// The chain ends in `map` or `filter`: one list, built as it goes.
+const END_COLLECT: Int = 5
+// `.count` of what the stages leave.
+const END_LEN: Int = 6
+
+value End(kind: Int, a: Int, b: Int)
+
+value Stage(isMap: Bool, f: Int)
+
+// `recv.name(args)` for a member of the prelude's `List`, with every
+// argument written and in order.
+class ListCall(pub name: String, pub recv: Int, pub args: List<Int>)
+
+// What each `map` gives, and its type.
+value Holder(at: Place, ty: Type)
+
+extend FnLower {
+    // The call `e` as one loop, when it ends a chain that can be fused:
+    // true, with the value left in `fusedValue`.
+    internal fun fused(e: Int): Bool {
+        if not stageExprs.isEmpty {
+            return false
+        }
+        let call = listCall(e) ?? return false
+        let name = call.name
+        let args = call.args
+        var end = End(END_LEN, -1, -1)
+        if name == "fold" and args.count == 2 {
+            end = End(END_FOLD, args[0], args[1])
+        } else if name == "sum" and args.count == 0 {
+            end = End(END_SUM, -1, -1)
+        } else if name == "sumOf" and args.count == 1 {
+            end = End(END_SUM_OF, args[0], -1)
+        } else if name == "countWhere" and args.count == 1 {
+            end = End(END_COUNT, args[0], -1)
+        } else if name == "forEach" and args.count == 1 {
+            end = End(END_FOR_EACH, args[0], -1)
+        } else if (name == "map" or name == "filter") and args.count == 1 {
+            end = End(END_COLLECT, -1, -1)
+        } else if name == "count" and args.count == 0 {
+            end = End(END_LEN, -1, -1)
+        } else {
+            return false
+        }
+        let k = end.kind
+        var stages: List<Stage> = []
+        if k == END_COLLECT {
+            // Collected, the outermost stage is a stage like the others.
+            stages.add(Stage(name == "map", args[0]))
+        }
+        var source = call.recv
+        while true {
+            let inner = listCall(source) ?? break
+            if inner.name == "map" and inner.args.count == 1 {
+                stages.add(Stage(true, inner.args[0]))
+            } else if inner.name == "filter" and inner.args.count == 1 {
+                stages.add(Stage(false, inner.args[0]))
+            } else {
+                break
+            }
+            source = inner.recv
+        }
+        var allMaps = true
+        for s in stages {
+            allMaps = allMaps and s.isMap
+        }
+        var innerFirst: List<Stage> = []
+        var i = stages.count - 1
+        while i >= 0 {
+            innerFirst.add(stages[i])
+            i -= 1
+        }
+        // A sum of terms without a filter is computed by blocks (27.4).
+        if (k == END_SUM or k == END_SUM_OF) and allMaps {
+            var chain: List<Int> = []
+            for s in innerFirst {
+                chain.add(s.f)
+            }
+            if k == END_SUM_OF {
+                chain.add(end.a)
+            }
+            if self.sumChain(e, source, chain) {
+                return true
+            }
+        }
+        // Counting what the stages leave builds no list, whatever the
+        // elements are.
+        if k == END_LEN or k == END_COUNT {
+            if counted(e, source, innerFirst, end) {
+                return true
+            }
+        }
+        if k == END_LEN {
+            return false
+        }
+        // One stage is one loop already, but a count written here needs
+        // no overflow check, which the library's own loop has.
+        if (stages.isEmpty and k != END_COUNT) or (k == END_COLLECT and stages.count < 2) {
+            return false
+        }
+        stages = innerFirst
+        var lambdas: List<Int> = []
+        for s in stages {
+            lambdas.add(s.f)
+        }
+        if k == END_FOLD {
+            lambdas.add(end.b)
+        } else if k == END_SUM_OF or k == END_COUNT {
+            lambdas.add(end.a)
+        }
+        var allPure = true
+        for f in lambdas {
+            allPure = allPure and pureLambda(f)
+        }
+        if not allPure {
+            // Lambdas that call the quiet methods of `String` (see
+            // `counted`) still build their list in one loop.
+            if k == END_LEN or k == END_COUNT {
+                return false
+            }
+            return counted(e, source, stages, end)
+        }
+        // An action can change a variable: a stage that reads one must
+        // see what it holds after every action before, as stage by stage.
+        if k == END_FOR_EACH {
+            for s in stages {
+                if readsVariable(body.exprs[s.f].a) {
+                    return false
+                }
+            }
+        }
+        // The parts that can fail: with two or more, which failure ends
+        // the chain depends on the order.
+        var failing = 0
+        for f in lambdas {
+            if fails(body.exprs[f].a) {
+                failing += 1
+            }
+        }
+        if k == END_FOR_EACH and failing > 0 {
+            return false
+        }
+        if (k == END_SUM or k == END_SUM_OF) and ty(e) == INT {
+            failing += 1
+        }
+        let again = failing > 1
+        let elem = l.listElem(ty(source)) ?? return false
+        var tys: List<Type> = [elem]
+        var stageTy = elem
+        for s in stages {
+            if s.isMap {
+                stageTy = ty(body.exprs[s.f].a)
+            }
+        }
+        if k == END_FOLD {
+            tys.add(ty(end.a))
+            tys.add(ty(e))
+        } else if k == END_SUM or k == END_SUM_OF or k == END_COUNT {
+            tys.add(ty(e))
+        }
+        for f in lambdas {
+            let x = body.exprs[f]
+            for p in x.items {
+                tys.add(localTys[p])
+            }
+            tys.add(ty(x.a))
+        }
+        var plain = true
+        for t in tys {
+            if plain and (l.managed(t) or l.mty(t) == null) {
+                plain = false
+            }
+        }
+        if not plain {
+            // A list of strings or other references is built in one loop
+            // too, each element kept only if it goes into the list.
+            if k == END_LEN or k == END_COUNT {
+                return false
+            }
+            return counted(e, source, stages, end)
+        }
+        for f in lambdas {
+            self.giveLambdaLocals(f)
+        }
+
+        let lv = expr(source)
+        let list = op(lv, MTy.Ptr)
+        let block = self.ptrLocal(list)
+        let blockAt = localPlace(block, MTy.Ptr)
+        let n = self.listLen(Operand.Copy(blockAt))
+        // The action of `forEach`, a closure made once.
+        var action = Val.None
+        if k == END_FOR_EACH {
+            let v = expr(end.a)
+            action = pin(v, ty(end.a))
+        }
+        let accTy = if k == END_FOR_EACH or k == END_COLLECT or k == END_LEN then INT else ty(e)
+        let accM = l.mty(accTy) ?? return false
+        let acc = temp(accM)
+        var first = intOp(0, accM)
+        if k == END_FOLD {
+            let v = expr(end.a)
+            first = op(v, accM)
+        } else if accM == MTy.F64 {
+            first = Operand.Const(Const.F64("0"))
+        }
+        assign(acc, Rvalue.Use(first))
+        // What the loop's failures go to, and what the chain run again
+        // does not compute twice: the source and the first accumulator.
+        var failed = -1
+        var knownExprs: List<Int> = []
+        var knownVals: List<Val> = []
+        if again {
+            let start = temp(accM)
+            assign(start, Rvalue.Use(Operand.Copy(acc)))
+            knownExprs.add(source)
+            knownVals.add(Val.Op(Operand.Copy(blockAt)))
+            if k == END_FOLD {
+                knownExprs.add(end.a)
+                knownVals.add(Val.Op(Operand.Copy(start)))
+            }
+            failed = newBlock()
+        }
+        // The list a collecting chain builds, with room for every
+        // element: nothing else holds it, so adding never reallocates.
+        var hasOut = false
+        var out = acc
+        if k == END_COLLECT {
+            let slot = temp(MTy.Ptr)
+            assign(slot, Rvalue.Use(intOp(0, MTy.Ptr)))
+            self.reserveOp(Operand.Addr(slot), ty(e), n)
+            // Owned from here, so that a failing stage releases it.
+            own(Val.Op(Operand.Copy(slot)), ty(e))
+            out = slot
+            hasOut = true
+        }
+        let at = temp(MTy.I64)
+        assign(at, Rvalue.Use(intOp(0, MTy.I64)))
+        let st = l.noSite()
+        let num = Num.Int(64, true)
+        let head = newBlock()
+        let bodyB = newBlock()
+        let next = newBlock()
+        let exit = newBlock()
+        termTo(Terminator.Goto(head), head)
+        let more = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, num, Operand.Copy(at), n, st))
+        termTo(Terminator.Branch(more, bodyB, exit), bodyB)
+        // A cancellation is not a stage's failure: it leaves as it is.
+        poll()
+        let outer = forcedUnwind
+        if failed >= 0 {
+            forcedUnwind = failed
+        }
+        let elemM = l.mty(elem) ?? return false
+        let place = self.elemPlace(Operand.Copy(blockAt), Operand.Copy(at), elem) ?? return false
+        self.stateElemRange(source, place)
+        var current = temp(elemM)
+        assign(current, Rvalue.Use(Operand.Copy(place)))
+        for stage in stages {
+            if stage.isMap {
+                let made = apply(stage.f, [current])
+                let m = l.mty(ty(body.exprs[stage.f].a)) ?? return false
+                let t = temp(m)
+                assign(t, Rvalue.Use(op(made, m)))
+                current = t
+            } else {
+                let kv = apply(stage.f, [current])
+                let keep = op(kv, MTy.I8)
+                let go = newBlock()
+                termTo(Terminator.Branch(keep, go, next), go)
+            }
+        }
+        var value = Val.None
+        var hasValue = false
+        if k == END_FOLD {
+            value = apply(end.b, [acc, current])
+            hasValue = true
+        } else if k == END_SUM {
+            value = addTo(acc, accTy, Val.Op(Operand.Copy(current)))
+            hasValue = true
+        } else if k == END_SUM_OF {
+            let v = apply(end.a, [current])
+            value = addTo(acc, accTy, v)
+            hasValue = true
+        } else if k == END_COUNT {
+            let kv = apply(end.a, [current])
+            let keep = op(kv, MTy.I8)
+            let go = newBlock()
+            termTo(Terminator.Branch(keep, go, next), go)
+            // At most the list's length: it cannot leave `Int`.
+            value = Val.Op(compute(MTy.I64, Rvalue.Bin(BinOp.AddWrap, Num.Int(64, true), Operand.Copy(acc), intOp(1, MTy.I64), l.noSite())))
+            hasValue = true
+        } else if k == END_FOR_EACH {
+            callClosure(action, ty(end.a), Val.Op(Operand.Copy(current)), stageTy)
+        } else if hasOut {
+            let made = self.ptrLocal(Operand.Copy(out))
+            let len = Place(true, made, LIST_LEN, MTy.I64)
+            let filled = compute(MTy.I64, Rvalue.Use(Operand.Copy(len)))
+            let into = self.elemPlace(Operand.Copy(localPlace(made, MTy.Ptr)), filled, stageTy)
+            if into != null {
+                assign(into, Rvalue.Use(Operand.Copy(current)))
+            }
+            self.bumpLen(len, filled, 1)
+        }
+        if hasValue {
+            assign(acc, Rvalue.Use(op(value, accM)))
+        }
+        termTo(Terminator.Goto(next), next)
+        assign(at, Rvalue.Bin(BinOp.Add, num, Operand.Copy(at), intOp(1, MTy.I64), st))
+        termTo(Terminator.Goto(head), exit)
+        forcedUnwind = outer
+        if failed >= 0 {
+            let after = newBlock()
+            termTo(Terminator.Goto(after), failed)
+            let exn = exnLocal()
+            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.Release)), [Operand.Copy(localPlace(exn, MTy.Ptr))]))
+            stageExprs = knownExprs
+            stageVals = knownVals
+            openTemps()
+            let v = self.exprInner(e)
+            stageExprs = []
+            stageVals = []
+            if hasOut {
+                let t = ty(e)
+                let taken = take(v, t)
+                release(Val.Op(Operand.Copy(out)), t)
+                store(out, taken)
+            } else {
+                assign(acc, Rvalue.Use(op(v, accM)))
+            }
+            closeTemps()
+            termTo(Terminator.Goto(after), after)
+        }
+        if k == END_FOR_EACH {
+            fusedValue = Val.None
+        } else if hasOut {
+            fusedValue = Val.Op(Operand.Copy(out))
+        } else {
+            fusedValue = Val.Op(Operand.Copy(acc))
+        }
+        return true
+    }
+
+    // `source.map { .. }.filter { .. }.count`, or the same ending in
+    // `countWhere`, as one loop that builds no list, for elements of any
+    // type: strings and other references included (chapter 28.5).
+    //
+    // `stages` are innermost first. Each lambda only computes or calls
+    // the string methods that neither change anything nor fail, and at
+    // most one part can fail, so one loop does what the stages do one
+    // after the other. What a `map` gives is held until its element is
+    // done, then released: each holder is zero outside an element's
+    // turn, so a failure in the loop releases exactly what is held.
+    //
+    // A chain that ends in `map` or `filter` builds its list the same
+    // way: what the last `map` gave moves into the list, and an element
+    // that only passed filters gets a reference of the list's own.
+    fun counted(e: Int, source: Int, stages: List<Stage>, end: End): Bool {
+        let k = end.kind
+        let last = if k == END_COUNT then end.a else -1
+        if stages.isEmpty {
+            return false
+        }
+        var lambdas: List<Int> = []
+        for s in stages {
+            lambdas.add(s.f)
+        }
+        if last >= 0 {
+            lambdas.add(last)
+        }
+        // What the end computes with: the term of `sumOf`, the step of
+        // `fold`, which takes the result so far as well.
+        let term = if k == END_SUM_OF then end.a else -1
+        let step = if k == END_FOLD then end.b else -1
+        var all: List<Int> = []
+        for f in lambdas {
+            all.add(f)
+        }
+        if term >= 0 {
+            all.add(term)
+        }
+        if step >= 0 {
+            all.add(step)
+        }
+        var failing = 0
+        for f in all {
+            let x = body.exprs[f]
+            if x.kind != E_LAMBDA {
+                return false
+            }
+            if x.items.count != (if f == step then 2 else 1) or not computes(x.a) {
+                return false
+            }
+            for p in x.items {
+                if l.mty(localTys[p]) == null {
+                    return false
+                }
+            }
+            if l.mty(ty(x.a)) == null {
+                return false
+            }
+            if fails(x.a) {
+                failing += 1
+            }
+        }
+        // What the loop accumulates holds no reference: a number.
+        let accTy = if k == END_SUM or k == END_SUM_OF or k == END_FOLD then ty(e) else INT
+        if l.managed(accTy) {
+            return false
+        }
+        let accM = l.mty(accTy) ?? return false
+        if (k == END_SUM or k == END_SUM_OF) and accTy == INT {
+            // A sum of `Int` fails when it leaves `Int`.
+            failing += 1
+        } else if k == END_FOR_EACH {
+            // An action may do anything: no stage may fail after it ran
+            // for an element before, nor read a variable it can change.
+            if failing > 0 {
+                return false
+            }
+            for f in lambdas {
+                if readsVariable(body.exprs[f].a) {
+                    return false
+                }
+            }
+        }
+        if failing > 1 {
+            return false
+        }
+        let elem = l.listElem(ty(source)) ?? return false
+        if l.mty(elem) == null {
+            return false
+        }
+        for f in all {
+            self.giveLambdaLocals(f)
+        }
+        let lv = expr(source)
+        let list = op(lv, MTy.Ptr)
+        let block = self.ptrLocal(list)
+        let blockAt = localPlace(block, MTy.Ptr)
+        let n = self.listLen(Operand.Copy(blockAt))
+        // The action of `forEach`, a closure made once.
+        var action = Val.None
+        if k == END_FOR_EACH {
+            let v = expr(end.a)
+            action = pin(v, ty(end.a))
+        }
+        // What each `map` gives, innermost first.
+        var holders: List<Holder> = []
+        for s in stages {
+            if s.isMap {
+                let t = ty(body.exprs[s.f].a)
+                let m = l.mty(t) ?? return false
+                let held = temp(m)
+                zero(held)
+                own(at(held), t)
+                holders.add(Holder(held, t))
+            }
+        }
+        let acc = temp(accM)
+        var first = intOp(0, accM)
+        if k == END_FOLD {
+            let v = expr(end.a)
+            first = op(v, accM)
+        } else if accM == MTy.F64 {
+            first = Operand.Const(Const.F64("0"))
+        }
+        assign(acc, Rvalue.Use(first))
+        // The list a collecting chain builds, with room for every element.
+        var hasOut = false
+        var out = acc
+        if k == END_COLLECT {
+            let slot = temp(MTy.Ptr)
+            assign(slot, Rvalue.Use(intOp(0, MTy.Ptr)))
+            self.reserveOp(Operand.Addr(slot), ty(e), n)
+            own(Val.Op(Operand.Copy(slot)), ty(e))
+            out = slot
+            hasOut = true
+        }
+        let i = temp(MTy.I64)
+        assign(i, Rvalue.Use(intOp(0, MTy.I64)))
+        let st = l.noSite()
+        let num = Num.Int(64, true)
+        let head = newBlock()
+        let bodyB = newBlock()
+        let next = newBlock()
+        let exit = newBlock()
+        termTo(Terminator.Goto(head), head)
+        let more = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, num, Operand.Copy(i), n, st))
+        termTo(Terminator.Branch(more, bodyB, exit), bodyB)
+        poll()
+        var current = self.elemPlace(Operand.Copy(blockAt), Operand.Copy(i), elem) ?? return false
+        var heldAt = 0
+        // The type of `current`, and whether a holder owns it.
+        var currentTy = elem
+        var owned = false
+        var tests: List<Stage> = []
+        for s in stages {
+            tests.add(s)
+        }
+        if last >= 0 {
+            tests.add(Stage(false, last))
+        }
+        for stage in tests {
+            openTemps()
+            if stage.isMap {
+                let v = lend(stage.f, current)
+                let h = holders[heldAt]
+                heldAt += 1
+                let taken = take(v, h.ty)
+                store(h.at, taken)
+                closeTemps()
+                current = h.at
+                currentTy = h.ty
+                owned = true
+            } else {
+                let kv = lend(stage.f, current)
+                let keep = op(kv, MTy.I8)
+                let kept = temp(MTy.I8)
+                assign(kept, Rvalue.Use(keep))
+                closeTemps()
+                let go = newBlock()
+                termTo(Terminator.Branch(Operand.Copy(kept), go, next), go)
+            }
+        }
+        if hasOut {
+            let made = self.ptrLocal(Operand.Copy(out))
+            let len = Place(true, made, LIST_LEN, MTy.I64)
+            let filled = compute(MTy.I64, Rvalue.Use(Operand.Copy(len)))
+            let into = self.elemPlace(Operand.Copy(localPlace(made, MTy.Ptr)), filled, currentTy)
+            if into != null {
+                if owned {
+                    // Moved: the holder has nothing left to release.
+                    store(into, at(current))
+                    zero(current)
+                } else {
+                    // Read once, so that the reference counted is the
+                    // one stored.
+                    let t = temp(current.ty)
+                    store(t, at(current))
+                    retain(at(t), currentTy)
+                    store(into, at(t))
+                }
+            }
+            self.bumpLen(len, filled, 1)
+        } else if k == END_SUM or k == END_SUM_OF {
+            var v = current
+            if term >= 0 {
+                openTemps()
+                let tv = lend(term, current)
+                let m = l.mty(ty(body.exprs[term].a)) ?? return false
+                let to = op(tv, m)
+                let t = temp(m)
+                assign(t, Rvalue.Use(to))
+                closeTemps()
+                v = t
+            }
+            let sum = addTo(acc, accTy, Val.Op(Operand.Copy(v)))
+            assign(acc, Rvalue.Use(op(sum, accM)))
+        } else if k == END_FOLD {
+            let x = body.exprs[step]
+            openTemps()
+            let soFar = x.items[0]
+            let item = x.items[1]
+            if locals[soFar] >= 0 {
+                store(localPlace(locals[soFar], func.locals[locals[soFar]]), at(acc))
+            }
+            if locals[item] >= 0 {
+                store(localPlace(locals[item], func.locals[locals[item]]), at(current))
+            }
+            let v = expr(x.a)
+            let o = op(v, accM)
+            let t = temp(accM)
+            assign(t, Rvalue.Use(o))
+            closeTemps()
+            assign(acc, Rvalue.Use(Operand.Copy(t)))
+        } else if k == END_FOR_EACH {
+            callClosure(action, ty(end.a), at(current), currentTy)
+        } else {
+            // At most the list's length: it cannot leave `Int`.
+            assign(acc, Rvalue.Bin(BinOp.AddWrap, num, Operand.Copy(acc), intOp(1, MTy.I64), st))
+        }
+        termTo(Terminator.Goto(next), next)
+        for h in holders {
+            if l.managed(h.ty) {
+                release(at(h.at), h.ty)
+                zero(h.at)
+            }
+        }
+        assign(i, Rvalue.Bin(BinOp.Add, num, Operand.Copy(i), intOp(1, MTy.I64), st))
+        termTo(Terminator.Goto(head), exit)
+        if k == END_FOR_EACH {
+            fusedValue = Val.None
+        } else if hasOut {
+            fusedValue = Val.Op(Operand.Copy(out))
+        } else {
+            fusedValue = Val.Op(Operand.Copy(acc))
+        }
+        return true
+    }
+
+    // Whether `e`, which only computes, reads a variable that code run
+    // between two elements could change: a `var`, an `inout` parameter
+    // or `self`.
+    fun readsVariable(e: Int): Bool {
+        let x = body.exprs[e]
+        let k = x.kind
+        if k == E_LIT {
+            return false
+        }
+        if k == E_LOCAL {
+            let def = body.locals[x.a]
+            return def.mutable or def.boxed or def.isInout or def.isSelf
+        }
+        if k == E_UNARY or k == E_LIFT {
+            return readsVariable(x.a)
+        }
+        if k == E_BINARY or k == E_LOGIC {
+            return readsVariable(x.a) or readsVariable(x.b)
+        }
+        if k == E_IF {
+            return readsVariable(x.a) or readsVariable(x.b) or (x.c >= 0 and readsVariable(x.c))
+        }
+        if k == E_BLOCK {
+            for s in x.stmts {
+                if s.kind == S_LET and s.b >= 0 {
+                    if readsVariable(s.b) {
+                        return true
+                    }
+                } else if s.kind == S_EXPR {
+                    if readsVariable(s.a) {
+                        return true
+                    }
+                } else {
+                    return true
+                }
+            }
+            return x.a >= 0 and readsVariable(x.a)
+        }
+        if k == E_BUILTIN {
+            for a in x.items {
+                if readsVariable(a) {
+                    return true
+                }
+            }
+            return false
+        }
+        if k == E_CALL {
+            if not quietCall(e) {
+                return true
+            }
+            if readsVariable(x.b) {
+                return true
+            }
+            for a in x.items {
+                if readsVariable(a) {
+                    return true
+                }
+            }
+            return false
+        }
+        return true
+    }
+
+    // The body of the lambda `f` written here, its one parameter reading
+    // `value` where it is: lent, with no reference of its own.
+    fun lend(f: Int, value: Place): Val {
+        let x = body.exprs[f]
+        let p = x.items[0]
+        if locals[p] >= 0 {
+            store(localPlace(locals[p], func.locals[locals[p]]), at(value))
+        }
+        return expr(x.a)
+    }
+
+    // Whether `e` only computes, as `pure` says, or also calls methods
+    // of `String` that change nothing, show nothing and do not fail.
+    fun computes(e: Int): Bool {
+        let x = body.exprs[e]
+        let k = x.kind
+        if k == E_LIT or k == E_LOCAL {
+            return true
+        }
+        if k == E_UNARY or k == E_LIFT {
+            return computes(x.a)
+        }
+        if k == E_BINARY or k == E_LOGIC {
+            return computes(x.a) and computes(x.b)
+        }
+        if k == E_IF {
+            return computes(x.a) and computes(x.b) and (x.c < 0 or computes(x.c))
+        }
+        if k == E_BLOCK {
+            return x.stmts.isEmpty and x.a >= 0 and computes(x.a)
+        }
+        if k == E_CALL {
+            if not quietCall(e) or not computes(x.b) {
+                return false
+            }
+            for a in x.items {
+                if not computes(a) {
+                    return false
+                }
+            }
+            return true
+        }
+        // `text.byteCount` reads a length.
+        if k == E_BUILTIN and x.a == BI_BYTE_COUNT {
+            for a in x.items {
+                if not computes(a) {
+                    return false
+                }
+            }
+            return true
+        }
+        return false
+    }
+
+    // Whether `e` is a call of a `String` method that only reads its
+    // text and cannot fail.
+    fun quietCall(e: Int): Bool {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b < 0 or not (ty(x.b) == STR) or not x.more.isEmpty {
+            return false
+        }
+        let short = lastName(l.hir.funcs[x.a].name)
+        if not ["upper", "lower", "trim", "startsWith", "endsWith", "contains", "byteCount", "isEmpty", "isBlank"].contains(short) {
+            return false
+        }
+        for a in x.items {
+            if not (ty(a) == STR) {
+                return false
+            }
+        }
+        return true
+    }
+
+    // A call of the closure `f`, of type `fty`, with the one argument
+    // `v` of type `t`; what it returns is dropped.
+    fun callClosure(f: Val, fty: Type, v: Val, t: Type) {
+        let ret = l.tys.resultOf(fty) ?? return
+        openTemps()
+        let fat = mem(f, MTy.Agg(l.fnLayout()))
+        var operands = [Operand.Copy(fat.field(l.program.ptrBytes, MTy.Ptr))]
+        let m = l.mty(t)
+        if m != null {
+            operands.add(arg(v, m))
+        }
+        let rm = l.mty(ret)
+        let dest = if rm != null then temp(rm) else null
+        push(Stmt.Call(dest, Callee.Indirect(fat.field(0, MTy.Ptr)), operands))
+        own(resultOf(dest), ret)
+        closeTemps()
+    }
+
+    // `acc + v`, checked as `+` is.
+    fun addTo(acc: Place, t: Type, v: Val): Val = self.binary(l.noSite(), B_ADD, t, Val.Op(Operand.Copy(acc)), v)
+
+    fun listCall(e: Int): ListCall? {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b < 0 {
+            return null
+        }
+        let def = l.hir.funcs[x.a]
+        var onList = false
+        if def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod {
+            onList = def.owner == l.list
+        } else if def.kind == FuncKind.Extension or def.kind == FuncKind.Getter {
+            // `sum()`, on lists of numbers.
+            let elem = l.listElem(def.recv)
+            onList = l.adtOf(def.recv) == l.list and elem != null and (elem == INT or elem == FLOAT)
+        }
+        if not onList or not x.more.isEmpty {
+            return null
+        }
+        let short = lastName(def.name)
+        if not ["map", "filter", "fold", "sum", "sumOf", "countWhere", "forEach", "count"].contains(short) {
+            return null
+        }
+        var args: List<Int> = []
+        var at = 0
+        while args.count < x.items.count and at < 64 {
+            var i = 0
+            while i < x.items.count {
+                if x.places[i] == at {
+                    args.add(x.items[i])
+                }
+                i += 1
+            }
+            at += 1
+        }
+        return ListCall(short, x.b, args)
+    }
+
+    // A lambda written in place whose body only computes.
+    fun pureLambda(f: Int): Bool = body.exprs[f].kind == E_LAMBDA and pure(body.exprs[f].a)
+
+    // Whether the computation `e`, which is `pure`, can fail: integer
+    // arithmetic that can overflow or divide by zero.
+    fun fails(e: Int): Bool {
+        let x = body.exprs[e]
+        let k = x.kind
+        if k == E_LIT or k == E_LOCAL {
+            return false
+        }
+        if k == E_BUILTIN and x.a == BI_BYTE_COUNT {
+            for a in x.items {
+                if fails(a) {
+                    return true
+                }
+            }
+            return false
+        }
+        if k == E_CALL and quietCall(e) {
+            if fails(x.b) {
+                return true
+            }
+            for a in x.items {
+                if fails(a) {
+                    return true
+                }
+            }
+            return false
+        }
+        if k == E_UNARY {
+            return (x.b == U_NEG and ty(x.a).kind == TypeKind.Int) or fails(x.a)
+        }
+        if k == E_LIFT {
+            return fails(x.a)
+        }
+        if k == E_BINARY {
+            var here = false
+            if ty(x.a).kind == TypeKind.Int {
+                let o = x.c
+                let d = body.exprs[x.b]
+                let literal = d.kind == E_LIT and d.lit.kind == L_INT
+                if o == B_ADD or o == B_SUB or o == B_MUL or o == B_POW or o == B_MAT_MUL {
+                    here = true
+                } else if o == B_DIV or o == B_REM {
+                    // A constant divisor other than 0 and -1 divides
+                    // every number.
+                    here = not (literal and (d.lit.text != "" or (d.lit.int != 0 and d.lit.int != -1)))
+                } else if o == B_SHL or o == B_SHR {
+                    // A constant count below the width shifts every
+                    // number.
+                    here = not (literal and d.lit.text == "" and d.lit.int >= 0 and d.lit.int < 8)
+                }
+            }
+            return here or fails(x.a) or fails(x.b)
+        }
+        if k == E_LOGIC {
+            return fails(x.a) or fails(x.b)
+        }
+        if k == E_IF {
+            return fails(x.a) or fails(x.b) or (x.c >= 0 and fails(x.c))
+        }
+        if k == E_BLOCK {
+            for s in x.stmts {
+                if s.kind == S_LET and s.b >= 0 {
+                    if fails(s.b) {
+                        return true
+                    }
+                } else if s.kind == S_EXPR {
+                    if fails(s.a) {
+                        return true
+                    }
+                } else {
+                    return true
+                }
+            }
+            return x.a >= 0 and fails(x.a)
+        }
+        return true
+    }
+
+    fun pure(e: Int): Bool {
+        let x = body.exprs[e]
+        let k = x.kind
+        if k == E_LIT or k == E_LOCAL {
+            return true
+        }
+        if k == E_UNARY or k == E_LIFT {
+            return pure(x.a)
+        }
+        // These can fail: see `fails`.
+        if k == E_BINARY or k == E_LOGIC {
+            return pure(x.a) and pure(x.b)
+        }
+        if k == E_IF {
+            return pure(x.a) and pure(x.b) and (x.c < 0 or pure(x.c))
+        }
+        if k == E_BLOCK {
+            for s in x.stmts {
+                if s.kind == S_LET and s.b >= 0 {
+                    if not pure(s.b) {
+                        return false
+                    }
+                } else if s.kind == S_EXPR {
+                    if not pure(s.a) {
+                        return false
+                    }
+                } else {
+                    return false
+                }
+            }
+            return x.a < 0 or pure(x.a)
+        }
+        return false
+    }
+
+    // The body of the lambda `f`, written here with its parameters set
+    // to `values`.
+    internal fun apply(f: Int, values: List<Place>): Val {
+        let x = body.exprs[f]
+        var i = 0
+        while i < x.items.count and i < values.count {
+            let p = x.items[i]
+            if locals[p] >= 0 {
+                assign(localPlace(locals[p], func.locals[locals[p]]), Rvalue.Use(Operand.Copy(values[i])))
+            }
+            i += 1
+        }
+        return expr(x.a)
+    }
+}

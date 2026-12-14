@@ -12,6 +12,15 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use crate::collect::{Cx, Source};
 use crate::{Diagnostic, ExprKind, FuncId, Span};
 
+/// A function as the chain shows it: a parameter's default is
+/// `the default of `y` in `add``, not the name of the function computing it.
+fn shown(name: &str) -> String {
+    match name.strip_suffix("$default").and_then(|n| n.rsplit_once('.')) {
+        Some((func, param)) => format!("the default of `{param}` in `{func}`"),
+        None => format!("`{name}`"),
+    }
+}
+
 /// Each function's statically known calls, with where each is written.
 fn calls(cx: &Cx) -> Vec<Vec<(FuncId, Span)>> {
     let mut out = vec![Vec::new(); cx.hir.funcs.len()];
@@ -76,7 +85,7 @@ pub(crate) fn check(cx: &Cx, diags: &mut Vec<Diagnostic>) {
         for w in path.windows(2) {
             let verb = if is_value(w[1]) { "reads" } else { "calls" };
             let which = if w[0] == start { "" } else { ", which" };
-            text.push_str(&format!("{which} {verb} `{}`", name(w[1])));
+            text.push_str(&format!("{which} {verb} {}", shown(&name(w[1]))));
         }
         let at = path
             .get(1)

@@ -1,0 +1,1224 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Loops whose list indices run with the loop's variable (chapter 27.4;
+// crates/dovy_mir/src/lower/affine.rs).
+//
+// In `for j in 0..<n { c[i * n + j] = c[i * n + j] + x * b[k * n + j] }`
+// each index is the loop's variable plus a value that does not change in
+// the loop, so the indices of the whole loop are in range exactly when
+// those of its first and last turn are. That is tested once, before the
+// loop, and the loop is written twice: one copy without those index
+// checks, which the optimizer can then vectorize, and the loop as written
+// for when the test does not hold, which fails where the program says.
+
+import check.{Body}
+import check.{E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_RETURN, E_BREAK, E_CONTINUE, E_LIFT, E_NON_NULL, E_IS_NULL, E_CAST, E_ELVIS}
+import check.{S_LET, S_EXPR, S_ASSIGN, S_COMPOUND, B_ADD, B_SUB, B_MUL, B_LT, L_INT}
+import hir.{AdtKind, FuncKind, SOURCE_NONE}
+import types.{Type, INT}
+import mir.{BinOp, Const, MTy, Num, Operand, Place, Rvalue, Terminator}
+
+const ST_LIT: Int = 0
+const ST_VAR: Int = 1
+const ST_BIN: Int = 2
+
+// An `Int` that has one value for the whole loop and can be computed
+// before it without failing: a literal; a variable the loop does not
+// change, or a field (of a field, ..) of one that holds a value; `+`, `-`
+// or `*` of two.
+internal class Steady(pub kind: Int, pub value: Int, pub root: Int, pub path: List<Int>) {
+    pub var op: Int = 0
+    pub var a: Steady? = null
+    pub var b: Steady? = null
+}
+
+fun steadyLit(v: Int): Steady = Steady(ST_LIT, v, -1, [])
+
+fun steadyBin(op: Int, a: Steady, b: Steady): Steady {
+    let s = Steady(ST_BIN, 0, -1, [])
+    s.op = op
+    s.a = a
+    s.b = b
+    return s
+}
+
+fun steadySize(s: Steady): Int {
+    let a = s.a
+    let b = s.b
+    if s.kind == ST_BIN and a != null and b != null {
+        return 1 + steadySize(a) + steadySize(b)
+    }
+    return 1
+}
+
+fun samePath(a: List<Int>, b: List<Int>): Bool {
+    if a.count != b.count {
+        return false
+    }
+    var i = 0
+    while i < a.count {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fun steadySame(x: Steady, y: Steady): Bool {
+    if x.kind != y.kind {
+        return false
+    }
+    if x.kind == ST_LIT {
+        return x.value == y.value
+    }
+    if x.kind == ST_VAR {
+        return x.root == y.root and samePath(x.path, y.path)
+    }
+    let xa = x.a
+    let xb = x.b
+    let ya = y.a
+    let yb = y.b
+    if xa == null or xb == null or ya == null or yb == null {
+        return false
+    }
+    return x.op == y.op and steadySame(xa, ya) and steadySame(xb, yb)
+}
+
+// How an index follows the loop's variable `j`: `j` itself (null), or
+// `j` plus a value: `e + j`, `j - e`, `at(i, j)` with
+// `fun at(i: Int, j: Int): Int { return i * n + j }`.
+fun shiftSame(x: Steady?, y: Steady?): Bool {
+    if x == null or y == null {
+        return x == null and y == null
+    }
+    return steadySame(x, y)
+}
+
+// An `Int` expression as the loop's variable, or not, plus a steady
+// value, or none.
+internal class Lin(pub hasVar: Bool, pub base: Steady?)
+
+// What a helper's parameter is where the loop calls it: an `Int` (`lin`),
+// or a value, or a list, the loop does not change: a variable and the
+// fields that lead to it.
+internal class Arg(pub param: Int, pub lin: Lin?, pub root: Int, pub path: List<Int>)
+
+// The code an expression is read in: the loop's function (no `args`), or
+// a helper the loop calls, with what its parameters are there.
+internal class View(pub body: Body, pub args: List<Arg>?)
+
+// A variable, the fields that lead from it to a value, and its type.
+internal class VPath(pub root: Int, pub path: List<Int>, pub ty: Type)
+
+// A steady expression holds at most this many values and operators, and
+// helpers are read through at most this deep.
+const LARGEST: Int = 16
+const DEEPEST: Int = 3
+
+// `list[index]` read or written in a loop's body, with such an index:
+// the list's variable and where the body names it, how the index
+// follows the loop's variable, and whether it writes the element.
+internal class Access(pub call: Int, pub list: Int, pub receiver: Int, pub shift: Steady?, pub write: Bool) {
+    // For a list only read that is not the variable itself, `m.cells`
+    // or the list a helper reads: the fields that lead to it from
+    // `list` (none for a variable a helper is given).
+    pub var hasPath: Bool = false
+    pub var path: List<Int> = []
+    // For `rows[e][index]`: `e`, which the loop does not change, and
+    // whether the loop writes rows of that list.
+    pub var row: Int = -1
+    pub var rowWritten: Bool = false
+}
+
+// What a loop's body is made of: the variables it declares, its calls,
+// the variables it names (once each time), those it assigns or passes
+// `inout`, and whether it has a `continue`.
+internal class Parts {
+    pub var lets: List<Int> = []
+    pub var calls: List<Int> = []
+    pub var named: List<Int> = []
+    pub var assigned: List<Int> = []
+    pub var continues: Bool = false
+}
+
+// An access whose index the test before the loop has proven in range:
+// the list's block and its element type, what to add to the loop's
+// variable, if anything, and whether it is a read whose call is not
+// `list[index]` itself, so that nothing of the call is evaluated.
+internal class Proven(pub call: Int, pub block: Operand, pub elem: Type, pub base: Operand?, pub v: Place, pub helper: Bool)
+
+const SRC_LIST: Int = 0
+const SRC_ROW: Int = 1
+const SRC_PATH: Int = 2
+
+// The list an access reads or writes: a variable that holds it; a row
+// found before the loop, by its place among them; a variable and the
+// fields that lead to it, only read. With its block and its count.
+internal class SourceAt(pub kind: Int, pub at: Int, pub path: List<Int>, pub block: Operand, pub count: Operand)
+
+internal class ShiftAt(pub shift: Steady?, pub base: Operand?)
+internal class RowSource(pub list: Int, pub e: Int, pub receiver: Int, pub written: Bool, pub index: Operand)
+internal class RowAt(pub list: Int, pub e: Int, pub block: Operand, pub count: Operand)
+internal class ListOk(pub list: Int, pub ok: Bool)
+internal class RowsOf(pub list: Int, pub state: Int)
+internal class Helper(pub body: Body, pub args: List<Arg>)
+internal class Exact(pub v: Operand, pub f: Operand)
+internal class OkCell(pub var op: Operand)
+internal class Begun(pub ok: Operand, pub proven: List<Proven>)
+internal class Counted(pub j: Int, pub end: Int, pub plan: List<Access>)
+
+// At most this many accesses are tested before a loop.
+const MOST: Int = 12
+
+// 2^52 as an `f64`, and its opposite.
+const EXACT_LIMIT: String = "4841369599423283200"
+const EXACT_LOW: String = "14064741636278059008"
+
+// The one expression the body of a function gives back, or -1.
+fun single(body: Body): Int {
+    var e = body.root
+    while e >= 0 {
+        let x = body.exprs[e]
+        if x.kind == E_BLOCK {
+            if x.stmts.isEmpty and x.a >= 0 {
+                e = x.a
+            } else if x.a < 0 and x.stmts.count == 1 and x.stmts[0].kind == S_EXPR {
+                e = x.stmts[0].a
+            } else {
+                return -1
+            }
+        } else if x.kind == E_RETURN and x.a >= 0 {
+            e = x.a
+        } else {
+            return e
+        }
+    }
+    return -1
+}
+
+// The argument given for the parameter `at`, or -1.
+fun argAt(b: Body, call: Int, at: Int): Int {
+    let x = b.exprs[call]
+    var i = 0
+    while i < x.items.count {
+        if x.places[i] == at {
+            return x.items[i]
+        }
+        i += 1
+    }
+    return -1
+}
+
+extend FnLower {
+    // The accesses of the body of `for v in ..` that can be proven in
+    // range before the loop; empty when the loop is not an innermost one
+    // of plain code. `counted`: the loop is `while v < end { ..; v += 1 }`
+    // (see `countedWhile`), whose `v` is a `var` that only its last
+    // statement changes. `start` is -1 for such a loop.
+    internal fun affinePlan(v: Int, start: Int, end: Int, loopBody0: Int, counted: Bool): List<Access> {
+        let none: List<Access> = []
+        let def = body.locals[v]
+        if (def.mutable and not counted) or def.boxed or cells[v] or locals[v] < 0 {
+            return none
+        }
+        let parts = Parts()
+        if not plainBody(loopBody0, parts) {
+            return none
+        }
+        if counted {
+            // A `continue` would skip the step, and the bound is read once.
+            let ex = body.exprs[end]
+            if parts.continues or parts.assigned.contains(v) or (ex.kind == E_LOCAL and parts.assigned.contains(ex.a)) {
+                return none
+            }
+        }
+        // What the body assigns changes from turn to turn, as what it
+        // declares does.
+        for a in parts.assigned {
+            parts.lets.add(a)
+        }
+        parts.assigned = []
+        var found: List<Access> = []
+        var rows: List<RowsOf> = []
+        let here = View(body, null)
+        for call in parts.calls {
+            let name = listMemberName(body, call)
+            if name == "" {
+                // `m.get(i, j)`, with a body that reads a list.
+                let a = helperAccess(call, v, parts.lets)
+                if a != null {
+                    found.add(a)
+                }
+                continue
+            }
+            if name != "get" and name != "set" {
+                continue
+            }
+            let index = argAt(body, call, 0)
+            if index < 0 {
+                continue
+            }
+            let sh = shift(here, index, v, parts.lets, 0) ?? continue
+            let write = name == "set"
+            let r = body.exprs[call].b
+            if body.exprs[r].kind == E_LOCAL {
+                found.add(Access(call, body.exprs[r].a, r, sh.base, write))
+                continue
+            }
+            // `m.cells[index]`, read.
+            if not write {
+                let vp = valuePath(here, r, v, parts.lets)
+                if vp != null and plainList(vp.ty) {
+                    let a = Access(call, vp.root, r, sh.base, write)
+                    a.hasPath = true
+                    a.path = vp.path
+                    found.add(a)
+                    continue
+                }
+            }
+            // `rows[e][index]`, with `e` the same in every turn.
+            if listMemberName(body, r) != "get" {
+                continue
+            }
+            let outer = body.exprs[r].b
+            if body.exprs[outer].kind != E_LOCAL or body.exprs[r].items.isEmpty {
+                continue
+            }
+            let list = body.exprs[outer].a
+            let e = body.exprs[r].items[0]
+            if not steady(e, v, parts.lets) {
+                continue
+            }
+            var state = -1
+            for known in rows {
+                if known.list == list and state < 0 {
+                    state = known.state
+                }
+            }
+            if state < 0 {
+                state = steadyRows(list, v, loopBody0, parts)
+                rows.add(RowsOf(list, state))
+            }
+            if state > 0 {
+                let a = Access(call, list, outer, sh.base, write)
+                a.row = e
+                a.rowWritten = state == 2
+                found.add(a)
+            }
+        }
+        // Each list must be one the loop can only read and write through
+        // its elements, so its block and its count hold for the loop.
+        var lists: List<ListOk> = []
+        for a in found {
+            if a.row < 0 and not a.hasPath and listState(lists, a.list) < 0 {
+                let ok = steadyList(a.list, loopBody0)
+                lists.add(ListOk(a.list, ok))
+            }
+        }
+        // A list the body also uses otherwise, as a value a helper is
+        // given, still holds for the loop when nothing in it changes the
+        // variable: its accesses are those of a list only read.
+        for a in found {
+            if a.row < 0 and not a.hasPath and listState(lists, a.list) == 0 and not a.write and unchanged(a.list, v, parts.lets) and plainList(localTys[a.list]) {
+                a.hasPath = true
+                a.path = []
+            }
+        }
+        var kept: List<Access> = []
+        for a in found {
+            if a.row >= 0 or a.hasPath or listState(lists, a.list) == 1 {
+                kept.add(a)
+            }
+        }
+        // `for j in 0..<xs.count { xs[j] }` needs no test: the optimizer
+        // sees that range itself.
+        var whole = -1
+        let ex = body.exprs[end]
+        if ex.kind == E_CALL and ex.b >= 0 and lastName(l.hir.funcs[ex.a].name) == "count" and start >= 0 {
+            let sx = body.exprs[start]
+            if sx.kind == E_LIT and sx.lit.kind == L_INT and (sx.lit.text != "" or sx.lit.int >= 0) and body.exprs[ex.b].kind == E_LOCAL {
+                whole = body.exprs[ex.b].a
+            }
+        }
+        var needed = false
+        for a in kept {
+            if not (a.row < 0 and not a.hasPath and a.shift == null and whole >= 0 and a.list == whole) {
+                needed = true
+            }
+        }
+        if not needed or kept.count > MOST {
+            return none
+        }
+        return kept
+    }
+
+    // The name of the member `call` of `b` calls, when that is `get`,
+    // `set` or `count` of `List` with a body the compiler provides; ""
+    // otherwise. Its receiver is the call's.
+    fun listMemberName(b: Body, call: Int): String {
+        let x = b.exprs[call]
+        if x.kind != E_CALL or x.b < 0 {
+            return ""
+        }
+        let f = l.hir.funcs[x.a]
+        if f.owner != l.list or (f.kind != FuncKind.Method and f.kind != FuncKind.MutMethod) or not l.isIntrinsicFn(x.a) {
+            return ""
+        }
+        let name = lastName(f.name)
+        return if name == "get" or name == "set" or name == "count" then name else ""
+    }
+
+    // Whether the rows of the list of lists `y` hold for the loop whose
+    // body is `loopBody0`: 1 when the body only reads `y`, so its rows
+    // are what they are when the loop starts; 2 when it names `y` only
+    // as `y[e][..]`, read or written, with `e` the same in every turn,
+    // so the rows it writes can be made their blocks' only users before
+    // the loop and no other list comes to share them; 0 otherwise.
+    fun steadyRows(y: Int, v: Int, loopBody0: Int, parts: Parts): Int {
+        let def = body.locals[y]
+        let row = l.listElem(localTys[y]) ?? return 0
+        let elem = l.listElem(row) ?? return 0
+        if l.managed(elem) or l.mty(elem) == null or def.boxed or def.isSelf or def.isInout or cells[y] or locals[y] < 0 {
+            return 0
+        }
+        let wrote = Flag(false)
+        if self.usesOnly(loopBody0, y, true, wrote) and not wrote.set {
+            return 1
+        }
+        if not def.mutable {
+            return 0
+        }
+        let slot = varPlace(y) ?? return 0
+        if slot.deref or slot.ty != MTy.Ptr {
+            return 0
+        }
+        // Every naming of `y` is the `y` of a `y[e][..]`.
+        var found: List<Int> = []
+        for g in parts.calls {
+            if listMemberName(body, g) != "get" {
+                continue
+            }
+            let gx = body.exprs[g]
+            let r = body.exprs[gx.b]
+            if r.kind == E_LOCAL and r.a == y and not gx.items.isEmpty and steady(gx.items[0], v, parts.lets) {
+                found.add(g)
+            }
+        }
+        var named = 0
+        for n in parts.named {
+            if n == y {
+                named += 1
+            }
+        }
+        if named != found.count {
+            return 0
+        }
+        for g in found {
+            var used = false
+            for c in parts.calls {
+                if listMemberName(body, c) != "" and body.exprs[c].b == g {
+                    used = true
+                }
+            }
+            if not used {
+                return 0
+            }
+        }
+        return 2
+    }
+
+    // Whether the steady expressions `a` and `b` are written alike.
+    fun alike(a: Int, b: Int): Bool {
+        let x = body.exprs[a]
+        let y = body.exprs[b]
+        if x.kind == E_LIT and y.kind == E_LIT and x.lit.kind == L_INT and y.lit.kind == L_INT {
+            return x.lit.int == y.lit.int and x.lit.text == y.lit.text
+        }
+        if x.kind == E_LOCAL and y.kind == E_LOCAL {
+            return x.a == y.a
+        }
+        if x.kind == E_BINARY and y.kind == E_BINARY {
+            return x.c == y.c and alike(x.a, y.a) and alike(x.b, y.b)
+        }
+        return false
+    }
+
+    // Whether the loop body uses the list variable `y`, of elements
+    // without references, only through `get`, `set` and `count`, and its
+    // block is known when it writes it.
+    fun steadyList(y: Int, loopBody0: Int): Bool {
+        let def = body.locals[y]
+        let elem = l.listElem(localTys[y]) ?? return false
+        if l.managed(elem) or l.mty(elem) == null or def.boxed or def.isSelf or def.isInout or cells[y] or locals[y] < 0 {
+            return false
+        }
+        let wrote = Flag(false)
+        if not self.usesOnly(loopBody0, y, true, wrote) {
+            return false
+        }
+        // A list written here was made its block's only user before the
+        // loop (14.5); one only read is whatever it is when the loop starts.
+        return not wrote.set or (self.inPlaceBlock(y) != null and listCounts[y] != null)
+    }
+
+    // Whether `e` is code a loop can hold twice: no loop, no lambda and
+    // no task inside. Collects the variables it declares and its calls.
+    fun plainBody(e: Int, parts: Parts): Bool {
+        let x = body.exprs[e]
+        let k = x.kind
+        if k == E_LOCAL {
+            parts.named.add(x.a)
+            return true
+        }
+        if k == E_LIT or k == E_BREAK {
+            return true
+        }
+        if k == E_CONTINUE {
+            parts.continues = true
+            return true
+        }
+        if k == E_UNARY or k == E_LIFT or k == E_NON_NULL or k == E_CAST or k == E_IS_NULL or k == E_FIELD {
+            return plainBody(x.a, parts)
+        }
+        if k == E_BINARY or k == E_LOGIC or k == E_ELVIS {
+            return plainBody(x.a, parts) and plainBody(x.b, parts)
+        }
+        if k == E_IF {
+            return plainBody(x.a, parts) and plainBody(x.b, parts) and (x.c < 0 or plainBody(x.c, parts))
+        }
+        if k == E_BUILTIN {
+            for a in x.items {
+                if not plainBody(a, parts) {
+                    return false
+                }
+            }
+            return true
+        }
+        if k == E_CALL {
+            parts.calls.add(e)
+            // A variable passed `inout` is one the call may assign.
+            let f = l.hir.funcs[x.a]
+            var i = 0
+            while i < x.items.count {
+                let at = x.places[i]
+                if at >= 0 and at < f.params.count and f.params[at].isInout {
+                    let root = rootOf(x.items[i])
+                    if root >= 0 {
+                        parts.assigned.add(root)
+                    }
+                }
+                i += 1
+            }
+            // And the variable a `mut fun` is called on; a trait's
+            // member may be one.
+            if (f.kind == FuncKind.MutMethod or f.kind == FuncKind.Member) and x.b >= 0 {
+                let root = rootOf(x.b)
+                if root >= 0 {
+                    parts.assigned.add(root)
+                }
+            }
+            if not x.more.isEmpty {
+                return false
+            }
+            if x.b >= 0 and not plainBody(x.b, parts) {
+                return false
+            }
+            for a in x.items {
+                if not plainBody(a, parts) {
+                    return false
+                }
+            }
+            return true
+        }
+        if k == E_RETURN {
+            return x.a < 0 or plainBody(x.a, parts)
+        }
+        if k == E_BLOCK {
+            // The step of a counted `while` is not part of its body.
+            let count = if skipLast == e then x.stmts.count - 1 else x.stmts.count
+            var i = 0
+            while i < count {
+                let s = x.stmts[i]
+                if s.kind == S_LET {
+                    parts.lets.add(s.a)
+                    if s.b >= 0 and not plainBody(s.b, parts) {
+                        return false
+                    }
+                } else if s.kind == S_EXPR {
+                    if not plainBody(s.a, parts) {
+                        return false
+                    }
+                } else if s.kind == S_ASSIGN or s.kind == S_COMPOUND {
+                    let root = rootOf(s.a)
+                    if root >= 0 {
+                        parts.assigned.add(root)
+                    }
+                    if not (plainBody(s.a, parts) and plainBody(s.b, parts)) {
+                        return false
+                    }
+                } else {
+                    return false
+                }
+                i += 1
+            }
+            return x.a < 0 or plainBody(x.a, parts)
+        }
+        return false
+    }
+
+    // The variable a place expression is in: `p` for `p.x.y`; or -1.
+    fun rootOf(e: Int): Int {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            return x.a
+        }
+        if x.kind == E_FIELD {
+            return rootOf(x.a)
+        }
+        return -1
+    }
+
+    // For `while j < end { ..; j += 1 }` with accesses that `affinePlan`
+    // can prove in range: `j`, `end` and the plan. `j` is an `Int`
+    // variable that only the last statement changes and `end` a literal
+    // or a variable the body does not change, so the loop is
+    // `for j in j..<end` on the variable itself: after it, and at a
+    // `break`, `j` holds what the loop as written leaves in it.
+    internal fun countedWhile(cond: Int, loopBody0: Int): Counted? {
+        if wrap {
+            return null
+        }
+        let cx = body.exprs[cond]
+        if cx.kind != E_BINARY or cx.c != B_LT or body.exprs[cx.a].kind != E_LOCAL {
+            return null
+        }
+        let j = body.exprs[cx.a].a
+        if not (ty(cx.a) == INT) or not self.plainLocal(j) {
+            return null
+        }
+        let end = body.exprs[cx.b]
+        let literal = end.kind == E_LIT and end.lit.kind == L_INT
+        let variable = end.kind == E_LOCAL and end.a != j and ty(cx.b) == INT and self.plainLocal(end.a)
+        if not (literal or variable) {
+            return null
+        }
+        let b = body.exprs[loopBody0]
+        if b.kind != E_BLOCK or b.a >= 0 or b.stmts.isEmpty {
+            return null
+        }
+        let last = b.stmts[b.stmts.count - 1]
+        if last.kind != S_COMPOUND or last.c != B_ADD or body.exprs[last.a].kind != E_LOCAL or body.exprs[last.a].a != j {
+            return null
+        }
+        let one = body.exprs[last.b]
+        if one.kind != E_LIT or one.lit.kind != L_INT or one.lit.int != 1 or one.lit.text != "" {
+            return null
+        }
+        skipLast = loopBody0
+        let plan = affinePlan(j, -1, cx.b, loopBody0, true)
+        skipLast = -1
+        if plan.isEmpty {
+            return null
+        }
+        return Counted(j, cx.b, plan)
+    }
+
+    // How the index `e` follows the loop's variable `v`, if it does.
+    fun shift(view: View, e: Int, v: Int, lets: List<Int>, depth: Int): Lin? {
+        let lin = lin(view, e, v, lets, depth) ?? return null
+        return if lin.hasVar then lin else null
+    }
+
+    // The `Int` expression `e` as the loop's variable, once or not at
+    // all, plus a steady value: sums and differences of the variable,
+    // literals, variables and fields the loop does not change and their
+    // products, written there or in a helper `e` calls. When every
+    // steady part is below 2^52 either way (see `exact`) and the sum is
+    // a list's index, nothing `e` computes on the way overflows: its
+    // parts are those values, and at most `LARGEST` of them are added to
+    // the variable.
+    fun lin(view: View, e: Int, v: Int, lets: List<Int>, depth: Int): Lin? {
+        let args = view.args
+        let x = view.body.exprs[e]
+        let t = if args != null then x.ty else ty(e)
+        if not (t == INT) {
+            return null
+        }
+        var out: Lin? = null
+        if x.kind == E_LIT and x.lit.kind == L_INT {
+            if x.lit.text != "" {
+                return null
+            }
+            out = Lin(false, steadyLit(x.lit.int))
+        } else if x.kind == E_LOCAL {
+            if args != null {
+                for a in args {
+                    if a.param == x.a and out == null {
+                        out = a.lin
+                    }
+                }
+            } else if x.a == v {
+                out = Lin(true, null)
+            } else if unchanged(x.a, v, lets) {
+                out = Lin(false, Steady(ST_VAR, 0, x.a, []))
+            }
+        } else if x.kind == E_FIELD {
+            let vp = valuePath(view, e, v, lets) ?? return null
+            out = Lin(false, Steady(ST_VAR, 0, vp.root, vp.path))
+        } else if x.kind == E_BINARY and (x.c == B_ADD or x.c == B_SUB or x.c == B_MUL) {
+            let p = lin(view, x.a, v, lets, depth) ?? return null
+            let q = lin(view, x.b, v, lets, depth) ?? return null
+            if (x.c == B_MUL and (p.hasVar or q.hasVar)) or (x.c == B_SUB and q.hasVar) or (x.c == B_ADD and p.hasVar and q.hasVar) {
+                return null
+            }
+            let pb = p.base
+            let qb = q.base
+            var base: Steady? = null
+            if pb != null and qb != null {
+                base = steadyBin(x.c, pb, qb)
+            } else if pb == null and qb != null and x.c == B_SUB {
+                base = steadyBin(x.c, steadyLit(0), qb)
+            } else if qb == null {
+                base = pb
+            } else {
+                base = qb
+            }
+            out = Lin(p.hasVar or q.hasVar, base)
+        } else if x.kind == E_CALL and depth < DEEPEST {
+            let h = helper(view, e, v, lets, depth) ?? return null
+            let inner = single(h.body)
+            if inner < 0 {
+                return null
+            }
+            out = lin(View(h.body, h.args), inner, v, lets, depth + 1)
+        }
+        let made = out ?? return null
+        let base = made.base
+        if base != null and steadySize(base) > LARGEST {
+            return null
+        }
+        return made
+    }
+
+    // Whether nothing changes the variable `x` while the loop over `v`
+    // runs: the body, which declares and assigns `lets`, does not, and
+    // no other code can reach it.
+    fun unchanged(x: Int, v: Int, lets: List<Int>): Bool {
+        let def = body.locals[x]
+        return x != v and not lets.contains(x) and not (def.boxed or def.isInout or (def.isSelf and selfByRef)) and not cells[x] and locals[x] >= 0
+    }
+
+    // The expression `e`, which names a variable of the loop's function
+    // that the loop does not change or a field (of a field, ..) of one
+    // that holds a value: the variable, the fields and the type. In a
+    // helper, a parameter is what the loop gave for it.
+    fun valuePath(view: View, e: Int, v: Int, lets: List<Int>): VPath? {
+        let x = view.body.exprs[e]
+        if x.kind == E_LOCAL {
+            let args = view.args
+            if args != null {
+                for a in args {
+                    if a.param == x.a {
+                        if a.lin != null {
+                            return null
+                        }
+                        return VPath(a.root, a.path, pathTy(a.root, a.path))
+                    }
+                }
+                return null
+            }
+            if not unchanged(x.a, v, lets) {
+                return null
+            }
+            return VPath(x.a, [], localTys[x.a])
+        }
+        if x.kind == E_FIELD {
+            let p = valuePath(view, x.a, v, lets) ?? return null
+            let adt = l.adtOf(p.ty)
+            if adt < 0 or l.hir.adts[adt].kind != AdtKind.Value or l.field(p.ty, x.b) == null {
+                return null
+            }
+            var path: List<Int> = []
+            for i in p.path {
+                path.add(i)
+            }
+            path.add(x.b)
+            return VPath(p.root, path, l.fieldTy(p.ty, x.b))
+        }
+        return null
+    }
+
+    // The type of the field `path` leads to from the variable `root`.
+    fun pathTy(root: Int, path: List<Int>): Type {
+        var t = localTys[root]
+        for index in path {
+            t = l.fieldTy(t, index)
+        }
+        return t
+    }
+
+    // Where the field `path` leads to from the variable `root` is.
+    fun pathPlace(root: Int, path: List<Int>): Place {
+        var place = varPlace(root) ?? temp(MTy.I64)
+        var t = localTys[root]
+        for index in path {
+            let f = l.field(t, index)
+            if f != null {
+                place = place.field(f.offset, f.ty)
+            }
+            t = l.fieldTy(t, index)
+        }
+        return place
+    }
+
+    // Whether `t` is a list of elements without references.
+    fun plainList(t: Type): Bool {
+        let elem = l.listElem(t) ?? return false
+        return not l.managed(elem) and l.mty(elem) != null
+    }
+
+    // For the call `call` read in `view`, to a function or to a method
+    // of a value whose body is one expression: that body, and what each
+    // parameter is. Every argument is the loop's variable plus a steady
+    // value, or a value the loop does not change, so the call does
+    // nothing but compute its result.
+    fun helper(view: View, call: Int, v: Int, lets: List<Int>, depth: Int): Helper? {
+        let x = view.body.exprs[call]
+        if x.kind != E_CALL {
+            return null
+        }
+        let f = l.hir.funcs[x.a]
+        var method = false
+        if f.kind == FuncKind.Method and l.hir.adts[f.owner].kind == AdtKind.Value {
+            method = true
+        } else if f.kind != FuncKind.Free {
+            return null
+        }
+        if l.cx.source(x.a).kind == SOURCE_NONE {
+            return null
+        }
+        if not x.more.isEmpty or not f.generics.isEmpty or l.isIntrinsicFn(x.a) or x.items.count != f.params.count or method != (x.b >= 0) {
+            return null
+        }
+        for p in f.params {
+            if p.isInout or p.isLazy or p.variadic {
+                return null
+            }
+        }
+        let b = l.bodyOf(x.a)
+        if b == null {
+            // A body this compiler could not check: nothing is known.
+            loopUnsure = true
+            return null
+        }
+        let shiftBy = if method then 1 else 0
+        if b.params.count != f.params.count + shiftBy {
+            return null
+        }
+        var given: List<Arg> = []
+        var exprs: List<Int> = []
+        var ats: List<Int> = []
+        if x.b >= 0 {
+            exprs.add(x.b)
+            ats.add(0)
+        }
+        var i = 0
+        while i < x.items.count {
+            exprs.add(x.items[i])
+            ats.add(x.places[i] + shiftBy)
+            i += 1
+        }
+        i = 0
+        while i < exprs.count {
+            let a = exprs[i]
+            let at = ats[i]
+            let t = if view.args != null then view.body.exprs[a].ty else ty(a)
+            if at < 0 or at >= b.params.count {
+                return null
+            }
+            if t == INT {
+                let lin = lin(view, a, v, lets, depth) ?? return null
+                given.add(Arg(b.params[at], lin, -1, []))
+            } else {
+                let vp = valuePath(view, a, v, lets) ?? return null
+                given.add(Arg(b.params[at], null, vp.root, vp.path))
+            }
+            i += 1
+        }
+        return Helper(b, given)
+    }
+
+    // For `call` to a helper whose body is `list[index]`, read, with
+    // `list` one the loop does not change and such an index: the access.
+    fun helperAccess(call: Int, v: Int, lets: List<Int>): Access? {
+        let h = helper(View(body, null), call, v, lets, 0) ?? return null
+        let inner = View(h.body, h.args)
+        let get = single(h.body)
+        if get < 0 or listMemberName(h.body, get) != "get" {
+            return null
+        }
+        let index = argAt(h.body, get, 0)
+        if index < 0 {
+            return null
+        }
+        let sh = shift(inner, index, v, lets, 1) ?? return null
+        let vp = valuePath(inner, h.body.exprs[get].b, v, lets) ?? return null
+        if not plainList(vp.ty) {
+            return null
+        }
+        let a = Access(call, vp.root, call, sh.base, false)
+        a.hasPath = true
+        a.path = vp.path
+        return a
+    }
+
+    // The steady expression `e` of the loop's function (see `steady`).
+    fun tree(e: Int): Steady {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            return Steady(ST_VAR, 0, x.a, [])
+        }
+        if x.kind == E_BINARY {
+            return steadyBin(x.c, tree(x.a), tree(x.b))
+        }
+        return steadyLit(x.lit.int)
+    }
+
+    // Whether the `Int` expression `e` has one value for the whole loop
+    // and can be computed before it: literals and variables that are
+    // never assigned, declared outside the loop, with `+`, `-` and `*`.
+    fun steady(e: Int, v: Int, lets: List<Int>): Bool {
+        if not (ty(e) == INT) {
+            return false
+        }
+        let x = body.exprs[e]
+        if x.kind == E_LIT {
+            return x.lit.kind == L_INT
+        }
+        if x.kind == E_LOCAL {
+            let def = body.locals[x.a]
+            // A `var` too, when the loop does not assign it: `lets`
+            // holds what the body declares and what it assigns.
+            return x.a != v and not lets.contains(x.a) and not (def.boxed or def.isInout or def.isSelf) and not cells[x.a] and locals[x.a] >= 0
+        }
+        if x.kind == E_BINARY and (x.c == B_ADD or x.c == B_SUB or x.c == B_MUL) {
+            return steady(x.a, v, lets) and steady(x.b, v, lets)
+        }
+        return false
+    }
+
+    // Before the loop over `lo..<hi` (`v` holds `lo`): whether every
+    // access of `plan` is in range in every turn, and what the loop
+    // without their checks reads them with.
+    internal fun affineBegin(plan: List<Access>, v: Place, hi: Place): Begun {
+        let int = Num.Int(64, true)
+        let byte = Num.Int(8, false)
+        let st = l.noSite()
+        let ok = OkCell(intOp(1, MTy.I8))
+        // Each list's block and count, each shift's value: computed once.
+        var lists: List<SourceAt> = []
+        var shifts: List<ShiftAt> = []
+        var tested: List<Int> = []
+        var proven: List<Proven> = []
+        // Rows first: each `rows[e]` is found once, before the loop. Its
+        // index is tested without failing; only when every one is in
+        // range, and the loop has a turn to run, are the rows read, and
+        // those of a list the loop writes made their blocks' only users,
+        // as its first write would.
+        var rows: List<RowAt> = []
+        var staged = false
+        var result = v
+        var join = -1
+        var anyRow = false
+        for a in plan {
+            anyRow = anyRow or a.row >= 0
+        }
+        if anyRow {
+            let runs = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, int, Operand.Copy(v), Operand.Copy(hi), st))
+            ok.op = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok.op, runs, st))
+            var sources: List<RowSource> = []
+            for a in plan {
+                if a.row < 0 {
+                    continue
+                }
+                var seen = false
+                for s in sources {
+                    seen = seen or (s.list == a.list and alike(s.e, a.row))
+                }
+                if seen {
+                    continue
+                }
+                let index = exact(tree(a.row), ok).v
+                let outerV = expr(a.receiver)
+                let outer = op(outerV, MTy.Ptr)
+                let n = self.listLen(outer)
+                let zero = intOp(0, MTy.I64)
+                let least = compute(MTy.I8, Rvalue.Bin(BinOp.Ge, int, index, zero, st))
+                ok.op = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok.op, least, st))
+                let most = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, int, index, n, st))
+                ok.op = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok.op, most, st))
+                sources.add(RowSource(a.list, a.row, a.receiver, a.rowWritten, index))
+            }
+            result = temp(MTy.I8)
+            assign(result, Rvalue.Use(intOp(0, MTy.I8)))
+            let ready = newBlock()
+            join = newBlock()
+            termTo(Terminator.Branch(ok.op, ready, join), ready)
+            ok.op = intOp(1, MTy.I8)
+            var unique: List<Int> = []
+            for s in sources {
+                if not s.written {
+                    continue
+                }
+                let lt = localTys[s.list]
+                let row = l.listElem(lt) ?? lt
+                let slot = varPlace(s.list) ?? continue
+                if not unique.contains(s.list) {
+                    unique.add(s.list)
+                    self.reserve(Operand.Addr(slot), lt, 0)
+                }
+                let at = self.elemPlace(Operand.Copy(slot), s.index, row)
+                if at != null {
+                    self.reserve(Operand.Addr(at), row, 0)
+                }
+            }
+            for s in sources {
+                let lt = localTys[s.list]
+                let row = l.listElem(lt) ?? lt
+                let outerV = expr(s.receiver)
+                let outer = op(outerV, MTy.Ptr)
+                let at = self.elemPlace(outer, s.index, row)
+                let block = if at != null then compute(MTy.Ptr, Rvalue.Use(Operand.Copy(at))) else intOp(0, MTy.Ptr)
+                let n = self.listLen(block)
+                let count = compute(MTy.I64, Rvalue.Use(n))
+                rows.add(RowAt(s.list, s.e, block, count))
+            }
+            staged = true
+        }
+        var i = 0
+        while i < rows.count {
+            lists.add(SourceAt(SRC_ROW, i, [], rows[i].block, rows[i].count))
+            i += 1
+        }
+        for a in plan {
+            var kind = SRC_LIST
+            var at = a.list
+            if a.row >= 0 {
+                kind = SRC_ROW
+                at = -1
+                i = 0
+                while i < rows.count {
+                    if at < 0 and rows[i].list == a.list and alike(rows[i].e, a.row) {
+                        at = i
+                    }
+                    i += 1
+                }
+            } else if a.hasPath {
+                kind = SRC_PATH
+            }
+            var atList = -1
+            i = 0
+            while i < lists.count {
+                let s = lists[i]
+                if atList < 0 and s.kind == kind and s.at == at and (kind != SRC_PATH or samePath(s.path, a.path)) {
+                    atList = i
+                }
+                i += 1
+            }
+            if atList < 0 {
+                let knownBlock = if a.hasPath then null else self.inPlaceBlock(a.list)
+                let knownCount = if a.hasPath then null else listCounts[a.list]
+                var block = intOp(0, MTy.Ptr)
+                var count = intOp(0, MTy.I64)
+                if knownBlock != null and knownCount != null {
+                    block = knownBlock
+                    count = knownCount
+                } else if a.hasPath {
+                    // Read where it is: the loop does not change it.
+                    let held = pathPlace(a.list, a.path)
+                    block = compute(MTy.Ptr, Rvalue.Use(Operand.Copy(held)))
+                    let n = self.listLen(block)
+                    count = compute(MTy.I64, Rvalue.Use(n))
+                } else {
+                    let rv = expr(a.receiver)
+                    let p = op(rv, MTy.Ptr)
+                    block = compute(MTy.Ptr, Rvalue.Use(p))
+                    let n = self.listLen(block)
+                    count = compute(MTy.I64, Rvalue.Use(n))
+                }
+                lists.add(SourceAt(kind, at, a.path, block, count))
+                atList = lists.count - 1
+            }
+            var atShift = -1
+            i = 0
+            while i < shifts.count {
+                if atShift < 0 and shiftSame(shifts[i].shift, a.shift) {
+                    atShift = i
+                }
+                i += 1
+            }
+            if atShift < 0 {
+                let sh = a.shift
+                var base: Operand? = null
+                if sh != null {
+                    base = exact(sh, ok).v
+                }
+                shifts.add(ShiftAt(a.shift, base))
+                atShift = shifts.count - 1
+            }
+            let block = lists[atList].block
+            let count = lists[atList].count
+            let base = shifts[atShift].base
+            let key = atList * 1000 + atShift
+            if not tested.contains(key) {
+                tested.add(key)
+                // `base + lo >= 0` and `base + hi <= count`, written so
+                // that nothing can overflow: `base` is below 2^52 either
+                // way and the count is a list's.
+                let zero = intOp(0, MTy.I64)
+                var least = zero
+                var most = count
+                if base != null {
+                    least = compute(MTy.I64, Rvalue.Bin(BinOp.SubWrap, int, zero, base, st))
+                    most = compute(MTy.I64, Rvalue.Bin(BinOp.SubWrap, int, count, base, st))
+                }
+                let low = compute(MTy.I8, Rvalue.Bin(BinOp.Ge, int, Operand.Copy(v), least, st))
+                ok.op = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok.op, low, st))
+                let high = compute(MTy.I8, Rvalue.Bin(BinOp.Le, int, Operand.Copy(hi), most, st))
+                ok.op = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok.op, high, st))
+            }
+            let list = if a.hasPath then pathTy(a.list, a.path) else localTys[a.list]
+            var elem = l.listElem(list) ?? list
+            if a.row >= 0 {
+                elem = l.listElem(elem) ?? elem
+            }
+            proven.add(Proven(a.call, block, elem, base, v, a.receiver == a.call))
+        }
+        if staged {
+            assign(result, Rvalue.Use(ok.op))
+            termTo(Terminator.Goto(join), join)
+            ok.op = Operand.Copy(result)
+        }
+        return Begun(ok.op, proven)
+    }
+
+    // The value of the steady expression `e`, computed without failing,
+    // as an `Int` and as an `f64`; `ok` is cleared unless the value and
+    // everything it was computed from are below 2^52 either way. Below
+    // that every `f64` here is exact, so the test is exact too, and the
+    // `Int` computed with wrapping operators did not wrap.
+    fun exact(e: Steady, ok: OkCell): Exact {
+        let int = Num.Int(64, true)
+        let float = Num.Float(64)
+        let byte = Num.Int(8, false)
+        let st = l.noSite()
+        var v = intOp(0, MTy.I64)
+        var f = v
+        let a = e.a
+        let b = e.b
+        if e.kind == ST_BIN and a != null and b != null {
+            let x = exact(a, ok)
+            let y = exact(b, ok)
+            var wrapping = BinOp.MulWrap
+            var plain = BinOp.Mul
+            if e.op == B_ADD {
+                wrapping = BinOp.AddWrap
+                plain = BinOp.Add
+            } else if e.op == B_SUB {
+                wrapping = BinOp.SubWrap
+                plain = BinOp.Sub
+            }
+            v = compute(MTy.I64, Rvalue.Bin(wrapping, int, x.v, y.v, st))
+            f = compute(MTy.F64, Rvalue.Bin(plain, float, x.f, y.f, st))
+        } else if e.kind == ST_LIT {
+            v = intOp(e.value, MTy.I64)
+            f = Operand.Const(Const.F64(unsignedText(__f64Bits(f64(e.value)))))
+        } else {
+            let at = pathPlace(e.root, e.path)
+            v = compute(MTy.I64, Rvalue.Use(Operand.Copy(at)))
+            f = compute(MTy.F64, Rvalue.Cast(int, float, v, st))
+        }
+        let below = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, float, f, Operand.Const(Const.F64(EXACT_LIMIT)), st))
+        ok.op = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok.op, below, st))
+        let above = compute(MTy.I8, Rvalue.Bin(BinOp.Gt, float, f, Operand.Const(Const.F64(EXACT_LOW)), st))
+        ok.op = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok.op, above, st))
+        return Exact(v, f)
+    }
+
+    // `list[index]` or `list[index] = value` at `e`, when its index was
+    // proven in range before the loop: no check, and no overflow either.
+    // False when `e` is not one; the value is left in `provenValue`.
+    internal fun provenAccess(e: Int): Bool {
+        var found: Proven? = null
+        for p in proven {
+            if p.call == e and found == null {
+                found = p
+            }
+        }
+        let p = found ?? return false
+        let value = if p.helper then -1 else argAt(body, e, 1)
+        // The value first, as `set` takes its arguments.
+        var given = Val.None
+        if value >= 0 {
+            given = expr(value)
+        }
+        let base = p.base
+        var index = Operand.Copy(p.v)
+        if base != null {
+            index = compute(MTy.I64, Rvalue.Bin(BinOp.AddWrap, Num.Int(64, true), base, Operand.Copy(p.v), l.noSite()))
+        }
+        let place = self.elemPlace(p.block, index, p.elem) ?? return false
+        if value >= 0 {
+            store(place, given)
+            provenValue = Val.None
+            return true
+        }
+        // Read now: a later write to the same element must not change
+        // what this expression gave.
+        let t = temp(place.ty)
+        store(t, at(place))
+        provenValue = at(t)
+        return true
+    }
+
+    // `while j < end { ..; j += 1 }` whose indices `plan` proves in
+    // range (`countedWhile`): the loop over `j..<end` on `j` itself,
+    // written twice as `forRange` writes a `for`.
+    internal fun countedLoop(c: Counted, cond: Int, loopBody0: Int) {
+        let num = Num.Int(64, true)
+        let i = varPlace(c.j) ?? return
+        let ev = expr(c.end)
+        let restore = self.beginInPlace([loopBody0], [])
+        let e = op(ev, MTy.I64)
+        let last = temp(MTy.I64)
+        assign(last, Rvalue.Use(e))
+        let st = site(cond)
+        let begun = affineBegin(c.plan, i, last)
+        let fast = newBlock()
+        let slow = newBlock()
+        let done = newBlock()
+        termTo(Terminator.Branch(begun.ok, fast, slow), fast)
+        let outerSkip = skipLast
+        skipLast = loopBody0
+        let outer = proven
+        proven = begun.proven
+        self.rangeLoop(i, last, num, st, false, loopBody0)
+        proven = outer
+        termTo(Terminator.Goto(done), slow)
+        self.rangeLoop(i, last, num, st, false, loopBody0)
+        termTo(Terminator.Goto(done), done)
+        skipLast = outerSkip
+        self.endInPlace(restore)
+    }
+}
+
+fun listState(lists: List<ListOk>, list: Int): Int {
+    for x in lists {
+        if x.list == list {
+            return if x.ok then 1 else 0
+        }
+    }
+    return -1
+}
