@@ -192,7 +192,7 @@ fn fibers_go_deep_and_are_many() {
     }
 }
 
-/// A header for [`c_calls_from_main_run_on_the_threads_own_stack`].
+/// A header for [`c_calls_run_on_the_threads_own_stack`].
 #[cfg(unix)]
 const OWN_STACK_H: &str = r#"#include <pthread.h>
 #include <stddef.h>
@@ -232,16 +232,31 @@ fun main() {
     print(unsafe { own.onOwnStack() })
     print(depth(100000))
     print(unsafe { own.onOwnStack() })
+    // From fibers, on whichever carrier runs them.
+    let one = async { unsafe { Int(own.onOwnStack()) } }
+    print(await one)
+    var tasks: List<Task<Int>> = []
+    for i in 0..<64 {
+        tasks.add(async {
+            sleep(1ms)
+            unsafe { Int(own.onOwnStack()) }
+        })
+    }
+    var inside = 0
+    for t in tasks {
+        inside += await t
+    }
+    print(inside)
 }
 "#;
 
-/// `main` runs on a stack of the runtime's where stacks are checked, as
-/// deep as before; the C calls it makes still run on the stack the system
-/// gave the first thread, which a C library may measure its depth against
-/// (CPython 3.14 puts off freeing objects when it runs outside it).
+/// `main` and every fiber run on stacks of the runtime's; the C calls they
+/// make run on the stack the system knows for their thread, which a C
+/// library may measure its depth against (CPython 3.14 puts off freeing
+/// objects when it runs outside it).
 #[cfg(unix)]
 #[test]
-fn c_calls_from_main_run_on_the_threads_own_stack() {
+fn c_calls_run_on_the_threads_own_stack() {
     for release in modes() {
         let dir = std::env::temp_dir().join(format!("dovy-overflow-{}-own-{release}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -260,6 +275,6 @@ fn c_calls_from_main_run_on_the_threads_own_stack() {
         let _ = std::fs::remove_dir_all(&dir);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(0), "release {release}: {stderr}");
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "1\n100000\n1\n", "release {release}: {stderr}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "1\n100000\n1\n1\n64\n", "release {release}: {stderr}");
     }
 }
