@@ -119,6 +119,8 @@ tensor[0..<3, .., 2]   // `..` alone is the whole axis
 
 A range as the index is a call of the type's `slice(from, until)`: a missing start is 0, a missing end is `null` (to the end), and `a..b` is `a..<b + 1`. `List`, `Bytes` and `String` have it (a string's positions are `StrIndex` values, so its slice names its start and uses `..<`); a slice outside the collection fails like an index out of range. A type of the program is sliced the same way once it declares `slice` with two parameters.
 
+`a?[i]` reads one element that may be missing: it calls the type's `getOrNull(i)` where there is one (every `Indexed` collection has it, giving `null` out of range), and otherwise its `get(i)` when that already gives a `T?` (`Keyed` collections, so `map?[k]` is `map[k]`). On an `a` that may be null it reads the value inside, like `?.`, and gives `null` when `a` is null. It cannot be assigned to (`a?[i] = v` is an error: there may be no element to change), nor take a range. Status: implemented.
+
 On `List`, negative indices do not count from the end; `first`, `last`, `dropFirst(n)` and `dropLast(n)` say it in words. A numeric library is free to give negative indices that meaning in its own `Index` implementation.
 
 ## 7.11 Calls and member access

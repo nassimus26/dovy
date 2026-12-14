@@ -234,7 +234,14 @@ no nickname
 Ok(8081)
 Err(BadPort(text=http))
 80</div></div>
-<p>A bug, such as an index out of range, is not an error to handle: it is a *failure*, which stops the program with a stack trace. <code>catchFailure</code> catches one at a boundary, such as a request handler.</p>
+<p>A bug, such as an index out of range, is not an error to handle: it is a *failure*, which stops the program with a stack trace. <code>catchFailure</code> catches one at a boundary, such as a request handler. When an index may be out of range on purpose, <code>?[</code> reads the element as a <code>T?</code> instead:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
+    let args = ["build"]
+    print(args?[0] ?? "help")
+    print(args?[1] ?? "no target")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+build
+no target</div></div>
 <h2 id="traits-and-generics">Traits and generics</h2>
 <p>A trait declares what a type can do. Generic functions and types are compiled once per type they are used with, so they cost nothing at run time. <code>any Trait</code> is a value of any type that implements it.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Shape {

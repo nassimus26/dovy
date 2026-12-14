@@ -1367,6 +1367,10 @@ pub trait Indexed<T> : Collection<T> {
     /// `xs[index]`: the element at `index`. Fails when it is out of range.
     fun get(index: Int): T
 
+    /// `xs?[index]`: the element at `index`, or `null` when it is out of
+    /// range.
+    fun getOrNull(index: Int): T? = if index >= 0 and index < count { get(index) } else { null }
+
     /// The element at index 0, or `null` when empty.
     get first: T?
 

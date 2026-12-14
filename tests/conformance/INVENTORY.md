@@ -69,10 +69,10 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.4 Comparison, equality and identity | none |
 | 7.5 Logic | none |
 | 7.6 Bitwise | none |
-| 7.7 Null and error operators *(Locked)* | none |
+| 7.7 Null and error operators *(Locked)* | run/optional_index.dovy, errors/optional_index.dovy |
 | 7.8 Ranges | none |
 | 7.9 Membership | none |
-| 7.10 Indexing and slicing | run/element_updates.dovy |
+| 7.10 Indexing and slicing | run/element_updates.dovy, run/optional_index.dovy |
 | 7.11 Calls and member access | none |
 | 7.12 Type tests and casts | none |
 | 7.13 Assignment | run/element_updates.dovy, run/tuples.dovy, errors/map_compound.dovy, errors/tuples.dovy |
@@ -316,4 +316,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.8 Tooling | none |
 | 30.9 What it builds on | none |
 
-109 of 309 sections named; 86 programs name no section.
+110 of 309 sections named; 86 programs name no section.
