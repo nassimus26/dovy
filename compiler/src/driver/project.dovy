@@ -97,7 +97,7 @@ internal fun isPackageName(name: String): Bool {
 
 // The project root above `path`: the nearest directory with `dovy.toml`
 // that describes a package, not only a workspace (`find_root`).
-internal fun findRoot(path: String): Result<String, String> {
+pub fun findRoot(path: String): Result<String, String> {
     if not fs.exists(path) {
         return Err("cannot open $path: ${notFound(path)}")
     }
