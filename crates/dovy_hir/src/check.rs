@@ -959,6 +959,7 @@ impl<'a> BodyCk<'a> {
             .map(|ps| ps.children().filter(|n| n.kind() == LAMBDA_PARAM).collect())
             .unwrap_or_default();
         let mut params = Vec::new();
+        let mut taken_apart: Vec<(SyntaxNode, Ty, LocalId)> = Vec::new();
         let mut ok = true;
         if written.is_empty() && want.as_ref().is_some_and(|(p, _)| p.len() == 1) {
             let Some(ty) = want.as_ref().unwrap().0[0] else {
@@ -990,8 +991,31 @@ impl<'a> BodyCk<'a> {
             }
             for (i, p) in written.iter().enumerate() {
                 let Some(name) = p.children().find(|n| n.kind() == BIND_PAT).and_then(|b| name_of(&b)) else {
-                    self.not_yet(p.text_range(), "a pattern as a lambda parameter");
-                    ok = false;
+                    // `{ (a, b) -> ... }`: a parameter of its own, taken
+                    // apart before the body (3.1).
+                    let Some(pat) = p.children().find(|n| !crate::collect::is_type_node(n.kind())) else {
+                        ok = false;
+                        continue;
+                    };
+                    let ty = match p.children().find(|n| crate::collect::is_type_node(n.kind())) {
+                        Some(t) => self.cx.resolve_type(self.file, &t, self.self_adt),
+                        None => match want.as_ref().and_then(|(wp, _)| wp.get(i).copied().flatten()) {
+                            Some(t) => t,
+                            None if !ok => Ty::Error,
+                            None => {
+                                self.error_help(
+                                    pat.text_range(),
+                                    "the type of this parameter is not known here",
+                                    "pass the lambda where a function type is expected, or name the parameter with its type: `{ p: (Int, Int) -> p.0 }`",
+                                );
+                                ok = false;
+                                Ty::Error
+                            }
+                        },
+                    };
+                    let l = self.add_local(format!("__arg{i}"), ty, false, false);
+                    params.push(l);
+                    taken_apart.push((pat, ty, l));
                     continue;
                 };
                 let ty = match p.children().find(|n| crate::collect::is_type_node(n.kind())) {
@@ -1020,10 +1044,21 @@ impl<'a> BodyCk<'a> {
         let outer_ret = self.ret.replace(want_ret.unwrap_or(Ty::Error));
         let outer_loops = std::mem::take(&mut self.loops);
         self.lambdas.push(LambdaFrame { start, captures: Vec::new() });
+        let mut parts = Vec::new();
+        for (pat, ty, l) in std::mem::take(&mut taken_apart) {
+            // With an unknown type the names are still bound, as errors.
+            parts.extend(self.let_pattern(&pat, ty, l, false));
+        }
         let body = match want_ret {
             Some(Ty::Unit) => self.block(node, Expect::Discard),
             Some(r) => self.block(node, Expect::Ty(r)),
             None => self.block(node, Expect::Infer),
+        };
+        let body = if parts.is_empty() {
+            body
+        } else {
+            let bt = self.ty(body);
+            self.alloc(ExprKind::Block { stmts: parts, tail: Some(body) }, bt, range)
         };
         let frame = self.lambdas.pop().unwrap();
         self.loops = outer_loops;
@@ -4206,6 +4241,61 @@ impl<'a> BodyCk<'a> {
         self.item_value(found, &name, range, expect, false)
     }
 
+    /// A top-level function used as a value (3.6): the lambda that calls
+    /// it with its parameters, `{ a, b -> f(a, b) }`.
+    fn function_value(&mut self, f: FuncId, name: &str, range: TextRange) -> ExprId {
+        let def = &self.cx.hir.funcs[f.0 as usize];
+        if !def.generics.is_empty() {
+            self.error_help(
+                range,
+                format!("`{name}` is generic, so it is used as a value only through a lambda that says its types"),
+                format!("write `{{ x: Type -> {name}(x) }}`"),
+            );
+            return self.error_expr(range);
+        }
+        if let Some(p) = def.params.iter().find(|p| p.inout || p.lazy || p.variadic) {
+            let what = if p.inout {
+                "an `inout` parameter"
+            } else if p.lazy {
+                "a lazy parameter"
+            } else {
+                "a variadic parameter"
+            };
+            let pname = p.name.clone();
+            self.error_help(
+                range,
+                format!("`{name}` takes {what}, `{pname}`, which a function value cannot pass"),
+                format!("call it in a lambda: `{{ ... -> {name}(...) }}`"),
+            );
+            return self.error_expr(range);
+        }
+        let params: Vec<(String, Ty)> = def.params.iter().map(|p| (p.name.clone(), p.ty)).collect();
+        self.check_unsafe_call(f, range);
+        let ret = self.ret_of(f, range);
+        if ret == Ty::Error || params.iter().any(|(_, t)| *t == Ty::Error) {
+            return self.error_expr(range);
+        }
+        let start = self.body.locals.len() as u32;
+        self.scopes.push();
+        let locals: Vec<LocalId> = params.iter().map(|(n, t)| self.add_local(n.clone(), *t, false, false)).collect();
+        self.lambdas.push(LambdaFrame { start, captures: Vec::new() });
+        let args: Vec<(usize, ExprId)> = locals
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let t = self.body.locals[l.0 as usize].ty;
+                (i, self.alloc(ExprKind::Local(*l), t, range))
+            })
+            .collect();
+        let call = ExprKind::Call { func: f, receiver: None, args, defaults: Vec::new(), targs: Vec::new() };
+        let body = self.alloc(call, ret, range);
+        let frame = self.lambdas.pop().unwrap();
+        self.scopes.pop();
+        let ty = self.cx.hir.fn_(params.iter().map(|(_, t)| *t).collect(), ret);
+        let end = self.body.locals.len() as u32;
+        self.alloc(ExprKind::Lambda { params: locals, body, captures: frame.captures, locals: (start, end) }, ty, range)
+    }
+
     /// A top-level declaration used as a value; `qualified` when it was
     /// named through its package, which reported it if it is missing.
     fn item_value(
@@ -4231,8 +4321,7 @@ impl<'a> BodyCk<'a> {
                 if let Some(e) = self.c_callback(f, expect, range) {
                     return e;
                 }
-                self.not_yet(range, "a function used as a value");
-                self.error_expr(range)
+                self.function_value(f, &name, range)
             }
             Some(Item::Trait(_)) => {
                 self.error(range, format!("`{name}` is a trait"));

@@ -30,12 +30,12 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.15 The `dyn` type *(Locked as a feature)* | run/dyn.dovy, run/dyn_convert.dovy, run/dyn_methods.dovy, run/dyn_missing.dovy, run/dyn_operators.dovy, errors/dyn.dovy |
 | 2.16 Type tests and casts | run/cast_failure.dovy, run/type_tests.dovy, errors/type_tests.dovy |
 | 2.17 Type inference | none |
-| 3.1 Local bindings | run/lazy_let.dovy, run/tuples.dovy, errors/lazy_let.dovy, errors/tuples.dovy |
+| 3.1 Local bindings | run/function_values.dovy, run/lazy_let.dovy, run/tuples.dovy, errors/lazy_let.dovy, errors/tuples.dovy |
 | 3.2 Constants and top-level bindings | none |
 | 3.3 Functions | none |
 | 3.4 Parameters and arguments | run/params.dovy, run/value_semantics.dovy, errors/inout.dovy, errors/params.dovy |
 | 3.5 Overloading | none |
-| 3.6 Lambdas | none |
+| 3.6 Lambdas | run/function_values.dovy |
 | 3.7 Closures | none |
 | 3.8 Extension functions | run/extensions.dovy, errors/extensions.dovy |
 | 3.9 Program entry | run/main_args.dovy, run/main_status.dovy, errors/main.dovy |
@@ -316,4 +316,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.8 Tooling | none |
 | 30.9 What it builds on | none |
 
-113 of 309 sections named; 86 programs name no section.
+114 of 309 sections named; 87 programs name no section.

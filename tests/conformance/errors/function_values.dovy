@@ -1,0 +1,16 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A function value passes plain parameters only, and a lambda parameter
+// taken apart needs a known type that it fits.
+
+fun id<T>(x: T): T = x
+fun bump(x: inout Int) {
+    x += 1
+}
+fun main() {
+    let f = id
+    let g = bump
+    let h = { (a, b) -> a }
+    print([1].map { (a, b) -> a })
+}

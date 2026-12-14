@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Top-level functions as values (3.6) and patterns as lambda parameters
+// (3.6, 3.1).
+
+fun twice(x: Int): Int = x * 2
+fun add(a: Int, b: Int): Int = a + b
+fun greet(name: String) {
+    print("hi $name")
+}
+fun id<T>(x: T): T = x
+
+fun apply(f: (Int) -> Int, x: Int): Int = f(x)
+
+fun main() {
+    let f = twice
+    print(f(4))
+    print([1, 2, 3].map(twice))
+    print(apply(twice, 5))
+    print([1, 2, 3].fold(0, add))
+    ["a", "b"].forEach(greet)
+    let pairs = [(1, 2), (3, 4)]
+    print(pairs.map { (a, b) -> a + b })
+    let g = { (x, y): (Int, Int), z: Int -> x * y + z }
+    print(g((2, 3), 1))
+}
