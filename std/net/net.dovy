@@ -446,8 +446,17 @@ pub shared class UdpSocket(internal handle: Int, pub address: String) : Closeabl
         return Ok(Unit)
     }
 
-    // The next datagram, up to `max` bytes of it, waiting for one.
-    pub fun receive(max: Int = CHUNK): Result<Datagram, NetError> {
+    // The next datagram, up to `max` bytes of it, waiting for one: at most
+    // `within`, when given, after which it gives a `TimedOut` error and
+    // the socket stays open for the next call.
+    pub fun receive(max: Int = CHUNK, within: Duration? = null): Result<Datagram, NetError> {
+        if within != null {
+            return timeout(within) { receiveNext(max) } ?? Err(NetError(NetErrorKind.TimedOut, address))
+        }
+        return receiveNext(max)
+    }
+
+    fun receiveNext(max: Int): Result<Datagram, NetError> {
         let text = answer(RECEIVE_FROM, "$handle $max", "", address)?
         let line = text.__find("\n", 0)
         let sender = addressOf(text.__slice(0, line))
