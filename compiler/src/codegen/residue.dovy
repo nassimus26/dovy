@@ -234,6 +234,49 @@ fun field(node: String, key: String): String? {
     return rest.__slice(0, end).trim()
 }
 
+// A metadata string with LLVM's `\XX` escapes undone: a Windows path's
+// backslashes are written `\5C`.
+fun unescape(s: String): String {
+    if s.__find("\\", 0) < 0 {
+        return s
+    }
+    var out: List<u8> = []
+    var i = 0
+    while i < s.byteCount {
+        // LLVM 21 and later write a backslash as `\\`.
+        if s.__byte(i) == 92 and i + 1 < s.byteCount and s.__byte(i + 1) == 92 {
+            out.add(u8(92))
+            i += 2
+            continue
+        }
+        if s.__byte(i) == 92 and i + 2 < s.byteCount {
+            let pair = s.__slice(i + 1, i + 3)
+            let v = if hexPair(pair) { pair.toInt(16) } else { null }
+            if v != null {
+                out.add(u8(v))
+                i += 3
+                continue
+            }
+        }
+        out.add(u8(s.__byte(i)))
+        i += 1
+    }
+    return out.decodeUtf8() ?? s
+}
+
+// Two hex digits.
+fun hexPair(p: String): Bool {
+    var i = 0
+    while i < p.byteCount {
+        let b = p.__byte(i)
+        if not ((b >= 48 and b <= 57) or (b >= 65 and b <= 70) or (b >= 97 and b <= 102)) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
 // `!N` as a number.
 fun nodeId(s: String): Int? {
     if not s.startsWith("!") {
@@ -315,7 +358,7 @@ fun readDebugNodes(lines: List<String>): DebugNodes {
             let file = (if fileText != null then nodeId(fileText) else null) ?? 0
             d.subs[id] = DSub(name, symbol, file)
         } else if body.startsWith("!DIFile(") {
-            d.files[id] = field(body, "filename") ?? ""
+            d.files[id] = unescape(field(body, "filename") ?? "")
         }
     }
     // The profile summary: `!{!"DetailedSummary", !N}`, whose entries are

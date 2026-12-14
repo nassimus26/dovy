@@ -257,7 +257,7 @@ impl Toolchain {
     /// runtime needs.
     pub fn system_libs(&self) -> Vec<String> {
         if self.triple.ends_with("windows-gnu") {
-            ["-lws2_32", "-luserenv", "-lntdll", "-lbcrypt", "-lkernel32", "-ladvapi32", "-lsynchronization"]
+            ["-lws2_32", "-luserenv", "-lntdll", "-lbcrypt", "-lkernel32", "-ladvapi32", "-lsynchronization", "-lwinmm"]
                 .iter()
                 .map(|s| s.to_string())
                 .collect()
@@ -468,4 +468,23 @@ pub fn report() -> String {
         out.push_str(&format!("{name:<19} {status}\n"));
     }
     out
+}
+
+/// A command that runs `line` through the system's shell: `sh -c` or, on
+/// Windows, `cmd /C`, which takes the line as written (Rust's quoting of
+/// an argument would turn `"python" x.py` into `\"python\" x.py`).
+pub fn shell(line: &str) -> std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.arg("/C").raw_arg(line);
+        cmd
+    }
+    #[cfg(not(windows))]
+    {
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", line]);
+        cmd
+    }
 }

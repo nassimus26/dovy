@@ -11,7 +11,10 @@ on:
     paths: ['site/**', 'assets/logo/**', 'bench/results/**', 'deploy.sh', '.github/workflows/deploy-site.yml']
 permissions:
   contents: read
-concurrency: deploy-site
+# The newest push wins: a deploy still going for an older one is cancelled.
+concurrency:
+  group: deploy-site
+  cancel-in-progress: true
 jobs:
   deploy:
     runs-on: ubuntu-latest

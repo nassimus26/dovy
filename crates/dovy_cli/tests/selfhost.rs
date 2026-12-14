@@ -276,6 +276,12 @@ fn damaged(text: &str, numbers: &mut Numbers) -> String {
 
 #[test]
 fn the_dovy_parser_recovers_as_the_rust_parser_does() {
+    // The deepest damaged files take more stack than a test thread's
+    // 2 MiB in a debug build; `dovy` gives its parser the main thread's.
+    std::thread::Builder::new().stack_size(64 << 20).spawn(parser_recovers).unwrap().join().unwrap();
+}
+
+fn parser_recovers() {
     let dir = tempfile::tempdir().unwrap();
     let exe = dovyc(dir.path());
     let mut files = Vec::new();

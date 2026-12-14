@@ -11,7 +11,7 @@
 //! plugin (`dap_fibers.py`), and passes every other message through
 //! unchanged. Logical stacks are added here as the runtime grows them.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -33,25 +33,54 @@ pub fn run() -> Result<(), String> {
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot start {}: {e}", adapter.display()))?;
-    let mut to_adapter = child.stdin.take().unwrap();
-    let mut from_adapter = child.stdout.take().unwrap();
+    let to_adapter = child.stdin.take().unwrap();
+    let from_adapter = child.stdout.take().unwrap();
 
-    // Messages from lldb-dap go to the editor unchanged. Both directions
-    // write to the editor, so they share a lock on standard output.
+    // Messages from lldb-dap go to the editor unchanged, but for one
+    // thing. lldb-dap answers the first `threads` request after
+    // `configurationDone` with the threads it saw at launch, so that an
+    // editor can pause a running program; an editor that asks only once
+    // the program stops (as `dovy dap`'s tests do, and as some editors
+    // do) would see that stale list, without its carriers and parked
+    // fibers. When the program stops before the editor asked, the adapter
+    // asks first, and its answer is dropped. Both directions write to the
+    // editor, so they share a lock on standard output; both write to
+    // lldb-dap, so it is shared too.
     let out = std::sync::Arc::new(std::sync::Mutex::new(()));
     let out2 = out.clone();
+    let to_adapter = std::sync::Arc::new(std::sync::Mutex::new(Some(to_adapter)));
+    let to_adapter2 = to_adapter.clone();
+    let launch_threads = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let launch_threads2 = launch_threads.clone();
     let pump = std::thread::spawn(move || {
-        let mut buf = [0u8; 64 * 1024];
-        loop {
-            match from_adapter.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    let _guard = out2.lock().unwrap();
-                    let mut stdout = std::io::stdout().lock();
-                    if stdout.write_all(&buf[..n]).and_then(|()| stdout.flush()).is_err() {
-                        break;
+        let mut from_adapter = BufReader::new(from_adapter);
+        let mut own: Vec<i64> = Vec::new();
+        while let Ok(Some(body)) = read_message(&mut from_adapter) {
+            if let Ok(m) = serde_json::from_slice::<Value>(&body) {
+                if m["type"] == "response" && m["request_seq"].as_i64().is_some_and(|s| own.contains(&s)) {
+                    own.retain(|s| Some(*s) != m["request_seq"].as_i64());
+                    continue;
+                }
+                if m["type"] == "event"
+                    && m["event"] == "stopped"
+                    && launch_threads2.swap(false, std::sync::atomic::Ordering::SeqCst)
+                {
+                    let seq = OWN_SEQ + own.len() as i64;
+                    let request = json!({ "seq": seq, "type": "request", "command": "threads", "arguments": {} });
+                    if to_adapter2
+                        .lock()
+                        .unwrap()
+                        .as_mut()
+                        .is_some_and(|a| forward(a, &serde_json::to_vec(&request).unwrap()).is_ok())
+                    {
+                        own.push(seq);
                     }
                 }
+            }
+            let _guard = out2.lock().unwrap();
+            let mut stdout = std::io::stdout().lock();
+            if stdout.write_all(&frame(&body)).and_then(|()| stdout.flush()).is_err() {
+                break;
             }
         }
     });
@@ -61,26 +90,38 @@ pub fn run() -> Result<(), String> {
         let mut message: Value = match serde_json::from_slice(&body) {
             Ok(v) => v,
             Err(_) => {
-                forward(&mut to_adapter, &body)?;
+                forward(to_adapter.lock().unwrap().as_mut().unwrap(), &body)?;
                 continue;
             }
         };
+        if message["type"] == "request" {
+            match message["command"].as_str() {
+                Some("configurationDone") => launch_threads.store(true, std::sync::atomic::Ordering::SeqCst),
+                Some("threads") => launch_threads.store(false, std::sync::atomic::Ordering::SeqCst),
+                _ => {}
+            }
+        }
         if message["type"] == "request" && message["command"] == "launch" {
             if let Err(e) = prepare_launch(&mut message) {
                 let _guard = out.lock().unwrap();
                 reply_error(&message, &e)?;
                 continue;
             }
-            forward(&mut to_adapter, &serde_json::to_vec(&message).unwrap())?;
+            forward(to_adapter.lock().unwrap().as_mut().unwrap(), &serde_json::to_vec(&message).unwrap())?;
         } else {
-            forward(&mut to_adapter, &body)?;
+            forward(to_adapter.lock().unwrap().as_mut().unwrap(), &body)?;
         }
     }
-    drop(to_adapter);
+    // Closing lldb-dap's input ends it.
+    to_adapter.lock().unwrap().take();
     let _ = child.wait();
     let _ = pump.join();
     Ok(())
 }
+
+/// The sequence numbers of the adapter's own requests to lldb-dap, far
+/// above an editor's.
+const OWN_SEQ: i64 = 1 << 40;
 
 /// Read one message: `Content-Length` headers, a blank line, the body.
 pub(crate) fn read_message(input: &mut impl BufRead) -> Result<Option<Vec<u8>>, String> {

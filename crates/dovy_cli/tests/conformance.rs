@@ -18,7 +18,12 @@ fn dovy(dir: &Path, args: &[&str]) -> Output {
 /// Run `dovy`, with `input` as its standard input when given, and the
 /// program on `threads` carriers when given.
 fn dovy_with_input(dir: &Path, args: &[&str], input: Option<Vec<u8>>, env: &[(&str, &str)]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_dovy"));
+    execute(Path::new(env!("CARGO_BIN_EXE_dovy")), dir, args, input, env)
+}
+
+/// Run `exe` in `dir`, as [`dovy_with_input`] runs `dovy`.
+fn execute(exe: &Path, dir: &Path, args: &[&str], input: Option<Vec<u8>>, env: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(exe);
     command.envs(env.iter().copied());
     let mut child = command
         .args(args)
@@ -152,7 +157,13 @@ fn run_suite(mode: Mode) {
     let mixed_tmp = mixed_tmp.to_string_lossy().into_owned();
     let mixed: [(&str, &str); 2] = [("DOVY_MIXED", "deps"), ("TMPDIR", &mixed_tmp)];
     let env: &[(&str, &str)] = if mode == Mode::Mixed { &mixed } else { &[] };
-    let dir = suite().join("run");
+    // Without `..` in it: a program's failures name its file relative to
+    // the directory it was built in.
+    let dir = suite().join("run").canonicalize().expect("the suite's directory");
+    // Windows gives a canonical path as `\\?\C:\...`, which `dovy` does not need.
+    let dir = PathBuf::from(dir.to_string_lossy().trim_start_matches(r"\\?\").to_string());
+    let work_dir = tempfile::tempdir().expect("a temporary directory");
+    let work = work_dir.path().to_path_buf();
     let mut failures = Vec::new();
     let all = programs(&dir);
     let label = match mode {
@@ -177,21 +188,37 @@ fn run_suite(mode: Mode) {
         let input = std::fs::read(program.with_extension("in")).ok();
         // `name.args`: the program's command line, one argument a line.
         let extra = std::fs::read_to_string(program.with_extension("args")).unwrap_or_default();
-        let mut args = vec!["run", name];
+        // Built once, as `dovy run` builds it, and run twice: `dovy run`
+        // would build it again for the second run, which doubled the
+        // suite's time. The build goes to a directory of this mode's.
+        let exe = work.join(format!("{}{}", name.trim_end_matches(".dovy"), std::env::consts::EXE_SUFFIX));
+        let mut build =
+            vec!["build".to_string(), program.display().to_string(), "-o".into(), exe.display().to_string()];
         if release {
-            args.push("--release");
+            build.push("--release".into());
         }
-        if !extra.is_empty() {
-            args.push("--");
-            args.extend(extra.lines());
-        }
-        let out = dovy_with_input(&dir, &args, input.clone(), env);
+        let build: Vec<&str> = build.iter().map(String::as_str).collect();
+        let built = dovy_with_input(&dir, &build, None, env);
+        // What `dovy run` would show of the build: its warnings, not the
+        // line naming the executable.
+        let build_err: String =
+            text(&built.stderr).lines().filter(|l| !l.starts_with("Built ")).map(|l| format!("{l}\n")).collect();
+        let args: Vec<&str> = extra.lines().collect();
+        // `dovy run` runs programs in the `dev` profile (24.3).
+        let run_env = [("DOVY_PROFILE", "dev")];
+        let linked = built.status.success();
+        let out = if linked {
+            let mut out = execute(&exe, &dir, &args, input.clone(), &run_env);
+            out.stderr = [build_err.as_bytes(), &out.stderr].concat();
+            out
+        } else {
+            built
+        };
         let fail_file = program.with_extension("fail");
         // On a single carrier too: fibers that never park must still let
-        // the others run, through preemption (chapter 11.1). In this loop,
-        // since `dovy run` builds every program at the same place.
-        if !bless() {
-            let one = dovy_with_input(&dir, &args, input, &[env, &[("DOVY_THREADS", "1")]].concat());
+        // the others run, through preemption (chapter 11.1).
+        if !bless() && linked {
+            let one = execute(&exe, &dir, &args, input, &[("DOVY_PROFILE", "dev"), ("DOVY_THREADS", "1")]);
             if one.status.code() != out.status.code() || one.stdout != out.stdout {
                 failures.push(format!(
                     "{name}: on one carrier, exited with {:?} and printed\n{}{}",

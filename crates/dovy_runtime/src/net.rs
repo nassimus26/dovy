@@ -262,7 +262,7 @@ mod imp {
     #[cfg(windows)]
     pub(crate) mod os {
         use core::ffi::{c_char, c_int, c_void};
-        use core::sync::atomic::{AtomicBool, Ordering};
+        use core::sync::atomic::{AtomicU8, Ordering};
 
         /// A socket: a handle.
         pub type Sock = usize;
@@ -366,14 +366,25 @@ mod imp {
             pub const EBADF: i32 = 10038;
         }
 
-        static STARTED: AtomicBool = AtomicBool::new(false);
+        /// 0 before Winsock starts, 1 while one thread starts it, 2 after.
+        static STARTED: AtomicU8 = AtomicU8::new(0);
 
-        /// Start Winsock, once.
+        /// Start Winsock, once; a thread that comes while another starts
+        /// it waits until it has, so that no socket call sees
+        /// `WSANOTINITIALISED`.
         pub fn startup() {
-            if !STARTED.swap(true, Ordering::AcqRel) {
-                let mut data = [0u8; 512];
-                // SAFETY: `data` has room for `WSADATA`.
-                unsafe { WSAStartup(0x0202, data.as_mut_ptr()) };
+            match STARTED.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => {
+                    let mut data = [0u8; 512];
+                    // SAFETY: `data` has room for `WSADATA`.
+                    unsafe { WSAStartup(0x0202, data.as_mut_ptr()) };
+                    STARTED.store(2, Ordering::Release);
+                }
+                Err(_) => {
+                    while STARTED.load(Ordering::Acquire) != 2 {
+                        core::hint::spin_loop();
+                    }
+                }
             }
         }
 
