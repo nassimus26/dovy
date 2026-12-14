@@ -1,14 +1,27 @@
 # Getting started
 
-This guide shows how to build the `dovy` tool from source, create a project, and build, run, test and debug a program. It describes what the compiler on `main` does **today**; the [implementation status](../spec/roadmap.md#implementation-status) tracks the rest of the [specification](../SPEC.md). To learn the language itself, follow the [tutorials](../tutorials/README.md).
+This guide shows how to install the `dovy` tool, or build it from source, create a project, and build, run, test and debug a program. It describes what the compiler on `main` does **today**; the [implementation status](../spec/roadmap.md#implementation-status) tracks the rest of the [specification](../SPEC.md). To learn the language itself, follow the [tutorials](../tutorials/README.md).
 
-## 1. Build the tool
+## 1. Install the tool
 
-There are no prebuilt releases yet, so `dovy` is built from this repository.
+**From a package manager** (pre-1.0 releases, built from a tag of this repository):
+
+| System | Command |
+|---|---|
+| macOS (Homebrew) | `brew install nassimus26/dovy/dovy` |
+| macOS, Linux (script) | `curl -fsSL https://dovy.cc/install.sh \| sh` |
+| Debian, Ubuntu (apt) | `curl -fsSL https://dovy.cc/apt.sh \| sudo sh` then `sudo apt install dovy` |
+| Fedora, RHEL (dnf) | `sudo curl -fsSLo /etc/yum.repos.d/dovy.repo https://nassimus26.github.io/dovy-packages/rpm/dovy.repo` then `sudo dnf install dovy` |
+| Windows (PowerShell) | `irm https://dovy.cc/install.ps1 \| iex` |
+| Windows (Scoop) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` |
+
+Homebrew also works on Linux. What each way supports, and direct downloads, are on the [download page](24-tools-and-plugins.md#install-the-dovy-command). `dovy` carries the standard library and the runtime; it needs the platform's linker, below, to produce executables. A release lags `main`; to follow `main`, build from source.
+
+**From source:**
 
 **You need:**
 
-- Rust 1.97 or newer (`rustup update stable`).
+- Rust 1.97 or newer (`rustup update stable`), when building from source.
 - The platform's linker, which `dovy` calls to produce executables:
   - **macOS**: the Xcode command line tools (`xcode-select --install`).
   - **Linux**: a C toolchain (`cc`), for example `sudo apt install build-essential`.

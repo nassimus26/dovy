@@ -1,0 +1,29 @@
+error: `secret` is private to `Account`
+  --> class_patterns.dovy:14:20
+   |
+14 |     let Account(i, s) = a
+   |                    ^
+   |
+help: mark it `pub` or `internal` to use it outside `Account`
+error: `Account` has 2 fields, and this pattern gives 1
+  --> class_patterns.dovy:15:9
+   |
+15 |     let Account(id) = a
+   |         ^^^^^^^^^^^
+   |
+help: match the fields you need by name, as in `Account(id = x)`, or use `_` for the others
+error: `Counter` has 0 fields, and this pattern gives 1
+  --> class_patterns.dovy:16:9
+   |
+16 |     let Counter(k) = Counter()
+   |         ^^^^^^^^^^
+   |
+help: use `_` for the fields you do not need
+error: `match` does not handle every case: `Account(0, _)` is missing
+  --> class_patterns.dovy:17:11
+   |
+17 |     match a {
+   |           ^
+   |
+help: add an arm for it, or end with `else -> ...`
+error: could not compile `class_patterns`: 4 errors

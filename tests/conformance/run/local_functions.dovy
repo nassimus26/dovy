@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Local functions (3.7): a `let` of a lambda with written types, which
+// captures the enclosing scope.
+
+fun main() {
+    let base = 10
+    var calls = 0
+    fun shifted(x: Int): Int {
+        calls += 1
+        return x + base
+    }
+    fun show(label: String, v: Int) {
+        print("$label: $v")
+    }
+    fun half(x: f64) = x / 2.0
+    show("shifted", shifted(5))
+    print([1, 2, 3].map(shifted))
+    print(calls)
+    print(half(3.0))
+    fun firstEven(xs: List<Int>): Int? {
+        for x in xs {
+            if x % 2 == 0 {
+                return x
+            }
+        }
+        return null
+    }
+    print(firstEven([3, 5, 8, 9]))
+    print(firstEven([1]) ?? -1)
+    if base > 5 {
+        fun twice(s: String): String = s + s
+        print(twice("ab"))
+    }
+}

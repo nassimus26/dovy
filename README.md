@@ -39,17 +39,32 @@ Because today a team has to choose which half of a good language it wants.
 
 ## Quick start
 
-There are no prebuilt releases yet. With Rust 1.97 or newer and your platform's C toolchain ([details](docs/01-getting-started.md#1-build-the-tool)):
+Install `dovy` for your system (pre-1.0 releases):
+
+| System | Command |
+|---|---|
+| macOS (Homebrew) | `brew install nassimus26/dovy/dovy` |
+| macOS, Linux (script) | `curl -fsSL https://dovy.cc/install.sh \| sh` |
+| Debian, Ubuntu (apt) | `curl -fsSL https://dovy.cc/apt.sh \| sudo sh` then `sudo apt install dovy` |
+| Fedora, RHEL (dnf) | `sudo curl -fsSLo /etc/yum.repos.d/dovy.repo https://nassimus26.github.io/dovy-packages/rpm/dovy.repo` then `sudo dnf install dovy` |
+| Windows (PowerShell) | `irm https://dovy.cc/install.ps1 \| iex` |
+| Windows (Scoop) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` |
+
+Homebrew also works on Linux. Each way, its requirements and direct downloads are on the [download page](docs/24-tools-and-plugins.md#install-the-dovy-command). `dovy` carries the standard library and the runtime, and links programs with your platform's C toolchain. Then:
 
 ```bash
-git clone https://github.com/nassimus26/dovy.git
-cd dovy && cargo build && export PATH="$PWD/target/debug:$PATH"
-
 dovy new hello && cd hello
 dovy run                      # Hello, Dovy
 ```
 
-`cargo build` builds the language alone; the database, the UI and the other modules are built only when asked for ([Building by module](docs/03-building-by-module.md)). `dovy run file.dovy` also works on a single file. This program compiles and runs today:
+To build it from source instead, with Rust 1.97 or newer ([details](docs/01-getting-started.md#1-install-the-tool)):
+
+```bash
+git clone https://github.com/nassimus26/dovy.git
+cd dovy && cargo build && export PATH="$PWD/target/debug:$PATH"
+```
+
+From source, `cargo build` builds the language alone; the database, the UI and the other modules are built only when asked for ([Building by module](docs/03-building-by-module.md)). `dovy run file.dovy` also works on a single file. This program compiles and runs today:
 
 ```kotlin dovy
 enum Shape {
@@ -285,7 +300,7 @@ Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hour
 | 0. Foundation | Done | ✅ 100% | Native "hello world" on macOS, Linux and Windows |
 | 1. Core language | Done | ✅ 100% | The whole language compiles and runs natively, with a debugger |
 | 2. Services | 3 to 5 days | 🔄 96% | A real web service in one binary at its performance targets, with release builds, SIMD and conveniences |
-| 3. A Dovy compiler written in Dovy | 3 to 5 weeks | 🔄 76% | The compiler rewritten in Dovy in place of today's Rust one: it compiles itself, passes the whole conformance suite and builds programs faster than the Rust-written compiler |
+| 3. A Dovy compiler written in Dovy | 3 to 5 weeks | 🔄 80% | The compiler rewritten in Dovy in place of today's Rust one: it compiles itself, passes the whole conformance suite and builds programs faster than the Rust-written compiler |
 | 4. Tools and plugins | 1 to 2 days | 🔄 97% | The language server and the IDE plugins for Android Studio, IntelliJ IDEA and VS Code |
 | 5. Database proof of concept: Dovy-DB | 2 to 3 weeks | 🔄 98% | A multi-model transactional database written in Dovy, with row and column tables, isolation levels, row and table locks and deadlock detection, on one node and on a cluster |
 | 6. Distributed cache and message broker: Dovy-Cache and Dovy-Stream | 1.5 to 2.5 weeks, after Phase 3 | ⬜ 0% | A distributed cache compatible with Redis clients and a message broker compatible with Kafka clients, written in Dovy on the database's cluster runtime, rebalancing when a node joins or is lost, benchmarked against Redis and Kafka |

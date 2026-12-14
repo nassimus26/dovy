@@ -1,0 +1,12 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: dovy
+Upstream-Contact: https://github.com/nassimus26/dovy/issues
+Source: https://github.com/nassimus26/dovy
+
+Files: *
+Copyright: 2026 Nassim MOUALEK
+License: MIT or Apache-2.0
+ The dovy command (version @VERSION@) is dual-licensed under the MIT licence
+ and the Apache License 2.0. Their texts are in
+ /usr/share/doc/dovy/LICENSE-MIT and /usr/share/doc/dovy/LICENSE-APACHE,
+ and the notices of the code it includes in /usr/share/doc/dovy/NOTICE.

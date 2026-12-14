@@ -4008,6 +4008,14 @@ unsafe fun __f64Acosh(x: f64): f64
 unsafe fun __f64Atanh(x: f64): f64
 @Foreign("cbrt")
 unsafe fun __f64Cbrt(x: f64): f64
+@Foreign("tgamma")
+unsafe fun __f64Gamma(x: f64): f64
+@Foreign("lgamma")
+unsafe fun __f64LnGamma(x: f64): f64
+@Foreign("erf")
+unsafe fun __f64Erf(x: f64): f64
+@Foreign("erfc")
+unsafe fun __f64Erfc(x: f64): f64
 @Foreign("floor")
 unsafe fun __f64Floor(x: f64): f64
 @Foreign("ceil")
@@ -4064,6 +4072,14 @@ unsafe fun __f32Acosh(x: f32): f32
 unsafe fun __f32Atanh(x: f32): f32
 @Foreign("cbrtf")
 unsafe fun __f32Cbrt(x: f32): f32
+@Foreign("tgammaf")
+unsafe fun __f32Gamma(x: f32): f32
+@Foreign("lgammaf")
+unsafe fun __f32LnGamma(x: f32): f32
+@Foreign("erff")
+unsafe fun __f32Erf(x: f32): f32
+@Foreign("erfcf")
+unsafe fun __f32Erfc(x: f32): f32
 @Foreign("floorf")
 unsafe fun __f32Floor(x: f32): f32
 @Foreign("ceilf")
@@ -4141,6 +4157,20 @@ extend f64 {
 
     /// The cube root, negative for a negative number.
     pub fun cbrt(): f64 = unsafe { __f64Cbrt(self) }
+
+    /// The gamma function: `(n - 1)!` at a whole number `n`; infinite at 0
+    /// and NaN at a negative whole number.
+    pub fun gamma(): f64 = unsafe { __f64Gamma(self) }
+
+    /// The natural logarithm of the absolute value of the gamma function,
+    /// finite where `gamma()` overflows.
+    pub fun lnGamma(): f64 = unsafe { __f64LnGamma(self) }
+
+    /// The error function, from -1 to 1.
+    pub fun erf(): f64 = unsafe { __f64Erf(self) }
+
+    /// The complementary error function, `1 - erf()`, exact for large values.
+    pub fun erfc(): f64 = unsafe { __f64Erfc(self) }
 
     /// The largest integer not above it, as a float.
     pub fun floor(): f64 = unsafe { __f64Floor(self) }
@@ -4237,6 +4267,20 @@ extend f32 {
     /// The cube root, negative for a negative number.
     pub fun cbrt(): f32 = unsafe { __f32Cbrt(self) }
 
+    /// The gamma function: `(n - 1)!` at a whole number `n`; infinite at 0
+    /// and NaN at a negative whole number.
+    pub fun gamma(): f32 = unsafe { __f32Gamma(self) }
+
+    /// The natural logarithm of the absolute value of the gamma function,
+    /// finite where `gamma()` overflows.
+    pub fun lnGamma(): f32 = unsafe { __f32LnGamma(self) }
+
+    /// The error function, from -1 to 1.
+    pub fun erf(): f32 = unsafe { __f32Erf(self) }
+
+    /// The complementary error function, `1 - erf()`, exact for large values.
+    pub fun erfc(): f32 = unsafe { __f32Erfc(self) }
+
     /// The largest integer not above it, as a float.
     pub fun floor(): f32 = unsafe { __f32Floor(self) }
 
@@ -4269,6 +4313,164 @@ extend f32 {
 
     /// Whether it is neither infinite nor NaN.
     pub get isFinite: Bool = self - self == f32(0.0)
+}
+
+// The same functions on `f16`, computed in `f32` and rounded once to `f16`.
+extend f16 {
+    pub fun exp(): f16 = f16(f32(self).exp())
+
+    pub fun exp2(): f16 = f16(f32(self).exp2())
+
+    pub fun expm1(): f16 = f16(f32(self).expm1())
+
+    pub fun log(): f16 = f16(f32(self).log())
+
+    pub fun log2(): f16 = f16(f32(self).log2())
+
+    pub fun log10(): f16 = f16(f32(self).log10())
+
+    pub fun log1p(): f16 = f16(f32(self).log1p())
+
+    pub fun sin(): f16 = f16(f32(self).sin())
+
+    pub fun cos(): f16 = f16(f32(self).cos())
+
+    pub fun tan(): f16 = f16(f32(self).tan())
+
+    pub fun asin(): f16 = f16(f32(self).asin())
+
+    pub fun acos(): f16 = f16(f32(self).acos())
+
+    pub fun atan(): f16 = f16(f32(self).atan())
+
+    pub fun sinh(): f16 = f16(f32(self).sinh())
+
+    pub fun cosh(): f16 = f16(f32(self).cosh())
+
+    pub fun tanh(): f16 = f16(f32(self).tanh())
+
+    pub fun asinh(): f16 = f16(f32(self).asinh())
+
+    pub fun acosh(): f16 = f16(f32(self).acosh())
+
+    pub fun atanh(): f16 = f16(f32(self).atanh())
+
+    pub fun cbrt(): f16 = f16(f32(self).cbrt())
+
+    /// The gamma function: `(n - 1)!` at a whole number `n`; infinite at 0
+    /// and NaN at a negative whole number.
+    pub fun gamma(): f16 = f16(f32(self).gamma())
+
+    /// The natural logarithm of the absolute value of the gamma function,
+    /// finite where `gamma()` overflows.
+    pub fun lnGamma(): f16 = f16(f32(self).lnGamma())
+
+    /// The error function, from -1 to 1.
+    pub fun erf(): f16 = f16(f32(self).erf())
+
+    /// The complementary error function, `1 - erf()`, exact for large values.
+    pub fun erfc(): f16 = f16(f32(self).erfc())
+
+    pub fun floor(): f16 = f16(f32(self).floor())
+
+    pub fun ceil(): f16 = f16(f32(self).ceil())
+
+    pub fun round(): f16 = f16(f32(self).round())
+
+    pub fun trunc(): f16 = f16(f32(self).trunc())
+
+    pub fun abs(): f16 = f16(f32(self).abs())
+
+    pub fun pow(exponent: f16): f16 = f16(f32(self).pow(f32(exponent)))
+
+    pub fun atan2(x: f16): f16 = f16(f32(self).atan2(f32(x)))
+
+    pub fun hypot(other: f16): f16 = f16(f32(self).hypot(f32(other)))
+
+    pub get isNaN: Bool = self != self
+
+    pub get isInfinite: Bool = f32(self).isInfinite
+
+    pub get isFinite: Bool = f32(self).isFinite
+}
+
+// The same functions on `bf16`, computed in `f32` and rounded once to `bf16`.
+extend bf16 {
+    pub fun exp(): bf16 = bf16(f32(self).exp())
+
+    pub fun exp2(): bf16 = bf16(f32(self).exp2())
+
+    pub fun expm1(): bf16 = bf16(f32(self).expm1())
+
+    pub fun log(): bf16 = bf16(f32(self).log())
+
+    pub fun log2(): bf16 = bf16(f32(self).log2())
+
+    pub fun log10(): bf16 = bf16(f32(self).log10())
+
+    pub fun log1p(): bf16 = bf16(f32(self).log1p())
+
+    pub fun sin(): bf16 = bf16(f32(self).sin())
+
+    pub fun cos(): bf16 = bf16(f32(self).cos())
+
+    pub fun tan(): bf16 = bf16(f32(self).tan())
+
+    pub fun asin(): bf16 = bf16(f32(self).asin())
+
+    pub fun acos(): bf16 = bf16(f32(self).acos())
+
+    pub fun atan(): bf16 = bf16(f32(self).atan())
+
+    pub fun sinh(): bf16 = bf16(f32(self).sinh())
+
+    pub fun cosh(): bf16 = bf16(f32(self).cosh())
+
+    pub fun tanh(): bf16 = bf16(f32(self).tanh())
+
+    pub fun asinh(): bf16 = bf16(f32(self).asinh())
+
+    pub fun acosh(): bf16 = bf16(f32(self).acosh())
+
+    pub fun atanh(): bf16 = bf16(f32(self).atanh())
+
+    pub fun cbrt(): bf16 = bf16(f32(self).cbrt())
+
+    /// The gamma function: `(n - 1)!` at a whole number `n`; infinite at 0
+    /// and NaN at a negative whole number.
+    pub fun gamma(): bf16 = bf16(f32(self).gamma())
+
+    /// The natural logarithm of the absolute value of the gamma function,
+    /// finite where `gamma()` overflows.
+    pub fun lnGamma(): bf16 = bf16(f32(self).lnGamma())
+
+    /// The error function, from -1 to 1.
+    pub fun erf(): bf16 = bf16(f32(self).erf())
+
+    /// The complementary error function, `1 - erf()`, exact for large values.
+    pub fun erfc(): bf16 = bf16(f32(self).erfc())
+
+    pub fun floor(): bf16 = bf16(f32(self).floor())
+
+    pub fun ceil(): bf16 = bf16(f32(self).ceil())
+
+    pub fun round(): bf16 = bf16(f32(self).round())
+
+    pub fun trunc(): bf16 = bf16(f32(self).trunc())
+
+    pub fun abs(): bf16 = bf16(f32(self).abs())
+
+    pub fun pow(exponent: bf16): bf16 = bf16(f32(self).pow(f32(exponent)))
+
+    pub fun atan2(x: bf16): bf16 = bf16(f32(self).atan2(f32(x)))
+
+    pub fun hypot(other: bf16): bf16 = bf16(f32(self).hypot(f32(other)))
+
+    pub get isNaN: Bool = self != self
+
+    pub get isInfinite: Bool = f32(self).isInfinite
+
+    pub get isFinite: Bool = f32(self).isFinite
 }
 
 // Built-in annotations (chapter 13.2). The compiler gives them their

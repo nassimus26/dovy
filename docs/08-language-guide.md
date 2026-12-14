@@ -24,8 +24,29 @@ Ada visited 2 times, ratio true, 9000000000, 100
 3 bytes, upper ADA
 ```
 
+- A `let` may get its value later, once on each path, when that is clearer than a nested expression. The compiler checks that it is assigned before every read and never twice.
+
+```kotlin dovy
+fun main() {
+    let score = 72
+    let grade: String
+    if score >= 90 {
+        grade = "A"
+    } else if score >= 60 {
+        grade = "B"
+    } else {
+        grade = "C"
+    }
+    print(grade)
+}
+```
+
+```text
+B
+```
+
 - Integers are `Int` (64 bits), `i8` to `i64`, `u8` to `u64`; floats are `f64`, `f32`, `f16` and `bf16`.
-- Floats have the usual functions as methods, with no import: `x.sqrt()`, `x.exp()`, `x.log()`, `x.sin()`, `y.atan2(x)`, `x.floor()`, `x.round()`, `x ** y` and the others of the C math library; `math` gives `PI`, `TAU` and `E`.
+- Floats have the usual functions as methods, with no import: `x.sqrt()`, `x.exp()`, `x.log()`, `x.sin()`, `y.atan2(x)`, `x.floor()`, `x.round()`, `x.gamma()`, `x.erf()`, `x ** y` and the others of the C math library; `math` gives `PI`, `TAU`, `E` and the aliases `π` and `τ`.
 
 ```kotlin dovy
 import math.{PI}
@@ -154,6 +175,12 @@ fun main() {
     same.bump()
     print(c.count)
     print(area(Shape.Rect(2.0, 3.0)) + area(Shape.Circle(1.0)))
+    let Counter(n) = c
+    print(match a {
+        Point(0, y) -> "on the y axis at $y"
+        Point(x, _) -> "at x = $x"
+    })
+    print(n)
 }
 ```
 
@@ -161,9 +188,21 @@ fun main() {
 true
 1
 9
+at x = 1
+1
 ```
 
-Fields are private unless marked `pub`; `internal` makes a member visible to its whole package. Classes can be `open` and extended, override members and call `super`.
+Patterns take values and classes apart by their fields: `Point(x, _)`, and `Counter(n)` reads the fields a class declares in its header.
+
+Fields are private unless marked `pub`; `internal` makes a member visible to its whole package. Classes can be `open` and extended, override members and call `super`. A subclass's fields and `init` read the fields it inherits by name, once the parent part has run (a `private` field of the parent stays hidden):
+
+```dovy
+open class Shape(pub sides: Int)
+
+class Square(pub length: Int) : Shape(4) {
+    pub let perimeter = sides * length
+}
+```
 
 ## Nullable types and errors
 
@@ -255,7 +294,7 @@ a shape of area 3
 
 ## Closures and collections
 
-Lambdas are written in braces, and a lambda that is the last argument goes after the call. `it` names a single parameter.
+Lambdas are written in braces, and a lambda that is the last argument goes after the call. `it` names a single parameter, a parameter can take a tuple apart (`{ (name, n) -> ... }`), a function's name alone is a function value (`prices.map(double)`, `names.forEach(print)`, `counts.map(f64)`), and a `fun` declared inside a body is a local function that sees the bindings around it.
 
 ```kotlin dovy
 fun main() {
@@ -272,7 +311,15 @@ fun main() {
     seen.add("a")
     seen.add("a")
     print(seen.count)
+    print("${8 in prices} ${"kiwis" in stock} ${"b" not in seen} ${"pp" in "apples"}")
+    print(prices.map(double))
+    print([("tea", 2), ("cake", 3)].map { (item, n) -> "$n $item" })
+    let rate = 3
+    fun scaled(p: Int): Int = p * rate
+    print(prices.map(scaled))
 }
+
+fun double(x: Int): Int = x * 2
 ```
 
 ```text
@@ -281,9 +328,13 @@ apples: 3
 pears: 0
 0
 1
+true false true true
+[24, 10, 60, 16]
+[2 tea, 3 cake]
+[36, 15, 90, 24]
 ```
 
-`List`, `Map` (in insertion order) and `Set` are values: copying one is cheap, and a change makes a private copy only when it is shared. The [collections guide](04-collections.md) lists the others.
+`x in c` asks a list, set, map (by key), string or range whether it holds `x`. `List`, `Map` (in insertion order) and `Set` are values: copying one is cheap, and a change makes a private copy only when it is shared. The [collections guide](04-collections.md) lists the others.
 
 ## Tuples, extensions and operators
 

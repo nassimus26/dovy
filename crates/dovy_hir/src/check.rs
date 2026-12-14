@@ -4,6 +4,7 @@
 //! The second pass: each function body, checked on its own against the
 //! signatures the first pass collected.
 
+mod assigned;
 mod dynamic;
 mod infer;
 mod lanes;
@@ -574,6 +575,8 @@ struct BodyCk<'a> {
     arg_modes: Vec<(bool, bool)>,
     /// The `lazy` parameters of the function: a read runs `Lazy.get`.
     lazy_locals: Vec<LocalId>,
+    /// The `let`s declared without a value, with their written types.
+    deferred: Vec<(LocalId, Ty)>,
     loops: Vec<Loop>,
     /// The label of the loop about to be pushed.
     loop_label: Option<String>,
@@ -676,6 +679,7 @@ impl<'a> BodyCk<'a> {
             c_varargs: false,
             arg_modes: Vec::new(),
             lazy_locals: Vec::new(),
+            deferred: Vec::new(),
             loops: Vec::new(),
             loop_label: None,
             own_iterator: false,
@@ -755,6 +759,9 @@ impl<'a> BodyCk<'a> {
                 ck.finish_inferred(root);
                 ck.body.root = Some(root);
             }
+        }
+        if !ck.deferred.is_empty() {
+            assigned::check(&mut ck);
         }
         for (l, range) in std::mem::take(&mut ck.inout_roots) {
             let local = &ck.body.locals[l.0 as usize];
@@ -959,6 +966,7 @@ impl<'a> BodyCk<'a> {
             .map(|ps| ps.children().filter(|n| n.kind() == LAMBDA_PARAM).collect())
             .unwrap_or_default();
         let mut params = Vec::new();
+        let mut taken_apart: Vec<(SyntaxNode, Ty, LocalId)> = Vec::new();
         let mut ok = true;
         if written.is_empty() && want.as_ref().is_some_and(|(p, _)| p.len() == 1) {
             let Some(ty) = want.as_ref().unwrap().0[0] else {
@@ -990,8 +998,31 @@ impl<'a> BodyCk<'a> {
             }
             for (i, p) in written.iter().enumerate() {
                 let Some(name) = p.children().find(|n| n.kind() == BIND_PAT).and_then(|b| name_of(&b)) else {
-                    self.not_yet(p.text_range(), "a pattern as a lambda parameter");
-                    ok = false;
+                    // `{ (a, b) -> ... }`: a parameter of its own, taken
+                    // apart before the body (3.1).
+                    let Some(pat) = p.children().find(|n| !crate::collect::is_type_node(n.kind())) else {
+                        ok = false;
+                        continue;
+                    };
+                    let ty = match p.children().find(|n| crate::collect::is_type_node(n.kind())) {
+                        Some(t) => self.cx.resolve_type(self.file, &t, self.self_adt),
+                        None => match want.as_ref().and_then(|(wp, _)| wp.get(i).copied().flatten()) {
+                            Some(t) => t,
+                            None if !ok => Ty::Error,
+                            None => {
+                                self.error_help(
+                                    pat.text_range(),
+                                    "the type of this parameter is not known here",
+                                    "pass the lambda where a function type is expected, or name the parameter with its type: `{ p: (Int, Int) -> p.0 }`",
+                                );
+                                ok = false;
+                                Ty::Error
+                            }
+                        },
+                    };
+                    let l = self.add_local(format!("__arg{i}"), ty, false, false);
+                    params.push(l);
+                    taken_apart.push((pat, ty, l));
                     continue;
                 };
                 let ty = match p.children().find(|n| crate::collect::is_type_node(n.kind())) {
@@ -1020,10 +1051,21 @@ impl<'a> BodyCk<'a> {
         let outer_ret = self.ret.replace(want_ret.unwrap_or(Ty::Error));
         let outer_loops = std::mem::take(&mut self.loops);
         self.lambdas.push(LambdaFrame { start, captures: Vec::new() });
+        let mut parts = Vec::new();
+        for (pat, ty, l) in std::mem::take(&mut taken_apart) {
+            // With an unknown type the names are still bound, as errors.
+            parts.extend(self.let_pattern(&pat, ty, l, false));
+        }
         let body = match want_ret {
             Some(Ty::Unit) => self.block(node, Expect::Discard),
             Some(r) => self.block(node, Expect::Ty(r)),
             None => self.block(node, Expect::Infer),
+        };
+        let body = if parts.is_empty() {
+            body
+        } else {
+            let bt = self.ty(body);
+            self.alloc(ExprKind::Block { stmts: parts, tail: Some(body) }, bt, range)
         };
         let frame = self.lambdas.pop().unwrap();
         self.loops = outer_loops;
@@ -2096,7 +2138,15 @@ impl<'a> BodyCk<'a> {
             let ty = self.field_ty(adt, i);
             let base = self.alloc(ExprKind::Local(tmp), sty, at);
             let value = self.alloc(ExprKind::Field { base, index: i }, ty, at);
-            let l = self.add_local("<inherited>".into(), ty, false, false);
+            // The subclass's fields and `init` read an inherited field by
+            // its name, unless the superclass keeps it private or a header
+            // parameter has the name.
+            let field = &self.cx.hir.adts[adt.0 as usize].fields[i];
+            let (name, mutable) = (field.name.clone(), field.mutable);
+            let private = matches!(self.cx.member_vis[adt.0 as usize].get(&name), Some(Vis::Private));
+            let named = !private && self.lookup_local(&name).is_none();
+            let shown = if named { name } else { "<inherited>".into() };
+            let l = self.add_local(shown, ty, named && mutable, false);
             stmts.push(Stmt::Let { local: l, init: Some(value) });
             out.push(l);
         }
@@ -2226,16 +2276,160 @@ impl<'a> BodyCk<'a> {
                 }
                 Some(Stmt::Expr(self.explained_assert(cond, &text, node.text_range())))
             }
-            FUN_DECL => {
-                self.not_yet(node.text_range(), "a local function");
-                None
-            }
+            FUN_DECL => self.local_function(node),
             USE_STMT => self.use_stmt(node),
             _ => {
                 self.not_yet(node.text_range(), "this statement");
                 None
             }
         }
+    }
+
+    /// `fun name(p: T): R { ... }` in a body: a `let` of a lambda with the
+    /// written types, in scope from the next statement on (3.7).
+    fn local_function(&mut self, node: &SyntaxNode) -> Option<Stmt> {
+        let (name, nrange) = name_of(node)?;
+        let lambda = self.local_lambda(node, &name, nrange);
+        if self.scopes.in_last(&name) {
+            self.error_help(nrange, format!("`{name}` is already declared in this block"), "give it another name");
+        }
+        // After an error the name is still bound, so its uses are not
+        // reported again.
+        let ty = lambda.map_or(Ty::Error, |l| self.ty(l));
+        let local = self.add_local(name, ty, false, false);
+        self.body.locals[local.0 as usize].def = Some(nrange);
+        lambda.map(|l| Stmt::Let { local, init: Some(l) })
+    }
+
+    fn local_lambda(&mut self, node: &SyntaxNode, name: &str, nrange: TextRange) -> Option<ExprId> {
+        let range = node.text_range();
+        for c in node.children() {
+            let what = match c.kind() {
+                NAME | PARAM_LIST | RET_TYPE | FUN_BODY => continue,
+                TYPE_PARAMS => "type parameters",
+                RECEIVER => "a receiver",
+                _ => "modifiers or annotations",
+            };
+            self.error_help(
+                c.text_range(),
+                format!("a local function cannot have {what}"),
+                "declare it at the top level of the file",
+            );
+            return None;
+        }
+        let Some(body) = child(node, FUN_BODY) else {
+            self.error(nrange, format!("the local function `{name}` has no body"));
+            return None;
+        };
+        // It is not in scope inside its own body: a lambda cannot hold
+        // itself without keeping itself alive.
+        let calls_itself = body.descendants().find(|n| {
+            n.kind() == PATH_EXPR && n.children().filter(|c| c.kind() == NAME_REF).count() == 1 && n.text() == name
+        });
+        if let Some(call) = calls_itself {
+            self.error_help(
+                call.text_range(),
+                format!("the local function `{name}` cannot call itself"),
+                "declare it at the top level of the file, where functions can be recursive",
+            );
+            return None;
+        }
+        let mut ok = true;
+        let mut written = Vec::new();
+        for p in child(node, PARAM_LIST)
+            .map(|l| l.children().filter(|n| n.kind() == PARAM).collect::<Vec<_>>())
+            .unwrap_or_default()
+        {
+            let Some((pname, prange)) = name_of(&p) else {
+                ok = false;
+                continue;
+            };
+            if token(&p, INOUT_KW).is_some() || token(&p, LAZY_KW).is_some() || token(&p, DOT3).is_some() {
+                self.error_help(
+                    p.text_range(),
+                    format!("the parameter `{pname}` of a local function cannot be `inout`, lazy or variadic"),
+                    "declare the function at the top level of the file",
+                );
+                ok = false;
+                written.push((pname, prange, Ty::Error));
+                continue;
+            }
+            if initializer(&p).is_some() {
+                self.error_help(
+                    p.text_range(),
+                    format!("the parameter `{pname}` of a local function cannot have a default value"),
+                    "declare the function at the top level of the file, or pass the value at each call",
+                );
+                ok = false;
+                written.push((pname, prange, Ty::Error));
+                continue;
+            }
+            let Some(t) = written_type(&p) else {
+                self.error_help(
+                    prange,
+                    format!("the parameter `{pname}` has no type"),
+                    format!("write it: `{pname}: Type`"),
+                );
+                ok = false;
+                written.push((pname, prange, Ty::Error));
+                continue;
+            };
+            let ty = self.cx.resolve_type(self.file, &t, self.self_adt);
+            ok &= ty != Ty::Error;
+            written.push((pname, prange, ty));
+        }
+        let declared = child(node, RET_TYPE)
+            .and_then(|r| r.children().find(|n| crate::collect::is_type_node(n.kind())))
+            .map(|t| self.cx.resolve_type(self.file, &t, self.self_adt));
+        let block = child(&body, BLOCK).filter(|_| token(&body, EQ).is_none());
+        // A block body without a written type returns `Unit`, as at the
+        // top level; `= expr` infers it.
+        let want_ret = match (declared, &block) {
+            (Some(t), _) => Some(t),
+            (None, Some(_)) => Some(Ty::Unit),
+            (None, None) => None,
+        };
+        ok &= want_ret != Some(Ty::Error);
+        let start = self.body.locals.len() as u32;
+        self.scopes.push();
+        let mut params = Vec::new();
+        for (pname, prange, ty) in written {
+            let l = self.add_local(pname, ty, false, false);
+            self.body.locals[l.0 as usize].def = Some(prange);
+            params.push(l);
+        }
+        let outer_ret = self.ret.replace(want_ret.unwrap_or(Ty::Error));
+        let outer_loops = std::mem::take(&mut self.loops);
+        self.lambdas.push(LambdaFrame { start, captures: Vec::new() });
+        let root = match (&block, want_ret) {
+            (Some(b), Some(Ty::Unit)) => self.block(b, Expect::Discard),
+            (Some(b), Some(r)) => self.block(b, Expect::Ty(r)),
+            (Some(b), None) => self.block(b, Expect::Infer),
+            (None, w) => match body.children().next() {
+                Some(e) => match w {
+                    Some(Ty::Unit) => self.expr(&e, Expect::Discard),
+                    Some(r) => self.expr(&e, Expect::Ty(r)),
+                    None => self.expr(&e, Expect::Infer),
+                },
+                None => self.error_expr(range),
+            },
+        };
+        let frame = self.lambdas.pop().unwrap();
+        self.loops = outer_loops;
+        self.ret = outer_ret;
+        self.scopes.pop();
+        let ret = want_ret.unwrap_or(self.ty(root));
+        if !ok || ret == Ty::Error {
+            return None;
+        }
+        let ptys: Vec<Ty> = params.iter().map(|p| self.body.locals[p.0 as usize].ty).collect();
+        let ty = self.cx.hir.fn_(ptys, ret);
+        let end = self.body.locals.len() as u32;
+        Some(self.alloc(
+            ExprKind::Lambda { params, body: root, captures: frame.captures, locals: (start, end) },
+            ty,
+            range,
+        ))
     }
 
     /// `use name = init`: a `let` whose value is closed when the block
@@ -2343,8 +2537,7 @@ impl<'a> BodyCk<'a> {
         };
         let declared = written_type(node).map(|t| self.cx.resolve_type(self.file, &t, self.self_adt));
         let Some(init) = initializer(node) else {
-            self.not_yet(node.text_range(), "a binding without an initial value");
-            return None;
+            return self.deferred_let(node, name, declared, mutable);
         };
         let init = match declared {
             Some(t) => self.expr(&init, Expect::Ty(t)),
@@ -2378,6 +2571,91 @@ impl<'a> BodyCk<'a> {
         Some(Stmt::Let { local, init: Some(init) })
     }
 
+    /// `let x: T` with no value: assigned later, once on each path, before
+    /// it is read (3.1). It is kept as a `T?` that starts as `null` and is
+    /// read as `T`, which `assigned::check` proves sound when the body is done.
+    fn deferred_let(
+        &mut self,
+        node: &SyntaxNode,
+        name: Option<(String, TextRange)>,
+        declared: Option<Ty>,
+        mutable: bool,
+    ) -> Option<Stmt> {
+        let range = node.text_range();
+        let Some((name, nrange)) = name else {
+            self.error(range, "`let _` needs a value");
+            return None;
+        };
+        if mutable {
+            self.error_help(
+                nrange,
+                format!("the `var` `{name}` needs a starting value"),
+                format!("give it one: `var {name} = ...`, or declare it `let {name}: Type` and assign it once"),
+            );
+            self.add_local(name, Ty::Error, true, false);
+            return None;
+        }
+        let Some(ty) = declared else {
+            self.error_help(
+                nrange,
+                format!("`{name}` has no value, so its type must be written"),
+                format!("write it: `let {name}: Type`"),
+            );
+            self.add_local(name, Ty::Error, false, false);
+            return None;
+        };
+        if self.scopes.in_last(&name) {
+            self.error_help(
+                nrange,
+                format!("`{name}` is already declared in this block"),
+                "give it another name, or assign to the existing binding",
+            );
+        }
+        let nullable = ty == Ty::Error || self.cx.hir.inner(ty).is_some();
+        let held = if nullable { ty } else { self.cx.hir.nullable(ty) };
+        let local = self.add_local(name, held, false, false);
+        self.body.locals[local.0 as usize].def = Some(nrange);
+        self.deferred.push((local, ty));
+        if !nullable {
+            // Read as `T`: the check proves it is assigned by then.
+            self.narrow.push((local, ty));
+        }
+        let none = self.alloc(ExprKind::Lit(Lit::Null), held, range);
+        Some(Stmt::Let { local, init: Some(none) })
+    }
+
+    /// `x = value` on a `let x: T` declared without a value.
+    fn deferred_assign(
+        &mut self,
+        lhs: &SyntaxNode,
+        op: &dovy_syntax::SyntaxToken,
+        rhs: Option<SyntaxNode>,
+    ) -> Option<Option<Stmt>> {
+        if lhs.kind() != PATH_EXPR {
+            return None;
+        }
+        let l = self.lookup_local(&lhs.text().to_string())?;
+        let &(_, ty) = self.deferred.iter().find(|(d, _)| *d == l)?;
+        let Some(rhs) = rhs else { return Some(None) };
+        if op.kind() != EQ {
+            let name = self.body.locals[l.0 as usize].name.clone();
+            self.error_help(
+                op.text_range(),
+                format!("`{name}` is declared with `let`, so it is assigned once, with `=`"),
+                format!("declare it with `var {name}`"),
+            );
+            self.expr(&rhs, Expect::Infer);
+            return Some(None);
+        }
+        let value = self.expr(&rhs, Expect::Ty(ty));
+        let held = self.body.locals[l.0 as usize].ty;
+        if held != ty {
+            self.coerce(value, held);
+        }
+        let target = self.alloc(ExprKind::Local(l), held, lhs.text_range());
+        Some(Some(Stmt::Assign { target, value }))
+    }
+
     fn assign(&mut self, node: &SyntaxNode) -> Option<Stmt> {
         let mut parts = node.children();
         let (lhs, rhs) = (parts.next()?, parts.next());
@@ -2390,6 +2668,11 @@ impl<'a> BodyCk<'a> {
             let e = self.expr(&rhs, Expect::Infer);
             self.body.discarded.push(e);
             return Some(Stmt::Expr(e));
+        }
+        if !self.deferred.is_empty()
+            && let Some(done) = self.deferred_assign(&lhs, &op, rhs.clone())
+        {
+            return done;
         }
         if matches!(lhs.kind(), TUPLE_EXPR) {
             if op.kind() != EQ {
@@ -2610,16 +2893,14 @@ impl<'a> BodyCk<'a> {
         if let Some(kind) = bin
             && let Some((func, rhs_ty, out, targs)) = self.operator_impl(kind, target_ty)
         {
-            let ExprKind::Local(local) = *self.kind(target) else {
-                self.not_yet(op.text_range(), &format!("`{}` on a field or element with an operator trait", op.text()));
+            let Some(read) = self.reread(target) else {
+                self.not_yet(op.text_range(), &format!("`{}` on an element with an operator trait", op.text()));
                 return None;
             };
             let value = self.expr(&rhs, Expect::Ty(rhs_ty));
             if !ok {
                 return None;
             }
-            let trange = self.range(target);
-            let read = self.alloc(ExprKind::Local(local), target_ty, trange);
             let call =
                 ExprKind::Call { func, receiver: Some(read), args: vec![(0, value)], defaults: Vec::new(), targs };
             let call = self.alloc(call, out, op.text_range());
@@ -2636,16 +2917,29 @@ impl<'a> BodyCk<'a> {
                 let ty = self.binary_result(op_kind, op.text(), target, value, op.text_range());
                 if op_kind == BinOp::Pow && matches!(ty, Ty::Float(_)) {
                     // `x **= y` is `x = x.pow(y)`, on a variable.
-                    let ExprKind::Local(local) = *self.kind(target) else {
-                        self.not_yet(op.text_range(), "`**=` on a field or element");
+                    let Some(read) = self.reread(target) else {
+                        self.not_yet(op.text_range(), "`**=` on an element");
                         return None;
                     };
-                    let read = self.alloc(ExprKind::Local(local), ty, self.range(target));
                     let call = self.float_pow(read, value, ty, op.text_range());
                     return Some(Stmt::Assign { target, value: call });
                 }
                 Some(Stmt::CompoundAssign { target, op: op_kind, value })
             }
+        }
+    }
+
+    /// The target of `a.b op= v` read once more, for `a.b = a.b.op(v)`:
+    /// a local or fields of a local, so reading it again has no effect.
+    fn reread(&mut self, target: ExprId) -> Option<ExprId> {
+        let (ty, range) = (self.ty(target), self.range(target));
+        match *self.kind(target) {
+            ExprKind::Local(l) => Some(self.alloc(ExprKind::Local(l), ty, range)),
+            ExprKind::Field { base, index } => {
+                let base = self.reread(base)?;
+                Some(self.alloc(ExprKind::Field { base, index }, ty, range))
+            }
+            _ => None,
         }
     }
 
@@ -3908,7 +4202,11 @@ impl<'a> BodyCk<'a> {
         let call = |s: &mut Self, name: &str, args: Vec<ExprId>| -> ExprId {
             let Some(Item::Func(func)) = s.cx.prelude_item(name) else { return s.error_expr(range) };
             let args = args.into_iter().enumerate().collect();
-            s.alloc(ExprKind::Call { func, receiver: None, args, defaults: Vec::new(), targs: Vec::new() }, Ty::Str, range)
+            s.alloc(
+                ExprKind::Call { func, receiver: None, args, defaults: Vec::new(), targs: Vec::new() },
+                Ty::Str,
+                range,
+            )
         };
         let int = |s: &mut Self, v: i128| s.alloc(ExprKind::Lit(Lit::Int(v)), Ty::INT, range);
         let boolean = |s: &mut Self, b: bool| s.alloc(ExprKind::Lit(Lit::Bool(b)), Ty::Bool, range);
@@ -4206,6 +4504,61 @@ impl<'a> BodyCk<'a> {
         self.item_value(found, &name, range, expect, false)
     }
 
+    /// A top-level function used as a value (3.6): the lambda that calls
+    /// it with its parameters, `{ a, b -> f(a, b) }`.
+    fn function_value(&mut self, f: FuncId, name: &str, range: TextRange) -> ExprId {
+        let def = &self.cx.hir.funcs[f.0 as usize];
+        if !def.generics.is_empty() {
+            self.error_help(
+                range,
+                format!("`{name}` is generic, so it is used as a value only through a lambda that says its types"),
+                format!("write `{{ x: Type -> {name}(x) }}`"),
+            );
+            return self.error_expr(range);
+        }
+        if let Some(p) = def.params.iter().find(|p| p.inout || p.lazy || p.variadic) {
+            let what = if p.inout {
+                "an `inout` parameter"
+            } else if p.lazy {
+                "a lazy parameter"
+            } else {
+                "a variadic parameter"
+            };
+            let pname = p.name.clone();
+            self.error_help(
+                range,
+                format!("`{name}` takes {what}, `{pname}`, which a function value cannot pass"),
+                format!("call it in a lambda: `{{ ... -> {name}(...) }}`"),
+            );
+            return self.error_expr(range);
+        }
+        let params: Vec<(String, Ty)> = def.params.iter().map(|p| (p.name.clone(), p.ty)).collect();
+        self.check_unsafe_call(f, range);
+        let ret = self.ret_of(f, range);
+        if ret == Ty::Error || params.iter().any(|(_, t)| *t == Ty::Error) {
+            return self.error_expr(range);
+        }
+        let start = self.body.locals.len() as u32;
+        self.scopes.push();
+        let locals: Vec<LocalId> = params.iter().map(|(n, t)| self.add_local(n.clone(), *t, false, false)).collect();
+        self.lambdas.push(LambdaFrame { start, captures: Vec::new() });
+        let args: Vec<(usize, ExprId)> = locals
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let t = self.body.locals[l.0 as usize].ty;
+                (i, self.alloc(ExprKind::Local(*l), t, range))
+            })
+            .collect();
+        let call = ExprKind::Call { func: f, receiver: None, args, defaults: Vec::new(), targs: Vec::new() };
+        let body = self.alloc(call, ret, range);
+        let frame = self.lambdas.pop().unwrap();
+        self.scopes.pop();
+        let ty = self.cx.hir.fn_(params.iter().map(|(_, t)| *t).collect(), ret);
+        let end = self.body.locals.len() as u32;
+        self.alloc(ExprKind::Lambda { params: locals, body, captures: frame.captures, locals: (start, end) }, ty, range)
+    }
+
     /// A top-level declaration used as a value; `qualified` when it was
     /// named through its package, which reported it if it is missing.
     fn item_value(
@@ -4231,8 +4584,7 @@ impl<'a> BodyCk<'a> {
                 if let Some(e) = self.c_callback(f, expect, range) {
                     return e;
                 }
-                self.not_yet(range, "a function used as a value");
-                self.error_expr(range)
+                self.function_value(f, &name, range)
             }
             Some(Item::Trait(_)) => {
                 self.error(range, format!("`{name}` is a trait"));
@@ -4257,10 +4609,9 @@ impl<'a> BodyCk<'a> {
             None if qualified => self.error_expr(range),
             None => {
                 if BUILTINS.contains(&name.as_str()) || CONVERSIONS.contains(&name.as_str()) {
-                    self.not_yet(range, "a function used as a value");
-                } else {
-                    self.unknown(&name, range);
+                    return self.builtin_value(&name, range, expect);
                 }
+                self.unknown(&name, range);
                 self.error_expr(range)
             }
         }
@@ -4299,6 +4650,12 @@ impl<'a> BodyCk<'a> {
         match m {
             Member::Field(index) => {
                 if self.in_ctor {
+                    // An inherited field is initialized already; when it is not
+                    // a local here, it is private, which check_vis reported.
+                    let adt = self.self_adt.unwrap();
+                    if self.cx.member_owner[adt.0 as usize].get(name).is_some_and(|&o| o != adt) {
+                        return self.error_expr(range);
+                    }
                     self.error_help(
                         range,
                         format!("`{name}` is used before it is initialized"),
@@ -4707,7 +5064,8 @@ impl<'a> BodyCk<'a> {
             self.not_yet(range, "`**` on this floating-point type");
             return self.error_expr(range);
         };
-        let call = ExprKind::Call { func, receiver: Some(l), args: vec![(0, r)], defaults: Vec::new(), targs: Vec::new() };
+        let call =
+            ExprKind::Call { func, receiver: Some(l), args: vec![(0, r)], defaults: Vec::new(), targs: Vec::new() };
         self.alloc(call, ty, range)
     }
 
@@ -4944,9 +5302,11 @@ impl<'a> BodyCk<'a> {
     /// `x in a..b` and `x not in a..<b`, with each operand evaluated once.
     fn in_range(&mut self, lhs: &SyntaxNode, rhs: &SyntaxNode, negated: bool, range: TextRange) -> ExprId {
         let ends: Vec<SyntaxNode> = rhs.children().collect();
+        if rhs.kind() == RANGE_EXPR && ends.len() == 1 {
+            return self.in_open_range(lhs, rhs, &ends[0], negated, range);
+        }
         if rhs.kind() != RANGE_EXPR || ends.len() != 2 {
-            self.not_yet(rhs.text_range(), "`in` on anything but a range `a..b` or `a..<b`");
-            return self.error_expr(range);
+            return self.in_collection(lhs, rhs, negated, range);
         }
         let inclusive = token(rhs, DOT2).is_some();
         let (value, start) = self.operands(lhs, &ends[0], Expect::Infer);
@@ -4975,6 +5335,85 @@ impl<'a> BodyCk<'a> {
         let hi_op = if inclusive { BinOp::Le } else { BinOp::Lt };
         let hi = self.alloc(ExprKind::Binary(hi_op, v2, e), Ty::Bool, range);
         let mut test = self.alloc(ExprKind::Logic(Logic::And, lo, hi), Ty::Bool, range);
+        if negated {
+            test = self.alloc(ExprKind::Unary(UnOp::Not, test), Ty::Bool, range);
+        }
+        self.alloc(ExprKind::Block { stmts, tail: Some(test) }, Ty::Bool, range)
+    }
+
+    /// `x in a..`, `x in ..<b` and `x in ..b` (7.8): one comparison.
+    fn in_open_range(
+        &mut self,
+        lhs: &SyntaxNode,
+        rhs: &SyntaxNode,
+        bound: &SyntaxNode,
+        negated: bool,
+        range: TextRange,
+    ) -> ExprId {
+        let from = bound.text_range().start() == rhs.text_range().start();
+        let (value, b) = self.operands(lhs, bound, Expect::Infer);
+        let ty = self.same_type(value, b, "in", range);
+        if ty == Ty::Error {
+            return self.error_expr(range);
+        }
+        if !matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Char) {
+            let t = self.show(ty);
+            self.not_yet(range, &format!("`in` on a range of `{t}`"));
+            return self.error_expr(range);
+        }
+        let op = if from {
+            BinOp::Ge
+        } else if token(rhs, DOT2).is_some() {
+            BinOp::Le
+        } else {
+            BinOp::Lt
+        };
+        let mut test = self.alloc(ExprKind::Binary(op, value, b), Ty::Bool, range);
+        if negated {
+            test = self.alloc(ExprKind::Unary(UnOp::Not, test), Ty::Bool, range);
+        }
+        test
+    }
+
+    /// `x in c` and `x not in c` on anything but a closed range (7.9):
+    /// `c.contains(x)`, or `c.containsKey(x)` on a map, with `x`
+    /// evaluated first.
+    fn in_collection(&mut self, lhs: &SyntaxNode, rhs: &SyntaxNode, negated: bool, range: TextRange) -> ExprId {
+        let value = self.expr(lhs, Expect::Infer);
+        let coll = self.expr(rhs, Expect::Infer);
+        let (vt, ct) = (self.ty(value), self.ty(coll));
+        if vt == Ty::Error || ct == Ty::Error {
+            return self.error_expr(range);
+        }
+        let is_map = self.cx.hir.map.is_some_and(|m| self.cx.hir.adt_of(ct).is_some_and(|(a, _)| a == m));
+        let name = if is_map { "containsKey" } else { "contains" };
+        let has = self.has_index_method(ct, name) || !self.extensions_for(ct, name).is_empty();
+        if !has {
+            let shown = self.show(ct);
+            self.error_help(
+                self.range(coll),
+                format!("`in` asks a collection whether it holds a value, and {} has no `contains`", a(&shown)),
+                "`in` works on ranges, lists, sets, map keys, strings and any type with `contains(x): Bool`",
+            );
+            return self.error_expr(range);
+        }
+        let (tv, tc) = (self.temp(vt), self.temp(ct));
+        let stmts = vec![Stmt::Let { local: tv, init: Some(value) }, Stmt::Let { local: tc, init: Some(coll) }];
+        let recv = self.alloc(ExprKind::Local(tc), ct, self.range(coll));
+        let mark = self.given_locals.len();
+        self.given_locals.push((lhs.text_range(), tv));
+        self.extra_arg = Some(lhs.clone());
+        let mut test = self.method_of(recv, name, rhs.text_range(), &[], range, Expect::Infer);
+        self.extra_arg = None;
+        self.given_locals.truncate(mark);
+        let tt = self.ty(test);
+        if tt != Ty::Bool {
+            if tt != Ty::Error {
+                let (shown, got) = (self.show(ct), self.show(tt));
+                self.error(range, format!("`in` needs `{name}` to give a `Bool`, and that of `{shown}` gives `{got}`"));
+            }
+            return self.error_expr(range);
+        }
         if negated {
             test = self.alloc(ExprKind::Unary(UnOp::Not, test), Ty::Bool, range);
         }
@@ -5268,6 +5707,13 @@ impl<'a> BodyCk<'a> {
                     return self.method_of(recv, "emit", name_range, &args, range, expect);
                 }
                 if let Some(l) = self.lookup_local(&name) {
+                    if let Some(&(_, t)) = self.deferred.iter().find(|(d, _)| *d == l)
+                        && self.cx.hir.fn_of(t).is_some()
+                    {
+                        // Read as its written type (3.1).
+                        let callee = self.expr(callee, Expect::Infer);
+                        return self.call_value(callee, &args, range);
+                    }
                     let ty = self.body.locals[l.0 as usize].ty;
                     if self.cx.hir.fn_of(ty).is_none() {
                         let inner = self.cx.hir.inner(ty).unwrap_or(ty);
@@ -6444,7 +6890,10 @@ impl<'a> BodyCk<'a> {
                 written.push((index, e));
                 continue;
             }
-            if matches!(expr.kind(), LAMBDA | BLOCK) && inf.open(&self.cx.hir, pt) && self.cx.hir.fn_of(pt).is_some() {
+            if (matches!(expr.kind(), LAMBDA | BLOCK) || self.is_builtin_value(&expr))
+                && inf.open(&self.cx.hir, pt)
+                && self.cx.hir.fn_of(pt).is_some()
+            {
                 // Checked after the other arguments, which may fix its types.
                 deferred.push((index, expr, a.clone()));
                 continue;
@@ -6475,7 +6924,11 @@ impl<'a> BodyCk<'a> {
         for (index, expr, a) in deferred {
             let pt = inf.apply(&mut self.cx.hir, params[index].1);
             self.open_inf = Some(inf.clone());
-            let e = self.lambda(&expr, Expect::Ty(pt));
+            let e = if matches!(expr.kind(), LAMBDA | BLOCK) {
+                self.lambda(&expr, Expect::Ty(pt))
+            } else {
+                self.expr(&expr, Expect::Hint(pt))
+            };
             self.open_inf = None;
             inf.unify(&self.cx.hir, pt, self.ty(e));
             let pt = inf.apply(&mut self.cx.hir, pt);
@@ -6949,32 +7402,7 @@ impl<'a> BodyCk<'a> {
                 } else {
                     self.expr(&exprs[0], Expect::Infer)
                 };
-                match self.ty(e) {
-                    // A `Char` and its code point (2.2): `Int('é')` is 233,
-                    // `Char(233)` is `'é'`, and `Char(n)` fails unless `n` is
-                    // a Unicode scalar value.
-                    Ty::Int(_) | Ty::Char if target == Ty::Char || matches!(target, Ty::Int(_)) => {
-                        self.alloc(ExprKind::Builtin(Builtin::Convert, vec![e]), target, range)
-                    }
-                    Ty::Float(_) | Ty::Char if target == Ty::Char || self.ty(e) == Ty::Char => {
-                        let t = self.show(self.ty(e));
-                        self.error_help(
-                            range,
-                            format!("`{name}` does not convert a `{t}`"),
-                            "a `Char` converts to and from integers, its code point: go through `Int`",
-                        );
-                        self.error_expr(range)
-                    }
-                    Ty::Int(_) | Ty::Float(_) => {
-                        self.alloc(ExprKind::Builtin(Builtin::Convert, vec![e]), target, range)
-                    }
-                    Ty::Error | Ty::Never => self.error_expr(range),
-                    t => {
-                        let t = self.show(t);
-                        self.not_yet(range, &format!("converting `{t}` to `{name}`"));
-                        self.error_expr(range)
-                    }
-                }
+                self.converted(name, target, e, range)
             }
             _ => {
                 self.unknown(name, name_range);
@@ -6984,6 +7412,102 @@ impl<'a> BodyCk<'a> {
                 self.error_expr(range)
             }
         }
+    }
+
+    /// The conversion `name` (to `target`) of the checked `e` (2.2).
+    fn converted(&mut self, name: &str, target: Ty, e: ExprId, range: TextRange) -> ExprId {
+        match self.ty(e) {
+            // A `Char` and its code point (2.2): `Int('é')` is 233,
+            // `Char(233)` is `'é'`, and `Char(n)` fails unless `n` is
+            // a Unicode scalar value.
+            Ty::Int(_) | Ty::Char if target == Ty::Char || matches!(target, Ty::Int(_)) => {
+                self.alloc(ExprKind::Builtin(Builtin::Convert, vec![e]), target, range)
+            }
+            Ty::Float(_) | Ty::Char if target == Ty::Char || self.ty(e) == Ty::Char => {
+                let t = self.show(self.ty(e));
+                self.error_help(
+                    range,
+                    format!("`{name}` does not convert a `{t}`"),
+                    "a `Char` converts to and from integers, its code point: go through `Int`",
+                );
+                self.error_expr(range)
+            }
+            Ty::Int(_) | Ty::Float(_) => self.alloc(ExprKind::Builtin(Builtin::Convert, vec![e]), target, range),
+            Ty::Error | Ty::Never => self.error_expr(range),
+            t => {
+                let t = self.show(t);
+                self.not_yet(range, &format!("converting `{t}` to `{name}`"));
+                self.error_expr(range)
+            }
+        }
+    }
+
+    /// `node` names `print` or a conversion, used as a function value.
+    fn is_builtin_value(&self, node: &SyntaxNode) -> bool {
+        if node.kind() != PATH_EXPR {
+            return false;
+        }
+        let name = node.text().to_string();
+        (BUILTINS.contains(&name.as_str()) || CONVERSIONS.contains(&name.as_str()))
+            && self.lookup_local(&name).is_none()
+            && self.cx.lookup(self.file, &name).is_none()
+    }
+
+    /// `print` or a conversion such as `f64` used as a function value
+    /// (3.6): the lambda `{ x -> print(x) }`, its parameter of the type the
+    /// context expects.
+    fn builtin_value(&mut self, name: &str, range: TextRange, expect: Expect) -> ExprId {
+        if name != "print" && !CONVERSIONS.contains(&name) {
+            self.error_help(
+                range,
+                format!("`{name}` is used only in a call"),
+                format!("call it in a lambda: `{{ x -> {name}(x) }}`"),
+            );
+            return self.error_expr(range);
+        }
+        let open = self.open_inf.take();
+        let want = expect.hint().map(|t| self.cx.hir.inner(t).unwrap_or(t));
+        let params = want.and_then(|t| self.cx.hir.fn_of(t).map(|(p, _)| p.to_vec()));
+        let param = match params.as_deref() {
+            Some([p]) if !open.as_ref().is_some_and(|inf| inf.open(&self.cx.hir, *p)) => Some(*p),
+            _ => None,
+        };
+        let Some(p) = param else {
+            self.error_help(
+                range,
+                format!("the type `{name}` takes is not known here"),
+                format!("write a lambda that says it: `{{ x: Type -> {name}(x) }}`"),
+            );
+            return self.error_expr(range);
+        };
+        if p == Ty::Error {
+            return self.error_expr(range);
+        }
+        let start = self.body.locals.len() as u32;
+        self.scopes.push();
+        let x = self.add_local("x".into(), p, false, false);
+        self.lambdas.push(LambdaFrame { start, captures: Vec::new() });
+        let read = self.alloc(ExprKind::Local(x), p, range);
+        let body = if name == "print" {
+            self.check_showable(read);
+            self.alloc(ExprKind::Builtin(Builtin::Print, vec![read]), Ty::Unit, range)
+        } else {
+            let target = if name == "Char" { Ty::Char } else { Ty::primitive(name).unwrap_or(Ty::FLOAT) };
+            self.converted(name, target, read, range)
+        };
+        let frame = self.lambdas.pop().unwrap();
+        self.scopes.pop();
+        let ret = self.ty(body);
+        if ret == Ty::Error {
+            return self.error_expr(range);
+        }
+        let ty = self.cx.hir.fn_(vec![p], ret);
+        let end = self.body.locals.len() as u32;
+        self.alloc(
+            ExprKind::Lambda { params: vec![x], body, captures: frame.captures, locals: (start, end) },
+            ty,
+            range,
+        )
     }
 
     /// `x.name` without a call.
@@ -7505,7 +8029,10 @@ const FORMAT_WIDTH_LIMIT: i128 = 10_000;
 
 fn parse_format_spec(text: &str) -> Result<FormatSpec, (String, String)> {
     let bad = |what: String| {
-        Err((what, "a specification is `[[fill]align][0][width][,][.decimals][x|X|b|o]`, as in `${x:>8.2}`".to_string()))
+        Err((
+            what,
+            "a specification is `[[fill]align][0][width][,][.decimals][x|X|b|o]`, as in `${x:>8.2}`".to_string(),
+        ))
     };
     let chars: Vec<char> = text.chars().collect();
     let align_of = |c: char| match c {

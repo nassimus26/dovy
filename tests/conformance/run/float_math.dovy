@@ -5,10 +5,11 @@
 // the C math library's, the same compiled, interpreted and at compile
 // time.
 
-import math.{PI, TAU, E}
+import math.{PI, TAU, E, π, τ}
 
 const QUARTER: f64 = 1.0.atan2(1.0)
 const CUBE: f32 = f32(27.0).cbrt()
+const FACT4: f64 = 5.0.gamma()
 
 fun show(x: f64): String = "${(x * 1000000.0).round() / 1000000.0}"
 
@@ -46,4 +47,20 @@ fun main() {
     print((1.0 / 0.0).isInfinite)
     print((1.0 / 0.0).isFinite)
     print(1.0.isFinite)
+    halves()
+}
+
+fun halves() {
+    let h = f16(2.0)
+    print(h.exp())
+    print(h ** f16(3.0))
+    print(bf16(0.5).asin())
+    print((f16(0.0) / f16(0.0)).isNaN)
+    print(FACT4)
+    print("${0.5.gamma() ** 2.0:.9} ${π:.9}")
+    print("${171.5.lnGamma():.6}")
+    print("${1.0.erf():.6} ${2.0.erfc():.6}")
+    print("${f32(4.0).gamma():.3}")
+    print(f16(1.0).erf())
+    print(τ == 2.0 * π)
 }

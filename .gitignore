@@ -13,3 +13,10 @@
 # Deployment settings of the website (deploy.sh): never committed.
 .deploy.env
 __pycache__/
+/sessions-recent/
+# Claude session transcripts: private, never committed (push.sh also refuses them).
+/sessions/
+last-session.jsonl
+*.jsonl
+# Old video versions: kept locally, not published.
+/videos/archive/

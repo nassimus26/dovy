@@ -159,8 +159,9 @@ fn ctors(hir: &mut Hir, ty: Ty) -> Option<Vec<Vec<Ty>>> {
             let def = hir.adt(id);
             let raw: Vec<Vec<Ty>> = match def.kind {
                 AdtKind::Enum => def.variants.iter().map(|v| v.fields.iter().map(|f| f.ty).collect()).collect(),
-                AdtKind::Value => vec![def.fields.iter().map(|f| f.ty).collect()],
-                AdtKind::Class => return None,
+                // A class pattern names its header fields; the others are
+                // always `_` in it (8.2).
+                AdtKind::Value | AdtKind::Class => vec![def.fields.iter().map(|f| f.ty).collect()],
             };
             Some(raw.into_iter().map(|v| v.into_iter().map(|t| hir.subst(t, &subst)).collect()).collect())
         }
