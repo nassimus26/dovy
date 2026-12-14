@@ -1119,6 +1119,7 @@ extend BodyCk {
         spec.recv = fd.recv
         spec.known = true
         let id = ck.addFunc(spec, ck.cx.source(f))
+        ck.cx.placedAs(id, f)
         ck.made[key] = id
         let x = Expansion(f, binds, site)
         ck.expansions[id] = x

@@ -19,8 +19,8 @@
 //!
 //! Lowering takes this compiler seconds in a test build, so one
 //! conformance program in eight is taken; `DOVY_SELFHOST_ALL=1` takes
-//! them all. Programs that import a package are left out until `dovyc`
-//! lowers whole projects.
+//! them all. A few programs that import packages are lowered with what
+//! they import, from the unit `dovy unit` writes (`dovyc unit-mir-lower`).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -289,6 +289,57 @@ impl Program {
     }
 }
 
+/// The functions of `program` that `dovyc` lowered as this compiler did
+/// and how many this compiler made; what differs is added to
+/// `differences`.
+fn compared(program: &str, want: &[u8], got: &[u8], differences: &mut Vec<String>) -> (usize, usize) {
+    let want = Program::read(&String::from_utf8_lossy(want));
+    let got = Program::read(&String::from_utf8_lossy(got));
+    let mut same = 0;
+    let total = want.functions.len();
+    let (mut types, mut back) = (std::collections::HashMap::new(), std::collections::HashMap::new());
+    for (name, symbol, _) in &got.functions {
+        if symbol.contains("$$env$$") && !want.functions.iter().any(|f| f.1 == *symbol) {
+            differences.push(format!("{program}: `{name}` is not a function the Rust compiler makes: {symbol}"));
+        }
+    }
+    // Two types of one name, in two packages, give glue of one symbol:
+    // each function of `dovyc` answers for one of this compiler's.
+    let mut taken = vec![false; got.functions.len()];
+    for (_, symbol, lines) in &want.functions {
+        let (a, ta) = want.plain_with_types(lines);
+        let named: Vec<usize> = (0..got.functions.len()).filter(|&i| got.functions[i].1 == *symbol).collect();
+        let free: Vec<usize> = named.iter().copied().filter(|&i| !taken[i]).collect();
+        let candidates = if free.is_empty() { named } else { free };
+        let Some(&first) = candidates.first() else { continue };
+        let at = candidates.iter().copied().find(|&i| got.plain(&got.functions[i].2) == a).unwrap_or(first);
+        taken[at] = true;
+        let (name, _, mine) = &got.functions[at];
+        if name.starts_with("!unported") {
+            continue;
+        }
+        let (b, tb) = got.plain_with_types(mine);
+        let clash = a == b
+            && ta.iter().zip(&tb).any(|(x, y)| {
+                types.entry(x.clone()).or_insert_with(|| y.clone()) != y
+                    || back.entry(y.clone()).or_insert_with(|| x.clone()) != x
+            });
+        if clash {
+            differences.push(format!("{program}: `{name}` tests for other types: {ta:?} against {tb:?}"));
+        } else if a == b {
+            same += 1;
+        } else {
+            let line = a.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
+            differences.push(format!(
+                "{program}: `{name}` differs at line {line}:\n  rust: {:?}\n  dovy: {:?}",
+                a.get(line),
+                b.get(line)
+            ));
+        }
+    }
+    (same, total)
+}
+
 #[test]
 fn the_dovy_compiler_lowers_functions_as_the_rust_compiler_does() {
     let dir = tempfile::tempdir().unwrap();
@@ -314,41 +365,62 @@ fn the_dovy_compiler_lowers_functions_as_the_rust_compiler_does() {
             .output()
             .expect("runs dovyc");
         assert!(got.status.success(), "dovyc mir-lower failed on {program}:\n{}", String::from_utf8_lossy(&got.stderr));
-        let want = Program::read(&String::from_utf8_lossy(&want.stdout));
-        let got = Program::read(&String::from_utf8_lossy(&got.stdout));
-        total += want.functions.len();
-        let (mut types, mut back) = (std::collections::HashMap::new(), std::collections::HashMap::new());
-        for (name, symbol, _) in &got.functions {
-            if symbol.contains("$$env$$") && !want.functions.iter().any(|f| f.1 == *symbol) {
-                differences.push(format!("{program}: `{name}` is not a function the Rust compiler makes: {symbol}"));
-            }
-        }
-        for (_, symbol, lines) in &want.functions {
-            let Some((name, _, mine)) = got.functions.iter().find(|f| f.1 == *symbol) else { continue };
-            if name.starts_with("!unported") {
-                continue;
-            }
-            let ((a, ta), (b, tb)) = (want.plain_with_types(lines), got.plain_with_types(mine));
-            let clash = a == b
-                && ta.iter().zip(&tb).any(|(x, y)| {
-                    types.entry(x.clone()).or_insert_with(|| y.clone()) != y
-                        || back.entry(y.clone()).or_insert_with(|| x.clone()) != x
-                });
-            if clash {
-                differences.push(format!("{program}: `{name}` tests for other types: {ta:?} against {tb:?}"));
-            } else if a == b {
-                same += 1;
-            } else {
-                let line = a.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
-                differences.push(format!(
-                    "{program}: `{name}` differs at line {line}:\n  rust: {:?}\n  dovy: {:?}",
-                    a.get(line),
-                    b.get(line)
-                ));
-            }
-        }
+        let (s, t) = compared(program, &want.stdout, &got.stdout, &mut differences);
+        same += s;
+        total += t;
     }
     assert!(differences.is_empty(), "{} functions differ:\n{}", differences.len(), differences.join("\n"));
     assert!(same >= FLOOR, "only {same} of {total} functions are lowered identically; the floor is {FLOOR}");
+    println!("{same} of {total} functions lowered identically");
+}
+
+/// Programs that import packages, lowered with what they import: C calls
+/// and callbacks, handlers registered by an annotation, a wrapped method,
+/// a parser of the standard library.
+const WITH_IMPORTS: [&str; 5] = ["c_callbacks", "c_structs", "events_on", "json", "transactional"];
+
+/// The functions lowered identically in the programs of [`WITH_IMPORTS`],
+/// at least.
+const FLOOR_WITH_IMPORTS: usize = 2313;
+
+#[test]
+fn the_dovy_compiler_lowers_programs_with_what_they_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dovyc(dir.path());
+    let mut same = 0;
+    let mut total = 0;
+    let mut differences = Vec::new();
+    for name in WITH_IMPORTS {
+        let program = format!("tests/conformance/run/{name}.dovy");
+        let want = dovy().arg("mir-text").arg(&program).output().expect("runs dovy");
+        if !want.status.success() {
+            // A program this compiler rejects on this platform has no MIR.
+            continue;
+        }
+        let unit = dir.path().join(name);
+        let out = dovy().arg("unit").arg(&program).arg(&unit).output().expect("runs dovy");
+        assert!(out.status.success(), "dovy unit failed on {program}:\n{}", String::from_utf8_lossy(&out.stderr));
+        let got = Command::new(&exe)
+            .current_dir(root())
+            .arg("unit-mir-lower")
+            .arg("crates/dovy_hir/src")
+            .arg(&unit)
+            .arg(name)
+            .output()
+            .expect("runs dovyc");
+        assert!(
+            got.status.success(),
+            "dovyc unit-mir-lower failed on {program}:\n{}",
+            String::from_utf8_lossy(&got.stderr)
+        );
+        let (s, t) = compared(&program, &want.stdout, &got.stdout, &mut differences);
+        same += s;
+        total += t;
+    }
+    assert!(differences.is_empty(), "{} functions differ:\n{}", differences.len(), differences.join("\n"));
+    assert!(
+        same >= FLOOR_WITH_IMPORTS,
+        "only {same} of {total} functions are lowered identically; the floor is {FLOOR_WITH_IMPORTS}"
+    );
     println!("{same} of {total} functions lowered identically");
 }
