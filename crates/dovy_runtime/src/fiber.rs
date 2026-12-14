@@ -227,8 +227,13 @@ pub struct Fiber {
     /// The next fiber in a ready queue, among the sleepers, or waiting for
     /// a lock.
     next: *mut Fiber,
-    /// When a sleeping fiber wakes, on `sys::now`'s clock.
+    /// When a sleeping fiber wakes, on `sys::now`'s clock; its place
+    /// among its worker's sleepers, and the order it went to sleep in.
     wake_at: u64,
+    wake_slot: usize,
+    wake_turn: u64,
+    /// The timeouts it armed, the newest first.
+    timers: *mut Timer,
     /// How many times it holds the lock it waits for, once it gets it.
     depth: usize,
     /// The worker it runs on.
@@ -394,8 +399,193 @@ struct Timer {
     fiber: *mut Fiber,
     at: u64,
     id: u64,
+    /// Where it is in its worker's `timers`.
+    slot: usize,
+    /// The order it was armed in, among all timers and sleeps.
+    turn: u64,
+    /// The worker that holds it, and the next timeout its fiber armed.
+    worker: *mut Worker,
     next: *mut Timer,
 }
+
+/// What waits for a time in a [`Due`]: a sleeping fiber, a timeout.
+trait Timed {
+    /// When its time comes, then the order it started waiting in.
+    fn due(&self) -> (u64, u64);
+    fn set_slot(&mut self, slot: usize);
+    fn slot(&self) -> usize;
+}
+
+impl Timed for Timer {
+    fn due(&self) -> (u64, u64) {
+        (self.at, self.turn)
+    }
+    fn set_slot(&mut self, slot: usize) {
+        self.slot = slot;
+    }
+    fn slot(&self) -> usize {
+        self.slot
+    }
+}
+
+impl Timed for Fiber {
+    fn due(&self) -> (u64, u64) {
+        (self.wake_at, self.wake_turn)
+    }
+    fn set_slot(&mut self, slot: usize) {
+        self.wake_slot = slot;
+    }
+    fn slot(&self) -> usize {
+        self.wake_slot
+    }
+}
+
+/// Things waiting for their time, the earliest first (a binary heap): a
+/// worker may hold a million sleeping fibers, and looks at the earliest
+/// each time it schedules. Each thing knows its place, so one that stops
+/// waiting early leaves without a search. `LOCK` guards it.
+struct Due<T: Timed> {
+    items: *mut *mut T,
+    len: usize,
+    room: usize,
+}
+
+impl<T: Timed> Due<T> {
+    const fn new() -> Due<T> {
+        Due { items: null_mut(), len: 0, room: 0 }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// When the earliest is due.
+    fn first(&self) -> Option<u64> {
+        // SAFETY: the first `len` items are live.
+        (self.len > 0).then(|| unsafe { (**self.items).due().0 })
+    }
+
+    /// # Safety
+    /// `at` and `x` are below `len`; the items are live.
+    unsafe fn put(&mut self, at: usize, x: *mut T) {
+        // SAFETY: guaranteed by the caller.
+        unsafe {
+            self.items.add(at).write(x);
+            (*x).set_slot(at);
+        }
+    }
+
+    /// # Safety
+    /// `at` is below `len`; the items are live.
+    unsafe fn up(&mut self, mut at: usize) {
+        // SAFETY: guaranteed by the caller; a parent is below its child.
+        unsafe {
+            let x = self.items.add(at).read();
+            while at > 0 {
+                let parent = (at - 1) / 2;
+                let p = self.items.add(parent).read();
+                if (*p).due() <= (*x).due() {
+                    break;
+                }
+                self.put(at, p);
+                at = parent;
+            }
+            self.put(at, x);
+        }
+    }
+
+    /// # Safety
+    /// `at` is below `len`; the items are live.
+    unsafe fn down(&mut self, mut at: usize) {
+        // SAFETY: guaranteed by the caller; children are checked against
+        // `len`.
+        unsafe {
+            let x = self.items.add(at).read();
+            loop {
+                let mut child = 2 * at + 1;
+                if child >= self.len {
+                    break;
+                }
+                if child + 1 < self.len && (**self.items.add(child + 1)).due() < (**self.items.add(child)).due() {
+                    child += 1;
+                }
+                let c = self.items.add(child).read();
+                if (*x).due() <= (*c).due() {
+                    break;
+                }
+                self.put(at, c);
+                at = child;
+            }
+            self.put(at, x);
+        }
+    }
+
+    /// # Safety
+    /// `x` is live, in no `Due`, and stays live while it is in this one.
+    unsafe fn add(&mut self, x: *mut T) {
+        // SAFETY: guaranteed by the caller; the block holds `room` items.
+        unsafe {
+            if self.len == self.room {
+                let room = (self.room * 2).max(16);
+                let items = crate::raw_alloc(room * core::mem::size_of::<*mut T>()).cast::<*mut T>();
+                if !self.items.is_null() {
+                    core::ptr::copy_nonoverlapping(self.items, items, self.len);
+                    crate::raw_free(self.items.cast());
+                }
+                self.items = items;
+                self.room = room;
+            }
+            self.len += 1;
+            self.put(self.len - 1, x);
+            self.up(self.len - 1);
+        }
+    }
+
+    /// Take `x` out; false when it is not in this one.
+    ///
+    /// # Safety
+    /// `x` is live.
+    unsafe fn remove(&mut self, x: *mut T) -> bool {
+        // SAFETY: guaranteed by the caller; the slot is checked first.
+        unsafe {
+            let at = (*x).slot();
+            if at >= self.len || self.items.add(at).read() != x {
+                return false;
+            }
+            self.len -= 1;
+            if at < self.len {
+                let last = self.items.add(self.len).read();
+                self.put(at, last);
+                self.up(at);
+                self.down((*last).slot());
+            }
+            true
+        }
+    }
+
+    /// The earliest, taken out, when it is due at `now`.
+    fn take_due(&mut self, now: u64) -> Option<*mut T> {
+        if self.first()? > now {
+            return None;
+        }
+        // SAFETY: there is a first item, and it is live.
+        unsafe {
+            let x = self.items.read();
+            self.remove(x);
+            Some(x)
+        }
+    }
+
+    /// The item for which `found` holds, by a search.
+    fn find(&self, found: impl Fn(&T) -> bool) -> Option<*mut T> {
+        // SAFETY: the first `len` items are live.
+        (0..self.len).map(|i| unsafe { self.items.add(i).read() }).find(|x| found(unsafe { &**x }))
+    }
+}
+
+/// The order of the next sleep or timeout among all of them: of two due
+/// at the same time, the first to wait is the first woken. `LOCK` held.
+static mut NEXT_TURN: u64 = 0;
 
 /// A thread of the pool.
 pub struct Worker {
@@ -404,7 +594,7 @@ pub struct Worker {
     current: *mut Fiber,
     ready_head: *mut Fiber,
     ready_tail: *mut Fiber,
-    sleepers: *mut Fiber,
+    sleepers: Due<Fiber>,
     /// How many fibers `ready_head` holds.
     ready_len: usize,
     /// Waiting for work, on `cond`.
@@ -418,7 +608,7 @@ pub struct Worker {
     /// What runs when a fiber finishes and no other is ready.
     idler: *mut Fiber,
     /// The timeouts of this worker's fibers.
-    timers: *mut Timer,
+    timers: Due<Timer>,
     /// When its current fiber started running, on `sys::now`'s clock.
     slice_start: u64,
     /// Its current fiber ran past its slice while others wait: it yields
@@ -469,6 +659,9 @@ const fn thread_fiber() -> Fiber {
         waiter: null_mut(),
         next: null_mut(),
         wake_at: 0,
+        wake_slot: 0,
+        wake_turn: 0,
+        timers: null_mut(),
         depth: 0,
         worker: null_mut(),
         exited: AtomicBool::new(false),
@@ -694,14 +887,14 @@ unsafe fn new_worker(w: *mut Worker) {
             current: null_mut(),
             ready_head: null_mut(),
             ready_tail: null_mut(),
-            sleepers: null_mut(),
+            sleepers: Due::new(),
             ready_len: 0,
             idle: false,
             cond: sys::cond_new(),
             zombie: null_mut(),
             previous: null_mut(),
             idler: null_mut(),
-            timers: null_mut(),
+            timers: Due::new(),
             slice_start: 0,
             preempt: false,
             ffi_stack: null_mut(),
@@ -875,7 +1068,7 @@ pub extern "C" fn dovy_rt_sim_leave() {
         (*me).home = null_mut();
         (*me).moving = home;
         let sim = (*w).sim;
-        if !sim.is_null() && (*sim).fibers == 0 && (*w).timers.is_null() {
+        if !sim.is_null() && (*sim).fibers == 0 && (*w).timers.is_empty() {
             // Reused once the switch away is done: only its own fibers
             // start fibers there, and none is left.
             (*sim).free_next = SIM_FREE;
@@ -1298,37 +1491,41 @@ fn every_worker() -> impl Iterator<Item = *mut Worker> {
 /// one wakes, if any. `LOCK` held.
 fn wake_sleepers(w: *mut Worker) -> Option<u64> {
     let now = clock(w);
-    let mut first = None;
-    // SAFETY: `LOCK` is held; the list holds live fibers.
+    // SAFETY: `LOCK` is held; what waits in a worker is live.
     unsafe {
-        let mut link = &raw mut (*w).sleepers;
-        while !(*link).is_null() {
-            let f = *link;
-            if (*f).wake_at <= now {
-                *link = (*f).next;
-                SLEEPING -= 1;
-                (*f).parked = Park::None;
-                make_ready(f);
-            } else {
-                first = Some(first.map_or((*f).wake_at, |t: u64| t.min((*f).wake_at)));
-                link = &raw mut (*f).next;
-            }
+        while let Some(f) = (*w).sleepers.take_due(now) {
+            SLEEPING -= 1;
+            (*f).parked = Park::None;
+            make_ready(f);
         }
-        let mut link = &raw mut (*w).timers;
-        while !(*link).is_null() {
-            let t = *link;
-            if (*t).at <= now {
-                *link = (*t).next;
-                TIMERS -= 1;
-                cancel_locked((*t).fiber, (*t).id);
-                crate::raw_free(t.cast());
-            } else {
-                first = Some(first.map_or((*t).at, |a: u64| a.min((*t).at)));
-                link = &raw mut (*t).next;
-            }
+        while let Some(t) = (*w).timers.take_due(now) {
+            TIMERS -= 1;
+            forget_timer(t);
+            cancel_locked((*t).fiber, (*t).id);
+            crate::raw_free(t.cast());
+        }
+        match ((*w).sleepers.first(), (*w).timers.first()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         }
     }
-    first
+}
+
+/// Take the timeout `t` out of the list of its fiber.
+///
+/// # Safety
+/// `LOCK` held; `t` is a live timeout of a live fiber.
+unsafe fn forget_timer(t: *mut Timer) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let mut link = &raw mut (*(*t).fiber).timers;
+        while !(*link).is_null() && *link != t {
+            link = &raw mut (**link).next;
+        }
+        if *link == t {
+            *link = (*t).next;
+        }
+    }
 }
 
 /// Cancel `f` for `reason`: mark it, and wake it if it is parked where
@@ -1354,12 +1551,7 @@ fn cancel_locked(f: *mut Fiber, reason: u64) {
             Park::None => return,
             Park::Sleep => {
                 let w = (*f).worker;
-                let mut link = &raw mut (*w).sleepers;
-                while !(*link).is_null() && *link != f {
-                    link = &raw mut (**link).next;
-                }
-                if *link == f {
-                    *link = (*f).next;
+                if (*w).sleepers.remove(f) {
                     SLEEPING -= 1;
                 }
                 make_ready(f);
@@ -1886,8 +2078,9 @@ pub extern "C" fn sleep(nanos: usize) -> *mut u8 {
     unsafe {
         let w = (*me).worker;
         (*me).wake_at = clock(w).saturating_add(nanos as u64);
-        (*me).next = (*w).sleepers;
-        (*w).sleepers = me;
+        (*me).wake_turn = NEXT_TURN;
+        NEXT_TURN += 1;
+        (*w).sleepers.add(me);
         (*me).parked = Park::Sleep;
         SLEEPING += 1;
     }
@@ -1946,8 +2139,10 @@ pub extern "C" fn dovy_rt_timeout_arm(nanos: i64) -> i64 {
         NEXT_TIMER += 1;
         let w = (*me).worker;
         let at = clock(w).saturating_add(nanos.max(0) as u64);
-        t.write(Timer { fiber: me, at, id, next: (*w).timers });
-        (*w).timers = t;
+        t.write(Timer { fiber: me, at, id, slot: 0, turn: NEXT_TURN, worker: w, next: (*me).timers });
+        NEXT_TURN += 1;
+        (*me).timers = t;
+        (*w).timers.add(t);
         TIMERS += 1;
         id
     };
@@ -1963,20 +2158,26 @@ pub extern "C" fn dovy_rt_timeout_disarm(id: i64) {
     lock();
     // SAFETY: `LOCK` is held; the workers live for the program. The timer
     // stays on the worker that armed it, which is not this fiber's own
-    // once another carrier stole it, so every worker's list is searched.
+    // once another carrier stole it: the timer says which.
     unsafe {
-        'found: for w in every_worker() {
-            let mut link = &raw mut (*w).timers;
-            while !(*link).is_null() {
-                let t = *link;
-                if (*t).id == id as u64 {
-                    *link = (*t).next;
-                    TIMERS -= 1;
-                    crate::raw_free(t.cast());
-                    break 'found;
+        let mut t = (*me).timers;
+        while !t.is_null() && (*t).id != id as u64 {
+            t = (*t).next;
+        }
+        if t.is_null() {
+            // Armed by another fiber: searched for.
+            for w in every_worker() {
+                if let Some(found) = (*w).timers.find(|t| t.id == id as u64) {
+                    t = found;
+                    break;
                 }
-                link = &raw mut (*t).next;
             }
+        }
+        if !t.is_null() {
+            forget_timer(t);
+            (*(*t).worker).timers.remove(t);
+            TIMERS -= 1;
+            crate::raw_free(t.cast());
         }
         if (*me).cancel == id as u64 {
             (*me).cancel = 0;
@@ -1992,18 +2193,14 @@ pub extern "C" fn dovy_rt_timeout_fire(id: i64) {
     lock();
     // SAFETY: `LOCK` is held; the workers live for the program.
     unsafe {
-        'found: for w in every_worker() {
-            let mut link = &raw mut (*w).timers;
-            while !(*link).is_null() {
-                let t = *link;
-                if (*t).id == id as u64 {
-                    *link = (*t).next;
-                    TIMERS -= 1;
-                    cancel_locked((*t).fiber, (*t).id);
-                    crate::raw_free(t.cast());
-                    break 'found;
-                }
-                link = &raw mut (*t).next;
+        for w in every_worker() {
+            if let Some(t) = (*w).timers.find(|t| t.id == id as u64) {
+                (*w).timers.remove(t);
+                TIMERS -= 1;
+                forget_timer(t);
+                cancel_locked((*t).fiber, (*t).id);
+                crate::raw_free(t.cast());
+                break;
             }
         }
     }
@@ -2102,6 +2299,33 @@ unsafe fn append(head: *mut *mut Fiber, f: *mut Fiber) {
             link = &raw mut (**link).next;
         }
         AtomicPtr::from_ptr(link).store(f, Ordering::SeqCst);
+    }
+}
+
+/// Move every fiber waiting on a condition of `m` to the queue of its
+/// lock, in order, to check its condition again: the whole list at once,
+/// since a channel may have many receivers waiting.
+///
+/// # Safety
+/// `LOCK` held; `m` is a live lock.
+unsafe fn requeue_waiting(m: *mut Monitor) {
+    // SAFETY: guaranteed by the caller; the lists hold live fibers.
+    unsafe {
+        let first = (*m).waiting;
+        if first.is_null() {
+            return;
+        }
+        let mut f = first;
+        while !f.is_null() {
+            (*f).parked = Park::None;
+            f = (*f).next;
+        }
+        let mut link = &raw mut (*m).queue;
+        while !(*link).is_null() {
+            link = &raw mut (**link).next;
+        }
+        AtomicPtr::from_ptr(link).store(first, Ordering::SeqCst);
+        AtomicPtr::from_ptr(&raw mut (*m).waiting).store(null_mut(), Ordering::SeqCst);
     }
 }
 
@@ -2292,12 +2516,7 @@ pub unsafe extern "C" fn dovy_rt_monitor_exit(obj: *mut u8) {
             lock();
             // The object may have changed: the waiting conditions are
             // checked again, each under the lock in turn.
-            while !(*m).waiting.is_null() {
-                let f = (*m).waiting;
-                AtomicPtr::from_ptr(&raw mut (*m).waiting).store((*f).next, Ordering::SeqCst);
-                (*f).parked = Park::None;
-                append(&raw mut (*m).queue, f);
-            }
+            requeue_waiting(m);
             wake_next(m);
             unlock();
         }
@@ -2326,11 +2545,8 @@ pub unsafe extern "C" fn monitor_wait(obj: usize, again: bool) -> *mut u8 {
         // fibers already waiting check their conditions again, as when a
         // method returns. Not when this fiber only checked its condition
         // again, which changed nothing.
-        while !again && !(*m).waiting.is_null() {
-            let f = (*m).waiting;
-            AtomicPtr::from_ptr(&raw mut (*m).waiting).store((*f).next, Ordering::SeqCst);
-            (*f).parked = Park::None;
-            append(&raw mut (*m).queue, f);
+        if !again {
+            requeue_waiting(m);
         }
         append(&raw mut (*m).waiting, me);
         (*me).parked = Park::Condition(m);
