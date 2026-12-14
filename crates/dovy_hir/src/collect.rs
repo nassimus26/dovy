@@ -127,6 +127,21 @@ pub(crate) enum Source {
         adt: AdtId,
         index: usize,
     },
+    /// `set name(v) { ... }` (chapter 4.4): `node` is the `SETTER`;
+    /// `guard` the field it guards, when `name` is a stored field.
+    Setter {
+        file: usize,
+        node: SyntaxNode,
+        guard: Option<usize>,
+    },
+    /// The getter of `lazy let name = ...` in a class (chapter 4.1):
+    /// `node` is the `BODY_FIELD`, `field` the hidden field holding the
+    /// value once computed (an empty or one-element list).
+    LazyField {
+        file: usize,
+        node: SyntaxNode,
+        field: usize,
+    },
 }
 
 /// Whether a function's result type is known yet.
@@ -197,6 +212,9 @@ pub(crate) struct Cx {
     pub(crate) pending_dyn: Vec<(TraitId, usize, TextRange)>,
     /// Extension functions and properties by their short name (chapter 3.8).
     pub extensions: HashMap<String, Vec<Extension>>,
+    /// The setters of each type's properties and guarded fields (chapter
+    /// 4.4), by the name they set.
+    pub setters: HashMap<(AdtId, String), FuncId>,
     /// Bodies that may be reused from the previous check, and the reads
     /// of the bodies being checked (chapter 21.3).
     pub incr: crate::incremental::Incr,
@@ -1341,7 +1359,7 @@ pub(crate) fn vis_of(node: &SyntaxNode) -> Vis {
     }
 }
 
-fn modifiers(node: &SyntaxNode) -> Vec<SyntaxToken> {
+pub(crate) fn modifiers(node: &SyntaxNode) -> Vec<SyntaxToken> {
     child(node, MODIFIERS)
         .map(|m| m.children_with_tokens().filter_map(|e| e.into_token()).filter(|t| !t.kind().is_trivia()).collect())
         .unwrap_or_default()
@@ -1414,6 +1432,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         dyn_warned: Default::default(),
         pending_dyn: Vec::new(),
         extensions: HashMap::new(),
+        setters: HashMap::new(),
         tests: layout.tests.cloned(),
         in_test_body: false,
         in_generated_body: false,
@@ -3202,11 +3221,19 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                     let Some((fname, frange)) = name_of(&m) else { continue };
                     let mods = modifiers(&m);
                     let weak = mods.iter().any(|t| t.kind() == WEAK_KW);
-                    if let Some(t) = mods.iter().find(|t| t.kind() != WEAK_KW) {
+                    let lazy = mods.iter().any(|t| t.kind() == LAZY_KW);
+                    if let Some(t) = mods.iter().find(|t| t.kind() != WEAK_KW && t.kind() != LAZY_KW) {
                         cx.not_yet(file, t.text_range(), &format!("a `{}` field", t.text()));
                         continue;
                     }
                     if is_taken(cx, file, &names, &fname, frange, &adt_name) {
+                        continue;
+                    }
+                    if lazy {
+                        lazy_field(cx, file, &m, id, &adt_name, &fname, frange, weak, &mut fields);
+                        let getter = cx.hir.funcs.len() - 1;
+                        restrict(&mut vis, &fname, &m);
+                        names.insert(fname, Member::Getter(FuncId(getter as u32)));
                         continue;
                     }
                     field_ranges.insert(fname.clone(), frange);
@@ -3232,10 +3259,14 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                     names.insert(fname.clone(), Member::Field(fields.len()));
                     fields.push(FieldDef { name: fname, ty, mutable, weak });
                 }
-                INIT_BLOCK => {}
+                INIT_BLOCK | SETTER => {}
                 ERROR => {}
                 k => cx.not_yet(file, m.text_range(), describe(k)),
             }
+        }
+        // Setters last: they find the property or field they set.
+        for m in body.children().filter(|m| m.kind() == SETTER) {
+            setter(cx, file, &m, id, kind, &adt_name, &names, &fields);
         }
     }
 
@@ -3296,6 +3327,159 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
     cx.hir.adts[id.0 as usize].ctor = ctor;
     cx.members[id.0 as usize] = names;
     cx.scope.clear();
+}
+
+/// `lazy let name: T = init` in a class body (chapter 4.1): a hidden field
+/// `name$lazy`, a `List<T>` empty until the first read, and the getter
+/// `name` that fills it. The getter is the last function added.
+#[allow(clippy::too_many_arguments)]
+fn lazy_field(
+    cx: &mut Cx,
+    file: usize,
+    m: &SyntaxNode,
+    id: AdtId,
+    adt_name: &str,
+    fname: &str,
+    frange: TextRange,
+    weak: bool,
+    fields: &mut Vec<FieldDef>,
+) {
+    if weak {
+        cx.error(file, frange, format!("`{fname}` is `lazy`, so it cannot be `weak` too"), None);
+    }
+    if token(m, VAR_KW).is_some() {
+        cx.error(file, frange, format!("a `lazy` field is computed once, so it is declared `lazy let {fname}`"), None);
+    }
+    if initializer(m).is_none() {
+        cx.error(file, frange, format!("the field `{fname}` needs an initial value"), None);
+    }
+    let (ret, state) = match written_type(m) {
+        Some(t) => (cx.resolve_type(file, &t, Some(id)), RetState::Known),
+        None => {
+            if matches!(vis_of(m), Vis::Pub | Vis::PubRead) {
+                cx.error(
+                    file,
+                    frange,
+                    format!("`{fname}` is `pub`, so it spells out its type"),
+                    Some(format!("write it: `pub lazy let {fname}: Type = ...`")),
+                );
+            }
+            (Ty::Error, RetState::Infer)
+        }
+    };
+    let slot = match (ret, cx.hir.list) {
+        (Ty::Error, _) | (_, None) => Ty::Error,
+        (t, Some(list)) => cx.hir.app(list, vec![t]),
+    };
+    let field = fields.len();
+    fields.push(FieldDef { name: format!("{fname}$lazy"), ty: slot, mutable: true, weak: false });
+    let def = FuncDef {
+        name: format!("{adt_name}.{fname}"),
+        kind: FuncKind::Method { adt: id, mutates: false },
+        params: Vec::new(),
+        ret,
+        body: None,
+        span: Span { file, range: frange },
+        generics: cx.scope.clone(),
+    };
+    cx.add_func(def, Source::LazyField { file, node: m.clone(), field }, state);
+}
+
+/// `set name(v) { ... }` in a type body (chapter 4.4): the setter of the
+/// property `name`, or the guard of the stored field `name`, a method
+/// `Type.name$set` taking the new value.
+#[allow(clippy::too_many_arguments)]
+fn setter(
+    cx: &mut Cx,
+    file: usize,
+    m: &SyntaxNode,
+    id: AdtId,
+    kind: AdtKind,
+    adt_name: &str,
+    names: &HashMap<String, Member>,
+    fields: &[FieldDef],
+) {
+    let Some((name, range)) = name_of(m) else { return };
+    if let Some(t) = modifiers(m).first() {
+        cx.not_yet(file, t.text_range(), &format!("`{}` on a setter", t.text()));
+        return;
+    }
+    let Some(param) = child(m, PARAM_LIST).and_then(|l| child(&l, PARAM)).and_then(|p| name_of(&p)) else {
+        return;
+    };
+    if kind != AdtKind::Class {
+        cx.error(
+            file,
+            range,
+            "only a class has setters",
+            Some("a value is changed by its `mut fun`s, or copied with `copy(...)`".into()),
+        );
+        return;
+    }
+    let (ty, guard) = match names.get(&name) {
+        Some(Member::Getter(g)) => {
+            if cx.ret_state[g.0 as usize] != RetState::Known {
+                cx.error(
+                    file,
+                    range,
+                    format!("`{name}` has a setter, so it spells out its type"),
+                    Some(format!("write it: `get {name}: Type = ...`")),
+                );
+                return;
+            }
+            if matches!(cx.sources[g.0 as usize], Source::LazyField { .. }) {
+                cx.error(file, range, format!("`{name}` is `lazy`, so it is computed once and never set"), None);
+                return;
+            }
+            (cx.hir.funcs[g.0 as usize].ret, None)
+        }
+        Some(Member::Field(i)) => {
+            let f = &fields[*i];
+            if !f.mutable {
+                cx.error(
+                    file,
+                    range,
+                    format!("`{name}` is not a `var` field, so nothing writes it after construction"),
+                    Some(format!("declare it `var {name}`")),
+                );
+                return;
+            }
+            if f.ty == Ty::Error {
+                cx.error(
+                    file,
+                    range,
+                    format!("`{name}` has a setter, so it spells out its type"),
+                    Some(format!("write it: `var {name}: Type = ...`")),
+                );
+                return;
+            }
+            (f.ty, Some(*i))
+        }
+        _ => {
+            cx.error(
+                file,
+                range,
+                format!("`{name}` is not a field or a property of `{adt_name}`"),
+                Some(format!("a setter sets a `var` field or a `get` declared in the type: `get {name}: Type`")),
+            );
+            return;
+        }
+    };
+    if cx.setters.contains_key(&(id, name.clone())) {
+        cx.error(file, range, format!("`{name}` has two setters"), None);
+        return;
+    }
+    let def = FuncDef {
+        name: format!("{adt_name}.{name}$set"),
+        kind: FuncKind::Method { adt: id, mutates: false },
+        params: vec![Param { name: param.0, ty, default: None, inout: false, lazy: false, variadic: false }],
+        ret: Ty::Unit,
+        body: None,
+        span: Span { file, range },
+        generics: cx.scope.clone(),
+    };
+    let f = cx.add_func(def, Source::Setter { file, node: m.clone(), guard }, RetState::Known);
+    cx.setters.insert((id, name), f);
 }
 
 /// The modifiers of a `get`: `override` and `static`. Whether it is

@@ -281,6 +281,26 @@ at x = 1
 class Square(pub length: Int) : Shape(4) {
     pub let perimeter = sides * length
 }</code></pre></div>
+<p>A <code>get</code> property is computed on each read; <code>set name(v) { }</code> makes it assignable. A <code>set</code> named like a <code>var</code> field guards it: it runs on every write, the constructor's included, and <code>field</code> is the storage. A <code>lazy let</code> field is computed the first time it is read:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Person(pub name: String, pub var age: Int) {
+    pub get decade: Int = age / 10
+    set decade(d) {
+        age = d * 10
+    }
+    set age(v) {
+        require(v in 0..150, "age out of range: $v")
+        field = v
+    }
+    pub lazy let greeting: String = "Hello, $name"
+}
+
+fun main() {
+    let p = Person("Ada", 36)
+    p.decade = 4
+    p.age += 1
+    print("${p.age} ${p.greeting}")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+41 Hello, Ada</div></div>
 <h2 id="nullable-types-and-errors">Nullable types and errors</h2>
 <p><code>T?</code> may be <code>null</code>. <code>?.</code> reads through it and <code>??</code> gives a fallback. Errors are values of <code>Result&lt;T, E&gt;</code>, and <code>?</code> returns the error to the caller.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value BadPort(text: String) : Error {
