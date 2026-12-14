@@ -1,0 +1,60 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// min, max and clamp on any Ord (chapter 17.3); String.byteAt (2.3) and
+// String.editDistance (17.4) on both of its paths (bit-parallel ASCII up to
+// 64 bytes, characters above), checked against a plain table on random
+// strings.
+fun ref(a: String, b: String): Int {
+    let x = a.chars().toList()
+    let y = b.chars().toList()
+    var prev = List<Int>()
+    for j in 0..y.count {
+        prev.add(j)
+    }
+    for i in 1..x.count {
+        var curr = [i]
+        for j in 1..y.count {
+            let cost = if x[i - 1] == y[j - 1] { 0 } else { 1 }
+            curr.add(min(min(prev[j] + 1, curr[j - 1] + 1), prev[j - 1] + cost))
+        }
+        prev = curr
+    }
+    return prev[y.count]
+}
+fun main() {
+    print(min(3, 7))
+    print(max(2.5, 1.5))
+    print(min("pear", "apple"))
+    print(clamp(15, 0, 10))
+    print(clamp(-3, 0, 10))
+    print("héllo".byteAt(1))
+    print("kitten".editDistance("sitting"))
+    print("".editDistance("abc"))
+    print("flaw".editDistance("lawn"))
+    print("héllo".editDistance("hello"))
+    var x = 7
+    var bad = 0
+    for k in 0..<3000 {
+        x = x * 48271 % 2147483647
+        let la = x % 90
+        x = x * 48271 % 2147483647
+        let lb = x % 90
+        let ab = StringBuilder()
+        let bb = StringBuilder()
+        for _ in 0..<la {
+            x = x * 48271 % 2147483647
+            ab.append(["a", "b", "c", "é"][x % (if k % 2 == 0 { 3 } else { 4 })])
+        }
+        for _ in 0..<lb {
+            x = x * 48271 % 2147483647
+            bb.append(["a", "b", "c", "é"][x % (if k % 2 == 0 { 3 } else { 4 })])
+        }
+        let a = ab.build()
+        let b = bb.build()
+        if a.editDistance(b) != ref(a, b) {
+            bad += 1
+        }
+    }
+    print("mismatches: $bad")
+}

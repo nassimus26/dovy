@@ -40,10 +40,10 @@ def tool(name, default):
     return os.environ.get("BENCH_" + name.upper(), default)
 
 
-CLANG, RUSTC, GO, JAVAC, JAVA, NODE, PHP, PYTHON, DOTNET = (
+CLANG, RUSTC, GO, JAVAC, JAVA, NODE, PHP, PYTHON, DOTNET, ZIG = (
     tool("clang", "clang"), tool("rustc", "rustc"), tool("go", "go"), tool("javac", "javac"),
     tool("java", "java"), tool("node", "node"), tool("php", "php"), tool("python", "python3"),
-    tool("dotnet", "dotnet"))
+    tool("dotnet", "dotnet"), tool("zig", "zig"))
 
 # C# programs are one file each, built by the project file beside this
 # script: a release build, run by the runtime with its defaults (tiered
@@ -62,6 +62,11 @@ LANGUAGES = [
     ("reference_checked.c", "C, checked", [CLANG, "-O3", "-ffp-contract=off", "{src}", "-o", "{out}", "-lm"], ["{out}"]),
     ("main.rs", "Rust", [RUSTC, "-C", "opt-level=3", "-C", "codegen-units=1", "-C", "panic=abort", "{src}", "-o", "{out}"], ["{out}"]),
     ("main.go", "Go", [GO, "build", "-o", "{out}", "{src}"], ["{out}"]),
+    # Zig: ReleaseFast (no safety checks), libc's allocator, the baseline
+    # CPU like every other column. Written for Zig 0.16 and later
+    # (`std.process.Init`, `std.Io`).
+    ("main.zig", "Zig", [ZIG, "build-exe", "-O", "ReleaseFast", "-mcpu=baseline", "-lc", "{src}",
+                         "-femit-bin={out}", "--cache-dir", "{dir}/zig-cache"], ["{out}"]),
     ("Main.java", "Java", [JAVAC, "-d", "{dir}", "{src}"], [JAVA, "-cp", "{dir}", "Main"]),
     ("Program.cs", "C#", [DOTNET, "build", "-c", "Release", "-o", "{dir}/cs", CSPROJ, "-p:Src={src}",
                           "-p:BaseIntermediateOutputPath={dir}/csobj/", "-p:MSBuildProjectExtensionsPath={dir}/csobj/"],
@@ -95,6 +100,7 @@ def versions(dovy):
         "C": ("clang " + first_line([CLANG, "--version"], r"clang version ([\d.]+)"), "-O3 -ffp-contract=off"),
         "Rust": ("rustc " + first_line([RUSTC, "--version"], r"rustc ([\d.]+)"), "-C opt-level=3 -C codegen-units=1 -C panic=abort"),
         "Go": ("go " + first_line([GO, "version"], r"go version go([\d.]+)"), "go build"),
+        "Zig": ("zig " + first_line([ZIG, "version"], r"([\d.]+)"), "-O ReleaseFast -mcpu=baseline -lc"),
         "Java": ("OpenJDK " + first_line([JAVA, "-version"], r'version "([\d.]+)'), "javac, HotSpot C2 JIT"),
         "C#": (".NET " + first_line([DOTNET, "--version"], r"([\d.]+)"), "dotnet build -c Release, tiered JIT"),
         "JavaScript": ("Node.js " + first_line([NODE, "--version"], r"v([\d.]+)"), "V8 JIT"),
