@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Labels on loops (8.3): `break` and `continue` name the loop they
+// leave or go on with, however many loops further out it is.
+
+fun firstPair(grid: List<List<Int>>, want: Int): (Int, Int)? {
+    var found: (Int, Int)? = null
+    search: for (r, row) in grid.indexed() {
+        for (c, cell) in row.indexed() {
+            if cell < 0 {
+                continue search
+            }
+            if cell == want {
+                found = (r, c)
+                break search
+            }
+        }
+    }
+    return found
+}
+
+fun counted(): Int {
+    var n = 0
+    outer: for i in 0..<5 {
+        for j in 0..<5 {
+            if j == 2 {
+                continue outer
+            }
+            if i == 3 {
+                break outer
+            }
+            n += 1
+        }
+    }
+    return n
+}
+
+// Computed by the compiler, with the same labels.
+const COUNTED: Int = counted()
+
+fun main() {
+    print(firstPair([[1, 2], [3, -1, 4], [5, 4]], 4))
+    print(firstPair([[1]], 9))
+    print(counted())
+    print(COUNTED)
+    var total = 0
+    rounds: while total < 100 {
+        steps: for k in 0..<10 {
+            total += k
+            if total > 50 {
+                break rounds
+            }
+            if k == 3 {
+                continue rounds
+            }
+            if k > 5 {
+                break steps
+            }
+        }
+    }
+    print(total)
+}
