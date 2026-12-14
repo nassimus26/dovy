@@ -804,7 +804,7 @@ fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name
     // so far, as in the compiler written in Rust.
     var computed = false
     if cx.program.problems.count == 0 and ck.errors.count == 0 {
-        computed = afterBodies(ck).count == 0
+        computed = afterBodies(ck, 0, false).count == 0
     }
     let l = Lower(cx, ck, [name])
     l.constsComputed = computed

@@ -982,6 +982,7 @@ extend BodyCk {
         var names: List<String> = []
         var raw: List<Type> = []
         var named = true
+        ck.noteFields(adt)
         if variant >= 0 {
             let vd = def.variants[variant]
             cname = vd.name
@@ -1238,6 +1239,7 @@ extend BodyCk {
             }
             i += 1
         }
+        ck.noteFields(adt)
         let subst = adtSubst(t)
         var out: List<Type> = []
         for f in indexes {
