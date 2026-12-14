@@ -1454,6 +1454,9 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                 && !is_statement(decl.kind())
                 && child(&decl, RECEIVER).is_none()
             {
+                // Annotations have names of their own: `@Range` beside the
+                // type `Range`.
+                let name = if decl.kind() == ANNOTATION_DECL { format!("@{name}") } else { name };
                 cx.pkgs.vis[pkg].entry(name).or_insert((vis_of(&decl), file));
             }
         }

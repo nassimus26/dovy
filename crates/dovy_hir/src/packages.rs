@@ -251,6 +251,9 @@ impl Packages {
         }
         self.files_of[pkg].iter().flat_map(|f| &self.imports[*f]).find_map(|i| match i.kind {
             ImportKind::Name if i.public && i.bind == name => self.exported_at(i.pkg, &i.name, depth + 1),
+            ImportKind::Name if i.public && name.strip_prefix('@') == Some(i.bind.as_str()) => {
+                self.exported_at(i.pkg, &format!("@{}", i.name), depth + 1)
+            }
             ImportKind::Star if i.public => self.exported_at(i.pkg, name, depth + 1),
             _ => None,
         })
@@ -281,6 +284,10 @@ impl Packages {
             .find_map(|s| name.strip_suffix(s).map(|base| (base, *s)));
         let found = imports.iter().enumerate().find_map(|(k, i)| match i.kind {
             ImportKind::Name if i.bind == name => self.import_item(file, i.pkg, &i.name).map(|item| (k, item)),
+            // `import web.{Get}` imports the annotation `@Get` too.
+            ImportKind::Name if name.strip_prefix('@') == Some(i.bind.as_str()) => {
+                self.import_item(file, i.pkg, &format!("@{}", i.name)).map(|item| (k, item))
+            }
             ImportKind::Name if derived.is_some_and(|(base, _)| i.bind == base) => {
                 let suffix = derived.map(|(_, s)| s).unwrap_or_default();
                 self.import_item(file, i.pkg, &format!("{}{suffix}", i.name)).map(|item| (k, item))
@@ -559,7 +566,11 @@ pub(crate) fn check_imports(cx: &mut Cx) {
                 .extensions
                 .get(&i.name)
                 .is_some_and(|list| list.iter().any(|e| e.exported && cx.pkgs.pkg_of(e.file) == i.pkg));
-            if i.kind == ImportKind::Name && !extension && cx.pkgs.import_item(file, i.pkg, &i.name).is_none() {
+            if i.kind == ImportKind::Name
+                && !extension
+                && cx.pkgs.import_item(file, i.pkg, &i.name).is_none()
+                && cx.pkgs.import_item(file, i.pkg, &format!("@{}", i.name)).is_none()
+            {
                 let pkg = cx.pkgs.shown(i.pkg);
                 match cx.pkgs.vis[i.pkg].get(&i.name) {
                     Some((Vis::Internal, _)) => cx.error(

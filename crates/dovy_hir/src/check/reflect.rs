@@ -184,7 +184,7 @@ impl BodyCk<'_> {
             );
             return Some((owner, crate::AnnId(u32::MAX), range));
         };
-        match self.cx.lookup(self.file, &name) {
+        match self.cx.lookup(self.file, &format!("@{name}")) {
             Some(Item::Annotation(id)) => Some((owner, id, range)),
             _ => {
                 self.error(range, format!("`{name}` is not an annotation"));
