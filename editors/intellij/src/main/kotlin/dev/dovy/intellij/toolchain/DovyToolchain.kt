@@ -66,7 +66,7 @@ class VersionReq private constructor(val text: String, private val bounds: List<
                 if (nums.isEmpty() || nums.size > 3) return null
                 val n = nums.map { it.toIntOrNull() ?: return null }
                 val lo = Version(n[0], n.getOrElse(1) { 0 }, n.getOrElse(2) { 0 })
-                bounds += when (op) {
+                val bound: (Version) -> Boolean = when (op) {
                     ">=" -> { v -> v >= lo }
                     ">" -> { v -> v > lo }
                     "<=" -> { v -> v <= lo }
@@ -78,7 +78,7 @@ class VersionReq private constructor(val text: String, private val bounds: List<
                     }
                     "~" -> {
                         val hi = if (n.size == 1) Version(lo.major + 1, 0, 0) else Version(lo.major, lo.minor + 1, 0)
-                        { v -> v >= lo && v < hi }
+                        inRange(lo, hi)
                     }
                     else -> {
                         // Caret: the leftmost non-zero part written stays.
@@ -87,12 +87,15 @@ class VersionReq private constructor(val text: String, private val bounds: List<
                             lo.minor > 0 || n.size == 2 -> Version(0, lo.minor + 1, 0)
                             else -> Version(0, 0, lo.patch + 1)
                         }
-                        { v -> v >= lo && v < hi }
+                        inRange(lo, hi)
                     }
                 }
+                bounds += bound
             }
             return VersionReq(text.trim(), bounds)
         }
+
+        private fun inRange(lo: Version, hi: Version): (Version) -> Boolean = { v -> v >= lo && v < hi }
     }
 }
 
