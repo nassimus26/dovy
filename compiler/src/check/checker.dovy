@@ -11,7 +11,7 @@
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, TypeTable, TypeNames, TraitRef, Bind, primitive, paramType, adtType, intSigned, ERROR, UNIT, NEVER, BOOL, CHAR, STR, INT, FLOAT, NULL, F16, BF16, F32}
 import hir.{closestName, NOT_YET, Program, FuncDef, FieldDef, Param, FuncKind, AdtKind, Collected, FuncSource, ItemRef, MemberRef, Vis, visOf, initializer}
-import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_FIELD_GETTER, SOURCE_PARENT_INIT, SOURCE_SCRIPT, SOURCE_TEST}
+import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_FIELD_GETTER, SOURCE_PARENT_INIT, SOURCE_SCRIPT, SOURCE_TEST, SOURCE_SETTER, SOURCE_LAZY_FIELD}
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION, ITEM_ALIAS}
 import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VARIANT, MEMBER_STATIC_GETTER}
 
@@ -836,6 +836,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var inExtension: Bool = false
     internal var mutates: Bool = false
     internal var inCtor: Bool = false
+    // In the guard of a stored field (chapter 4.4): the field, which
+    // `field` names and which is written here without the guard; or -1.
+    internal var guard: Int = -1
     // The result `return` checks against; null while inferring.
     internal var ret: Type? = null
     internal var body: Body = Body()
@@ -936,6 +939,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var pending: List<Stmt> = []
     // The pattern of the `for` being checked, when it takes its elements apart, or -1.
     internal var forPat: Int = -1
+    // The name a `for` loop binds, until its variable is declared.
+    internal var forName: Int = -1
     // The first construct met that is not ported yet, or "".
     pub var unported: String = ""
     // The lambdas being checked: the first local of each, and the locals
@@ -1003,6 +1008,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             scopes.add(name, id)
         }
         return id
+    }
+
+    // The local `l` is declared by the name at node `name` of the tree.
+    internal fun defineAt(l: Int, name: Int) {
+        if name >= 0 {
+            body.locals[l].defStart = tree.starts[name]
+            body.locals[l].defEnd = tree.ends[name]
+        }
     }
 
     internal fun temp(ty: Type): Int {
@@ -1209,6 +1222,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             lazyGetter(source.node)
         } else if source.kind == SOURCE_CTOR {
             ctorBody(source.node, false)
+        } else if source.kind == SOURCE_SETTER {
+            guard = ck.cx.setterGuard(func)
+            self.setterBody(source.node)
+        } else if source.kind == SOURCE_LAZY_FIELD {
+            self.lazyFieldBody(source.node, ck.cx.lazySlot(func))
         } else if source.kind == SOURCE_PARENT_INIT {
             ctorBody(source.node, true)
         } else if source.kind == SOURCE_TEST {
@@ -1441,8 +1459,18 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             for m in tree.nodes(b) {
                 if tree.kinds[m] == Kind.BODY_FIELD {
                     let name = nameOf(m) ?? continue
+                    let mods = tree.child(m, Kind.MODIFIERS)
+                    let lazy = mods >= 0 and tree.token(mods, Kind.LAZY_KW) >= 0
+                    let stored = if lazy then "$name\$lazy" else name
                     let fields = program.adts[adt].fields
-                    if next >= fields.count or fields[next].name != name {
+                    if next >= fields.count or fields[next].name != stored {
+                        continue
+                    }
+                    if lazy {
+                        let l = self.lazySlot(adt, next, name, start, end)
+                        stmts.add(Stmt(S_LET, l, body.exprs.count - 1, -1))
+                        fieldLocals.add(l)
+                        next += 1
                         continue
                     }
                     let declared = fields[next].ty
@@ -1478,10 +1506,285 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         nw.a = target
         nw.items = fields
         let newId = body.exprs.count - 1
+        let guards: List<(Int, Int)> = if parts then [] else self.guards(st)
+        if guards.count == 0 {
+            let blk = alloc(E_BLOCK, st, start, end)
+            blk.stmts = stmts
+            blk.a = newId
+            body.root = body.exprs.count - 1
+            return
+        }
+        // Each guard runs on the value the constructor stored (4.4).
+        let made = temp(st)
+        stmts.add(Stmt(S_LET, made, newId, -1))
+        for g in guards {
+            let index = g.0
+            let base = localExpr(made, start, end)
+            let ft = fieldTy(adt, index) ?? ERROR
+            let fe = alloc(E_FIELD, ft, start, end)
+            fe.a = base
+            fe.b = index
+            let value = body.exprs.count - 1
+            let recv = localExpr(made, start, end)
+            stmts.add(exprStmt(self.setterCall(g.1, recv, value, start, end)))
+        }
+        let tail = localExpr(made, start, end)
         let blk = alloc(E_BLOCK, st, start, end)
         blk.stmts = stmts
-        blk.a = newId
+        blk.a = tail
         body.root = body.exprs.count - 1
+    }
+
+    // The guards of the fields of a class type, its superclasses'
+    // included (chapter 4.4): each field guarded, with its guard, in
+    // field order.
+    internal fun guards(t: Type): List<(Int, Int)> {
+        var out: List<(Int, Int)> = []
+        var at = types.adtOf(t)
+        while at >= 0 {
+            var i = 0
+            for f in program.adts[at].fields {
+                var seen = false
+                for o in out {
+                    if o.0 == i {
+                        seen = true
+                    }
+                }
+                let g = ck.cx.setterOf(at, f.name)
+                if not seen and g >= 0 and ck.cx.setterGuard(g) == i {
+                    out.add((i, g))
+                }
+                i += 1
+            }
+            let parent = program.adts[at].parent
+            at = if parent != null then types.adtOf(parent) else -1
+        }
+        return out.sortedBy { o -> o.0 }
+    }
+
+    // The setter that an assignment to `target` calls instead of storing
+    // (chapter 4.4): a property's, or a stored field's guard, except in
+    // that guard, where the field of `self` is written directly; or -1.
+    internal fun setterOf(target: Int): Int {
+        let e = body.exprs[target]
+        if e.kind == E_CALL and e.b >= 0 and e.a >= 0 {
+            let fd = program.funcs[e.a]
+            if fd.kind != FuncKind.Method and fd.kind != FuncKind.MutMethod {
+                return -1
+            }
+            let pieces = fd.name.split(".")
+            let name = pieces[pieces.count - 1]
+            let m = ck.cx.member(fd.owner, name) ?? return -1
+            if m.kind != MEMBER_GETTER or m.id != e.a {
+                return -1
+            }
+            return ck.cx.setterOf(fd.owner, name)
+        }
+        if e.kind == E_FIELD {
+            var at = types.adtOf(ty(e.a))
+            if at < 0 or program.adts[at].kind != AdtKind.Class {
+                return -1
+            }
+            let base = body.exprs[e.a]
+            if guard == e.b and base.kind == E_LOCAL and base.a == selfLocal {
+                return -1
+            }
+            if e.b >= program.adts[at].fields.count {
+                return -1
+            }
+            let name = program.adts[at].fields[e.b].name
+            while true {
+                let g = ck.cx.setterOf(at, name)
+                if g >= 0 {
+                    return if ck.cx.setterGuard(g) == e.b then g else -1
+                }
+                let parent = program.adts[at].parent ?? return -1
+                at = types.adtOf(parent)
+                if at < 0 {
+                    return -1
+                }
+            }
+        }
+        return -1
+    }
+
+    // `recv.name$set(value)`: the setter `f` called on `recv`, which may
+    // be an instance of a subclass of its type.
+    internal fun setterCall(f: Int, recv: Int, value: Int, start: Int, end: Int): Int {
+        let owner = program.funcs[f].owner
+        let rt = ty(recv)
+        let up = if types.adtOf(rt) == owner then rt else ancestor(rt, owner)
+        let targs: List<Type> = if up != null then types.argsOf(up) else []
+        let r = self.receiverFor(f, recv)
+        let c = alloc(E_CALL, UNIT, start, end)
+        c.a = f
+        c.b = r
+        c.items = [value]
+        c.places = [0]
+        c.tys = targs
+        return body.exprs.count - 1
+    }
+
+    // `target op rhs` where `target` has the setter `f`: `recv.x = v` is
+    // `recv.x$set(v)`, and `recv.x op= v` reads the target once more on a
+    // temporary holding `recv`, `{ tmp = recv; var cur = tmp.x; cur op= v;
+    // tmp.x$set(cur) }`.
+    internal fun setThrough(target: Int, f: Int, op: Int, rhs: Int): Stmt? {
+        let ok = if body.exprs[target].kind == E_FIELD then checkAssignable(target) else true
+        if rhs < 0 {
+            return null
+        }
+        let t = ty(target)
+        let start = body.exprs[target].start
+        let end = body.exprs[target].end
+        let te = body.exprs[target]
+        let recv = if te.kind == E_CALL then te.b else te.a
+        let opKind = tree.kinds[op]
+        if opKind == Kind.EQ {
+            let value = expr(rhs, want(t))
+            if not ok {
+                return null
+            }
+            return exprStmt(self.setterCall(f, recv, value, start, end))
+        }
+        if opKind == Kind.QUESTION2_EQ {
+            self.notYet(tree.starts[op], "`??=` on a property with a setter")
+            return null
+        }
+        if not ok {
+            return null
+        }
+        let rt = ty(recv)
+        let tmp = temp(rt)
+        var stmts: List<Stmt> = [Stmt(S_LET, tmp, recv, -1)]
+        let base = localExpr(tmp, start, end)
+        if te.kind == E_CALL {
+            let c = alloc(E_CALL, t, start, end)
+            c.a = te.a
+            c.b = base
+            c.tys = te.tys
+        } else {
+            let fe = alloc(E_FIELD, t, start, end)
+            fe.a = base
+            fe.b = te.b
+        }
+        let read = body.exprs.count - 1
+        let cur = temp(t)
+        body.locals[cur].mutable = true
+        stmts.add(Stmt(S_LET, cur, read, -1))
+        let curE = localExpr(cur, start, end)
+        let st = self.assignTo(curE, op, rhs) ?? return null
+        stmts.add(st)
+        let value = localExpr(cur, start, end)
+        let r = localExpr(tmp, start, end)
+        stmts.add(exprStmt(self.setterCall(f, r, value, start, end)))
+        let blk = alloc(E_BLOCK, UNIT, start, end)
+        blk.stmts = stmts
+        return exprStmt(body.exprs.count - 1)
+    }
+
+    // A setter's body (chapter 4.4): its one parameter, then its block.
+    internal fun setterBody(decl: Int) {
+        for p in def.params {
+            body.params.add(addLocal(p.name, p.ty, false, false))
+        }
+        let blk = tree.child(decl, Kind.BLOCK)
+        if blk < 0 {
+            return
+        }
+        body.root = block(blk, DISCARD)
+    }
+
+    // The hidden field of `lazy let name` (chapter 4.1), a `List<T>`: the
+    // constructor's local filling it with `[]`, made after its value,
+    // the last expression.
+    internal fun lazySlot(adt: Int, index: Int, name: String, start: Int, end: Int): Int {
+        var slot = program.adts[adt].fields[index].ty
+        let m = ck.cx.member(adt, name)
+        if slot.kind == TypeKind.Error and m != null and m.kind == MEMBER_GETTER {
+            let t = self.retOf(m.id, start) ?? ERROR
+            let list = preludeAdt("List")
+            if t.kind != TypeKind.Error and list >= 0 {
+                slot = types.app(list, [t])
+                let old = program.adts[adt].fields[index]
+                program.adts[adt].fields[index] = FieldDef(old.name, slot, old.mutable, old.isWeak)
+            }
+        }
+        alloc(E_LIST_LIT, slot, start, end)
+        return addLocal("$name\$lazy", slot, true, false)
+    }
+
+    // The getter of `lazy let name = init` (chapter 4.1): `{ if
+    // self.name$lazy.isEmpty { self.name$lazy = [init] };
+    // self.name$lazy[0] }`.
+    internal fun lazyFieldBody(decl: Int, field: Int) {
+        let init = initializer(tree, decl)
+        if init < 0 {
+            return
+        }
+        let value = if ret != null then expr(init, want(ret ?? ERROR)) else expr(init, INFER)
+        finishInferred(value)
+        let t = def.ret
+        let list = preludeAdt("List")
+        if selfAdt < 0 or selfLocal < 0 or list < 0 {
+            return
+        }
+        if t.kind == TypeKind.Error {
+            body.root = value
+            return
+        }
+        let slot = types.app(list, [t])
+        let old = program.adts[selfAdt].fields[field]
+        program.adts[selfAdt].fields[field] = FieldDef(old.name, slot, old.mutable, old.isWeak)
+        let isEmpty = ck.cx.member(list, "isEmpty") ?? return
+        let get = ck.cx.member(list, "get") ?? return
+        if isEmpty.kind != MEMBER_GETTER or get.kind != MEMBER_METHOD {
+            return
+        }
+        let n = tree.child(decl, Kind.NAME)
+        let start = if n >= 0 then tree.starts[n] else tree.starts[decl]
+        let end = if n >= 0 then tree.ends[n] else tree.ends[decl]
+        let r1 = self.lazySlotRead(field, slot, start, end)
+        let cond = alloc(E_CALL, BOOL, start, end)
+        cond.a = isEmpty.id
+        cond.b = r1
+        cond.tys = [t]
+        let condId = body.exprs.count - 1
+        let target = self.lazySlotRead(field, slot, start, end)
+        let made = alloc(E_LIST_LIT, slot, start, end)
+        made.items = [value]
+        let madeId = body.exprs.count - 1
+        let thenE = alloc(E_BLOCK, UNIT, start, end)
+        thenE.stmts = [Stmt(S_ASSIGN, target, madeId, -1)]
+        let thenId = body.exprs.count - 1
+        let fill = alloc(E_IF, UNIT, start, end)
+        fill.a = condId
+        fill.b = thenId
+        let fillId = body.exprs.count - 1
+        let r3 = self.lazySlotRead(field, slot, start, end)
+        let zero = alloc(E_LIT, INT, start, end)
+        zero.lit = Lit(L_INT, 0, "")
+        let zeroId = body.exprs.count - 1
+        let first = alloc(E_CALL, t, start, end)
+        first.a = get.id
+        first.b = r3
+        first.items = [zeroId]
+        first.places = [0]
+        first.tys = [t]
+        let firstId = body.exprs.count - 1
+        let root = alloc(E_BLOCK, t, start, end)
+        root.stmts = [exprStmt(fillId)]
+        root.a = firstId
+        body.root = body.exprs.count - 1
+    }
+
+    // `self.name$lazy`, the hidden field of a `lazy let` field.
+    internal fun lazySlotRead(field: Int, slot: Type, start: Int, end: Int): Int {
+        let base = localExpr(selfLocal, start, end)
+        let e = alloc(E_FIELD, slot, start, end)
+        e.a = base
+        e.b = field
+        return body.exprs.count - 1
     }
 
     // The superclass's part of a constructor: its arguments, checked with
@@ -1751,6 +2054,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             error(nameAt, "`$n` is already declared in this block", help = "give it another name, or assign to the existing binding")
         }
         let local = addLocal(n, t, mutable, false)
+        defineAt(local, nameNode(pat))
         if not mutable {
             let paths = self.loadedOf(init)
             if paths != null {
@@ -1800,6 +2104,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 let recv = body.exprs.count - 1
                 let entered = memberOf(recv, "entered", nameAt, nameAt, nameEnd)
                 let local = addLocal(name, t, false, false)
+                defineAt(local, nn)
                 pending.add(Stmt(S_LET, local, entered, -1))
                 alloc(E_LOCAL, scopeTy, nameAt, nameEnd).a = hidden
                 let recv2 = body.exprs.count - 1
@@ -1819,6 +2124,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             error(nameAt, "`$name` is already declared in this block", nameEnd, "give it another name")
         }
         let local = addLocal(name, t, false, false)
+        defineAt(local, nn)
         let recv = alloc(E_LOCAL, t, nameAt, nameEnd)
         recv.a = local
         let recvId = body.exprs.count - 1
@@ -1915,6 +2221,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     // `target op rhs` for an assignment operator, `target` checked.
     internal fun assignTo(target: Int, op: Int, rhs: Int): Stmt? {
+        let setter = self.setterOf(target)
+        if setter >= 0 {
+            return self.setThrough(target, setter, op, rhs)
+        }
         let targetTy = ty(target)
         let ok = checkAssignable(target)
         if rhs < 0 {
@@ -2140,8 +2450,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let pat = parts[0]
         let head = parts[1]
         var name: String? = null
+        forName = -1
         if tree.kinds[pat] == Kind.BIND_PAT and tree.token(pat, Kind.IS_KW) < 0 {
             name = nameOf(pat)
+            forName = nameNode(pat)
         } else if tree.kinds[pat] != Kind.WILDCARD_PAT {
             if tree.kinds[head] == Kind.RANGE_EXPR {
                 errorAt(pat, "a range gives integers, which cannot be taken apart", "name the integer: `for i in a..b`")
@@ -2775,6 +3087,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 i -= 1
             }
             return e
+        }
+        if name == "field" and guard >= 0 and selfLocal >= 0 and selfAdt >= 0 {
+            let base = localExpr(selfLocal, start, end)
+            let t = fieldTy(selfAdt, guard) ?? ERROR
+            let e = alloc(E_FIELD, t, start, end)
+            e.a = base
+            e.b = guard
+            return body.exprs.count - 1
         }
         let m = member(name)
         if m != null {
@@ -4538,6 +4858,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     }
                 }
                 params.add(addLocal(n, t, false, false))
+                defineAt(params[params.count - 1], nameNode(bp))
             }
         }
         let outerRet = ret
@@ -7270,6 +7591,7 @@ extend BodyCk {
         // reported again.
         let t = if lambda >= 0 then self.ty(lambda) else ERROR
         let local = self.addLocal(name, t, false, false)
+        self.defineAt(local, self.nameNode(node))
         if lambda < 0 {
             return null
         }
@@ -7307,6 +7629,7 @@ extend BodyCk {
         var ok = true
         var names: List<String> = []
         var types: List<Type> = []
+        var nameNodes: List<Int> = []
         let pl = tree.child(node, Kind.PARAM_LIST)
         if pl >= 0 {
             for p in tree.nodes(pl) {
@@ -7317,6 +7640,7 @@ extend BodyCk {
                     ok = false
                     continue
                 }
+                nameNodes.add(self.nameNode(p))
                 if tree.token(p, Kind.INOUT_KW) >= 0 or tree.token(p, Kind.LAZY_KW) >= 0 or tree.token(p, Kind.DOT3) >= 0 {
                     self.errorAt(p, "the parameter `$pname` of a local function cannot be `inout`, lazy or variadic", "declare the function at the top level of the file")
                     ok = false
@@ -7377,6 +7701,7 @@ extend BodyCk {
         var i = 0
         while i < names.count {
             params.add(self.addLocal(names[i], types[i], false, false))
+            self.defineAt(params[i], nameNodes[i])
             i += 1
         }
         let outerRet = self.ret
@@ -7440,6 +7765,10 @@ extend BodyCk {
         let nullable = t.kind == TypeKind.Error or self.types.inner(t) != null
         let held = if nullable then t else self.types.nullable(t)
         let local = self.addLocal(n, held, false, false)
+        let pat = self.tree.firstNode(node)
+        if pat >= 0 {
+            self.defineAt(local, self.nameNode(pat))
+        }
         self.deferred.add(local)
         self.deferredTys.add(t)
         if not nullable {

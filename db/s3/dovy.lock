@@ -2,4 +2,8 @@
 
 [[package]]
 name     = "dovydb"
+source   = "path+/Users/mk/StudioProjects/dovy/.claude/worktrees/agent-a285543f401d0c243/db/s3/../core"
+
+[[package]]
+name     = "dovydb"
 source   = "path+/home/user/dovy/db/s3/../core"

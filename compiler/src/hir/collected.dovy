@@ -41,6 +41,11 @@ pub const SOURCE_PARENT_INIT: Int = 9
 pub const SOURCE_SCRIPT: Int = 12
 // A `test` block (node = the declaration), checked by `dovy test`.
 pub const SOURCE_TEST: Int = 10
+// `set name(v) { ... }` (chapter 4.4): node = the setter.
+pub const SOURCE_SETTER: Int = 13
+// The getter of `lazy let name = ...` in a class (chapter 4.1): node =
+// the field.
+pub const SOURCE_LAZY_FIELD: Int = 14
 
 pub value FuncSource(pub kind: Int, pub file: Int, pub tree: Tree, pub node: Int)
 
@@ -130,6 +135,14 @@ pub class Collected(c: Collector) {
             propertiesOf(adt.id, adt.file, adt.tree, adt.node)
         }
         lazyLets()
+        for f in c.setterSpots.keys {
+            let spot = c.setterSpots[f] ?? continue
+            sources[f] = FuncSource(SOURCE_SETTER, spot.file, spot.tree, spot.node)
+        }
+        for f in c.lazyFieldSpots.keys {
+            let spot = c.lazyFieldSpots[f] ?? continue
+            sources[f] = FuncSource(SOURCE_LAZY_FIELD, spot.file, spot.tree, spot.node)
+        }
         // Trait properties, and properties at the top of a file or in
         // `extend`, of declared types or extensions; the prelude first, as
         // the first pass declared them.
@@ -892,6 +905,15 @@ pub class Collected(c: Collector) {
     pub fun tests(): List<TestFn> = c.tests
 
     // The member `name` of the type `adt`.
+    // The setter of the property or field `name` of `adt` (4.4), or -1.
+    pub fun setterOf(adt: Int, name: String): Int = (c.setters[adt] ?? [:])[name] ?? -1
+
+    // The field a setter guards, or -1 for a property's setter.
+    pub fun setterGuard(f: Int): Int = c.setterGuards[f] ?? -1
+
+    // The hidden field of a `lazy let` field's getter (4.1).
+    pub fun lazySlot(f: Int): Int = c.lazyFieldSlots[f] ?? -1
+
     pub fun member(adt: Int, name: String): MemberRef? {
         if adt < 0 or adt >= c.members.count {
             return null
