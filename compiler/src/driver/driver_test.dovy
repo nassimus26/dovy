@@ -135,3 +135,40 @@ test "an OpenAPI document becomes types and traits" {
     }
     assert swagger == "Swagger 2.0 documents are not read; Dovy reads OpenAPI 3.0 and 3.1"
 }
+
+test "C types split into their base and pointers" {
+    let a = cSplit("const char *") ?? CSplit("?", false, [])
+    assert a.words == "char" and a.konst and a.ptrs == [false]
+    let b = cSplit("char *const _Nonnull") ?? CSplit("?", false, [])
+    assert b.words == "char" and not b.konst and b.ptrs == [true]
+    assert cSplit("void (*)(int)") == null
+}
+
+test "C function pointers become C function types" {
+    let g = CGen("__c_test")
+    g.typedefs["cmp_t"] = "int (*)(const void *, const void *)"
+    assert (g.dovy("cmp_t", CPos(P_PARAM, false)).ok() ?? "") == "(@Convention(C) (Ptr<Unit>?, Ptr<Unit>?) -> c.Int)?"
+    assert (g.dovy("void (* _Nonnull)(void)", CPos(P_PARAM, false)).ok() ?? "") == "@Convention(C) () -> Unit"
+    assert g.dovy("void (*)(int, ...)", CPos(P_PARAM, false)).ok() == null
+    assert g.dovy("void (*)(void (*)(int))", CPos(P_PARAM, false)).ok() == null
+}
+
+test "C literals become constants" {
+    let show = { v: String -> match cLiteral(v) {
+        null -> "none"
+        l -> "${l.0} ${l.1}"
+    } }
+    assert show("42") == "c.Int 42"
+    assert show("(-1)") == "c.Int -1"
+    assert show("0xFFu") == "c.UInt 255"
+    assert show("0x7fffffffffffffffL") == "c.LongLong 9223372036854775807"
+    assert show("0xFFFFFFFFFFFFFFFFull") == "c.ULongLong 18446744073709551615"
+    assert show("010") == "c.Int 8"
+    assert show("3.5f") == "f64 3.5"
+    assert show("1e3") == "f64 1000.0"
+    assert show("1e-7") == "f64 1e-7"
+    assert show("\"a\\n\$b\"") == "String \"a\\n\\\$b\""
+    assert show("((void*)0)") == "none"
+    assert show("FOO") == "none"
+    assert rustDebugFloat(123456789012345680000.0) == "1.2345678901234568e20"
+}

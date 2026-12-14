@@ -853,7 +853,7 @@ internal fun oaGenerate(doc: String, file: String): Result<String, String> {
     return Ok(out.build())
 }
 
-fun isSpaceByte(b: Int): Bool = b == 32 or (b >= 9 and b <= 13)
+internal fun isSpaceByte(b: Int): Bool = b == 32 or (b >= 9 and b <= 13)
 
 // The words of `s`, joined by one space.
 fun oneLine(s: String): String {

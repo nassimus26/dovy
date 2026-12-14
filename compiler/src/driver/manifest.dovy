@@ -55,6 +55,7 @@ internal class Manifest(pub name: String) {
     pub var releaseDeps: Bool = false
     pub var embedSbom: Bool = false
     pub var hasCDependencies: Bool = false
+    pub var cDependencies: List<CDep> = []
 }
 
 // The members of a table, or null when `v` is not one.
@@ -88,7 +89,7 @@ fun isArray(v: JsonValue): Bool = match v {
 }
 
 // The members sorted by key, as Rust's `toml::Table` iterates them.
-fun sortedMembers(t: List<JsonMember>): List<JsonMember> = t.sortedWith { a, b -> compareBytes(a.key, b.key) }
+internal fun sortedMembers(t: List<JsonMember>): List<JsonMember> = t.sortedWith { a, b -> compareBytes(a.key, b.key) }
 
 // A TOML value as `toml` shows it in messages: strings quoted.
 fun shown(v: JsonValue): String = match v {
@@ -181,7 +182,7 @@ internal fun normalizeUrl(written: String): Result<(String, String), String> {
     return Ok((url, "$host/$path"))
 }
 
-fun strField(t: List<JsonMember>, key: String, ctx: String): Result<String?, String> {
+internal fun strField(t: List<JsonMember>, key: String, ctx: String): Result<String?, String> {
     let v = memberOf(t, key)
     if v == null {
         return Ok(null)
@@ -193,7 +194,7 @@ fun strField(t: List<JsonMember>, key: String, ctx: String): Result<String?, Str
     return Ok(s)
 }
 
-fun hasKey(t: List<JsonMember>, key: String): Bool = memberOf(t, key) != null
+internal fun hasKey(t: List<JsonMember>, key: String): Bool = memberOf(t, key) != null
 
 fun isHex(s: String): Bool {
     var i = 0
@@ -505,6 +506,9 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
     if cdeps != null {
         let t = tableOf(cdeps) ?? return Err("[c-dependencies] must be a table")
         m.hasCDependencies = t.count > 0
+        for d in sortedMembers(t) {
+            m.cDependencies.add(parseCDep(d.key, d.value)?)
+        }
     }
     let lib = memberOf(table, "lib")
     if lib != null {
