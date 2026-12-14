@@ -4945,6 +4945,10 @@ pub annotation GraphQL on Type
 /// A mutation field of a `@GraphQL` class.
 pub annotation Mutation on Function
 
+/// A subscription field of a `@GraphQL` class: a method that returns a
+/// `Seq` of the events, each sent to the client as it comes (24.5).
+pub annotation Subscription on Function
+
 /// A computed field of a `@GraphQL` class: a field of the type of its first
 /// parameter (24.5). With `@Batch`, the first parameter is the list of
 /// every parent of one level and the result a map by the parents' key.
