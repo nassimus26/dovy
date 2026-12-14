@@ -46,7 +46,7 @@ B
 ```
 
 - Integers are `Int` (64 bits), `i8` to `i64`, `u8` to `u64`; floats are `f64`, `f32`, `f16` and `bf16`.
-- Floats have the usual functions as methods, with no import: `x.sqrt()`, `x.exp()`, `x.log()`, `x.sin()`, `y.atan2(x)`, `x.floor()`, `x.round()`, `x ** y` and the others of the C math library; `math` gives `PI`, `TAU` and `E`.
+- Floats have the usual functions as methods, with no import: `x.sqrt()`, `x.exp()`, `x.log()`, `x.sin()`, `y.atan2(x)`, `x.floor()`, `x.round()`, `x.gamma()`, `x.erf()`, `x ** y` and the others of the C math library; `math` gives `PI`, `TAU`, `E` and the aliases `π` and `τ`.
 
 ```kotlin dovy
 import math.{PI}
@@ -81,6 +81,27 @@ fun main() {
 tea       3.50
 cake     12.25
 1,234,567 ff 007
+```
+
+`type` gives a type another name, which is the same type under it. It may take type parameters, and calling it makes the type it names:
+
+```kotlin dovy
+type Headers = Map<String, List<String>>
+type Pair<T> = (T, T)
+
+fun swap<T>(p: Pair<T>): Pair<T> = (p.1, p.0)
+
+fun main() {
+    var headers = Headers()
+    headers["accept"] = ["json"]
+    print(headers)
+    print(swap((1, 2)))
+}
+```
+
+```text
+[accept: [json]]
+(2, 1)
 ```
 
 ## Functions
@@ -144,6 +165,23 @@ pass
 1,1
 ```
 
+A range is also a value, `Range<Int>` or `Range<Char>`, to keep, pass and step through:
+
+```kotlin dovy
+fun main() {
+    let hours = 9..<17
+    print("$hours ${12 in hours} ${hours.size()}")
+    print((0..<100).step(25).toList())
+    print(('a'..'e').toList())
+}
+```
+
+```text
+9..<17 true 8
+[0, 25, 50, 75]
+[a, b, c, d, e]
+```
+
 ## Classes, values and enums
 
 A `value` is copied like a number and compared by its fields. A `class` is shared by reference. An `enum` lists cases, which can carry data, and `match` must cover every case.
@@ -194,7 +232,15 @@ at x = 1
 
 Patterns take values and classes apart by their fields: `Point(x, _)`, and `Counter(n)` reads the fields a class declares in its header.
 
-Fields are private unless marked `pub`; `internal` makes a member visible to its whole package. Classes can be `open` and extended, override members and call `super`.
+Fields are private unless marked `pub`; `internal` makes a member visible to its whole package. Classes can be `open` and extended, override members and call `super`. A subclass's fields and `init` read the fields it inherits by name, once the parent part has run (a `private` field of the parent stays hidden):
+
+```dovy
+open class Shape(pub sides: Int)
+
+class Square(pub length: Int) : Shape(4) {
+    pub let perimeter = sides * length
+}
+```
 
 ## Nullable types and errors
 
@@ -224,6 +270,10 @@ fun main() {
     print(config())
     print(parsePort("http"))
     print(parsePort("99999").ok() ?? 80)
+    var cache = ["a": 1]
+    cache["b"] ??= 2
+    cache["a"] ??= 10
+    print(cache)
 }
 ```
 
@@ -232,7 +282,10 @@ no nickname
 Ok(8081)
 Err(BadPort(text=http))
 80
+[a: 1, b: 2]
 ```
+
+`x ??= v` sets `x` only when it is null, and on a map adds a key only when it is absent.
 
 A bug, such as an index out of range, is not an error to handle: it is a *failure*, which stops the program with a stack trace. `catchFailure` catches one at a boundary, such as a request handler. When an index may be out of range on purpose, `?[` reads the element as a `T?` instead:
 
@@ -328,6 +381,36 @@ true false true true
 
 `x in c` asks a list, set, map (by key), string or range whether it holds `x`. `List`, `Map` (in insertion order) and `Set` are values: copying one is cheap, and a change makes a private copy only when it is shared. The [collections guide](04-collections.md) lists the others.
 
+`seq { ... }` builds a lazy sequence: each `yield(x)` hands one element to the reader and waits until the next is asked for. The elements have the type of the values yielded, and a `?` inside makes it a sequence that can fail with that error, ending at the first one:
+
+```kotlin dovy
+fun evens(limit: Int) = seq {
+    var n = 0
+    while n <= limit {
+        yield(n)
+        n += 2
+    }
+}
+
+fun parsed(texts: List<String>) = seq {
+    for t in texts {
+        yield(t.toInt() ?? 0)
+    }
+}
+
+fun main() {
+    print(evens(6).toList())
+    print(evens(1000).take(3).toList())
+    print(parsed(["1", "x"]).toList())
+}
+```
+
+```text
+[0, 2, 4, 6]
+[0, 2, 4]
+[1, 0]
+```
+
 ## Tuples, extensions and operators
 
 ```kotlin dovy
@@ -354,7 +437,7 @@ V(a=4, b=6)
 ```
 
 - **Extensions** add functions and properties to any type, including built-in ones; `extend T : Trait { }` implements a trait for a type you did not write.
-- **Operators** come from traits: `Add`, `Mul` and the others, and one type can implement `Mul<f64, V>` beside `Mul` to take another right operand.
+- **Operators** come from traits: `Add`, `Mul` and the others, and one type can implement `Mul<f64, V>` beside `Mul` to take another right operand; called by name, the right operand's type picks it: `v.mul<f64>(2.0)` or `Mul<f64>.mul(v, 2.0)`.
 
 ## Compile-time code
 

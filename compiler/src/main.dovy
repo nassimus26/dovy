@@ -20,7 +20,7 @@ import check.bodies
 import check.{evaluated, unitBodies, Session, warnings, unitWarnings}
 import codegen.{buildObject, objectTraceTable, emitIr, emitPart, mixedFunctions, splitFunctions, BuildOptions, DotFeatures, SplitPart}
 import lower.{lowerProgram, lowerUnit}
-import mir.{optimize, readMir, Report, showReport, verify, verifyFunction, writeMir}
+import mir.{cover, optimize, readMir, Report, showReport, verify, verifyFunction, writeMir}
 import syntax.{parse, parseSnippet, Tree, Kind}
 
 // The prelude every program sees, as the compiler written in Rust puts
@@ -200,6 +200,12 @@ fun main(args: List<String>): Int {
     if args.count >= 1 and args[0] == "build" {
         return buildCommand(args)
     }
+    if args.count >= 1 and args[0] == "test" {
+        return testCommand(args)
+    }
+    if args.count >= 1 and args[0] == "fmt" {
+        return fmtCommand(args)
+    }
     if args.count >= 3 and args[0] == "incremental" {
         return incrementalCheck(args[1], args.drop(2))
     }
@@ -344,6 +350,14 @@ fun main(args: List<String>): Int {
         show(lowerUnit(unit.files, unit.layout, unit.displays, args[3]))
         return 0
     }
+    if args.count == 4 and args[0] == "unit-test-mir-lower" {
+        // The same as `dovy test` lowers it, without the runner it
+        // generates (`dovy mir-text --tests`).
+        let unit = readUnit(args[1], args[2])
+        unit.layout.tests = true
+        show(lowerUnit(unit.files, unit.layout, unit.displays, args[3]))
+        return 0
+    }
     if args.count == 2 and args[0] == "mir" {
         show(writeMir(readMir(fs.readText(args[1]).ok() ?? "")))
         return 0
@@ -351,6 +365,22 @@ fun main(args: List<String>): Int {
     if args.count == 2 and args[0] == "mir-optimized" {
         let program = readMir(fs.readText(args[1]).ok() ?? "")
         optimize(program)
+        show(writeMir(program))
+        return 0
+    }
+    if args.count == 3 and args[0] == "mir-covered" {
+        // The program with line coverage recorded in the files numbered
+        // in FILES (`dovy mir-text --cover FILES`).
+        let program = readMir(fs.readText(args[1]).ok() ?? "")
+        var measured: List<Bool> = []
+        for word in args[2].split(",") {
+            let file = word.toInt(10) ?? continue
+            while measured.count <= file {
+                measured.add(false)
+            }
+            measured[file] = true
+        }
+        cover(program, measured)
         show(writeMir(program))
         return 0
     }
@@ -492,6 +522,8 @@ fun main(args: List<String>): Int {
         return 0
     }
     print("usage: dovyc build PATH -o OUT [--release] [--std DIR] [--prelude DIR] [--runtime DIR]")
+    print("       dovyc fmt [--check] [PATH...]")
+    print("       dovyc test [FILTER] [--jobs N] [--fail-fast] [--tag T] [--skip-tag T] [--coverage] [--coverage-min P] [--format human|teamcity] [--race [N]] [--schedule SEED]")
     print("       dovyc parse FILE")
     print("       dovyc declarations PRELUDE_DIR FILE...")
     print("       dovyc signatures PRELUDE_DIR FILE...")
@@ -504,11 +536,13 @@ fun main(args: List<String>): Int {
     print("       dovyc mir-lower PRELUDE_DIR FILE NAME")
     print("       dovyc unit-mir-lower PRELUDE_DIR UNIT_DIR NAME")
     print("       dovyc unit-test-bodies PRELUDE_DIR UNIT_DIR")
+    print("       dovyc unit-test-mir-lower PRELUDE_DIR UNIT_DIR NAME")
     print("       dovyc unit-warnings PRELUDE_DIR UNIT_DIR")
     print("       dovyc warnings PRELUDE_DIR FILE")
     print("       dovyc incremental PRELUDE_DIR FILE [NEXT_VERSION...]")
     print("       dovyc mir MIR_TEXT")
     print("       dovyc mir-optimized MIR_TEXT")
+    print("       dovyc mir-covered MIR_TEXT FILES")
     print("       dovyc mir-verify MIR_TEXT [FUNCTION]")
     print("       dovyc llvm-ir MIR_TEXT TRIPLE VNNI512 VNNI256 SDOT [PARTS]")
     print("       dovyc object MIR_TEXT TRIPLE VNNI512 VNNI256 SDOT OUT release|dev|mixed [PARTS] [--explain=FILE]")

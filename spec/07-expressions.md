@@ -62,7 +62,7 @@ if varx ?? 5 > 3 {
 | `===` `!==` | Same object | A class type |
 | `<` `<=` `>` `>=` | Ordering | `Ord` |
 
-`==` between unrelated types is a compile error. Numeric array types may define these operators element-wise instead, through `Equal` and `Compare` ([chapter 14](14-numerics-and-ai.md)).
+`==` between unrelated types is a compile error. A `T?` compares with a `T`: the `T` is taken as a `T?`, so null is unequal to every value and `name == "Ada"` needs no null check first (`run/nullable_equality.dovy`). Numeric array types may define these operators element-wise instead, through `Equal` and `Compare` ([chapter 14](14-numerics-and-ai.md)).
 
 ## 7.5 Logic
 
@@ -98,6 +98,8 @@ x in 1..10
 ```
 
 A range is a value of type `Range<T>`. It is iterable when `T` is an integer or a `Char` and it has a lower bound. Open-ended ranges are used for slicing and in patterns, where the arms `..<0`, `0` and `1..` cover every `Int`. In a pattern, each bound is a literal or the name of a `const` ([8.2](08-control-flow.md#82-match)).
+
+`Range<T>` is a prelude `value` with `lower: T?`, `upper: T?` and `inclusive: Bool`, a bound left out being null; it shows as written (`1..5`, `0..<n`, `2..`, `..`). On integers and characters it has `contains`, `iterator()` (so `for x in r` works on a range held in a variable) and `toList()`; on integers also `step(n)`, which iterates every `n`-th value from the lower bound, `size()` and `isEmpty()`. Iterating a range without a lower bound fails. `..` alone has no type of its own, so it needs one written where it is used as a value: `let all: Range<Int> = ..`. In `for`, `in`, slicing and patterns, a range written out is compiled to comparisons and a counting loop, with no `Range` made. Status: implemented (`run/range_values.dovy`, `errors/range_values.dovy`).
 
 ## 7.9 Membership
 
@@ -155,6 +157,8 @@ points[i].x = 3             // the element is taken out, changed and stored agai
 ```
 
 `c[i] op= v` reads the element with `get` and stores the result with `set`, so it works on any type that has both; on a `Map`, whose `get` gives `V?`, there is nothing to add to when the key is absent, so `counts[word] += 1` is refused with that advice: the program says what an absent key counts as, `counts[word] = (counts[word] ?? 0) + 1`, which finds the entry once ([27.4](27-performance.md)). An index that is more than names, literals and operators is computed once, before the element is read. A field of an element that is a value (`points[i].x = 3`, `lines[i].to.y += 1`) is changed through a copy of the element that is then stored at the same index; for an element that is a class instance, it is the instance that changes.
+
+`a ??= v` assigns `v` when `a` is null: a `T?` variable, field or element, `v` being a `T`. `v` is evaluated only then. On a map, `cache[key] ??= compute(key)` adds an absent key and leaves a present one, the key computed once; a target that is never null is a compile error. Status: implemented (`run/null_assign.dovy`, `errors/null_assign.dovy`).
 
 On a type with an operator trait, and for `**=` on floats, `a.b op= v` is `a.b = a.b.op(v)`: the field is read again, which has no effect since the left side is a variable and its fields. Status: implemented (`run/compound_fields.dovy`).
 

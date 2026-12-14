@@ -93,13 +93,16 @@ impl BodyCk<'_> {
                     let start = self.body.exprs.len();
                     guard = g.children().next().map(|e| self.expr(&e, Expect::Ty(Ty::Bool)));
                     next += 1;
-                    // The rest of a list is made for the arm's body.
+                    // The rest of a list is made for the arm's body, and for
+                    // its guard too when the guard reads it.
                     let rests: Vec<LocalId> = self.arm_rests.iter().map(|r| r.0).collect();
-                    if let Some(e) = (start..self.body.exprs.len())
-                        .find(|i| matches!(self.body.exprs[*i].kind, ExprKind::Local(l) if rests.contains(&l)))
-                    {
-                        let r = self.body.exprs[e].span.range;
-                        self.not_yet(r, "a `...rest` binding used in a guard");
+                    let reads_rest = (start..self.body.exprs.len())
+                        .any(|i| matches!(self.body.exprs[i].kind, ExprKind::Local(l) if rests.contains(&l)));
+                    if reads_rest && let Some(g) = guard {
+                        let span = self.range(g);
+                        let all = self.arm_rests.clone();
+                        let stmts = self.rest_lets(&all, span);
+                        guard = Some(self.alloc(ExprKind::Block { stmts, tail: Some(g) }, Ty::Bool, span));
                     }
                 }
                 if guard.is_none() && pat.is_some_and(|p| self.matches_null(p)) {
@@ -307,7 +310,7 @@ impl BodyCk<'_> {
                         continue;
                     }
                     let first = binds.list[start..].to_vec();
-                    let mut b = Binds { list: Vec::new(), first: Some(first.clone()), rests: Vec::new() };
+                    let mut b = Binds { list: Vec::new(), first: Some(first.clone()), rests: binds.rests.clone() };
                     out.push(self.pattern(alt, ty, &mut b));
                     for (name, ..) in first.iter().filter(|(n, ..)| !b.list.iter().any(|(m, ..)| m == n)) {
                         self.error_help(
@@ -563,7 +566,19 @@ impl BodyCk<'_> {
         let mut whole = None;
         if let Some((Some((name, nrange)), _)) = &rest {
             if binds.first.is_some() {
-                self.not_yet(*nrange, "a `...rest` binding in an alternative of `|`");
+                // A later alternative of `|`: the rest is the first
+                // alternative's, cut from the same places of the list.
+                if let PatKind::Bind(r) = self.bind(name.clone(), ty, *nrange, binds) {
+                    match binds.rests.iter().find(|x| x.0 == r).copied() {
+                        Some((_, w, front, back)) if front == before.len() && back == after.len() => whole = Some(w),
+                        Some(_) => self.error_help(
+                            *nrange,
+                            format!("`...{name}` leaves out other elements here than in the first alternative"),
+                            "give each alternative as many elements before and after the `...`",
+                        ),
+                        None => self.error(*nrange, format!("`{name}` is not a `...` in the first alternative")),
+                    }
+                }
             } else if let PatKind::Bind(r) = self.bind(name.clone(), ty, *nrange, binds) {
                 let l = LocalId(self.body.locals.len() as u32);
                 self.body.locals.push(LocalDef {

@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // One operator trait implemented twice, with different right operands
-// (4.7): the right operand's type picks the implementation.
+// (4.7): the right operand's type picks the implementation. Called by
+// name, the trait's argument names it: `v.mul<f64>(k)` or
+// `Mul<f64>.mul(v, k)`.
 
 value V(a: f64, b: f64) : Add, Mul, Mul<f64, V> {
     pub fun add(other: V): V = V(a + other.a, b + other.b)
@@ -19,4 +21,10 @@ fun main() {
     print(v * 2.0 + v)
     let k = 4.0
     print(v * k)
+    print(v.mul<f64>(3.0))
+    print(v.mul<V>(v))
+    print(Mul<f64>.mul(v, k))
+    print(Mul<V>.mul(v, V(0.5, 0.5)))
+    print(Add<V>.add(v, v))
+    print(v.add<V>(v))
 }

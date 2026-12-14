@@ -46,7 +46,12 @@ internal const DIRECT_IR: Int = 8388608
 
 // The `clang` the backend runs: `DOVY_CLANG`, or `clang` on the `PATH`,
 // version 15 or later (opaque pointers).
-pub fun findClang(): Result<String, String> {
+pub fun findClang(): Result<String, String> = foundClang
+
+// clang is looked for once per run of the compiler.
+lazy let foundClang: Result<String, String> = probeClang()
+
+fun probeClang(): Result<String, String> {
     let clang = os.env("DOVY_CLANG") ?? "clang"
     let r = os.run(clang, ["--version"])
     let out = match r {
@@ -375,6 +380,14 @@ internal value TraceEntry(pub nameOff: Int, pub nameLen: Int, pub code: Code?)
 
 // The trace table, as assembly.
 pub fun traceTable(program: Program, info: DebugInfo, darwin: Bool, coff: Bool, symbol: String, list: List<String>?): String {
+    var out = TableSink(false, darwin, coff)
+    writeTraceTable(program, info, &out, symbol, list)
+    return out.text.build()
+}
+
+// The trace table, written to `out`: as assembly, or as bytes for the
+// object the quick code generator writes itself.
+internal fun writeTraceTable(program: Program, info: DebugInfo, out: inout TableSink, symbol: String, list: List<String>?) {
     let HEADER = 32
     let FUNCTION = 40
     let FILE = 8
@@ -440,80 +453,147 @@ pub fun traceTable(program: Program, info: DebugInfo, darwin: Bool, coff: Bool, 
     let handlersOff = inlinesOff + info.inlined.count * INLINE
     let namesOff = handlersOff
 
-    var out = StringBuilder()
-    if darwin {
-        out.append("\t.section\t__DATA,__const\n")
-    } else if coff {
-        out.append("\t.section\t.rdata\$dovy_trace_table,\"dr\"\n")
-    } else {
-        out.append("\t.section\t.data.rel.ro.dovy_trace_table,\"aw\",@progbits\n")
-    }
-    let sym = quotedSymbol(symbol, darwin)
-    out.append("\t.p2align\t3\n\t.globl\t$sym\n$sym:\n")
+    out.section()
+    out.label(symbol)
     for v in [n, fileNames.count, filesOff, rowsOff, namesOff, handlersOff, inlinesOff, 0] {
-        out.append("\t.long\t$v\n")
+        out.long(v)
     }
     var firstRow = 0
     for e in entries {
         let c = e.code
         if c != null {
-            out.append("\t.quad\t${quotedSymbol(c.symbol, darwin)}\n")
+            out.quadSymbol(c.symbol)
             // A part LLVM split off as cold (`f.cold.1`) runs in a frame
             // of its own, called from its function: traces fold the two.
             let cold = if c.symbol.contains(".cold.") then 1 else 0
             for v in [c.size, e.nameOff, e.nameLen, firstRow, c.rows.count, cold, 0, 0] {
-                out.append("\t.long\t$v\n")
+                out.long(v)
             }
             firstRow += c.rows.count
         } else {
-            out.append("\t.quad\t0\n")
+            out.quadZero()
             for v in [0, e.nameOff, e.nameLen, firstRow, 0, 0, 0, 0] {
-                out.append("\t.long\t$v\n")
+                out.long(v)
             }
         }
     }
     for (off, len) in fileNames {
-        out.append("\t.long\t$off\n\t.long\t$len\n")
+        out.long(off)
+        out.long(len)
     }
     for e in entries {
         let c = e.code
         if c != null {
             for r in c.rows {
-                out.append("\t.long\t${r.offset}\n\t.long\t${r.file}\n\t.long\t${r.line}\n\t.long\t${r.frame}\n")
+                out.long(r.offset)
+                out.long(r.file)
+                out.long(r.line)
+                out.long(r.frame)
             }
         }
     }
     for inl in info.inlined {
         let function = inl.function ?? nameless
-        out.append("\t.long\t$function\n\t.long\t${inl.file}\n\t.long\t${inl.line}\n\t.long\t${inl.parent}\n")
+        out.long(function)
+        out.long(inl.file)
+        out.long(inl.line)
+        out.long(inl.parent)
     }
     let text = names.build()
     if text.byteCount > 0 {
-        out.append("\t.ascii\t\"")
-        let plain = " .,_-<>()[]\$:/"
-        var k = 0
-        while k < text.byteCount {
-            let b = text.__byte(k)
-            let alnum = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
-            if alnum or (b < 128 and plain.__find(text.__slice(k, k + 1), 0) >= 0) {
-                out.append(text.__slice(k, k + 1))
-            } else {
-                out.append("\\${octal3(b)}")
-            }
-            k += 1
-        }
-        out.append("\"\n")
+        out.ascii(text)
     }
     if list != null {
         // The list the runtime reads: each part's table, then null.
-        let tablesSym = quotedSymbol(TRACE_TABLES_SYMBOL, darwin)
-        out.append("\t.p2align\t3\n\t.globl\t$tablesSym\n$tablesSym:\n")
+        out.label(TRACE_TABLES_SYMBOL)
         for t in list {
-            out.append("\t.quad\t${quotedSymbol(t, darwin)}\n")
+            out.quadSymbol(t)
         }
-        out.append("\t.quad\t0\n")
+        out.quadZero()
     }
-    return out.build()
+}
+
+// Where a trace table is written: assembly text, or the bytes of its
+// section with its symbols and relocations.
+internal class TableSink(binary: Bool, darwin: Bool, coff: Bool) {
+    pub var text = StringBuilder()
+    pub var data = ByteBuffer()
+    // The symbols defined, in order, and where.
+    pub var defined: List<(String, Int)> = []
+    // Where a symbol's address goes.
+    pub var refs: List<(Int, String)> = []
+
+    internal fun section() {
+        if binary {
+            return
+        }
+        if darwin {
+            text.append("\t.section\t__DATA,__const\n")
+        } else if coff {
+            text.append("\t.section\t.rdata\$dovy_trace_table,\"dr\"\n")
+        } else {
+            text.append("\t.section\t.data.rel.ro.dovy_trace_table,\"aw\",@progbits\n")
+        }
+    }
+
+    // Aligned on 8, a global symbol.
+    internal fun label(symbol: String) {
+        if binary {
+            while data.count % 8 != 0 {
+                data.add(u8(0))
+            }
+            defined.add((symbol, data.count))
+            return
+        }
+        let sym = quotedSymbol(symbol, darwin)
+        text.append("\t.p2align\t3\n\t.globl\t$sym\n$sym:\n")
+    }
+
+    internal fun long(v: Int) {
+        if binary {
+            data.addU32(v & 4294967295)
+        } else {
+            text.append("\t.long\t$v\n")
+        }
+    }
+
+    internal fun quadZero() {
+        if binary {
+            data.addI64(0)
+        } else {
+            text.append("\t.quad\t0\n")
+        }
+    }
+
+    internal fun quadSymbol(symbol: String) {
+        if binary {
+            refs.add((data.count, symbol))
+            data.addI64(0)
+        } else {
+            text.append("\t.quad\t${quotedSymbol(symbol, darwin)}\n")
+        }
+    }
+
+    internal fun ascii(s: String) {
+        if binary {
+            data.addText(s)
+            return
+        }
+        text.append("\t.ascii\t\"")
+        let plain = " .,_-<>()[]\$:/"
+        var k = 0
+        while k < s.byteCount {
+            let b = s.__byte(k)
+            let alnum = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+            if alnum or (b < 128 and plain.__find(s.__slice(k, k + 1), 0) >= 0) {
+                text.append(s.__slice(k, k + 1))
+            } else {
+                text.append("\\${octal3(b)}")
+            }
+            k += 1
+        }
+        text.append("\"\n")
+    }
 }
 
 fun octal3(b: Int): String = "${b / 64}${(b / 8) % 8}${b % 8}"

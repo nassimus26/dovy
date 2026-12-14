@@ -168,5 +168,6 @@ extend Collector {
         let id = self.addFunc(FuncDef(name, FuncKind.Free, [], ret, []))
         self.testExprs[id] = Spot(file, tree, decl)
         self.tests.add(TestFn(id, t.name))
+        self.testItems[name] = Item(FUNC, id)
     }
 }

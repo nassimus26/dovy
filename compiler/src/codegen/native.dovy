@@ -14,7 +14,8 @@
 // the build compiles the others with clang. The two kinds of objects call
 // each other by name, as the parts of a split build do.
 
-import mir.{Abi, BinOp, CType, Export, Foreign, Lane, Callee, Const, Function, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, numTy, runtimeRaises, runtimeSignature, textOf}
+import os
+import mir.{TableEntry, GLOBAL_BYTES, Abi, BinOp, CType, Export, Foreign, Lane, Callee, Const, Function, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, numTy, runtimeRaises, runtimeSignature, textOf}
 
 // The registers integer arguments go in, in order (System V).
 fun argRegs(): List<Int> = [RDI, RSI, RDX, RCX, R8, R9]
@@ -254,7 +255,8 @@ internal class NativeOutput {
 
 // The object of the functions `chosen` marks, and the trace information
 // of each, for an x86-64 Linux target.
-internal fun nativeObject(program: Program, chosen: List<Bool>): Result<(Bytes, DebugInfo), String> {
+internal fun nativeObject(program: Program, chosen: List<Bool>, primary: Bool = false): Result<(Bytes, DebugInfo), String> {
+    let t0 = __monotonicNanos()
     var out = NativeOutput()
     var i = 0
     while i < program.functions.count {
@@ -262,7 +264,14 @@ internal fun nativeObject(program: Program, chosen: List<Bool>): Result<(Bytes, 
             let f = program.functions[i]
             let start = out.asm.size
             var g = NativeFn(program, f, i, out)
-            g.compile()?
+            // A failure here is the code generator's own: name the function.
+            var made: Result<Unit, String> = Ok(())
+            let failed = catchFailure { made = g.compile() }
+            match failed {
+                Ok(_)  -> {}
+                Err(e) -> return Err("the native code generator failed on `${textOf(f.name)}`: ${e.message}")
+            }
+            made?
             let symbol = textOf(f.symbol)
             out.functions.add(DefinedFunction(symbol, start, out.asm.size - start, true, exportOf(program, i) == null))
             var code = Code(symbol, out.asm.size - start)
@@ -287,11 +296,151 @@ internal fun nativeObject(program: Program, chosen: List<Bool>): Result<(Bytes, 
         }
         i += 1
     }
+    lapNative("native code", t0)
+    var more: List<(Int, Int)> = []
+    var extra: List<ExtraSection> = []
+    if primary {
+        more = entryPoints(program, out)
+        extra.addAll(programData(program))
+    }
     var info = DebugInfo()
     info.codes = out.codes
-    let extra = nativeDebugSections(program, out.debug, out.asm.size)
+    var t = __monotonicNanos()
+    extra.addAll(nativeDebugSections(program, out.debug, out.asm.size, more))
+    lapNative("debug information", t)
+    t = __monotonicNanos()
     let bytes = writeElf(out.asm.code, out.rodata, out.asm.relocs, out.functions, extra)
+    lapNative("ELF", t)
     return Ok((bytes, info))
+}
+
+// `dovy_entry`, which the runtime calls to run `fun main`, and the
+// process's `main`, which calls the runtime's, as the LLVM backend's first
+// part writes them: where each is in the code.
+fun entryPoints(program: Program, out: NativeOutput): List<(Int, Int)> {
+    let e = program.entry
+    if e == null {
+        return []
+    }
+    var asm = out.asm
+    var ranges: List<(Int, Int)> = []
+    // dovy_entry: main's failure, if any, is uncaught.
+    var start = asm.size
+    asm.pushRbp()
+    asm.movRbpRsp()
+    asm.call(textOf(program.functions[e].symbol))
+    asm.test(RAX, RAX)
+    let ok = asm.newLabel()
+    asm.jcc(CC_E, ok)
+    asm.mov(RDI, RAX)
+    asm.call("dovy_rt_uncaught")
+    asm.ud2()
+    asm.bind(ok)
+    asm.leave()
+    asm.ret()
+    let _ = asm.finish()
+    out.functions.add(DefinedFunction(ENTRY_SYMBOL, start, asm.size - start, true, false))
+    out.codes.add(Code(ENTRY_SYMBOL, asm.size - start))
+    ranges.add((start, asm.size - start))
+    while asm.size % 16 != 0 {
+        asm.pad()
+    }
+    // main(argc, argv): the runtime's, with dovy_entry. A program of Dovy
+    // code alone has one thread until the runtime starts another, and
+    // says so (chapter 10.4).
+    let closed = program.foreigns.isEmpty and program.exports.isEmpty
+    start = asm.size
+    asm.pushRbp()
+    asm.movRbpRsp()
+    asm.leaSymbol(RDX, ENTRY_SYMBOL, 0)
+    asm.call(if closed then "dovy_rt_main_closed" else "dovy_rt_main")
+    asm.leave()
+    asm.ret()
+    out.functions.add(DefinedFunction("main", start, asm.size - start, true, false))
+    out.codes.add(Code("main", asm.size - start))
+    ranges.add((start, asm.size - start))
+    while asm.size % 16 != 0 {
+        asm.pad()
+    }
+    return ranges
+}
+
+// The program's globals, method tables and type information, as the
+// LLVM backend's first part defines them for the others.
+fun programData(program: Program): List<ExtraSection> {
+    var out: List<ExtraSection> = []
+    if program.globals > 0 {
+        // SHT_PROGBITS, SHF_ALLOC | SHF_WRITE.
+        var globals = ExtraSection(".data", ByteBuffer(), 1, 3, 8)
+        var g = 0
+        while g < program.globals {
+            globals.symbols.add(("dovy\$g\$$g", globals.bytes.count, GLOBAL_BYTES))
+            var b = 0
+            while b < GLOBAL_BYTES {
+                globals.bytes.add(u8(0))
+                b += 1
+            }
+            g += 1
+        }
+        out.add(globals)
+    }
+    if program.vtables.isEmpty and program.typeInfos.isEmpty {
+        return out
+    }
+    var tables = ExtraSection(".data.rel.ro", ByteBuffer(), 1, 3, 8)
+    let fnSym = { f: Int -> textOf(program.functions[f].symbol) }
+    var i = 0
+    for vt in program.vtables {
+        let at = tables.bytes.count
+        tables.bytes.addI64(unsignedOf(vt.typeId))
+        tables.bytes.addI64(vt.objOffset)
+        for f in vt.funcs {
+            tables.relocs.add(SectionReloc(tables.bytes.count, fnSym(f), 1, 0))
+            tables.bytes.addI64(0)
+        }
+        tables.symbols.add(("dovy\$vt\$$i", at, tables.bytes.count - at))
+        i += 1
+    }
+    i = 0
+    for info in program.typeInfos {
+        let at = tables.bytes.count
+        for f in [info.drop, info.trace] {
+            if f != null {
+                tables.relocs.add(SectionReloc(tables.bytes.count, fnSym(f), 1, 0))
+            }
+            tables.bytes.addI64(0)
+        }
+        tables.bytes.addI64((if info.cyclic then 1 else 0) + (if info.shallow then 2 else 0))
+        let close = info.close
+        if close != null {
+            tables.relocs.add(SectionReloc(tables.bytes.count, fnSym(close), 1, 0))
+        }
+        tables.bytes.addI64(0)
+        let parent = info.parent
+        if parent != null {
+            tables.relocs.add(SectionReloc(tables.bytes.count, "dovy\$ti\$$parent", 1, 0))
+        }
+        tables.bytes.addI64(0)
+        for m in info.methods {
+            let target = match m {
+                TableEntry.Func(f)   -> fnSym(f)
+                TableEntry.VTable(v) -> "dovy\$vt\$$v"
+            }
+            tables.relocs.add(SectionReloc(tables.bytes.count, target, 1, 0))
+            tables.bytes.addI64(0)
+        }
+        tables.symbols.add(("dovy\$ti\$$i", at, tables.bytes.count - at))
+        i += 1
+    }
+    out.add(tables)
+    return out
+}
+
+// With `DOVY_TIMINGS`, how long a step of the native object took.
+internal fun lapNative(step: String, start: Int) {
+    if os.env("DOVY_TIMINGS") != null {
+        printError("  ${step}: ${(__monotonicNanos() - start) / 1000000} ms")
+    }
 }
 
 // How function `index` is exported to C, if it is.

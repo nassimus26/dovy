@@ -1282,7 +1282,7 @@ extend LockPass {
     // again (chapter 29.10): its `pure` literal becomes `true`.
     internal fun markPureStages() {
         var idempotent: Map<Int, Bool> = [:]
-        let ann = cx.pkgItem("std.cluster", "Idempotent")
+        let ann = cx.pkgItem("std.cluster", "@Idempotent")
         if ann != null and ann.kind == ITEM_ANNOTATION {
             for u in program.annotations {
                 if u.ann == ann.id and u.on == 0 {  // on a function

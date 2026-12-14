@@ -131,3 +131,28 @@ showTheme();
   const start = tabs.find((t) => key(t) === wanted);
   if (start) show(start, false);
 }
+
+// Get started: the install tab of the visitor's system, or the one chosen.
+{
+  const tabs = [...document.querySelectorAll(".install-tabs [role=tab]")];
+  if (tabs.length) {
+    const show = (tab, remember) => {
+      tabs.forEach((t) => {
+        const on = t === tab;
+        t.setAttribute("aria-selected", on);
+        t.setAttribute("aria-pressed", on);
+        document.getElementById(t.getAttribute("aria-controls")).hidden = !on;
+      });
+      if (remember) { try { localStorage.setItem("dovy-os", tab.id); } catch (e) {} }
+    };
+    tabs.forEach((t) => t.addEventListener("click", () => show(t, true)));
+    let wanted = null;
+    try { wanted = localStorage.getItem("dovy-os"); } catch (e) {}
+    if (!wanted) {
+      const ua = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent || "";
+      wanted = /win/i.test(ua) ? "os-windows" : /linux|x11|cros/i.test(ua) && !/android/i.test(navigator.userAgent) ? "os-linux" : "os-macos";
+    }
+    const start = tabs.find((t) => t.id === wanted);
+    if (start) show(start, false);
+  }
+}

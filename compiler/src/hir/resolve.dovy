@@ -310,6 +310,9 @@ extend Collector {
             pendingDyn.add(PendingDyn(tr.id, file, tree, node))
             return program.types.dynamic(tr)
         }
+        if found.kind == ALIAS {
+            return aliasOf(file, tree, node, name, found.id, given, selfAdt)
+        }
         if found.kind != ADT {
             problem(file, tree, node, "`$name` is not a type")
             return ERROR
@@ -354,6 +357,60 @@ extend Collector {
             i += 1
         }
         return program.types.app(id, args)
+    }
+
+    // The type the alias `id` names, in terms of its own parameters.
+    internal fun aliasType(id: Int): Type {
+        let a = aliases[id]
+        let known = a.ty
+        if known != null {
+            return known
+        }
+        if a.busy {
+            let at = a.tree.child(a.node, Kind.NAME)
+            problem(a.file, a.tree, if at >= 0 then at else a.node, "the type alias `${a.name}` names itself")
+            return ERROR
+        }
+        a.busy = true
+        // The aliased type sees the alias's own type parameters only.
+        let outer = scope
+        scope = a.generics
+        let target = typeNode(a.tree, a.node)
+        let t = if target >= 0 then resolveType(a.file, a.tree, target, -1) else ERROR
+        scope = outer
+        a.busy = false
+        let done = a.ty ?? t
+        a.ty = done
+        return done
+    }
+
+    // A written use of the alias `id`, with its type arguments.
+    fun aliasOf(file: Int, tree: Tree, node: Int, name: String, id: Int, given: TypeArgs, selfAdt: Int): Type {
+        let t = aliasType(id)
+        let generics = aliases[id].generics
+        if given.nodes.count != generics.count {
+            let want = generics.count
+            let s = if want == 1 then "" else "s"
+            let verb = if given.nodes.count == 1 then "is" else "are"
+            problem(file, tree, node, "`$name` takes $want type argument$s, and ${given.nodes.count} $verb given")
+            return ERROR
+        }
+        var binds: List<Bind> = []
+        var failed = t.kind == TypeKind.Error
+        var i = 0
+        for g in given.nodes {
+            let a = resolveTarg(file, tree, g, selfAdt)
+            failed = failed or a.kind == TypeKind.Error
+            binds.add(Bind(generics[i], a))
+            i += 1
+        }
+        if failed {
+            return ERROR
+        }
+        if binds.count == 0 {
+            return t
+        }
+        return program.types.subst(t, binds)
     }
 
     // A type that takes no type arguments.

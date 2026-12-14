@@ -152,24 +152,33 @@ pub fn graph(root: &Path, opts: &DepOptions) -> Result<dovy_pkg::resolve::Graph,
     for w in &g.warnings {
         eprintln!("warning: {w}");
     }
-    // Dev-only resolutions keep the lock's other entries (`dovy test`).
+    // The lock pins the whole graph, for builds and for tests (12.4). A
+    // build leaves the dev-dependencies out of what it compiles, and
+    // locks them all the same: the graph is resolved with them for the
+    // lock, and where that cannot be done (offline, say) their entries
+    // are kept as they are. `dovy test` keeps the lock's other entries.
     let mut lock = g.lock.clone();
-    if !opts.dev {
-        let new = dovy_pkg::lock::write_all(&lock, &foreign);
-        let has_deps = !manifest.dependencies.is_empty() || old.is_some();
-        if has_deps && old.as_deref() != Some(new.as_str()) {
-            std::fs::write(&lock_path, new).map_err(|e| format!("cannot write dovy.lock: {e}"))?;
-        }
+    let whole = if !opts.dev && !manifest.dev_dependencies.is_empty() {
+        let with_dev = dovy_pkg::resolve::Options { dev: true, ..ropts.clone() };
+        dovy_pkg::resolve::resolve(root, &manifest, &locked, &with_dev).ok()
     } else {
-        for l in &locked {
-            if !lock.iter().any(|x| x.source == l.source && x.version == l.version) {
-                lock.push(l.clone());
+        None
+    };
+    match whole {
+        Some(w) => lock = w.lock,
+        None if opts.dev || !manifest.dev_dependencies.is_empty() => {
+            for l in &locked {
+                if !lock.iter().any(|x| x.source == l.source && x.version == l.version) {
+                    lock.push(l.clone());
+                }
             }
         }
-        let new = dovy_pkg::lock::write_all(&lock, &foreign);
-        if old.as_deref() != Some(new.as_str()) && !lock.is_empty() {
-            std::fs::write(&lock_path, new).map_err(|e| format!("cannot write dovy.lock: {e}"))?;
-        }
+        None => {}
+    }
+    let new = dovy_pkg::lock::write_all(&lock, &foreign);
+    let wanted = if opts.dev { !lock.is_empty() } else { !manifest.dependencies.is_empty() || old.is_some() };
+    if wanted && old.as_deref() != Some(new.as_str()) {
+        std::fs::write(&lock_path, new).map_err(|e| format!("cannot write dovy.lock: {e}"))?;
     }
     Ok(g)
 }

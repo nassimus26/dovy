@@ -1211,6 +1211,23 @@ pub fun List<T>.min<T: Ord>(): T? = minBy { it }
 /// The largest element, the first of them; null when the list is empty.
 pub fun List<T>.max<T: Ord>(): T? = maxBy { it }
 
+/// The smaller of `a` and `b`; `a` when they are equal. On numbers it is
+/// one compare and a conditional move, with no branch. Several values:
+/// `min(a, min(b, c))`; a list: `list.min()`.
+pub fun min<T: Ord>(a: T, b: T): T = if b < a { b } else { a }
+
+/// The larger of `a` and `b`; `a` when they are equal.
+pub fun max<T: Ord>(a: T, b: T): T = if b > a { b } else { a }
+
+/// `x` brought into `low...high`: `low` below it, `high` above it, `x`
+/// itself otherwise. Fails when `low > high`, which is a bug.
+pub fun clamp<T: Ord>(x: T, low: T, high: T): T {
+    if high < low {
+        fail("clamp: the low bound is above the high bound")
+    }
+    return if x < low { low } else { if high < x { high } else { x } }
+}
+
 /// `"${x:.N}"` (7.14), as the checker calls it: `x` with `digits`
 /// decimals, rounded from its exact binary value, ties to even, so
 /// `"${2.675:.2}"` is `2.67`. NaN and the infinities are shown as `show()`
@@ -4028,6 +4045,14 @@ unsafe fun __f64Acosh(x: f64): f64
 unsafe fun __f64Atanh(x: f64): f64
 @Foreign("cbrt")
 unsafe fun __f64Cbrt(x: f64): f64
+@Foreign("tgamma")
+unsafe fun __f64Gamma(x: f64): f64
+@Foreign("lgamma")
+unsafe fun __f64LnGamma(x: f64): f64
+@Foreign("erf")
+unsafe fun __f64Erf(x: f64): f64
+@Foreign("erfc")
+unsafe fun __f64Erfc(x: f64): f64
 @Foreign("floor")
 unsafe fun __f64Floor(x: f64): f64
 @Foreign("ceil")
@@ -4084,6 +4109,14 @@ unsafe fun __f32Acosh(x: f32): f32
 unsafe fun __f32Atanh(x: f32): f32
 @Foreign("cbrtf")
 unsafe fun __f32Cbrt(x: f32): f32
+@Foreign("tgammaf")
+unsafe fun __f32Gamma(x: f32): f32
+@Foreign("lgammaf")
+unsafe fun __f32LnGamma(x: f32): f32
+@Foreign("erff")
+unsafe fun __f32Erf(x: f32): f32
+@Foreign("erfcf")
+unsafe fun __f32Erfc(x: f32): f32
 @Foreign("floorf")
 unsafe fun __f32Floor(x: f32): f32
 @Foreign("ceilf")
@@ -4161,6 +4194,20 @@ extend f64 {
 
     /// The cube root, negative for a negative number.
     pub fun cbrt(): f64 = unsafe { __f64Cbrt(self) }
+
+    /// The gamma function: `(n - 1)!` at a whole number `n`; infinite at 0
+    /// and NaN at a negative whole number.
+    pub fun gamma(): f64 = unsafe { __f64Gamma(self) }
+
+    /// The natural logarithm of the absolute value of the gamma function,
+    /// finite where `gamma()` overflows.
+    pub fun lnGamma(): f64 = unsafe { __f64LnGamma(self) }
+
+    /// The error function, from -1 to 1.
+    pub fun erf(): f64 = unsafe { __f64Erf(self) }
+
+    /// The complementary error function, `1 - erf()`, exact for large values.
+    pub fun erfc(): f64 = unsafe { __f64Erfc(self) }
 
     /// The largest integer not above it, as a float.
     pub fun floor(): f64 = unsafe { __f64Floor(self) }
@@ -4257,6 +4304,20 @@ extend f32 {
     /// The cube root, negative for a negative number.
     pub fun cbrt(): f32 = unsafe { __f32Cbrt(self) }
 
+    /// The gamma function: `(n - 1)!` at a whole number `n`; infinite at 0
+    /// and NaN at a negative whole number.
+    pub fun gamma(): f32 = unsafe { __f32Gamma(self) }
+
+    /// The natural logarithm of the absolute value of the gamma function,
+    /// finite where `gamma()` overflows.
+    pub fun lnGamma(): f32 = unsafe { __f32LnGamma(self) }
+
+    /// The error function, from -1 to 1.
+    pub fun erf(): f32 = unsafe { __f32Erf(self) }
+
+    /// The complementary error function, `1 - erf()`, exact for large values.
+    pub fun erfc(): f32 = unsafe { __f32Erfc(self) }
+
     /// The largest integer not above it, as a float.
     pub fun floor(): f32 = unsafe { __f32Floor(self) }
 
@@ -4333,6 +4394,20 @@ extend f16 {
 
     pub fun cbrt(): f16 = f16(f32(self).cbrt())
 
+    /// The gamma function: `(n - 1)!` at a whole number `n`; infinite at 0
+    /// and NaN at a negative whole number.
+    pub fun gamma(): f16 = f16(f32(self).gamma())
+
+    /// The natural logarithm of the absolute value of the gamma function,
+    /// finite where `gamma()` overflows.
+    pub fun lnGamma(): f16 = f16(f32(self).lnGamma())
+
+    /// The error function, from -1 to 1.
+    pub fun erf(): f16 = f16(f32(self).erf())
+
+    /// The complementary error function, `1 - erf()`, exact for large values.
+    pub fun erfc(): f16 = f16(f32(self).erfc())
+
     pub fun floor(): f16 = f16(f32(self).floor())
 
     pub fun ceil(): f16 = f16(f32(self).ceil())
@@ -4397,6 +4472,20 @@ extend bf16 {
     pub fun atanh(): bf16 = bf16(f32(self).atanh())
 
     pub fun cbrt(): bf16 = bf16(f32(self).cbrt())
+
+    /// The gamma function: `(n - 1)!` at a whole number `n`; infinite at 0
+    /// and NaN at a negative whole number.
+    pub fun gamma(): bf16 = bf16(f32(self).gamma())
+
+    /// The natural logarithm of the absolute value of the gamma function,
+    /// finite where `gamma()` overflows.
+    pub fun lnGamma(): bf16 = bf16(f32(self).lnGamma())
+
+    /// The error function, from -1 to 1.
+    pub fun erf(): bf16 = bf16(f32(self).erf())
+
+    /// The complementary error function, `1 - erf()`, exact for large values.
+    pub fun erfc(): bf16 = bf16(f32(self).erfc())
 
     pub fun floor(): bf16 = bf16(f32(self).floor())
 
@@ -5515,6 +5604,108 @@ fun __mapItem<K, V>(m: Map<K, V>, key: Dynamic): Dynamic? {
 
 /// Byte `index` of the string, as an `Int`; fails outside it.
 pub fun String.__byte(index: Int): Int = intrinsic()
+
+/// Byte `index` of the string's UTF-8 encoding, without copying the
+/// string; fails outside `0..<byteCount`. For parsers and protocols that
+/// read bytes; text read letter by letter uses `chars()`.
+pub fun String.byteAt(index: Int): u8 = u8(__byte(index))
+
+/// The Levenshtein distance between this string and `other`: the fewest
+/// insertions, deletions and substitutions of characters that turn one into
+/// the other. When the shorter is ASCII and at most 64 bytes long it runs
+/// the bit-parallel algorithm of Myers and Hyyrö, 64 cells of the table per
+/// step; otherwise the two-row Wagner-Fischer algorithm, on characters.
+pub fun String.editDistance(other: String): Int {
+    let short = if byteCount <= other.byteCount { self } else { other }
+    let long = if byteCount <= other.byteCount { other } else { self }
+    if short.byteCount == 0 {
+        return long.charCount()
+    }
+    if short.byteCount <= 64 and __isAscii(short) and __isAscii(long) {
+        return __editDistanceBits(short, long)
+    }
+    let a = short.chars().toList()
+    let b = long.chars().toList()
+    let small = if a.count <= b.count { a } else { b }
+    let large = if a.count <= b.count { b } else { a }
+    let m = small.count
+    var prev = List<Int>()
+    var curr = List<Int>()
+    for j in 0..m {
+        prev.add(j)
+        curr.add(0)
+    }
+    for i in 1..large.count {
+        let c = large[i - 1]
+        curr[0] = i
+        var left = i
+        for j in 1..m {
+            let cost = if small[j - 1] == c { 0 } else { 1 }
+            left = min(min(prev[j] + 1, left + 1), prev[j - 1] + cost)
+            curr[j] = left
+        }
+        let swap = prev
+        prev = curr
+        curr = swap
+    }
+    return prev[m]
+}
+
+fun __isAscii(s: String): Bool {
+    for i in 0..<s.byteCount {
+        if s.__byte(i) >= 0x80 {
+            return false
+        }
+    }
+    return true
+}
+
+// `a + b` modulo 2^64, from two 32-bit halves so that no step overflows.
+fun __addWrap64(a: u64, b: u64): u64 {
+    let low = (a & 0xFFFFFFFF) + (b & 0xFFFFFFFF)
+    let high = (a >> 32) + (b >> 32) + (low >> 32)
+    return (high << 32) | (low & 0xFFFFFFFF)
+}
+
+// Myers (1999) as Hyyrö (2001) gives it for the edit distance of the whole
+// strings: `pattern` (1 to 64 ASCII bytes) is a column of bits; each byte
+// of `text` updates the vertical deltas of the column in a few word
+// operations, and `score` follows the bottom cell.
+fun __editDistanceBits(pattern: String, text: String): Int {
+    let m = pattern.byteCount
+    var peq = List<u64>()
+    for _ in 0..<128 {
+        peq.add(0)
+    }
+    let one: u64 = 1
+    for i in 0..<m {
+        let c = pattern.__byte(i)
+        peq[c] = peq[c] | (one << u64(i))
+    }
+    let last = one << u64(m - 1)
+    let zero: u64 = 0
+    var pv: u64 = ~zero
+    var mv: u64 = 0
+    var score = m
+    for i in 0..<text.byteCount {
+        let eq = peq[text.__byte(i)]
+        let xv = eq | mv
+        let xh = (__addWrap64(eq & pv, pv) ^ pv) | eq
+        var ph = mv | ~(xh | pv)
+        var mh = pv & xh
+        if ph & last != 0 {
+            score += 1
+        }
+        if mh & last != 0 {
+            score -= 1
+        }
+        ph = (ph << 1) | one
+        mh = mh << 1
+        pv = mh | ~(xv | ph)
+        mv = ph & xv
+    }
+    return score
+}
 
 /// A copy of bytes `start..<end`; fails unless `0 <= start <= end <= byteCount`.
 pub fun String.__slice(start: Int, end: Int): String = intrinsic()
@@ -8712,3 +8903,155 @@ pub fun __wordRetire(word: Int): Unit = intrinsic()
 pub fun __epochEnter(): Unit = intrinsic()
 pub fun __epochLeave(): Unit = intrinsic()
 pub fun __stripe(): Int = intrinsic()
+
+/// A range of values (7.8), made by `a..b` (with `b`), `a..<b` (without
+/// it), `a..`, `..<b`, `..b` and `..`: a bound left out is null. Ranges of
+/// integers and characters with a lower bound are iterated in order.
+pub value Range<T>(pub lower: T?, pub upper: T?, pub inclusive: Bool) {
+    pub fun show(): String {
+        let l = lower
+        let u = upper
+        let from = if l == null { "" } else { "$l" }
+        let to = if u == null { "" } else { "$u" }
+        let op = if inclusive or u == null { ".." } else { "..<" }
+        return "$from$op$to"
+    }
+}
+
+extend Range<Int> {
+    /// Whether `x` is inside the range: one or two comparisons.
+    pub fun contains(x: Int): Bool {
+        let l = self.lower
+        let u = self.upper
+        if l != null and x < l {
+            return false
+        }
+        if u == null {
+            return true
+        }
+        return if self.inclusive { x <= u } else { x < u }
+    }
+
+    /// The integers of the range, from its lower bound.
+    pub fun iterator(): RangeIterator = RangeIterator(self.first(), self.last(), 1)
+
+    /// Every `by`-th integer of the range from its lower bound:
+    /// `(0..<100).step(10)` is 0, 10, ..., 90.
+    pub fun step(by: Int): RangeIterator {
+        if by <= 0 {
+            fail("a range's step is positive, and it is $by")
+        }
+        return RangeIterator(self.first(), self.last(), by)
+    }
+
+    /// How many integers the range holds; it needs both bounds.
+    pub fun size(): Int = if self.last() < self.first() { 0 } else { self.last() - self.first() + 1 }
+
+    /// Whether the range holds no integer.
+    pub fun isEmpty(): Bool = self.size() == 0
+
+    /// The integers of the range, in a list.
+    pub fun toList(): List<Int> {
+        var out = List<Int>()
+        for x in self {
+            out.add(x)
+        }
+        return out
+    }
+
+    fun first(): Int {
+        let l = self.lower
+        if l == null {
+            fail("the range ${self} has no lower bound, so it has no first element")
+        }
+        return l
+    }
+
+    fun last(): Int {
+        let u = self.upper
+        if u == null {
+            return 9223372036854775807
+        }
+        return if self.inclusive { u } else { u - 1 }
+    }
+}
+
+extend Range<Char> {
+    /// Whether `c` is inside the range.
+    pub fun contains(c: Char): Bool {
+        let l = self.lower
+        let u = self.upper
+        if l != null and c < l {
+            return false
+        }
+        if u == null {
+            return true
+        }
+        return if self.inclusive { c <= u } else { c < u }
+    }
+
+    /// The characters of the range, from its lower bound.
+    pub fun iterator(): CharRangeIterator {
+        let l = self.lower
+        if l == null {
+            fail("the range ${self} has no lower bound, so it has no first element")
+        }
+        let u = self.upper
+        let last = if u == null { 0x10FFFF } else if self.inclusive { Int(u) } else { Int(u) - 1 }
+        return CharRangeIterator(RangeIterator(Int(l), last, 1))
+    }
+
+    /// The characters of the range, in a list.
+    pub fun toList(): List<Char> {
+        var out = List<Char>()
+        for c in self {
+            out.add(c)
+        }
+        return out
+    }
+}
+
+/// The integers of a range, `step` apart, up to `last`.
+pub class RangeIterator(var at: Int, last: Int, step: Int) {
+    var done = false
+
+    pub fun iterator(): RangeIterator = self
+
+    pub fun next(): Int? {
+        if done or at > last {
+            return null
+        }
+        let v = at
+        // Stepping past `last` ends the iteration, even at the largest Int.
+        if at > last - step {
+            done = true
+        } else {
+            at += step
+        }
+        return v
+    }
+
+    /// The integers left, in a list.
+    pub fun toList(): List<Int> {
+        var out = List<Int>()
+        for x in self {
+            out.add(x)
+        }
+        return out
+    }
+}
+
+/// The characters of a range, skipping the surrogate code points.
+pub class CharRangeIterator(codes: RangeIterator) {
+    pub fun iterator(): CharRangeIterator = self
+
+    pub fun next(): Char? {
+        while true {
+            let c = codes.next() ?? return null
+            if c < 0xD800 or c > 0xDFFF {
+                return Char(c)
+            }
+        }
+        return null
+    }
+}

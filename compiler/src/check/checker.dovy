@@ -12,7 +12,7 @@ import syntax.{Tree, Kind}
 import types.{Type, TypeKind, TypeTable, TypeNames, TraitRef, Bind, primitive, paramType, adtType, intSigned, ERROR, UNIT, NEVER, BOOL, CHAR, STR, INT, FLOAT, NULL, F16, BF16, F32}
 import hir.{Program, FuncDef, FieldDef, Param, FuncKind, AdtKind, Collected, FuncSource, ItemRef, MemberRef, Vis, visOf, initializer}
 import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_FIELD_GETTER, SOURCE_PARENT_INIT, SOURCE_SCRIPT, SOURCE_TEST}
-import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION}
+import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION, ITEM_ALIAS}
 import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VARIANT, MEMBER_STATIC_GETTER}
 
 // Where a body stands: not started, being checked, or done.
@@ -839,6 +839,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // The next lambda is the block of `seq { ... }`: its `it` is the
     // emitter that `yield` sends to.
     internal var seqBlock = false
+    // While a `seq { ... }` block without a written type is checked to
+    // learn its type: the types of its `yield`s, and the errors its `?`s
+    // return.
+    internal var probing = false
+    internal var probeItems: List<Type> = []
+    internal var probeErrors: List<Type> = []
+    // The next block is that of a `seq { ... }` of a `Seq<T, E>`: when it
+    // ends without a value, its value is `Ok(())`.
+    internal var okTail = false
     // The `TaskScope` of `scope.spawn(on = ...)` while its task is made.
     internal var placedScope = -1
     // Whether the captures of the remote task being made were refused.
@@ -1507,7 +1516,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             v.a = base
             v.b = i
             let vId = body.exprs.count - 1
-            let l = addLocal("<inherited>", t, false, false)
+            // The subclass's fields and `init` read an inherited field by
+            // its name, unless the superclass keeps it private or a header
+            // parameter has the name.
+            let field = program.adts[adt].fields[i]
+            let vis = ck.cx.memberVis(adt, field.name)
+            let private = vis != null and vis == Vis.Private
+            let named = not private and lookupLocal(field.name) < 0
+            let l = addLocal(if named then field.name else "<inherited>", t, named and field.mutable, false)
             stmts.add(Stmt(S_LET, l, vId, -1))
             out.add(l)
             i += 1
@@ -1519,6 +1535,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // ---------------------------------------------------------- blocks
 
     internal fun block(node: Int, expect: Expect): Int {
+        // The block of a `seq { ... }` of a `Seq<T, E>` that ends without
+        // a value ends with `Ok(())` (8.6).
+        let withOk = okTail
+        okTail = false
         scopes.push()
         let narrowed = narrow.count
         var children: List<Int> = []
@@ -1541,6 +1561,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     if expect.kind == X_TY {
                         let w = expect.ty
                         let t = expr(e, hintOf(w))
+                        if withOk and ty(t) == UNIT {
+                            stmts.add(exprStmt(t))
+                            continue
+                        }
                         if ty(t) == UNIT and w != UNIT and w.kind != TypeKind.Error {
                             noValue(node, w)
                         } else {
@@ -1565,6 +1589,17 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         scopes.pop()
         while narrow.count > narrowed {
             narrow.removeLast()
+        }
+        if withOk and tail < 0 and not diverges and expect.kind == X_TY and program.result >= 0 {
+            let at = tree.ends[node]
+            let unit = alloc(E_LIT, UNIT, at, at)
+            unit.lit = UNIT_LIT
+            let ok = alloc(E_VARIANT, expect.ty, at, at)
+            ok.a = program.result
+            ok.b = 0
+            ok.items = [body.exprs.count - 2]
+            ok.places = [0]
+            tail = body.exprs.count - 1
         }
         let t = if tail >= 0 then ty(tail) else if diverges then NEVER else UNIT
         let e = mk(E_BLOCK, t, node)
@@ -1870,6 +1905,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return null
         }
         let opKind = tree.kinds[op]
+        if opKind == Kind.QUESTION2_EQ {
+            return self.nullAssign(target, op, rhs, ok)
+        }
         var bin = -1
         if opKind == Kind.EQ {
             bin = -1
@@ -2194,6 +2232,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if k == Kind.LIST_EXPR {
             return listLit(node, expect)
+        }
+        if k == Kind.RANGE_EXPR {
+            return self.rangeValue(node, expect)
         }
         if k == Kind.LAMBDA {
             return lambda(node, expect)
@@ -2758,7 +2799,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     internal fun itemValue(found: ItemRef?, name: String, start: Int, end: Int, expect: Expect): Int {
-        let item = found ?? {
+        // An annotation's name, used without `@`.
+        let item = found ?? ck.cx.lookup(file, "@$name") ?? {
             if VALUE_BUILTINS.contains(name) or CONVERSIONS.contains(name) {
                 return self.builtinValue(name, start, end, expect)
             }
@@ -2793,6 +2835,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             error(start, "`$name` is an annotation")
             return errorExpr(start, end)
         }
+        if item.kind == ITEM_ALIAS {
+            error(start, "`$name` is a type")
+            return errorExpr(start, end)
+        }
         if program.adts[item.id].kind == AdtKind.Enum {
             error(start, "`$name` is an enum")
             return errorExpr(start, end)
@@ -2825,6 +2871,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if m.kind == MEMBER_FIELD {
             if inCtor {
+                // An inherited field is initialized already; when it is not a
+                // local here, it is private, which checkVis reported.
+                let owner = self.memberOwner(selfAdt, name)
+                if owner != selfAdt {
+                    return errorExpr(start, end)
+                }
                 error(start, "`$name` is used before it is initialized")
                 return errorExpr(start, end)
             }
@@ -3576,6 +3628,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 e.flag = kind == B_NE
                 return body.exprs.count - 1
             }
+            // `name == "x"` with `name` a `String?`: the other side is
+            // lifted, so null is unequal to every value (7.4).
+            if liftable(ty(r), ty(l)) {
+                lift(r, ty(l))
+            } else if liftable(ty(l), ty(r)) {
+                lift(l, ty(r))
+            }
         }
         let lt = ty(l)
         let rt = ty(r)
@@ -4208,6 +4267,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 let f = retResult[1]
                 let e = va[1]
                 if f == e or f.kind == TypeKind.Error or e.kind == TypeKind.Error {
+                    // In a `seq` block checked to learn its type.
+                    if f.kind == TypeKind.Error and probing {
+                        probeErrors.add(e)
+                    }
                     t = va[0]
                 } else if f.kind == TypeKind.Dyn and self.implements(e, types.dynOf(f) ?? TraitRef(-1, [])) {
                     t = va[0]
@@ -4639,6 +4702,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else if lt.kind == TypeKind.Dyn {
             iterable = dynMember(lt, "iterator") >= 0
         }
+        // An `iterator()` added by `extend`, as on `Range<Int>`.
+        let extended = lt.kind != TypeKind.Error and extensionsFor(lt, "iterator").count > 0
         let adt = types.adtOf(lt)
         var elem = ERROR
         if adt >= 0 and adt == preludeAdt("List") {
@@ -4648,6 +4713,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else if lt.kind == TypeKind.Error {
             elem = ERROR
         } else if (adt >= 0 and ck.cx.member(adt, "iterator") != null) or (adt < 0 and iterable) {
+            return forIterator(node, name, list, parts)
+        } else if extended {
             return forIterator(node, name, list, parts)
         } else {
             error(tree.starts[parts[1]], "`for` goes over a range, a list, or something with an `iterator()`, and this is a `${show(lt)}`")
@@ -4883,6 +4950,22 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if name == "yield" {
                 let y = lookupLocal("__yield")
                 if y >= 0 {
+                    // Checked to learn the type of the elements: the value
+                    // yielded is noted.
+                    let ya = types.argsOf(body.locals[y].ty)
+                    if probing and ya.count > 0 and ya[0].kind == TypeKind.Error {
+                        var yt = ERROR
+                        if args.count == 1 {
+                            let x = tree.firstNode(args[0])
+                            if x >= 0 {
+                                yt = ty(expr(x, INFER))
+                            }
+                        }
+                        probeItems.add(yt)
+                        let u = alloc(E_LIT, UNIT, start, end)
+                        u.lit = UNIT_LIT
+                        return body.exprs.count - 1
+                    }
                     let recv = localExpr(y, nameAt, tree.ends[callee])
                     return methodOf(recv, "emit", nameAt, args, start, end, expect)
                 }
@@ -4987,7 +5070,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     internal fun itemCall(found: ItemRef?, name: String, nameAt: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
-        let item = found ?? return builtinCall(name, nameAt, args, start, end)
+        // An annotation's name, used without `@`.
+        let item = found ?? ck.cx.lookup(file, "@$name") ?? return builtinCall(name, nameAt, args, start, end)
         if item.kind == ITEM_FUNC {
             return finishCall(item.id, -1, args, start, end, expect)
         }
@@ -5013,8 +5097,34 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             error(nameAt, "`$name` is an annotation, not a function")
             return errorExpr(start, end)
         }
+        if item.kind == ITEM_ALIAS {
+            return self.aliasCall(item.id, name, nameAt, args, start, end, expect)
+        }
         error(nameAt, "`$name` is a trait, so it cannot be made")
         return errorExpr(start, end)
+    }
+
+    // `Headers()` with `type Headers = Map<String, String>` (2.12): the
+    // aliased type's constructor, with the alias's type arguments.
+    internal fun aliasCall(id: Int, name: String, nameAt: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
+        let t = ck.cx.aliasType(id)
+        if t.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        let adt = types.adtOf(t)
+        if adt < 0 or ck.cx.aliasIsGeneric(id) or program.adts[adt].kind == AdtKind.Enum {
+            error(nameAt, "`$name` names `${show(t)}`, which is not made by calling it")
+            return errorExpr(start, end)
+        }
+        if explicitTargs != null {
+            error(nameAt, "`$name` already gives the type arguments of `${show(t)}`")
+            return errorExpr(start, end)
+        }
+        let targs = types.argsOf(t)
+        if targs.count > 0 {
+            explicitTargs = targs
+        }
+        return finishCall(program.adts[adt].ctor, -1, args, start, end, expect)
     }
 
     // The expression of an argument.
@@ -5383,6 +5493,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return self.superMember(base, name, nameAt, args, true, start, end, expect)
         }
         if bk == Kind.GENERIC_EXPR {
+            let viaTrait = self.traitOperatorCall(base, name, nameAt, args, start, end)
+            if viaTrait != -2 {
+                return viaTrait
+            }
             let inner = tree.firstNode(base)
             let gadt = if inner >= 0 then staticBase(inner) else -1
             if gadt >= 0 {
@@ -5737,6 +5851,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return errorExpr(start, end)
         }
         let opk = operatorOfMethod(name)
+        let given = explicitTargs
+        if opk >= 0 and given != null and given.count == 1 and self.operatorChoices(opk, rt).count > 0 {
+            // `v.mul<f64>(2.0)`: the implementation for that right operand.
+            explicitTargs = null
+            return self.operatorByName(opk, recv, given[0], args, start, end)
+        }
         if opk >= 0 and self.operatorChoices(opk, rt).count > 1 {
             error(nameAt, "`$name` has several implementations here, one for each right operand")
             return errorExpr(start, end)
@@ -7217,6 +7337,42 @@ extend BodyCk {
 extend BodyCk {
     // The target of `a.b op= v` read once more, for `a.b = a.b.op(v)`:
     // a local or fields of a local, so reading it again has no effect.
+    // `x ??= v` (7.6): `x = v` when `x` is null, `x` being a `T?`.
+    internal fun nullAssign(target: Int, op: Int, rhs: Int, ok: Bool): Stmt? {
+        let t = ty(target)
+        let at = tree.starts[op]
+        let to = tree.ends[op]
+        if t.kind == TypeKind.Error {
+            return null
+        }
+        if types.inner(t) == null {
+            error(at, "`??=` sets what may be null, and this is ${articled(show(t))}, never null")
+            return null
+        }
+        let value = expr(rhs, want(t))
+        let read = self.reread(target)
+        if read < 0 {
+            self.notYet(at, "`??=` on an element")
+            return null
+        }
+        if not ok {
+            return null
+        }
+        let cond = alloc(E_IS_NULL, BOOL, at, to)
+        cond.a = read
+        cond.flag = false
+        let condId = body.exprs.count - 1
+        let thenBlock = alloc(E_BLOCK, UNIT, at, to)
+        thenBlock.stmts = [Stmt(S_ASSIGN, target, value, -1)]
+        thenBlock.a = -1
+        let thenId = body.exprs.count - 1
+        let e = alloc(E_IF, UNIT, at, to)
+        e.a = condId
+        e.b = thenId
+        e.c = -1
+        return exprStmt(body.exprs.count - 1)
+    }
+
     internal fun reread(target: Int): Int {
         let te = self.body.exprs[target]
         if te.kind == E_LOCAL {

@@ -4,6 +4,7 @@ Dovy is a statically typed, compiled language with a Kotlin-like look and its ow
 
 ## The basics
 
+- Install the `dovy` command with `brew install nassimus26/dovy/dovy` (macOS, Linux), `curl -fsSL https://dovy.cc/install.sh | sh` (macOS, Linux), `curl -fsSL https://dovy.cc/apt.sh | sudo sh` then `sudo apt install dovy` (Debian, Ubuntu) or `irm https://dovy.cc/install.ps1 | iex` (Windows); dnf and Scoop are on https://dovy.cc/docs/24-tools-and-plugins.html.
 - Source files end in `.dovy`. `dovy run app.dovy` runs one file; `dovy new NAME` makes a project (a `dovy.toml` and `src/main.dovy`), in which `dovy run`, `dovy check`, `dovy test` and `dovy fmt` work on the whole project.
 - A program starts at `fun main()`, which may return `Result<Unit>`: an `Err` prints `error: ` and the message, and exits with status 1.
 - No semicolons, no `new`, no exceptions, no `null` without a `?` type, no garbage collector pauses and no borrow checker.
@@ -150,11 +151,13 @@ Err(BadPort(text=http))
 - Overflow, division by zero and a conversion that would lose the value (`Int(3.7)`, `u8(300)`) are failures. There is no silent wrapping.
 - `7 / 2` is `3` on integers; `**` is the power operator. A whole `f64` prints without `.0` (`3.0` prints `3`).
 - Durations are literals: `250ms`, `5s`, `2min`, `1h + 30min`.
+- `min(a, b)`, `max(a, b)` and `clamp(x, low, high)` work on any `Ord` and compile to a branch-free select on numbers; three values are `min(a, min(b, c))`, a list's smallest is `list.min()` (which gives `T?`). There is no `minOf` or `Math.min`.
 
 ## Strings
 
 - `"$name"` and `"${expr}"` interpolate; `"""..."""` is multi-line with its indentation removed; `r"..."` is raw.
 - Strings are UTF-8 and have no integer index. Use `byteCount`, `charCount()`, `chars()`, `split`, `trim`, `upper`, `lower`, `contains`, `startsWith`, `replace`, `toInt()` (which gives `Int?`).
+- `s.byteAt(i)` reads one UTF-8 byte as a `u8` without copying (`s.bytes()` copies the whole string). `a.editDistance(b)` is the Levenshtein distance, bit-parallel on short ASCII strings.
 
 ## Control flow and lambdas
 
@@ -164,6 +167,11 @@ Err(BadPort(text=http))
 - `return` inside a lambda returns from the lambda, not from the enclosing function.
 - A lambda shares a captured `var` with its scope, but an `async` block cannot capture a `var`: copy it into a `let`.
 - A `fun` inside a body is a local function: typed parameters (no defaults, `inout`, lazy or variadic), it captures like a lambda, and it cannot call itself (put a recursive helper at the top level). A top-level function's name alone is its function value: `xs.map(double)`, and so are `print` and the conversions where the parameter type is known: `xs.forEach(print)`, `xs.map(f64)`.
+- `1..5`, `0..<n`, `2..` are `Range<Int>` values too: `for i in r`, `x in r`, `(0..<100).step(10)`, `r.toList()`; `'a'..'z'` iterates characters.
+- `type Headers = Map<String, List<String>>` (and `type Pair<T> = (T, T)`) names a type; `Headers()` makes one. For a distinct type use a one-field `value`.
+- `x ??= v` sets `x` only when it is null; `cache[key] ??= compute(key)` adds an absent map key.
+- `==` compares a `T?` with a `T` directly (`name == "Ada"` is false when `name` is null).
+- `seq { ... yield(x) ... }` is a lazy `Seq`; without a written type its elements have the type of the yielded values, and a `?` inside makes it a `Seq<T, E>` (no final `Ok(())` needed).
 - A line starting with `.`, `?.` or a binary operator such as `+` continues the previous line. A line starting with `(`, `[`, `{`, `?` or `-` starts a new statement, so a call's parentheses and a trailing lambda stay on the line of what they apply to.
 
 ```kotlin dovy

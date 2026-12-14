@@ -42,6 +42,9 @@ pub class Layout {
     // function, and the files of `testFiles` are test code.
     pub var tests: Bool = false
     pub var testFiles: List<Bool> = []
+    // The runner `dovy test` generates, by its file, or -1: test code that
+    // also names each `__test_K` and holds the entry, `__main`.
+    pub var runner: Int = -1
     // The project's `migrations/`, in the order they apply (chapter
     // 24.6): repositories are checked against the schema they build.
     pub var migrations: List<Migration> = []
@@ -210,6 +213,11 @@ internal class Packages {
                 if r != null {
                     return r
                 }
+            } else if i.kind == IMPORT_NAME and name == "@${i.bind}" {
+                let r = exportedAt(i.pkg, "@${i.name}", depth + 1)
+                if r != null {
+                    return r
+                }
             } else if i.kind == IMPORT_STAR {
                 let r = exportedAt(i.pkg, name, depth + 1)
                 if r != null {
@@ -244,6 +252,13 @@ internal class Packages {
             }
             if i.bind == name {
                 let r = exported(i.pkg, i.name)
+                if r != null {
+                    markUsed(k - 1)
+                    return r
+                }
+            } else if name == "@${i.bind}" {
+                // `import web.{Get}` imports the annotation `@Get` too.
+                let r = exported(i.pkg, "@${i.name}")
                 if r != null {
                     markUsed(k - 1)
                     return r

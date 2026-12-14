@@ -524,7 +524,7 @@ extend BodyCk {
             error(start, "`annotation` needs the annotation")
             return true
         }
-        let found = ck.cx.lookup(file, name)
+        let found = ck.cx.lookup(file, "@$name")
         if found != null and found.kind == ITEM_ANNOTATION {
             annId = found.id
         } else {

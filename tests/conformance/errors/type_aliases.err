@@ -1,0 +1,35 @@
+error: the type alias `Loop` names itself
+ --> type_aliases.dovy:7:6
+  |
+7 | type Loop = List<Loop>
+  |      ^^^^
+  |
+help: an alias is another name for a type; for a recursive type, declare an `enum` or a `class`
+error: the type alias `A` names itself
+ --> type_aliases.dovy:8:6
+  |
+8 | type A = B
+  |      ^
+  |
+help: an alias is another name for a type; for a recursive type, declare an `enum` or a `class`
+error: unknown type `Nowhere`
+  --> type_aliases.dovy:11:16
+   |
+11 | type Missing = Nowhere
+   |                ^^^^^^^
+error: `Pair` takes 1 type argument, and 2 are given
+  --> type_aliases.dovy:15:12
+   |
+15 |     let p: Pair<Int, Int> = (1, 2)
+   |            ^^^^^^^^^^^^^^
+error: `Pair` takes 1 type argument, and 0 are given
+  --> type_aliases.dovy:16:12
+   |
+16 |     let q: Pair = (1, 2)
+   |            ^^^^
+error: `Fn` names `(Int) -> Int`, which is not made by calling it
+  --> type_aliases.dovy:17:13
+   |
+17 |     let f = Fn()
+   |             ^^
+error: could not compile `type_aliases`: 6 errors
