@@ -14,6 +14,9 @@ pub class SourceFile(pub path: String, pub text: String, pub package: String) {
     pub var generated: Bool = false
     // A file outside any project, which may be a script (chapter 18.7).
     pub var script: Bool = false
+    // How messages name it, when not by its path: `<std>/fs/fs.dovy`,
+    // `<proto "orders.proto">`.
+    pub var display: String = ""
 }
 
 // A project of the unit (`ProjectScope`): the prefix of its packages,
@@ -33,6 +36,9 @@ pub class BuildUnit(pub name: String) {
     pub var scopes: List<Scope> = []
     // The project's directory; empty for a single file.
     pub var root: String = ""
+    // Where build output goes: `target/dev` of the project, or
+    // `.dovy-build` beside a single file's executable.
+    pub var outDir: String = ""
     // A C library or Python module, built from `src/lib.dovy`.
     pub var library: Bool = false
     pub var pythonModule: Bool = false
@@ -46,6 +52,9 @@ pub class BuildUnit(pub name: String) {
     pub var migrationTexts: List<String> = []
     // The features the build enables, sorted (chapter 12.7).
     pub var features: List<String> = []
+    // What the C libraries of `[c-dependencies]` and the shims of
+    // `import c` add to the compiler and the linker.
+    pub var cLibs: CLibs = CLibs()
 }
 
 // A package name from a file or directory name: `hello-world` is
@@ -215,11 +224,13 @@ pub fun loadUnit(path: String, std: String, dev: Bool): Result<BuildUnit, String
             Err(e) -> return Err("cannot read $path: ${e.message}")
         }
         let unit = BuildUnit(packageName(fileStem(path)))
+        unit.outDir = joinPath(tempDir(), ".dovy-build")
         let file = SourceFile(absolute(path), text, "")
         file.script = true
         unit.files.add(file)
         foreignBindings(unit)?
         addStd(unit, std)?
+        addPythonEnvironment(unit)
         return Ok(unit)
     }
     let root = findRoot(path)?
@@ -227,6 +238,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool): Result<BuildUnit, String
     let top = graph.packages[0].manifest
     let unit = BuildUnit(packageName(top.name))
     unit.root = root
+    unit.outDir = joinPath(joinPath(root, "target"), "dev")
     unit.graph = graph
     loadMigrations(unit)?
     unit.features = enabledFeatures(top.features, [], false)?
@@ -270,26 +282,44 @@ pub fun loadUnit(path: String, std: String, dev: Bool): Result<BuildUnit, String
         unit.scopes.add(scope)
         i += 1
     }
+    var cDeps: List<CDep> = []
+    for p in graph.packages {
+        for d in p.manifest.cDependencies {
+            cDeps.add(d)
+        }
+    }
+    unit.cLibs = cLibraries(cDeps)?
+    for p in graph.packages {
+        if p.manifest.hasPythonDependencies {
+            return Err("[python-dependencies] of `${p.manifest.name}` are installed with pip, which this compiler does not run yet; build the project with the compiler written in Rust")
+        }
+    }
+    if top.pythonVersion != null {
+        return Err("[python] version = \"${top.pythonVersion ?? ""}\" pins an interpreter that this compiler does not fetch yet; build the project with the compiler written in Rust")
+    }
     if unit.pythonModule {
-        return Err("$root is a Python module (`[lib] type = \"python\"`), whose bindings this compiler does not write yet; build it with the compiler written in Rust")
+        addPythonExtension(unit)?
     }
     foreignBindings(unit)?
     addStd(unit, std)?
+    addPythonEnvironment(unit)
     return Ok(unit)
 }
 
-// The bindings of `import c`, `import openapi`, `import proto` and
-// `import py`, which the compiler written in Rust generates; refused
-// until they are ported.
+// The bindings of the unit's imports from other languages, in the order
+// `load` adds them; those not written by this compiler yet are refused.
 fun foreignBindings(unit: BuildUnit): Result<Unit, String> {
     var i = 0
     while i < unit.files.count {
         let lang = foreignImport(unit.files[i].text)
-        if lang != null {
+        if lang != null and lang != "proto" and lang != "openapi" and lang != "c" and lang != "py" {
             return Err("${unit.files[i].path}: `import $lang` bindings are not written by this compiler yet; build the project with the compiler written in Rust")
         }
         i += 1
     }
+    addCBindings(unit)?
+    addOpenApiBindings(unit)?
+    addProtoBindings(unit)?
     return Ok(Unit)
 }
 

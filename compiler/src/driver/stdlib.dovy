@@ -325,9 +325,6 @@ internal fun addStd(unit: BuildUnit, std: String): Result<Unit, String> {
             modules.add(m)
         }
     }
-    if wanted.containsKey("python") {
-        return Err("the `python` package needs the Python environment and stubs, which this compiler does not write yet; build the project with the compiler written in Rust")
-    }
     if modules.count == 0 {
         if single {
             unit.scopes = []
