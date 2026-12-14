@@ -37,8 +37,10 @@ on:
 # for an older one: only the newest commit's result matters, and a free
 # account runs 20 jobs at once (5 on macOS), which superseded runs would
 # otherwise hold while the site deploy and other branches wait.
+# A probe has a group of its own, so it neither cancels nor waits for the
+# suite.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ inputs.probe && '-probe' || '' }}
   cancel-in-progress: true
 
 env:
