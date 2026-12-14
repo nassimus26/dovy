@@ -83,7 +83,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 8.3 Loops | run/labelled_loops.dovy, run/tuples.dovy, errors/labelled_loops.dovy |
 | 8.4 `return` | none |
 | 8.5 Scoped cleanup with `use` | none |
-| 8.6 Sequences and `yield` | run/seq.dovy |
+| 8.6 Sequences and `yield` | run/seq.dovy, run/seq_inferred.dovy |
 | 9.1 Three kinds of "it did not work" | none |
 | 9.2 Null operators *(Locked)* | none |
 | 9.3 `Result` | run/par_errors.dovy |
