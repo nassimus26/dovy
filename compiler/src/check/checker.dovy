@@ -724,6 +724,8 @@ internal class Infer(vars: List<Int>) {
 // A loop being checked: whether it has a `break`.
 class Loop {
     internal var hasBreak: Bool = false
+    // Its label: `outer` of `outer: for ...`.
+    internal var label: String = ""
 }
 
 // An argument of a call: its name, if written, its expression, the node
@@ -851,6 +853,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // The `lazy` parameters of the function: a read runs `Lazy.get`.
     internal var lazyLocals: List<Int> = []
     internal var loops: List<Loop> = []
+    // The label of the loop about to be pushed.
+    internal var loopLabel: String = ""
     // Type arguments written on the call being checked, with where.
     internal var explicitTargs: List<Type>? = null
     internal var explicitAt: Int = -1
@@ -1987,9 +1991,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     internal fun whileLoop(node: Int): Int {
         forPat = -1
-        if tree.child(node, Kind.LABEL) >= 0 {
-            return notPorted("a labelled loop")
-        }
+        self.readLabel(node)
         var parts: List<Int> = []
         for n in tree.nodes(node) {
             if tree.kinds[n] != Kind.LABEL {
@@ -2002,7 +2004,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else {
             cond = errorAtNode(node)
         }
-        let loop = Loop()
+        let loop = self.newLoop()
         loops.add(loop)
         let b = tree.child(node, Kind.BLOCK)
         let bd = if b >= 0 then block(b, DISCARD) else errorAtNode(node)
@@ -2019,9 +2021,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal fun forLoop(node: Int): Int {
         forPat = -1
         forLoaded = null
-        if tree.child(node, Kind.LABEL) >= 0 {
-            return notPorted("a labelled loop")
-        }
+        self.readLabel(node)
         var parts: List<Int> = []
         for n in tree.nodes(node) {
             if tree.kinds[n] != Kind.LABEL {
@@ -2060,7 +2060,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         scopes.push()
         let v = if name != null then self.loopVar(name ?? "", t) else temp(t)
-        loops.add(Loop())
+        loops.add(self.newLoop())
         var b = -1
         for p in parts {
             if tree.kinds[p] == Kind.BLOCK {
@@ -2224,13 +2224,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return e
         }
         if k == Kind.BREAK_EXPR or k == Kind.CONTINUE_EXPR {
-            if tree.child(node, Kind.NAME_REF) >= 0 {
-                self.notYet(tree.starts[node], "a labelled `break` or `continue`")
-            }
             let isBreak = k == Kind.BREAK_EXPR
             if self.jumpOutOfUnrolled() {
                 self.notYet(tree.starts[node], "`break` or `continue` in `comptime for`")
                 return errorAtNode(node)
+            }
+            let labelAt = tree.child(node, Kind.NAME_REF)
+            if labelAt >= 0 {
+                return self.labelledJump(node, labelAt, isBreak)
             }
             if loops.count == 0 {
                 errorAt(node, if isBreak then "`break` outside a loop" else "`continue` outside a loop")
@@ -4350,7 +4351,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         scopes.push()
         let v = if name != null then self.loopVar(name, elem) else temp(elem)
-        loops.add(Loop())
+        loops.add(self.newLoop())
         let b = forBody(v, elem, parts, node)
         loops.removeLast()
         scopes.pop()
@@ -4391,7 +4392,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else {
             read = errorExpr(start, end)
         }
-        loops.add(Loop())
+        loops.add(self.newLoop())
         let b = forBody(v, elem, parts, node)
         loops.removeLast()
         scopes.pop()
@@ -4469,7 +4470,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         value.a = next
         value.b = stop
         let valueId = body.exprs.count - 1
-        loops.add(Loop())
+        loops.add(self.newLoop())
         let b = forBody(v, elem, parts, node)
         loops.removeLast()
         scopes.pop()
@@ -6636,6 +6637,59 @@ extend BodyCk {
         call.a = make
         call.items = [litId]
         call.places = [0]
+        return self.body.exprs.count - 1
+    }
+}
+
+extend BodyCk {
+    // The label of a loop about to be checked (`outer` of `outer: for`),
+    // after checking that no enclosing loop has it too.
+    internal fun readLabel(node: Int) {
+        self.loopLabel = ""
+        let label = self.tree.child(node, Kind.LABEL)
+        if label < 0 {
+            return
+        }
+        let nameAt = self.tree.child(label, Kind.NAME)
+        if nameAt < 0 {
+            return
+        }
+        let name = self.tree.textOf(nameAt)
+        for l in self.loops {
+            if l.label == name {
+                self.error(self.tree.starts[nameAt], "a loop inside the loop `$name` cannot be labelled `$name` too")
+                break
+            }
+        }
+        self.loopLabel = name
+    }
+
+    // A loop begins: it takes the label just read, if any.
+    internal fun newLoop(): Loop {
+        let l = Loop()
+        l.label = self.loopLabel
+        self.loopLabel = ""
+        return l
+    }
+
+    // `break outer` and `continue outer`: out of the loop labelled
+    // `outer`, however many loops further out it is.
+    internal fun labelledJump(node: Int, labelAt: Int, isBreak: Bool): Int {
+        let name = self.tree.textOf(labelAt)
+        var at = self.loops.count - 1
+        while at >= 0 and self.loops[at].label != name {
+            at -= 1
+        }
+        if at < 0 {
+            let word = if isBreak then "break" else "continue"
+            self.error(self.tree.starts[labelAt], "`$word $name`: no loop around it is labelled `$name`")
+            return self.errorAtNode(node)
+        }
+        if isBreak {
+            self.loops[at].hasBreak = true
+        }
+        let e = self.mk(if isBreak then E_BREAK else E_CONTINUE, NEVER, node)
+        e.a = self.loops.count - 1 - at
         return self.body.exprs.count - 1
     }
 }

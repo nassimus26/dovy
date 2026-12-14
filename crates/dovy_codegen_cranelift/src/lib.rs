@@ -114,6 +114,8 @@ struct Ctx {
     /// Windows, whose C variadic functions read every variable argument
     /// from the integer registers or the stack.
     windows: bool,
+    /// Whether each function checks its stack (chapter 9.6).
+    stack_checked: bool,
     /// On x86-64 System V, the stubs that call a C variadic function with
     /// `al` set, by the function's symbol.
     va_stubs: HashMap<String, ClFuncId>,
@@ -391,6 +393,7 @@ pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codeg
     let mut cx = Ctx {
         arch,
         windows: triple.operating_system == target_lexicon::OperatingSystem::Windows,
+        stack_checked: dovy_codegen::stack_checked(&triple),
         va_stubs: HashMap::new(),
         module,
         ptr,
@@ -777,6 +780,32 @@ impl<'c, 'b> FnGen<'c, 'b> {
         g.c_plan = g.cx.c_plan_of(program, func)?;
         if func.ret.is_some_and(MTy::is_agg) && g.c_plan.as_ref().is_none_or(|p| p.ret == cabi::Ret::Sret) {
             g.sret = params.next();
+        }
+        // Deep enough to leave room under this frame (chapter 9.6)? The
+        // stack's size is a power of two and so is where it starts, so
+        // the low bits of an address in it are the bytes left under it.
+        if func.abi == Abi::Dovy && g.c_plan.is_none() && g.cx.stack_checked {
+            let frame: u64 = func
+                .locals
+                .iter()
+                .zip(&g.slots)
+                .filter(|(_, s)| matches!(s, Slot::Mem(_)))
+                .map(|(t, _)| program.size_of(*t).max(1) as u64)
+                .sum();
+            let room = dovy_codegen::STACK_ROOM + if frame >= dovy_codegen::STACK_FRAME { frame } else { 0 };
+            let ptr = g.cx.ptr;
+            let fp = g.b.ins().get_frame_pointer(ptr);
+            let left = g.b.ins().band_imm_u(fp, (dovy_codegen::STACK_SIZE - 1) as i64);
+            let full = g.b.ins().icmp_imm_u(IntCC::UnsignedLessThan, left, room as i64);
+            let (bad, ok) = (g.b.create_block(), g.b.create_block());
+            g.b.set_cold_block(bad);
+            g.b.ins().brif(full, bad, &[], ok, &[]);
+            g.b.switch_to_block(bad);
+            let f = g.cx.import("dovy_rt_stack_overflow", &[ptr], None)?;
+            let fref = g.cx.module.declare_func_in_func(f, g.b.func);
+            g.b.ins().call(fref, &[fp]);
+            g.b.ins().trap(TrapCode::user(1).unwrap());
+            g.b.switch_to_block(ok);
         }
         // Every scalar starts at zero, so no path reads an undefined one.
         for (i, ty) in func.locals.iter().enumerate() {

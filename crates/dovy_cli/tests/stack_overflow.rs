@@ -63,6 +63,42 @@ fun main() {
 }
 ";
 
+const FRAMES: &str = "fun big(n: Int): Int {
+    var a: Array<Int, 2000> = Array.filled(n)
+    if n == 0 { return a[0] }
+    a[n % 2000] = a[n % 2000] + big(n - 1)
+    return a[n % 2000]
+}
+
+fun main() {
+    print(big(10))
+    print(big(1000000000))
+}
+";
+
+const ROOMY: &str = "fun depth(n: Int): Int {
+    if n == 0 { return 0 }
+    return 1 + depth(n - 1)
+}
+
+fun main() {
+    let deep = async { depth(100000) }
+    print(await deep)
+    var tasks: List<Task<Int>> = []
+    for i in 0..<50000 {
+        tasks.add(async {
+            sleep(1s)
+            i
+        })
+    }
+    var sum = 0
+    for t in tasks {
+        sum += await t
+    }
+    print(sum)
+}
+";
+
 fn run(name: &str, source: &str, release: bool) -> std::process::Output {
     let dir = std::env::temp_dir().join(format!("dovy-overflow-{}-{name}-{release}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -125,6 +161,13 @@ fn deep_recursion_in_a_fiber_is_a_failure() {
     overflows("fiber", FIBER, "true\n", &["isEven", "isOdd"]);
 }
 
+/// A frame larger than what every function leaves free under itself
+/// counts itself in the test.
+#[test]
+fn deep_recursion_with_large_frames_is_a_failure() {
+    overflows("frames", FRAMES, "55\n", &["big"]);
+}
+
 #[test]
 fn other_faults_end_the_program_as_before() {
     for (name, source) in [("other", OTHER), ("sent", SENT)] {
@@ -133,5 +176,90 @@ fn other_faults_end_the_program_as_before() {
         assert_eq!(String::from_utf8_lossy(&out.stdout), "before\n", "{name}: {stderr}");
         assert_eq!(out.status.code(), None, "{name}: ended by the signal: {stderr}");
         assert!(!stderr.contains("stack overflow"), "{name}: {stderr}");
+    }
+}
+
+/// A fiber's stack is as deep as the first thread's, and has no mapping
+/// of its own: more fibers are alive at once than a process may have
+/// mappings for stacks with guard pages (about 32,000 on Linux).
+#[test]
+fn fibers_go_deep_and_are_many() {
+    for release in modes() {
+        let out = run("roomy", ROOMY, release);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "release {release}: {stderr}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "100000\n1249975000\n", "release {release}: {stderr}");
+    }
+}
+
+/// A header for [`c_calls_from_main_run_on_the_threads_own_stack`].
+#[cfg(unix)]
+const OWN_STACK_H: &str = r#"#include <pthread.h>
+#include <stddef.h>
+#ifndef __APPLE__
+extern int pthread_getattr_np(pthread_t, pthread_attr_t *);
+#endif
+/* Whether this call runs on the stack the system gave its thread. */
+static inline int onOwnStack(void) {
+    char here;
+    char *at = &here;
+#ifdef __APPLE__
+    pthread_t t = pthread_self();
+    char *top = (char *)pthread_get_stackaddr_np(t);
+    size_t n = pthread_get_stacksize_np(t);
+    return at < top && at >= top - n;
+#else
+    pthread_attr_t a;
+    void *low;
+    size_t n;
+    if (pthread_getattr_np(pthread_self(), &a) != 0) return -1;
+    pthread_attr_getstack(&a, &low, &n);
+    pthread_attr_destroy(&a);
+    return at >= (char *)low && at < (char *)low + n;
+#endif
+}
+"#;
+
+#[cfg(unix)]
+const OWN_STACK: &str = r#"import c "own.h" as own
+
+fun depth(n: Int): Int {
+    if n == 0 { return 0 }
+    return 1 + depth(n - 1)
+}
+
+fun main() {
+    print(unsafe { own.onOwnStack() })
+    print(depth(100000))
+    print(unsafe { own.onOwnStack() })
+}
+"#;
+
+/// `main` runs on a stack of the runtime's where stacks are checked, as
+/// deep as before; the C calls it makes still run on the stack the system
+/// gave the first thread, which a C library may measure its depth against
+/// (CPython 3.14 puts off freeing objects when it runs outside it).
+#[cfg(unix)]
+#[test]
+fn c_calls_from_main_run_on_the_threads_own_stack() {
+    for release in modes() {
+        let dir = std::env::temp_dir().join(format!("dovy-overflow-{}-own-{release}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("own.h"), OWN_STACK_H).unwrap();
+        std::fs::write(dir.join("t.dovy"), OWN_STACK).unwrap();
+        let mut build = Command::new(env!("CARGO_BIN_EXE_dovy"));
+        build.args(["build", "t.dovy"]);
+        if release {
+            build.arg("--release");
+        }
+        let out = build.current_dir(&dir).env("NO_COLOR", "1").env("DOVY_MIXED", "0").output().expect("dovy runs");
+        assert!(out.status.success(), "release {release}: {}", String::from_utf8_lossy(&out.stderr));
+        let exe = if release { dir.join("release").join("t") } else { dir.join("t") };
+        let out = Command::new(exe).output().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "release {release}: {stderr}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "1\n100000\n1\n", "release {release}: {stderr}");
     }
 }

@@ -651,6 +651,16 @@ fn the_dovy_compiler_collects_the_signatures_of_whole_projects() {
             "{}: the first pass finds other problems",
             project.display()
         );
+        // What `dovy db diff` would write, for a project with migrations.
+        if let Ok(want) = std::fs::read_to_string(out.join("schema-diff.txt")) {
+            let got = Command::new(&exe)
+                .arg("unit-schema-diff")
+                .arg(root().join("crates/dovy_hir/src"))
+                .arg(&out)
+                .output()
+                .expect("runs dovyc");
+            assert_eq!(String::from_utf8(got.stdout).unwrap(), want, "{}: `db diff` differs", project.display());
+        }
         // As `dovy check` sees the project, then as `dovy test` does.
         for (mode, file) in [("unit-bodies", "bodies.txt"), ("unit-test-bodies", "test-bodies.txt")] {
             let got = Command::new(&exe)

@@ -86,6 +86,7 @@ mod imp {
     }
 
     pub fn exit(code: i32) -> ! {
+        crate::stats::report();
         // SAFETY: always safe to call; the runtime buffers no output.
         unsafe { c_exit(code) }
     }
@@ -212,6 +213,7 @@ mod imp {
         fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, off: i64) -> *mut c_void;
         fn munmap(addr: *mut c_void, len: usize) -> c_int;
         fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
+        fn madvise(addr: *mut u8, len: usize, advice: i32) -> i32;
         fn clock_gettime(clock: c_int, ts: *mut Timespec) -> c_int;
         fn sched_yield() -> c_int;
     }
@@ -264,6 +266,69 @@ mod imp {
         unsafe { munmap(p.cast(), size) };
     }
 
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    const MAP_NORESERVE: c_int = 0x40;
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "freebsd")))]
+    const MAP_NORESERVE: c_int = 0x4000;
+    /// Give the pages back now; they read as zeros when touched again.
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    const MADV_GIVE_BACK: c_int = 5;
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "freebsd")))]
+    const MADV_GIVE_BACK: c_int = 4;
+
+    /// Addresses for `count` stacks of `size` bytes each (a power of two),
+    /// the first at a multiple of `size`: memory is taken page by page as
+    /// the stacks are touched, and no page faults. Null when the system
+    /// has no addresses left.
+    pub fn stacks_reserve(size: usize, count: usize) -> *mut u8 {
+        let len = size * count;
+        // One stack more, so that a multiple of `size` is inside.
+        // SAFETY: an anonymous private mapping of a fresh range.
+        let p =
+            unsafe { mmap(core::ptr::null_mut(), len + size, PROT_RW, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0) };
+        if p as isize == -1 {
+            return core::ptr::null_mut();
+        }
+        let at = p as usize;
+        let first = (at + size - 1) & !(size - 1);
+        // SAFETY: both ranges are parts of the mapping just made, outside
+        // the stacks kept.
+        unsafe {
+            if first > at {
+                munmap(p, first - at);
+            }
+            let end = first + len;
+            if at + len + size > end {
+                munmap(end as *mut c_void, at + len + size - end);
+            }
+            // A stack takes the pages it touches, not two megabytes at
+            // the first one.
+            #[cfg(target_os = "linux")]
+            madvise(first as *mut u8, len, 15);
+        }
+        first as *mut u8
+    }
+
+    /// Make the lowest bytes of a stack fault when touched.
+    ///
+    /// # Safety
+    /// `p` must be the lowest address of a stack this module mapped.
+    pub unsafe fn stack_guard(p: *mut u8) {
+        // SAFETY: guaranteed by the caller.
+        unsafe { mprotect(p.cast(), GUARD, PROT_NONE) };
+    }
+
+    /// Give the memory of a stack back to the system and keep its
+    /// addresses, above its lowest `skip` bytes.
+    ///
+    /// # Safety
+    /// `p` must be a stack of `size` bytes this module mapped, which
+    /// nothing uses.
+    pub unsafe fn stack_discard(p: *mut u8, skip: usize, size: usize) {
+        // SAFETY: guaranteed by the caller.
+        unsafe { madvise(p.add(skip), size - skip, MADV_GIVE_BACK) };
+    }
+
     /// Nanoseconds on a clock that never goes back.
     pub fn now() -> u64 {
         let mut ts = Timespec { sec: 0, nsec: 0 };
@@ -296,6 +361,9 @@ mod imp {
     type Key = core::ffi::c_uint;
 
     unsafe extern "C" {
+        fn pthread_attr_init(attr: *mut c_void) -> c_int;
+        fn pthread_attr_setstack(attr: *mut c_void, stack: *mut c_void, size: usize) -> c_int;
+        fn pthread_attr_destroy(attr: *mut c_void) -> c_int;
         fn pthread_create(
             t: *mut usize,
             attr: *const c_void,
@@ -419,7 +487,25 @@ mod imp {
         // SAFETY: `pair` is fresh memory for the pair; the thread frees it.
         unsafe {
             pair.write((f, arg));
-            if pthread_create(&mut t, core::ptr::null(), thread_main, pair.cast()) != 0 {
+            // Where compiled code checks its stack, a thread's stack is
+            // laid out for the check like any other: the thread may run
+            // compiled code (the release of an object, a blocking call).
+            let mut attr = [0u64; 16];
+            let mut given: *const c_void = core::ptr::null();
+            if crate::fiber::CHECKED {
+                let stack = crate::fiber::stack_forever();
+                if !stack.is_null()
+                    && pthread_attr_init(attr.as_mut_ptr().cast()) == 0
+                    && pthread_attr_setstack(attr.as_mut_ptr().cast(), stack.cast(), crate::fiber::STACK_SIZE) == 0
+                {
+                    given = attr.as_ptr().cast();
+                }
+            }
+            let failed = pthread_create(&mut t, given, thread_main, pair.cast()) != 0;
+            if !given.is_null() {
+                pthread_attr_destroy(attr.as_mut_ptr().cast());
+            }
+            if failed {
                 dealloc(pair.cast());
                 return false;
             }
@@ -717,6 +803,7 @@ mod imp {
     }
 
     pub fn exit(code: i32) -> ! {
+        crate::stats::report();
         // SAFETY: always safe to call; the runtime buffers no output.
         unsafe { ExitProcess(code as u32) }
     }

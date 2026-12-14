@@ -147,7 +147,7 @@ search: for row in grid {
 }
 ```
 
-`break` and `continue` apply to the innermost loop, or to the loop whose label they name.
+`break` and `continue` apply to the innermost loop, or to the loop whose label they name. A label is written before `for` or `while` (`search: for ...`); a loop inside a loop with a label cannot reuse it, and naming a label no loop around the `break` or `continue` has is a compile error that lists the labels in reach. A label does not reach into a lambda: inside one, `break` and `continue` are about the lambda's own loops. Status: implemented (`run/labelled_loops.dovy`, `errors/labelled_loops.dovy`), compile-time code included.
 
 ## 8.4 `return`
 
