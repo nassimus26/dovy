@@ -946,7 +946,7 @@ fun checkTable(row: String, table: String, rt: RowType, schema: Schema): String 
     return ""
 }
 
-fun hasColumn(t: Table, name: String): Bool {
+internal fun hasColumn(t: Table, name: String): Bool {
     let n = name.lower()
     for c in t.columns {
         if c.lower() == n {

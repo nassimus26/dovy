@@ -198,8 +198,10 @@ fn kind(hir: &Hir, k: &ExprKind) -> String {
         }
         ExprKind::Return(Some(e)) => format!("Return {}", e.0),
         ExprKind::Return(None) => "Return".into(),
-        ExprKind::Break => "Break".into(),
-        ExprKind::Continue => "Continue".into(),
+        ExprKind::Break(0) => "Break".into(),
+        ExprKind::Continue(0) => "Continue".into(),
+        ExprKind::Break(n) => format!("Break {n}"),
+        ExprKind::Continue(n) => format!("Continue {n}"),
         ExprKind::Interp(parts) => {
             let parts: Vec<String> = parts
                 .iter()

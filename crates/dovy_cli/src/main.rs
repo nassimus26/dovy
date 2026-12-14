@@ -885,6 +885,14 @@ fn write_unit(path: &Path, out: &Path) -> Result<(), String> {
         "signatures.txt",
         &dovy_hir::project_signatures(&parses, &packages, &unit.file_scope, &unit.scopes, library),
     )?;
+    // What `dovy db diff` would write (24.6).
+    if !unit.migrations.is_empty() {
+        let diff = match dovy_hir::schema_diff(&parses, &unit.migrations) {
+            Ok(lines) => lines.iter().map(|l| format!("{l}\n")).collect(),
+            Err(e) => format!("error: {e}\n"),
+        };
+        write("schema-diff.txt", &diff)?;
+    }
     write("problems.txt", &dovy_hir::project_problems(&parses, &packages, &unit.file_scope, &unit.scopes, library))?;
     write("bodies.txt", &dovy_hir::project_bodies(&parses, &packages, &unit.file_scope, &unit.scopes, library, None))?;
     write("warnings.txt", &dovy_hir::project_warnings(&parses, &packages, &unit.file_scope, &unit.scopes, library))?;

@@ -817,7 +817,7 @@ fn extract_function(a: &Analysis, file: usize, range: TextRange) -> Option<Actio
     // Leaving the function from inside the selection cannot move.
     if body.exprs.iter().any(|e| {
         range.contains_range(e.span.range)
-            && matches!(e.kind, ExprKind::Return(_) | ExprKind::Break | ExprKind::Continue)
+            && matches!(e.kind, ExprKind::Return(_) | ExprKind::Break(_) | ExprKind::Continue(_))
     }) {
         return None;
     }

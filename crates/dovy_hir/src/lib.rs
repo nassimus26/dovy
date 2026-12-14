@@ -1565,8 +1565,10 @@ pub enum ExprKind {
         body: ExprId,
     },
     Return(Option<ExprId>),
-    Break,
-    Continue,
+    /// `break` and `continue`: of the innermost loop with 0, of the loop
+    /// that many loops further out with a label (`break outer`).
+    Break(u32),
+    Continue(u32),
     Interp(Vec<InterpPart>),
     Error,
 }

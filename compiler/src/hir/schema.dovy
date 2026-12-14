@@ -8,6 +8,8 @@
 // follows crates/dovy_hir/src/schema.rs of the compiler written in Rust,
 // and gives the same messages.
 
+import syntax.{Tree, Kind}
+
 // A migration: its file's name (`migrations/001_init.sql`) and text.
 pub value Migration(name: String, text: String)
 
@@ -499,4 +501,130 @@ fun sqlCharsOf(s: String): List<Char> {
         out.add(c)
     }
     return out
+}
+
+// `dovy db diff` (24.6), as `diff` of repo.rs: the statements that bring
+// the schema built from `migrations` to the mapped types of `files`: a
+// table for each `@Table` type and `@ManyToMany` link that has none, and
+// the columns missing, renamed (`@Renamed("old")`) or no longer mapped,
+// the last as a comment, since dropping data is a decision to write by
+// hand.
+pub fun schemaDiff(files: List<Tree>, migrations: List<Migration>): Result<List<String>, String> {
+    let built = sqlBuildSchema(migrations)
+    if built.error != "" {
+        return Err(built.error)
+    }
+    let schema = Schema()
+    schema.given = true
+    schema.tables = built.tables
+    var out: List<String> = []
+    var made: List<String> = []
+    for tree in files {
+        for decl in tree.nodes(0) {
+            let k = tree.kinds[decl]
+            if k != Kind.VALUE_DECL and k != Kind.CLASS_DECL {
+                continue
+            }
+            let name = nameOf(tree, decl) ?? continue
+            let rt = rowType(files, name) ?? continue
+            let table = rt.table ?? continue
+            // `@Renamed("old")` on a field: its column's old name.
+            var oldNames: List<String> = []
+            var newNames: List<String> = []
+            for h in tree.nodes(decl) {
+                if tree.kinds[h] != Kind.HEADER {
+                    continue
+                }
+                for f in tree.nodes(h) {
+                    let a = annotationNamed(tree, f, "Renamed")
+                    if a < 0 {
+                        continue
+                    }
+                    let old = annotationString(tree, a) ?? continue
+                    let new = nameOf(tree, f) ?? continue
+                    oldNames.add(old)
+                    newNames.add(new)
+                }
+            }
+            let t = schema.table(table)
+            if t == null {
+                var cols: List<String> = []
+                for f in rt.fields {
+                    cols.add(sqlColumn(f))
+                }
+                out.add("create table $table (${cols.join(", ")});")
+            } else {
+                var i = 0
+                while i < oldNames.count {
+                    if hasColumn(t, oldNames[i]) and not hasColumn(t, newNames[i]) {
+                        out.add("alter table $table rename column ${oldNames[i]} to ${newNames[i]};")
+                    }
+                    i += 1
+                }
+                for f in rt.fields {
+                    var renamedHere = false
+                    i = 0
+                    while i < oldNames.count {
+                        renamedHere = renamedHere or (newNames[i] == f.name and hasColumn(t, oldNames[i]))
+                        i += 1
+                    }
+                    if not renamedHere and not hasColumn(t, f.name) {
+                        out.add("alter table $table add column ${f.name} ${sqlKind(f.ty)};")
+                    }
+                }
+                for c in t.columns {
+                    var mapped = false
+                    for f in rt.fields {
+                        mapped = mapped or f.name.lower() == c.lower()
+                    }
+                    for old in oldNames {
+                        mapped = mapped or old.lower() == c.lower()
+                    }
+                    if not mapped {
+                        out.add("-- `$name` no longer maps the column `$c`: alter table $table drop column $c;")
+                    }
+                }
+            }
+            for r in rt.rels {
+                if r.kind == "ManyToMany" and schema.table(r.through) == null and not made.contains(r.through) {
+                    made.add(r.through)
+                    out.add("create table ${r.through} (${r.by} integer not null, ${r.to} integer not null);")
+                }
+            }
+        }
+    }
+    return Ok(out)
+}
+
+// The SQL type of a field's written type, as `sql_type` of repo.rs.
+fun sqlKind(ty: String): String {
+    let base = sqlBaseType(ty)
+    if base == "Int" or base == "i64" or base == "i32" or base == "i16" or base == "i8" or base == "u64" or base == "u32" or base == "u16" or base == "u8" {
+        return "integer"
+    }
+    if base == "f64" or base == "f32" or base == "Decimal" {
+        return "real"
+    }
+    if base == "Bool" {
+        return "boolean"
+    }
+    return "text"
+}
+
+fun sqlBaseType(ty: String): String {
+    var t = ty.trim()
+    while t.endsWith("?") {
+        t = t.dropLast(1)
+    }
+    return t.trim()
+}
+
+fun sqlColumn(f: Field): String {
+    var c = "${f.name} ${sqlKind(f.ty)}"
+    if f.id {
+        c = "$c primary key"
+    } else if not f.ty.trim().endsWith("?") {
+        c = "$c not null"
+    }
+    return c
 }

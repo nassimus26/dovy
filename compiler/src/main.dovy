@@ -14,7 +14,7 @@
 
 import driver.{writeUnit, projectSignatures}
 import fs
-import hir.{collect, collectProject, Layout, Migration, ProjectScope}
+import hir.{collect, collectProject, Layout, Migration, ProjectScope, schemaDiff}
 import hir.expanded
 import check.bodies
 import check.{evaluated, unitBodies, Session, warnings, unitWarnings}
@@ -282,6 +282,25 @@ fun main(args: List<String>): Int {
             out.append(keyed[k] ?? "")
         }
         show(out.build())
+        return 0
+    }
+    if args.count == 3 and args[0] == "unit-schema-diff" {
+        // `dovy db diff` of a project `dovy unit` wrote, as its
+        // schema-diff.txt: a statement a line, or why there is none.
+        let unit = readUnit(args[1], args[2])
+        // The project's files, without the prelude added last.
+        var files = unit.files
+        files.removeLast()
+        match schemaDiff(files, unit.layout.migrations) {
+            Ok(lines) -> {
+                var out = StringBuilder()
+                for l in lines {
+                    out.append("$l\n")
+                }
+                show(out.build())
+            }
+            Err(e) -> show("error: $e\n")
+        }
         return 0
     }
     if args.count == 3 and args[0] == "unit-warnings" {
