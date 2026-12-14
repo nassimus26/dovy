@@ -117,7 +117,7 @@ extend BodyCk {
                 }
                 let d = expr(kids[0], want(adtType(duration)))
                 if afterAt >= 0 {
-                    error(tree.starts[arm], "a `select` has at most one `after` arm")
+                    errorAt(arm, "a `select` has at most one `after` arm")
                 }
                 afterD = d
                 afterBody = if kids.count > 1 then kids[1] else -1
@@ -150,7 +150,7 @@ extend BodyCk {
             } else if cty.kind == TypeKind.Error {
                 elem = ERROR
             } else {
-                error(tree.starts[source], "`select` receives from a `Channel`, and this is a `${show(cty)}`")
+                errorAt(source, "`select` receives from a `Channel`, and this is a `${show(cty)}`")
             }
             let local = temp(cty)
             stmts.add(Stmt(S_LET, local, c, -1))
@@ -345,7 +345,7 @@ extend BodyCk {
                 let bt = ty(b)
                 let u = lub(t, bt)
                 if u == null {
-                    error(body.exprs[b].start, "the arms of this `select` have different types: `${show(t)}` and `${show(bt)}`")
+                    error(body.exprs[b].start, "the arms of this `select` have different types: `${show(t)}` and `${show(bt)}`", body.exprs[b].end, "every arm must give a value of the same type")
                     return errorExpr(start, end)
                 }
                 t = u

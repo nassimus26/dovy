@@ -206,6 +206,9 @@ fun main(args: List<String>): Int {
     if args.count >= 1 and args[0] == "fmt" {
         return fmtCommand(args)
     }
+    if args.count >= 1 and args[0] == "lsp" {
+        return lspCommand(args)
+    }
     if args.count >= 3 and args[0] == "incremental" {
         return incrementalCheck(args[1], args.drop(2))
     }
@@ -523,6 +526,7 @@ fun main(args: List<String>): Int {
     }
     print("usage: dovyc build PATH -o OUT [--release] [--std DIR] [--prelude DIR] [--runtime DIR]")
     print("       dovyc fmt [--check] [PATH...]")
+    print("       dovyc lsp [--stdio] [--std DIR] [--prelude DIR]")
     print("       dovyc test [FILTER] [--jobs N] [--fail-fast] [--tag T] [--skip-tag T] [--coverage] [--coverage-min P] [--format human|teamcity] [--race [N]] [--schedule SEED]")
     print("       dovyc parse FILE")
     print("       dovyc declarations PRELUDE_DIR FILE...")
