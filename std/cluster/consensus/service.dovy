@@ -102,7 +102,10 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                 let gv = if join { voters } else { layout[g] ?? voters }
                 let gl = if layout.containsKey(g) { List<Int>() } else { learners }
                 if files {
-                    _ = host.open(g, FileLog.open("$logs/group-$g", gv, gl).ok() ?? fail("the log of group $g cannot be opened"))
+                    _ = host.open(g, match FileLog.open("$logs/group-$g", gv, gl) {
+                        Ok(log) -> log
+                        Err(e) -> fail("the log of group $g cannot be opened: ${e.message}")
+                    })
                 } else {
                     _ = host.open(g, if join { MemoryLog() } else { MemoryLog.bootstrap(gv, gl) })
                 }
@@ -156,7 +159,10 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                         if host.group(group) == null {
                             let dir = logs
                             if dir != null {
-                                _ = host.open(group, FileLog.open("$dir/group-$group", voters, []).ok() ?? fail("the log of group $group cannot be opened"))
+                                _ = host.open(group, match FileLog.open("$dir/group-$group", voters, []) {
+                                    Ok(log) -> log
+                                    Err(e) -> fail("the log of group $group cannot be opened: ${e.message}")
+                                })
                             } else {
                                 _ = host.open(group, MemoryLog.bootstrap(voters, []))
                             }
@@ -281,6 +287,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         // Stopped: no command is taken any more, and everyone waiting gets
         // an answer, so no caller waits for a service that is gone.
         inbox.close()
+        host.closeAll()
         while true {
             let left = inbox.tryReceive() ?? break
             match left {

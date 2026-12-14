@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::SyntaxNode;
 
-use crate::collect::{Cx, RetState, Source};
+use crate::collect::{Cx, RetState, Source, child};
 use crate::{AdtId, FuncId, FuncKind, ParamId, Ty};
 
 /// The most expansions of one function: past this, the function most
@@ -168,9 +168,22 @@ fn short(name: &str) -> String {
 fn reflects(decl: &SyntaxNode, params: &[String]) -> bool {
     decl.descendants().any(|n| match n.kind() {
         COMPTIME_EXPR => n.children().any(|c| matches!(c.kind(), FOR_STMT | IF_EXPR)),
-        PATH_EXPR => params.contains(&n.text().to_string()),
+        PATH_EXPR => params.contains(&n.text().to_string()) && !static_call_base(&n),
         _ => false,
     })
+}
+
+/// The calls reflection answers on a type, `T.annotation<A>()`.
+const META_CALLS: [&str; 2] = ["annotation", "implements"];
+
+/// Whether `n` is `T` in a call `T.name(...)` other than a reflection
+/// call: a static function of a bound of `T` (chapter 5.2).
+fn static_call_base(n: &SyntaxNode) -> bool {
+    let Some(field) = n.parent().filter(|f| f.kind() == FIELD_EXPR) else { return false };
+    let Some(call) = field.parent().filter(|c| c.kind() == CALL_EXPR) else { return false };
+    call.children().next().as_ref() == Some(&field)
+        && field.children().next().as_ref() == Some(n)
+        && child(&field, NAME_REF).is_some_and(|r| !META_CALLS.contains(&r.text().to_string().as_str()))
 }
 
 fn calls_any(cx: &Cx, file: usize, decl: &SyntaxNode, names: &HashSet<(usize, String)>) -> bool {

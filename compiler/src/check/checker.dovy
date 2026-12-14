@@ -310,9 +310,24 @@ pub class Checker(pub cx: Collected) {
     // `comptime for`, `comptime if`, or a type parameter used as a value.
     internal fun reflects(tree: Tree, decl: Int, params: List<String>): Bool {
         var at = decl + 1
+        // `T` in a call `T.name(...)` other than a reflection call: a
+        // static function of a bound of `T` (chapter 5.2).
+        var skip: List<Int> = []
         while at < tree.afters[decl] {
             if not tree.isToken(at) {
                 let k = tree.kinds[at]
+                if k == Kind.CALL_EXPR {
+                    let field = tree.firstNode(at)
+                    let base = if field >= 0 and tree.kinds[field] == Kind.FIELD_EXPR then tree.firstNode(field) else -1
+                    let nameN = if base >= 0 then tree.child(field, Kind.NAME_REF) else -1
+                    if base >= 0 and tree.kinds[base] == Kind.PATH_EXPR and nameN >= 0 and not ["annotation", "implements"].contains(tree.textOf(nameN)) {
+                        skip.add(base)
+                    }
+                }
+                if skip.contains(at) {
+                    at += 1
+                    continue
+                }
                 if k == Kind.COMPTIME_EXPR {
                     for c in tree.nodes(at) {
                         if tree.kinds[c] == Kind.FOR_STMT or tree.kinds[c] == Kind.IF_EXPR {
@@ -1139,7 +1154,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             selfAdt = def.owner
         } else if kind == FuncKind.Member {
             selfTrait = def.owner
-            isMethod = true
+            isMethod = not program.traits[def.owner].members[def.index].isStatic
         } else if kind == FuncKind.Extension or kind == FuncKind.Getter {
             inExtension = true
             isMethod = true
@@ -3001,7 +3016,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             for b in program.params[p].bounds {
                 for m in program.traits[b.id].members {
                     if m.name == name {
-                        return MemberRef(if m.getter then MEMBER_GETTER else MEMBER_METHOD, m.func)
+                        let kind = if m.getter then MEMBER_GETTER else if m.isStatic then MEMBER_STATIC else MEMBER_METHOD
+                        return MemberRef(kind, m.func)
                     }
                 }
             }
@@ -5326,6 +5342,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     return finishCall(m.id, recv, args, start, end, expect)
                 }
                 if m.kind == MEMBER_STATIC {
+                    let on = if selfTrait >= 0 then paramType(program.traits[selfTrait].selfParam) else if selfAdt >= 0 then selfTy(selfAdt) else ERROR
+                    typeTargs = self.staticTargs(m.id, on)
                     return finishCall(m.id, -1, args, start, end, expect)
                 }
                 if m.kind == MEMBER_VARIANT {
@@ -5816,6 +5834,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if bk == Kind.PATH_EXPR and tree.textOf(base) == "String" and name == "fromC" and lookupLocal("String") < 0 {
             return self.textFromC(args, start, end)
         }
+        let tp = self.typeParamBase(base)
+        if tp >= 0 {
+            return self.paramStaticCall(tp, name, nameAt, args, start, end, expect)
+        }
         let adt = staticBase(base)
         if adt >= 0 and bk == Kind.PATH_EXPR {
             itemHere(program.adts[adt].name, tree.starts[base])
@@ -5827,6 +5849,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             if m.kind == MEMBER_STATIC {
                 checkVis(adt, name, nameAt)
+                typeTargs = self.staticTargs(m.id, selfTy(adt))
                 return finishCall(m.id, -1, args, start, end, expect)
             }
             if m.kind == MEMBER_VARIANT {
@@ -5934,6 +5957,72 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal fun unknownDynMember(t: Type, name: String, at: Int) {
         let d = types.dynOf(t) ?? return
         error(at, "`${program.traits[d.id].name}` has no member `$name`")
+    }
+
+    // Whether `f` is a trait's `static fun` (chapter 5.2).
+    internal fun isStaticMember(f: Int): Bool {
+        let fd = program.funcs[f]
+        if fd.kind != FuncKind.Member {
+            return false
+        }
+        let ms = program.traits[fd.owner].members
+        return fd.index < ms.count and ms[fd.index].isStatic
+    }
+
+    // The type arguments of a call of a trait's static function `f` on
+    // the type `on`: the trait's arguments for `on`, then `on` as `Self`;
+    // null for a function of a type.
+    internal fun staticTargs(f: Int, on: Type): List<Type>? {
+        let fd = program.funcs[f]
+        if fd.kind != FuncKind.Member {
+            return null
+        }
+        var targs: List<Type> = []
+        for a in self.traitArgs(on, fd.owner) ?? [] {
+            targs.add(a)
+        }
+        targs.add(on)
+        return targs
+    }
+
+    // The type parameter (or a trait's `Self`) that `base` names, for
+    // `T.parse(s)`; -1 if none.
+    internal fun typeParamBase(base: Int): Int {
+        if tree.kinds[base] != Kind.PATH_EXPR {
+            return -1
+        }
+        let name = tree.textOf(base).trim()
+        if lookupLocal(name) >= 0 or member(name) != null {
+            return -1
+        }
+        if name == "Self" and selfTrait >= 0 {
+            return program.traits[selfTrait].selfParam
+        }
+        var g = scope.count - 1
+        while g >= 0 {
+            let p = scope[g]
+            if program.params[p].name == name and not program.params[p].size {
+                return p
+            }
+            g -= 1
+        }
+        return -1
+    }
+
+    // `T.name(args)` on a type parameter: a static function of one of
+    // its bounds (chapter 5.2).
+    internal fun paramStaticCall(p: Int, name: String, nameAt: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
+        let f = boundMember(p, name)
+        if f < 0 {
+            error(nameAt, "`${program.params[p].name}` has no member `$name`")
+            return errorExpr(start, end)
+        }
+        if boundGetter or not isStaticMember(f) {
+            error(nameAt, "`$name` belongs to each `${program.params[p].name}`, not to the type")
+            return errorExpr(start, end)
+        }
+        typeTargs = staticTargs(f, paramType(p))
+        return finishCall(f, -1, args, start, end, expect)
     }
 
     internal fun boundMember(p: Int, name: String): Int {
@@ -6242,6 +6331,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             if boundGetter {
                 error(nameAt, "`$name` is a property")
+                return errorExpr(start, end)
+            }
+            if self.isStaticMember(f2) {
+                error(nameAt, "`$name` is a static function, called on the type")
                 return errorExpr(start, end)
             }
             if program.traits[program.funcs[f2].owner].members[program.funcs[f2].index].mutates {
@@ -6573,6 +6666,19 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         typeTargs = null
         if tt != null and fd.kind == FuncKind.Static {
             let outer = program.adts[fd.owner].generics
+            var i = 0
+            while i < outer.count and i < tt.count {
+                inf.set(outer[i], tt[i])
+                i += 1
+            }
+        } else if tt != null and fd.kind == FuncKind.Member {
+            // A trait's static function: the trait's arguments, then `Self`.
+            let t = program.traits[fd.owner]
+            var outer: List<Int> = []
+            for g in t.generics {
+                outer.add(g)
+            }
+            outer.add(t.selfParam)
             var i = 0
             while i < outer.count and i < tt.count {
                 inf.set(outer[i], tt[i])

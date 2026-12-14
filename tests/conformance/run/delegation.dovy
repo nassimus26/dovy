@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Delegation with `by` (5.5): each member of the trait the type does not
+// write itself is forwarded to the part, through a concrete type, an
+// `any` of the trait, or a value part; `override` replaces one.
+
+trait Drivable {
+    fun start()
+    fun speed(): f64
+    fun status() = "moving at ${speed()} km/h"
+}
+
+trait Playable {
+    fun play(station: String)
+    fun status() = "radio on"
+}
+
+class Engine(var rpm: Int = 0) : Drivable {
+    fun start() { rpm = 800 }
+    fun speed() = f64(rpm) / 40.0
+}
+
+class Radio(var station: String = "") : Playable {
+    fun play(station: String) { self.station = station }
+    override fun status() = "radio on $station"
+}
+
+class Car(engine: Engine, radio: Radio) : Drivable by engine, Playable by radio {
+    override fun status() = "${engine.status()}, ${radio.status()}"
+}
+
+trait Repo {
+    get name: String
+    fun find(id: Int): String?
+    fun count(): Int
+}
+
+class MemoryRepo(items: List<String>) : Repo {
+    get name = "memory"
+    fun find(id: Int): String? = if id >= 0 and id < items.count then items[id] else null
+    fun count() = items.count
+}
+
+class CachedRepo(inner: any Repo, hits: Int) : Repo by inner {
+    override fun find(id: Int): String? = if id == 0 then "cached" else inner.find(id)
+}
+
+trait Counter<T> {
+    fun put(x: T)
+    fun total(): Int
+}
+
+class Tally(var n: Int = 0) : Counter<String> {
+    fun put(x: String) { n += x.byteCount }
+    fun total() = n
+}
+
+value Wrapped(t: Tally) : Counter<String> by t
+
+fun describe<T: Repo>(r: T): String = "${r.name}: ${r.count()}"
+
+fun main() {
+    let car = Car(Engine(), Radio())
+    car.start()
+    car.play("Jazz FM")
+    print(car.status())
+    print(car.speed())
+    let r = CachedRepo(MemoryRepo(["a", "b", "c"]), 0)
+    print(r.find(0))
+    print(r.find(2))
+    print(r.find(9))
+    print(describe(r))
+    let anyRepo: any Repo = r
+    print(anyRepo.name)
+    let w = Wrapped(Tally())
+    w.put("abc")
+    w.put("de")
+    print(w.total())
+    let d: any Drivable = car
+    print(d.status())
+}
