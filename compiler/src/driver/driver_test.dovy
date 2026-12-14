@@ -228,3 +228,14 @@ test "groups select members as workspace.rs selects them" {
     }
     assert parseWorkspace("[package]\nname = \"a\"\n", root).orFail("a manifest") == null
 }
+
+test "foreign lock entries of C, Python and interpreters round trip" {
+    let text = "\n[[foreign]]\nkind     = \"c\"\nname     = \"zstd\"\nsource   = \"git+https://github.com/facebook/zstd\"\ntag      = \"v1.5.6\"\ncommit   = \"794ea1b0afca0f020f4e57b6732332231fb23c70\"\n\n[[foreign]]\nkind     = \"interpreter\"\nname     = \"cpython\"\nsource   = \"file:///x\"\nversion  = \"3.13.1\"\nartifacts = [\n    { target = \"linux-x64\", file = \"a.tar.gz\", sha256 = \"00\" },\n]\n\n[[foreign]]\nkind     = \"python\"\nname     = \"greet\"\nsource   = \"pypi\"\nversion  = \"1.0\"\nrequires = [\n    \"greet~=1.0\",\n]\nartifacts = [\n    { target = \"any\", file = \"greet-1.0-py3-none-any.whl\", sha256 = \"ab\" },\n    { target = \"macos-arm64\", file = \"g.whl\", sha256 = \"cd\" },\n]\n"
+    let entries = parseForeign(text).ok() ?? fail("the lock text does not parse")
+    assert entries.count == 3
+    assert writeForeign(entries.reversed()) == text
+    assert (entries[2].artifact("linux-x64")?.file ?? "") == "greet-1.0-py3-none-any.whl"
+    assert (entries[2].artifact("macos-arm64")?.file ?? "") == "g.whl"
+    assert otherForeign(text).startsWith("\n[[foreign]]\nkind     = \"interpreter\"")
+    assert pyNormalize("Foo__Bar.baz") == "foo-bar-baz"
+}

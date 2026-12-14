@@ -1,0 +1,1213 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The environment of `[python-dependencies]` and the pinned interpreter of
+// `[python] version` (chapter 12.11), as crates/dovy_cli/src/python.rs
+// makes them (`environment_for`, `pinned`): pip runs from a private
+// environment of `dovy`'s own, the packages it resolves are pinned in
+// `dovy.lock` with one wheel and its hash per target, and installed from
+// the lock file into `target/python/<version>` (another target's into
+// `target/python/<version>-<target>/site`). The interpreter is a
+// relocatable build of python-build-standalone in `dovy`'s cache. The same
+// files are written, with the same messages.
+//
+// Downloads over `https://` go through `curl`, and archives are unpacked
+// by `tar`, where the compiler written in Rust has them built in.
+
+import fs
+import os
+import json
+import json.{JsonValue}
+
+// Every target name, with the triple it builds for (targets.rs).
+const TARGET_NAMES: List<(String, String)> = [
+    ("macos-arm64", "aarch64-apple-darwin"),
+    ("macos-x64", "x86_64-apple-darwin"),
+    ("linux-x64", "x86_64-unknown-linux-gnu"),
+    ("linux-arm64", "aarch64-unknown-linux-gnu"),
+    ("windows-x64", "x86_64-pc-windows-msvc"),
+    ("windows-arm64", "aarch64-pc-windows-msvc"),
+    ("windows-x64-gnu", "x86_64-pc-windows-gnu"),
+    ("linux-x64-musl", "x86_64-unknown-linux-musl"),
+    ("linux-arm64-musl", "aarch64-unknown-linux-musl"),
+    ("wasm32-wasi", "wasm32-wasip2"),
+    ("wasm32-web", "wasm32-unknown-unknown"),
+]
+
+// The Dovy name of a triple, or the triple (`name_of`).
+internal fun targetNameOf(triple: String): String {
+    for t in TARGET_NAMES {
+        if t.1 == triple {
+            return t.0
+        }
+    }
+    return triple
+}
+
+// The machine's own target name (`host_name`).
+internal fun hostTargetName(): String = targetNameOf(os.target())
+
+fun isTargetName(name: String): Bool {
+    for t in TARGET_NAMES {
+        if t.0 == name {
+            return true
+        }
+    }
+    return false
+}
+
+// The interpreter `dovy` runs to make environments: `DOVY_PYTHON`, else
+// `python3` (`python` on Windows).
+internal fun pyInterpreter(): String = os.env("DOVY_PYTHON") ?? (if WINDOWS then "python" else "python3")
+
+// What `python ARGS` printed, trimmed, or why it failed.
+fun pythonOutput(python: String, args: List<String>): Result<String, String> {
+    let out = match os.run(python, args) {
+        Ok(o) -> o
+        Err(e) -> return Err("cannot run $python: ${e.message}")
+    }
+    if not out.success {
+        return Err("$python failed: ${out.stderr.trim()}")
+    }
+    return Ok(out.stdout.trim())
+}
+
+// Remove a file or a directory with what it holds, links left as links.
+internal fun removeAll(path: String) {
+    if WINDOWS {
+        removeTree(path)
+    } else {
+        let _ = os.run("rm", ["-rf", path])
+    }
+}
+
+// A Python package's name as its index compares names (PEP 503).
+internal fun pyNormalize(name: String): String {
+    var out = StringBuilder()
+    var last = 0
+    for c in name.chars() {
+        let n = Int(c)
+        var b = n
+        if c == '-' or c == '_' or c == '.' {
+            b = 45
+        } else if n >= 65 and n <= 90 {
+            b = n + 32
+        }
+        if not (b == 45 and last == 45) {
+            out.append(if b == n then "$c" else "${Char(b)}")
+        }
+        last = b
+    }
+    return out.build()
+}
+
+// The packages of every `[python-dependencies]`, the root's first, each
+// once.
+fun pyRequirements(graph: Graph): List<PyDep> {
+    var out: List<PyDep> = []
+    for p in graph.packages {
+        for d in p.manifest.pythonDependencies {
+            var seen = false
+            for o in out {
+                if pyNormalize(o.name) == pyNormalize(d.name) {
+                    seen = true
+                }
+            }
+            if not seen {
+                out.add(d)
+            }
+        }
+    }
+    return out
+}
+
+// What the lock file records of a requested package.
+fun pyRequested(d: PyDep): String {
+    let i = d.index
+    return if i != null then "${d.requirement()} @ $i" else d.requirement()
+}
+
+fun sortedBytes(xs: List<String>): List<String> = xs.sortedWith { a, b -> compareBytes(a, b) }
+
+// The interpreter of an environment.
+fun envPython(env: String): String = joinPath(env, if WINDOWS then "Scripts/python.exe" else "bin/python")
+
+// The private environment of `[python-dependencies]` for the target
+// named `target`: its `site-packages`, or null when the project has no
+// Python packages for it (`environment_for`).
+internal fun pyEnvironment(root: String, graph: Graph, offline: Bool, update: List<String>?, target: String): Result<String?, String> {
+    let all = pyRequirements(graph)
+    if all.isEmpty {
+        return Ok(null)
+    }
+    let host = hostTargetName()
+    for d in all {
+        for t in d.targets {
+            if not isTargetName(t) {
+                return Err("Python dependency `${d.name}`: `$t` is not a target (chapter 23.2)")
+            }
+        }
+    }
+    let top = graph.packages[0].manifest
+    // pip runs on this machine: the pinned interpreter for it, or the
+    // installed one.
+    let pin = pinnedPython(root, graph, offline, update, host)?
+    let python = if pin != null then pin.python() else pyInterpreter()
+    let version = match pythonOutput(python, ["-c", "import sys; print('%d.%d' % sys.version_info[:2])"]) {
+        Ok(v) -> v
+        Err(e) -> return Err("[python-dependencies] needs Python: $e")
+    }
+    let lockPath = joinPath(root, "dovy.lock")
+    let old = fs.readText(lockPath).ok() ?? ""
+    let foreign = parseForeign(old)?
+    var pins: List<Foreign> = []
+    for f in foreign {
+        if f.kind == "python" {
+            pins.add(f)
+        }
+    }
+    var asked: List<String> = []
+    for d in all {
+        asked.add(pyRequested(d))
+    }
+    asked = sortedBytes(asked)
+    var recorded: List<String> = []
+    for p in pins {
+        for r in p.requires {
+            recorded.add(r)
+        }
+    }
+    recorded = sortedBytes(recorded)
+    var updating = false
+    if update != null {
+        if update.isEmpty {
+            updating = true
+        }
+        for d in all {
+            for n in update {
+                if pyNormalize(n) == pyNormalize(d.name) {
+                    updating = true
+                }
+            }
+        }
+    }
+    var locked = lockedTargets(pins, host)
+    let full = updating or asked != recorded or pins.isEmpty
+    // A wheel recorded for `any` target fits them all.
+    let missing = not locked.contains(target) and not locked.contains("any") and not forTarget(all, target).isEmpty
+    if full or missing {
+        if offline {
+            let what = if full then "changed" else "is not locked for $target"
+            return Err("[python-dependencies] $what, and resolving it needs the network; run without --offline")
+        }
+        let tool = toolPython(python, joinPath(joinPath(joinPath(root, "target"), "python"), "pip-$version"))?
+        var targets: List<String> = []
+        if full {
+            locked.add(host)
+            locked.add(target)
+            locked = dedupSorted(sortedBytes(locked))
+            pins = []
+            targets = locked
+        } else {
+            targets = [target]
+        }
+        for t in targets {
+            let wanted = forTarget(all, t)
+            if wanted.isEmpty {
+                continue
+            }
+            let found = pyResolve(tool, wanted, t, t == host, version, top.allowSource)?
+            for r in found {
+                var entry: Foreign? = null
+                for p in pins {
+                    if entry == null and p.name == r.name and p.version == r.version and p.source == r.source {
+                        entry = p
+                    }
+                }
+                var e = entry ?? Foreign("python", r.name, r.source)
+                if entry == null {
+                    e.version = r.version
+                    for d in all {
+                        if pyNormalize(d.name) == r.name {
+                            e.requires.add(pyRequested(d))
+                        }
+                    }
+                    pins.add(e)
+                }
+                e.sha256 = null
+                var kept: List<Artifact> = []
+                for a in e.artifacts {
+                    if a.target != t {
+                        kept.add(a)
+                    }
+                }
+                kept.add(r.artifact)
+                e.artifacts = kept
+            }
+        }
+        var entries: List<Foreign> = []
+        for f in foreign {
+            if f.kind != "python" {
+                entries.add(f)
+            }
+        }
+        for p in pins {
+            entries.add(p)
+        }
+        let new = writeLock(parseLock(old)?, writeForeign(entries))
+        if new != old {
+            match fs.writeText(lockPath, new) {
+                Err(e) -> return Err("cannot write dovy.lock: ${e.message}")
+                else -> {}
+            }
+        }
+    }
+    // What the target installs: each package with its wheel's hash.
+    var chosen: List<(String, String, String?)> = []
+    for p in pins {
+        let a = p.artifact(target)
+        var hash: String? = null
+        if a != null {
+            hash = a.sha256
+        } else if p.artifacts.isEmpty and target == host {
+            hash = p.sha256
+        } else {
+            continue
+        }
+        chosen.add((p.name, p.version ?? "", hash))
+    }
+    if chosen.isEmpty {
+        return Ok(null)
+    }
+    var lines: List<String> = []
+    for c in chosen {
+        lines.add("${c.0}==${c.1} ${c.2 ?? ""}")
+    }
+    let summary = lines.join("\n")
+    let wanted = forTarget(all, target)
+    let pythonDir = joinPath(joinPath(root, "target"), "python")
+    if target == host {
+        let env = joinPath(pythonDir, version)
+        let marker = joinPath(env, "dovy-installed")
+        if (fs.readText(marker).ok() ?? "\u{0}") != summary {
+            if offline and not localOnly(wanted) {
+                return Err("the Python packages of dovy.lock are not installed, and installing them needs the network; run without --offline")
+            }
+            pyInstall(python, env, wanted, top.allowSource, chosen)?
+            match fs.writeText(marker, summary) {
+                Err(e) -> return Err("cannot write $marker: ${e.message}")
+                else -> {}
+            }
+        }
+        let site = pythonOutput(envPython(env), ["-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"])?
+        return Ok(site)
+    }
+    let dir = joinPath(pythonDir, "$version-$target")
+    let site = joinPath(dir, "site")
+    let marker = joinPath(dir, "dovy-installed")
+    if not fs.isDirectory(site) or (fs.readText(marker).ok() ?? "\u{0}") != summary {
+        if offline and not localOnly(wanted) {
+            return Err("the Python packages of dovy.lock are not installed for $target, and installing them needs the network; run without --offline")
+        }
+        let tool = toolPython(python, joinPath(pythonDir, "pip-$version"))?
+        if fs.exists(site) {
+            removeAll(site)
+        }
+        match fs.createDir(dir, parents = true) {
+            Err(e) -> return Err("cannot create $dir: ${e.message}")
+            else -> {}
+        }
+        let cmd = pipCommand(tool, target, version)
+        var args = cmd.args
+        args.add("install")
+        addAll(&args, PIP_QUIET)
+        args.add("--only-binary=:all:")
+        args.add("--target")
+        args.add(site)
+        platformArgs(&args, target, version)?
+        indexArgs(&args, wanted)
+        requirementsFile(&args, dir, chosen)?
+        cmd.args = args
+        runPip(cmd, [target], false)?
+        match fs.writeText(marker, summary) {
+            Err(e) -> return Err("cannot write $marker: ${e.message}")
+            else -> {}
+        }
+    }
+    return Ok(site)
+}
+
+fun dedupSorted(xs: List<String>): List<String> {
+    var out: List<String> = []
+    for x in xs {
+        if out.isEmpty or out[out.count - 1] != x {
+            out.add(x)
+        }
+    }
+    return out
+}
+
+fun addAll(to: inout List<String>, xs: List<String>) {
+    for x in xs {
+        to.add(x)
+    }
+}
+
+// The packages that apply to `target`.
+fun forTarget(all: List<PyDep>, target: String): List<PyDep> {
+    var out: List<PyDep> = []
+    for d in all {
+        if d.targets.isEmpty or d.targets.contains(target) {
+            out.add(d)
+        }
+    }
+    return out
+}
+
+// The targets the lock file has wheels for; an entry from before wheels
+// were locked per target holds the machine's own.
+fun lockedTargets(pins: List<Foreign>, host: String): List<String> {
+    var out: List<String> = []
+    for p in pins {
+        if p.artifacts.isEmpty and p.sha256 != null {
+            out.add(host)
+        } else {
+            for a in p.artifacts {
+                out.add(a.target)
+            }
+        }
+    }
+    return dedupSorted(sortedBytes(out))
+}
+
+// Whether every package comes from a `file://` index.
+fun localOnly(wanted: List<PyDep>): Bool {
+    for d in wanted {
+        let i = d.index
+        if i == null or not i.startsWith("file://") {
+            return false
+        }
+    }
+    return true
+}
+
+const PIP_QUIET: List<String> = ["--disable-pip-version-check", "--quiet", "--no-input"]
+
+// Runs pip with the environment markers of `target` in place of the
+// machine's, so that the dependencies a package declares for that
+// platform only are resolved too.
+const PIP_MAIN: String = "import json, os, sys\nmarkers = os.environ.get(\"DOVY_PIP_MARKERS\")\nif markers:\n    import pip._vendor.packaging.markers as m\n    base = m.default_environment\n    values = json.loads(markers)\n    m.default_environment = lambda: {**base(), **values}\nfrom pip._internal.cli.main import main\nsys.exit(main())\n"
+
+// A program to run: its arguments and the changes to its environment.
+internal class PyCommand(pub program: String) {
+    pub var args: List<String> = []
+    pub var env: Map<String, String?> = [:]
+}
+
+fun pipCommand(tool: String, target: String?, version: String): PyCommand {
+    let cmd = PyCommand(tool)
+    cmd.args = ["-I", "-c", PIP_MAIN]
+    let m = if target != null then pipMarkers(target) else null
+    if m != null {
+        var values: List<String> = []
+        for kv in m {
+            values.add("\"${kv.0}\": \"${kv.1}\"")
+        }
+        values.add("\"python_version\": \"$version\"")
+        cmd.env["DOVY_PIP_MARKERS"] = "{${values.join(", ")}}"
+    } else {
+        cmd.env["DOVY_PIP_MARKERS"] = null
+    }
+    return cmd
+}
+
+// The environment markers of a target (PEP 508).
+fun pipMarkers(target: String): List<(String, String)>? = match target {
+    "linux-x64" | "linux-x64-musl" -> markerList("posix", "linux", "Linux", "x86_64")
+    "linux-arm64" | "linux-arm64-musl" -> markerList("posix", "linux", "Linux", "aarch64")
+    "macos-arm64" -> markerList("posix", "darwin", "Darwin", "arm64")
+    "macos-x64" -> markerList("posix", "darwin", "Darwin", "x86_64")
+    "windows-x64" | "windows-x64-gnu" -> markerList("nt", "win32", "Windows", "AMD64")
+    "windows-arm64" -> markerList("nt", "win32", "Windows", "ARM64")
+    "wasm32-wasi" -> markerList("posix", "wasi", "", "wasm32")
+    else -> null
+}
+
+fun markerList(os: String, sys: String, system: String, machine: String): List<(String, String)> =
+    [("os_name", os), ("sys_platform", sys), ("platform_system", system), ("platform_machine", machine)]
+
+// The wheel platform tags a target accepts (12.11).
+fun platformTags(target: String): Result<List<String>, String> {
+    return match target {
+        "linux-x64" -> Ok(glibcTags("x86_64"))
+        "linux-arm64" -> Ok(glibcTags("aarch64"))
+        "linux-x64-musl" -> Ok(["musllinux_1_2_x86_64", "musllinux_1_1_x86_64"])
+        "linux-arm64-musl" -> Ok(["musllinux_1_2_aarch64", "musllinux_1_1_aarch64"])
+        // pip adds the older macOS versions and the universal wheels.
+        "macos-arm64" -> Ok(["macosx_11_0_arm64"])
+        "macos-x64" -> Ok(["macosx_11_0_x86_64"])
+        "windows-x64" | "windows-x64-gnu" -> Ok(["win_amd64"])
+        "windows-arm64" -> Ok(["win_arm64"])
+        "wasm32-wasi" -> Ok(["any"])
+        else -> Err("Python packages are not available on $target (12.11)")
+    }
+}
+
+// glibc 2.17 to 2.28.
+fun glibcTags(arch: String): List<String> {
+    var tags: List<String> = []
+    var v = 28
+    while v >= 17 {
+        tags.add("manylinux_2_${v}_$arch")
+        v -= 1
+    }
+    tags.add("manylinux2014_$arch")
+    if arch == "x86_64" {
+        addAll(&tags, ["manylinux_2_12_x86_64", "manylinux2010_x86_64", "manylinux_2_5_x86_64", "manylinux1_x86_64"])
+    }
+    return tags
+}
+
+fun platformArgs(args: inout List<String>, target: String, version: String): Result<Unit, String> {
+    for tag in platformTags(target)? {
+        args.add("--platform")
+        args.add(tag)
+    }
+    addAll(&args, ["--python-version", version, "--implementation", "cp"])
+    return Ok(Unit)
+}
+
+// The indexes of the packages: when every package names its index, PyPI
+// is not asked at all; a `file://` index is a directory of wheels.
+fun indexArgs(args: inout List<String>, wanted: List<PyDep>) {
+    var indexes: List<String> = []
+    var own = true
+    for d in wanted {
+        let i = d.index
+        if i != null {
+            indexes.add(i)
+        } else {
+            own = false
+        }
+    }
+    indexes = dedupSorted(sortedBytes(indexes))
+    var allLocal = true
+    for i in indexes {
+        if not i.startsWith("file://") {
+            allLocal = false
+        }
+    }
+    if own and allLocal {
+        args.add("--no-index")
+    }
+    var first = own
+    for i in indexes {
+        if i.startsWith("file://") {
+            args.add("--find-links")
+            args.add(i)
+        } else {
+            args.add(if first then "--index-url" else "--extra-index-url")
+            args.add(i)
+            first = false
+        }
+    }
+}
+
+// Exactly the pinned packages, each with its hash.
+fun requirementsFile(args: inout List<String>, dir: String, chosen: List<(String, String, String?)>): Result<Unit, String> {
+    var text = StringBuilder()
+    var hashed = true
+    for c in chosen {
+        let h = c.2
+        if h != null {
+            text.append("${c.0}==${c.1} --hash=sha256:$h\n")
+        } else {
+            text.append("${c.0}==${c.1}\n")
+            hashed = false
+        }
+    }
+    let file = joinPath(dir, "dovy-requirements.txt")
+    match fs.writeText(file, text.build()) {
+        Err(e) -> return Err("cannot write $file: ${e.message}")
+        else -> {}
+    }
+    if hashed {
+        args.add("--require-hashes")
+    }
+    addAll(&args, ["--no-deps", "-r", file])
+    return Ok(Unit)
+}
+
+// Runs pip; a failure names the packages that have no wheel for the
+// targets, with the two fixes (12.11, *Clear failure*).
+fun runPip(cmd: PyCommand, targets: List<String>, allowSource: Bool): Result<Unit, String> {
+    let out = match os.run(cmd.program, cmd.args, env = cmd.env) {
+        Ok(o) -> o
+        Err(e) -> return Err("cannot run pip: ${e.message}")
+    }
+    if out.success {
+        return Ok(Unit)
+    }
+    let err = out.stderr
+    var missing: List<String> = []
+    for l in err.lines() {
+        let t = l.trim()
+        let prefix = "ERROR: No matching distribution found for "
+        if t.startsWith(prefix) {
+            missing.add(t.drop(prefix.byteCount))
+        }
+    }
+    if not missing.isEmpty {
+        var table = StringBuilder()
+        table.append("  dependency            target            reason\n")
+        for m in missing {
+            for t in targets {
+                table.append("  ${m.padEnd(21)} ${t.padEnd(17)} no wheel for this target's platform\n")
+            }
+        }
+        return Err("[python-dependencies] cannot be resolved for every target:\n${table.build()}fix: restrict the package with `targets = [...]` in [python-dependencies] and the code that uses it with @When, or choose another `index`")
+    }
+    let hint = if allowSource then "" else "\n(only wheels are installed; `[python] allow-source = true` lets pip build source distributions)"
+    return Err("pip could not install [python-dependencies]:\n${err.trim()}$hint")
+}
+
+// The interpreter of an environment of `dovy`'s own that holds pip, made
+// once, which resolves and installs packages for every target.
+fun toolPython(python: String, env: String): Result<String, String> {
+    let p = envPython(env)
+    if fs.exists(p) {
+        return Ok(p)
+    }
+    makeVenv(python, env)?
+    return Ok(p)
+}
+
+fun makeVenv(python: String, env: String): Result<Unit, String> {
+    if fs.exists(env) {
+        removeAll(env)
+    }
+    let parent = parentOf(env) ?? env
+    match fs.createDir(parent, parents = true) {
+        Err(e) -> return Err("cannot create $parent: ${e.message}")
+        else -> {}
+    }
+    let made = match os.run(python, ["-m", "venv", env], inherit = true) {
+        Ok(o) -> o
+        Err(e) -> return Err("cannot run $python: ${e.message}")
+    }
+    if not made.success {
+        return Err("`$python -m venv` could not make the environment for [python-dependencies]")
+    }
+    return Ok(Unit)
+}
+
+// A package pip resolved: its normalized name, version, source and wheel.
+internal value Resolved(name: String, version: String?, source: String, artifact: Artifact)
+
+fun jsonStr(v: JsonValue?): String? = match v {
+    JsonValue.Str(s) -> s
+    else -> null
+}
+
+// What pip resolves `wanted` to for `target`, without installing it.
+fun pyResolve(tool: String, wanted: List<PyDep>, target: String, host: Bool, version: String, allowSource: Bool): Result<List<Resolved>, String> {
+    // The report goes in the tool's environment: `<env>/bin/python`.
+    let env = parentOf(parentOf(tool) ?? ".") ?? "."
+    let report = joinPath(env, "dovy-report-$target.json")
+    let cmd = pipCommand(tool, if host then null else target, version)
+    var args = cmd.args
+    addAll(&args, ["install", "--dry-run", "--ignore-installed"])
+    addAll(&args, PIP_QUIET)
+    args.add("--report")
+    args.add(report)
+    if not host {
+        platformArgs(&args, target, version)?
+    }
+    if not (host and allowSource) {
+        // Wheels only: installing them runs none of their code (12.11).
+        args.add("--only-binary=:all:")
+    }
+    indexArgs(&args, wanted)
+    for d in wanted {
+        args.add(d.requirement())
+    }
+    cmd.args = args
+    runPip(cmd, [target], allowSource)?
+    let text = match fs.readText(report) {
+        Ok(t) -> t
+        Err(e) -> return Err("cannot read pip's report: ${e.message}")
+    }
+    let _ = fs.remove(report)
+    let doc = match json.parse(text) {
+        Ok(d) -> d
+        Err(e) -> return Err("pip's report is not JSON: ${e.message}")
+    }
+    var out: List<Resolved> = []
+    let items = match doc.get("install") {
+        JsonValue.Array(xs) -> xs
+        else -> []
+    }
+    for item in items {
+        let meta = item.get("metadata")
+        let name = pyNormalize(jsonStr(meta?.get("name")) ?? "")
+        let ver = jsonStr(meta?.get("version"))
+        let info = item.get("download_info")
+        let archive = info?.get("archive_info")
+        var sha = jsonStr(archive?.get("hashes")?.get("sha256"))
+        if sha == null {
+            let h = jsonStr(archive?.get("hash"))
+            if h != null and h.startsWith("sha256=") {
+                sha = h.drop(7)
+            }
+        }
+        let sha256 = sha ?? return Err("pip gave no sha256 hash for the Python package $name")
+        var url = jsonStr(info?.get("url")) ?? ""
+        let cut = firstOf(url, "#", "?")
+        if cut >= 0 {
+            url = url.__slice(0, cut)
+        }
+        let slash = (url.lastIndexOf("/")?.byte ?? -1)
+        let dir = if slash >= 0 then url.__slice(0, slash) else ""
+        let file = if slash >= 0 then url.__slice(slash + 1, url.byteCount) else url
+        let source = if url.startsWith("https://files.pythonhosted.org/") or url == "" then "pypi" else dir
+        out.add(Resolved(name, ver, source, Artifact(target, file, sha256)))
+    }
+    return Ok(out)
+}
+
+// The first byte offset of `a` or `b` in `s`, or -1.
+fun firstOf(s: String, a: String, b: String): Int {
+    let i = s.__find(a, 0)
+    let j = s.__find(b, 0)
+    if i < 0 {
+        return j
+    }
+    if j < 0 {
+        return i
+    }
+    return min(i, j)
+}
+
+// A new environment at `env` with exactly the pinned packages, checked
+// against their hashes.
+fun pyInstall(python: String, env: String, wanted: List<PyDep>, allowSource: Bool, chosen: List<(String, String, String?)>): Result<Unit, String> {
+    makeVenv(python, env)?
+    let cmd = PyCommand(envPython(env))
+    var args = ["-m", "pip", "install"]
+    addAll(&args, PIP_QUIET)
+    if not allowSource {
+        args.add("--only-binary=:all:")
+    }
+    indexArgs(&args, wanted)
+    requirementsFile(&args, env, chosen)?
+    cmd.args = args
+    return runPip(cmd, [hostTargetName()], allowSource)
+}
+
+// ------------------------------------------ the pinned interpreter (12.11)
+
+// A relocatable CPython that `dovy` provides: where it is unpacked, its
+// `major.minor`, and the target it runs on.
+internal class Pinned(pub prefix: String, pub minor: String, pub target: String) {
+    // Its interpreter.
+    pub fun python(): String = if target.startsWith("windows") then joinPath(prefix, "python.exe") else joinPath(joinPath(prefix, "bin"), "python3")
+}
+
+// The interpreters `dovy` downloads by default: python-build-standalone,
+// one release. `DOVY_PYTHON_SOURCE` names another place with the same
+// files, a `file://` directory included.
+const STANDALONE: String = "https://github.com/astral-sh/python-build-standalone/releases/download/20241206"
+const STANDALONE_TAG: String = "20241206"
+const STANDALONE_VERSIONS: List<String> = ["3.13.1", "3.12.8", "3.11.11", "3.10.16", "3.9.21"]
+
+// The platform of a target, as the relocatable builds name it.
+fun standaloneTriple(target: String): String? = match target {
+    "macos-arm64" -> "aarch64-apple-darwin"
+    "macos-x64" -> "x86_64-apple-darwin"
+    "linux-x64" -> "x86_64-unknown-linux-gnu"
+    "linux-arm64" -> "aarch64-unknown-linux-gnu"
+    "linux-x64-musl" -> "x86_64-unknown-linux-musl"
+    "windows-x64" | "windows-x64-gnu" -> "x86_64-pc-windows-msvc"
+    "windows-arm64" -> "aarch64-pc-windows-msvc"
+    else -> null
+}
+
+// `3.13.1` as numbers, or null when a part is not one.
+fun versionParts(full: String): List<Int>? {
+    var out: List<Int> = []
+    for p in full.split(".") {
+        out.add(p.toInt() ?? return null)
+    }
+    return out
+}
+
+fun compareParts(a: List<Int>, b: List<Int>): Int {
+    var i = 0
+    while i < a.count and i < b.count {
+        if a[i] != b[i] {
+            return if a[i] < b[i] then -1 else 1
+        }
+        i += 1
+    }
+    return a.count - b.count
+}
+
+// The archive of `version` for `triple` at `source`, and its full
+// version: a `file://` directory is listed, and the newest matching
+// patch taken; another source has the default release's files.
+fun standaloneFile(source: String, version: String, triple: String): Result<(String, String), String> {
+    let suffix = "-$triple-install_only.tar.gz"
+    if source.startsWith("file://") {
+        let dir = source.drop(7)
+        let names = match fs.list(dir) {
+            Ok(n) -> n
+            Err(e) -> return Err("cannot read $dir: ${e.message}")
+        }
+        var best: (List<Int>, String, String)? = null
+        for name in names {
+            if not name.startsWith("cpython-") or not name.endsWith(suffix) {
+                continue
+            }
+            let rest = name.__slice(8, name.byteCount - suffix.byteCount)
+            let plus = rest.__find("+", 0)
+            let full = if plus >= 0 then rest.__slice(0, plus) else rest
+            let parts = versionParts(full) ?? continue
+            if not (full == version or full.startsWith("$version.")) {
+                continue
+            }
+            let b = best
+            if b == null or compareParts(parts, b.0) > 0 or (compareParts(parts, b.0) == 0 and (compareBytes(full, b.1) > 0 or (full == b.1 and compareBytes(name, b.2) > 0))) {
+                best = (parts, full, name)
+            }
+        }
+        let found = best ?? return Err("$dir has no interpreter for Python $version on this target (cpython-$version.*$suffix)")
+        return Ok((found.2, found.1))
+    }
+    for v in STANDALONE_VERSIONS {
+        if v == version or v.startsWith("$version.") {
+            return Ok(("cpython-$v+$STANDALONE_TAG$suffix", v))
+        }
+    }
+    var minors: List<String> = []
+    for v in STANDALONE_VERSIONS {
+        let dot = (v.lastIndexOf(".")?.byte ?? -1)
+        minors.add(if dot >= 0 then v.__slice(0, dot) else v)
+    }
+    return Err("[python] version = \"$version\": dovy provides Python ${minors.join(", ")}; write one of them, or \"system\"")
+}
+
+// Where the cache keeps the bytes of `url` (`archive::fetch`).
+fun archivePath(url: String, cache: String): String = joinPath(joinPath(cache, "archives"), hexDigest(url.bytes()).__slice(0, 32))
+
+// The file holding the bytes at `url`, kept in `cache` by URL and reused,
+// with their SHA-256 as `sha256:<hex>` (`archive::fetch`).
+internal fun fetchArchive(url: String, cache: String, offline: Bool): Result<(String, String), String> {
+    if not url.startsWith("https://") and not url.startsWith("file://") {
+        return Err("`$url` is not fetched: archives come over `https://`")
+    }
+    let dir = joinPath(cache, "archives")
+    let path = archivePath(url, cache)
+    if not fs.exists(path) {
+        if offline {
+            return Err("$url is not in the cache and --offline forbids downloading it")
+        }
+        match fs.createDir(dir, parents = true) {
+            Err(e) -> return Err("cannot write the cache: ${e.message}")
+            else -> {}
+        }
+        let tmp = "$path.tmp${__monotonicNanos()}"
+        if url.startsWith("file://") {
+            let local = url.drop(7)
+            let bytes = match fs.readBytes(local) {
+                Ok(b) -> b
+                Err(e) -> return Err("cannot read $local: ${e.message}")
+            }
+            match fs.writeBytes(tmp, bytes) {
+                Err(e) -> return Err("cannot write the cache: ${e.message}")
+                else -> {}
+            }
+        } else {
+            let out = match os.run("curl", ["-fsSL", "--max-filesize", "4294967296", "-o", tmp, url]) {
+                Ok(o) -> o
+                Err(e) -> return Err("cannot download $url: `curl` could not be run (${e.message})")
+            }
+            if not out.success {
+                let _ = fs.remove(tmp)
+                return Err("cannot download $url: ${out.stderr.trim()}")
+            }
+        }
+        match fs.rename(tmp, path) {
+            Err(e) -> return Err("cannot write the cache: ${e.message}")
+            else -> {}
+        }
+    }
+    let bytes = match fs.readBytes(path) {
+        Ok(b) -> b
+        Err(e) -> return Err("cannot write the cache: ${e.message}")
+    }
+    return Ok((path, "sha256:${hexDigest(bytes)}"))
+}
+
+// Unpack the tar archive at `file` (gzipped when `url` says so) into
+// `dest`; a single directory at the top is left out (`archive::unpack`).
+internal fun unpackArchive(url: String, file: String, dest: String): Result<Unit, String> {
+    let q = url.__find("?", 0)
+    let clean = if q >= 0 then url.__slice(0, q) else url
+    let slash = (clean.lastIndexOf("/")?.byte ?? -1)
+    let name = if slash >= 0 then clean.__slice(slash + 1, clean.byteCount) else clean
+    var flags = ""
+    if name.endsWith(".tar.gz") or name.endsWith(".tgz") {
+        flags = "z"
+    } else if not name.endsWith(".tar") {
+        return Err("`$name` is not an archive `dovy` unpacks: `.tar.gz`, `.tgz` or `.tar`")
+    }
+    let listed = match os.run("tar", ["-t${flags}f", file]) {
+        Ok(o) -> o
+        Err(e) -> return Err("cannot read $name: ${e.message}")
+    }
+    if not listed.success {
+        return Err("cannot read $name: ${listed.stderr.trim()}")
+    }
+    var tops: List<String> = []
+    var deep = false
+    for line in listed.stdout.lines() {
+        var p = line
+        while p.startsWith("./") {
+            p = p.drop(2)
+        }
+        let parts = p.split("/").filter { it != "" and it != "." }
+        if parts.isEmpty {
+            continue
+        }
+        if parts.contains("..") or p.startsWith("/") {
+            return Err("$name holds a path outside its directory: $line")
+        }
+        if parts[parts.count - 1].startsWith("._") or parts[0] == "__MACOSX" {
+            continue
+        }
+        if not tops.contains(parts[0]) {
+            tops.add(parts[0])
+        }
+        if parts.count > 1 {
+            deep = true
+        }
+    }
+    match fs.createDir(dest, parents = true) {
+        Err(e) -> return Err("cannot write $dest: ${e.message}")
+        else -> {}
+    }
+    var args = ["-x${flags}f", file, "-C", dest, "--exclude", "._*", "--exclude", "__MACOSX"]
+    if tops.count == 1 and deep {
+        args.add("--strip-components=1")
+    }
+    let out = match os.run("tar", args) {
+        Ok(o) -> o
+        Err(e) -> return Err("cannot read $name: ${e.message}")
+    }
+    if not out.success {
+        return Err("cannot read $name: ${out.stderr.trim()}")
+    }
+    return Ok(Unit)
+}
+
+// What the lock file has of the interpreter for one target.
+value LockedInterpreter(source: String, file: String, sha256: String, version: String)
+
+// The interpreter `[python] version` pins for `target`, downloaded into
+// `dovy`'s cache and recorded in the lock file with one archive and its
+// hash per target, or null for "system" (`pinned`).
+internal fun pinnedPython(root: String, graph: Graph, offline: Bool, update: List<String>?, target: String): Result<Pinned?, String> {
+    let version = graph.packages[0].manifest.pythonVersion ?? return Ok(null)
+    let triple = standaloneTriple(target) ?? return Err("[python] version = \"$version\": dovy provides no interpreter for $target")
+    var source = os.env("DOVY_PYTHON_SOURCE") ?? STANDALONE
+    while source.endsWith("/") {
+        source = source.__slice(0, source.byteCount - 1)
+    }
+    let lockPath = joinPath(root, "dovy.lock")
+    let old = fs.readText(lockPath).ok() ?? ""
+    var foreign = parseForeign(old)?
+    var at = -1
+    var i = 0
+    while i < foreign.count {
+        if at < 0 and foreign[i].kind == "interpreter" and foreign[i].name == "cpython" {
+            at = i
+        }
+        i += 1
+    }
+    var updating = false
+    if update != null {
+        updating = update.isEmpty or update.contains("python") or update.contains("cpython")
+    }
+    // What the lock file has for this target: source, file, hash, version.
+    var locked: LockedInterpreter? = null
+    if at >= 0 and not updating {
+        let f = foreign[at]
+        let v = f.version
+        if v != null and (v == version or v.startsWith("$version.")) {
+            let a = f.artifact(target)
+            if a != null {
+                locked = LockedInterpreter(f.source, a.file, a.sha256, v)
+            }
+        }
+    }
+    let cache = joinPath(dovyHome(), "cache")
+    var file = ""
+    var full = ""
+    let l = locked
+    if l != null {
+        let url = "${l.source}/${l.file}"
+        let fetched = fetchArchive(url, cache, offline)?
+        if fetched.1 != "sha256:${l.sha256}" {
+            let _ = fs.remove(archivePath(url, cache))
+            return Err("$url has the checksum ${fetched.1}, but dovy.lock requires sha256:${l.sha256}; the interpreter changed")
+        }
+        file = l.file
+        full = l.version
+    } else {
+        if offline {
+            return Err("the Python $version interpreter for $target is not in dovy.lock, and fetching it needs the network; run without --offline")
+        }
+        let picked = standaloneFile(source, version, triple)?
+        file = picked.0
+        full = picked.1
+        let url = "$source/$file"
+        let fetched = fetchArchive(url, cache, false)?
+        let sha = fetched.1.drop(7)
+        let artifact = Artifact(target, file, sha)
+        if at >= 0 and foreign[at].version == full and foreign[at].source == source {
+            var kept: List<Artifact> = []
+            for a in foreign[at].artifacts {
+                if a.target != target {
+                    kept.add(a)
+                }
+            }
+            kept.add(artifact)
+            foreign[at].artifacts = kept
+        } else {
+            var others: List<Foreign> = []
+            for f in foreign {
+                if not (f.kind == "interpreter" and f.name == "cpython") {
+                    others.add(f)
+                }
+            }
+            let f = Foreign("interpreter", "cpython", source)
+            f.version = full
+            f.artifacts = [artifact]
+            others.add(f)
+            foreign = others
+        }
+        let new = writeLock(parseLock(old)?, writeForeign(foreign))
+        if new != old {
+            match fs.writeText(lockPath, new) {
+                Err(e) -> return Err("cannot write dovy.lock: ${e.message}")
+                else -> {}
+            }
+        }
+    }
+    let stem = if file.endsWith(".tar.gz") then file.__slice(0, file.byteCount - 7) else file
+    let prefix = joinPath(joinPath(cache, "python"), stem)
+    let marker = joinPath(prefix, ".dovy-unpacked")
+    if not fs.exists(marker) {
+        let base = if l != null then l.source else source
+        let url = "$base/$file"
+        let fetched = fetchArchive(url, cache, offline)?
+        if fs.exists(prefix) {
+            removeAll(prefix)
+        }
+        unpackArchive(url, fetched.0, prefix)?
+        match fs.writeText(marker, full) {
+            Err(e) -> return Err("cannot write $marker: ${e.message}")
+            else -> {}
+        }
+    }
+    let parts = full.split(".")
+    let minor = if parts.count >= 2 then "${parts[0]}.${parts[1]}" else full
+    return Ok(Pinned(prefix, minor, target))
+}
+
+// ---------------------------------------------- linking and shipping (15.3)
+
+// The `python3-config` to ask: `DOVY_PYTHON_CONFIG`, else the one beside
+// `DOVY_PYTHON`, else `python3-config` on the PATH.
+fun pythonConfig(): String {
+    let c = os.env("DOVY_PYTHON_CONFIG")
+    if c != null {
+        return c
+    }
+    let p = os.env("DOVY_PYTHON")
+    if p != null {
+        return "$p-config"
+    }
+    return "python3-config"
+}
+
+// The linker flags of the embedding interpreter (`link_flags`).
+fun pythonLinkFlags(): Result<List<String>, String> {
+    // Windows installers ship no `python3-config`: the import library is
+    // `libs/python3XY.lib` under the interpreter's base prefix.
+    if WINDOWS and os.env("DOVY_PYTHON_CONFIG") == null {
+        let python = pyInterpreter()
+        let text = match pythonOutput(python, ["-c", "import sys; print(sys.base_prefix); print('%d%d' % sys.version_info[:2])"]) {
+            Ok(t) -> t
+            Err(e) -> return Err("this program uses Python, and $e; install Python 3.12 or newer, or set DOVY_PYTHON")
+        }
+        let lines = text.lines()
+        if lines.count < 2 {
+            return Err("`$python` did not give its prefix and version")
+        }
+        return Ok(["-L${joinPath(lines[0].trim(), "libs")}", "-lpython${lines[1].trim()}"])
+    }
+    let tool = pythonConfig()
+    let out = match os.run(tool, ["--ldflags", "--embed"]) {
+        Ok(o) -> o
+        Err(e) -> return Err("this program uses Python, and `$tool` could not be run (${e.message}); install Python 3.12 or newer with its development files (`brew install python` on macOS, `sudo apt install python3-dev` on Debian and Ubuntu), or set DOVY_PYTHON_CONFIG to its `python3-config`")
+    }
+    if not out.success {
+        return Err("`$tool --ldflags --embed` failed: ${out.stderr.trim()}")
+    }
+    var flags: List<String> = []
+    let words = spaceWords(out.stdout)
+    var i = 0
+    while i < words.count {
+        // `-framework CoreFoundation` is two words.
+        if words[i] == "-framework" {
+            if i + 1 < words.count {
+                flags.add(words[i])
+                flags.add(words[i + 1])
+            }
+            i += 2
+            continue
+        }
+        flags.add(words[i])
+        i += 1
+    }
+    // The shared library sits in `<prefix>/lib`.
+    if not MACOS and not WINDOWS {
+        for f in flags {
+            if f.startsWith("-L") {
+                flags.add("-Wl,-rpath,${f.drop(2)}")
+                break
+            }
+        }
+    }
+    return Ok(flags)
+}
+
+// The linker flags of a pinned interpreter: its shared library, found at
+// run time next to the executable (`lib/cpython`) or in `dovy`'s cache.
+fun pinnedLinkFlags(p: Pinned): List<String> {
+    let lib = joinPath(p.prefix, "lib")
+    if p.target.startsWith("windows") {
+        return ["-L${joinPath(p.prefix, "libs")}", "-lpython${p.minor.replace(".", "")}"]
+    }
+    let here = if p.target.startsWith("macos") then "@executable_path" else "\$ORIGIN"
+    return ["-L$lib", "-lpython${p.minor}", "-Wl,-rpath,$here/lib/cpython/lib", "-Wl,-rpath,$lib"]
+}
+
+// What linking a program of `unit` adds for Python (`link_libs`): an
+// extension module is loaded by Python, which has the interpreter.
+pub fun pythonLinkLibs(unit: BuildUnit): Result<List<String>, String> {
+    if not pythonUsed(unit) or unit.pythonModule {
+        return Ok([])
+    }
+    let p = unit.pythonHome
+    if p != null {
+        return Ok(pinnedLinkFlags(p))
+    }
+    return pythonLinkFlags()
+}
+
+// Copy `from` to `to`, following links, leaving out what `skip` says of
+// the path relative to `from`.
+fun copyTreeSkipping(from: String, rel: String, to: String, skip: (String) -> Bool): Result<Unit, String> {
+    let dir = if rel == "" then from else joinPath(from, rel)
+    let target = if rel == "" then to else joinPath(to, rel)
+    match fs.createDir(target, parents = true) {
+        Err(e) -> return Err("cannot create $target: ${e.message}")
+        else -> {}
+    }
+    let names = match fs.list(dir) {
+        Ok(n) -> n
+        Err(e) -> return Err("cannot read $dir: ${e.message}")
+    }
+    for name in sortedBytes(names) {
+        let r = if rel == "" then name else "$rel/$name"
+        if skip(r) {
+            continue
+        }
+        let path = joinPath(from, r)
+        if fs.isDirectory(path) {
+            copyTreeSkipping(from, r, to, skip)?
+        } else if fs.exists(path) {
+            let bytes = match fs.readBytes(path) {
+                Ok(b) -> b
+                Err(e) -> return Err("cannot copy $path: ${e.message}")
+            }
+            match fs.writeBytes(joinPath(to, r), bytes) {
+                Err(e) -> return Err("cannot copy $path: ${e.message}")
+                else -> {}
+            }
+        }
+    }
+    return Ok(Unit)
+}
+
+// A release build ships the project's own Python modules (`python/`) and
+// the packages of `[python-dependencies]` next to the executable, in
+// `lib/python`, and the pinned interpreter in `lib/cpython` (`ship`,
+// `ship_interpreter`).
+pub fun shipPython(unit: BuildUnit, exe: String): Result<Unit, String> {
+    if not pythonUsed(unit) {
+        return Ok(Unit)
+    }
+    let dir = parentOf(exe) ?? "."
+    let own = if unit.root != "" and fs.isDirectory(joinPath(unit.root, "python")) then joinPath(unit.root, "python") else null
+    let site = unit.pythonEnv
+    if site != null or own != null {
+        let to = joinPath(joinPath(dir, "lib"), "python")
+        if fs.exists(to) {
+            removeAll(to)
+        }
+        // Compiled bytecode is made again where the program runs.
+        let noCache = { r: String -> fileName(r) == "__pycache__" }
+        if own != null {
+            copyTreeSkipping(own, "", to, noCache)?
+        }
+        if site != null {
+            copyTreeSkipping(site, "", to, noCache)?
+            // pip made the environment; the program does not need it.
+            for name in fs.list(to).ok() ?? [] {
+                if name == "pip" or (name.startsWith("pip-") and name.endsWith(".dist-info")) {
+                    removeAll(joinPath(to, name))
+                }
+            }
+        }
+    }
+    let p = unit.pythonHome
+    if p != null {
+        let to = joinPath(joinPath(dir, "lib"), "cpython")
+        if fs.exists(to) {
+            removeAll(to)
+        }
+        copyTreeSkipping(p.prefix, "", to, { r: String ->
+            r == "include" or r == "share" or r == ".dovy-unpacked" or r.endsWith("/test") or r.endsWith("/idlelib") or r.endsWith("/tkinter") or r.endsWith("__pycache__")
+        })?
+        // Windows finds a DLL next to the executable.
+        if p.target.startsWith("windows") {
+            for name in ["python${p.minor.replace(".", "")}.dll", "python3.dll"] {
+                let from = joinPath(p.prefix, name)
+                if fs.exists(from) {
+                    let bytes = match fs.readBytes(from) {
+                        Ok(b) -> b
+                        Err(e) -> return Err("cannot copy $from: ${e.message}")
+                    }
+                    match fs.writeBytes(joinPath(dir, name), bytes) {
+                        Err(e) -> return Err("cannot copy $from: ${e.message}")
+                        else -> {}
+                    }
+                }
+            }
+        }
+    }
+    return Ok(Unit)
+}
