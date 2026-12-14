@@ -292,6 +292,14 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     let triple = unit.target
     let windows = triple.contains("windows-msvc")
     let runtime = runtimeLibrary(request, crypto, windows, triple)?
+    // The executable's directory is made when missing, as `dovy build -o` does.
+    let outDir = parentOf(request.output)
+    if outDir != "" {
+        match fs.createDir(outDir, parents = true) {
+            Ok(_) -> {}
+            Err(e) -> return Err("cannot create $outDir: ${e.message}")
+        }
+    }
     // The build cache: a build whose inputs are those of the last build
     // of the same output links that build's objects again, and nothing
     // else is done.

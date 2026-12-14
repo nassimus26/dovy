@@ -260,8 +260,9 @@ fn python_dependencies_make_the_same_environment() {
         Command::new(env!("CARGO_BIN_EXE_dovy")).arg("build").arg("hello.dovy").current_dir(&runtime).output().unwrap();
     assert!(built.status.success(), "{}", text(&built));
     for release in [false, true] {
+        // `-o` into a directory that is not there: dovyc makes it, as `dovy build` does.
         let out = dir.join(if release { "release/app" } else { "dev/app" });
-        std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+        assert!(!out.parent().unwrap().exists());
         let mut build = Command::new(&exe);
         build.arg("build").arg(".").arg("-o").arg(&out).current_dir(&project).env("DOVY_HOME", &home);
         build.arg("--std").arg(root().join("std")).arg("--prelude").arg(root().join("crates/dovy_hir/src"));
