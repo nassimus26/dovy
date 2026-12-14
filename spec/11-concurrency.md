@@ -58,7 +58,7 @@ fun dashboard(id: Int): Dashboard {
 ```
 
 - `async { ... }` starts a child fiber and returns a `Task<T>` at once.
-- `await task` waits for the result. If the task failed, the failure continues in the awaiting fiber.
+- `await task` waits for the result. If the task failed, the failure continues in the awaiting fiber; if a sibling's failure cancelled it, that sibling's failure does.
 - These are the only two uses of the keywords.
 
 Helpers for common shapes:
@@ -72,14 +72,19 @@ urls.parEach(limit = 8) { warm(it) }                        // for the effect on
 let page  = raceOk([{ fetchFrom(primary) }, { fetchFrom(mirror) }])   // first Ok; all Err = Errors
 ```
 
+`await` in a loop is sequential, as a plain call is; [11.3](#113-structured-concurrency) covers loops, and every other way a task can end.
+
 **Status (2026-12-11).** `list.parMap(limit) { ... }`, `race(first, second)` and `raceAll(bodies)` are in the prelude (`run/par_map_race.dovy`): `parMap` runs its block on `limit` fibers at once (one per element when `limit` is 0), each taking the next element, and gives the values in the elements' order, a failure in one cancelling the others; a body of a race that fails does not win, and the race fails only when every body does, with the last failure.
 
 ## 11.3 Structured concurrency
 
-- A task belongs to the block that started it. The block does not finish until all its tasks have.
-- A loop's body is such a block, once for each turn. An `async { ... }` written as a statement of a loop's body is awaited before the next turn starts, so those tasks run one after another, and the compiler warns of it. To run them together, use `parEach` or `parMap` on the elements, or keep each `Task` in a list and `await` them after the loop.
-- If the block exits early, or one task fails, the remaining tasks are cancelled and awaited.
-- A `Task` cannot be stored in a field, returned or sent elsewhere, so it cannot outlive its scope. The compiler checks this.
+A task belongs to the call that started it, and lives inside the block that holds it. No task outlives the block, so concurrency stays visible in the code's shape, as Java's `StructuredTaskScope` (JDK 28) and Python's `TaskGroup` make it, but with no scope object to open and no rule checked only at run time.
+
+### Who owns a task
+
+- `async { }` starts a task owned by the **call** running the expression, and held by the **block** holding the `Task` value: the variable's block, or the expression's statement when the value is not kept.
+- A `Task` cannot be stored in a field, returned or sent to another fiber, so it cannot outlive its call. The compiler checks this (`errors/tasks.dovy`); Java checks the same thing at run time with `StructureViolationException`.
+- A task may be kept in a local collection, such as `List<Task<T>>`: the collection then holds it, and its end is the task's end.
 - Long-lived background work uses `spawn`, which needs an explicit owner:
 
 ```kotlin dovy
@@ -92,7 +97,76 @@ shared class Mailer(scope: TaskScope) {
 
 A `TaskScope` is closed like any `Closeable`; closing it cancels and awaits its tasks. The program's root scope lives as long as `main`.
 
-**Status:** `TaskScope` is in the prelude (`run/scopes.dovy`): `spawn`, `after` and `every` start tasks the scope owns, `join` waits for them, `close` cancels and awaits them, `active`, `failed` and `lastFailure` say how they are doing, and a failing task's message goes to the standard error without stopping the others. `TaskScope.root` lives as long as `main`, and `TaskScope.current` is the scope of the innermost `within`, else the root. A field holding a `Task`, or a function returning one, is a compile error that points to `TaskScope.spawn` (`errors/tasks.dovy`).
+### Every way out of a block
+
+| How the block ends | What happens to its tasks that are still running |
+|---|---|
+| It reaches its end | Awaited. If one failed, the block fails with that failure |
+| `return`, `break`, `continue`, or `?` with an `Err` or null | Awaited, as at the end: a jump never leaves work running, and never drops a failure |
+| It fails, or its fiber is cancelled | Cancelled, then awaited, before the failure goes on |
+| A task is cancelled with `task.cancel()` | That task alone fails with `cancelled` at its next cancellation point |
+
+The last holder of a task does the waiting: a task in a variable and in a list is awaited when the list goes. Awaiting a task twice gives its result twice. The end of a block holding a task is a cancellation point ([11.4](#114-cancellation-and-timeouts)).
+
+### Loops
+
+```kotlin dovy
+for url in urls {
+    let page = await async { fetch(url) }     // one at a time: same as `fetch(url)`
+    save(page)
+}
+report()                                      // runs once every iteration has finished
+```
+
+- `await` inside a loop is sequential, and so is a plain blocking call: neither colours the function, both park only the fiber ([11.1](#111-fibers)). Code after the loop runs once every iteration has finished.
+- A task started as a statement of a loop's body is awaited at the end of that turn, because the body is its block. The loop stays sequential, and the compiler warns of it and points to `parEach` and `parMap`.
+- To run iterations at once, start the tasks first and await them after, or let `parMap` do it with a limit:
+
+```kotlin dovy
+var tasks: List<Task<Page>> = []
+for url in urls {
+    tasks.add(async { fetch(url) })           // all start now
+}
+let pages = tasks.map { await it }            // in order; the first failure cancels the rest
+
+let pages = urls.parMap(limit = 8) { fetch(it) }   // the same, at most 8 at a time
+urls.parEach(limit = 8) { warm(it) }              // for the effect only
+```
+
+### Failures
+
+A failure is a bug, not a value ([9.6](09-errors.md#96-bugs-fail-require-assert)). Among the tasks one call started:
+
+1. **The first failure wins.** It cancels the call's other tasks at once, wherever they are, and the owning fiber fails with it at its next cancellation point: its next `await`, wait or park, or the end of the block holding a task. The owner is not interrupted between two cancellation points, so its own code never sees a half-done statement.
+2. **Awaiting a task that a sibling's failure cancelled** gives that sibling's failure, not `cancelled`: the cause is never hidden behind its effect.
+3. **Later failures are attached, never lost.** A second task that fails before its cancellation reaches it is added to the first failure's trace as `also failed in a sibling task: ...`. Java leaves unspecified which failure its `join()` reports, and Dart's `Future.wait` drops all but the first; Python groups them all in an `ExceptionGroup`, which every handler then has to unpack. Dovy raises the first and keeps the others with it.
+4. **Cancellations are not failures.** A task ending with `cancelled` because its owner, a timeout or `task.cancel()` stopped it is never reported and never cancels its siblings.
+5. **A catch boundary is a fence.** Tasks started inside `catchFailure { }` (or `timeout`) are their own group: when the boundary handles their failure, it cancels nothing outside it, and the owner stops failing with it.
+6. **A failure nothing awaits is still raised.** A task the block did not await fails the block at its end; a task whose owner is already failing has its failure attached to the owner's.
+7. **`spawn`ed tasks are the scope's, not the call's**: a failing one is counted on its scope and written to the standard error, and cancels nothing ([`Supervisor`](#1112-supervision) restarts them).
+
+```kotlin dovy
+fun dashboard(id: Int): Dashboard {
+    let user   = async { fetchUser(id) }
+    let orders = async { fetchOrders(id) }      // fails: `user` and `ads` are cancelled now
+    let ads    = async { fetchAds(id) }
+    Dashboard(await user, await orders, await ads)   // fails with `orders`' failure
+}
+```
+
+### Expected errors are values
+
+An error is a `Result` ([9.3](09-errors.md#93-result)), and a task returning one succeeded: its `Err` cancels nothing until the code decides so. `?` after `await` propagates it, and the block's end still awaits the other tasks:
+
+```kotlin dovy
+fun total(): Result<Int, ParseError> {
+    let a = async { parse(first) }
+    let b = async { parse(second) }
+    Ok((await a)? + (await b)?)     // an `Err` in `a` returns at once; `b` is awaited, not lost
+}
+```
+
+To stop the other tasks on the first `Err`, cancel them (`task.cancel()`), or use `tryParMap`, which does it for a loop: the helpers below name the policy.
 
 ### Errors from work run at once
 
@@ -118,19 +192,36 @@ This takes the policies Java's `StructuredTaskScope` joiners (`allSuccessfulOrTh
 
 **Status (2026-12-11):** `tryParMap`, `parEach`, `tryParEach`, `raceOk`, `Errors<E>`, `allOk`, `oks` and `errs` are in the prelude (`run/par_errors.dovy`). `parMap` runs on the same core, so a failure in one element cancels the others.
 
+
+### How this compares
+
+| Case | Java 28 `StructuredTaskScope` | Python 3.15 `TaskGroup` | Dart 3 | Dovy |
+|---|---|---|---|---|
+| Forgetting to await | Error at `close()` without `join()` | Waits at the end of `async with` | A lint; the future runs on, unowned | Awaited at the block's end; no scope to forget |
+| A child outliving its owner | Run-time `StructureViolationException` | Prevented by the `async with` block | Allowed | Compile error |
+| First failure | Cancels the others (default joiner) | Cancels the others and the body | No cancellation (`eagerError` only stops waiting) | Cancels the others; the owner fails at its next cancellation point |
+| Several failures | Which one is unspecified | `ExceptionGroup` of all | The first; others dropped | The first, the others attached to it |
+| Cancelled sibling, awaited | `Subtask.State.UNAVAILABLE` | `CancelledError` | Not cancellable | The sibling's failure, the real cause |
+| Early exit | `close()` cancels | Waits | Futures run on | Waits; `task.cancel()` to stop early |
+| Stopping a group early | `close()` | `TaskGroup.cancel()` (3.15) | Not possible | `task.cancel()`, `TaskScope.close()`, `tryParMap`, `race` |
+| Bounded parallelism | A `Semaphore` by hand | A `Semaphore` by hand | A pool by hand | `parMap(limit = n)`, `TaskScope(limit = n)`, `Channel(n)` |
+
+**Status (2026-12-11).** Implemented in the runtime, both backends and the reference interpreter (`run/structured_concurrency.dovy`): ownership by call and catch region, fail-fast cancellation of siblings and owner, the cause given when a cancelled sibling is awaited, later failures attached, every exit awaiting, `task.cancel()` and `TaskScope(limit = n)`. `TaskScope` has `spawn`, `after`, `every`, `join`, `close`, `active`, `failed` and `lastFailure` (`run/scopes.dovy`); `TaskScope.root` lives as long as `main`, and `TaskScope.current` is the scope of the innermost `within`, else the root. A field holding a `Task`, or a function returning one, is a compile error that points to `TaskScope.spawn` (`errors/tasks.dovy`). The compiler warns of a task started as a statement of a loop's body. Not yet: a failure of a task kept only in a collection is raised at the owner's next cancellation point rather than at the collection's end ([25.10](25-semantics.md)).
+
 ## 11.4 Cancellation and timeouts
 
 ```kotlin dovy
 let page = timeout(2s) { fetch(url) } ?? cachedPage        // T?: null if the time ran out
 ```
 
-- Cancellation is cooperative. It takes effect at the next cancellation point: a park the fiber can leave (`sleep`, `await`, `waitUntil`, and the channel operations and `select`), its next time-slice yield, and `checkCancelled()`. A loop that runs long is therefore cancellable without changes.
+- Cancellation is cooperative. It takes effect at the next cancellation point: a park the fiber can leave (`sleep`, `await`, `waitUntil`, and the channel operations and `select`), the end of a block holding a task, its next time-slice yield, and `checkCancelled()`. A loop that runs long is therefore cancellable without changes.
 - Waiting for a lock is not a cancellation point: the wait is short, and leaving it would add an exit to every locked method. A blocking system call is not one either: it runs to its end ([11.11](#1111-blocking-the-thread)).
-- Cancellation is sticky: once a fiber is cancelled, every later cancellation point unwinds too, until the `timeout` or the scope that cancelled it has handled it.
-- Cancelling a scope cancels every task in it, and their own scopes in turn, down the tree; the scope then waits for them all, so cancellation never leaves work running behind it.
-- A cancelled fiber unwinds like a failure, running `use` cleanups. Cleanup code itself is not interrupted.
-- `timeout(d) { ... }` cancels the block after `d` and gives null.
-- `Deadline` values propagate to child tasks through the context ([11.9](#119-context-values)).
+- Cancellation is sticky: once a fiber is cancelled, every later cancellation point unwinds too, until the `timeout`, the catch boundary or the scope that cancelled it has handled it. Code that catches a cancellation by mistake cannot swallow it.
+- Cancelling a scope or a call cancels every task in it, and their own tasks in turn, down the tree; it then waits for them all, so cancellation never leaves work running behind it. A `timeout` around a block that is waiting for its tasks cancels those tasks.
+- A cancelled fiber unwinds like a failure, running `use` cleanups. **Cleanup is not interrupted**: a `close()` that runs while its fiber unwinds holds a cancellation from outside back until it returns, so a cleanup that waits (for its tasks, a connection's goodbye) finishes. A timeout armed inside the cleanup still fires, so a cleanup cannot hang forever.
+- `task.cancel()` cancels one task; awaiting it then fails with `cancelled`, unless it had already finished.
+- `timeout(d) { ... }` cancels the block after `d` and gives null. A failure inside it that is not its own cancellation goes on unchanged.
+- `Deadline` values propagate to child tasks through the context ([11.9](#119-context-values)); a nested `timeout` takes the earlier of its own limit and its caller's.
 
 ## 11.5 What may cross fibers
 

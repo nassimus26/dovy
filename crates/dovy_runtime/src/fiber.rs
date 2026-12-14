@@ -313,6 +313,26 @@ pub struct Fiber {
     id: u64,
     listed_next: *mut Fiber,
     listed_prev: *mut Fiber,
+    /// The fiber that started this one as a task of its call (chapter
+    /// 11.3), or null for a scope's task and a thread's own fiber; the
+    /// catch region of the owner it was started in; and its neighbours
+    /// among the owner's tasks that are not joined yet.
+    owner: *mut Fiber,
+    owner_region: u64,
+    sibling_next: *mut Fiber,
+    sibling_prev: *mut Fiber,
+    /// Its own tasks that are not joined yet, newest first.
+    tasks: *mut Fiber,
+    /// The catch region it runs in: 0 outside every `runCaught`, else
+    /// the number its innermost one got from `regions`.
+    region: u64,
+    regions: u64,
+    /// The first failure of one of its tasks, a counted failure, or null,
+    /// and the catch region that task was started in. It fails at its
+    /// next cancellation point with this failure, until it leaves that
+    /// region (chapter 11.3).
+    task_failure: *mut u8,
+    task_failure_region: u64,
 }
 
 /// What a debugger reads to show parked fibers as threads (chapter 20.3):
@@ -406,6 +426,12 @@ enum Park {
 
 /// The reason of a fiber cancelled by its scope (chapter 11.3).
 pub const CANCELLED: u64 = u64::MAX;
+/// The reason of a task cancelled because a sibling failed: `await` on
+/// it gives that sibling's failure (chapter 11.3).
+pub const SIBLING_FAILED: u64 = u64::MAX - 1;
+/// The reason of a fiber one of whose tasks failed: it fails with that
+/// task's failure (`Fiber::task_failure`) at its next cancellation point.
+pub const TASK_FAILED: u64 = u64::MAX - 2;
 
 /// A `timeout` running on a fiber.
 struct Timer {
@@ -705,6 +731,15 @@ const fn thread_fiber() -> Fiber {
         id: 0,
         listed_next: null_mut(),
         listed_prev: null_mut(),
+        owner: null_mut(),
+        owner_region: 0,
+        sibling_next: null_mut(),
+        sibling_prev: null_mut(),
+        tasks: null_mut(),
+        region: 0,
+        regions: 0,
+        task_failure: null_mut(),
+        task_failure_region: 0,
     }
 }
 
@@ -1730,7 +1765,19 @@ fn cancelled() -> *mut u8 {
         unlock();
         r
     };
-    if reason == 0 { null_mut() } else { crate::unwind::cancellation(reason) }
+    if reason == 0 {
+        return null_mut();
+    }
+    if reason == TASK_FAILED {
+        // SAFETY: the running fiber; only it clears `task_failure`.
+        let f = unsafe { (*current()).task_failure };
+        if !f.is_null() {
+            // SAFETY: a counted failure.
+            unsafe { crate::dovy_rt_retain(f) };
+            return f;
+        }
+    }
+    crate::unwind::cancellation(reason)
 }
 
 /// Stop the current fiber, which something else makes ready again, and
@@ -2073,7 +2120,7 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
 
 /// Start a fiber running `entry(arg)` on the next worker.
 #[unsafe(no_mangle)]
-pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u8) -> *mut Fiber {
+pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u8, owned: usize) -> *mut Fiber {
     // A task, which its owner waits for when it drops it.
     crate::dovy_rt_effect_new();
     let stack = stack_take();
@@ -2094,6 +2141,17 @@ pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u
         let context = if me.is_null() { null_mut() } else { (*me).context };
         crate::dovy_rt_retain(context);
         f.write(Fiber { stack, entry, arg, worker: w, off_cpu: true, context, ..thread_fiber() });
+        if owned != 0 && !me.is_null() {
+            // A task of its creator's call: a failure of one cancels the
+            // others started in the same catch region (chapter 11.3).
+            (*f).owner = me;
+            (*f).owner_region = (*me).region;
+            (*f).sibling_next = (*me).tasks;
+            if !(*me).tasks.is_null() {
+                (*(*me).tasks).sibling_prev = f;
+            }
+            (*me).tasks = f;
+        }
         (*f).sp = initial_frame(stack, stack.add(STACK_SIZE), f);
         list_fiber(f);
         valgrind_stack(stack, stack.add(STACK_SIZE));
@@ -2138,7 +2196,9 @@ pub extern "C" fn fiber_wait(f: usize) -> *mut u8 {
     if !c.is_null() {
         return c;
     }
-    wait(f as *mut Fiber, true);
+    if f != 0 {
+        wait(f as *mut Fiber, true);
+    }
     cancelled()
 }
 
@@ -2157,6 +2217,20 @@ pub extern "C" fn dovy_rt_fiber_join(f: *mut Fiber) {
     // SAFETY: the fiber has finished, and its worker left its stack;
     // `wait` took over its candidates.
     unsafe {
+        lock();
+        let o = (*f).owner;
+        if !o.is_null() {
+            if (*f).sibling_prev.is_null() {
+                (*o).tasks = (*f).sibling_next;
+            } else {
+                (*(*f).sibling_prev).sibling_next = (*f).sibling_next;
+            }
+            if !(*f).sibling_next.is_null() {
+                (*(*f).sibling_next).sibling_prev = (*f).sibling_prev;
+            }
+            (*f).owner = null_mut();
+        }
+        unlock();
         unlist_fiber(f);
         stack_give((*f).stack);
         core::ptr::drop_in_place(&raw mut (*f).dying);
@@ -2394,6 +2468,107 @@ pub unsafe extern "C" fn dovy_rt_task_cancel(task: *mut u8, fiber_at: usize) {
     lock();
     cancel_locked(f, CANCELLED);
     unlock();
+}
+
+/// A task's function failed with `failure` (borrowed), on the task's
+/// fiber. The first real failure among the tasks one call started in one
+/// catch region cancels the others and fails the owner at its next
+/// cancellation point; a later one is attached to it (chapter 11.3).
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_task_failed(failure: *mut u8) {
+    if crate::unwind::cancel_reason(failure) != 0 {
+        // A cancellation is no news to the owner, which caused it.
+        return;
+    }
+    let me = current();
+    lock();
+    // SAFETY: `LOCK` is held; the owner outlives its tasks, which it joins.
+    unsafe {
+        let o = (*me).owner;
+        if o.is_null() {
+            unlock();
+            return;
+        }
+        let first = (*o).task_failure;
+        if !first.is_null() {
+            if first != failure {
+                crate::unwind::attach(first, failure);
+            }
+        } else {
+            crate::dovy_rt_retain(failure);
+            crate::unwind::mark_owned(failure);
+            (*o).task_failure = failure;
+            (*o).task_failure_region = (*me).owner_region;
+            let mut t = (*o).tasks;
+            while !t.is_null() {
+                if t != me && (*t).owner_region >= (*me).owner_region {
+                    cancel_locked(t, SIBLING_FAILED);
+                }
+                t = (*t).sibling_next;
+            }
+            cancel_locked(o, TASK_FAILED);
+        }
+    }
+    unlock();
+}
+
+/// The failure an owner sees when it awaits a task whose failure is
+/// `failure` (owned by the caller): the first failure of its tasks when
+/// a sibling's failure cancelled this one, else `failure` itself.
+pub fn seen_by_owner(failure: *mut u8) -> *mut u8 {
+    if failure.is_null() || crate::unwind::cancel_reason(failure) != SIBLING_FAILED {
+        return failure;
+    }
+    // SAFETY: the running fiber; only it clears `task_failure`.
+    let first = unsafe { (*current()).task_failure };
+    if first.is_null() {
+        return failure;
+    }
+    // SAFETY: counted failures.
+    unsafe {
+        crate::dovy_rt_retain(first);
+        crate::dovy_rt_release(failure);
+    }
+    first
+}
+
+/// `runCaught` starts: a new catch region; the one it was in.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_catch_enter() -> i64 {
+    let me = current();
+    // SAFETY: the running fiber; only it reads or writes these fields.
+    unsafe {
+        let outer = (*me).region;
+        (*me).regions += 1;
+        (*me).region = (*me).regions;
+        outer as i64
+    }
+}
+
+/// `runCaught` ends, back in region `outer`: the failure of a task
+/// started inside it is handled, so the fiber stops failing with it.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_catch_leave(outer: i64) {
+    let me = current();
+    lock();
+    // SAFETY: `LOCK` is held; the running fiber.
+    let gone = unsafe {
+        let inner = (*me).region;
+        (*me).region = outer as u64;
+        let f = (*me).task_failure;
+        if !f.is_null() && (*me).task_failure_region >= inner {
+            (*me).task_failure = null_mut();
+            if (*me).cancel == TASK_FAILED {
+                (*me).cancel = 0;
+            }
+            f
+        } else {
+            null_mut()
+        }
+    };
+    unlock();
+    // SAFETY: a counted failure or null.
+    unsafe { crate::dovy_rt_release(gone) };
 }
 
 // ----------------------------------------------------------------- locks

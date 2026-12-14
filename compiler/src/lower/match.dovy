@@ -249,6 +249,7 @@ extend FnLower {
         let failB = newBlock()
         let cont = newBlock()
         termTo(Terminator.Branch(ok, cont, failB), failB)
+        waitTasks(0)
         if func.retLocal != null {
             var out = Val.None
             if l.tys.inner(vt) != null {

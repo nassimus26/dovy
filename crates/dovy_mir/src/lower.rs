@@ -2265,14 +2265,26 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             ExprKind::Return(value) => {
                 if self.quiet {
+                    self.wait_tasks(0);
                     // `return self` to a caller that drops it.
                     if let Some(r) = self.func.ret_local {
                         let null = self.int(0, MTy::Ptr);
                         self.store(Place::local(r, MTy::Ptr), Val::Op(null));
                     }
                 } else if let Some(v) = value {
+                    let ty = self.ty(*v);
                     let v = self.expr(*v);
-                    self.store_ret(v);
+                    if self.task_vars(0).is_empty() {
+                        self.store_ret(v);
+                    } else {
+                        // The value waits in a temporary of its own, which
+                        // a failure found while waiting releases.
+                        let v = self.keep(v, ty);
+                        self.wait_tasks(0);
+                        self.store_ret(v);
+                    }
+                } else {
+                    self.wait_tasks(0);
                 }
                 self.unwind(0, 0);
                 self.term(Terminator::Return);
@@ -2282,6 +2294,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let at = self.loops.len().checked_sub(1 + *n as usize).expect("checked: inside the loop named");
                 let lp = self.loops[at];
                 let target = if matches!(self.body.expr(e).kind, ExprKind::Break(_)) { lp.brk } else { lp.cont };
+                self.wait_tasks(lp.scopes);
                 self.unwind(lp.temps, lp.scopes);
                 self.term(Terminator::Goto(target));
                 Val::None
@@ -3073,6 +3086,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let ok = self.some_flag(v, vt);
         let (fail, cont) = (self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: ok, then: cont, els: fail }, fail);
+        self.wait_tasks(0);
         if let Some(r) = self.func.ret_local {
             let rt = self.ret_ty;
             let out = if self.l.tys.inner(vt).is_some() {

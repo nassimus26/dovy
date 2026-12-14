@@ -77,7 +77,289 @@ Rules the compiler checks:
 
 - An `async` block may capture only **shareable** values: numbers, strings, values, immutable collections of them, and `shared class` instances. A plain `class` instance belongs to the fiber that made it. This is how a data race becomes a compile error.
 - A `Task` cannot be stored in a field, returned, or captured by another task, so it cannot outlive its block. A local `List<Task<T>>` is fine, as the examples below show.
-- A failure inside a task reaches whoever awaits it, as if the call had failed there. A task that fails and is never awaited ends the program with its failure, so failures are never lost.
+- A failure inside a task reaches whoever awaits it, as if the call had failed there, and cancels the other tasks of the same call. A task that fails and is never awaited fails its block, so failures are never lost ([every way a task can end](#every-way-a-task-can-end)).
+
+## Every way a task can end
+
+Structured concurrency is only as good as its edge cases. Java's `StructuredTaskScope`, Python's `TaskGroup` and Dart's `Future.wait` each answer them differently; Dovy answers every one in the language, with no scope object to forget ([spec 11.3](../spec/11-concurrency.md#113-structured-concurrency)). Each example below is compiled and run by the documentation's tests.
+
+### `await` in a loop, and running iterations at once
+
+`await` inside a loop waits for each task before the next turn starts, exactly as a plain call does, and the code after the loop runs once every turn has finished. To run the turns at once, start every task first and await them afterwards:
+
+```kotlin dovy
+fun fetch(page: Int, ms: Int): String {
+    sleep(ms * 1ms)
+    print("  page $page arrived")
+    return "page $page"
+}
+
+fun main() {
+    // `await` in a loop: one at a time, and the line after waits for all.
+    print("sequential")
+    for i in 1..3 {
+        let page = await async { fetch(i, 40 - 10 * i) }
+        print("  got $page")
+    }
+    print("after the loop")
+
+    // Start them all first, then await: they run at once, so the
+    // quickest arrives first, and the results still come in order.
+    print("concurrent")
+    var tasks: List<Task<String>> = []
+    for i in 1..3 {
+        tasks.add(async { fetch(i, 40 - 10 * i) })
+    }
+    for t in tasks {
+        print("  got ${await t}")
+    }
+}
+```
+
+```text
+sequential
+  page 1 arrived
+  got page 1
+  page 2 arrived
+  got page 2
+  page 3 arrived
+  got page 3
+after the loop
+concurrent
+  page 3 arrived
+  page 2 arrived
+  page 1 arrived
+  got page 1
+  got page 2
+  got page 3
+```
+
+A task written as a statement of a loop's body, and not kept, is awaited at the end of that turn, so such a loop is sequential too; the compiler warns of it.
+
+### Limits and backpressure
+
+`parMap(limit = n)` runs at most `n` elements at once and keeps the results in order. Code that spawns one task per item uses a `TaskScope(limit = n)`: `spawn` parks until a task ends, so a fast producer is held back instead of piling up work.
+
+```kotlin dovy
+shared class Gauge {
+    var now = 0
+    var most = 0
+    pub fun enter() {
+        now += 1
+        if now > most {
+            most = now
+        }
+    }
+    pub fun leave() {
+        now -= 1
+    }
+    pub get highest: Int = most
+}
+
+fun main() {
+    // parMap: one task per element, results in order, at most 3 at a time.
+    let gauge = Gauge()
+    let sizes = [1, 2, 3, 4, 5, 6, 7, 8].parMap(limit = 3) {
+        gauge.enter()
+        sleep(10ms)
+        gauge.leave()
+        it * 100
+    }
+    print("$sizes, at most ${gauge.highest} at once")
+
+    // A producer that spawns per item is held back by the scope's limit.
+    let busy = Gauge()
+    let scope = TaskScope(limit = 2)
+    for job in 1..6 {
+        scope.spawn {
+            busy.enter()
+            sleep(10ms)
+            busy.leave()
+        }
+    }
+    scope.join()
+    print("6 jobs, at most ${busy.highest} at once")
+}
+```
+
+```text
+[100, 200, 300, 400, 500, 600, 700, 800], at most 3 at once
+6 jobs, at most 2 at once
+```
+
+### Leaving a block early, and cancelling one task
+
+Every way out of a block that is not a failure (its end, `return`, `break`, `continue`, `?`) waits for the tasks it started, so a jump never leaves work running and never drops a failure. To stop a task early, cancel it: it fails with `cancelled` at its next wait, running its cleanups.
+
+```kotlin dovy
+fun work(label: String, ms: Int): String {
+    sleep(ms * 1ms)
+    print("$label finished")
+    return label
+}
+
+fun firstOnly(stop: Bool): String {
+    let audit = async { work("audit log", 30) }
+    if stop {
+        return "stopped early"      // still waits for `audit`
+    }
+    return "went on"
+}
+
+fun withCancel(): String {
+    let slow = async { work("slow report", 500) }
+    let quick = async { work("quick check", 10) }
+    slow.cancel()                   // stop it now; its cleanups run
+    return await quick
+}
+
+fun main() {
+    print(firstOnly(true))
+    print(withCancel())
+}
+```
+
+```text
+audit log finished
+stopped early
+quick check finished
+quick check
+```
+
+### The first failure cancels the others
+
+A failure is a bug. The first one among the tasks a call started cancels the others at once, and the call fails with it at its next wait. Awaiting a task that was cancelled because of a sibling gives that sibling's failure, the real cause, not `cancelled`. A second failure that happens before its cancellation arrives is attached to the first one's trace, never lost.
+
+```kotlin dovy
+fun fetchUser(): String {
+    sleep(200ms)
+    print("not printed: cancelled")
+    return "ada"
+}
+
+fun fetchOrders(): Int {
+    sleep(10ms)
+    fail("orders service returned garbage")
+}
+
+fun dashboard(): String {
+    let user = async { fetchUser() }
+    let orders = async { fetchOrders() }
+    // `orders` fails at 10 ms: `user` is cancelled at once, and awaiting
+    // it gives the real cause, not "cancelled".
+    return "${await user}: ${await orders} orders"
+}
+
+fun twoBugs(): Int {
+    let a = async { fail("first bug") }
+    let b = async { fail("second bug") }
+    return 0
+}
+
+fun main() {
+    match catchFailure({ dashboard() }) {
+        Ok(text) -> print(text)
+        Err(f) -> print("dashboard failed: ${f.message}")
+    }
+    // Two failures at once: one is raised, the other attached to it.
+    match catchFailure({ twoBugs() }) {
+        Ok(_) -> print("no failure")
+        Err(f) -> print("also attached: ${f.trace.contains("also failed in a sibling task:")}")
+    }
+}
+```
+
+```text
+dashboard failed: orders service returned garbage
+also attached: true
+```
+
+### Expected errors are values
+
+A task that returns a `Result` succeeded, whatever the `Result` holds: an `Err` cancels nothing, and `?` after `await` passes it on. `tryParMap` is the loop that stops the others on the first `Err` ([Errors from work run at once](../spec/11-concurrency.md#errors-from-work-run-at-once)).
+
+```kotlin dovy
+fun parse(text: String): Result<Int, String> {
+    if text.byteCount > 3 {
+        return Err("too long: $text")
+    }
+    return Ok(text.byteCount)
+}
+
+fun total(first: String, second: String): Result<Int, String> {
+    let a = async { parse(first) }
+    let b = async { parse(second) }
+    // An `Err` is a value: it cancels nothing, and `?` returns it.
+    return Ok((await a)? + (await b)?)
+}
+
+fun main() {
+    print(total("ab", "abc"))
+    print(total("abcdef", "abc"))
+}
+```
+
+```text
+Ok(5)
+Err(too long: abcdef)
+```
+
+### Timeouts, cleanup, and catch boundaries
+
+`timeout` cancels its block and every task in it, down the tree, and their `use` cleanups run to the end. A failure handled inside `catchFailure` stays there: it cancels the tasks started inside, and nothing outside.
+
+```kotlin dovy
+class Connection(name: String) : Closeable {
+    pub fun close() {
+        print("$name closed")
+    }
+}
+
+fun query(name: String, ms: Int): String {
+    use c = Connection(name)
+    sleep(ms * 1ms)
+    return "$name answered"
+}
+
+fun main() {
+    // The timeout cancels the block and every task in it; their cleanups run.
+    let r = timeout(30ms) {
+        let a = async { query("primary", 500) }
+        let b = async { query("replica", 500) }
+        "${await a} / ${await b}"
+    }
+    print(r ?? "timed out")
+
+    // A failure handled inside catchFailure cancels nothing outside it.
+    let outside = async { query("outside", 50) }
+    let caught = catchFailure({
+        let inside = async { fail("inside only") }
+        sleep(100ms)
+    })
+    match caught {
+        Ok(_) -> print("nothing failed")
+        Err(f) -> print("caught: ${f.message}")
+    }
+    print(await outside)
+}
+```
+
+```text
+replica closed
+primary closed
+timed out
+caught: inside only
+outside closed
+outside answered
+```
+
+| Case | Java 28 | Python 3.15 | Dart 3 | Dovy |
+|---|---|---|---|---|
+| Forgetting to await | Error at `close()` | Waits | Runs on, unowned | Awaited at the block's end |
+| Several failures | Which one is unspecified | `ExceptionGroup` | First only | First, others attached |
+| Awaiting a cancelled sibling | `UNAVAILABLE` state | `CancelledError` | Not cancellable | The real cause |
+| A child outliving its owner | Run-time exception | Prevented by `async with` | Allowed | Compile error |
+| Bounded parallelism | `Semaphore` by hand | `Semaphore` by hand | Pool by hand | `parMap(limit)`, `TaskScope(limit)` |
 
 ## Structured concurrency and task scopes
 
@@ -150,6 +432,7 @@ The failure of the `disk full` task is printed on the standard error, which is w
 |---|---|
 | `spawn { }` | Starts a task owned by the scope; the context values around the call go with it |
 | `after(d) { }`, `every(d) { }` | Runs once after `d`, or every `d` until the scope closes |
+| `TaskScope(limit = n)` | At most `n` tasks at once: `spawn` parks until one ends |
 | `join()` | Waits for every task started so far, cancelling none |
 | `close()` | Cancels every task and waits for them; nothing can start in the scope afterwards |
 | `active`, `failed`, `lastFailure` | How many run, how many failed, and the last failure's message |

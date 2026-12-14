@@ -1,0 +1,47 @@
+sequential: [seq0, seq1, seq2]
+  seq0 finished
+  seq0 cleaned up
+  seq1 finished
+  seq1 cleaned up
+  seq2 finished
+  seq2 cleaned up
+  after the loop
+concurrent: [par0, par1, par2]
+  par2 finished
+  par2 cleaned up
+  par1 finished
+  par1 cleaned up
+  par0 finished
+  par0 cleaned up
+not awaited: 1
+  block body done
+  background finished
+  background cleaned up
+early return: 0
+  early finished
+  early cleaned up
+no early return: 5
+  early finished
+  early cleaned up
+cancel: kept
+  cancelled early cleaned up
+  kept finished
+  kept cleaned up
+first failure: boom
+  sibling cleaned up
+two failures: true
+awaited cancelled: broken
+  cancelled sibling cleaned up
+block end: found at the end
+handled inside: outer
+  caught: inner
+  outer finished
+  outer cleaned up
+results: Err(too long: abcdef)
+  unaffected finished
+  unaffected cleaned up
+kept in a list: 4 at once
+scope limit: 3 at once
+timeout: -1
+  block body done
+  background cleaned up

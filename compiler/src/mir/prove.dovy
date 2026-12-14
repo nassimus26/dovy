@@ -1813,7 +1813,7 @@ class Prover(program: Program, func: Function, pass: String) {
         match callee {
             Callee.Runtime(symbol) -> {
                 let rt = runtimeNamed(symbol) ?? RuntimeFn.Print
-                return rt == RuntimeFn.FiberStart or rt == RuntimeFn.FiberWait or rt == RuntimeFn.FiberJoin or rt == RuntimeFn.Sleep or rt == RuntimeFn.MonitorEnter or rt == RuntimeFn.MonitorExit or rt == RuntimeFn.MonitorWait or rt == RuntimeFn.MonitorRewait or rt == RuntimeFn.MonitorEnterPair or rt == RuntimeFn.MonitorExitPair or rt == RuntimeFn.TaskFailure or rt == RuntimeFn.TaskDropFailure or rt == RuntimeFn.TaskCancel or rt == RuntimeFn.CheckCancelled or rt == RuntimeFn.Poll
+                return rt == RuntimeFn.FiberStart or rt == RuntimeFn.FiberWait or rt == RuntimeFn.TaskWait or rt == RuntimeFn.TaskFailed or rt == RuntimeFn.CatchEnter or rt == RuntimeFn.CatchLeave or rt == RuntimeFn.FiberJoin or rt == RuntimeFn.Sleep or rt == RuntimeFn.MonitorEnter or rt == RuntimeFn.MonitorExit or rt == RuntimeFn.MonitorWait or rt == RuntimeFn.MonitorRewait or rt == RuntimeFn.MonitorEnterPair or rt == RuntimeFn.MonitorExitPair or rt == RuntimeFn.TaskFailure or rt == RuntimeFn.TaskDropFailure or rt == RuntimeFn.TaskCancel or rt == RuntimeFn.CheckCancelled or rt == RuntimeFn.Poll
             }
             else -> return true
         }

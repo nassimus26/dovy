@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-SA-4.0
+// From the tutorial "Concurrency" (tutorials/11-concurrency.md), licensed like the documentation (LICENSE-DOCS).
+
+// A kitchen: one waiter takes orders, three cooks prepare them.
+value Order(table: Int, dish: String)
+value Plate(cook: Int, table: Int, dish: String)
+
+fun cook(id: Int, orders: Channel<Order>, plates: Channel<Plate>): Int {
+    var cooked = 0
+    for order in orders {                 // until the waiter closes the channel
+        sleep(Duration(order.dish.byteCount * 1000000))
+        plates.send(Plate(id, order.table, order.dish))
+        cooked += 1
+    }
+    return cooked
+}
+
+fun main() {
+    let orders = Channel<Order>(capacity = 2)     // the pass holds two tickets
+    let plates = Channel<Plate>(capacity = 8)
+    let dishes = ["soup", "steak", "salad", "pasta", "fish", "pie", "risotto"]
+
+    let waiter = async {
+        for (i, dish) in dishes.indexed() {
+            orders.send(Order(i % 3 + 1, dish))  // waits while the pass is full
+        }
+        orders.close()
+    }
+    let kitchen = async {
+        var cooks: List<Task<Int>> = []
+        for id in 1..3 {
+            cooks.add(async { cook(id, orders, plates) })
+        }
+        var total = 0
+        for c in cooks {
+            total += await c
+        }
+        plates.close()                            // every cook has gone home
+        total
+    }
+
+    var served: List<String> = []
+    for plate in plates {
+        served.add("table ${plate.table}: ${plate.dish}")
+    }
+    await waiter
+    print("cooked ${await kitchen} dishes")
+    for line in served.sorted() {
+        print(line)
+    }
+}
