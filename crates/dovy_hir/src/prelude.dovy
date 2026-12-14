@@ -3089,9 +3089,15 @@ shared class ScopeTasks(limit: Int) {
         return last
     }
 
-    internal fun add(id: Int, task: Task<Unit>) {
+    // False if the scope closed since `open`: `close` did not see the
+    // task, so the spawner cancels it and waits for it.
+    internal fun add(id: Int, task: Task<Unit>): Bool {
         opening -= 1
+        if closed {
+            return false
+        }
         tasks[id] = task
+        return true
     }
 
     internal fun finish(id: Int, failure: String?) {
@@ -3182,7 +3188,14 @@ pub shared class TaskScope(limit: Int = 0) : Closeable {
                 }
             }
         }
-        state.add(id, task)
+        if not state.add(id, task) {
+            // The scope closed while the task was starting: left in it,
+            // nothing would cancel or wait for the task, and what it
+            // holds would outlive the scope.
+            __cancelTask(task)
+            await task
+            fail("the task scope is closed: no task can start in it")
+        }
         // Tasks that ended are let go of here, outside the lock.
         let _ = state.takeFinished()
     }

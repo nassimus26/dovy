@@ -2984,7 +2984,12 @@ impl<'l, 'a> FnLower<'l, 'a> {
     /// Write the header of a new heap block holding a `ty`: one reference,
     /// and the function that releases what it holds.
     fn header(&mut self, obj: Place, ty: Ty) {
-        let shared = self.l.tys.adt_of(ty).is_some_and(|(id, _)| self.l.hir.adt(id).shared);
+        // A task is counted atomically too: a scope keeps its tasks in a
+        // shared object, and the fiber that started one lets go of it while
+        // another, on another carrier, takes it out of the scope. Counted as
+        // a plain word, two releases at once could lose one, and the task,
+        // with all it holds, would never be freed.
+        let shared = self.l.tys.adt_of(ty).is_some_and(|(id, _)| self.l.hir.adt(id).shared || Some(id) == self.l.hir.task);
         let one = self.int(if shared { 1 | crate::ATOMIC } else { 1 }, MTy::I64);
         self.assign(obj.field(0, MTy::I64), Rvalue::Use(one));
         let info = match self.l.type_info(ty) {
