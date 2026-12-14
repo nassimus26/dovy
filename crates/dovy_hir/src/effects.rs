@@ -924,8 +924,8 @@ pub fn children(body: &Body, e: ExprId) -> Vec<ExprId> {
         | ExprKind::Local(_)
         | ExprKind::SizeParam(_)
         | ExprKind::CCallback(_)
-        | ExprKind::Break
-        | ExprKind::Continue
+        | ExprKind::Break(_)
+        | ExprKind::Continue(_)
         | ExprKind::Error => {}
         ExprKind::Lambda { body, .. } => out.push(*body),
         ExprKind::Async(x)
