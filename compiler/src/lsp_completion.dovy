@@ -9,7 +9,7 @@
 import driver.stdModuleNames
 import hir.{FuncKind, AdtKind}
 import syntax.{Tree, Kind}
-import types.{Type, BOOL}
+import types.BOOL
 
 // One completion: what is shown, what it is, its type or signature, and
 // the text inserted when it differs from the label.

@@ -22,12 +22,12 @@ import driver.{loadUnit, unitLayout, findRoot, restd, BuildUnit, SourceFile, sho
 import fs
 import fs.File
 import json
-import json.{JsonValue, JsonMember}
-import lower.{checkUnitProgram, Checked}
-import hir.{Problem, FuncKind, AdtKind}
+import json.JsonValue
+import lower.checkUnitProgram
+import hir.{FuncKind, AdtKind}
 import types.Type
 import os
-import syntax.{Tree, Kind, parse, parseSnippet, format, formatSnippet}
+import syntax.{Kind, parse, format, formatSnippet}
 
 // JSON-RPC error codes.
 const METHOD_NOT_FOUND: Int = -32601
