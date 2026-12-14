@@ -52,6 +52,12 @@ pub class IncrStats {
     pub var declarationsChanged = 0
     // Whether the first pass's input changed, so nothing was reused.
     pub var itemsChanged = false
+    // Bodies whose effects were collected again (`effects(fn)`), whether
+    // the lock facts were solved again (`lockOrder(program)`), and bodies
+    // walked again for lock-order edges and parking under a lock.
+    pub var effects = 0
+    pub var lockOrderSolved = false
+    pub var walked = 0
 }
 
 // The incremental state the checker sees during one check.
@@ -74,6 +80,14 @@ internal class Incr {
     // The types with a field whose type the constructor infers.
     internal var inferredFields: Map<Int, Bool> = [:]
     internal var stats: IncrStats = IncrStats()
+    // The bodies taken from the previous check, by id now.
+    internal var reusedIds: Map<Int, Bool> = [:]
+    // `effects(fn)` and the walk of each body, and `lockOrder(program)`,
+    // from the previous check and for the next.
+    internal var priorEffects: Map<Int, EffCollected> = [:]
+    internal var effects: Map<Int, EffCollected> = [:]
+    internal var priorSolved: Solved? = null
+    internal var solved: Solved? = null
 }
 
 // A program checked again and again as its files change.
@@ -86,6 +100,8 @@ pub class Session {
     var declared: List<String> = []
     var identities: List<String> = []
     var cache: Map<Int, Cached> = [:]
+    var effects: Map<Int, EffCollected> = [:]
+    var solved: Solved? = null
     pub var stats: IncrStats = IncrStats()
 
     // `evaluated` of `files`, the prelude last, reusing what the last
@@ -102,6 +118,10 @@ pub class Session {
         var signatures = false
         if fingerprint == items {
             incr.prior = cache
+            // The effects and lock facts read every header: kept only
+            // while no item changed.
+            incr.priorEffects = effects
+            incr.priorSolved = solved
         } else if split.shape == shape and split.headers.count == headers.count {
             // Only the types in some named items' headers changed: every
             // declaration keeps its id, and a body that names none of
@@ -178,6 +198,8 @@ pub class Session {
         var out = dumpChecked(cx, packages, project, incr)
         var stats = incr.stats
         var produced = incr.produced
+        var madeEffects = incr.effects
+        var madeSolved = incr.solved
         let now = declaredOf(cx)
         if signatures and now != declared or (incr.priorIds.count > 0 and countsOf(now) != countsOf(declared)) {
             // The declarations did not keep their ids after all: check
@@ -188,8 +210,12 @@ pub class Session {
             out = dumpChecked(cx, packages, project, fresh)
             stats = fresh.stats
             produced = fresh.produced
+            madeEffects = fresh.effects
+            madeSolved = fresh.solved
         }
         cache = produced
+        effects = madeEffects
+        solved = madeSolved
         items = fingerprint
         shape = split.shape
         headers = split.headers
@@ -878,6 +904,7 @@ extend Checker {
         self.retState[f] = RET_KNOWN
         self.checked[f] = DONE
         incr.stats.reused += 1
+        incr.reusedIds[f] = true
         // Kept for the next check, at its new place.
         let kept = Cached(key, now, movedBody(c.body, delta))
         kept.exports = c.exports
