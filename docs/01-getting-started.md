@@ -6,12 +6,16 @@ This guide shows how to install the `dovy` tool, or build it from source, create
 
 **From a package manager** (pre-1.0 releases, built from a tag of this repository):
 
-```bash
-brew install nassimus26/dovy/dovy                  # macOS and Linux (Homebrew)
-curl -fsSL https://dovy.cc/install.sh | sh         # macOS and Linux, into ~/.dovy/bin
-```
+| System | Command |
+|---|---|
+| macOS (Homebrew) | `brew install nassimus26/dovy/dovy` |
+| macOS, Linux (script) | `curl -fsSL https://dovy.cc/install.sh \| sh` |
+| Debian, Ubuntu (apt) | `curl -fsSL https://dovy.cc/apt.sh \| sudo sh` then `sudo apt install dovy` |
+| Fedora, RHEL (dnf) | `sudo curl -fsSLo /etc/yum.repos.d/dovy.repo https://nassimus26.github.io/dovy-packages/rpm/dovy.repo` then `sudo dnf install dovy` |
+| Windows (PowerShell) | `irm https://dovy.cc/install.ps1 \| iex` |
+| Windows (Scoop) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` |
 
-Debian and Ubuntu (`apt`), Fedora (`dnf`), Windows (Scoop, winget) and direct downloads are on the [download page](24-tools-and-plugins.md#install-the-dovy-command). `dovy` carries the standard library and the runtime; it needs the platform's linker, below, to produce executables. A release lags `main`; to follow `main`, build from source.
+Homebrew also works on Linux. What each way supports, and direct downloads, are on the [download page](24-tools-and-plugins.md#install-the-dovy-command). `dovy` carries the standard library and the runtime; it needs the platform's linker, below, to produce executables. A release lags `main`; to follow `main`, build from source.
 
 **From source:**
 

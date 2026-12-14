@@ -98,12 +98,19 @@
 <p class="hero-lead"><strong>Level 1 · Beginner.</strong> You install the <code>dovy</code> tool, create a project, run your first program, and learn how a Dovy program starts.</p>
 </header>
 <h2 id="install-the-tool">Install the tool</h2>
-<p>Install <code>dovy</code> with Homebrew (macOS and Linux) or the install script:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">brew install nassimus26/dovy/dovy
-# or
-curl -fsSL https://dovy.cc/install.sh | sh
-dovy --version</code></pre></div>
-<p>Debian and Ubuntu (<code>apt</code>), Fedora (<code>dnf</code>), Windows (Scoop, winget) and building from source are on the <a href="../docs/24-tools-and-plugins.html#install-the-dovy-command">download page</a>. <code>dovy</code> links programs with your platform's linker: the Xcode command line tools on macOS (<code>xcode-select --install</code>), a C toolchain (<code>build-essential</code>) on Linux, or the Visual Studio Build Tools on Windows.</p>
+<p>Install <code>dovy</code> the way that fits your system:</p>
+<div class="table"><table>
+<tr><th>System</th><th>Command</th></tr>
+<tr><td>macOS (Homebrew)</td><td><code>brew install nassimus26/dovy/dovy</code></td></tr>
+<tr><td>macOS, Linux (script)</td><td><code>curl -fsSL https://dovy.cc/install.sh \| sh</code></td></tr>
+<tr><td>Debian, Ubuntu (apt)</td><td><code>curl -fsSL https://dovy.cc/apt.sh \| sudo sh</code> then <code>sudo apt install dovy</code></td></tr>
+<tr><td>Fedora, RHEL (dnf)</td><td><code>sudo curl -fsSLo /etc/yum.repos.d/dovy.repo https://nassimus26.github.io/dovy-packages/rpm/dovy.repo</code> then <code>sudo dnf install dovy</code></td></tr>
+<tr><td>Windows (PowerShell)</td><td><code>irm https://dovy.cc/install.ps1 \| iex</code></td></tr>
+<tr><td>Windows (Scoop)</td><td><code>scoop bucket add dovy https://github.com/nassimus26/dovy-packages</code> then <code>scoop install dovy</code></td></tr>
+</table></div>
+<p>Then check that it runs:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy --version</code></pre></div>
+<p>The <a href="../docs/24-tools-and-plugins.html#install-the-dovy-command">download page</a> explains each way, and building from source. <code>dovy</code> links programs with your platform's linker: the Xcode command line tools on macOS (<code>xcode-select --install</code>), a C toolchain (<code>build-essential</code>) on Linux, or the Visual Studio Build Tools on Windows.</p>
 <h2 id="create-a-project">Create a project</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy new hello
 cd hello</code></pre></div>
