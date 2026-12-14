@@ -116,28 +116,36 @@ that compares their dumps.
 3. **MIR, then driver and tools** (`compiler/src/mir`, `compiler/src/lower`,
    `compiler/src/driver`, `compiler/src/query`). MIR is complete: lowering is
    identical across the whole repository. `dovyc fmt` is done (test
-   `selfhost_fmt`). `dovyc test` is done (`compiler/src/test.dovy`, test
+   `selfhost_fmt`). `dovyc lsp` is done (`compiler/src/lsp*.dovy`, test
+   `selfhost_lsp`: both servers over the sessions of `tests/lsp.rs`, same
+   answers; known differences are listed in the test with their reason).
+   It reads its input through `/dev/stdin`, so not on Windows yet. `dovyc test` is done (`compiler/src/test.dovy`, test
    `selfhost_test`): the generated runner, filters, tags, `--fail-fast`,
    `--jobs`, `--race`, `--schedule`, `--coverage`, JUnit and TeamCity
    reports, the same as `dovy test` on a project made for it and on
    Dovy-DB's projects. It runs as `dovyc test` in a project with
    `DOVY_STD`, `DOVY_PRELUDE` and `DOVY_RUNTIME_DIR` set (or `--std`,
-   `--prelude`, `--runtime`). Its gaps: no workspaces (`--group`, `-p`),
-   and TeamCity results are printed when the run ends, because `os.run`
+   `--prelude`, `--runtime`). Workspaces too (`--group`, `-p`, a virtual
+   root testing its members; `compiler/src/driver/workspace.dovy`, a port
+   of `dovy_pkg::workspace`). Its gap: TeamCity results are printed when the run ends, because `os.run`
    gives a program's output only once it has finished (std has no
    streaming process API yet). Hidden helpers for comparing: `dovy unit
    --build` (a unit without tests and dev-dependencies), `dovy mir-text
    --tests` and `dovyc unit-test-mir-lower` (the test view),
    `dovy mir-text --cover` and `dovyc mir-covered` (line coverage).
-   Left for Phase 3 step 5, in this order: the compiler's warnings and
-   errors printed by `dovyc build` and `dovyc test` (the checker reports
-   them, see `dovyc unit-warnings`; the rendering of
-   `crates/dovy_cli/src/diag.rs` is not ported); `dovy lsp`
-   (`crates/dovy_cli/src/lsp`, 4.1k lines); pip environments and pinned
-   interpreters; C dependencies from source; and queries after checking
-   (MIR and codegen per function). Also noticed: path dependencies are
-   locked with absolute paths, so a committed `dovy.lock` differs from one
-   machine to another.
+   `dovyc build` and `dovyc test` check first and print the compiler's
+   warnings and errors as `dovy` does (`compiler/src/driver/diag.dovy`;
+   errors carry their end and help: `BodyError(.., end, help)`,
+   `Problem(.., help)`); `dovyc test` checks the program without its tests
+   first, as `dovy test` does. Test: the last one of `selfhost_test`,
+   which compares `dovy build` and `dovyc build` on every program of
+   `tests/conformance/errors` and `crates/dovy_cli/tests/warnings` (one known
+   difference: `c_import`, the help on an unbound C declaration). An error
+   given only a start is underlined over the outermost syntax node there
+   (`spanEnd` in `build.dovy`); pass the end at the error when it differs.
+   Left for Phase 3 step 5, in this order: pip environments and pinned
+   interpreters; C dependencies from source; queries after checking (MIR
+   and codegen per function).
 4. **CI and Windows** (this file's author). Done: CI is split. Pushes to lane
    branches run only linux-x64; main and manual runs run all 12 jobs. A manual run
    can take a `probe` input that runs one command on one runner (see
