@@ -18,6 +18,10 @@ fn root() -> PathBuf {
 
 /// Build `compiler/` with this compiler and give the executable.
 fn dovyc(dir: &Path) -> PathBuf {
+    // Tests run in parallel, and two builds of `compiler/` would share its
+    // build directory.
+    static BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = BUILD.lock().unwrap_or_else(|e| e.into_inner());
     let exe = dir.join(if cfg!(windows) { "dovyc.exe" } else { "dovyc" });
     let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
         .arg("build")
