@@ -1,0 +1,279 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// json: builds a document of SIZE records as a tree of values (objects,
+// arrays, strings with escapes, integers, booleans, null), writes it out
+// as JSON text, parses the text back into a tree with a recursive-descent
+// parser, sums fields of the records, and writes the tree out again.
+// Every language writes the same writer and parser by hand, so a JSON
+// library written in C is not what is measured.
+
+const SIZE: Int = 1000
+
+value Field(key: String, item: Value)
+
+enum Value {
+    Null
+    Flag(b: Bool)
+    Num(n: Int)
+    Str(s: String)
+    Arr(items: List<Value>)
+    Obj(fields: List<Field>)
+}
+
+fun record(i: Int, x: Int): Value {
+    var tags: List<Value> = [Value.Str("t${x % 7}"), Value.Str("t${x / 7 % 11}")]
+    if x % 3 == 0 {
+        tags.add(Value.Str("t${x / 77 % 13}"))
+    }
+    var fields: List<Field> = [
+        Field("id", Value.Num(i)),
+        Field("name", Value.Str("user-${x % 10000}")),
+        Field("active", Value.Flag(x % 2 == 0)),
+        Field("score", Value.Num(x % 1000 - 500)),
+        Field("tags", Value.Arr(tags)),
+        Field("pos", Value.Obj([Field("x", Value.Num(x % 640)), Field("y", Value.Num(x / 640 % 480))])),
+    ]
+    if x % 5 == 0 {
+        fields.add(Field("note", Value.Str("said \"hi\"\\\n\tbye")))
+    }
+    if x % 11 == 0 {
+        fields.add(Field("parent", Value.Null))
+    }
+    return Value.Obj(fields)
+}
+
+fun writeStr(s: String, out: StringBuilder) {
+    out.append("\"")
+    let n = s.byteCount
+    var start = 0
+    var i = 0
+    while i < n {
+        let c = s.byteAt(i)
+        let esc = match {
+            c == 34 -> "\\\""
+            c == 92 -> "\\\\"
+            c == 10 -> "\\n"
+            c == 9 -> "\\t"
+            else -> ""
+        }
+        if esc.byteCount > 0 {
+            out.append(s.slice(StrIndex(start), StrIndex(i)))
+            out.append(esc)
+            start = i + 1
+        }
+        i += 1
+    }
+    out.append(s.slice(StrIndex(start), StrIndex(n)))
+    out.append("\"")
+}
+
+fun write(v: Value, out: StringBuilder) {
+    match v {
+        Null -> out.append("null")
+        Flag(b) -> out.append(if b { "true" } else { "false" })
+        Num(n) -> out.append("$n")
+        Str(s) -> writeStr(s, out)
+        Arr(items) -> {
+            out.append("[")
+            var first = true
+            for item in items {
+                if not first {
+                    out.append(",")
+                }
+                first = false
+                write(item, out)
+            }
+            out.append("]")
+        }
+        Obj(fields) -> {
+            out.append("{")
+            var first = true
+            for f in fields {
+                if not first {
+                    out.append(",")
+                }
+                first = false
+                writeStr(f.key, out)
+                out.append(":")
+                write(f.item, out)
+            }
+            out.append("}")
+        }
+    }
+}
+
+class Parser(let s: String) {
+    var i: Int = 0
+
+    fun skip() {
+        while i < s.byteCount {
+            let c = s.byteAt(i)
+            if c != 32 and c != 10 and c != 9 and c != 13 {
+                return
+            }
+            i += 1
+        }
+    }
+
+    fun string(): String {
+        i += 1 // the opening quote
+        let out = StringBuilder()
+        var start = i
+        while true {
+            let c = s.byteAt(i)
+            if c == 34 {
+                out.append(s.slice(StrIndex(start), StrIndex(i)))
+                i += 1
+                return out.build()
+            }
+            if c == 92 {
+                out.append(s.slice(StrIndex(start), StrIndex(i)))
+                let e = s.byteAt(i + 1)
+                out.append(match {
+                    e == 110 -> "\n"
+                    e == 116 -> "\t"
+                    else -> s.slice(StrIndex(i + 1), StrIndex(i + 2))
+                })
+                i += 2
+                start = i
+            } else {
+                i += 1
+            }
+        }
+        return ""
+    }
+
+    pub fun value(): Value {
+        skip()
+        let c = s.byteAt(i)
+        if c == 123 {
+            i += 1
+            var fields: List<Field> = []
+            skip()
+            if s.byteAt(i) == 125 {
+                i += 1
+                return Value.Obj(fields)
+            }
+            while true {
+                skip()
+                let key = string()
+                skip()
+                i += 1 // the colon
+                let item = value()
+                fields.add(Field(key, item))
+                skip()
+                let end = s.byteAt(i)
+                i += 1
+                if end == 125 {
+                    return Value.Obj(fields)
+                }
+            }
+        }
+        if c == 91 {
+            i += 1
+            var items: List<Value> = []
+            skip()
+            if s.byteAt(i) == 93 {
+                i += 1
+                return Value.Arr(items)
+            }
+            while true {
+                items.add(value())
+                skip()
+                let end = s.byteAt(i)
+                i += 1
+                if end == 93 {
+                    return Value.Arr(items)
+                }
+            }
+        }
+        if c == 34 {
+            return Value.Str(string())
+        }
+        if c == 116 {
+            i += 4
+            return Value.Flag(true)
+        }
+        if c == 102 {
+            i += 5
+            return Value.Flag(false)
+        }
+        if c == 110 {
+            i += 4
+            return Value.Null
+        }
+        let negative = c == 45
+        if negative {
+            i += 1
+        }
+        var n = 0
+        while i < s.byteCount and s.byteAt(i) >= 48 and s.byteAt(i) <= 57 {
+            n = n * 10 + Int(s.byteAt(i) - 48)
+            i += 1
+        }
+        return Value.Num(if negative { -n } else { n })
+    }
+}
+
+fun field(v: Value, key: String): Value? {
+    match v {
+        Obj(fields) -> {
+            for f in fields {
+                if f.key == key {
+                    return f.item
+                }
+            }
+        }
+        else -> {}
+    }
+    return null
+}
+
+fun num(v: Value?): Int = match v {
+    Num(n) -> n
+    else -> 0
+}
+
+fun size(v: Value?): Int = match v {
+    Str(s) -> s.byteCount
+    Arr(items) -> items.count
+    else -> 0
+}
+
+fun main() {
+    var records: List<Value> = []
+    var x = 1
+    for i in 0..<SIZE {
+        x = x * 48271 % 2147483647
+        records.add(record(i, x))
+    }
+    let out = StringBuilder()
+    write(Value.Arr(records), out)
+    let text = out.build()
+    let doc = Parser(text).value()
+    var active = 0
+    var score = 0
+    var tags = 0
+    var names = 0
+    var notes = 0
+    let items = match doc {
+        Arr(items) -> items
+        else -> []
+    }
+    let count = items.count
+    for r in items {
+        if field(r, "active") is Flag(true) {
+            active += 1
+            score += num(field(r, "score"))
+        }
+        tags += size(field(r, "tags"))
+        names += size(field(r, "name"))
+        let pos = field(r, "pos") ?? Value.Null
+        score += num(field(pos, "x")) * num(field(pos, "y")) % 7
+        notes += size(field(r, "note"))
+    }
+    let again = StringBuilder()
+    write(doc, again)
+    print("${text.byteCount} ${again.build().byteCount} $count $active $score $tags $names $notes")
+}

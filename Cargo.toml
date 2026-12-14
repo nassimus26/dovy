@@ -66,3 +66,39 @@ opt-level = 3
 
 [profile.dev.package.dovy_pkg]
 opt-level = 3
+
+# Dev builds of programs go through Cranelift: unoptimized, it took over
+# 90% of a dev build of a program that imports the cluster packages, and
+# most of the conformance suite's time on the slower CI machines.
+[profile.dev.package.dovy_codegen_cranelift]
+opt-level = 3
+
+[profile.dev.package.cranelift-codegen]
+opt-level = 3
+
+[profile.dev.package.cranelift-frontend]
+opt-level = 3
+
+[profile.dev.package.cranelift-entity]
+opt-level = 3
+
+[profile.dev.package.cranelift-bforest]
+opt-level = 3
+
+[profile.dev.package.cranelift-bitset]
+opt-level = 3
+
+[profile.dev.package.cranelift-control]
+opt-level = 3
+
+[profile.dev.package.cranelift-module]
+opt-level = 3
+
+[profile.dev.package.cranelift-object]
+opt-level = 3
+
+[profile.dev.package.cranelift-assembler-x64]
+opt-level = 3
+
+[profile.dev.package.regalloc2]
+opt-level = 3

@@ -1,0 +1,95 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// inventory: an order book over the standard collections. A thousand
+// products sit on a shelf, a Map keyed by their name ("sku-K"); SIZE
+// orders from a Lehmer generator each look their product up by name, sell
+// from its stock or reject the order and take the product off the shelf,
+// which the next order for it puts back (a restock). Sales go to a Map of
+// revenue per name, a Map from customer to the list of their order
+// totals, and a Set of (customer, product) pairs. At the end it ranks the
+// products by revenue, finds the best customer and the median of their
+// orders, and prints the counts.
+
+const SIZE: Int = 1000
+const PRODUCTS: Int = 1000
+
+class Product(pub let price: Int, pub var stock: Int)
+
+class Buyer(pub var totals: List<Int> = [])
+
+fun buyer(orders: inout Map<Int, Buyer>, c: Int): Buyer {
+    let found = orders[c]
+    if found != null {
+        return found
+    }
+    let fresh = Buyer()
+    orders[c] = fresh
+    return fresh
+}
+
+fun main() {
+    let customers = SIZE / 10 + 1
+    var shelf: Map<String, Product> = [:]
+    for k in 0..<PRODUCTS {
+        shelf["sku-$k"] = Product(1 + k % 97, 50 + k % 50)
+    }
+    var revenue: Map<String, Int> = [:]
+    var orders: Map<Int, Buyer> = [:]
+    var pairs: Set<Int> = []
+    var rejected = 0
+    var removed = 0
+    var restocks = 0
+    var x = 1
+    for _ in 0..<SIZE {
+        x = x * 48271 % 2147483647
+        let c = x % customers
+        let k = x / 13 % PRODUCTS
+        let qty = 1 + x / 7 % 5
+        let name = "sku-$k"
+        let p = shelf[name]
+        if p == null {
+            shelf[name] = Product(1 + k % 97, 100)
+            restocks += 1
+            continue
+        }
+        if p.stock < qty {
+            rejected += 1
+            shelf.remove(name)
+            removed += 1
+            continue
+        }
+        p.stock -= qty
+        let total = qty * p.price
+        revenue[name] = (revenue[name] ?? 0) + total
+        buyer(&orders, c).totals.add(total)
+        pairs.add(c * PRODUCTS + k)
+    }
+    var ranked: List<(String, Int)> = []
+    for (name, r) in revenue {
+        ranked.add((name, r))
+    }
+    ranked.sortWith { a, b -> if a.1 != b.1 then b.1 - a.1 else if a.0 < b.0 then -1 else 1 }
+    for (name, r) in ranked.take(3) {
+        print("$name $r")
+    }
+    var best = -1
+    var bestSpent = -1
+    for (c, b) in orders {
+        var spent = 0
+        for t in b.totals {
+            spent += t
+        }
+        if spent > bestSpent or (spent == bestSpent and c < best) {
+            best = c
+            bestSpent = spent
+        }
+    }
+    let mine = (orders[best] ?? fail("no buyer")).totals.sorted()
+    var stockLeft = 0
+    for (_, p) in shelf {
+        stockLeft += p.stock
+    }
+    print("${orders.count} $best $bestSpent ${mine[mine.count / 2]}")
+    print("${pairs.count} $rejected $removed $restocks $stockLeft")
+}
