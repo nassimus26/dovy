@@ -135,6 +135,27 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" editors/vscode/dovy.vsix --clobber --repo "$GITHUB_REPOSITORY"
+      # The same .vsix to the Visual Studio Marketplace and Open VSX (VSCodium,
+      # Cursor, Gitpod), each when its token is a secret of the repository:
+      # VSCE_PAT (an Azure DevOps token with Marketplace > Manage, for the
+      # publisher `dovy`) and OVSX_PAT (an open-vsx.org token of the
+      # namespace `dovy`).
+      - name: Publish to the Marketplace and Open VSX
+        working-directory: editors/vscode
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [ -n "$VSCE_PAT" ]; then
+            npx --no-install vsce publish --packagePath dovy.vsix
+          else
+            echo "No VSCE_PAT secret: the Visual Studio Marketplace is skipped."
+          fi
+          if [ -n "$OVSX_PAT" ]; then
+            npx --yes ovsx publish dovy.vsix --pat "$OVSX_PAT"
+          else
+            echo "No OVSX_PAT secret: Open VSX is skipped."
+          fi
 
   checksums:
     name: SHA256SUMS

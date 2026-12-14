@@ -17,7 +17,7 @@ Install the `dovy` command with [a package manager](#install-the-dovy-command), 
 | `dovy` for Debian and Ubuntu, Fedora and RHEL | `dovy_VERSION_amd64.deb`, `dovy_VERSION_arm64.deb`, `dovy-VERSION-1.x86_64.rpm`, `dovy-VERSION-1.aarch64.rpm` on the [release page](https://github.com/nassimus26/dovy/releases/latest) | glibc 2.35 or newer; prefer the [repositories](#debian-and-ubuntu-apt), which update |
 | Checksums | [SHA256SUMS](https://github.com/nassimus26/dovy/releases/latest/download/SHA256SUMS) | `shasum -a 256 -c SHA256SUMS --ignore-missing` |
 
-Older versions, and the notes of each release, are on the [releases page](https://github.com/nassimus26/dovy/releases). The plugins are not yet on the VS Code Marketplace or the JetBrains Marketplace; until they are, install them from these files as below.
+Older versions, and the notes of each release, are on the [releases page](https://github.com/nassimus26/dovy/releases). The plugins are not yet listed on the VS Code Marketplace, Open VSX or the JetBrains Marketplace (each release publishes them there as soon as the repository holds their tokens); until then, install them from these files as below.
 
 ## Install the dovy command
 
@@ -133,11 +133,15 @@ To update it, install the newer `dovy.vsix` the same way.
 
 ## Android Studio and IntelliJ IDEA
 
-Download `dovy-intellij.zip` and leave it zipped. In the IDE open **Settings** (**Preferences** on older macOS versions), then **Plugins**, choose the gear icon, then **Install Plugin from Disk...**, pick the zip and restart the IDE when asked.
+Download `dovy-intellij.zip` and leave it zipped. In the IDE open **Settings** (**Preferences** on older macOS versions), then **Plugins**, choose the gear icon, then **Install Plugin from Disk...**, pick the zip and restart the IDE when asked. The plugin needs that restart: the Plugins page shows **Restart IDE** instead of enabling it on the spot, because the colouring and the language server of files already open only start with the IDE.
 
-Then **Settings > Languages & Frameworks > Dovy** sets the paths to `dovy` and `lldb-dap`; left empty, the plugin looks on the `PATH`, then in `~/.dovy/bin` and `~/.cargo/bin`. The plugin colours Dovy code from the same grammar as VS Code, runs `dovy lsp` through the IDE's language server client, adds run configurations for `dovy run`, `build`, `test` and `check` from the gutter icons on `main` and on each `test`, links errors to their lines, and debugs a `run` configuration through `dovy dap`.
+Then **Settings > Languages & Frameworks > Dovy** sets the paths to `dovy` and `lldb-dap`; left empty, the plugin looks on the `PATH`, then in `~/.dovy/bin` and `~/.cargo/bin`. When no `dovy` runs, or the project's `dovy.toml` asks for another version (`[package] dovy = "0.1"`), a notification offers to download one: the newest release that fits, checked against the release's `SHA256SUMS` and kept in `~/.dovy/toolchains/VERSION`. **Tools > Download Dovy Toolchain** does the same at any time. The plugin colours Dovy code from the same grammar as VS Code, runs `dovy lsp` through the IDE's language server client, adds run configurations for `dovy run`, `build`, `test` and `check` from the gutter icons on `main` and on each `test`, links errors to their lines, and debugs a `run` configuration through `dovy dap`.
 
 To update it, install the newer zip the same way; the IDE replaces the old version.
+
+### Code that `dovy migrate` wrote
+
+A file that `dovy migrate` translated starts with a comment saying so, and each part with its source map, `// ../app/shop.py:12-30`: the original file, from the project's directory, and the lines the part translates. In both editors, hovering the comment shows those lines, and going to its definition (Ctrl or Cmd and click) opens them. **Dovy: Show Original Source** in VS Code, and **Code > Show Original Source** or the gutter icon beside the comment in Android Studio and IntelliJ IDEA, open the original of the part at the cursor beside it, its lines selected. Other editors ask `dovy lsp` with the `dovy/originalSource` request.
 
 ## Building them yourself
 

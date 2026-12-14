@@ -98,10 +98,14 @@ that compares their dumps.
    ranges as values (`Range<T>`, `step`, `for c in 'a'..'e'`), and annotations
    with names of their own (kept as `@Name` in the package tables, so `@Range`
    and `Range` coexist).
-   Working branch: `claude/project-thread-4dhba9`. How gaps were found: compile
+   Setters, field guards and `lazy let` fields of classes (4.1, 4.4) landed
+   too (`run/setters_lazy_fields`), then static functions in traits (5.2,
+   `run/trait_static_functions`) and delegation with `by` (5.5,
+   `run/delegation`).
+   Working branch: `claude/type-checking`. How gaps were found: compile
    each `kotlin dovy` block of `spec/02`-`11` with `dovy check` and look for
-   "not compiled yet". Left, in that order: setters and `lazy` fields (4), static
-   functions and fields in traits, delegation with `by` (5), nested types,
+   "not compiled yet". Left, in that order: traits
+   with fields (5.3), nested types,
    `show()` naming the dynamic class (MIR/runtime), wrapping `mut fun`s (13).
    Each addition: both checkers (Rust `crates/dovy_hir/src/check.rs`, Dovy
    `compiler/src/check/`), `dovy bodies|evaluated F` equal to `dovyc bodies|evaluated
@@ -156,33 +160,47 @@ that compares their dumps.
      every call. It could read a per-worker "next due" without the lock.
 5. **Packaging and releases**: see "Releases and packages". Left: publish
    v0.1.1 on the Mac, check that every channel serves it, submit winget.
-6. **Language survey** (branch `claude/project-thread-8lc4ay`). The report is
+6. **Language survey** (branch `claude/language-survey`; the older
+   `claude/project-thread-8lc4ay` is fully merged). The report is
    [docs/research/language-survey.md](docs/research/language-survey.md): Mk,
    Blood, Zig, Mojo, Odin, Jai, Vale, Roc, Koka, Austral, Hylo, Pony, Nim and
-   others, why Mk/Blood/Zig beat C on the Levenshtein chart, and 15 ranked
-   proposals with gain and cost. The accepted ones are rows of
-   `spec/roadmap.md`, section "Ideas adopted from other languages".
+   others, and 15 ranked proposals with gain and cost. The accepted ones are
+   rows of `spec/roadmap.md`, section "Ideas adopted from other languages".
    Done and merged: `min`/`max`/`clamp`, `String.byteAt`,
-   `String.editDistance` (bit-parallel Myers/Hyyrö), conformance program
-   `run/min_max_edit_distance`; `bench/general/levenshtein` in the nine
-   languages plus Zig, and Zig is a column of `bench/compare.py` (zig 0.17.1
-   from the `ziglang` wheel on PyPI: `pip download ziglang`, unzip, put
-   `ziglang/zig` on PATH). Result 14 Dec: C 0.25 s, Rust 0.48, Go 0.63,
-   Dovy 0.63 (2.5x C), Zig 0.94; cause and compiler fix in
-   `bench/results/HISTORY.md` and a roadmap row.
-   Zig programs now exist for every benchmark but `regex` (no std regex).
-   Next, in order: (a) a full `compare.py` run with Zig and README/site
-   figures (one was started 14 Dec; see `bench/results/HISTORY.md`); (b) Mk and Blood columns: Mk
-   needs LLVM 21 (the container has clang 18) and its signed installer
-   script was refused by auto mode here, so build it on the owner's Mac or
-   get clang 21 another way; Blood is pre-release research on LLVM 18;
-   (c) the Levenshtein compiler fix (store-to-load forwarding across loop
-   turns, bounds proofs); (d) `wrappingAdd`/`checkedAdd`/`saturatingAdd`
-   are specified but "not compiled yet"; (e) the ranked proposals 5 to 13:
-   `@NoAlloc`/`@NoSuspend` everywhere with `dovy check --effects`, error
-   return traces, `@MustConsume`, `collections.Pool` with generational
-   handles, wavefront SIMD kernels, SwissTable maps, `@Soa`, fix classes,
-   build fingerprint.
+   `String.editDistance`; `bench/general/levenshtein` in every language;
+   Zig programs for every benchmark but `regex`; `wrappingAdd`/`checkedAdd`/
+   `saturatingAdd` (and `Sub`, `Mul`) on every integer type in both
+   compilers (`run/explicit_overflow`); inclusive-range loops proven in range
+   and elements carried between loop turns (`run/carried_elements`;
+   Levenshtein 1.75 G cycles to 1.38 G on the Mac, C 0.99 G);
+   `collections.Pool` with generational `Handle` (`run/collections_pool`);
+   `@NoSuspend` in both checkers and `dovy check --effects NAME`
+   (`errors/no_suspend`); `editDistance` of ASCII strings above 64 bytes
+   bit-parallel a word per 64 bytes (`run/edit_distance_blocks`, 23x fewer
+   cycles at 1000 bytes). A Mk column in `compare.py` with `main.mk` for
+   Levenshtein, n-body and spectral norm (outputs checked, not timed);
+   `chart.py` and the site have Zig and Mk colours, and the site can switch
+   between machines (`deploy.sh` writes `data/machines.json` from the
+   newest `*-languages-<machine>.json` of each machine; Linux stays first).
+   **Full `compare.py` runs moved to the cloud** (owner, 14 Dec): never run
+   the whole comparison or any long benchmark on the Mac, it slows the
+   other lanes; a cloud thread does the full multi-language run and the
+   README, site and HISTORY figures. A quick single-program timing to check
+   a compiler fix is fine.
+   Toolchains on the owner's Mac (M5 Pro): `source ~/.dovy-bench/env.sh`
+   sets every `BENCH_*` variable (Homebrew clang, rustup rustc, Go, Zig,
+   OpenJDK, Node, PHP, Python 3.15, .NET 11 in `~/.dovy-bench/dotnet`, Mk
+   0.13.0 built from source in `~/.dovy-bench/mk-src` on brew `llvm@21` and
+   `lld@21`). Blood is skipped: its bootstrap compiler is an x86-64 Linux
+   binary, it needs LLVM 18 and has no release tag. On macOS `run/os_run`
+   fails before and after this lane's changes (SIGPIPE writing to a child
+   that does not read its input): a runtime bug for the platform lane.
+   Left, in order: Mk programs for more benchmarks (build and output only); `@NoAlloc`
+   and `@NoFail` (need allocation and failure inference); error return
+   traces; `@MustConsume`; wavefront SIMD kernels; SwissTable maps; `@Soa`;
+   fix classes (diagnostics have no structured fixes or JSON output yet, so
+   this is larger than the survey's S); build fingerprint (must cover
+   embedded files and C sources, not only `.dovy` files).
 
 ## Deploying dovy.cc
 
