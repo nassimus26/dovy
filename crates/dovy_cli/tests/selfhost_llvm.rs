@@ -439,7 +439,11 @@ fn the_dovy_compiler_builds_programs_that_run() {
             continue;
         }
         if !b.status.success() {
-            failures.push(format!("{name}: dovyc build failed ({})\n{}{errors}", b.status, String::from_utf8_lossy(&b.stdout)));
+            failures.push(format!(
+                "{name}: dovyc build failed ({})\n{}{errors}",
+                b.status,
+                String::from_utf8_lossy(&b.stdout)
+            ));
             continue;
         }
         let input = std::fs::read(program.with_extension("in")).ok();
@@ -556,7 +560,8 @@ fun main() {
         "set pagination off\nbreak debugged.dovy:15\nbreak area\nrun\nbt 2\nprint total\nnext\nprint p\ncontinue\nprint s\n",
     )
     .unwrap();
-    let out = Command::new("gdb").arg("-q").arg("-batch").arg("-x").arg(&script).arg(&output).output().expect("runs gdb");
+    let out =
+        Command::new("gdb").arg("-q").arg("-batch").arg("-x").arg(&script).arg(&output).output().expect("runs gdb");
     let shown = String::from_utf8_lossy(&out.stdout);
     for expected in [
         "add (a=3, b=4) at",
@@ -567,6 +572,10 @@ fun main() {
         "area (s=...) at",
         "{variant = Rect, Rect = {w = 2, h = 3}}",
     ] {
-        assert!(shown.contains(expected), "gdb does not show `{expected}`:\n{shown}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            shown.contains(expected),
+            "gdb does not show `{expected}`:\n{shown}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }

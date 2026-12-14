@@ -23,6 +23,10 @@ pub struct Manifest {
     pub python_dependencies: Vec<PyDep>,
     /// `[lib] type` (chapter 12.5): `"c"` builds a C library.
     pub lib_type: Option<String>,
+    /// `[package] dovy = "0.1"`: the versions of the toolchain the project
+    /// builds with (chapter 12.3), a requirement as for a dependency; the
+    /// editors download a release that satisfies it (chapter 18.5).
+    pub dovy: Option<Req>,
     /// `[package] migrated = true`: code `dovy migrate` produced, where
     /// `dyn` is expected and not warned about (chapter 2.15).
     pub migrated: bool,
@@ -416,6 +420,11 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             registries.push((k.clone(), u.to_string()));
         }
     }
+    let dovy = match package.get("dovy") {
+        None => None,
+        Some(toml::Value::String(r)) => Some(Req::parse(r).map_err(|e| format!("[package] dovy: {e}"))?),
+        Some(_) => return Err("[package] dovy is a version requirement of the toolchain, like \"0.1\"".into()),
+    };
     let migrated = match package.get("migrated") {
         None => false,
         Some(toml::Value::Boolean(b)) => *b,
@@ -599,6 +608,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         python,
         python_dependencies,
         lib_type,
+        dovy,
         migrated,
         license,
         release_deps,
@@ -890,6 +900,17 @@ mod tests {
         assert!(m("").is_ok_and(|m| !m.migrated));
         assert!(m("[lib]\ntype = \"elf\"").unwrap_err().contains("not a kind of library"));
         assert!(m("[lib]\nkind = \"c\"").unwrap_err().contains("unknown key"));
+    }
+
+    #[test]
+    fn the_toolchain_requirement_parses() {
+        let m = |s: &str| parse(&format!("[package]\nname = \"a\"\n{s}\n"), Path::new("/p"));
+        let req = m("dovy = \"0.1\"").unwrap().dovy.unwrap();
+        assert!(req.matches(&Version::parse("0.1.7").unwrap()));
+        assert!(!req.matches(&Version::parse("0.2.0").unwrap()));
+        assert!(m("").unwrap().dovy.is_none());
+        assert!(m("dovy = 1").unwrap_err().contains("[package] dovy is a version requirement"));
+        assert!(m("dovy = \"soon\"").unwrap_err().starts_with("[package] dovy: "));
     }
 
     #[test]

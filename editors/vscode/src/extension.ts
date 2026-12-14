@@ -42,6 +42,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<DovyAp
     vscode.commands.registerCommand("dovy.runFile", (uri?: vscode.Uri) => runFile(uri)),
     vscode.commands.registerCommand("dovy.debugFile", (uri?: vscode.Uri) => debugFile(uri)),
     vscode.commands.registerCommand("dovy.showGeneratedCode", () => showGeneratedCode()),
+    vscode.commands.registerCommand("dovy.showOriginalSource", () => showOriginalSource()),
     vscode.debug.registerDebugAdapterDescriptorFactory("dovy", new DovyDebugAdapterFactory()),
     vscode.debug.registerDebugConfigurationProvider("dovy", new DovyDebugConfigurationProvider()),
     vscode.tasks.registerTaskProvider("dovy", new DovyTaskProvider()),
@@ -172,6 +173,51 @@ export async function showGeneratedCode(): Promise<vscode.TextDocument | undefin
   });
   await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.Beside, preview: true });
   return doc;
+}
+
+/**
+ * Opens beside the editor the original (Python, Java, ...) of the migrated
+ * part at the cursor, with its lines selected, from the server's
+ * `dovy/originalSource` request (spec 16.8): the source map `dovy migrate`
+ * writes before each part.
+ */
+export async function showOriginalSource(): Promise<vscode.TextEditor | undefined> {
+  const editor = vscode.window.activeTextEditor;
+  if (editor === undefined || editor.document.languageId !== "dovy") {
+    void vscode.window.showWarningMessage("Put the cursor in migrated Dovy code first.");
+    return undefined;
+  }
+  if (client === undefined) {
+    void vscode.window.showWarningMessage("The Dovy language server is not running.");
+    return undefined;
+  }
+  type Range = { start: { line: number; character: number }; end: { line: number; character: number } };
+  const result = await client.sendRequest<{ uri: string; range: Range; found: boolean } | null>(
+    "dovy/originalSource",
+    { textDocument: { uri: editor.document.uri.toString() }, position: editor.selection.active },
+  );
+  if (result === null || result === undefined) {
+    void vscode.window.showInformationMessage("This code was not written by `dovy migrate`.");
+    return undefined;
+  }
+  const uri = vscode.Uri.parse(result.uri);
+  if (!result.found) {
+    void vscode.window.showWarningMessage(`The original is not at ${uri.fsPath}.`);
+    return undefined;
+  }
+  const range = new vscode.Range(
+    result.range.start.line,
+    result.range.start.character,
+    result.range.end.line,
+    result.range.end.character,
+  );
+  const doc = await vscode.workspace.openTextDocument(uri);
+  return vscode.window.showTextDocument(doc, {
+    viewColumn: vscode.ViewColumn.Beside,
+    preview: true,
+    preserveFocus: true,
+    selection: range,
+  });
 }
 
 function currentDovyFile(uri?: vscode.Uri): vscode.Uri | undefined {
