@@ -46,7 +46,12 @@ internal const DIRECT_IR: Int = 8388608
 
 // The `clang` the backend runs: `DOVY_CLANG`, or `clang` on the `PATH`,
 // version 15 or later (opaque pointers).
-pub fun findClang(): Result<String, String> {
+pub fun findClang(): Result<String, String> = foundClang
+
+// clang is looked for once per run of the compiler.
+lazy let foundClang: Result<String, String> = probeClang()
+
+fun probeClang(): Result<String, String> {
     let clang = os.env("DOVY_CLANG") ?? "clang"
     let r = os.run(clang, ["--version"])
     let out = match r {
