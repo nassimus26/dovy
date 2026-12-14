@@ -28,6 +28,7 @@ mod io;
 mod net;
 mod pool;
 mod process;
+mod stats;
 mod sys;
 mod unwind;
 
@@ -42,6 +43,7 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: extern "C" fn()) -> c_int {
     start_counting();
+    stats::init();
     hash_init();
     ARGC.store(argc.max(0) as usize, Ordering::Relaxed);
     ARGV.store(argv as *mut *const c_char, Ordering::Relaxed);
@@ -56,6 +58,7 @@ pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: e
     // only real leaks.
     cycles::collect_if_linked();
     check_leaks();
+    stats::report();
     EXIT_STATUS.load(Ordering::Relaxed) as c_int
 }
 
