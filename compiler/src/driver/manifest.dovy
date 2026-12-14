@@ -56,6 +56,10 @@ internal class Manifest(pub name: String) {
     pub var embedSbom: Bool = false
     pub var hasCDependencies: Bool = false
     pub var cDependencies: List<CDep> = []
+    // `[python-dependencies]` and `[python] version`, which only the
+    // compiler written in Rust acts on for now.
+    pub var hasPythonDependencies: Bool = false
+    pub var pythonVersion: String? = null
 }
 
 // The members of a table, or null when `v` is not one.
@@ -509,6 +513,14 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
         for d in sortedMembers(t) {
             m.cDependencies.add(parseCDep(d.key, d.value)?)
         }
+    }
+    let pyDeps = tableOf(memberOf(table, "python-dependencies"))
+    if pyDeps != null {
+        m.hasPythonDependencies = pyDeps.count > 0
+    }
+    let python = tableOf(memberOf(table, "python"))
+    if python != null {
+        m.pythonVersion = stringOf(memberOf(python, "version"))
     }
     let lib = memberOf(table, "lib")
     if lib != null {
