@@ -227,6 +227,7 @@ internal class NativeOutput {
     pub var rodata = ByteBuffer()
     pub var functions: List<DefinedFunction> = []
     pub var codes: List<Code> = []
+    pub var debug: List<NativeDebug> = []
     // Where each of the program's data is in `rodata`, once used.
     var dataAt: Map<Int, Int> = [:]
 
@@ -269,6 +270,16 @@ internal fun nativeObject(program: Program, chosen: List<Bool>): Result<(Bytes, 
                 code.rows.add(Row(r.offset - start, r.file, r.line, 0))
             }
             out.codes.add(code)
+            var d = NativeDebug(i, start, out.asm.size - start)
+            var lines: List<(Int, Loc)> = []
+            for (offset, loc) in g.lines {
+                lines.add((offset - start, loc))
+            }
+            d.rows = debugRows(f, lines)
+            for v in f.vars {
+                d.varOffsets.add(g.slotOf(v.local))
+            }
+            out.debug.add(d)
             // Functions start on 16 bytes.
             while out.asm.size % 16 != 0 {
                 out.asm.pad()
@@ -278,7 +289,8 @@ internal fun nativeObject(program: Program, chosen: List<Bool>): Result<(Bytes, 
     }
     var info = DebugInfo()
     info.codes = out.codes
-    let bytes = writeElf(out.asm.code, out.rodata, out.asm.relocs, out.functions)
+    let extra = nativeDebugSections(program, out.debug, out.asm.size)
+    let bytes = writeElf(out.asm.code, out.rodata, out.asm.relocs, out.functions, extra)
     return Ok((bytes, info))
 }
 
@@ -295,6 +307,8 @@ fun exportOf(program: Program, index: Int): Export? {
 // The machine code of one function.
 class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) {
     pub var rows: List<Row> = []
+    // Where each source position starts, for debug information.
+    pub var lines: List<(Int, Loc)> = []
     var asm: X64 = out.asm
     // Each local's place in the frame, below the frame pointer.
     var slots: List<Int> = []
@@ -502,8 +516,12 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
         return asm.finish()
     }
 
+    // A local's offset from the frame pointer.
+    pub fun slotOf(local: Int): Int = slots[local]
+
     fun row(loc: Loc) {
         if loc.line != 0 {
+            lines.add((asm.size, loc))
             rows.add(Row(asm.size, loc.file, loc.line, 0))
         }
     }
