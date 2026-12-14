@@ -130,14 +130,21 @@ that compares their dumps.
    --build` (a unit without tests and dev-dependencies), `dovy mir-text
    --tests` and `dovyc unit-test-mir-lower` (the test view),
    `dovy mir-text --cover` and `dovyc mir-covered` (line coverage).
-   Left for Phase 3 step 5, in this order: the compiler's warnings and
-   errors printed by `dovyc build` and `dovyc test` (the checker reports
-   them, see `dovyc unit-warnings`; the rendering of
-   `crates/dovy_cli/src/diag.rs` is not ported); pip environments and pinned
-   interpreters; C dependencies from source; and queries after checking
-   (MIR and codegen per function). Also noticed: path dependencies are
-   locked with absolute paths, so a committed `dovy.lock` differs from one
-   machine to another.
+   `dovyc build` and `dovyc test` check first and print the compiler's
+   warnings and errors as `dovy` does (`compiler/src/driver/diag.dovy`;
+   errors carry their end and help: `BodyError(.., end, help)`,
+   `Problem(.., help)`); `dovyc test` checks the program without its tests
+   first, as `dovy test` does. Test: the last one of `selfhost_test`,
+   which compares `dovy build` and `dovyc build` on every program of
+   `tests/conformance/errors` and `crates/dovy_cli/tests/warnings` (one known
+   difference: `c_import`, the help on an unbound C declaration). An error
+   given only a start is underlined over the outermost syntax node there
+   (`spanEnd` in `build.dovy`); pass the end at the error when it differs.
+   Left for Phase 3 step 5, in this order: pip environments and pinned
+   interpreters; C dependencies from source; queries after checking (MIR
+   and codegen per function); `dovyc test` workspaces (`--group`, `-p`);
+   path dependencies locked with relative paths (today absolute, so a
+   committed `dovy.lock` differs from one machine to another).
 4. **CI and Windows** (this file's author). Done: CI is split. Pushes to lane
    branches run only linux-x64; main and manual runs run all 12 jobs. A manual run
    can take a `probe` input that runs one command on one runner (see
