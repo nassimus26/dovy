@@ -15,7 +15,9 @@ internal const WINDOWS: Bool = Target.os() == "windows"
 const SEP: String = if WINDOWS then "\\" else "/"
 
 // The directory `dovyc` runs in: `PWD`, which every shell sets.
-internal fun workingDir(): String = os.env("PWD") ?? "."
+// The working directory, as `std::env::current_dir` gives it: the
+// directory itself, not the shell's `PWD` (which Windows does not set).
+internal fun workingDir(): String = os.currentDir() ?? "."
 
 internal fun isSep(b: Int): Bool = b == 47 or (WINDOWS and b == 92)
 

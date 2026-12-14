@@ -391,9 +391,11 @@ fn the_dovy_compiler_lowers_functions_as_the_rust_compiler_does() {
 /// a parser of the standard library.
 const WITH_IMPORTS: [&str; 5] = ["c_callbacks", "c_structs", "events_on", "json", "transactional"];
 
-/// The functions lowered identically in the programs of [`WITH_IMPORTS`],
-/// at least.
-const FLOOR_WITH_IMPORTS: usize = 2313;
+/// The functions of the programs of [`WITH_IMPORTS`] that `dovyc` does not
+/// lower yet, at most. A count of those lowered identically would not do:
+/// what the programs import differs between systems (2312 functions on
+/// Linux, 2298 on Windows), while every one of them is lowered on each.
+const UNPORTED_WITH_IMPORTS: usize = 0;
 
 #[test]
 fn the_dovy_compiler_lowers_programs_with_what_they_import() {
@@ -431,8 +433,8 @@ fn the_dovy_compiler_lowers_programs_with_what_they_import() {
     }
     assert!(differences.is_empty(), "{} functions differ:\n{}", differences.len(), differences.join("\n"));
     assert!(
-        same >= FLOOR_WITH_IMPORTS,
-        "only {same} of {total} functions are lowered identically; the floor is {FLOOR_WITH_IMPORTS}"
+        total - same <= UNPORTED_WITH_IMPORTS,
+        "only {same} of {total} functions are lowered identically; at most {UNPORTED_WITH_IMPORTS} may be left unported"
     );
     println!("{same} of {total} functions lowered identically");
 }
