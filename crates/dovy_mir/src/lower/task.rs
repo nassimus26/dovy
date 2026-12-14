@@ -284,7 +284,14 @@ impl FnLower<'_, '_> {
     /// method may have changed the object; a wait after the condition was
     /// only checked again does not, so two waiters do not wake each other
     /// forever.
+    ///
+    /// A condition that reads nothing but the object is the same for every
+    /// fiber waiting at it, so the wait carries a key naming the place
+    /// (see [`same_for_all`]): of the fibers waiting with one key, the
+    /// runtime wakes one at a time. A channel with a hundred thousand
+    /// receivers waiting wakes one of them for an item, not all.
     pub(super) fn wait_until(&mut self, me: ExprId, cond: ExprId) -> Val {
+        let key = self.wait_key(me, cond);
         let me = self.expr(me);
         let me = self.op(me, MTy::Ptr);
         // A condition written in place, the usual case, is checked in
@@ -304,7 +311,7 @@ impl FnLower<'_, '_> {
             let ok = self.expr(body);
             let ok = self.op(ok, MTy::I8);
             self.term_to(Terminator::Branch { cond: ok, then: done, els: wait }, wait);
-            self.park_in_wait(me, again, head, done);
+            self.park_in_wait(me, key, again, head, done);
             return Val::None;
         }
         let f = self.expr(cond);
@@ -320,23 +327,97 @@ impl FnLower<'_, '_> {
         let args = vec![Operand::Copy(f.field(p, MTy::Ptr))];
         self.push(Stmt::Call { dest: Some(ok), callee: Callee::Indirect(f.field(0, MTy::Ptr)), args });
         self.term_to(Terminator::Branch { cond: Operand::Copy(ok), then: done, els: wait }, wait);
-        self.park_in_wait(me, again, head, done);
+        self.park_in_wait(me, key, again, head, done);
         Val::None
     }
 
     /// The parking of a `waitUntil`, in the current block: `MonitorWait`
     /// the first time, `MonitorRewait` after, then back to `head`; ends
     /// in `done`.
-    fn park_in_wait(&mut self, me: Operand, again: Place, head: BlockId, done: BlockId) {
+    fn park_in_wait(&mut self, me: Operand, key: i64, again: Place, head: BlockId, done: BlockId) {
         let (first, later) = (self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: Operand::Copy(again), then: later, els: first }, first);
         let yes = self.int(1, MTy::I8);
         self.assign(again, Rvalue::Use(yes));
-        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::MonitorWait), args: vec![me] });
+        self.push(Stmt::Call {
+            dest: None,
+            callee: Callee::Runtime(RuntimeFn::MonitorWait),
+            args: vec![me, self.int(key, MTy::I64)],
+        });
         self.term_to(Terminator::Goto(head), later);
-        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::MonitorRewait), args: vec![me] });
+        self.push(Stmt::Call {
+            dest: None,
+            callee: Callee::Runtime(RuntimeFn::MonitorRewait),
+            args: vec![me, self.int(key, MTy::I64)],
+        });
         self.term_to(Terminator::Goto(head), done);
     }
+
+    /// The key of a `waitUntil` whose condition is the same for every
+    /// fiber waiting at it, made of where it is written; 0 for any other.
+    fn wait_key(&self, me: ExprId, cond: ExprId) -> i64 {
+        let is_self = |e: ExprId| matches!(self.body.expr(e).kind, dovy_hir::ExprKind::Local(l) if self.body.locals[l.0 as usize].is_self);
+        let dovy_hir::ExprKind::Lambda { params, body, .. } = &self.body.expr(cond).kind else { return 0 };
+        if !is_self(me) || !params.is_empty() || !same_for_all(self.l.hir, self.body, *body) {
+            return 0;
+        }
+        let at = self.l.loc(self.body.expr(cond).span);
+        let key =
+            ((i64::from(at.file) + 1) << 40) | (i64::from(at.line & 0xFF_FFFF) << 16) | i64::from(at.col & 0xFFFF);
+        if self.waits_first(cond) { key | WAIT_FIRST } else { key }
+    }
+
+    /// Whether the `waitUntil` of the condition `cond` is the first thing
+    /// a method does: the method has not changed the object when it
+    /// waits, so the fibers already waiting need not check again.
+    fn waits_first(&self, cond: ExprId) -> bool {
+        use dovy_hir::{ExprKind as K, Stmt};
+        if !matches!(self.l.hir.func(self.owner).kind, dovy_hir::FuncKind::Method { .. }) {
+            return false;
+        }
+        let Some(root) = self.body.root else { return false };
+        let K::Block { stmts, tail } = &self.body.expr(root).kind else { return false };
+        let first = match stmts.first() {
+            Some(Stmt::Expr(e)) => Some(*e),
+            Some(_) => None,
+            None => *tail,
+        };
+        first.is_some_and(
+            |e| matches!(&self.body.expr(e).kind, K::Builtin(dovy_hir::Builtin::WaitUntil, args) if args[1] == cond),
+        )
+    }
+}
+
+/// In the key of a `waitUntil` (see `RuntimeFn::MonitorWait`): the wait is
+/// the first thing its method does.
+const WAIT_FIRST: i64 = 1 << 62;
+
+/// The getters a condition may call and still be the same for every fiber
+/// (see [`same_for_all`]): they read their receiver and nothing else.
+const PLAIN_GETTERS: [&str; 7] =
+    ["List.count", "List.isEmpty", "Map.count", "Map.isEmpty", "Set.count", "Set.isEmpty", "String.isEmpty"];
+
+/// Whether the condition `e` of a `waitUntil` has the same value whichever
+/// fiber checks it: it reads only fields of `self`, with literals,
+/// operators on numbers, booleans, characters and strings, `if`, and
+/// whether a collection is empty or how much it holds. A local, or a call of anything else (which may
+/// read what belongs to the fiber, such as a context value), makes it a
+/// condition of its own.
+fn same_for_all(hir: &dovy_hir::Hir, body: &dovy_hir::Body, e: ExprId) -> bool {
+    use dovy_hir::{ExprKind as K, Ty};
+    let plain = |x: ExprId| matches!(body.expr(x).ty, Ty::Bool | Ty::Int(_) | Ty::Float(_) | Ty::Char | Ty::Str);
+    let ok = match &body.expr(e).kind {
+        K::Lit(_) | K::Field { .. } | K::Logic(..) | K::If { els: Some(_), .. } => true,
+        K::Local(l) => body.locals[l.0 as usize].is_self,
+        K::Block { stmts, tail } => stmts.is_empty() && tail.is_some(),
+        K::Unary(_, a) => plain(*a),
+        K::Binary(_, a, b) => plain(*a) && plain(*b),
+        K::Call { func, receiver: Some(_), args, defaults, .. } => {
+            args.is_empty() && defaults.is_empty() && PLAIN_GETTERS.contains(&hir.funcs[func.0 as usize].name.as_str())
+        }
+        _ => false,
+    };
+    ok && dovy_hir::expr_children(body, e).into_iter().all(|c| same_for_all(hir, body, c))
 }
 
 /// Whether `e` holds a `return`, which in a lambda's body leaves the

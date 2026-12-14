@@ -231,6 +231,13 @@ pub struct Fiber {
     /// among its worker's sleepers, and the order it went to sleep in.
     wake_at: u64,
     wake_slot: usize,
+    /// In `waitUntil`: the key of its condition (see [`monitor_wait`]),
+    /// and its neighbours in the ring of the fibers waiting with that
+    /// key, itself when alone. Only the first of a ring is in the lock's
+    /// `waiting` list.
+    same_key: u64,
+    same_next: *mut Fiber,
+    same_prev: *mut Fiber,
     wake_turn: u64,
     /// The timeouts it armed, the newest first.
     timers: *mut Timer,
@@ -660,6 +667,9 @@ const fn thread_fiber() -> Fiber {
         next: null_mut(),
         wake_at: 0,
         wake_slot: 0,
+        same_key: 0,
+        same_next: null_mut(),
+        same_prev: null_mut(),
         wake_turn: 0,
         timers: null_mut(),
         depth: 0,
@@ -1573,7 +1583,7 @@ fn cancel_locked(f: *mut Fiber, reason: u64) {
             Park::Condition(m) => {
                 // Back to waiting for the lock: the fiber fails once it
                 // holds it again, so the method's cleanups run under it.
-                unlink(&raw mut (*m).waiting, f);
+                wait_remove(m, f);
                 append(&raw mut (*m).queue, f);
                 if owner(m).load(Ordering::SeqCst).is_null() {
                     wake_next(m);
@@ -2246,7 +2256,8 @@ struct Monitor {
     /// Fibers waiting for the lock, in order.
     queue: *mut Fiber,
     /// Fibers in `waitUntil`, which check their condition again once a
-    /// method of the object returns.
+    /// method of the object returns: the first of each ring of fibers
+    /// waiting on the same condition (see [`wait_add`]).
     waiting: *mut Fiber,
 }
 
@@ -2302,30 +2313,121 @@ unsafe fn append(head: *mut *mut Fiber, f: *mut Fiber) {
     }
 }
 
-/// Move every fiber waiting on a condition of `m` to the queue of its
-/// lock, in order, to check its condition again: the whole list at once,
-/// since a channel may have many receivers waiting.
+/// Add `f` to the fibers waiting on a condition of `m`.
+///
+/// Fibers whose condition reads only the object wait with the same `key`
+/// (not 0) at the same `waitUntil`: what one of them finds, the others
+/// would find. They make a ring, of which only the first is in the list
+/// `m.waiting`, so a channel with a hundred thousand receivers waiting has
+/// a list of one. A fiber with key 0 has a condition of its own, and is a
+/// ring of one. `front` puts `f` first of its ring: a fiber that was woken
+/// and found the condition false waits where it was.
+///
+/// # Safety
+/// `LOCK` held; `m` is a live lock and `f` a live fiber in no list.
+unsafe fn wait_add(m: *mut Monitor, f: *mut Fiber, key: u64, front: bool) {
+    // SAFETY: guaranteed by the caller; the lists hold live fibers.
+    unsafe {
+        (*f).same_key = key;
+        (*f).next = null_mut();
+        (*f).parked = Park::Condition(m);
+        let mut link = &raw mut (*m).waiting;
+        while !(*link).is_null() {
+            let first = *link;
+            if key != 0 && (*first).same_key == key {
+                let last = (*first).same_prev;
+                (*f).same_next = first;
+                (*f).same_prev = last;
+                (*last).same_next = f;
+                (*first).same_prev = f;
+                if front {
+                    (*f).next = (*first).next;
+                    (*first).next = null_mut();
+                    AtomicPtr::from_ptr(link).store(f, Ordering::SeqCst);
+                }
+                return;
+            }
+            link = &raw mut (*first).next;
+        }
+        (*f).same_next = f;
+        (*f).same_prev = f;
+        AtomicPtr::from_ptr(link).store(f, Ordering::SeqCst);
+    }
+}
+
+/// Take `f` out of the fibers waiting on a condition of `m`; the next of
+/// its ring takes its place in the list if it was the first.
+///
+/// # Safety
+/// `LOCK` held; `f` waits on a condition of the live lock `m`.
+unsafe fn wait_remove(m: *mut Monitor, f: *mut Fiber) {
+    // SAFETY: guaranteed by the caller; the lists hold live fibers.
+    unsafe {
+        let (next, prev) = ((*f).same_next, (*f).same_prev);
+        (*prev).same_next = next;
+        (*next).same_prev = prev;
+        (*f).same_next = null_mut();
+        (*f).same_prev = null_mut();
+        let mut link = &raw mut (*m).waiting;
+        while !(*link).is_null() && *link != f {
+            link = &raw mut (**link).next;
+        }
+        if *link == f {
+            let after = (*f).next;
+            if next == f {
+                AtomicPtr::from_ptr(link).store(after, Ordering::SeqCst);
+            } else {
+                (*next).next = after;
+                AtomicPtr::from_ptr(link).store(next, Ordering::SeqCst);
+            }
+        }
+        (*f).next = null_mut();
+    }
+}
+
+/// Move the fibers waiting on a condition of `m` to the queue of its
+/// lock, in order, to check their conditions again: one fiber for each
+/// condition, the first of each ring, whose next fiber becomes the first.
+/// The fiber that finds its condition true changes the object in its
+/// method, whose return (or next wait) wakes the next of its ring; the
+/// one that finds it false waits again at the front, and the others of
+/// its ring were spared the same finding.
 ///
 /// # Safety
 /// `LOCK` held; `m` is a live lock.
 unsafe fn requeue_waiting(m: *mut Monitor) {
     // SAFETY: guaranteed by the caller; the lists hold live fibers.
     unsafe {
-        let first = (*m).waiting;
-        if first.is_null() {
+        let mut f = (*m).waiting;
+        if f.is_null() {
             return;
         }
-        let mut f = first;
+        let mut woken = &raw mut (*m).queue;
+        while !(*woken).is_null() {
+            woken = &raw mut (**woken).next;
+        }
+        // The fibers that stay, the first of each ring left.
+        let mut stay: *mut Fiber = null_mut();
+        let mut stay_last = &raw mut stay;
         while !f.is_null() {
+            let after = (*f).next;
+            let (next, prev) = ((*f).same_next, (*f).same_prev);
+            if next != f {
+                (*prev).same_next = next;
+                (*next).same_prev = prev;
+                (*next).next = null_mut();
+                *stay_last = next;
+                stay_last = &raw mut (*next).next;
+            }
+            (*f).same_next = null_mut();
+            (*f).same_prev = null_mut();
             (*f).parked = Park::None;
-            f = (*f).next;
+            (*f).next = null_mut();
+            AtomicPtr::from_ptr(woken).store(f, Ordering::SeqCst);
+            woken = &raw mut (*f).next;
+            f = after;
         }
-        let mut link = &raw mut (*m).queue;
-        while !(*link).is_null() {
-            link = &raw mut (**link).next;
-        }
-        AtomicPtr::from_ptr(link).store(first, Ordering::SeqCst);
-        AtomicPtr::from_ptr(&raw mut (*m).waiting).store(null_mut(), Ordering::SeqCst);
+        AtomicPtr::from_ptr(&raw mut (*m).waiting).store(stay, Ordering::SeqCst);
     }
 }
 
@@ -2523,13 +2625,18 @@ pub unsafe extern "C" fn dovy_rt_monitor_exit(obj: *mut u8) {
     }
 }
 
+/// In the key of a `waitUntil`: the wait is the first thing its method
+/// does (`dovy_mir::RuntimeFn::MonitorWait`).
+const WAIT_FIRST: u64 = 1 << 62;
+
 /// `waitUntil`: give back the lock of `obj` and park until a method of
 /// the object returns, then take the lock again; the failure of a
-/// cancellation, or null.
+/// cancellation, or null. `key` is not 0 when the condition is the same
+/// for every fiber waiting with that key on the object (see [`wait_add`]).
 ///
 /// # Safety
 /// The current fiber must hold the lock of `obj`.
-pub unsafe extern "C" fn monitor_wait(obj: usize, again: bool) -> *mut u8 {
+pub unsafe extern "C" fn monitor_wait(obj: usize, key: u64, again: bool) -> *mut u8 {
     let c = cancelled();
     if !c.is_null() {
         return c;
@@ -2544,12 +2651,16 @@ pub unsafe extern "C" fn monitor_wait(obj: usize, again: bool) -> *mut u8 {
         // unbuffered `send` does before it waits for the receiver: the
         // fibers already waiting check their conditions again, as when a
         // method returns. Not when this fiber only checked its condition
-        // again, which changed nothing.
-        if !again {
+        // again, which changed nothing, nor when the wait is the first
+        // thing the method does and the lock was taken for it (a method
+        // that called this one may have changed the object): a hundred
+        // thousand fibers that come to receive from an empty channel do
+        // not each wake one of the others.
+        let unchanged = again || (key & WAIT_FIRST != 0 && depth == 1);
+        if !unchanged {
             requeue_waiting(m);
         }
-        append(&raw mut (*m).waiting, me);
-        (*me).parked = Park::Condition(m);
+        wait_add(m, me, key, again);
         owner(m).store(null_mut(), Ordering::SeqCst);
         wake_next(m);
         park_locked();

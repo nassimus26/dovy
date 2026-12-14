@@ -292,9 +292,9 @@ pub extern "C" fn dovy_rt_fiber_wait_value(fiber: usize) -> *mut u8 {
 /// # Safety
 /// As for `fiber::monitor_wait`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dovy_rt_monitor_wait_value(obj: usize) -> *mut u8 {
+pub unsafe extern "C" fn dovy_rt_monitor_wait_value(obj: usize, key: u64) -> *mut u8 {
     // SAFETY: guaranteed by the caller.
-    unsafe { crate::fiber::monitor_wait(obj, false) }
+    unsafe { crate::fiber::monitor_wait(obj, key, false) }
 }
 
 /// `waitUntil` parking again after checking its condition once more: a
@@ -303,9 +303,9 @@ pub unsafe extern "C" fn dovy_rt_monitor_wait_value(obj: usize) -> *mut u8 {
 /// # Safety
 /// As for `fiber::monitor_wait`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dovy_rt_monitor_rewait_value(obj: usize) -> *mut u8 {
+pub unsafe extern "C" fn dovy_rt_monitor_rewait_value(obj: usize, key: u64) -> *mut u8 {
     // SAFETY: guaranteed by the caller.
-    unsafe { crate::fiber::monitor_wait(obj, true) }
+    unsafe { crate::fiber::monitor_wait(obj, key, true) }
 }
 
 /// `checkCancelled()`: a failure, or null.
