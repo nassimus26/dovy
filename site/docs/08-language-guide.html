@@ -400,7 +400,7 @@ hi!
 V(a=4, b=6)</div></div>
 <ul>
 <li><strong>Extensions</strong> add functions and properties to any type, including built-in ones; <code>extend T : Trait { }</code> implements a trait for a type you did not write.</li>
-<li><strong>Operators</strong> come from traits: <code>Add</code>, <code>Mul</code> and the others, and one type can implement <code>Mul&lt;f64, V&gt;</code> beside <code>Mul</code> to take another right operand.</li>
+<li><strong>Operators</strong> come from traits: <code>Add</code>, <code>Mul</code> and the others, and one type can implement <code>Mul&lt;f64, V&gt;</code> beside <code>Mul</code> to take another right operand; called by name, the right operand's type picks it: <code>v.mul&lt;f64&gt;(2.0)</code> or <code>Mul&lt;f64&gt;.mul(v, 2.0)</code>.</li>
 </ul>
 <h2 id="compile-time-code">Compile-time code</h2>
 <p><code>const</code> values and <code>comptime</code> blocks run in the compiler, and generic functions can look at their types' fields with <code>comptime for</code>. That is how JSON, validation and the database mapping are generated, with no run-time reflection.</p>
