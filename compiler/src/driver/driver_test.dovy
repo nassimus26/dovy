@@ -104,3 +104,34 @@ test "names and imports are read as project.rs and stdlib.rs read them" {
     assert (foreignImport("import c \"zlib.h\"") ?? "") == "c"
     assert foreignImport("import collections") == null
 }
+
+test "OpenAPI documents in YAML and JSON read the same tree" {
+    let yaml = "openapi: 3.1.0\ninfo:\n  title: Todos # a comment\n  description: |\n    Line one\n    Line two\npaths:\n  /todos:\n    get:\n      tags: [a, \"b c\"]\n      parameters:\n        - name: q\n          in: query\n          required: true\n        - {name: limit, in: query}\n"
+    let doc = "{\"openapi\": \"3.1.0\", \"info\": {\"title\": \"Todos\", \"description\": \"Line one\\nLine two\\n\"}, \"paths\": {\"/todos\": {\"get\": {\"tags\": [\"a\", \"b c\"], \"parameters\": [{\"name\": \"q\", \"in\": \"query\", \"required\": true}, {\"name\": \"limit\", \"in\": \"query\"}]}}}}"
+    let a = oaParseDocument(yaml).orFail("yaml")
+    let b = oaParseDocument(doc).orFail("json")
+    assert oaEqual(a, b)
+    assert rustFloat("1e5") and rustFloat(".5") and rustFloat("inf") and not rustFloat("1e") and not rustFloat("x")
+}
+
+test "OpenAPI names follow Dovy's style" {
+    assert oaFieldName("created_at") == "createdAt"
+    assert oaFieldName("X-Request-Id") == "xRequestId"
+    assert oaFieldName("match") == "match_"
+    assert oaFieldName("HTTPStatus") == "httpStatus"
+    assert oaTypeName("todo_item") == "TodoItem"
+    assert oaTypeName("NewTodo") == "NewTodo"
+}
+
+test "an OpenAPI document becomes types and traits" {
+    let doc = "{\"openapi\": \"3.1.0\", \"info\": {\"title\": \"T\", \"version\": \"1\"}, \"paths\": {\"/todos/{todo_id}\": {\"get\": {\"operationId\": \"findTodo\", \"parameters\": [{\"name\": \"todo_id\", \"in\": \"path\", \"required\": true, \"schema\": {\"type\": \"integer\"}}], \"responses\": {\"200\": {\"content\": {\"application/json\": {\"schema\": {\"\$ref\": \"#/components/schemas/Todo\"}}}}, \"404\": {\"description\": \"none\"}}}}}, \"components\": {\"schemas\": {\"Todo\": {\"type\": \"object\", \"required\": [\"id\"], \"properties\": {\"id\": {\"type\": \"integer\"}, \"due_at\": {\"type\": \"string\"}}}}}}"
+    let out = oaGenerate(doc, "t.json").orFail("generate")
+    assert out.contains("@Name(\"due_at\") pub dueAt: String? = null")
+    assert out.contains("@Get(\"/todos/{todoId}\")\n    fun findTodo(todoId: Int): Result<Todo?>")
+    assert out.contains("fun findTodo(todoId: Int): Todo? = service.findTodo(todoId)")
+    let swagger = match oaGenerate("swagger: \"2.0\"\n", "s.yaml") {
+        Ok(t) -> t
+        Err(e) -> e
+    }
+    assert swagger == "Swagger 2.0 documents are not read; Dovy reads OpenAPI 3.0 and 3.1"
+}

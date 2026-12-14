@@ -342,6 +342,185 @@ enum Empty { EMPTY_NONE = 0; }
     write(dir, "bind/badproto/dovy.toml", &manifest("badproto", ""));
     write(dir, "bind/badproto/x.proto", "syntax = \"proto3\";\nmessage X { int32 a = ; }\n");
     write(dir, "bind/badproto/src/main.dovy", "import proto \"x.proto\"\nfun main() {}\n");
+    // OpenAPI documents, in YAML and in JSON, a Swagger 2.0 one, a
+    // missing one and one that does not parse.
+    write(dir, "bind/openapi/dovy.toml", &manifest("oashop", ""));
+    write(
+        dir,
+        "bind/openapi/api/shop.yaml",
+        r##"openapi: 3.0.3
+info:
+  title: Shop   API  # the shop
+  version: "1.0"
+  description: |
+    Line one
+    Line two
+paths:
+  /todos/{todo_id}:
+    parameters:
+      - name: todo_id
+        in: path
+        required: true
+        schema: {type: integer}
+      - $ref: '#/components/parameters/Trace'
+    get:
+      operationId: findTodo
+      summary: >
+        Finds a todo
+        by id.
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Todo"
+        "404":
+          description: none
+    delete:
+      responses:
+        "204": {description: gone}
+        default:
+          description: error
+  /todos:
+    get:
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            nullable: true
+        - name: tags
+          in: query
+          required: true
+          schema:
+            type: array
+            uniqueItems: true
+            items: {type: string}
+        - {name: X-Request-Id, in: header, schema: {type: string}}
+        - name: match
+          in: query
+          schema: {type: string}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Todo'
+    post:
+      operationId: create-todo
+      requestBody:
+        $ref: '#/components/requestBodies/NewTodo'
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: {type: integer}
+                  created_at: {type: string, format: date-time}
+                required: [id]
+        '500': {description: boom}
+components:
+  parameters:
+    Trace:
+      name: trace
+      in: query
+      schema: {type: boolean}
+  requestBodies:
+    NewTodo:
+      content:
+        application/vnd.api+json:
+          schema:
+            $ref: '#/components/schemas/NewTodo'
+  schemas:
+    Todo:
+      description: A thing to do.
+      type: object
+      required: [id, title]
+      properties:
+        id:
+          type: integer
+        title:
+          type: string
+          description: "What to do"
+        due_at: {type: string}
+        done:
+          type: [boolean, "null"]
+        owner:
+          $ref: '#/components/schemas/User'
+        meta:
+          type: object
+          additionalProperties:
+            type: number
+        extra:
+          type: object
+        sub:
+          type: object
+          properties:
+            note: {type: string}
+        anyThing:
+          anyOf:
+            - type: string
+            - type: "null"
+        either:
+          oneOf: [{type: string}, {type: integer}]
+    NewTodo:
+      type: object
+      properties:
+        title: {type: string}
+    User:
+      type: object
+      properties:
+        name: {type: string}
+        friends:
+          type: array
+          items: {$ref: '#/components/schemas/User'}
+    Status:
+      type: string
+      enum: [Open, Closed]
+    lower_status:
+      type: string
+      enum: [open, closed]
+    Ids:
+      type: array
+      items: {type: integer}
+    Empty:
+      type: object
+    String:
+      type: string
+    Wrapped:
+      allOf:
+        - $ref: '#/components/schemas/User'
+    Price:
+      type: number
+      format: 'double'
+"##,
+    );
+    write(dir, "bind/openapi/src/main.dovy", "import openapi \"../api/shop.yaml\" as shop\nfun main() {}\n");
+    write(dir, "bind/openapijson/dovy.toml", &manifest("oajson", ""));
+    write(
+        dir,
+        "bind/openapijson/api.json",
+        r##"{"openapi": "3.1.0", "info": {"title": "Té 😀", "version": "1"},
+  "paths": {"/todos/{todo_id}": {"get": {"operationId": "findTodo",
+    "parameters": [{"name": "todo_id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+    "responses": {"200": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/Todo"}}}}, "404": {"description": "none"}}}}},
+  "components": {"schemas": {"Todo": {"type": "object", "required": ["id"], "properties": {"id": {"type": "integer"}, "due_at": {"type": "string"}, "$weird": {"type": "string"}}}}}}
+"##,
+    );
+    write(dir, "bind/openapijson/src/main.dovy", "import openapi \"api.json\"\nfun main() {}\n");
+    write(dir, "bind/swagger/dovy.toml", &manifest("swagger", ""));
+    write(dir, "bind/swagger/api.yaml", "swagger: \"2.0\"\npaths: {}\n");
+    write(dir, "bind/swagger/src/main.dovy", "import openapi \"api.yaml\"\nfun main() {}\n");
+    write(dir, "bind/noopenapi/dovy.toml", &manifest("noopenapi", ""));
+    write(dir, "bind/noopenapi/src/main.dovy", "import openapi \"gone.yaml\"\nfun main() {}\n");
+    write(dir, "bind/badopenapi/dovy.toml", &manifest("badopenapi", ""));
+    write(dir, "bind/badopenapi/api.yaml", "openapi: 3.1.0\ninfo:\n  title: x\n   bad: 1\n");
+    write(dir, "bind/badopenapi/src/main.dovy", "import openapi \"api.yaml\"\nfun main() {}\n");
     [
         "scripts/tool.dovy",
         "scripts/plain.dovy",
@@ -365,6 +544,11 @@ enum Empty { EMPTY_NONE = 0; }
         "bind/proto",
         "bind/noproto",
         "bind/badproto",
+        "bind/openapi",
+        "bind/openapijson",
+        "bind/swagger",
+        "bind/noopenapi",
+        "bind/badopenapi",
     ]
     .iter()
     .map(|s| s.to_string())
