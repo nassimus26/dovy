@@ -26,9 +26,11 @@
 // profiles, `--explain`, and Windows outside a Visual Studio developer
 // prompt.
 
-import codegen.{buildObject, buildParts, buildQuick, dotFeatures, emitIr, emitPart, mixedFunctions, releaseParts, BuildOptions, SplitPart}
+import codegen.{buildObject, buildParts, buildQuick, bytesKey, cacheKey, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
 import driver.{loadUnit, unitLayout, BuildUnit}
 import fs
+import check.CheckReport
+import hir.Problem
 import lower.lowerUnitProgram
 import mir.{cover, hexOf, optimize, readMir, writeMir, Program, SourceFile, textOf}
 import os
@@ -223,7 +225,28 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
             }
         }
     }
-    let saved = savedUnit(request.prelude, unitLayout(unit), texts)
+    let triple = os.target()
+    let windows = WINDOWS
+    let runtime = runtimeLibrary(request, crypto, windows)?
+    // The build cache: a build whose inputs are those of the last build
+    // of the same output links that build's objects again, and nothing
+    // else is done.
+    let layoutText = unitLayout(unit)
+    let cache = if os.env("DOVY_KEEP_LLVM") != null then ObjectCache("") else openCache(if unit.outDir == "" then "" else fs.join(unit.outDir, "dovyc-cache"))
+    var fingerprint = ""
+    var stampPath = ""
+    if cache.on {
+        fingerprint = unitFingerprint(request, unit, tests, layoutText, runtime, libs, triple)
+        stampPath = cache.path(cacheKey(["output", absolutePath(request.output), "${request.release}"]) + ".stamp")
+        let again = linkedAgain(cache, stampPath, fingerprint, runtime, request.output, triple, libs)
+        if again {
+            // The warnings of the build that made the objects.
+            printErrorText(fs.readText("$stampPath.warnings.stamp").ok() ?? "")
+            times.mark("link (unchanged)")
+            return Ok(Unit)
+        }
+    }
+    let saved = savedUnit(request.prelude, layoutText, texts)
     if tests != null {
         // Test code sees every declaration of its project, each `test`
         // block is a function, and the program starts at the runner.
@@ -232,8 +255,38 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         saved.layout.testFiles[tests.runner] = true
     }
     // `DOVY_MIR_TEXT=1` goes through the MIR's text, as the tests compare it.
-    var program = lowerUnitProgram(saved.files, saved.layout, saved.displays, unit.name)
+    let report = CheckReport(not saved.layout.library)
+    var program = lowerUnitProgram(saved.files, saved.layout, saved.displays, unit.name, report)
     times.mark("lower")
+    // What checking found: the errors stop the build; the warnings of the
+    // program's own files are shown and the build goes on.
+    var sources: List<(String, String)> = []
+    var k = 0
+    while k < unit.files.count {
+        sources.add((if k < saved.displays.count then saved.displays[k] else unit.files[k].path, unit.files[k].text))
+        k += 1
+    }
+    if not report.errors.isEmpty {
+        let prelude = preludeText(request.prelude)
+        sources.add(("<prelude>", prelude))
+        let shown = if report.errors.count > SHOWN_ERRORS then report.errors.take(SHOWN_ERRORS) else report.errors
+        for e in shown {
+            printErrorText(shownProblem(sources, e, false))
+        }
+        if report.errors.count > SHOWN_ERRORS {
+            printError("... and ${report.errors.count - SHOWN_ERRORS} more")
+        }
+        let n = report.errors.count
+        return Err("could not compile `${unit.name}`: $n error${if n == 1 then "" else "s"}")
+    }
+    var warned = StringBuilder()
+    for w in report.warnings {
+        if w.file < unit.files.count and not unit.files[w.file].generated and not isLibrary(w.file, unit.files.count, unit.fileScope) and not unit.files[w.file].package.startsWith("std") {
+            warned.append(shownProblem(sources, w, true))
+        }
+    }
+    let warnings = warned.build()
+    printErrorText(warnings)
     // What lowering could not do (a program with errors, or a part of the
     // language not lowered yet) stops the build, as the compiler written
     // in Rust reports it, instead of failing when it runs.
@@ -270,17 +323,17 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         cover(program, tests.cover)
     }
     times.mark("optimize")
-    let triple = os.target()
-    let windows = WINDOWS
-    let runtime = runtimeLibrary(request, crypto, windows)?
     if not request.release {
         // Dev builds: the native code generator, and clang without
         // optimization on every core for what it leaves (which asks clang
         // for the processor's dot product instructions, when it is run).
-        let quick = buildQuick(program, triple, null, unit.name, os.cpuCount(), optimizedFunctions(unit, program))?
+        let quick = buildQuick(program, triple, null, unit.name, os.cpuCount(), optimizedFunctions(unit, program), cache)?
         times.mark("objects")
         let linked = link(quick.objects, runtime, request.output, triple, libs)
         times.mark("link")
+        if linked.isOk() {
+            remember(cache, stampPath, fingerprint, quick.objects, warnings)
+        }
         quick.remove()
         return linked
     }
@@ -295,7 +348,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
             index += 1
         }
         times.mark("LLVM IR")
-        let objects = buildParts(program, irs, triple, unit.name, null)?
+        let objects = buildParts(program, irs, triple, unit.name, null, cache)?
         times.mark("objects")
         var paths: List<String> = []
         index = 0
@@ -309,6 +362,9 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         }
         let linked = link(paths, runtime, request.output, triple, libs)
         times.mark("link")
+        if linked.isOk() {
+            remember(cache, stampPath, fingerprint, paths, warnings)
+        }
         if os.env("DOVY_KEEP_LLVM") == null {
             for path in paths {
                 let _ = fs.remove(path)
@@ -318,9 +374,18 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     }
     let ir = emitIr(program, triple, dot)?
     times.mark("LLVM IR")
-    var options = BuildOptions(unit.name)
-    options.release = true
-    let object = buildObject(program, ir, triple, options)?
+    let key = if cache.on then cacheKey(["whole", triple, ir]) else ""
+    let cached = cache.find(key)
+    var object = Bytes.empty()
+    if cached != null {
+        object = fs.readBytes(cached).ok() ?? Bytes.empty()
+    }
+    if object.count == 0 {
+        var options = BuildOptions(unit.name)
+        options.release = true
+        object = buildObject(program, ir, triple, options)?
+        cache.put(key, object)
+    }
     times.mark("object")
     let objectPath = request.output + (if windows then ".obj" else ".o")
     if fs.writeBytes(objectPath, object).ok() == null {
@@ -328,6 +393,9 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     }
     let linked = link([objectPath], runtime, request.output, triple, libs)
     times.mark("link")
+    if linked.isOk() {
+        remember(cache, stampPath, fingerprint, [objectPath], warnings)
+    }
     if os.env("DOVY_KEEP_LLVM") == null {
         let _ = fs.remove(objectPath)
     }
@@ -400,4 +468,168 @@ fun link(objects: List<String>, runtime: String, output: String, triple: String,
         return Err("linking failed\n  command: $program ${args.join(" ")}\n${out.stdout}${out.stderr}")
     }
     return Ok(Unit)
+}
+
+// What a build of `unit` is made from, as a key: this compiler, the
+// request, the target, the runtime library and the C libraries linked,
+// the prelude, the unit's layout (its packages, scopes, features and
+// embedded files) and every file's path and text. The environment
+// variables that change what is built are part of it.
+fun unitFingerprint(request: BuildRequest, unit: BuildUnit, tests: TestBuild?, layout: String, runtime: String, libs: List<String>, triple: String): String {
+    var parts: List<String> = ["dovyc build cache 1", triple, "${request.release}", request.prelude, runtime, "${fs.size(runtime).ok() ?? -1}", libs.join(" "), layout]
+    // This compiler: a build by another one is not reused.
+    let exe = os.executablePath() ?? ""
+    parts.add(if exe == "" then "" else bytesKey(fs.readBytes(exe).ok() ?? Bytes.empty()))
+    for name in ["DOVY_MIXED", "DOVY_NATIVE", "DOVY_MIR_TEXT", "DOVY_DIRECT_IR", "DOVY_UNITS", "DOVY_UNIT_MIN", "DOVY_LINKER", "DOVY_CLANG"] {
+        parts.add("$name=${os.env(name) ?? "-"}")
+    }
+    if tests != null {
+        parts.add("tests ${tests.runner} ${tests.cover}")
+    }
+    for name in ["prelude.dovy", "unicode.dovy", "seq.dovy"] {
+        parts.add(fs.readText(fs.join(request.prelude, name)).ok() ?? "")
+    }
+    for m in unit.migrationTexts {
+        parts.add(m)
+    }
+    for f in unit.files {
+        parts.add(f.path)
+        parts.add(f.text)
+    }
+    return cacheKey(parts)
+}
+
+// Link `output` again from the objects of its last build, when that
+// build's inputs had the fingerprint `fingerprint` and the cache still
+// holds them all.
+fun linkedAgain(cache: ObjectCache, stampPath: String, fingerprint: String, runtime: String, output: String, triple: String, libs: List<String>): Bool {
+    let stamp = fs.readText(stampPath).ok() ?? return false
+    let lines = stamp.split("\n")
+    if lines.count < 2 or lines[0] != fingerprint {
+        return false
+    }
+    var objects: List<String> = []
+    for entry in lines.drop(1) {
+        if entry == "" {
+            continue
+        }
+        let at = cache.path(entry)
+        if not fs.exists(at) {
+            return false
+        }
+        objects.add(at)
+    }
+    return link(objects, runtime, output, triple, libs).isOk()
+}
+
+// Keep the objects an output was linked from in the cache, with the
+// record of the build that made them, then keep the cache under its
+// limit.
+fun remember(cache: ObjectCache, stampPath: String, fingerprint: String, objects: List<String>, warnings: String) {
+    if not cache.on or stampPath == "" {
+        return
+    }
+    var entries: List<String> = []
+    for path in objects {
+        var at = path
+        if not path.startsWith(cache.dir) {
+            let bytes = fs.readBytes(path).ok() ?? return
+            at = cache.keep(bytesKey(bytes), path)
+            if not at.startsWith(cache.dir) {
+                return
+            }
+        }
+        entries.add(at.__slice(cache.dir.byteCount + 1, at.byteCount))
+    }
+    if fs.writeText("$stampPath.warnings.stamp", warnings).ok() == null or fs.writeText(stampPath, "$fingerprint\n${entries.join("\n")}\n").ok() == null {
+        return
+    }
+    // What every output's record names stays.
+    var kept: Set<String> = []
+    for name in fs.list(cache.dir).ok() ?? [] {
+        if name.endsWith(".stamp") {
+            for line in (fs.readText(cache.path(name)).ok() ?? "").split("\n").drop(1) {
+                kept.add(line)
+            }
+        }
+    }
+    prune(cache, kept, CACHE_LIMIT_BYTES)
+}
+
+// `path` from the root, as the working directory makes it.
+fun absolutePath(path: String): String {
+    if path.startsWith("/") or (path.byteCount > 1 and path.__byte(1) == 58) {
+        return path
+    }
+    return fs.join(os.currentDir() ?? ".", path)
+}
+
+// The most errors a build shows, as the compiler written in Rust.
+const SHOWN_ERRORS: Int = 200
+
+// `text` on standard error as it is, unless it is empty.
+fun printErrorText(text: String) {
+    if text != "" {
+        printError(if text.endsWith("\n") then text.__slice(0, text.byteCount - 1) else text)
+    }
+}
+
+// A problem shown as chapter 18.2 shows diagnostics, as diag.rs of the
+// compiler written in Rust renders them: the message, the place, and the
+// source line with the span marked. A problem without an end is marked
+// over the word it starts. (The rendering of diag.rs, help lines
+// included, is being ported in its own right; this one has no help.)
+fun shownProblem(sources: List<(String, String)>, p: Problem, warning: Bool): String {
+    let (path, text) = if p.file < sources.count then sources[p.file] else ("<unknown>", "")
+    let start = if p.start > text.byteCount then text.byteCount else p.start
+    var lineStart = start
+    while lineStart > 0 and text.__byte(lineStart - 1) != 10 {
+        lineStart -= 1
+    }
+    var lineEnd = start
+    while lineEnd < text.byteCount and text.__byte(lineEnd) != 10 {
+        lineEnd += 1
+    }
+    var line = 1
+    var i = 0
+    while i < lineStart {
+        if text.__byte(i) == 10 {
+            line += 1
+        }
+        i += 1
+    }
+    let col = text.__slice(lineStart, start).charCount() + 1
+    var end = if p.end > start then p.end else wordEnd(text, start)
+    if end > lineEnd {
+        end = lineEnd
+    }
+    var marks = text.__slice(start, end).charCount()
+    if marks < 1 {
+        marks = 1
+    }
+    let lineText = text.__slice(lineStart, lineEnd)
+    let gutter = " ".repeat("$line".byteCount)
+    let word = if warning then "warning" else "error"
+    return "$word: ${p.message}\n$gutter--> $path:$line:$col\n$gutter |\n$line | $lineText\n$gutter | ${" ".repeat(col - 1)}${"^".repeat(marks)}\n"
+}
+
+// The end of the word (letters, digits and `_`) at `start`, or of the
+// character there.
+fun wordEnd(text: String, start: Int): Int {
+    var end = start
+    while end < text.byteCount {
+        let b = text.__byte(end)
+        let word = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95 or b >= 128
+        if not word {
+            break
+        }
+        end += 1
+    }
+    if end == start and start < text.byteCount {
+        end = start + 1
+        while end < text.byteCount and text.__byte(end) >= 128 and text.__byte(end) < 192 {
+            end += 1
+        }
+    }
+    return end
 }

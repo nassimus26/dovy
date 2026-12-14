@@ -702,8 +702,8 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
                 Const.Int(v, t)       -> intConst(v, t)
                 Const.F32(bits)       -> V(floatConst(f64(__f32FromBits(unsignedOf(bits)))), "float")
                 Const.F64(bits)       -> V(floatBitsConst(unsignedOf(bits)), "double")
-                Const.Data(d)         -> V("@.d$d", "ptr")
-                Const.DataAt(d, off)  -> V("getelementptr (i8, ptr @.d$d, i64 $off)", "ptr")
+                Const.Data(d)         -> V(m.dataName(d), "ptr")
+                Const.DataAt(d, off)  -> V("getelementptr (i8, ptr ${m.dataName(d)}, i64 $off)", "ptr")
                 Const.VTable(v)       -> V(m.vtableName(v), "ptr")
                 Const.TypeInfo(t)     -> V(m.typeInfoName(t), "ptr")
                 Const.Global(g)       -> V(m.globalName(g), "ptr")
@@ -779,7 +779,15 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
     fun siteArgs(site: Int): String {
         let len = (m.program.data[site].byteCount - 1) / 2
         let fp = ins("call ptr @llvm.frameaddress.p0(i32 0)")
-        return "ptr @.d$site, i64 $len, ptr $fp, i32 $index"
+        // A quick part the build cache keeps reads the index from the
+        // table object, where the function is today.
+        var at = "$index"
+        if m.dataNames != null {
+            let name = "${INDEX_SYMBOL_PREFIX}${func.symbol}"
+            m.declare(name, "@$name = external hidden global i32")
+            at = ins("load i32, ptr @$name, align 4")
+        }
+        return "ptr ${m.dataName(site)}, i64 $len, ptr $fp, i32 $at"
     }
 
     fun trap(kind: TrapKind, site: Int) {

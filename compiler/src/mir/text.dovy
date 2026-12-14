@@ -538,17 +538,17 @@ fun showDbg(ty: DbgTy): String = match ty {
 
 pub fun showPlace(p: Place): String = "${if p.deref then "d" else "l"}${p.local}.${p.offset}.${showTy(p.ty)}"
 
-pub fun showOperand(o: Operand): String = match o {
+pub fun showOperand(o: Operand, names: KeyNames? = null): String = match o {
     Operand.Copy(p) -> "=${showPlace(p)}"
     Operand.Addr(p) -> "&${showPlace(p)}"
     Operand.Const(c) -> match c {
         Const.Int(v, t) -> "int.$v.${showTy(t)}"
         Const.F32(bits) -> "f32.$bits"
         Const.F64(bits) -> "f64.$bits"
-        Const.Data(d) -> "data.$d"
-        Const.DataAt(d, at) -> "dataat.$d.$at"
+        Const.Data(d) -> "data.${dataName(d, names)}"
+        Const.DataAt(d, at) -> "dataat.${dataName(d, names)}.$at"
         Const.VTable(v) -> "vtable.$v"
-        Const.FuncAddr(f) -> "func.$f"
+        Const.FuncAddr(f) -> "func.${funcName(f, names)}"
         Const.ForeignAddr(f) -> "foreign.$f"
         Const.TypeInfo(t) -> "typeinfo.$t"
         Const.Global(g) -> "global.$g"
@@ -576,19 +576,19 @@ fun writeField(out: StringBuilder, f: LayoutField) {
     out.append("field ${f.name} ${f.offset} ${showDbg(f.ty)}\n")
 }
 
-fun showRvalue(rv: Rvalue): String = match rv {
-    Rvalue.Use(a) -> "use ${showOperand(a)}"
-    Rvalue.Bin(op, n, a, b, site) -> "bin ${op.name} ${showNum(n)} ${showOperand(a)} ${showOperand(b)} $site"
-    Rvalue.Un(op, n, a, site) -> "un ${op.name} ${showNum(n)} ${showOperand(a)} $site"
-    Rvalue.Offset(a, b, k) -> "offset ${showOperand(a)} ${showOperand(b)} $k"
-    Rvalue.Splat(a) -> "splat ${showOperand(a)}"
-    Rvalue.Fma(n, a, b, c) -> "fma ${showNum(n)} ${showOperand(a)} ${showOperand(b)} ${showOperand(c)}"
-    Rvalue.Cast(from, to, v, site) -> "cast ${showNum(from)} ${showNum(to)} ${showOperand(v)} $site"
+fun showRvalue(rv: Rvalue, names: KeyNames?): String = match rv {
+    Rvalue.Use(a) -> "use ${showOperand(a, names)}"
+    Rvalue.Bin(op, n, a, b, site) -> "bin ${op.name} ${showNum(n)} ${showOperand(a, names)} ${showOperand(b, names)} ${dataName(site, names)}"
+    Rvalue.Un(op, n, a, site) -> "un ${op.name} ${showNum(n)} ${showOperand(a, names)} ${dataName(site, names)}"
+    Rvalue.Offset(a, b, k) -> "offset ${showOperand(a, names)} ${showOperand(b, names)} $k"
+    Rvalue.Splat(a) -> "splat ${showOperand(a, names)}"
+    Rvalue.Fma(n, a, b, c) -> "fma ${showNum(n)} ${showOperand(a, names)} ${showOperand(b, names)} ${showOperand(c, names)}"
+    Rvalue.Cast(from, to, v, site) -> "cast ${showNum(from)} ${showNum(to)} ${showOperand(v, names)} ${dataName(site, names)}"
 }
 
-fun writeStmt(out: StringBuilder, kind: Stmt) {
+fun writeStmt(out: StringBuilder, kind: Stmt, names: KeyNames?) {
     match kind {
-        Stmt.Assign(dst, rv) -> out.append("assign ${showPlace(dst)} ${showRvalue(rv)}\n")
+        Stmt.Assign(dst, rv) -> out.append("assign ${showPlace(dst)} ${showRvalue(rv, names)}\n")
         Stmt.Copy(dst, src) -> out.append("copy ${showPlace(dst)} ${showPlace(src)}\n")
         Stmt.Call(dest, callee, args) -> {
             out.append("call ")
@@ -599,7 +599,7 @@ fun writeStmt(out: StringBuilder, kind: Stmt) {
                 out.append("-")
             }
             out.append(match callee {
-                Callee.Func(f) -> " func $f"
+                Callee.Func(f) -> " func ${funcName(f, names)}"
                 Callee.Runtime(symbol) -> " rt $symbol"
                 Callee.Indirect(p) -> " ind ${showPlace(p)}"
                 Callee.IndirectC(p) -> " indc ${showPlace(p)}"
@@ -608,14 +608,14 @@ fun writeStmt(out: StringBuilder, kind: Stmt) {
             })
             for a in args {
                 out.append(" ")
-                out.append(showOperand(a))
+                out.append(showOperand(a, names))
             }
             out.append("\n")
         }
     }
 }
 
-fun writeFunction(out: StringBuilder, f: Function) {
+fun writeFunction(out: StringBuilder, f: Function, names: KeyNames? = null) {
     let abi = if f.abi == Abi.C then "c" else "dovy"
     let inline = match f.inline {
         Inline.Default -> "default"
@@ -676,14 +676,14 @@ fun writeFunction(out: StringBuilder, f: Function) {
         out.append("block ${showOptional(b.unwind)} ${showLoc(b.termLoc)}\n")
         for s in b.stmts {
             out.append("s ${showOptional(s.unwind)} ${showLoc(s.loc)} ")
-            writeStmt(out, s.kind)
+            writeStmt(out, s.kind, names)
         }
         out.append(match b.term {
             Terminator.Goto(t) -> "term goto $t\n"
-            Terminator.Branch(cond, yes, no) -> "term branch ${showOperand(cond)} $yes $no\n"
+            Terminator.Branch(cond, yes, no) -> "term branch ${showOperand(cond, names)} $yes $no\n"
             Terminator.Return -> "term return\n"
-            Terminator.Fail(message, site) -> "term fail ${showOperand(message)} $site\n"
-            Terminator.Trap(kind, site) -> "term trap ${kind.name} $site\n"
+            Terminator.Fail(message, site) -> "term fail ${showOperand(message, names)} ${dataName(site, names)}\n"
+            Terminator.Trap(kind, site) -> "term trap ${kind.name} ${dataName(site, names)}\n"
             Terminator.Unreachable -> "term unreachable\n"
         })
     }
@@ -794,6 +794,189 @@ pub fun writeMir(program: Program): String {
     }
     for f in program.functions {
         writeFunction(out, f)
+    }
+    return out.build()
+}
+
+// How the build cache's keys name constants and functions: constants by
+// their order of use in the function (their contents follow its text),
+// functions by symbol and signature, so that a key does not change when
+// the program's other constants or functions are renumbered.
+pub class KeyNames(pub funcs: List<String>) {
+    pub var data: Map<Int, Int> = [:]
+}
+
+fun dataName(d: Int, names: KeyNames?): String {
+    if names == null {
+        return "$d"
+    }
+    return "#${names.data[d] ?? -1}"
+}
+
+fun funcName(f: Int, names: KeyNames?): String {
+    if names == null {
+        return "$f"
+    }
+    return if f >= 0 and f < names.funcs.count then names.funcs[f] else "$f"
+}
+
+// Each function's name in the build cache's keys: its symbol and
+// signature.
+pub fun keyFunctionNames(program: Program): List<String> {
+    var out: List<String> = []
+    for f in program.functions {
+        var s = StringBuilder()
+        s.append("<${f.symbol} ${f.abi.name} ${f.inline.name} ${showFlag(f.optimize)} ${showFlag(f.hot)} ${showFlag(f.dotAccumulate)} ")
+        let r = f.ret
+        s.append(if r != null then showTy(r) else "-")
+        for p in f.params {
+            s.append(" ")
+            s.append(if p < f.locals.count then showTy(f.locals[p]) else "?")
+        }
+        s.append(">")
+        out.add(s.build())
+    }
+    return out
+}
+
+// What the code of `f` is made from, as text, for the build cache: its
+// MIR text, with constants and functions named as `funcs` and the order
+// of use say, then the contents of the constants it uses.
+pub fun functionKeyText(program: Program, f: Function, funcs: List<String>): String {
+    var used: List<Int> = []
+    for b in f.blocks {
+        for s in b.stmts {
+            match s.kind {
+                Stmt.Assign(_, rv) -> rvalueData(rv, &used)
+                Stmt.Copy(_, _) -> {}
+                Stmt.Call(_, _, args) -> {
+                    for a in args {
+                        operandData(a, &used)
+                    }
+                }
+            }
+        }
+        match b.term {
+            Terminator.Branch(cond, _, _) -> operandData(cond, &used)
+            Terminator.Fail(message, site) -> {
+                operandData(message, &used)
+                used.add(site)
+            }
+            Terminator.Trap(_, site) -> used.add(site)
+            else -> {}
+        }
+    }
+    var names = KeyNames(funcs)
+    var contents: List<String> = []
+    for d in used {
+        if names.data[d] == null {
+            names.data[d] = contents.count
+            contents.add(if d >= 0 and d < program.data.count then program.data[d] else "-")
+        }
+    }
+    var out = StringBuilder()
+    writeFunction(out, f, names)
+    for c in contents {
+        out.append("data $c\n")
+    }
+    return out.build()
+}
+
+fun rvalueData(rv: Rvalue, used: inout List<Int>) {
+    match rv {
+        Rvalue.Use(a) -> operandData(a, &used)
+        Rvalue.Bin(_, _, a, b, site) -> {
+            operandData(a, &used)
+            operandData(b, &used)
+            used.add(site)
+        }
+        Rvalue.Un(_, _, a, site) -> {
+            operandData(a, &used)
+            used.add(site)
+        }
+        Rvalue.Offset(a, b, _) -> {
+            operandData(a, &used)
+            operandData(b, &used)
+        }
+        Rvalue.Splat(a) -> operandData(a, &used)
+        Rvalue.Fma(_, a, b, c) -> {
+            operandData(a, &used)
+            operandData(b, &used)
+            operandData(c, &used)
+        }
+        Rvalue.Cast(_, _, a, site) -> {
+            operandData(a, &used)
+            used.add(site)
+        }
+    }
+}
+
+fun operandData(o: Operand, used: inout List<Int>) {
+    match o {
+        Operand.Const(c) -> match c {
+            Const.Data(d) -> used.add(d)
+            Const.DataAt(d, _) -> used.add(d)
+            else -> {}
+        }
+        else -> {}
+    }
+}
+
+// The program without its constants and functions, for the build cache:
+// what the code of any one function may depend on besides its own MIR and
+// the names `funcs` gives the functions it uses (the layouts, the method
+// tables, type information and C declarations, with functions named by
+// `funcs`).
+pub fun programSkeleton(program: Program, funcs: List<String>): String {
+    var out = StringBuilder()
+    let entry = program.entry
+    out.append("ptr ${program.ptrBytes}\nglobals ${program.globals}\nentry ${if entry != null then funcs[entry] else "-"}\n")
+    for f in program.files {
+        out.append("file ${f.display} ${f.path}\n")
+    }
+    for l in program.layouts {
+        out.append("layout ${l.name} ${l.size} ${l.align} ${showFlag(l.isClass)}\n")
+        for f in l.fields {
+            writeField(out, f)
+        }
+        for v in l.variants {
+            out.append("variant ${v.name}\n")
+            for f in v.fields {
+                writeField(out, f)
+            }
+        }
+        for r in l.refs {
+            out.append("ref ${showSlot(r)}\n")
+        }
+    }
+    for v in program.vtables {
+        out.append("vtable ${v.typeId} ${v.objOffset} ${v.dynKey}")
+        for f in v.funcs {
+            out.append(" ${funcs[f]}")
+        }
+        out.append("\n")
+    }
+    let named = { f: Int? -> if f != null then funcs[f] else "-" }
+    for t in program.typeInfos {
+        out.append("typeinfo ${t.name} ${named(t.drop)} ${named(t.trace)} ${showFlag(t.cyclic)} ${showFlag(t.shallow)} ${named(t.close)} ${showOptional(t.parent)}")
+        for m in t.methods {
+            out.append(match m {
+                TableEntry.Func(f) -> " f${funcs[f]}"
+                TableEntry.VTable(v) -> " v$v"
+            })
+        }
+        out.append("\n")
+    }
+    var tables = Program(program.ptrBytes)
+    tables.tags = program.tags
+    tables.foreigns = program.foreigns
+    tables.cStructs = program.cStructs
+    tables.cEnums = program.cEnums
+    tables.prototypes = program.prototypes
+    tables.cStructDecls = program.cStructDecls
+    out.append(writeMir(tables))
+    for e in program.exports {
+        out.append("export ${funcs[e.func]} ${e.retSigned}\n")
     }
     return out.build()
 }

@@ -6,7 +6,7 @@
 // (whether a callee is closed, which function a trait member is for a
 // type).
 
-import check.{Checker, Body, Expr, afterBodies, remoteDispatch}
+import check.{Checker, Body, CheckReport, Expr, afterBodies, remoteDispatch, reportCheck}
 import check.{E_LOCAL, E_CALL, E_CALL_VALUE, E_CCALLBACK, E_BLOCK, E_RETURN, E_LAMBDA, E_WHILE, E_FOR_EACH, E_FOR_RANGE, E_LIT}
 import check.{S_LET, S_USE, S_ASSIGN, S_COMPOUND, L_INT, B_ADD}
 import check.children
@@ -795,11 +795,13 @@ fun textsOf(files: List<Tree>): List<String> {
 pub fun lowerUnit(files: List<Tree>, layout: Layout, displays: List<String>, name: String): String = writeMir(lowerUnitProgram(files, layout, displays, name))
 
 // The MIR of a unit, without going through its text (`dovyc build`).
-pub fun lowerUnitProgram(files: List<Tree>, layout: Layout, displays: List<String>, name: String): Program {
+// With `report`, what checking found goes there, and a program with an
+// error is not lowered (an empty program comes back).
+pub fun lowerUnitProgram(files: List<Tree>, layout: Layout, displays: List<String>, name: String, report: CheckReport? = null): Program {
     let start = __monotonicNanos()
     let cx = collectedProject(files, layout)
     lap("collect", start)
-    return lowerCollected(textsOf(files), cx, displays, name)
+    return lowerCollected(textsOf(files), cx, displays, name, report)
 }
 
 // With `DOVY_TIMINGS`, how long a step of lowering took since `start`.
@@ -809,7 +811,7 @@ fun lap(step: String, start: Int) {
     }
 }
 
-fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name: String): Program {
+fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name: String, report: CheckReport? = null): Program {
     var t = __monotonicNanos()
     let ck = Checker(cx)
     ck.start()
@@ -830,7 +832,13 @@ fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name
     // Constants and `comptime` blocks are computed when nothing is wrong
     // so far, as in the compiler written in Rust.
     var computed = false
-    if cx.program.problems.count == 0 and ck.errors.count == 0 {
+    if report != null {
+        computed = reportCheck(ck, report)
+        if not computed {
+            lap("comptime", t)
+            return Program(8)
+        }
+    } else if cx.program.problems.count == 0 and ck.errors.count == 0 {
         computed = afterBodies(ck, 0, false).count == 0
     }
     lap("comptime", t)
