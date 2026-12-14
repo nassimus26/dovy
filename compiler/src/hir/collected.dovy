@@ -1174,6 +1174,8 @@ pub class Collected(c: Collector) {
 
     // Whether the project is a library, which has no `fun main`.
     pub get library: Bool = c.layout.library
+    // Whether the build enables the feature `name` (chapter 12.7).
+    pub fun featureEnabled(name: String): Bool = c.layout.features.contains(name)
 
     // Whether the built-in annotation `name` is written on the function `f`.
     pub fun funcHas(f: Int, name: String): Bool = c.hasBuiltin(ON_FUNC, f, 0, name)

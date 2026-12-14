@@ -45,6 +45,9 @@ pub class Layout {
     // The project's `migrations/`, in the order they apply (chapter
     // 24.6): repositories are checked against the schema they build.
     pub var migrations: List<Migration> = []
+    // The features the build enables (chapter 12.7), which compile-time
+    // code reads with `Feature.enabled(name)`.
+    pub var features: List<String> = []
 }
 
 internal class Packages {
