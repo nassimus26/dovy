@@ -2405,7 +2405,7 @@ impl<'a> BodyCk<'a> {
                 return self.index_compound(node, &lhs, &rhs, &op);
             }
             if token(&lhs, QUESTION_BRACK).is_some() {
-                self.not_yet(lhs.text_range(), "`?[`");
+                self.optional_target(&lhs);
                 return None;
             }
             let mut kids = lhs.children();
@@ -2553,7 +2553,7 @@ impl<'a> BodyCk<'a> {
             return None;
         };
         if token(lhs, QUESTION_BRACK).is_some() {
-            self.not_yet(lhs.text_range(), "`?[`");
+            self.optional_target(lhs);
             return None;
         }
         let base = lhs.children().next()?;
@@ -3330,8 +3330,7 @@ impl<'a> BodyCk<'a> {
     fn index(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
         let range = node.text_range();
         if token(node, QUESTION_BRACK).is_some() {
-            self.not_yet(range, "`?[`");
-            return self.error_expr(range);
+            return self.optional_index(node);
         }
         let mut kids = node.children();
         let Some(base) = kids.next() else { return self.error_expr(range) };
@@ -3442,21 +3441,86 @@ impl<'a> BodyCk<'a> {
     }
 
     /// `get` or `set` for an index expression on `recv`.
-    fn index_call(&mut self, recv: ExprId, name: &str, args: &[ast::Arg], range: TextRange, expect: Expect) -> ExprId {
+    /// `a?[i]` (7.7): element `i`, or null when `a` is null, `i` is out
+    /// of range or the key is absent. `a.getOrNull(i)` where the type has
+    /// it (`Indexed`), else `a.get(i)` where that already may be null
+    /// (`Keyed`); on a nullable `a`, on the value inside, like `?.`.
+    fn optional_index(&mut self, node: &SyntaxNode) -> ExprId {
+        let range = node.text_range();
+        let mut kids = node.children();
+        let Some(base) = kids.next() else { return self.error_expr(range) };
+        let args: Vec<ast::Arg> = kids.filter_map(ast::Arg::cast).collect();
+        let recv = self.expr(&base, Expect::Infer);
+        if let [arg] = args.as_slice()
+            && let Some(bounds) = arg.expr().filter(|e| e.kind() == RANGE_EXPR)
+        {
+            self.error_help(
+                bounds.text_range(),
+                "`?[` reads one element, not a slice",
+                "slice with `[a..<b]`, whose bounds must be in range",
+            );
+            return self.error_expr(range);
+        }
+        let bt = self.ty(recv);
+        if bt == Ty::Error {
+            return self.error_expr(range);
+        }
+        if self.cx.hir.inner(bt).is_some() {
+            return self.safe_access(recv, range, |s, r| s.optional_element(r, &args, range));
+        }
+        self.optional_element(recv, &args, range)
+    }
+
+    /// `recv?[args]` on a `recv` that is not null.
+    fn optional_element(&mut self, recv: ExprId, args: &[ast::Arg], range: TextRange) -> ExprId {
         let t = self.ty(recv);
+        if self.has_index_method(t, "getOrNull") {
+            return self.method_of(recv, "getOrNull", range, args, range, Expect::Infer);
+        }
+        if !self.has_index_method(t, "get") {
+            return self.index_call(recv, "get", args, range, Expect::Infer);
+        }
+        let e = self.method_of(recv, "get", range, args, range, Expect::Infer);
+        let et = self.ty(e);
+        if et == Ty::Error || self.cx.hir.inner(et).is_some() {
+            return e;
+        }
+        let shown = self.show(t);
+        self.error_help(
+            range,
+            format!("{} has no `getOrNull`, and its `get` never gives null, so `?[` cannot read it", a(&shown)),
+            "use `[ ]`, or give the type a `getOrNull` that gives null for a missing element",
+        );
+        self.error_expr(range)
+    }
+
+    /// `a?[i] = v` and `a?[i] += v`: there may be no element to change.
+    fn optional_target(&mut self, lhs: &SyntaxNode) {
+        self.error_help(
+            lhs.text_range(),
+            "`?[` reads an element that may be missing, so it cannot be assigned to",
+            "check that the element is there first, then assign with `[ ]`",
+        );
+    }
+
+    /// Whether a `t` has the method `name`, itself or through the trait
+    /// of a type parameter or trait type (`Indexed`, `Keyed`).
+    fn has_index_method(&mut self, t: Ty, name: &str) -> bool {
         let has = self
             .cx
             .hir
             .adt_of(t)
             .is_some_and(|(a, _)| matches!(self.cx.members[a.0 as usize].get(name), Some(Member::Method(_))));
-        // A type parameter or trait type whose trait has it (`Indexed`, `Keyed`).
-        let has = has
-            || match t {
-                Ty::Param(p) => self.bound_member(p, name).is_some(),
-                Ty::Dyn(_) => self.dyn_member(t, name).is_some(),
-                _ => false,
-            };
-        if has {
+        has || match t {
+            Ty::Param(p) => self.bound_member(p, name).is_some(),
+            Ty::Dyn(_) => self.dyn_member(t, name).is_some(),
+            _ => false,
+        }
+    }
+
+    fn index_call(&mut self, recv: ExprId, name: &str, args: &[ast::Arg], range: TextRange, expect: Expect) -> ExprId {
+        let t = self.ty(recv);
+        if self.has_index_method(t, name) {
             return self.method_of(recv, name, range, args, range, expect);
         }
         if t != Ty::Error {

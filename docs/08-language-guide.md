@@ -169,7 +169,20 @@ Err(BadPort(text=http))
 80
 ```
 
-A bug, such as an index out of range, is not an error to handle: it is a *failure*, which stops the program with a stack trace. `catchFailure` catches one at a boundary, such as a request handler.
+A bug, such as an index out of range, is not an error to handle: it is a *failure*, which stops the program with a stack trace. `catchFailure` catches one at a boundary, such as a request handler. When an index may be out of range on purpose, `?[` reads the element as a `T?` instead:
+
+```kotlin dovy
+fun main() {
+    let args = ["build"]
+    print(args?[0] ?? "help")
+    print(args?[1] ?? "no target")
+}
+```
+
+```text
+build
+no target
+```
 
 ## Traits and generics
 

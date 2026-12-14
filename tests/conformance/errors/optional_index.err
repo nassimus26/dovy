@@ -1,0 +1,34 @@
+error: `?[` reads an element that may be missing, so it cannot be assigned to
+  --> optional_index.dovy:13:5
+   |
+13 |     xs?[0] = 4
+   |     ^^^^^^
+   |
+help: check that the element is there first, then assign with `[ ]`
+error: `?[` reads an element that may be missing, so it cannot be assigned to
+  --> optional_index.dovy:14:5
+   |
+14 |     xs?[0] += 4
+   |     ^^^^^^
+   |
+help: check that the element is there first, then assign with `[ ]`
+error: a `Grid` has no `getOrNull`, and its `get` never gives null, so `?[` cannot read it
+  --> optional_index.dovy:15:11
+   |
+15 |     print(Grid([1])?[0])
+   |           ^^^^^^^^^^^^^
+   |
+help: use `[ ]`, or give the type a `getOrNull` that gives null for a missing element
+error: an `Int` cannot be read by index
+  --> optional_index.dovy:16:11
+   |
+16 |     print(5?[0])
+   |           ^^^^^
+error: `?[` reads one element, not a slice
+  --> optional_index.dovy:17:15
+   |
+17 |     print(xs?[0..<1])
+   |               ^^^^^
+   |
+help: slice with `[a..<b]`, whose bounds must be in range
+error: could not compile `optional_index`: 5 errors
