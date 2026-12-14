@@ -18,3 +18,5 @@ __pycache__/
 /sessions/
 last-session.jsonl
 *.jsonl
+# Old video versions: kept locally, not published.
+/videos/archive/
