@@ -152,7 +152,7 @@ fun incrementalCheck(preludeDir: String, paths: List<String>): Int {
         }
         if paths.count > 1 {
             let st = session.stats
-            print("version ${n + 1}: reused ${st.reused} checked ${st.checked}${if st.itemsChanged then ", declarations changed" else if st.signaturesChanged > 0 then ", ${st.signaturesChanged} signatures changed" else ""}")
+            print("version ${n + 1}: reused ${st.reused} checked ${st.checked}${if st.itemsChanged then ", items changed" else if st.declarationsChanged > 0 then ", ${st.declarationsChanged} declarations changed" else if st.signaturesChanged > 0 then ", ${st.signaturesChanged} signatures changed" else ""}")
         }
         n += 1
     }
