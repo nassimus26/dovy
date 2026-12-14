@@ -6,14 +6,18 @@ Bindings to C, C++, Python and Rust are a **Locked** requirement. The designs be
 
 ## 15.1 Overview
 
-| Target | Approach | Phase |
-|---|---|---|
-| C | Read the header and generate bindings at compile time | 1 |
-| Python | Embedded CPython, in both directions | 2 |
-| Rust | A generated bridge crate over the C ABI | 4 |
-| Java | An embedded JVM through JNI | 3 |
-| C++ | A binding generator for a practical subset | 5, in 1.0 ([Q9](decisions.md#q9)) |
-| JavaScript | Through the WebAssembly targets | 4, with `wasm32-web` |
+Using a library of another language takes one command and one import, the same way for every language: `dovy add` writes the dependency into `dovy.toml`, resolves it from the place its own community publishes it, pins it in `dovy.lock`, builds or installs it, and makes its typed bindings; `import` then gives the library to the program with types the compiler checks and the editor completes. Nobody writes glue code, a C layer, a build script or a stub file by hand, and nobody installs a package manager or a toolchain ([12.11](12-modules-and-packages.md#1211-foreign-dependencies)).
+
+| Target | Adding a library | Using it | Approach | Phase |
+|---|---|---|---|---|
+| C | `dovy add --c sqlite3` | `import c "sqlite3.h"` | Read the header and generate bindings at compile time | 1 |
+| Python | `dovy add --python pandas` | `import py "pandas"` | Embedded CPython, in both directions; typed from first-party bindings, the package's own types, typeshed or generated stubs | 2; one-step flow in 9 |
+| Rust | `dovy add --rust serde_json` | `import rust "serde_json"` | Cargo builds the crate; its public API is read from rustdoc and a bridge is generated for exactly the items used | 9 |
+| Java | `dovy add --java org.apache.pdfbox:pdfbox:3.0.3` | `import java "org.apache.pdfbox.pdmodel"` | An embedded JVM through JNI | 8 |
+| C++ | `dovy add --c fmt` | `import cpp "fmt/core.h"` | A binding generator for a practical subset | 11, in 1.0 ([Q9](decisions.md#q9)) |
+| JavaScript | `dovy add --js chart.js` | `import js "chart.js"` | Through the WebAssembly targets | 9, with `wasm32-web` |
+
+**Native first.** Where Dovy has its own rewrite of a library, written in Dovy (the deep-learning stack instead of PyTorch, `learn` instead of scikit-learn, the database drivers instead of psycopg, `regex` instead of Rust's `regex`), adding or importing the foreign library gives the native one, and the foreign one is installed only for what the native one does not cover ([15.10](#1510-native-dovy-libraries-first)).
 
 ## 15.2 C
 
@@ -101,6 +105,33 @@ let r = requests.get("https://example.com/api", timeout = 5)?
 let data: dyn = r.json()
 let total = np.sum(np.array(data["values"])) as f64
 ```
+
+### Adding a package in one step
+
+```
+$ dovy add --python pandas
+  python   3.13.1 (pinned; none was set)
+  resolve  pandas 2.2.3, numpy 2.1.3, python-dateutil 2.9.0, pytz 2024.2, tzdata 2024.2, six 1.16.0
+  install  target/python/3.13 (6 wheels, from the shared cache)
+  types    pandas: first-party binding python.pandas; numpy: python.numpy; others: their own types
+  use      import py "pandas" as pd
+```
+
+- `dovy add --python <name>` (also `dovy add py:<name>`), with a requirement (`pandas@2.2`, `"pandas>=2.2,<3"`), extras (`--extras sql,excel`), an `--index` or a Git URL, does everything at once: writes the `[python-dependencies]` entry, pins an interpreter in `[python]` when there is none (the newest Python the bridge supports), resolves the whole graph for every target the project builds for, writes `dovy.lock`, installs the project's environment and makes the package's typed bindings. `dovy remove --python <name>` undoes it, dropping the packages nothing else needs. Writing the entry into `dovy.toml` by hand and running `dovy build` does the same.
+- **The installer is uv**, which `dovy` fetches as a pinned tool into its cache like vcpkg ([12.11](12-modules-and-packages.md#1211-foreign-dependencies)): it resolves for each target's platform tags and markers, installs from a content-addressed cache shared by every project on the machine (a wheel is downloaded once and linked into each environment), and installs from the lock with its hashes. `[python] installer = "pip"` uses the interpreter's own pip instead, with the same lock.
+- **Isolated environments.** Each project has its own environment per interpreter and target, under `target/python/`, never the system's Python, the user's site-packages or an activated virtual environment, and `PYTHONPATH` and `PYTHONHOME` from the shell are ignored when the program starts. Two projects on one machine can pin different versions of the same package. `dovy python` runs the project's interpreter in its environment, for a REPL or a script, and `dovy python -m pip list` shows what is installed.
+
+### Typed imports
+
+`import py` gives typed bindings whenever any source of types exists, and the compiler takes the first that does:
+
+1. **A native Dovy library** that replaces the package ([15.10](#1510-native-dovy-libraries-first)).
+2. **A first-party typed binding**, a package under `python.` (`python.numpy`, `python.pandas`, ...), which `import py "pandas"` selects by itself: the program writes the Python name and gets the binding's types.
+3. **The package's own types**: its `.pyi` stubs, or the annotations of its `.py` sources when it ships `py.typed`, read without running it.
+4. **Typeshed**: the `types-<name>` package, which `dovy add` adds and locks by itself when it exists.
+5. **Generated stubs**: `dovy add` imports the package once in the build sandbox (no network, writes only to its own directory) and writes stubs from what it finds: signatures, the types of defaults, docstrings in the NumPy, Google and Sphinx styles, and the types of compiled functions from their `__text_signature__`. They are kept in `target/python/stubs/`, hashed in `dovy.lock`, and made again only when the package's version changes. `generate-stubs = false` on the dependency turns this off.
+
+Whatever none of them types stays `dyn`, as 15.3 describes. `dovy check --python-types` lists each name the program uses through `dyn`, with where the type would come from, and a stub written in the project's `stubs/` directory always wins.
 
 ### Calling Python
 
@@ -191,13 +222,80 @@ Calls into Python run on a dedicated thread holding the interpreter lock, so the
   - The fiber inside moves to the runtime's dedicated thread, a carrier outside the pool that never steals, is never stolen from and is never preempted, and takes the interpreter lock there with `PyGILState_Ensure`. It moves back to its carrier when it leaves, so a long Python call holds that thread and the pool keeps running the other fibers. A fiber that cannot move (a thread's own, such as `main`'s, or one inside a call from C) works where it is, pinned.
   - On a free-threaded build (3.13t and later), found when Python starts with `sys._is_gil_enabled()`, fibers skip the lock and call Python in parallel, each pinned to its own carrier while it holds a thread state. `python.freeThreaded()` says which.
 - Not yet:
+  - the one-step flow of *Adding a package in one step*: `dovy add --python`, uv as the installer, `dovy python`, and the interpreter pinned by `dovy add`;
+  - typed imports from a first-party `python.` binding selected by `import py` itself, from the annotations of `py.typed` sources, from typeshed added by `dovy add`, and from generated stubs;
   - writable views for `inout`, buffers from Python taken over without a copy, and DLPack;
   - generic classes and protocols from stubs;
   - extension modules for another target on Windows or musl (a Windows module is linked by the MSVC tools on Windows; musl builds of CPython are static and load no modules).
 
 ## 15.4 Rust
 
-Rust has no stable ABI, so Dovy does not link Rust code directly. `dovy bind rust <crate>` generates a small bridge crate that exposes the selected Rust API over the C ABI, and a Dovy package that wraps it safely. Ownership maps naturally: an owned Rust value becomes a `Closeable` Dovy class; `&T` and `&mut T` exist only for the duration of a call.
+A Rust crate is used like a Dovy package: added by name, imported, and called with its own types, safely, with no C layer written by anyone.
+
+```
+$ dovy add --rust serde_json
+  rust     1.100.0 (pinned toolchain; none was set)
+  resolve  serde_json 1.0.133, serde 1.0.215, itoa 1.0.14, memchr 2.7.4, ryu 1.0.18
+  use      import rust "serde_json" as json
+```
+
+```kotlin dovy
+import rust "serde_json" as json
+import rust "tokenizers"
+
+@Derive(Json)
+value Order(id: Int, items: List<String>, total: f64)
+
+fun roundTrip(o: Order): Result<Order, RustError<json.Error>> {
+    let text = json.to_string(o)?
+    return json.from_str<Order>(text)
+}
+
+fun count(text: String): Result<Int, RustError<tokenizers.Error>> {
+    let tok = tokenizers.Tokenizer.from_pretrained("bert-base-uncased", null)?
+    let enc = tok.encode(text, true)?
+    return Ok(enc.get_ids().size)
+}
+```
+
+### Adding a crate
+
+- `dovy add --rust <crate>` (also `dovy add rust:<crate>`), with a requirement (`serde_json@1.0`), `--features a,b`, `--no-default-features`, or `--git`, `--tag`, `--branch`, `--rev` and `--path` for a crate outside crates.io, writes the `[rust-dependencies]` entry, pins a Rust toolchain in `[rust]` when there is none, resolves the crate graph with Cargo's own resolver, writes it into `dovy.lock`, and builds the bindings. `dovy remove --rust <crate>` undoes it.
+- **The toolchain is `dovy`'s.** `[rust] version` pins a Rust release, which `dovy` downloads into its cache with the standard library of every target the project builds for, and records in the lock file; nothing is installed with rustup and nothing outside the cache changes. `"system"` uses the installed `cargo` and `rustc` when their version is new enough.
+- **Cargo builds it.** `dovy` writes one bridge crate for the whole program in `target/rust/bridge`, which depends on every crate of `[rust-dependencies]` (of the project and of its Dovy dependencies), and runs Cargo on it with `--locked --offline` after fetching: one build, one copy of `std`, one copy of each shared crate, linked into the program as a static library, so the result is still one executable (F4). Build scripts and procedural macros run in the build sandbox of 12.11, with no network.
+
+### Generated bindings
+
+`import rust "crate"` binds the crate's root module, and `import rust "crate::path::module"` a module inside it. The compiler reads the crate's public API from rustdoc's JSON output for the locked version (the format is fixed by the pinned toolchain) and gives the program a Dovy package with the crate's types, functions, methods, traits and constants, which the checker, the editor and `dovy doc` see like any other package.
+
+- **Only what is used is bridged.** For each item the program uses, through the query graph of 21.3, the bridge crate gets one `extern "C"` function written by `dovy`, with generic items instantiated at the types the program uses them with. A crate with thousands of items costs only the ones called, and changing which are called rebuilds only the bridge crate, not the dependencies.
+- **Calls are direct and inlined.** The pinned toolchain's LLVM has the same major version as Dovy's release backend, so a release build optimizes across the boundary (cross-language LTO): a small Rust function is inlined into the Dovy code that calls it, and the bridge function disappears.
+- **Everything is reachable.** An item whose type cannot cross is still bound, as an opaque handle with its methods, never left out. `dovy bind rust <crate>` writes the generated package to disk, to read it or to publish a curated wrapper with its own documentation; using a crate never needs it.
+
+| Rust | Dovy |
+|---|---|
+| `i8` to `i128`, `u8` to `u128`, `f32`, `f64`, `bool`, `char` | The same types; `isize` and `usize` are `Int`, checked when a value does not fit |
+| `String`, `&str` | `String`; a `&str` argument borrows the Dovy string's UTF-8 bytes for the call, without a copy |
+| `Vec<T>`, `&[T]`, `&mut [T]` | `List<T>`; a slice is a read-only view for the call, and `&mut [T]` is an `inout` parameter, with the rules of 15.9 |
+| `[T; N]`, tuples | `Array<T, N>`, tuples |
+| `Option<T>` | `T?` |
+| `Result<T, E>` | `Result<T, RustError<E>>`, where `RustError<E>` holds the typed error `E` and its `Display` message; `?` works on it |
+| `HashMap`, `BTreeMap`, `HashSet`, `BTreeSet` | `Map`, `Set`, converted; a view without a copy when passed by reference |
+| A struct or enum that is `Copy` and whose fields cross | A `value` with its fields, or an enum with its payloads |
+| Any other struct or enum, `Box<T>` | A class owning the Rust value: the value is dropped when the last Dovy reference goes away, and a type with a `close`, `shutdown` or `flush` method is also `Closeable` |
+| `Arc<T>`, `Arc<Mutex<T>>`, a type that is `Send` and `Sync` | A `shared` class, usable from any fiber |
+| `impl Iterator<Item = T>` | `Seq<T>` |
+| `impl Fn(A) -> R`, `Box<dyn Fn(A) -> R>` | A Dovy closure `(A) -> R`, called back on the same fiber |
+| `async fn`, `impl Future<Output = T>` | A function returning `T` that parks the fiber while the future is pending, woken by a waker of Dovy's scheduler |
+| A trait | A Dovy trait: Rust types that implement it are bound with it, and a Dovy class may implement an object-safe Rust trait with `@Implements(rust "log::Log")`, passed as `Box<dyn Log>` |
+| `T: Serialize`, `T: DeserializeOwned` | Any Dovy type that derives a serialization format (24.2), through a serde implementation the bridge generates from its fields and their annotations |
+
+- **Safe by default.** A safe Rust function is a safe Dovy function: calling it needs no `unsafe`, because Rust's own checks hold on its side and the bridge keeps them on Dovy's. An `unsafe fn` needs `unsafe`.
+- **Borrows.** A reference that a method returns from its receiver (`fn name(&self) -> &str`) is copied when it is a value, and otherwise is a view that keeps its owner alive. The bridge keeps a borrow flag on each Rust object Dovy holds, as `RefCell` does: a call taking `&mut self` while a view of the object lives fails with a message naming both, instead of breaking Rust's aliasing rule.
+- **Threads.** A type that is not `Send` stays on the fiber that made it: it cannot be captured by another fiber or stored in a `shared` object (a compile error), and the fiber stays on its carrier while it holds one. Crates built on Tokio get a Tokio runtime of their own, started on its own threads at the first call that needs it; their futures are awaited from fibers like any other.
+- **Panics.** A panic is caught at the bridge and becomes a failure of the calling fiber (9.6), with the panic's message and Rust's backtrace in the trace; it never unwinds through Dovy frames. A crate built with `panic = "abort"` ends the process, as it would in Rust.
+- **The C ABI by hand still works.** A crate that already exports an `extern "C"` API, or a Dovy program that prefers to write one, uses `@Foreign` as for C (15.2), and Rust code can call Dovy through `@Export` and `[lib] type = "c"`.
+- Status: not implemented yet (Phase 9).
 
 ## 15.5 Java
 
@@ -245,6 +343,35 @@ A `List<T>` of values and a `Tensor` are copy-on-write buffers with a count ([10
 - **Read-only means no foreign writer at all.** A view passed read-only is created from a buffer Dovy owns alone or shares only with other Dovy holders; a buffer that came from foreign code and may still have a foreign writer is copied before it is passed read-only to anyone, so two foreign holders of one storage can never disagree on whether it is writable.
 - A device that fails while Dovy waits to read a result fails that read with an `Err`; the buffers it held are released when the device reports the failure, not before, so a host copy never reads memory a device is still writing.
 - C has no such protocol. A pointer passed to C is valid for the call only, and keeping it longer is the `unsafe` block's responsibility ([15.2](#152-c)).
+
+## 15.10 Native Dovy libraries first
+
+Dovy rewrites in Dovy the libraries that matter most to its users, and a program gets the rewrite without asking for it: it is faster, typed from the start, compiled into the executable with no interpreter or foreign runtime beside it, and checked by the same compiler as the rest of the program.
+
+| Foreign library | Native Dovy library |
+|---|---|
+| PyTorch (`torch`, `torch.nn`, `torch.optim`, safetensors) | `tensor`, `ml`, `gpu` (chapter 14, [16.6](16-migration.md#166-libraries-and-frameworks)) |
+| NumPy (`numpy`, for arrays and linear algebra) | `tensor` |
+| scikit-learn (`sklearn`) | `learn` |
+| psycopg, asyncpg, PyMySQL, mysqlclient, `postgres` and `mysql` crates | The `postgres` and `mysql` drivers |
+| `requests`, `httpx`, `reqwest` | `http` |
+| `re`, `regex` (Python and Rust) | `regex` |
+| `json`, `serde_json` used on Dovy types | `json` (24.2) |
+| H2, and SQLite when used through `sql` | Dovy-DB in its embedded mode |
+
+The table is kept by the packages themselves: a Dovy package says which foreign library it replaces in its manifest, with a map of the names it covers, and the registry lists it.
+
+```toml
+[provides]
+python = { package = "scikit-learn", versions = ">=1.4,<2", module = "sklearn", api = "api/sklearn.toml" }
+```
+
+- **When it applies.** A package replaces a foreign library by itself only when it is first-party or its registry entry is *verified*: the foreign library's own tests for the names it covers pass against it, run by the registry's checks. Any other package that declares `[provides]` is offered by `dovy add`, not chosen.
+- **Adding.** `dovy add --python scikit-learn` adds `learn` to `[dependencies]` and records the request as `scikit-learn = { version = ">=1.5", native = "learn" }`, and says so. The Python package is not installed unless something needs it.
+- **Importing.** `import py "sklearn"` then binds the native package's facade, `learn.compat.sklearn`, which has the Python names in Dovy's shape (`LogisticRegression(maxIter = 200)`, `fit`, `predict`, `score`) and returns Dovy tensors. New code may as well write `import learn` directly; the facade exists so that code written against the Python API, migrated code first of all ([chapter 16](16-migration.md)), uses the native library unchanged.
+- **Gaps.** When the program uses a name the native library does not cover, the compiler says which, with the warning `native-gap`, and that name alone goes to the foreign library: `dovy` installs it, and values cross without a copy (tensors and arrays through DLPack and the buffer protocol, 15.9). A program with no gap ships no interpreter for it. `native = "only"` on the dependency turns gaps into errors; `native = false` uses the foreign library everywhere, and `[package] prefer-native = false` does so for every dependency.
+- **Seeing it.** `dovy tree --native` lists each foreign dependency, its native replacement, the names the program uses from it, and which of them still go to the foreign library. `dovy build --size-report` ([23.7](23-targets-and-execution.md#237-startup-and-footprint-targets)) counts what each foreign runtime still adds.
+- Status: not implemented yet (Phase 9). The native libraries themselves are built in their own phases: `tensor`, `ml` and `learn` in Phase 7, the drivers in Phase 2, Dovy-DB in Phase 5.
 
 ---
 

@@ -15,7 +15,7 @@ Shebang       = "#!" { any character except a line break } ;
 Import        = { Annotation } [ "pub" ] "import"
                 ( Path [ "." ( "{" Ident { "," Ident } "}" | "*" ) ] | Foreign StringLit )
                 [ "as" Ident ] ;
-Foreign       = "c" | "py" | "java" | "js" | "wit" | "proto" | "openapi" | "sql" ;
+Foreign       = "c" | "cpp" | "py" | "rust" | "java" | "js" | "wit" | "proto" | "openapi" | "sql" ;
 Path          = Ident { "." Ident } ;
 
 TopDecl       = { Annotation } [ Visibility ]
