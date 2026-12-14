@@ -38,16 +38,28 @@ fn dovy() -> Command {
     command
 }
 
+/// Build `compiler/` with this compiler and give the executable. The
+/// tests run in parallel and the build writes into `compiler/target`, so
+/// it is built once, by whichever test asks first, and copied into `dir`.
 fn dovyc(dir: &Path) -> PathBuf {
+    static BUILT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
     let name = if cfg!(windows) { "dovyc.exe" } else { "dovyc" };
+    let mut built = BUILT.lock().unwrap_or_else(|e| e.into_inner());
+    if built.is_none() {
+        let keep = std::env::temp_dir().join(format!("dovyc-selfhost-lower-{}", std::process::id()));
+        std::fs::create_dir_all(&keep).unwrap();
+        let exe = keep.join(name);
+        let out = dovy().arg("build").arg(root().join("compiler")).arg("-o").arg(&exe).output().expect("runs dovy");
+        assert!(
+            out.status.success(),
+            "the compiler written in Dovy does not build:\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        *built = Some(exe);
+    }
     let exe = dir.join(name);
-    let out = dovy().arg("build").arg(root().join("compiler")).arg("-o").arg(&exe).output().expect("runs dovy");
-    assert!(
-        out.status.success(),
-        "the compiler written in Dovy does not build:\n{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    std::fs::copy(built.as_ref().unwrap(), &exe).unwrap();
     exe
 }
 
