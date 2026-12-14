@@ -2144,6 +2144,7 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
     unsafe {
         after_switch(worker());
         ((*f).entry)((*f).arg);
+        drop_task_failure();
         let context = core::mem::replace(&mut (*f).context, null_mut());
         crate::dovy_rt_release(context);
         let scope = core::mem::replace(&mut (*f).scope, null_mut());
@@ -2626,6 +2627,21 @@ pub fn seen_by_owner(failure: *mut u8) -> *mut u8 {
         crate::dovy_rt_release(failure);
     }
     first
+}
+
+/// The running fiber's function returned: the first failure of its
+/// tasks, which it kept for their later failures to attach to, goes.
+pub fn drop_task_failure() {
+    let me = current();
+    if me.is_null() {
+        return;
+    }
+    lock();
+    // SAFETY: `LOCK` is held; the running fiber.
+    let f = unsafe { core::mem::replace(&mut (*me).task_failure, null_mut()) };
+    unlock();
+    // SAFETY: a counted failure or null.
+    unsafe { crate::dovy_rt_release(f) };
 }
 
 /// `runCaught` starts: a new catch region; the one it was in.
