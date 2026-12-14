@@ -44,7 +44,17 @@ pub class BuildUnit(pub name: String) {
     pub var pythonModule: Bool = false
     // A package without `src/main.dovy`, checked and not linked (12.5).
     pub var packageOnly: Bool = false
+    // `[profile.dev] deps = "release"`: dev builds optimize the
+    // dependencies and the standard library.
+    pub var releaseDeps: Bool = false
     pub var graph: Graph? = null
+    // The `.sql` files of `migrations/`, sorted by name, as
+    // `sql.Database.migrate` applies them: names (`migrations/001.sql`)
+    // and texts.
+    pub var migrationNames: List<String> = []
+    pub var migrationTexts: List<String> = []
+    // The features the build enables, sorted (chapter 12.7).
+    pub var features: List<String> = []
     // What the C libraries of `[c-dependencies]` and the shims of
     // `import c` add to the compiler and the linker.
     pub var cLibs: CLibs = CLibs()
@@ -233,6 +243,9 @@ pub fun loadUnit(path: String, std: String, dev: Bool): Result<BuildUnit, String
     unit.root = root
     unit.outDir = joinPath(joinPath(root, "target"), "dev")
     unit.graph = graph
+    unit.releaseDeps = top.releaseDeps
+    loadMigrations(unit)?
+    unit.features = enabledFeatures(top.features, [], false)?
     let src = joinPath(root, "src")
     let libType = top.libType
     if libType != null {
@@ -312,4 +325,79 @@ fun foreignBindings(unit: BuildUnit): Result<Unit, String> {
     addOpenApiBindings(unit)?
     addProtoBindings(unit)?
     return Ok(Unit)
+}
+
+// The `.sql` files of `migrations/` under the unit's root, sorted by
+// name (`migrations` of project.rs).
+fun loadMigrations(unit: BuildUnit): Result<Unit, String> {
+    let dir = joinPath(unit.root, "migrations")
+    if not fs.isDirectory(dir) {
+        return Ok(Unit)
+    }
+    let names = match fs.list(dir) {
+        Ok(n) -> n
+        Err(e) -> return Err("cannot read $dir: ${e.message}")
+    }
+    for name in names.sorted() {
+        let p = joinPath(dir, name)
+        if extensionOf(p) != "sql" or fs.isDirectory(p) {
+            continue
+        }
+        let text = match fs.readText(p) {
+            Ok(t) -> t
+            Err(e) -> return Err("cannot read $p: ${e.message}")
+        }
+        unit.migrationNames.add("migrations/$name")
+        unit.migrationTexts.add(text)
+    }
+    return Ok(Unit)
+}
+
+// The features a build enables: `default` unless `noDefault`, then those
+// asked for, each with the features it lists in `[features]`,
+// transitively, sorted (`enabled` of facts.rs). A `dep/feature` entry
+// names a dependency's feature and adds nothing here.
+pub fun enabledFeatures(table: List<(String, List<String>)>, asked: List<String>, noDefault: Bool): Result<List<String>, String> {
+    var todo = asked
+    if not noDefault {
+        for entry in table {
+            if entry.0 == "default" {
+                for d in entry.1 {
+                    todo.add(d)
+                }
+                break
+            }
+        }
+    }
+    var out: List<String> = []
+    while todo.count > 0 {
+        let f = todo.removeLast() ?? break
+        if f.contains("/") or out.contains(f) {
+            continue
+        }
+        var found = false
+        for entry in table {
+            if entry.0 == f {
+                found = true
+                for x in entry.1 {
+                    todo.add(x)
+                }
+                break
+            }
+        }
+        if not found {
+            var known: List<String> = []
+            for entry in table {
+                if entry.0 != "default" {
+                    known.add(entry.0)
+                }
+            }
+            if known.count == 0 {
+                return Err("the feature `$f` is not declared: add it to [features] in dovy.toml")
+            }
+            return Err("the feature `$f` is not declared in [features]; the features are ${known.join(", ")}")
+        }
+        out.add(f)
+    }
+    return Ok(out.sorted())
 }

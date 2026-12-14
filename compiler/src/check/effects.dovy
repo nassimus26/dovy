@@ -64,6 +64,34 @@ class Facts {
     internal var takes: List<Int> = []
 }
 
+// The query `effects(fn)` (chapter 21.3): the facts of one body and of
+// its lambdas, the type arguments it gives, and its walk once made. Kept
+// across incremental checks while the body is reused and every trait
+// implementation a call may reach is the same (`key`).
+internal class EffCollected(internal key: String) {
+    internal var nodes: List<Int> = []
+    internal var nodeFacts: List<Facts> = []
+    internal var lambdaTypes: List<Type> = []
+    internal var instParams: List<Int> = []
+    internal var instTypes: List<Type> = []
+    internal var walk: Walked? = null
+}
+
+// The walk of one body: its lock-order edges and errors, made under the
+// solution `solution`, its body starting at `start`.
+internal class Walked(internal solution: String, internal start: Int) {
+    internal var edges: List<Edge> = []
+    internal var parked: BodyError? = null
+    internal var badLocked: BodyError? = null
+}
+
+// The query `lockOrder(program)`: every node's facts, solved.
+internal class Solved(internal facts: String) {
+    internal var strict: Map<Int, Why> = [:]
+    internal var anyPark: Map<Int, Why> = [:]
+    internal var takes: Map<Int, Map<Int, Why>> = [:]
+}
+
 // An edge of the lock-order graph: `from`'s lock is held when `to`'s is
 // taken.
 value Edge(internal from: Int, internal to: Int, internal file: Int, internal start: Int, internal text: String)
@@ -212,21 +240,21 @@ internal class LockPass(internal ck: Checker) {
     // The nodes `reaches` has visited.
     internal var reachSeen: Map<Int, Bool> = [:]
     // Every lambda, with its function type, in the order they are found.
-    var lambdaNodes: List<Int> = []
-    var lambdaTypes: List<Type> = []
+    internal var lambdaNodes: List<Int> = []
+    internal var lambdaTypes: List<Type> = []
     // `strict`: may park other than by `waitUntil` on its own object;
     // `any`: may park at all.
-    var strict: Map<Int, Why> = [:]
+    internal var strict: Map<Int, Why> = [:]
     internal var anyPark: Map<Int, Why> = [:]
     // The classes whose lock a node may take, with why.
-    var takes: Map<Int, Map<Int, Why>> = [:]
-    var lockedFn = -1
+    internal var takes: Map<Int, Map<Int, Why>> = [:]
+    internal var lockedFn = -1
     var params: Map<Int, Bool> = [:]
     // The types each type parameter is given; a parameter given too many,
     // or a trait's `Self`, may be anything.
-    var shapes: Map<Int, List<Type>> = [:]
-    var anything: Map<Int, Bool> = [:]
-    var edges: List<Edge> = []
+    internal var shapes: Map<Int, List<Type>> = [:]
+    internal var anything: Map<Int, Bool> = [:]
+    internal var edges: List<Edge> = []
     internal var errors: List<BodyError> = []
     // The function being walked, its body and file, and the method whose
     // lambda is walked under its lock.
@@ -238,6 +266,8 @@ internal class LockPass(internal ck: Checker) {
     var underAdt = -1
     var parked: BodyError? = null
     var badLocked: BodyError? = null
+    // The type arguments given while one body's facts are collected.
+    var instLog: EffCollected? = null
 
     fun fileOf(f: Int): Int = cx.source(f).file
 
@@ -308,6 +338,11 @@ internal class LockPass(internal ck: Checker) {
     }
 
     fun inst(p: Int, t: Type) {
+        let log = instLog
+        if log != null {
+            log.instParams.add(p)
+            log.instTypes.add(t)
+        }
         if anything[p] != null {
             return
         }
@@ -890,7 +925,7 @@ internal class LockPass(internal ck: Checker) {
     }
 
     // Whether the method `f` is marked `@ParksLocked`.
-    fun parksLocked(f: Int): Bool {
+    internal fun parksLocked(f: Int): Bool {
         let def = program.funcs[f]
         if def.owner < 0 or (def.kind != FuncKind.Method and def.kind != FuncKind.MutMethod and def.kind != FuncKind.Static) {
             return false
@@ -1038,17 +1073,71 @@ internal class LockPass(internal ck: Checker) {
             }
             f += 1
         }
+        let incr = ck.incr
+        // What a call may reach besides its callee: the implementations
+        // of every trait member.
+        let key = if incr != null then self.implsKey() else ""
         f = 0
         while f < program.funcs.count {
             let b = ck.bodies[f]
-            if b != null and b.root >= 0 {
+            if b == null or b.root < 0 {
+                f += 1
+                continue
+            }
+            var kept: EffCollected? = null
+            if incr != null {
+                let prior = incr.priorEffects[f]
+                if prior != null and prior.key == key and incr.reusedIds[f] != null {
+                    kept = prior
+                }
+            }
+            let reuse = kept
+            if reuse != null {
+                var i = 0
+                while i < reuse.nodes.count {
+                    facts[reuse.nodes[i]] = reuse.nodeFacts[i]
+                    i += 1
+                }
+                i = 0
+                while i + 1 < reuse.nodes.count {
+                    lambdaNodes.add(reuse.nodes[i])
+                    lambdaTypes.add(reuse.lambdaTypes[i])
+                    i += 1
+                }
+                i = 0
+                while i < reuse.instParams.count {
+                    inst(reuse.instParams[i], reuse.instTypes[i])
+                    i += 1
+                }
+            } else {
+                let made = EffCollected(key)
+                let firstLambda = lambdaNodes.count
+                if incr != null {
+                    incr.stats.effects += 1
+                    instLog = made
+                }
                 let own = Facts()
                 params = paramLike(b)
                 collect(f, b, b.root, own)
                 for e in b.exprs {
                     noteInsts(e.ty)
                 }
+                instLog = null
                 facts[f] = own
+                var i = firstLambda
+                while i < lambdaNodes.count {
+                    made.nodes.add(lambdaNodes[i])
+                    made.nodeFacts.add(facts[lambdaNodes[i]] ?? Facts())
+                    made.lambdaTypes.add(lambdaTypes[i])
+                    i += 1
+                }
+                made.nodes.add(f)
+                made.nodeFacts.add(own)
+                kept = made
+            }
+            let made = kept
+            if incr != null and made != null {
+                incr.effects[f] = made
             }
             f += 1
         }
@@ -1071,11 +1160,38 @@ internal class LockPass(internal ck: Checker) {
         for t in program.traits {
             anything[t.selfParam] = true
         }
-        solve()
+        let factsKey = if incr != null then self.factsFingerprint() else ""
+        let priorSolved = if incr != null then incr.priorSolved else null
+        if priorSolved != null and priorSolved.facts == factsKey {
+            strict = priorSolved.strict
+            anyPark = priorSolved.anyPark
+            takes = priorSolved.takes
+            if incr != null {
+                incr.solved = priorSolved
+            }
+        } else {
+            solve()
+            if incr != null {
+                incr.stats.lockOrderSolved = true
+                let s = Solved(factsKey)
+                s.strict = strict
+                s.anyPark = anyPark
+                s.takes = takes
+                incr.solved = s
+            }
+        }
         f = 0
         while f < program.funcs.count {
             let b = ck.bodies[f]
+            if b != null and b.root >= 0 and incr != null and self.reuseWalk(incr, f, factsKey) {
+                f += 1
+                continue
+            }
             if b != null and b.root >= 0 {
+                let firstEdge = edges.count
+                if incr != null {
+                    incr.stats.walked += 1
+                }
                 func = f
                 body = b
                 file = fileOf(f)
@@ -1094,6 +1210,20 @@ internal class LockPass(internal ck: Checker) {
                 let p = parked
                 if p != null and not parksLocked(f) {
                     errors.add(p)
+                }
+                // Kept with its facts, where its body is kept too.
+                let start = if incr != null then incr.produced[f]?.start ?? -1 else -1
+                let c = if incr != null then incr.effects[f] else null
+                if start >= 0 and c != null {
+                    let w = Walked(factsKey, start)
+                    var i = firstEdge
+                    while i < edges.count {
+                        w.edges.add(edges[i])
+                        i += 1
+                    }
+                    w.parked = parked
+                    w.badLocked = badLocked
+                    c.walk = w
                 }
             }
             f += 1
@@ -1170,5 +1300,99 @@ extend LockPass {
                 }
             }
         }
+    }
+}
+
+extend LockPass {
+    // The trait implementations every call may reach, as text.
+    internal fun implsKey(): String {
+        var out = StringBuilder()
+        for a in program.adts {
+            for imp in a.impls {
+                out.append("${imp.traitRef.id}:${imp.funcs.join(",")};")
+            }
+        }
+        out.append("locked $lockedFn")
+        return out.build()
+    }
+
+    // Every node's facts, the lambdas and the types each type parameter
+    // is given, as text: what the solution is made from.
+    internal fun factsFingerprint(): String {
+        var out = StringBuilder()
+        for n in self.facts.keys.sorted() {
+            let x = self.facts[n] ?? continue
+            out.append("$n")
+            let p = x.parks
+            if p != null {
+                out.append(" p${p.via}:${p.here}")
+            }
+            if x.selfWait {
+                out.append(" w")
+            }
+            for c in x.calls {
+                out.append(" c${c.recv}:${c.callees.join(",")}")
+            }
+            for i in x.inline {
+                out.append(" i$i")
+            }
+            for t in x.valueCalls {
+                out.append(" v${t.id}/${t.kind}")
+            }
+            for t in x.takes {
+                out.append(" t$t")
+            }
+            out.append("\n")
+        }
+        var i = 0
+        while i < self.lambdaNodes.count {
+            out.append("l${self.lambdaNodes[i]}:${self.lambdaTypes[i].id}\n")
+            i += 1
+        }
+        for p in self.shapes.keys.sorted() {
+            var ids: List<String> = []
+            for t in self.shapes[p] ?? [] {
+                ids.add("${t.id}/${t.kind}")
+            }
+            out.append("s$p:${ids.sorted().join(",")}\n")
+        }
+        for p in self.anything.keys.sorted() {
+            out.append("a$p\n")
+        }
+        return out.build()
+    }
+
+    // Take the walk of `f` from the previous check, when its body was
+    // reused and the facts solved are the same; its edges and errors move
+    // with its body.
+    internal fun reuseWalk(incr: Incr, f: Int, factsKey: String): Bool {
+        let c = incr.effects[f] ?? return false
+        let w = c.walk ?? return false
+        let start = incr.produced[f]?.start ?? -1
+        if w.solution != factsKey or incr.reusedIds[f] == null or start < 0 {
+            c.walk = null
+            return false
+        }
+        let delta = start - w.start
+        let moved = Walked(factsKey, start)
+        for e in w.edges {
+            let shifted = Edge(e.from, e.to, e.file, e.start + delta, e.text)
+            moved.edges.add(shifted)
+            self.edges.add(shifted)
+        }
+        let bad = w.badLocked
+        if bad != null {
+            moved.badLocked = BodyError(bad.file, bad.start + delta, bad.message)
+            self.errors.add(BodyError(bad.file, bad.start + delta, bad.message))
+        }
+        let p = w.parked
+        if p != null {
+            moved.parked = BodyError(p.file, p.start + delta, p.message)
+            if not self.parksLocked(f) {
+                self.errors.add(BodyError(p.file, p.start + delta, p.message))
+            }
+        }
+        c.walk = moved
+        return true
     }
 }

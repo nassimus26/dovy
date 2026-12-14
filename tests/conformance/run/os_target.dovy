@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // `os.target` names the target the program was built for (chapter
-// 17.12), which `Target` knows at compile time; the text differs between
+// 17.12), which `Target` knows at compile time, and `os.cpuCount` the
+// processors; the text differs between
 // machines, so the test prints what holds on every one.
 import os
 
@@ -17,4 +18,5 @@ fun main() {
     print(parts[0] == arch)
     let system = if t.contains("-apple-darwin") then "macos" else if t.contains("-windows") then "windows" else if t.contains("-linux") then "linux" else "other"
     print(system == SYSTEM)
+    print(os.cpuCount() >= 1)
 }

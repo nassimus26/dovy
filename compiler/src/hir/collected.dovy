@@ -1206,6 +1206,11 @@ pub class Collected(c: Collector) {
 
     // Whether the project is a library, which has no `fun main`.
     pub get library: Bool = c.layout.library
+    // Whether the build enables the feature `name` (chapter 12.7).
+    pub fun featureEnabled(name: String): Bool = c.layout.features.contains(name)
+    // What `file` embeds as `path`: `+` and its bytes in hex, `-` and why
+    // it could not be read, or null when nothing read it.
+    pub fun embedded(file: Int, path: String): String? = c.layout.embeds["$file\t$path"]
 
     // Whether the built-in annotation `name` is written on the function `f`.
     pub fun funcHas(f: Int, name: String): Bool = c.hasBuiltin(ON_FUNC, f, 0, name)
@@ -1470,7 +1475,7 @@ pub fun collectedProject(files: List<Tree>, layout: Layout): Collected = collect
 // The same, interning types in `types` when given: a table kept across
 // checks keeps every type's id (incremental checking, chapter 21.3).
 pub fun collectedWith(files: List<Tree>, layout: Layout, types: TypeTable?): Collected {
-    let g = withGenerated(files)
+    let g = withGeneratedFor(files, schemaOf(layout.migrations))
     let c = Collector(g.files, layout)
     c.written = writtenLengths(files)
     if types != null {

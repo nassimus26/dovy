@@ -91,12 +91,14 @@ fun prelude(): Tree {
     return parse(text)
 }
 
-fun scratch(): String {
+fun scratch(): String = scratchNamed("session")
+
+fun scratchNamed(name: String): String {
     // macOS's `TMPDIR` ends with `/`: without it, the paths are the ones
     // the project's walk gives.
     let tmp = os.env("TMPDIR") ?? "/tmp"
     let base = if tmp.endsWith("/") { tmp.dropLast(1) } else { tmp }
-    let dir = "$base/dovyc-session-${os.env("USER") ?? "test"}"
+    let dir = "$base/dovyc-$name-${os.env("USER") ?? "test"}"
     _ = fs.createDir("$dir/src/shop", parents = true)
     fs.writeText("$dir/dovy.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n").orFail("write")
     fs.writeText("$dir/src/main.dovy", "import shop.total\nfun main() {\n    print(total([1, 2]))\n}\n").orFail("write")
@@ -135,4 +137,46 @@ test "a session collects again only when items change" {
     s.engine.stats.clear()
     assert s.tree(cart) != null
     assert s.engine.stats.recent == []
+}
+
+test "a session checks again only the bodies an edit reached" {
+    if ON_WINDOWS {
+        return Ok(Unit)
+    }
+    let dir = scratchNamed("bodies")
+    let s = Session("../std", prelude())
+    s.load(dir).orFail("the project loads")
+    let first = s.bodies()
+    assert first.contains("total")
+    assert s.body("main").startsWith("fun main: Unit\n")
+    assert s.body("total").startsWith("fun total: Int\n")
+    assert s.body("nothing") == ""
+    let cart = "$dir/src/shop/cart.dovy"
+    let main = "$dir/src/main.dovy"
+    assert s.diagnostics(cart) == ""
+    // A body edit: only that body is checked again, `main`'s checked
+    // body is the same, and what reads it stops there.
+    s.engine.stats.clear()
+    s.edit(cart, "pub fun total(xs: List<Int>): Int {\n    return xs.count + 1\n}\n").orFail("edit")
+    let second = s.bodies()
+    assert second != first
+    assert s.checkStats().reused > 0
+    assert s.engine.stats.recent.contains("bodies")
+    let before = s.body("main")
+    s.engine.stats.clear()
+    assert s.body("main") == before
+    assert s.engine.stats.recent == []
+    // An error in the body: the file's diagnostics show it, the other
+    // file's do not.
+    let broken = "pub fun total(xs: List<Int>): Int {\n    return xs.count + \"one\"\n}\n"
+    s.edit(cart, broken).orFail("edit")
+    let errors = s.diagnostics(cart)
+    assert errors.startsWith("error 1 ")
+    assert s.diagnostics(main) == ""
+    // The same as a fresh session's check of the same text.
+    fs.writeText(cart, broken).orFail("write")
+    let fresh = Session("../std", prelude())
+    fresh.load(dir).orFail("the project loads")
+    assert fresh.bodies() == s.bodies()
+    assert fresh.warnings() == s.warnings()
 }

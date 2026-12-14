@@ -812,6 +812,7 @@ impl BodyCk<'_> {
         let outer = std::mem::replace(&mut self.scopes.barrier, self.scopes.frames.len());
         let cond = self.expr(cond_node, Expect::Ty(Ty::Bool));
         self.scopes.barrier = outer;
+        self.body.comptime_conds.push(cond);
         let Some(then_node) = parts.get(1).filter(|n| n.kind() != ELSE_BRANCH) else {
             return self.error_expr(range);
         };

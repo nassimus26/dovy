@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Features and the target describe the build (12.7): a constant, an
-// annotation's argument or a `comptime` block reads them; run-time code
-// that calls them is an error.
+// annotation's argument, a `comptime` block or the condition of a
+// `comptime if` reads them; run-time code that calls them is an error.
 
 const onLinux: Bool = Target.os() == "linux"
 
@@ -12,5 +12,8 @@ fun main() {
     print(Target.arch())
     comptime {
         let _ = Feature.enabled("search")
+    }
+    comptime if Target.os() == "plan9" or Feature.enabled("search") {
+        print("odd")
     }
 }
