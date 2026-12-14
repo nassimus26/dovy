@@ -11,10 +11,12 @@ on:
     paths: ['site/**', 'assets/logo/**', 'bench/results/**', 'deploy.sh', '.github/workflows/deploy-site.yml', 'docs/**', 'tutorials/*.md', 'spec/**', 'SPEC.md', '.claude/skills/**']
 permissions:
   contents: read
-# The newest push wins: a deploy still going for an older one is cancelled.
+# One deploy at a time, and never cut short: stopping an upload half way
+# leaves dovy.cc with a mix of old and new pages. A deploy waiting behind the
+# running one is replaced by a newer push, so the newest main still wins.
 concurrency:
   group: deploy-site
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   deploy:
     runs-on: ubuntu-latest
