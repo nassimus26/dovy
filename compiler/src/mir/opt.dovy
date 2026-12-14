@@ -15,6 +15,7 @@ const RETAIN_STR = "dovy_rt_retain_str"
 const RELEASE_STR = "dovy_rt_release_str"
 const POLL = "dovy_rt_preempt_poll"
 const USE_CYCLES = "dovy_rt_use_cycles"
+const COVER = "dovy_rt_cover"
 
 pub fun isComparison(op: BinOp): Bool = op == BinOp.Eq or op == BinOp.Ne or op == BinOp.Lt or op == BinOp.Le or op == BinOp.Gt or op == BinOp.Ge
 
@@ -788,6 +789,40 @@ pub fun chunkPolls(f: Function) {
         f.blocks[step].term = Terminator.Goto(first + 3)
     }
 }
+
+// Line coverage for `dovy test --coverage`: a call to the runtime's
+// `dovy_rt_cover` before the first statement of each source line in each
+// block, for the files `measured` selects. The key is the file's index in
+// the program's files in the high 32 bits and the line in the low. A
+// block that ends on a line of its own (a `return` with nothing before
+// it) records that line too.
+pub fun cover(program: Program, measured: List<Bool>) {
+    for f in program.functions {
+        for b in f.blocks {
+            var out: List<Statement> = []
+            var lastFile = -1
+            var lastLine = 0
+            for st in b.stmts {
+                let at = st.loc
+                if at.line != 0 and (at.file != lastFile or at.line != lastLine) and isMeasured(measured, at.file) {
+                    out.add(coverMark(at))
+                    lastFile = at.file
+                    lastLine = at.line
+                }
+                out.add(st)
+            }
+            let end = b.termLoc
+            if end.line != 0 and (end.file != lastFile or end.line != lastLine) and isMeasured(measured, end.file) {
+                out.add(coverMark(end))
+            }
+            b.stmts = out
+        }
+    }
+}
+
+fun isMeasured(measured: List<Bool>, file: Int): Bool = file >= 0 and file < measured.count and measured[file]
+
+fun coverMark(loc: Loc): Statement = Statement(Stmt.Call(null, Callee.Runtime(COVER), [Operand.Const(Const.Int((loc.file << 32) | loc.line, MTy.I64))]), loc, null)
 
 // The passes run on a lowered program, in the order lowering runs them.
 pub fun optimize(program: Program) {
