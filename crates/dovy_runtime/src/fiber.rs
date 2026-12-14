@@ -21,7 +21,7 @@
 //! the scheduler's state; it is held only while queues change.
 
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicUsize, Ordering};
 
 use crate::sys;
 
@@ -1200,6 +1200,33 @@ fn current() -> *mut Fiber {
     unsafe { (*worker()).current }
 }
 
+/// Where C calls made by `main` run, when `main` itself runs on a stack of
+/// the runtime's (see [`main_c_stack`]): the worker of the first thread,
+/// and the top of what is left of that thread's own stack; 0 for none.
+static MAIN_C_WORKER: AtomicUsize = AtomicUsize::new(0);
+static MAIN_C_TOP: AtomicUsize = AtomicUsize::new(0);
+
+/// `main` is about to run on a stack of the runtime's, called from the
+/// first thread's own stack at about `here`: the C calls it makes run on
+/// that thread's own stack, below `here`, as they did before stacks were
+/// checked. A C library may know its thread's stack from the system and
+/// measure the depth of its calls against it: CPython 3.14 does, and puts
+/// off freeing objects when it finds itself outside.
+///
+/// A Dovy function that C calls back runs there too, and checks its stack
+/// against the multiples of 8 MB as everywhere: the calls start at least
+/// 1 MB above one, or just under it, so that a callback is not taken for
+/// an overflow before it is that deep.
+pub(crate) fn main_c_stack(here: usize) {
+    const CLEAR: usize = 1 << 20;
+    // Below the frames that wait for `main` to return.
+    let top = here - (16 << 10);
+    let under = top & !(STACK_SIZE - 1);
+    let top = if top - under < CLEAR { under - 16 } else { top };
+    MAIN_C_WORKER.store(worker() as usize, Ordering::Relaxed);
+    MAIN_C_TOP.store(top & !15, Ordering::Relaxed);
+}
+
 /// The stack a C call from the current fiber runs on: the top of the
 /// carrier's C stack, or `None` to run the call where it is (on a thread's
 /// own stack, or inside another C call). `ffi_leave` ends it.
@@ -1211,8 +1238,15 @@ pub(crate) fn ffi_enter(size: usize) -> Option<*mut u8> {
     // SAFETY: this thread's worker and its running fiber.
     unsafe {
         (*w).ffi_depth += 1;
-        if (*w).ffi_depth > 1 || (*(*w).current).stack.is_null() {
+        if (*w).ffi_depth > 1 {
             return None;
+        }
+        if (*(*w).current).stack.is_null() {
+            // `main`, which runs on a stack of the runtime's where the
+            // stack is checked, goes back to the first thread's own.
+            let top = MAIN_C_TOP.load(Ordering::Relaxed);
+            let main = MAIN_C_WORKER.load(Ordering::Relaxed) == w as usize;
+            return (main && top != 0).then_some(top as *mut u8);
         }
         if (*w).ffi_stack.is_null() {
             let s = if CHECKED { stack_forever() } else { sys::stack_alloc(size) };

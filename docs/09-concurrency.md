@@ -717,7 +717,7 @@ fun main() {
 
 ```text
 true
-[a0, b0, b1, a1, a2, b2]
+[a0, b0, a1, b1, a2, b2]
 ```
 
 ## Across machines

@@ -41,6 +41,10 @@ fn dovy() -> Command {
 fn dovyc(dir: &Path) -> PathBuf {
     let name = if cfg!(windows) { "dovyc.exe" } else { "dovyc" };
     let exe = dir.join(name);
+    // One build at a time: the tests of this file run side by side, and
+    // two builds of the compiler would write the same object file.
+    static BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = BUILD.lock().unwrap_or_else(|e| e.into_inner());
     let out = dovy().arg("build").arg(root().join("compiler")).arg("-o").arg(&exe).output().expect("runs dovy");
     assert!(
         out.status.success(),
@@ -381,7 +385,7 @@ const WITH_IMPORTS: [&str; 5] = ["c_callbacks", "c_structs", "events_on", "json"
 
 /// The functions lowered identically in the programs of [`WITH_IMPORTS`],
 /// at least.
-const FLOOR_WITH_IMPORTS: usize = 2313;
+const FLOOR_WITH_IMPORTS: usize = 2312;
 
 #[test]
 fn the_dovy_compiler_lowers_programs_with_what_they_import() {

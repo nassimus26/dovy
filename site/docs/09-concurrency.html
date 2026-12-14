@@ -125,7 +125,7 @@
 <h2 id="fibers-and-threads">Fibers and threads</h2>
 <p>A fiber is what runs your code. <code>main</code> runs on one; <code>async</code>, <code>spawn</code> and <code>parMap</code> start more.</p>
 <ul>
-<li><strong>Starting a fiber</strong> costs about a microsecond and a stack of 256 KB of reserved address space, of which only the pages it touches use memory.</li>
+<li><strong>Starting a fiber</strong> costs about a microsecond and a stack of 8 MB of reserved address space (256 KB on Windows), of which only the pages it touches use memory: about 8 KB for a fiber that waits, so a million of them fit in a few gigabytes.</li>
 <li><strong>Carriers.</strong> The runtime runs fibers on a pool of OS threads, one per core. <code>DOVY_THREADS=n</code> sets another number; <code>DOVY_THREADS=1</code> makes a program single-threaded without changing its code, which is handy to tell a concurrency bug from a logic bug.</li>
 <li><strong>Parking.</strong> A fiber that waits (for a timer, a socket, a channel, a lock or a task) parks: its carrier picks up another fiber at once. A blocking system call the runtime knows (files, the console) runs on an I/O thread while the fiber parks.</li>
 <li><strong>Work stealing.</strong> An idle carrier takes work from a busy one, so CPU-bound fibers spread over every core.</li>
@@ -473,7 +473,7 @@ fun main() {
 1500 500 2000
 failed: not enough money</div></div>
 <h3 id="waiting-for-a-condition">Waiting for a condition</h3>
-<p>Inside a <code>shared class</code>, <code>waitUntil { condition }</code> releases the lock, parks, and returns with the lock held once the condition is true. The runtime re-checks waiting conditions whenever a method of the object returns, so there is no <code>notify</code> to forget and no lost wake-up. A bounded blocking queue is a few lines; <a href="21-producer-consumer.html#the-blocking-queue-written-by-hand">Producers and consumers</a> has the complete program.</p>
+<p>Inside a <code>shared class</code>, <code>waitUntil { condition }</code> releases the lock, parks, and returns with the lock held once the condition is true. The runtime re-checks waiting conditions whenever a method of the object returns, so there is no <code>notify</code> to forget and no lost wake-up. Fibers waiting at the same <code>waitUntil</code>, on a condition that reads only the object's fields, are woken one at a time, so a queue with many thousands of waiting consumers costs one wake-up for an item. A bounded blocking queue is a few lines; <a href="21-producer-consumer.html#the-blocking-queue-written-by-hand">Producers and consumers</a> has the complete program.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">shared class Gate {
     var open = false
 
@@ -698,7 +698,7 @@ fun main() {
     print(run(7))
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 true
-[a0, b0, b1, a1, a2, b2]</div></div>
+[a0, b0, a1, b1, a2, b2]</div></div>
 <h2 id="across-machines">Across machines</h2>
 <p>The same model reaches across a cluster: <code>on.run(node) { }</code> runs a task on another node, remote objects are <code>shared class</code> instances called over the network, channels cross nodes with credit-based backpressure, <code>Sharded&lt;K, T&gt;</code> spreads state by key, and a deterministic simulator tests it all, network failures included. See <a href="16-distributed-systems.html">Distributed systems</a>.</p>
 <h2 id="coming-next">Coming next</h2>
