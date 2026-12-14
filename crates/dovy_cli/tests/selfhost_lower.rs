@@ -433,7 +433,7 @@ fn the_dovy_compiler_lowers_programs_with_what_they_import() {
     }
     assert!(differences.is_empty(), "{} functions differ:\n{}", differences.len(), differences.join("\n"));
     assert!(
-        total - same <= UNPORTED_WITH_IMPORTS,
+        same + UNPORTED_WITH_IMPORTS >= total,
         "only {same} of {total} functions are lowered identically; at most {UNPORTED_WITH_IMPORTS} may be left unported"
     );
     println!("{same} of {total} functions lowered identically");
