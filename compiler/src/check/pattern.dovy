@@ -789,6 +789,8 @@ extend BodyCk {
         } else {
             local = body.locals.count
             body.locals.add(LocalDef(name, t, false, false))
+            body.locals[local].defStart = at
+            body.locals[local].defEnd = at + name.byteCount
         }
         binds.names.add(name)
         binds.locals.add(local)

@@ -526,6 +526,7 @@ fun main(args: List<String>): Int {
     }
     print("usage: dovyc build PATH -o OUT [--release] [--std DIR] [--prelude DIR] [--runtime DIR]")
     print("       dovyc fmt [--check] [PATH...]")
+    print("       dovyc lsp [--stdio] [--std DIR] [--prelude DIR]")
     print("       dovyc test [FILTER] [--jobs N] [--fail-fast] [--tag T] [--skip-tag T] [--coverage] [--coverage-min P] [--format human|teamcity] [--race [N]] [--schedule SEED]")
     print("       dovyc parse FILE")
     print("       dovyc declarations PRELUDE_DIR FILE...")

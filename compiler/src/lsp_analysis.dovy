@@ -6,11 +6,11 @@
 // declared (crates/dovy_cli/src/lsp/analysis.rs). Everything here is read
 // from one check of the unit, the same one `dovyc build` runs.
 
-import check.{Checker, Body, Expr, children}
+import check.{Checker, Body, children}
 import check.{E_LOCAL, E_CALL, E_CCALLBACK, E_FIELD, E_VARIANT, P_VARIANT, P_FIELDS}
-import hir.{Problem, Program, FuncDef, FuncKind, AdtKind, AdtDef, Collected, FuncSource}
+import hir.{Problem, Program, FuncKind, AdtKind, Collected, SOURCE_CONST}
 import syntax.{Tree, Kind}
-import types.{Type, TypeKind, TypeNames, TypeTable, ERROR, NEVER, UNIT, BOOL}
+import types.{Type, TypeKind, TypeNames, TypeTable, UNIT}
 
 // One file of the check.
 internal class LspFile(internal path: String?, internal display: String, internal text: String, internal tree: Tree, internal user: Bool) {
@@ -314,7 +314,9 @@ internal class Analysis(internal files: List<LspFile>, internal ck: Checker, int
             if src.file >= 0 and src.file < files.count and src.tree === files[src.file].tree and src.node >= 0 {
                 file = src.file
                 let tree = src.tree
-                let n = tree.child(src.node, Kind.NAME)
+                // A constant's node is its value; the name is its parent's.
+                let node = if src.kind == SOURCE_CONST and tree.parents[src.node] >= 0 then tree.parents[src.node] else src.node
+                let n = tree.child(node, Kind.NAME)
                 if n >= 0 {
                     s = tree.starts[n]
                     e = tree.ends[n]

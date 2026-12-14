@@ -5,7 +5,7 @@
 // that fix a problem or reshape code (chapter 18.5), as
 // crates/dovy_cli/src/lsp/actions.rs gives them.
 
-import check.{Body, E_LOCAL, E_FIELD, E_FOR_EACH, E_FOR_RANGE, E_WHILE, E_BLOCK, E_RETURN, E_BREAK, E_CONTINUE, S_LET, S_ASSIGN, S_COMPOUND}
+import check.{E_LOCAL, E_FIELD, E_FOR_EACH, E_FOR_RANGE, E_WHILE, E_BLOCK, E_RETURN, E_BREAK, E_CONTINUE, S_LET, S_ASSIGN, S_COMPOUND}
 import hir.{Problem, FuncKind, AdtKind, FieldDef}
 import lower.Checked
 import syntax.{Tree, Kind}
@@ -45,7 +45,20 @@ fun addChecker(a: Analysis, d: Problem, severity: Int, out: inout List<LspProble
     if d.file < 0 or d.file >= a.files.count or not a.files[d.file].user {
         return
     }
-    let p = LspProblem(d.file, d.start, if d.end >= d.start then d.end else d.start, d.message, if d.help == "" then null else d.help, severity)
+    var end = d.end
+    if end < d.start {
+        // The checker names only where the problem starts: it covers the
+        // token there, as the Rust checker's ranges do.
+        end = d.start
+        let tree = a.files[d.file].tree
+        if d.start < tree.text.byteCount {
+            let t = tokenAt(tree, d.start, false)
+            if t >= 0 and tree.starts[t] == d.start {
+                end = tree.ends[t]
+            }
+        }
+    }
+    let p = LspProblem(d.file, d.start, end, d.message, if d.help == "" then null else d.help, severity)
     p.unnecessary = d.message.endsWith("is imported but never used") or d.message.startsWith("nothing from")
     out.add(p)
 }
