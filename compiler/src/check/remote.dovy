@@ -118,7 +118,7 @@ extend BodyCk {
             return errorExpr(start, end)
         }
         if ck.cx.member(adt, "__remoteCall") == null {
-            error(nameAt, "`$shown` is not published, so `$name` cannot be called on it remotely")
+            error(nameAt, "`$shown` is not published, so `$name` cannot be called on it remotely", help = "declare it as a `shared class` without type parameters, in a file that imports `cluster`")
             return errorExpr(start, end)
         }
         if ck.cx.member(adt, name) == null {
@@ -127,7 +127,7 @@ extend BodyCk {
         }
         let why = self.remoteMethodWhy(adt, name)
         if why != "" {
-            error(nameAt, "`$name` of `$shown` cannot be called remotely: $why")
+            error(nameAt, "`$name` of `$shown` cannot be called remotely: $why", help = "a remote call reaches public methods whose parameters and result can cross machines (29.3)")
             return errorExpr(start, end)
         }
         let f = remoteFunc
@@ -181,7 +181,7 @@ extend BodyCk {
         let node = self.clusterFunc("placingNode")
         let cluster = self.clusterAdt("Cluster")
         if node < 0 or cluster < 0 {
-            error(nameAt, "`spawn(on = ...)` starts a remote task, which needs the `cluster` package")
+            error(nameAt, "`spawn(on = ...)` starts a remote task, which needs the `cluster` package", help = "add `import cluster` to this file")
             return errorExpr(start, end)
         }
         let m = ck.cx.member(cluster, "spawnIn")
@@ -252,7 +252,7 @@ extend BodyCk {
         }
         let bx = body.exprs[block]
         if written < 0 or bx.kind != E_LAMBDA {
-            error(nameAt, "the work of a remote task is written at the call")
+            error(nameAt, "the work of a remote task is written at the call", help = "give it as a trailing block: `on.run(node) { ... }`")
             return errorExpr(start, end)
         }
         let textAt = tree.starts[written]
@@ -289,7 +289,7 @@ extend BodyCk {
         }
         let bind = ck.cx.packageBind(file, "std.cluster")
         if bind == "" {
-            error(start, "a remote task needs the `cluster` package itself")
+            error(start, "a remote task needs the `cluster` package itself", end, "add `import cluster` to this file")
             return errorExpr(start, end)
         }
         var ok = true
@@ -299,11 +299,11 @@ extend BodyCk {
         }
         let decls = taskDecls(sent, bind)
         if item != null and not ck.cx.transferable(item) {
-            error(textAt, "a `parMap` across machines cannot send `${show(item)}` items: they cannot cross machines")
+            error(textAt, "a `parMap` across machines cannot send `${show(item)}` items: they cannot cross machines", tree.ends[written], "map over values of the types of 29.3")
             ok = false
         }
         if not ck.cx.transferable(ret) {
-            error(textAt, "a remote task cannot return `${show(ret)}`: it cannot cross machines")
+            error(textAt, "a remote task cannot return `${show(ret)}`: it cannot cross machines", tree.ends[written], "return a value of the types of 29.3")
             ok = false
         }
         if not ok {
@@ -392,12 +392,12 @@ extend BodyCk {
             let local = body.locals[c]
             if local.isSelf or not ck.cx.transferable(local.ty) {
                 let what = if local.isSelf then "`self`" else "`${local.name}`"
-                error(textAt, "a remote task cannot capture $what: its type cannot cross machines")
+                error(textAt, "a remote task cannot capture $what: its type cannot cross machines", help = "a remote task copies what it captures to the other node: capture values of the types of 29.3")
                 taskFailed = true
                 continue
             }
             if local.mutable {
-                error(textAt, "a remote task cannot capture `${local.name}`, a `var`")
+                error(textAt, "a remote task cannot capture `${local.name}`, a `var`", help = "the task gets a copy, which the `var` would not follow: `let copy = ${local.name}` first")
                 taskFailed = true
                 continue
             }
@@ -614,7 +614,7 @@ extend BodyCk {
             // told apart by a mode (`joinStep`).
             let bind = ck.cx.packageBind(file, "std.cluster")
             if bind == "" {
-                error(start, "a distributed join needs the `cluster` package itself")
+                error(start, "a distributed join needs the `cluster` package itself", end, "add `import cluster` to this file")
                 return errorExpr(start, end)
             }
             var shown: List<String> = []
@@ -664,7 +664,7 @@ extend BodyCk {
         }
         let bx = body.exprs[block]
         if written < 0 or bx.kind != E_LAMBDA {
-            error(nameAt, "the work of a distributed `$method` is written at the call")
+            error(nameAt, "the work of a distributed `$method` is written at the call", help = "give it as a trailing block: `.$method { ... }`")
             return errorExpr(start, end)
         }
         let recvArgs = types.argsOf(ty(recv0))
@@ -691,7 +691,7 @@ extend BodyCk {
         }
         let bind = ck.cx.packageBind(file, "std.cluster")
         if bind == "" {
-            error(start, "a distributed stage needs the `cluster` package itself")
+            error(start, "a distributed stage needs the `cluster` package itself", end, "add `import cluster` to this file")
             return errorExpr(start, end)
         }
         let textAt = tree.starts[written]
@@ -711,7 +711,7 @@ extend BodyCk {
         }
         for t in [elemHere, out] {
             if not ck.cx.transferable(t) {
-                error(textAt, "a distributed collection cannot send `${show(t)}` values: they cannot cross machines")
+                error(textAt, "a distributed collection cannot send `${show(t)}` values: they cannot cross machines", tree.ends[written], "work on values of the types of 29.3")
                 ok = false
                 break
             }

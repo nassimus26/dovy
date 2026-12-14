@@ -1,0 +1,850 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The language server of the compiler written in Dovy
+//! (`compiler/src/lsp*.dovy`, `dovyc lsp`; roadmap Phase 3 step 5) is
+//! checked against this one (`dovy lsp`). Both are driven over the same
+//! sessions, the requests of `tests/lsp.rs`, side by side on the same
+//! project, and must give the same answers: the same JSON for each
+//! response, the same diagnostics for each document.
+//!
+//! What the port does not do yet is listed in `KNOWN`, each with its
+//! reason: a request listed there may answer differently, and the test
+//! says so on its standard error without failing. A request that answers
+//! differently and is not listed fails the test.
+//!
+//! `DOVYC=path` uses a `dovyc` already built instead of building one;
+//! `DOVY_SELFHOST_SHOW=1` prints every answer compared. Not on Windows:
+//! `dovyc lsp` reads its standard input through `/dev/stdin`.
+
+#![cfg(not(windows))]
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+/// The requests whose answers may differ, and why.
+const KNOWN: &[(&str, &str)] = &[(
+    "an import of a name the package lacks",
+    "the checker written in Dovy does not report `package ... has no ...` for an imported name yet; \
+     the uses of the name are reported the same",
+)];
+
+fn root() -> PathBuf {
+    std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
+}
+
+/// Build `compiler/` with this compiler and give the executable.
+fn dovyc() -> PathBuf {
+    if let Ok(p) = std::env::var("DOVYC") {
+        return PathBuf::from(p);
+    }
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let dir = tempfile::tempdir().unwrap().keep();
+            let exe = dir.join(if cfg!(windows) { "dovyc.exe" } else { "dovyc" });
+            let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+                .env("DOVY_VERIFY_MIR", "0")
+                .current_dir(root())
+                .arg("build")
+                .arg(root().join("compiler"))
+                .arg("-o")
+                .arg(&exe)
+                .output()
+                .expect("runs dovy");
+            assert!(
+                out.status.success(),
+                "the compiler written in Dovy does not build:\n{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            exe
+        })
+        .clone()
+}
+
+const MAIN: &str = r#"/// A point on the plane.
+value Point(x: Int, y: Int) {
+    pub fun sum(): Int { x + y }
+}
+
+enum Shape {
+    Circle(radius: f64)
+    Square(Int)
+}
+
+fun add(a: Int, b: Int): Int {
+    let c = a + b
+    return c
+}
+
+fun area(s: Shape): f64 {
+    match s {
+        Shape.Circle(r) -> r * r * 3.0
+        Shape.Square(n) -> f64(n * n)
+    }
+}
+
+fun main() {
+    let p = Point(1, 2)
+    let total = add(p.x, p.sum())
+    print(total)
+    print(area(Shape.Square(3)))
+}
+"#;
+
+/// One server, driven as `tests/lsp.rs` drives it.
+struct Client {
+    input: std::process::ChildStdin,
+    messages: mpsc::Receiver<Value>,
+    child: std::process::Child,
+    id: i64,
+    notes: Vec<Value>,
+}
+
+impl Client {
+    fn start(mut command: Command, dir: &Path) -> Client {
+        let mut child = command
+            .args(["lsp", "--stdio"])
+            .current_dir(dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("the server starts");
+        let input = child.stdin.take().unwrap();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let (tx, messages) = mpsc::channel();
+        std::thread::spawn(move || {
+            loop {
+                let mut length = None;
+                loop {
+                    let mut line = String::new();
+                    if out.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let line = line.trim_end();
+                    if line.is_empty() {
+                        if length.is_some() {
+                            break;
+                        }
+                        continue;
+                    }
+                    if let Some(v) = line.strip_prefix("Content-Length:") {
+                        length = v.trim().parse::<usize>().ok();
+                    }
+                }
+                let mut body = vec![0; length.expect("a Content-Length header")];
+                out.read_exact(&mut body).unwrap();
+                if tx.send(serde_json::from_slice::<Value>(&body).expect("JSON")).is_err() {
+                    return;
+                }
+            }
+        });
+        Client { input, messages, child, id: 0, notes: Vec::new() }
+    }
+
+    fn write(&mut self, message: &Value) {
+        let body = serde_json::to_vec(message).unwrap();
+        write!(self.input, "Content-Length: {}\r\n\r\n", body.len()).unwrap();
+        self.input.write_all(&body).unwrap();
+        self.input.flush().unwrap();
+    }
+
+    fn next(&mut self) -> Value {
+        self.messages.recv_timeout(Duration::from_secs(120)).expect("an answer within 120 seconds")
+    }
+
+    /// The whole response: its `result`, or its `error`.
+    fn request(&mut self, method: &str, params: &Value) -> Value {
+        self.id += 1;
+        let id = self.id;
+        self.write(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        loop {
+            let m = self.next();
+            if m["id"] == id && m.get("method").is_none() {
+                return match m.get("error") {
+                    Some(e) => json!({ "error": e }),
+                    None => m["result"].clone(),
+                };
+            }
+            self.notes.push(m);
+        }
+    }
+
+    fn notify(&mut self, method: &str, params: &Value) {
+        self.write(&json!({ "jsonrpc": "2.0", "method": method, "params": params }));
+    }
+
+    fn diagnostics(&mut self, uri: &str) -> Vec<Value> {
+        let published = |m: &Value| m["method"] == "textDocument/publishDiagnostics" && m["params"]["uri"] == uri;
+        if let Some(i) = self.notes.iter().position(published) {
+            return self.notes.remove(i)["params"]["diagnostics"].as_array().unwrap().clone();
+        }
+        loop {
+            let m = self.next();
+            if published(&m) {
+                return m["params"]["diagnostics"].as_array().unwrap().clone();
+            }
+            self.notes.push(m);
+        }
+    }
+}
+
+/// The two servers, given the same messages.
+struct Pair {
+    rust: Client,
+    dovy: Client,
+    /// What differs and is not in `KNOWN`.
+    failures: Vec<String>,
+    /// The scenario, named in what is reported.
+    scenario: &'static str,
+}
+
+impl Pair {
+    fn start(dir: &Path, scenario: &'static str) -> Pair {
+        let rust = Client::start(Command::new(env!("CARGO_BIN_EXE_dovy")), dir);
+        let mut command = Command::new(dovyc());
+        command.env("DOVY_STD", root().join("std")).env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"));
+        let dovy = Client::start(command, dir);
+        Pair { rust, dovy, failures: Vec::new(), scenario }
+    }
+
+    fn compare(&mut self, label: &str, rust: &Value, dovy: &Value) {
+        if std::env::var_os("DOVY_SELFHOST_SHOW").is_some() {
+            eprintln!("[{}] {label}: {}", self.scenario, short(&rust.to_string()));
+        }
+        if rust == dovy {
+            return;
+        }
+        let shown = format!(
+            "[{}] {label}\n  dovy lsp:  {}\n  dovyc lsp: {}",
+            self.scenario,
+            short(&rust.to_string()),
+            short(&dovy.to_string())
+        );
+        match KNOWN.iter().find(|k| k.0 == label) {
+            Some((_, why)) => eprintln!("known difference: {shown}\n  because {why}"),
+            None => self.failures.push(shown),
+        }
+    }
+
+    /// Send a request to both; their answers must be the same. Gives the
+    /// answer of `dovy lsp`.
+    fn request(&mut self, label: &str, method: &str, params: Value) -> Value {
+        let a = self.rust.request(method, &params);
+        let b = self.dovy.request(method, &params);
+        self.compare(label, &a, &b);
+        a
+    }
+
+    fn notify(&mut self, method: &str, params: Value) {
+        self.rust.notify(method, &params);
+        self.dovy.notify(method, &params);
+    }
+
+    /// The next diagnostics of `uri` from both, the same in any order.
+    fn diagnostics(&mut self, label: &str, uri: &str) -> Vec<Value> {
+        let sorted = |mut v: Vec<Value>| {
+            v.sort_by_key(|d| d.to_string());
+            v
+        };
+        let a = sorted(self.rust.diagnostics(uri));
+        let b = sorted(self.dovy.diagnostics(uri));
+        self.compare(label, &Value::Array(a.clone()), &Value::Array(b));
+        a
+    }
+
+    fn initialize(&mut self, root: &Path, capabilities: Value) {
+        self.request(
+            "initialize",
+            "initialize",
+            json!({ "processId": null, "rootUri": uri(root), "capabilities": capabilities }),
+        );
+        self.notify("initialized", json!({}));
+    }
+
+    fn open(&mut self, doc: &str, text: &str) {
+        self.notify(
+            "textDocument/didOpen",
+            json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": text } }),
+        );
+    }
+
+    fn change(&mut self, doc: &str, version: i64, text: &str) {
+        self.notify(
+            "textDocument/didChange",
+            json!({ "textDocument": { "uri": doc, "version": version }, "contentChanges": [{ "text": text }] }),
+        );
+    }
+
+    /// Shut both down; both must leave with success.
+    fn finish(mut self) {
+        self.request("shutdown", "shutdown", Value::Null);
+        self.notify("exit", Value::Null);
+        let a = self.rust.child.wait().unwrap();
+        let b = self.dovy.child.wait().unwrap();
+        assert!(a.success(), "dovy lsp exits with success");
+        assert!(b.success(), "dovyc lsp exits with success");
+        assert!(self.failures.is_empty(), "the servers answer differently:\n{}", self.failures.join("\n"));
+    }
+}
+
+fn short(s: &str) -> String {
+    if s.chars().count() > 3000 { format!("{}…", s.chars().take(3000).collect::<String>()) } else { s.to_string() }
+}
+
+fn uri(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    let s = s.strip_prefix(r"\\?\").unwrap_or(&s).replace('\\', "/");
+    if s.starts_with('/') { format!("file://{s}") } else { format!("file:///{s}") }
+}
+
+fn pos(line: u32, character: u32) -> Value {
+    json!({ "line": line, "character": character })
+}
+
+fn at(text: &str, needle: &str, nth: usize, skip: u32) -> Value {
+    let offset = text.match_indices(needle).nth(nth).expect("the needle is there").0;
+    let line = text[..offset].matches('\n').count() as u32;
+    let col = text[..offset].rsplit('\n').next().unwrap().chars().map(char::len_utf16).sum::<usize>() as u32;
+    pos(line, col + skip)
+}
+
+fn project(text: &str) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::write(root.join("dovy.toml"), "[package]\nname = \"geo\"\nversion = \"0.1.0\"\nedition = \"2027\"\n")
+        .unwrap();
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(root.join("src/main.dovy"), text).unwrap();
+    (dir, root)
+}
+
+#[test]
+fn language_server_answers_an_editor() {
+    let (_dir, root) = project(MAIN);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "an editor");
+    c.initialize(&root, json!({}));
+    c.open(&doc, MAIN);
+    c.diagnostics("diagnostics of the program", &doc);
+    let td = json!({ "uri": doc });
+    let hover = |needle: &str, skip: u32| json!({ "textDocument": td, "position": at(MAIN, needle, 0, skip) });
+
+    c.request("hover on a function", "textDocument/hover", hover("add(p.x", 1));
+    c.request("hover on a type", "textDocument/hover", hover("Point(1", 0));
+    c.request("hover on a local", "textDocument/hover", hover("total)", 2));
+    c.request("hover on a field", "textDocument/hover", hover("p.x", 2));
+
+    c.request("definition of a function", "textDocument/definition", hover("add(p.x", 0));
+    c.request("definition of a local", "textDocument/definition", hover("total)", 0));
+    c.request("definition of a field", "textDocument/definition", hover("p.x", 2));
+    c.request("definition of a variant", "textDocument/definition", hover("Square(3", 0));
+    c.request("definition of a type", "textDocument/definition", hover("s: Shape", 3));
+    c.request("definition of a parameter", "textDocument/definition", hover("a + b", 0));
+    c.request("definition of a pattern binding", "textDocument/definition", hover("r * r", 0));
+    c.request("type definition of a local", "textDocument/typeDefinition", hover("p.x", 0));
+
+    c.request(
+        "references with the declaration",
+        "textDocument/references",
+        json!({ "textDocument": td, "position": at(MAIN, "add(a", 0, 0), "context": { "includeDeclaration": true } }),
+    );
+    c.request(
+        "references without the declaration",
+        "textDocument/references",
+        json!({ "textDocument": td, "position": at(MAIN, "Point(x", 0, 0), "context": { "includeDeclaration": false } }),
+    );
+    c.request("document highlight", "textDocument/documentHighlight", hover("c = a", 0));
+    c.request("prepare rename", "textDocument/prepareRename", hover("c = a", 0));
+    c.request(
+        "rename a local",
+        "textDocument/rename",
+        json!({ "textDocument": td, "position": at(MAIN, "c = a", 0, 0), "newName": "sum" }),
+    );
+    c.request(
+        "rename to a keyword",
+        "textDocument/rename",
+        json!({ "textDocument": td, "position": at(MAIN, "c = a", 0, 0), "newName": "while" }),
+    );
+    c.request("document symbols", "textDocument/documentSymbol", json!({ "textDocument": td }));
+    c.request("workspace symbols", "workspace/symbol", json!({ "query": "a" }));
+    c.request("signature help", "textDocument/signatureHelp", hover("p.sum())", 0));
+    c.request(
+        "inlay hints",
+        "textDocument/inlayHint",
+        json!({ "textDocument": td, "range": { "start": pos(0, 0), "end": pos(40, 0) } }),
+    );
+
+    let named =
+        "trait Named {\n    fun name(): String\n}\n\nvalue Dog(n: String) : Named {\n    fun name(): String { n }\n}\n";
+    let with_trait = format!("{MAIN}\n{named}");
+    c.change(&doc, 2, &with_trait);
+    c.diagnostics("diagnostics with a trait", &doc);
+    c.request(
+        "implementations of a trait",
+        "textDocument/implementation",
+        json!({ "textDocument": td, "position": at(&with_trait, "Named {", 0, 0) }),
+    );
+    c.request(
+        "implementations of a member",
+        "textDocument/implementation",
+        json!({ "textDocument": td, "position": at(&with_trait, "name(): String\n}", 0, 0) }),
+    );
+    c.request("semantic tokens", "textDocument/semanticTokens/full", json!({ "textDocument": td }));
+
+    let broken = MAIN.replace("    print(total)\n", "    print(total)\n    let q: String = p.\n");
+    c.change(&doc, 3, &broken);
+    c.diagnostics("diagnostics of a broken edit", &doc);
+    let line = broken[..broken.find("p.\n").unwrap()].matches('\n').count() as u32;
+    c.request(
+        "completion of members",
+        "textDocument/completion",
+        json!({ "textDocument": td, "position": pos(line, 22) }),
+    );
+    c.request(
+        "completion of names",
+        "textDocument/completion",
+        json!({ "textDocument": td, "position": pos(line, 4) }),
+    );
+
+    c.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": doc, "version": 4 },
+            "contentChanges": [{ "range": { "start": pos(line, 0), "end": pos(line + 1, 0) }, "text": "" }],
+        }),
+    );
+    c.diagnostics("diagnostics after an incremental edit", &doc);
+
+    let messy = MAIN.replace("    let c = a + b\n", "    let c   =   a+b\n");
+    c.change(&doc, 5, &messy);
+    c.request(
+        "formatting",
+        "textDocument/formatting",
+        json!({ "textDocument": td, "options": { "tabSize": 4, "insertSpaces": true } }),
+    );
+    c.request("an unknown request", "dovy/unknown", json!({}));
+    c.finish();
+}
+
+#[test]
+fn errors_point_at_their_utf16_columns() {
+    let (_dir, root) = project(MAIN);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "UTF-16 columns");
+    c.initialize(&root, json!({}));
+    c.open(&doc, "fun main() {\n    let n: Int = \"é𝄞\".count\n    print(n)\n}\n");
+    c.diagnostics("an error after a surrogate pair", &doc);
+    c.finish();
+}
+
+#[test]
+fn utf8_positions_when_the_editor_offers_them() {
+    let (_dir, root) = project(MAIN);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "UTF-8 positions");
+    c.initialize(&root, json!({ "general": { "positionEncodings": ["utf-8", "utf-16"] } }));
+    c.open(&doc, "fun main() {\n    let n: Int = \"é𝄞\".count\n    print(n)\n}\n");
+    c.diagnostics("an error in UTF-8 columns", &doc);
+    c.finish();
+}
+
+const FIXABLE: &str = r#"import math.{BigInt}
+
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+class Box(size: Int)
+
+fun name(c: Color): String {
+    match c {
+        Color.Red -> "red"
+    }
+}
+
+fun main() {
+    let unused = 3
+    let b = Box(2)
+    pritn(name(Color.Green))
+    print(b.size + 1)
+}
+"#;
+
+fn actions(c: &mut Pair, label: &str, doc: &str, start: Value, end: Value) {
+    c.request(
+        label,
+        "textDocument/codeAction",
+        json!({ "textDocument": { "uri": doc }, "range": { "start": start, "end": end }, "context": { "diagnostics": [] } }),
+    );
+}
+
+#[test]
+fn lints_and_code_actions() {
+    let (_dir, root) = project(MAIN);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "lints and actions");
+    c.initialize(&root, json!({}));
+    c.open(&doc, FIXABLE);
+    c.diagnostics("lints", &doc);
+    let p = |needle: &str, skip: u32| at(FIXABLE, needle, 0, skip);
+    actions(&mut c, "actions: a misspelled name", &doc, p("pritn", 1), p("pritn", 1));
+    actions(&mut c, "actions: missing arms", &doc, p("c {", 0), p("c {", 0));
+    actions(&mut c, "actions: an unused import", &doc, p("BigInt", 0), p("BigInt", 0));
+    actions(&mut c, "actions: an unused binding", &doc, p("unused", 0), p("unused", 0));
+    actions(&mut c, "actions: a class that could be a value", &doc, p("Box(size", 0), p("Box(size", 0));
+    actions(&mut c, "actions: a private field", &doc, p("size + 1", 0), p("size + 1", 0));
+    actions(&mut c, "actions: on a let", &doc, p("b = Box", 0), p("b = Box", 0));
+    actions(&mut c, "actions: an expression selected", &doc, p("b.size + 1", 0), p("b.size + 1", 10));
+    actions(&mut c, "actions: statements selected", &doc, p("let unused", 0), p("= 3", 3));
+    c.request(
+        "actions: only refactorings",
+        "textDocument/codeAction",
+        json!({
+            "textDocument": { "uri": doc },
+            "range": { "start": p("b = Box", 0), "end": p("b = Box", 0) },
+            "context": { "diagnostics": [], "only": ["refactor"] },
+        }),
+    );
+    let quiet = FIXABLE.replace("class Box", "@Suppress(\"class-could-be-value\")\nclass Box");
+    c.change(&doc, 2, &quiet);
+    c.diagnostics("a lint suppressed", &doc);
+    c.finish();
+}
+
+const COMPLETING: &str = r#"import math.{BigInt}
+
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+fun paint(c: Color, times: Int = 1, loud: Bool = false): String {
+    match c {
+        Color.Red -> "red"
+
+    }
+}
+
+@Deprecated()
+fun old() {}
+
+fun main() {
+    print(paint(Color.Red, ))
+    print(Color.)
+}
+"#;
+
+#[test]
+fn completion_fits_the_place() {
+    let (_dir, root) = project(MAIN);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "completion");
+    c.initialize(&root, json!({}));
+    c.open(&doc, COMPLETING);
+    c.diagnostics("diagnostics while completing", &doc);
+    let complete = |c: &mut Pair, label: &str, at: Value| {
+        c.request(label, "textDocument/completion", json!({ "textDocument": { "uri": doc }, "position": at }));
+    };
+    complete(&mut c, "completion: packages", pos(0, 7));
+    complete(&mut c, "completion: a package's declarations", pos(0, 13));
+    complete(&mut c, "completion: missing arms", pos(11, 8));
+    complete(&mut c, "completion: named arguments", at(COMPLETING, ", ))", 0, 2));
+    complete(&mut c, "completion: variants", at(COMPLETING, "Color.)", 0, 6));
+    complete(&mut c, "completion: annotations", pos(15, 1));
+    complete(&mut c, "completion: annotation arguments", pos(15, 12));
+    c.finish();
+}
+
+const HIERARCHY: &str = r#"trait Shape {
+    fun area(): f64
+}
+
+open class Base(pub n: Int)
+
+class Derived(m: Int) : Base(m)
+
+value Sq(s: f64) : Shape {
+    pub fun area(): f64 { s * s }
+}
+
+fun helper(x: Int): Int {
+    x * 2
+}
+
+fun twice(x: Int): Int {
+    helper(helper(x))
+}
+
+fun main() {
+    print(twice(1))
+    print(Derived(2).n)
+    print(Sq(2.0).area())
+}
+"#;
+
+#[test]
+fn call_and_type_hierarchies() {
+    let (_dir, root) = project(MAIN);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "hierarchies");
+    c.initialize(&root, json!({}));
+    c.open(&doc, HIERARCHY);
+    c.diagnostics("diagnostics of the hierarchy", &doc);
+    let td = json!({ "uri": doc });
+    let items = c.request(
+        "prepare call hierarchy",
+        "textDocument/prepareCallHierarchy",
+        json!({ "textDocument": td, "position": at(HIERARCHY, "twice(x", 0, 0) }),
+    );
+    let twice = items[0].clone();
+    c.request("incoming calls", "callHierarchy/incomingCalls", json!({ "item": twice }));
+    c.request("outgoing calls", "callHierarchy/outgoingCalls", json!({ "item": twice }));
+    let items = c.request(
+        "prepare type hierarchy",
+        "textDocument/prepareTypeHierarchy",
+        json!({ "textDocument": td, "position": at(HIERARCHY, "Base(pub", 0, 0) }),
+    );
+    let subs = c.request("subtypes of a class", "typeHierarchy/subtypes", json!({ "item": items[0] }));
+    c.request("supertypes of a class", "typeHierarchy/supertypes", json!({ "item": subs[0] }));
+    let items = c.request(
+        "prepare type hierarchy of a trait",
+        "textDocument/prepareTypeHierarchy",
+        json!({ "textDocument": td, "position": at(HIERARCHY, "Shape {", 0, 0) }),
+    );
+    c.request("subtypes of a trait", "typeHierarchy/subtypes", json!({ "item": items[0] }));
+    c.finish();
+}
+
+#[test]
+fn test_files_and_files_that_come_later() {
+    let (_dir, root) = project(MAIN);
+    std::fs::create_dir(root.join("tests")).unwrap();
+    let test_text = "test \"adds\" {\n    assert add(1, 2) == 3\n}\n";
+    std::fs::write(root.join("tests/geo_test.dovy"), test_text).unwrap();
+    let test_doc = uri(&root.join("tests/geo_test.dovy"));
+    let main_doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "test files");
+    c.request(
+        "initialize with watched files",
+        "initialize",
+        json!({
+            "processId": null,
+            "rootUri": uri(&root),
+            "capabilities": { "workspace": { "didChangeWatchedFiles": { "dynamicRegistration": true } } },
+        }),
+    );
+    c.notify("initialized", json!({}));
+    let a = c.rust.next();
+    let b = c.dovy.next();
+    c.compare("register the watchers", &a, &b);
+    c.rust.write(&json!({ "jsonrpc": "2.0", "id": a["id"], "result": null }));
+    c.dovy.write(&json!({ "jsonrpc": "2.0", "id": b["id"], "result": null }));
+
+    c.open(&test_doc, test_text);
+    c.diagnostics("diagnostics of a test file", &test_doc);
+    let broken = test_text.replace("add(1, 2)", "add(1, \"two\")");
+    c.change(&test_doc, 2, &broken);
+    c.diagnostics("an error in a test file", &test_doc);
+    c.request(
+        "definition from a test file",
+        "textDocument/definition",
+        json!({ "textDocument": { "uri": test_doc }, "position": at(&broken, "add(", 0, 0) }),
+    );
+
+    std::fs::write(root.join("src/extra.dovy"), "internal fun triple(x: Int): Int {\n    x * 3\n}\n").unwrap();
+    c.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": uri(&root.join("src/extra.dovy")), "type": 1 }] }),
+    );
+    let using = MAIN.replace("print(total)", "print(triple(total))");
+    c.open(&main_doc, &using);
+    c.diagnostics("a file created on disk", &main_doc);
+    c.finish();
+}
+
+const DEEPER: &str = r#"@Data
+class User(pub name: String, pub age: Int)
+
+value Big(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int, i: Int)
+
+open class Animal {
+    pub fun speak(): String = "..."
+}
+
+class Dog : Animal() {}
+
+class Node(pub name: String) {
+    pub var parent: Node? = null
+}
+
+fun area(width: Int, height: Int, unit: Int): Int = width * height
+
+fun main() {
+    let bigs = [Big(1, 2, 3, 4, 5, 6, 7, 8, 9)]
+    for big in bigs {
+        print(big.a)
+    }
+    print(area(2, 3 + 1, 0))
+    print(area(4, 5, 0))
+    print(User("Ada", 36).show())
+    print(Node("root").name)
+    print(Dog().speak())
+}
+"#;
+
+#[test]
+fn deeper_lints_signatures_and_generated_code() {
+    let (_dir, root) = project(MAIN);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "deeper");
+    c.initialize(&root, json!({}));
+    c.open(&doc, DEEPER);
+    c.diagnostics("deeper lints", &doc);
+    let p = |needle: &str, skip: u32| at(DEEPER, needle, 0, skip);
+    actions(&mut c, "actions: a possible cycle", &doc, p("parent", 0), p("parent", 0));
+    actions(&mut c, "actions: inline a call", &doc, p("area(2", 0), p("area(2", 0));
+    actions(&mut c, "actions: move a parameter", &doc, p("width", 0), p("width", 0));
+    actions(&mut c, "actions: remove a parameter", &doc, p("unit", 0), p("unit", 0));
+    c.request(
+        "hover on a generating annotation",
+        "textDocument/hover",
+        json!({ "textDocument": { "uri": doc }, "position": p("Data", 0) }),
+    );
+    c.request(
+        "generated code",
+        "dovy/generatedCode",
+        json!({ "textDocument": { "uri": doc }, "position": p("User", 0) }),
+    );
+    c.finish();
+}
+
+const LIBRARY: &str = r#"import math.{BigInt, PI}
+
+fun main() {
+    let xs = [3, 1, 2].sorted()
+    print(BigInt.of(12).gcd(BigInt.of(18)))
+    print(PI)
+    print(xs.count)
+}
+"#;
+
+#[test]
+fn the_library_single_files_and_closing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    // A file outside any project is checked alone.
+    std::fs::write(root.join("alone.dovy"), LIBRARY).unwrap();
+    let doc = uri(&root.join("alone.dovy"));
+    let mut c = Pair::start(&root, "library");
+    c.initialize(&root, json!({}));
+    c.open(&doc, LIBRARY);
+    c.diagnostics("diagnostics of a single file", &doc);
+    let td = json!({ "uri": doc });
+    let p = |needle: &str, skip: u32| json!({ "textDocument": td, "position": at(LIBRARY, needle, 0, skip) });
+    c.request("hover on a prelude function", "textDocument/hover", p("print(BigInt", 0));
+    c.request("hover on a library function", "textDocument/hover", p("gcd(", 0));
+    c.request("hover on a method of the prelude", "textDocument/hover", p("sorted()", 0));
+    c.request("hover on a library constant", "textDocument/hover", p("PI)", 0));
+    c.request("definition of a library type", "textDocument/definition", p("BigInt.of(12", 0));
+    c.request("definition in the prelude", "textDocument/definition", p("print(BigInt", 0));
+    c.request("definition in the library", "textDocument/definition", p("gcd(", 0));
+    c.request("rename in the library", "textDocument/prepareRename", p("gcd(", 0));
+    c.request("completion on a list", "textDocument/completion", p("count)", 0));
+    c.request("signature help of a library call", "textDocument/signatureHelp", p("BigInt.of(18", 0));
+    // A syntax error, then the file closed: its diagnostics are kept until
+    // it is checked from disk again.
+    let broken = LIBRARY.replace("print(xs.count)", "print(xs.count");
+    c.change(&doc, 2, &broken);
+    c.diagnostics("a syntax error", &doc);
+    let missing = LIBRARY.replace("{BigInt, PI}", "{BigInt, PI, nothere}");
+    c.change(&doc, 3, &missing);
+    c.diagnostics("an import of a name the package lacks", &doc);
+    c.notify("textDocument/didSave", json!({ "textDocument": td }));
+    c.notify("textDocument/didClose", json!({ "textDocument": td }));
+    c.request("workspace symbols after closing", "workspace/symbol", json!({ "query": "main" }));
+    c.finish();
+}
+
+const KINDS_MAIN: &str = r#"internal class Node(pub id: Int)
+
+class Leaf(pub id: Int)
+
+internal open class Shape {
+    fun area(): Int = 0
+}
+
+open class Marker {
+    fun tag(): Int = 1
+}
+
+class Square(pub side: Int) : Shape() {}
+
+class Dot : Marker() {}
+
+fun main() {
+    print(Leaf(1).id + Square(2).side + Dot().tag())
+    print(same(Node(1), Node(2)))
+}
+"#;
+
+const KINDS_OTHER: &str = r#"internal fun same(a: Node, b: Node): Bool = a === b
+
+internal fun plain(): Shape = Shape()
+"#;
+
+#[test]
+fn lints_about_a_class_kind_read_the_whole_program() {
+    let (_dir, root) = project(KINDS_MAIN);
+    let other = root.join("src/other.dovy");
+    std::fs::write(&other, KINDS_OTHER).unwrap();
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "class kinds");
+    c.initialize(&root, json!({}));
+    c.open(&doc, KINDS_MAIN);
+    c.diagnostics("lints about class kinds", &doc);
+    std::fs::write(&other, KINDS_OTHER.replace("a === b", "a.id == b.id")).unwrap();
+    c.notify("workspace/didChangeWatchedFiles", json!({ "changes": [{ "uri": uri(&other), "type": 2 }] }));
+    c.diagnostics("lints after another file changed", &doc);
+    c.finish();
+}
+
+#[test]
+fn migrated_code_shows_its_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::write(base.join("shop.py"), "RATE = 2\n\ndef price(n):\n    return n * RATE\n").unwrap();
+    let root = base.join("out");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("dovy.toml"), "[package]\nname = \"geo\"\nversion = \"0.1.0\"\nedition = \"2027\"\n")
+        .unwrap();
+    let text = "// Translated by `dovy migrate` from shop.py; each part names its original lines.\n\n\
+                // ../shop.py:3-4\nfun price(n: Int): Int = n * 2\n\n// ../gone.py:1-2\nfun main() {\n    print(price(21))\n}\n";
+    let main = root.join("src/main.dovy");
+    std::fs::write(&main, text).unwrap();
+    let doc = uri(&main);
+    let mut c = Pair::start(&root, "migrated code");
+    c.initialize(&root, json!({}));
+    c.open(&doc, text);
+    c.diagnostics("diagnostics of migrated code", &doc);
+    let at = |line: u32, character: u32| json!({ "textDocument": { "uri": doc }, "position": pos(line, character) });
+    c.request("the original of a part", "dovy/originalSource", at(3, 4));
+    c.request("no original before the first part", "dovy/originalSource", at(0, 0));
+    c.request("the original of a part not found", "dovy/originalSource", at(7, 4));
+    c.request("hover on a source map", "textDocument/hover", at(2, 5));
+    c.request("hover on a source map not found", "textDocument/hover", at(5, 5));
+    c.request("definition on a source map", "textDocument/definition", at(2, 5));
+    c.request("definition on a source map not found", "textDocument/definition", at(5, 5));
+    c.request("hover in migrated code", "textDocument/hover", at(7, 11));
+    c.finish();
+}

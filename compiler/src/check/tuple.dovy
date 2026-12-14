@@ -34,11 +34,11 @@ extend BodyCk {
             return body.exprs.count - 1
         }
         if elems.count == 1 {
-            error(start, "a tuple has two or more elements")
+            error(start, "a tuple has two or more elements", end, "drop the comma to group an expression")
             return errorExpr(start, end)
         }
         if elems.count > MAX_TUPLE {
-            error(start, "a tuple has at most $MAX_TUPLE elements, and this one has ${elems.count}")
+            error(start, "a tuple has at most $MAX_TUPLE elements, and this one has ${elems.count}", help = "declare a `value` with named fields")
             return errorExpr(start, end)
         }
         ck.cx.lintTuple(file, start, end, elems.count)
@@ -80,7 +80,7 @@ extend BodyCk {
         while i < tys.count {
             let t = tys[i]
             if t == NULL {
-                error(body.exprs[ids[i]].start, "the type of `null` alone is unknown")
+                error(body.exprs[ids[i]].start, "the type of `null` alone is unknown", body.exprs[ids[i]].end, "write the tuple's type: `let t: (Int?, String) = (null, \"\")`")
                 return errorExpr(start, end)
             }
             fixed.add(if t == NEVER then UNIT else t)
@@ -126,7 +126,7 @@ extend BodyCk {
             indexes.add(part.toInt() ?? 0)
         }
         if not ok {
-            error(tree.starts[tok], "`.$text` is not an element of a tuple")
+            errorAt(tok, "`.$text` is not an element of a tuple", "elements are numbered from 0: `t.0`, `t.1`")
             return errorExpr(start, end)
         }
         let base = expr(baseNode, INFER)
@@ -153,7 +153,8 @@ extend BodyCk {
         }
         let n = tupleArity(bt)
         if n < 0 {
-            error(at, "`.$index` reads an element of a tuple, and this is ${articled(show(bt))}")
+            let help = if tupleArity(strip(bt)) >= 0 then "it may be null: read it with `?.`" else "read a field by its name"
+            error(at, "`.$index` reads an element of a tuple, and this is ${articled(show(bt))}", atEnd, help)
             return errorExpr(wholeStart, atEnd)
         }
         if index >= n {
@@ -199,13 +200,15 @@ extend BodyCk {
             let l = binds.locals[i]
             if scopes.inLast(name) {
                 var at = tree.starts[node]
+                var atEnd = tree.ends[node]
                 for q in body.pats {
                     if q.kind == P_BIND and q.a == l {
                         at = q.start
+                        atEnd = q.end
                         break
                     }
                 }
-                error(at, "`$name` is already declared in this block")
+                error(at, "`$name` is already declared in this block", atEnd, "give it another name")
             }
             body.locals[l].mutable = mutable
             scopes.add(name, l)
@@ -213,7 +216,7 @@ extend BodyCk {
         }
         let bad = refutable(p)
         if bad >= 0 {
-            error(bad, "this pattern can fail to match, and a binding needs one that always does")
+            error(bad, "this pattern can fail to match, and a binding needs one that always does", help = "test it with `if x is ...` or `match`")
             return []
         }
         return bindParts(p, src, [])
@@ -321,7 +324,7 @@ extend BodyCk {
             return AssignTarget(TARGET_SKIP, -1, self.tree.starts[node], [])
         }
         if k == Kind.INDEX_EXPR {
-            self.error(self.tree.starts[node], "an element of a collection cannot be a target here")
+            self.error(self.tree.starts[node], "an element of a collection cannot be a target here", self.tree.ends[node], "take the values apart with `let`, then assign the element on its own line")
             return AssignTarget(TARGET_BAD, -1, self.tree.starts[node], [])
         }
         let target = self.expr(node, INFER)
@@ -345,7 +348,7 @@ extend BodyCk {
             tys.add(self.shapeTy(p) ?? return null)
         }
         if tys.count > MAX_TUPLE {
-            self.error(shape.start, "a tuple has at most $MAX_TUPLE elements, and this one has ${tys.count}")
+            self.error(shape.start, "a tuple has at most $MAX_TUPLE elements, and this one has ${tys.count}", help = "declare a `value` with named fields")
             return null
         }
         self.ck.cx.lintTuple(self.file, shape.start, shape.end, tys.count)
