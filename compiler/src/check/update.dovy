@@ -264,7 +264,7 @@ extend BodyCk {
             }
             let n = tree.child(a, Kind.NAME)
             if n < 0 {
-                self.error(tree.starts[a], "`copy` takes the fields to change by name")
+                self.errorAt(a, "`copy` takes the fields to change by name")
                 self.expr(e, INFER)
                 ok = false
                 continue
@@ -279,13 +279,13 @@ extend BodyCk {
                 j += 1
             }
             if i < 0 {
-                self.error(tree.starts[n], "`${def.name}` has no field `$text` to copy")
+                self.errorAt(n, "`${def.name}` has no field `$text` to copy")
                 self.expr(e, INFER)
                 ok = false
                 continue
             }
             if given[i] >= 0 {
-                self.error(tree.starts[a], "`$text` is given twice")
+                self.errorAt(a, "`$text` is given twice")
                 ok = false
             }
             given[i] = self.expr(e, want(tys[i]))

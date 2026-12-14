@@ -440,7 +440,7 @@ extend BodyCk {
                     out.add(pattern(alt, t, b))
                     for name in first.names {
                         if not b.names.contains(name) {
-                            error(tree.starts[alt], "`$name` is bound in the first alternative but not in this one")
+                            errorAt(alt, "`$name` is bound in the first alternative but not in this one")
                         }
                     }
                 }
@@ -652,7 +652,7 @@ extend BodyCk {
         let binds = Binds()
         let pat = self.pattern(pnode, t, binds)
         if binds.names.count > 0 {
-            error(tree.starts[pnode], "`is` cannot bind `${binds.names[0]}`: it would exist only where the test is true")
+            errorAt(pnode, "`is` cannot bind `${binds.names[0]}`: it would exist only where the test is true")
             return errorExpr(start, end)
         }
         let p = body.pats[pat]
@@ -1090,13 +1090,13 @@ extend BodyCk {
                 let fname = tree.textOf(n)
                 seenNamed = true
                 if not named {
-                    error(tree.starts[n], "the fields of `$cname` have no names; match them in order")
+                    errorAt(n, "the fields of `$cname` have no names; match them in order")
                     pattern(p, ERROR, binds)
                     continue
                 }
                 index = names.indexOf(fname) ?? -1
                 if index < 0 {
-                    error(tree.starts[n], "`$cname` has no field `$fname`")
+                    errorAt(n, "`$cname` has no field `$fname`")
                     pattern(p, ERROR, binds)
                     continue
                 }
@@ -1183,7 +1183,7 @@ extend BodyCk {
                 let found = ck.cx.qualifiedItem(file, pkg, tname)
                 if found == null {
                     if ck.cx.qualifiedWhy != "" {
-                        error(tree.starts[segs[1]], ck.cx.qualifiedWhy)
+                        errorAt(segs[1], ck.cx.qualifiedWhy)
                     }
                     return null
                 }

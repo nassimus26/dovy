@@ -137,7 +137,7 @@ extend BodyCk {
             return body.exprs.count - 1
         }
         if t.kind != TypeKind.Error {
-            self.error(tree.starts[inner], "`await` waits for a `Task`, not a value of type `${self.show(t)}`")
+            self.errorAt(inner, "`await` waits for a `Task`, not a value of type `${self.show(t)}`")
         }
         return self.errorExpr(start, end)
     }

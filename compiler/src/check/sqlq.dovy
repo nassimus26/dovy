@@ -80,7 +80,7 @@ extend BodyCk {
             let p = written[0]
             for n in tree.nodes(p) {
                 if isTypeNode(tree.kinds[n]) {
-                    error(tree.starts[p], "the row of a typed query has the query's type")
+                    errorAt(p, "the row of a typed query has the query's type")
                     return errorExpr(start, end)
                 }
             }

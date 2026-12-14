@@ -55,8 +55,13 @@ const VALUE_BUILTINS: List<String> = ["print", "require", "fail", "waitUntil"]
 
 const CONVERSIONS: List<String> = ["Int", "Float", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "f16", "bf16", "Char"]
 
-// Something wrong in a body: its file, where it starts, and the message.
-pub value BodyError(pub file: Int, pub start: Int, pub message: String)
+// Something wrong in a body: its file, where it starts, and the message;
+// where it ends (-1 when not known: the diagnostic marks the syntax there)
+// and the suggestion shown under it ("" for none).
+pub value BodyError(pub file: Int, pub start: Int, pub message: String, pub end: Int = -1, pub help: String = "") {
+    // The same error `delta` bytes further.
+    pub fun moved(delta: Int): BodyError = BodyError(file, start + delta, message, if end < 0 then end else end + delta, help)
+}
 
 // An extension function or property, under its short name.
 internal fun isWordByte(b: Int): Bool =
@@ -365,8 +370,8 @@ pub class Checker(pub cx: Collected) {
 
     pub fun retKnown(f: Int): Bool = retState[f] == RET_KNOWN
 
-    pub fun error(file: Int, start: Int, message: String) {
-        errors.add(BodyError(file, start, message))
+    pub fun error(file: Int, start: Int, message: String, end: Int = -1, help: String = "") {
+        errors.add(BodyError(file, start, message, end, help))
     }
 
     // Check the body of `f` now, if it has not been checked yet: called in
@@ -412,7 +417,7 @@ pub class Checker(pub cx: Collected) {
             var i = errorsBefore
             while i < errors.count {
                 let d = errors[i]
-                errors[i] = BodyError(d.file, at, d.message)
+                errors[i] = BodyError(d.file, at, d.message, -1, d.help)
                 i += 1
             }
             for d in held {
@@ -940,12 +945,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return errorExpr(0, 0)
     }
 
-    internal fun error(start: Int, message: String) {
-        ck.error(file, start, message)
+    internal fun error(start: Int, message: String, end: Int = -1, help: String = "") {
+        ck.error(file, start, message, end, help)
     }
 
-    internal fun errorAt(node: Int, message: String) {
-        error(tree.starts[node], message)
+    internal fun errorAt(node: Int, message: String, help: String = "") {
+        error(tree.starts[node], message, tree.ends[node], help)
     }
 
     internal fun show(t: Type): String = types.show(t, ck.names)
@@ -1700,7 +1705,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal fun localDecl(node: Int): Stmt? {
         let lazyKw = tree.token(node, Kind.LAZY_KW)
         if lazyKw >= 0 {
-            error(tree.starts[lazyKw], "a `lazy let` is written at the top of a file, or at the start of an annotation's wrap block")
+            errorAt(lazyKw, "a `lazy let` is written at the top of a file, or at the start of an annotation's wrap block")
             return null
         }
         let mutable = tree.token(node, Kind.VAR_KW) >= 0
@@ -1845,7 +1850,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if tree.kinds[lhs] == Kind.TUPLE_EXPR {
             if tree.kinds[op] != Kind.EQ {
-                error(tree.starts[op], "`${tree.textOf(op)}` does not take values apart; use `=`")
+                errorAt(op, "`${tree.textOf(op)}` does not take values apart; use `=`")
                 return null
             }
             if rhs < 0 {
@@ -3892,7 +3897,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if not variant.named {
             for a in args {
                 if tree.child(a, Kind.NAME) >= 0 {
-                    error(tree.starts[a], "the fields of `${variant.name}` have no names; give them in order")
+                    errorAt(a, "the fields of `${variant.name}` have no names; give them in order")
                     return errorExpr(start, end)
                 }
             }
@@ -4091,7 +4096,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if args.count == 1 {
             let bounds = tree.firstNode(args[0])
             if bounds >= 0 and tree.kinds[bounds] == Kind.RANGE_EXPR {
-                error(tree.starts[bounds], "`?[` reads one element, not a slice")
+                errorAt(bounds, "`?[` reads one element, not a slice")
                 return errorExpr(start, end)
             }
         }
@@ -4127,7 +4132,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     // `a?[i] = v` and `a?[i] += v`: there may be no element to change.
     internal fun optionalTarget(lhs: Int) {
-        error(tree.starts[lhs], "`?[` reads an element that may be missing, so it cannot be assigned to")
+        errorAt(lhs, "`?[` reads an element that may be missing, so it cannot be assigned to")
     }
 
     // Whether a `t` has the method `name`, itself or through the trait of
@@ -4415,7 +4420,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                         if given != null {
                             pt = given ?? ERROR
                         } else if ok {
-                            error(tree.starts[pat], "the type of this parameter is not known here")
+                            errorAt(pat, "the type of this parameter is not known here")
                             ok = false
                         }
                     }
@@ -4443,7 +4448,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     if given != null {
                         t = given ?? ERROR
                     } else if ok {
-                        error(tree.starts[p], "the type of `$n` is not known here")
+                        errorAt(p, "the type of `$n` is not known here")
                         ok = false
                     }
                 }
@@ -4717,7 +4722,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else if extended {
             return forIterator(node, name, list, parts)
         } else {
-            error(tree.starts[parts[1]], "`for` goes over a range, a list, or something with an `iterator()`, and this is a `${show(lt)}`")
+            errorAt(parts[1], "`for` goes over a range, a list, or something with an `iterator()`, and this is a `${show(lt)}`")
             return errorAtNode(node)
         }
         scopes.push()
@@ -4927,7 +4932,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         extraArg = trailing
         let e = callInner(callee, args, node, expect)
         if extraArg >= 0 {
-            error(tree.starts[extraArg], "this call does not take a trailing lambda")
+            errorAt(extraArg, "this call does not take a trailing lambda")
         }
         extraArg = outerExtra
         if explicitTargs != null {
@@ -5061,7 +5066,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let t = ty(f)
         if not isFn(t) {
             if t.kind != TypeKind.Error {
-                error(tree.starts[callee], "a `${show(t)}` cannot be called")
+                errorAt(callee, "a `${show(t)}` cannot be called")
             }
             extraArg = -1
             return errorExpr(start, end)
@@ -6531,7 +6536,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 continue
             }
             if tree.token(a, Kind.DOT3) >= 0 and (variadic < 0 or tree.child(a, Kind.NAME) >= 0) {
-                error(tree.starts[a], "a list can be spread only into a variadic parameter")
+                errorAt(a, "a list can be spread only into a variadic parameter")
                 expr(e, INFER)
                 ok = false
                 continue
@@ -6606,14 +6611,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     i += 1
                 }
                 if index < 0 {
-                    error(tree.starts[nameN], "`$fname` has no parameter named `$n`")
+                    errorAt(nameN, "`$fname` has no parameter named `$n`")
                     expr(e, INFER)
                     ok = false
                     continue
                 }
             } else {
                 if seenNamed {
-                    error(tree.starts[a], "positional arguments come before named ones")
+                    errorAt(a, "positional arguments come before named ones")
                     expr(e, INFER)
                     ok = false
                     continue
@@ -6655,7 +6660,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     continue
                 }
                 if positional > params.count {
-                    error(tree.starts[a], "too many arguments: `$fname` takes ${params.count} argument${if params.count == 1 then "" else "s"}")
+                    errorAt(a, "too many arguments: `$fname` takes ${params.count} argument${if params.count == 1 then "" else "s"}")
                     expr(e, INFER)
                     ok = false
                     continue
@@ -6668,14 +6673,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if params[index].isInout or amp {
                 let pname = params[index].name
                 if not params[index].isInout {
-                    error(tree.starts[a], "`$pname` is not an `inout` parameter, so its argument takes no `&`")
+                    errorAt(a, "`$pname` is not an `inout` parameter, so its argument takes no `&`")
                     expr(e, INFER)
                     ok = false
                     continue
                 }
                 let v = expr(e, INFER)
                 if not amp {
-                    error(tree.starts[a], "`$pname` is `inout`: the call shows that it changes the variable")
+                    errorAt(a, "`$pname` is `inout`: the call shows that it changes the variable")
                     ok = false
                     continue
                 }
@@ -6683,7 +6688,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 inf.unify(types, pt, got)
                 let pt2 = inf.apply(types, pt)
                 if pt2 != got and pt2.kind != TypeKind.Error and got.kind != TypeKind.Error {
-                    error(tree.starts[a], "the `inout` parameter `$pname` has the type `${show(pt2)}`, and this has the type `${show(got)}`: they must be the same")
+                    errorAt(a, "the `inout` parameter `$pname` has the type `${show(pt2)}`, and this has the type `${show(got)}`: they must be the same")
                     ok = false
                     continue
                 }
@@ -6697,7 +6702,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 placePath.add(if place.count > 0 then place.drop(1) else [])
                 placeAt.add(tree.starts[a])
                 if given[index] >= 0 {
-                    error(tree.starts[a], "`$pname` is given twice")
+                    errorAt(a, "`$pname` is given twice")
                     ok = false
                     continue
                 }
@@ -6709,7 +6714,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if params[index].isLazy {
                 let v = lazyArg(e, pt, inf)
                 if given[index] >= 0 {
-                    error(tree.starts[a], "`${params[index].name}` is given twice")
+                    errorAt(a, "`${params[index].name}` is given twice")
                     ok = false
                     continue
                 }
@@ -6741,7 +6746,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 v = expr(e, want(pt))
             }
             if given[index] >= 0 {
-                error(tree.starts[a], "`${params[index].name}` is given twice")
+                errorAt(a, "`${params[index].name}` is given twice")
                 ok = false
                 continue
             }
@@ -6771,7 +6776,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 coerce(v, pt2)
             }
             if given[index] >= 0 {
-                error(tree.starts[deferredNode[d]], "`${params[index].name}` is given twice")
+                errorAt(deferredNode[d], "`${params[index].name}` is given twice")
                 ok = false
                 d += 1
                 continue
@@ -7140,7 +7145,7 @@ extend BodyCk {
                 continue
             }
             let what = if k == Kind.TYPE_PARAMS then "type parameters" else if k == Kind.RECEIVER then "a receiver" else "modifiers or annotations"
-            self.error(tree.starts[c], "a local function cannot have $what")
+            self.errorAt(c, "a local function cannot have $what")
             return -1
         }
         let fb = tree.child(node, Kind.FUN_BODY)
@@ -7153,7 +7158,7 @@ extend BodyCk {
         var at = fb + 1
         while at < tree.afters[fb] {
             if tree.kinds[at] == Kind.PATH_EXPR and not tree.tokens[at] and tree.textOf(at) == name {
-                self.error(tree.starts[at], "the local function `$name` cannot call itself")
+                self.errorAt(at, "the local function `$name` cannot call itself")
                 return -1
             }
             at += 1
@@ -7172,14 +7177,14 @@ extend BodyCk {
                     continue
                 }
                 if tree.token(p, Kind.INOUT_KW) >= 0 or tree.token(p, Kind.LAZY_KW) >= 0 or tree.token(p, Kind.DOT3) >= 0 {
-                    self.error(tree.starts[p], "the parameter `$pname` of a local function cannot be `inout`, lazy or variadic")
+                    self.errorAt(p, "the parameter `$pname` of a local function cannot be `inout`, lazy or variadic")
                     ok = false
                     names.add(pname)
                     types.add(ERROR)
                     continue
                 }
                 if initializer(tree, p) >= 0 {
-                    self.error(tree.starts[p], "the parameter `$pname` of a local function cannot have a default value")
+                    self.errorAt(p, "the parameter `$pname` of a local function cannot have a default value")
                     ok = false
                     names.add(pname)
                     types.add(ERROR)
@@ -7187,7 +7192,7 @@ extend BodyCk {
                 }
                 let tn = self.ck.cx.writtenTypeOf(tree, p)
                 if tn < 0 {
-                    self.error(tree.starts[self.nameNode(p)], "the parameter `$pname` has no type")
+                    self.errorAt(self.nameNode(p), "the parameter `$pname` has no type")
                     ok = false
                     names.add(pname)
                     types.add(ERROR)

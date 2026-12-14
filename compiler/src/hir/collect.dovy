@@ -219,8 +219,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
     }
 
-    internal fun problem(file: Int, tree: Tree, node: Int, message: String) {
-        program.problems.add(Problem(file, tree.starts[node], tree.ends[node], message))
+    internal fun problem(file: Int, tree: Tree, node: Int, message: String, help: String = "") {
+        program.problems.add(Problem(file, tree.starts[node], tree.ends[node], message, help))
     }
 
     // The files in the order every phase reads them: the prelude first.
@@ -1393,11 +1393,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     }
 
     // A problem with `main`, at its name.
-    fun reportMain(id: Int, message: String) {
+    fun reportMain(id: Int, message: String, help: String = "") {
         let spot = funcSpots[id]
         if spot != null {
             let name = spot.tree.child(spot.node, Kind.NAME)
-            problem(spot.file, spot.tree, if name >= 0 then name else spot.node, message)
+            problem(spot.file, spot.tree, if name >= 0 then name else spot.node, message, help)
         }
     }
 
@@ -2157,12 +2157,12 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     }
 
     // A problem at the name of a member of the type `id`.
-    fun memberProblem(id: Int, m: Member, name: String, message: String) {
+    fun memberProblem(id: Int, m: Member, name: String, message: String, help: String = "") {
         if m.kind == METHOD or m.kind == GETTER or m.kind == STATIC {
             let spot = funcSpots[m.id]
             if spot != null {
                 let at = spot.tree.child(spot.node, Kind.NAME)
-                problem(spot.file, spot.tree, if at >= 0 then at else spot.node, message)
+                problem(spot.file, spot.tree, if at >= 0 then at else spot.node, message, help)
                 return
             }
         }
@@ -2171,20 +2171,20 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             let node = fieldNode(a.tree, a.node, name)
             let at = if node >= 0 then a.tree.child(node, Kind.NAME) else -1
             if at >= 0 {
-                problem(a.file, a.tree, at, message)
+                problem(a.file, a.tree, at, message, help)
                 return
             }
         }
-        problem(a.file, a.tree, a.node, message)
+        problem(a.file, a.tree, a.node, message, help)
     }
 
     // A problem at the `override` written on `name`.
-    fun overrideProblem(id: Int, name: String, message: String) {
+    fun overrideProblem(id: Int, name: String, message: String, help: String = "") {
         let a = adtSpot(id) ?? return
         var i = 0
         while i < overrideNames.count {
             if overrideNames[i] == name {
-                problem(a.file, a.tree, overrideTokens[i], message)
+                problem(a.file, a.tree, overrideTokens[i], message, help)
                 return
             }
             i += 1

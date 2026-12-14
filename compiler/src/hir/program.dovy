@@ -100,7 +100,8 @@ pub class FuncDef(pub name: String, pub kind: FuncKind, pub params: List<Param>,
 }
 
 // Something wrong in a file, between two byte offsets.
-pub value Problem(pub file: Int, pub start: Int, pub end: Int, pub message: String)
+// `help` is the suggestion shown under it, or "".
+pub value Problem(pub file: Int, pub start: Int, pub end: Int, pub message: String, pub help: String = "")
 
 // A parameter of an annotation; `fallback` is the function of its
 // default value, or -1.
