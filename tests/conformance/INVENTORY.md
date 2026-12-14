@@ -76,7 +76,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.11 Calls and member access | none |
 | 7.12 Type tests and casts | none |
 | 7.13 Assignment | run/element_updates.dovy, run/tuples.dovy, errors/map_compound.dovy, errors/tuples.dovy |
-| 7.14 String interpolation | none |
+| 7.14 String interpolation | run/format_specs.dovy, errors/format_specs.dovy |
 | 7.15 Evaluation order | none |
 | 8.1 `if` | none |
 | 8.2 `match` | run/const_patterns.dovy, run/type_tests.dovy, errors/const_patterns.dovy |
@@ -110,7 +110,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 11.3 Structured concurrency | run/par_errors.dovy, run/scopes.dovy, errors/tasks.dovy |
 | 11.4 Cancellation and timeouts | run/cancellation.dovy |
 | 11.5 What may cross fibers | run/http_server.dovy |
-| 11.6 `shared class` | run/channels.dovy, run/locked.dovy, errors/locks.dovy, errors/locks_function_values.dovy |
+| 11.6 `shared class` | run/channels.dovy, run/locked.dovy, run/many_waiters.dovy, errors/locks.dovy, errors/locks_function_values.dovy |
 | 11.7 Channels | run/channels.dovy, run/select.dovy |
 | 11.8 Classic shared-memory concurrency | run/deadlock.dovy |
 | 11.9 Context values | run/scopes.dovy |
@@ -316,4 +316,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.8 Tooling | none |
 | 30.9 What it builds on | none |
 
-111 of 309 sections named; 86 programs name no section.
+112 of 309 sections named; 86 programs name no section.

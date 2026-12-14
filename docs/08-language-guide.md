@@ -45,7 +45,22 @@ fun main() {
 ```
 
 - Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too.
-- `String` is UTF-8; `"$x"` and `"${expr}"` interpolate.
+- `String` is UTF-8; `"$x"` and `"${expr}"` interpolate, and a format specification after a colon pads, aligns, rounds and groups: `"${price:.2}"`, `"${total:>12,.2}"`, `"${name:<10}"`, `"${n:08b}"`.
+
+```kotlin dovy
+fun main() {
+    for (item, price) in [("tea", 3.5), ("cake", 12.25)] {
+        print("${item:<6}${price:>8.2}")
+    }
+    print("${1234567:,} ${255:x} ${7:03}")
+}
+```
+
+```text
+tea       3.50
+cake     12.25
+1,234,567 ff 007
+```
 
 ## Functions
 
