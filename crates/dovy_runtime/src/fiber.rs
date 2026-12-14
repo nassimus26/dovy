@@ -515,7 +515,9 @@ pub fn run_foreign(entry: extern "C" fn(*mut u8), arg: *mut u8) {
         valgrind_stack(stack, stack.add(STACK_SIZE));
         make_ready(f);
         while !core::ptr::read_volatile(&raw const visit.done) {
+            stats::releasing();
             sys::cond_wait(cond, LOCK, None);
+            stats::acquired();
         }
         unlock();
         while !(*f).exited.load(Ordering::Acquire) {
@@ -842,6 +844,7 @@ fn lock() {
     unsafe {
         for _ in 0..100 {
             if sys::try_lock(LOCK) {
+                stats::acquired();
                 return;
             }
             for _ in 0..8 {
@@ -851,10 +854,12 @@ fn lock() {
         let since = stats::start();
         sys::lock(LOCK);
         stats::waited(Stat::LockWait, since);
+        stats::acquired();
     }
 }
 
 fn unlock() {
+    stats::releasing();
     // SAFETY: the current thread holds `LOCK`.
     unsafe { sys::unlock(LOCK) }
 }
@@ -1363,7 +1368,9 @@ fn park_locked() {
             (*w).idle = true;
             let since = stats::start();
             let timeout = due.map(|t| t.saturating_sub(clock(w)));
+            stats::releasing();
             sys::cond_wait((*w).cond, LOCK, timeout);
+            stats::acquired();
             stats::waited(Stat::Idle, since);
             if !(*w).sim.is_null() {
                 stats::waited(Stat::IdleSim, since);
@@ -1537,7 +1544,9 @@ fn ticker(_: *mut u8) {
             }
             dovy_rt_preempt.store(any as u8, Ordering::Relaxed);
             TICKER_IDLE = !busy;
+            stats::releasing();
             sys::cond_wait(TICK_COND, LOCK, if busy { Some(TICK) } else { None });
+            stats::acquired();
         }
     }
 }
@@ -2617,7 +2626,9 @@ fn io_main(_: *mut u8) {
             let j = IO_HEAD;
             if j.is_null() {
                 IO_IDLE += 1;
+                stats::releasing();
                 sys::cond_wait(IO_COND, LOCK, None);
+                stats::acquired();
                 IO_IDLE -= 1;
                 continue;
             }
