@@ -42,7 +42,7 @@ pub class BuildOptions(pub moduleName: String) {
 
 // The size of IR text from which a module is compiled to an object
 // directly instead of through assembly text (see `buildObject`).
-const DIRECT_IR: Int = 8388608
+internal const DIRECT_IR: Int = 8388608
 
 // The `clang` the backend runs: `DOVY_CLANG`, or `clang` on the `PATH`,
 // version 15 or later (opaque pointers).
@@ -113,7 +113,7 @@ pub fun dotFeatures(cpu: String?, triple: String): DotFeatures {
 
 // Run a tool of the toolchain: its warnings (standard error) when it
 // succeeds.
-fun runTool(program: String, args: List<String>): Result<String, String> {
+internal fun runTool(program: String, args: List<String>): Result<String, String> {
     let shown = "$program ${args.join(" ")}"
     let r = os.run(program, args)
     return match r {
@@ -124,7 +124,7 @@ fun runTool(program: String, args: List<String>): Result<String, String> {
 
 // The name with every character but letters, digits (and `_` when kept)
 // replaced by `_`.
-fun cleaned(name: String, underscore: Bool): String {
+internal fun cleaned(name: String, underscore: Bool): String {
     var out = StringBuilder()
     for c in name.chars() {
         let ok = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or (underscore and c == '_')
@@ -134,7 +134,7 @@ fun cleaned(name: String, underscore: Bool): String {
 }
 
 // A directory of its own for one build's files.
-fun scratchDir(name: String): Result<String, String> {
+internal fun scratchDir(name: String): Result<String, String> {
     let base = os.env("TMPDIR") ?? os.env("TEMP") ?? "/tmp"
     let dir = fs.join(base, "dovyc-llvm-${cleaned(name, false)}-${__wallNanos()}")
     return match fs.createDir(dir, parents = true) {
@@ -208,13 +208,7 @@ fun buildIn(program: Program, irText: String, triple: String, options: BuildOpti
     // assembler takes time that grows with the square of a function's size
     // to read the DWARF range lists of text it wrote.
     let optimized = file("optimized.ll")
-    let codegen = { input: String, object: Bool, out: String ->
-        var args = ["-target", triple, "-x", "ir", if object then "-c" else "-S", opt]
-        args.addAll(cpu)
-        args.addAll(stamp)
-        args.addAll(["-Xclang", "-disable-llvm-passes", input, "-o", out])
-        runTool(clang, args)
-    }
+    let codegen = { input: String, object: Bool, out: String -> runTool(clang, codegenArgs(triple, opt, cpu, stamp, input, object, out)) }
     var warnings = ""
     if analyze or direct {
         optimize.addAll(["-emit-llvm", ll, "-o", optimized])
@@ -258,10 +252,7 @@ fun buildIn(program: Program, irText: String, triple: String, options: BuildOpti
     if direct {
         codegen(optimized, true, first)?
     } else {
-        var assemble = ["-target", triple, "-c"]
-        assemble.addAll(stamp)
-        assemble.addAll([s, "-o", first])
-        runTool(clang, assemble)?
+        runTool(clang, assembleArgs(triple, stamp, s, first))?
     }
     let bytes = readBytes(first)?
     let info = readDebugInfo(program, readObject(bytes)?)?
@@ -277,34 +268,54 @@ fun buildIn(program: Program, irText: String, triple: String, options: BuildOpti
         // The table goes in as module-level assembly, which the assembler
         // reads alone; the code is compiled from the same IR with the same
         // options, so it is the same code.
-        var text = StringBuilder()
-        text.append(readText(optimized)?)
-        text.append("\n")
-        for line in table.lines() {
-            text.append("module asm \"")
-            var i = 0
-            while i < line.byteCount {
-                let b = line.__byte(i)
-                if b == 34 or b == 92 or b < 32 or b >= 127 {
-                    text.append("\\${hex2(b)}")
-                } else {
-                    text.append(line.__slice(i, i + 1))
-                }
-                i += 1
-            }
-            text.append("\"\n")
-        }
         let final = file("final.ll")
-        write(final, text.build())?
+        write(final, withModuleAsm(readText(optimized)?, table))?
         codegen(final, true, obj)?
     } else {
         write(withTable, readText(s)? + table)?
-        var assemble = ["-target", triple, "-c"]
-        assemble.addAll(stamp)
-        assemble.addAll([withTable, "-o", obj])
-        runTool(clang, assemble)?
+        runTool(clang, assembleArgs(triple, stamp, withTable, obj))?
     }
     return readBytes(obj)
+}
+
+// The arguments of clang compiling IR `input` to `out`, an object or
+// assembly text, with the optimizer off (the IR is optimized already).
+internal fun codegenArgs(triple: String, opt: String, cpu: List<String>, stamp: List<String>, input: String, object: Bool, out: String): List<String> {
+    var args = ["-target", triple, "-x", "ir", if object then "-c" else "-S", opt]
+    args.addAll(cpu)
+    args.addAll(stamp)
+    args.addAll(["-Xclang", "-disable-llvm-passes", input, "-o", out])
+    return args
+}
+
+// The arguments of clang assembling `input` to the object `out`.
+internal fun assembleArgs(triple: String, stamp: List<String>, input: String, out: String): List<String> {
+    var args = ["-target", triple, "-c"]
+    args.addAll(stamp)
+    args.addAll([input, "-o", out])
+    return args
+}
+
+// Optimized IR with the trace table `table` as module-level assembly.
+internal fun withModuleAsm(ir: String, table: String): String {
+    var text = StringBuilder()
+    text.append(ir)
+    text.append("\n")
+    for line in table.lines() {
+        text.append("module asm \"")
+        var i = 0
+        while i < line.byteCount {
+            let b = line.__byte(i)
+            if b == 34 or b == 92 or b < 32 or b >= 127 {
+                text.append("\\${hex2(b)}")
+            } else {
+                text.append(line.__slice(i, i + 1))
+            }
+            i += 1
+        }
+        text.append("\"\n")
+    }
+    return text.build()
 }
 
 fun hex2(b: Int): String {
@@ -312,17 +323,17 @@ fun hex2(b: Int): String {
     return digits.__slice(b / 16, b / 16 + 1) + digits.__slice(b % 16, b % 16 + 1)
 }
 
-fun write(path: String, text: String): Result<Unit, String> = match fs.writeText(path, text) {
+internal fun write(path: String, text: String): Result<Unit, String> = match fs.writeText(path, text) {
     Ok(_)  -> Ok(Unit)
     Err(e) -> Err("cannot write $path: ${e.message}")
 }
 
-fun readText(path: String): Result<String, String> = match fs.readText(path) {
+internal fun readText(path: String): Result<String, String> = match fs.readText(path) {
     Ok(t)  -> Ok(t)
     Err(e) -> Err("cannot read $path: ${e.message}")
 }
 
-fun readBytes(path: String): Result<Bytes, String> = match fs.readBytes(path) {
+internal fun readBytes(path: String): Result<Bytes, String> = match fs.readBytes(path) {
     Ok(b)  -> Ok(b)
     Err(e) -> Err("cannot read $path: ${e.message}")
 }
@@ -342,7 +353,7 @@ fun staleProfileWarning(warnings: String) {
 }
 
 // A symbol as the assembly spells it, quoted.
-fun quotedSymbol(symbol: String, darwin: Bool): String {
+internal fun quotedSymbol(symbol: String, darwin: Bool): String {
     var out = StringBuilder()
     out.append("\"")
     if darwin {
