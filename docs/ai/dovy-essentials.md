@@ -71,6 +71,7 @@ Point(x=1, y=5)
 - A `class` is shared by reference. Its members are private unless marked `pub` (or `internal`, `protected`): `class Counter(pub var count: Int = 0)`.
 - `List`, `Map`, `Set`, `String` and tuples are values too: copying one is cheap (copy-on-write), and a change never shows through another copy.
 - Parameters are immutable. A function that must change the caller's variable takes it `inout`, and the call says so with `&`.
+- Objects that point at each other (graph nodes, entities) can live in a `collections.Pool<T>` and name each other by `Handle<T>`: `let h = pool.insert(x)`, `pool[h]`, `pool.remove(h)`. A handle to a removed element fails when used (`pool.find(h)` gives `null`); handles hold no reference, so they make no cycles.
 
 ```kotlin dovy
 class Counter(pub var count: Int = 0) {
@@ -230,6 +231,7 @@ language
 - Every call may block; blocking parks a lightweight fiber, never a thread. There are no `async` functions and no colored functions.
 - `let t = async { work() }` starts a task and `await t` gets its value; tasks are structured, so a scope waits for the tasks it started. `list.parMap(limit = 8) { fetch(it) }` runs work in parallel.
 - Mutable state shared between fibers is a `shared class` (its methods take its lock) or a type from `sync` such as `Atomic`; channels connect producers and consumers.
+- `@NoSuspend` on a function makes the compiler prove it never parks (sleep, I/O, `await`, channels), through every call; `dovy check --effects NAME` shows what a function may do and through which call.
 
 ## Where to read more
 

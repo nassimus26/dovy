@@ -11,10 +11,16 @@
 // loop, and the loop is written twice: one copy without those index
 // checks, which the optimizer can then vectorize, and the loop as written
 // for when the test does not hold, which fails where the program says.
+//
+// In that copy, an element the loop wrote in one turn and reads back in
+// the next (`curr[j] = .. curr[j - 1] ..`, a dynamic-programming row) is
+// carried in a local from turn to turn instead of read from memory, so
+// the loop does not wait on its own store (27.4).
 
 import check.{Body}
+import check.children
 import check.{E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_RETURN, E_BREAK, E_CONTINUE, E_LIFT, E_NON_NULL, E_IS_NULL, E_CAST, E_ELVIS}
-import check.{S_LET, S_EXPR, S_ASSIGN, S_COMPOUND, B_ADD, B_SUB, B_MUL, B_LT, L_INT}
+import check.{S_LET, S_EXPR, S_USE, S_ASSIGN, S_COMPOUND, B_ADD, B_SUB, B_MUL, B_LT, L_INT}
 import hir.{AdtKind, FuncKind, SOURCE_NONE}
 import types.{Type, INT}
 import mir.{BinOp, Const, MTy, Num, Operand, Place, Rvalue, Terminator}
@@ -130,6 +136,10 @@ internal class Access(pub call: Int, pub list: Int, pub receiver: Int, pub shift
     // whether the loop writes rows of that list.
     pub var row: Int = -1
     pub var rowWritten: Bool = false
+    // The element is carried from turn to turn in the local of this
+    // number (-1: not carried): the loop's one write of the list, or a
+    // read of what the write stored in the turn before.
+    pub var carry: Int = -1
 }
 
 // What a loop's body is made of: the variables it declares, its calls,
@@ -147,7 +157,12 @@ internal class Parts {
 // the list's block and its element type, what to add to the loop's
 // variable, if anything, and whether it is a read whose call is not
 // `list[index]` itself, so that nothing of the call is evaluated.
-internal class Proven(pub call: Int, pub block: Operand, pub elem: Type, pub base: Operand?, pub v: Place, pub helper: Bool)
+internal class Proven(pub call: Int, pub block: Operand, pub elem: Type, pub base: Operand?, pub v: Place, pub helper: Bool) {
+    // The local that carries the element from turn to turn, and whether
+    // this is the write that stores it.
+    pub var carry: Place? = null
+    pub var carryWrite: Bool = false
+}
 
 const SRC_LIST: Int = 0
 const SRC_ROW: Int = 1
@@ -216,8 +231,9 @@ extend FnLower {
     // range before the loop; empty when the loop is not an innermost one
     // of plain code. `counted`: the loop is `while v < end { ..; v += 1 }`
     // (see `countedWhile`), whose `v` is a `var` that only its last
-    // statement changes. `start` is -1 for such a loop.
-    internal fun affinePlan(v: Int, start: Int, end: Int, loopBody0: Int, counted: Bool): List<Access> {
+    // statement changes. `start` is -1 for such a loop. `inclusive`: `end`
+    // is the last value of `v`, not the first past it.
+    internal fun affinePlan(v: Int, start: Int, end: Int, loopBody0: Int, counted: Bool, inclusive: Bool): List<Access> {
         let none: List<Access> = []
         let def = body.locals[v]
         if (def.mutable and not counted) or def.boxed or cells[v] or locals[v] < 0 {
@@ -336,7 +352,7 @@ extend FnLower {
         // sees that range itself.
         var whole = -1
         let ex = body.exprs[end]
-        if ex.kind == E_CALL and ex.b >= 0 and lastName(l.hir.funcs[ex.a].name) == "count" and start >= 0 {
+        if not inclusive and ex.kind == E_CALL and ex.b >= 0 and lastName(l.hir.funcs[ex.a].name) == "count" and start >= 0 {
             let sx = body.exprs[start]
             if sx.kind == E_LIT and sx.lit.kind == L_INT and (sx.lit.text != "" or sx.lit.int >= 0) and body.exprs[ex.b].kind == E_LOCAL {
                 whole = body.exprs[ex.b].a
@@ -351,7 +367,109 @@ extend FnLower {
         if not needed or kept.count > MOST {
             return none
         }
+        if not parts.continues {
+            carryPlan(loopBody0, kept)
+        }
         return kept
+    }
+
+    // Marks the accesses whose element can be carried from turn to turn
+    // (see the comment at the top): for a list variable that the body
+    // writes once, in a statement of its own that every turn runs, the
+    // reads of the element one before the one written (`curr[j - 1]`
+    // against `curr[j]`) that come before that statement or in it. In a
+    // turn such a read gives what the write stored in the turn before;
+    // the first turn reads the list. The body has no `continue`.
+    fun carryPlan(loopBody0: Int, found: List<Access>) {
+        let bx = body.exprs[loopBody0]
+        if bx.kind != E_BLOCK {
+            return
+        }
+        var groups = 0
+        var w = 0
+        while w < found.count {
+            let a = found[w]
+            w += 1
+            if not a.write or a.row >= 0 or a.hasPath {
+                continue
+            }
+            var writes = 0
+            for b in found {
+                if b.list == a.list and b.write {
+                    writes += 1
+                }
+            }
+            if writes != 1 {
+                continue
+            }
+            let at = shiftOffset(a.shift) ?? continue
+            let want = at.checkedSub(1) ?? continue
+            var k = -1
+            var i = 0
+            while i < bx.stmts.count {
+                let st = bx.stmts[i]
+                if k < 0 and st.kind == S_EXPR and st.a == a.call {
+                    k = i
+                }
+                i += 1
+            }
+            if k < 0 {
+                continue
+            }
+            var before: List<Int> = []
+            i = 0
+            while i <= k {
+                let st = bx.stmts[i]
+                if st.kind == S_LET {
+                    if st.b >= 0 {
+                        before.add(st.b)
+                    }
+                } else if st.kind == S_EXPR {
+                    before.add(st.a)
+                } else if st.kind == S_ASSIGN or st.kind == S_COMPOUND {
+                    before.add(st.a)
+                    before.add(st.b)
+                }
+                i += 1
+            }
+            var reads: List<Access> = []
+            var all = 0
+            for b in found {
+                if b.list == a.list and not b.write and b.row < 0 and not b.hasPath and shiftOffset(b.shift) == want {
+                    all += 1
+                    var inside = false
+                    for x in before {
+                        inside = inside or within(x, b.call)
+                    }
+                    if b.receiver != b.call and inside {
+                        reads.add(b)
+                    }
+                }
+            }
+            // Every read of that element must be one of them: a read
+            // after the write would want the element of the turn before.
+            if reads.isEmpty or reads.count != all {
+                continue
+            }
+            a.carry = groups
+            for r in reads {
+                r.carry = groups
+            }
+            groups += 1
+        }
+    }
+
+    // Whether `e` is `root` or under it.
+    fun within(root: Int, e: Int): Bool {
+        if root == e {
+            return true
+        }
+        for c in children(body, root) {
+            if within(c, e) {
+                return true
+            }
+        }
+        return false
     }
 
     // The name of the member `call` of `b` calls, when that is `get`,
@@ -624,7 +742,7 @@ extend FnLower {
             return null
         }
         skipLast = loopBody0
-        let plan = affinePlan(j, -1, cx.b, loopBody0, true)
+        let plan = affinePlan(j, -1, cx.b, loopBody0, true, false)
         skipLast = -1
         if plan.isEmpty {
             return null
@@ -919,9 +1037,11 @@ extend FnLower {
     // Before the loop over `lo..<hi` (`v` holds `lo`): whether every
     // access of `plan` is in range in every turn, and what the loop
     // without their checks reads them with.
-    internal fun affineBegin(plan: List<Access>, v: Place, hi: Place): Begun {
+    internal fun affineBegin(plan: List<Access>, v: Place, hi: Place, inclusive: Bool): Begun {
         let int = Num.Int(64, true)
         let byte = Num.Int(8, false)
+        let below = if inclusive then BinOp.Le else BinOp.Lt
+        let inside = if inclusive then BinOp.Lt else BinOp.Le
         let st = l.noSite()
         let ok = OkCell(intOp(1, MTy.I8))
         // Each list's block and count, each shift's value: computed once.
@@ -929,6 +1049,7 @@ extend FnLower {
         var shifts: List<ShiftAt> = []
         var tested: List<Int> = []
         var proven: List<Proven> = []
+        var carries: List<Place> = []
         // Rows first: each `rows[e]` is found once, before the loop. Its
         // index is tested without failing; only when every one is in
         // range, and the loop has a turn to run, are the rows read, and
@@ -943,7 +1064,7 @@ extend FnLower {
             anyRow = anyRow or a.row >= 0
         }
         if anyRow {
-            let runs = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, int, Operand.Copy(v), Operand.Copy(hi), st))
+            let runs = compute(MTy.I8, Rvalue.Bin(below, int, Operand.Copy(v), Operand.Copy(hi), st))
             ok.op = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok.op, runs, st))
             var sources: List<RowSource> = []
             for a in plan {
@@ -1093,7 +1214,7 @@ extend FnLower {
                 }
                 let low = compute(MTy.I8, Rvalue.Bin(BinOp.Ge, int, Operand.Copy(v), least, st))
                 ok.op = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok.op, low, st))
-                let high = compute(MTy.I8, Rvalue.Bin(BinOp.Le, int, Operand.Copy(hi), most, st))
+                let high = compute(MTy.I8, Rvalue.Bin(inside, int, Operand.Copy(hi), most, st))
                 ok.op = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok.op, high, st))
             }
             let list = if a.hasPath then pathTy(a.list, a.path) else localTys[a.list]
@@ -1101,7 +1222,22 @@ extend FnLower {
             if a.row >= 0 {
                 elem = l.listElem(elem) ?? elem
             }
-            proven.add(Proven(a.call, block, elem, base, v, a.receiver == a.call))
+            let pr = Proven(a.call, block, elem, base, v, a.receiver == a.call)
+            if a.carry >= 0 {
+                while carries.count <= a.carry {
+                    let t = l.mty(elem) ?? MTy.I64
+                    carries.add(temp(t))
+                }
+                pr.carry = carries[a.carry]
+                pr.carryWrite = a.write
+            }
+            proven.add(pr)
+        }
+        // A carried element is read before the first turn, which must
+        // then run for that read to be in range.
+        if not carries.isEmpty {
+            let runs = compute(MTy.I8, Rvalue.Bin(below, int, Operand.Copy(v), Operand.Copy(hi), st))
+            ok.op = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok.op, runs, st))
         }
         if staged {
             assign(result, Rvalue.Use(ok.op))
@@ -1165,6 +1301,14 @@ extend FnLower {
             }
         }
         let p = found ?? return false
+        let carry = p.carry
+        if carry != null and not p.carryWrite {
+            // What the write stored in the turn before.
+            let t = temp(carry.ty)
+            store(t, at(carry))
+            provenValue = at(t)
+            return true
+        }
         let value = if p.helper then -1 else argAt(body, e, 1)
         // The value first, as `set` takes its arguments.
         var given = Val.None
@@ -1178,7 +1322,13 @@ extend FnLower {
         }
         let place = self.elemPlace(p.block, index, p.elem) ?? return false
         if value >= 0 {
-            store(place, given)
+            if carry != null {
+                let cv = op(given, carry.ty)
+                assign(place, Rvalue.Use(cv))
+                assign(carry, Rvalue.Use(cv))
+            } else {
+                store(place, given)
+            }
             provenValue = Val.None
             return true
         }
@@ -1202,7 +1352,7 @@ extend FnLower {
         let last = temp(MTy.I64)
         assign(last, Rvalue.Use(e))
         let st = site(cond)
-        let begun = affineBegin(c.plan, i, last)
+        let begun = affineBegin(c.plan, i, last, false)
         let fast = newBlock()
         let slow = newBlock()
         let done = newBlock()
@@ -1211,6 +1361,7 @@ extend FnLower {
         skipLast = loopBody0
         let outer = proven
         proven = begun.proven
+        carryStart()
         self.rangeLoop(i, last, num, st, false, loopBody0)
         proven = outer
         termTo(Terminator.Goto(done), slow)
@@ -1219,6 +1370,55 @@ extend FnLower {
         skipLast = outerSkip
         self.endInPlace(restore)
     }
+}
+
+extend FnLower {
+    // At the start of the loop without checks: each carried element as
+    // the first turn reads it.
+    internal fun carryStart() {
+        var done: List<Place> = []
+        for p in proven {
+            let c = p.carry ?? continue
+            if p.carryWrite or done.contains(c) {
+                continue
+            }
+            done.add(c)
+            let base = p.base
+            var index = Operand.Copy(p.v)
+            if base != null {
+                index = compute(MTy.I64, Rvalue.Bin(BinOp.AddWrap, Num.Int(64, true), base, Operand.Copy(p.v), l.noSite()))
+            }
+            let place = self.elemPlace(p.block, index, p.elem) ?? continue
+            store(c, at(place))
+        }
+    }
+}
+
+// The literal value of a shift (null: the loop's variable alone), when
+// it is made of literals only.
+fun shiftOffset(shift: Steady?): Int? {
+    let sh = shift ?? return 0
+    return steadyValue(sh)
+}
+
+fun steadyValue(s: Steady): Int? {
+    if s.kind == ST_LIT {
+        return s.value
+    }
+    if s.kind != ST_BIN {
+        return null
+    }
+    let a = s.a ?? return null
+    let b = s.b ?? return null
+    let x = steadyValue(a) ?? return null
+    let y = steadyValue(b) ?? return null
+    if s.op == B_ADD {
+        return x.checkedAdd(y)
+    }
+    if s.op == B_SUB {
+        return x.checkedSub(y)
+    }
+    return x.checkedMul(y)
 }
 
 fun listState(lists: List<ListOk>, list: Int): Int {

@@ -22,7 +22,7 @@ Every collection is in one of three places. The names are the same in all of the
 | Place | What is there | How to use it |
 |---|---|---|
 | The prelude | `List`, `Map`, `Set`, `Array`, and the collection traits of section 3 | Nothing to import |
-| The `collections` package (`std/collections/`) | Every other plain collection: `Deque`, `LinkedList`, `PriorityQueue`, `SortedMap`, `SortedSet`, `BitSet`, `EnumMap`, `EnumSet`, `IdentityMap`, `IdentitySet`, `WeakMap`, `BiMap`, `MultiMap`, `MultiSet`, `Table`, `RangeMap`, `RangeSet`, `RecencyMap`, `Cache`, `Trie`, `SmallList`, the persistent collections and the sketches | `import collections.{Deque, SortedMap}` |
+| The `collections` package (`std/collections/`) | Every other plain collection: `Deque`, `LinkedList`, `Pool`, `PriorityQueue`, `SortedMap`, `SortedSet`, `BitSet`, `EnumMap`, `EnumSet`, `IdentityMap`, `IdentitySet`, `WeakMap`, `BiMap`, `MultiMap`, `MultiSet`, `Table`, `RangeMap`, `RangeSet`, `RecencyMap`, `Cache`, `Trie`, `SmallList`, the persistent collections and the sketches | `import collections.{Deque, SortedMap}` |
 | The `sync` package (`std/sync/`) | The thread-safe collections: `ConcurrentMap`, `ConcurrentSet`, `ConcurrentSortedMap`, `ConcurrentSortedSet`, `CopyOnWriteList`, `CopyOnWriteSet`, `ConcurrentQueue`, `SpscQueue`, `ConcurrentDeque`, `WorkStealingDeque`, `ConcurrentPriorityQueue`, and the atomics | `import sync.{ConcurrentMap}` |
 
 ```kotlin dovy
@@ -163,6 +163,7 @@ Start from what you need to do most often:
 | A list that is usually small | `SmallList<T, N>` | Inline up to `N`, then a heap list |
 | A queue, a stack, or both ends | `Deque<T>` | O(1) at both ends |
 | Removing or moving elements in the middle, by handle (LRU order, schedulers) | `LinkedList<T>` | O(1) through the `Link` each addition returns |
+| Objects that name each other (graph nodes, game entities, cache entries) without references | `Pool<T>` | O(1) through the `Handle<T>` each `insert` returns; a handle to a removed element fails instead of reaching the one that reused its slot, and handles make no cycles |
 | The smallest (or largest) element next | `PriorityQueue<T>` | Binary heap: O(log n) push and pop |
 | Membership tests | `Set<T>` | O(1) average, keeps insertion order |
 | Small integers or enum values as a set | `BitSet`, `EnumSet<E>` | One bit per element, set operations with SIMD |
@@ -196,6 +197,23 @@ Two costs come from value semantics:
 
 - **The first change after a copy** copies the storage once, O(n), while the copy is alive. Later changes cost the usual amount again. When nothing else holds the storage, no copy happens, and the compiler removes the check where it can prove that.
 - **Views are snapshots.** `keys`, `values`, `entries`, `range`, `headMap` and the like share storage and cost O(1) to make; they never write through to the collection.
+
+A `Pool<T>` hands out a `Handle<T>` for each element, a slot and that slot's generation:
+
+```dovy
+import collections.{Pool, Handle}
+
+var nodes = Pool<String>()
+let a = nodes.insert("a")
+let b = nodes.insert("b")
+_ = nodes.remove(a)
+let c = nodes.insert("c")     // reuses a's slot, under the next generation
+print(nodes.contains(a))      // false: a is stale
+print(nodes.find(a))          // null
+print(nodes[c])               // c; nodes[a] would fail
+```
+
+A handle is two integers. It keeps nothing alive, so nodes that point at each other through handles form no cycle, and comparing or hashing it is cheap.
 
 A `for` loop over a concrete collection uses no iterator object. Iterating through a trait (`Iterable<T>` or `any Iterable<T>`) makes one cursor per loop.
 

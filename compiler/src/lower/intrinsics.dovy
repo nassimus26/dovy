@@ -351,7 +351,7 @@ extend FnLower {
             return textIntrinsic(name)
         }
         if ext and (name.endsWith(".wrappingAdd") or name.endsWith(".wrappingSub") or name.endsWith(".wrappingMul")) {
-            // The operation that wraps around instead of failing (2.4).
+            // The operation that wraps around instead of failing (2.2).
             let pa = body.params[0]
             let pb = body.params[1]
             let num = l.num(localTys[pa])
