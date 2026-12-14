@@ -417,6 +417,9 @@ enum Park {
     Sleep,
     /// Waiting for this fiber to finish.
     Wait(*mut Fiber),
+    /// Waiting for this task to finish at the end of the block holding
+    /// it: a cancellation goes on to the task, and the wait goes on.
+    Join(*mut Fiber),
     /// In `waitUntil` on this lock.
     Condition(*mut Monitor),
     /// Waiting for a descriptor to be readable (`false`) or writable
@@ -1729,6 +1732,12 @@ fn cancel_locked(f: *mut Fiber, reason: u64) {
                 (*target).waiter = null_mut();
                 make_ready(f);
             }
+            Park::Join(target) => {
+                // Cancelling a block cancels its tasks (11.4); it still
+                // waits for them, so it stays parked.
+                cancel_locked(target, CANCELLED);
+                return;
+            }
             Park::Io(fd, write) => {
                 let slot = fd_slot(fd);
                 if write {
@@ -1761,7 +1770,13 @@ fn cancelled() -> *mut u8 {
         lock();
         // A fiber that does not park has its timeouts fire here.
         wake_sleepers(worker());
-        let r = (*current()).cancel;
+        let me = current();
+        let r = (*me).cancel;
+        if r == TASK_FAILED {
+            // A task's failure is raised once, like any failure: whatever
+            // handles it has handled it (chapter 11.3).
+            (*me).cancel = 0;
+        }
         unlock();
         r
     };
@@ -2189,6 +2204,38 @@ fn wait(f: *mut Fiber, cancellable: bool) {
     }
 }
 
+/// The wait for a task at the end of the block holding it, or as the
+/// block is left by a jump (chapter 11.3): not a cancellation point of its
+/// own, so a cleanup that waits for its task finishes. A cancellation
+/// that comes during the wait is passed on to the task, and the block
+/// then fails with it; a failure of one of the fiber's tasks fails it.
+pub fn task_end_wait(f: usize) -> *mut u8 {
+    let me = current();
+    lock();
+    // SAFETY: `LOCK` is held; the running fiber.
+    let before = unsafe { (*me).cancel };
+    // SAFETY: as in `wait`.
+    unsafe {
+        let f = f as *mut Fiber;
+        if !f.is_null() && !(*f).done {
+            (*f).waiter = me;
+            (*me).parked = Park::Join(f);
+            park_locked();
+            lock();
+        }
+        let done = f.is_null() || (*f).done;
+        let now = (*me).cancel;
+        unlock();
+        if !f.is_null() && done {
+            crate::cycles::adopt(&raw mut (*f).cycles);
+        }
+        if now == TASK_FAILED || (now != 0 && before == 0) {
+            return cancelled();
+        }
+    }
+    null_mut()
+}
+
 /// `await`: wait until the fiber has finished; the failure of a
 /// cancellation, or null.
 pub extern "C" fn fiber_wait(f: usize) -> *mut u8 {
@@ -2516,12 +2563,24 @@ pub extern "C" fn dovy_rt_task_failed(failure: *mut u8) {
 /// `failure` (owned by the caller): the first failure of its tasks when
 /// a sibling's failure cancelled this one, else `failure` itself.
 pub fn seen_by_owner(failure: *mut u8) -> *mut u8 {
-    if failure.is_null() || crate::unwind::cancel_reason(failure) != SIBLING_FAILED {
+    if failure.is_null() {
         return failure;
     }
+    let me = current();
     // SAFETY: the running fiber; only it clears `task_failure`.
-    let first = unsafe { (*current()).task_failure };
-    if first.is_null() {
+    let first = unsafe { (*me).task_failure };
+    if !first.is_null() && (failure == first || crate::unwind::cancel_reason(failure) == SIBLING_FAILED) {
+        // The owner gets the first failure now: it is raised once.
+        lock();
+        // SAFETY: `LOCK` is held; the running fiber.
+        unsafe {
+            if (*me).cancel == TASK_FAILED {
+                (*me).cancel = 0;
+            }
+        }
+        unlock();
+    }
+    if crate::unwind::cancel_reason(failure) != SIBLING_FAILED || first.is_null() {
         return failure;
     }
     // SAFETY: counted failures.

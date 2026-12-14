@@ -1867,10 +1867,10 @@ impl<'p> Machine<'p> {
                 let task = arg(0)?;
                 // Only the last holder of a task waits for it.
                 if task == 0 || self.load(task, MTy::I64)? & 0xFFFF_FFFF > 1 {
-                    self.check_cancelled()?;
+                    self.task_end_wait(0)?;
                 } else {
                     let fiber = self.load(task + arg(1)?, MTy::I64)?;
-                    self.fiber_wait(fiber, true)?;
+                    self.task_end_wait(fiber)?;
                 }
                 None
             }
