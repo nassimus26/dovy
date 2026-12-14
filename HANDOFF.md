@@ -66,13 +66,26 @@ that compares their dumps.
 
 1. **Self-hosting and code generation** (`compiler/src/codegen`, `compiler/src/build.dovy`).
    Done: `dovyc build` compiles itself to a fixed point (gen1 = gen2 = gen3,
-   about 9 s). It has a native x86-64 dev code generator with DWARF and
-   `.eh_frame`, and LLVM for release builds. Its own build passes 356/356 dev
-   conformance programs. Test: `selfhost_llvm`. Left: build speed (lowering takes 4.3 s
-   of the 9, objects 2.5 s on one thread); native Arm64 and Windows; LLVM
-   through its C API (it uses the `clang` program today); `dovyc build` still
-   lacks type-check diagnostics, Python, profiles, `--explain`, and Windows
-   outside a VS prompt.
+   in dev and release; 7.4 s for a dev build of the compiler by a
+   release-built dovyc, against 9 s for the Rust compiler cold, 3.3 s warm).
+   Dev builds on x86-64 Linux use the native generator only
+   (`native.dovy`, `x64.dovy`, `elfout.dovy`, `debugout.dovy`: DWARF +
+   `.eh_frame`, data, entry points, and trace tables as bytes) and run no
+   clang. Release builds write LLVM IR and run `clang`. The self-built compiler passes 365/365 dev
+   conformance programs. Build times are published in
+   `bench/results/2026-12-14-build-times-linux-x64.md`. Tests: `selfhost_llvm`
+   (the fixed point and gdb are checked at the end of
+   `the_dovy_compiler_builds_programs_that_run`). Manual checks: build with
+   `dovyc build PATH -o OUT` with `DOVY_STD`, `DOVY_PRELUDE` and
+   `DOVY_RUNTIME_DIR` set (that is a `.dovy-build` dir from `dovy build` of a
+   plain program and of a crypto one). `DOVY_TIMINGS=1` prints the steps.
+   Left: a build cache to beat the Rust compiler's warm builds (checking the
+   bodies takes 2.1 s of the 7.4, lowering 1.3 s, native code 1.1 s, all on
+   one thread); the whole suite in release builds, and the benchmark gates
+   on dovyc builds; native Arm64 and Windows; LLVM through its C API.
+   `dovyc build` still lacks type-check diagnostics: it stops with the names
+   of unported functions instead. It also lacks Python, profiles,
+   `--explain`, and Windows outside a VS prompt.
 2. **Type checking** (`compiler/src/check`, plus the language additions).
    The checker is ported; `selfhost` compares `bodies`, `evaluated` and
    problems. The language additions done on 2026-12-14 include labelled loops,
