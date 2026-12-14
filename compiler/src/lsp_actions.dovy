@@ -1,0 +1,1505 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Lints the editor shows as you type (chapter 18.4), and the code actions
+// that fix a problem or reshape code (chapter 18.5), as
+// crates/dovy_cli/src/lsp/actions.rs gives them.
+
+import check.{E_LOCAL, E_FIELD, E_FOR_EACH, E_FOR_RANGE, E_WHILE, E_BLOCK, E_RETURN, E_BREAK, E_CONTINUE, S_LET, S_ASSIGN, S_COMPOUND}
+import hir.{Problem, FuncKind, AdtKind, FieldDef}
+import lower.Checked
+import syntax.{Tree, Kind}
+import types.{Type, TypeKind, UNIT, NEVER, BOOL, F64, F32, intBits}
+
+// An edit of one file: the bytes replaced, and the new text.
+internal value Edit(internal file: Int, internal start: Int, internal end: Int, internal text: String)
+
+internal class Action(internal title: String, internal kind: String, internal problem: Int, internal edits: List<Edit>, internal preferred: Bool)
+
+// Every problem of the program's files: the checker's, then the lints.
+internal fun problemsOf(a: Analysis, checked: Checked): List<LspProblem> {
+    var out: List<LspProblem> = []
+    a.errors = checked.errors
+    for d in checked.errors {
+        addChecker(a, d, 1, &out)
+    }
+    for d in checked.warnings {
+        addChecker(a, d, 2, &out)
+    }
+    var lints: List<LspProblem> = []
+    unusedBindings(a, &lints)
+    largeTuples(a, &lints)
+    classesThatCouldBeValues(a, &lints)
+    openClassesThatCouldBeTraits(a, &lints)
+    largeValuesCopiedInLoops(a, &lints)
+    possibleCycles(a, &lints)
+    for p in lints {
+        if not suppressed(a, p) {
+            out.add(p)
+        }
+    }
+    return out
+}
+
+fun addChecker(a: Analysis, d: Problem, severity: Int, out: inout List<LspProblem>) {
+    if d.file < 0 or d.file >= a.files.count or not a.files[d.file].user {
+        return
+    }
+    var end = d.end
+    if end < d.start {
+        // The checker names only where the problem starts: it covers the
+        // token there, as the Rust checker's ranges do.
+        end = d.start
+        let tree = a.files[d.file].tree
+        if d.start < tree.text.byteCount {
+            let t = tokenAt(tree, d.start, false)
+            if t >= 0 and tree.starts[t] == d.start {
+                end = tree.ends[t]
+            }
+        }
+    }
+    let p = LspProblem(d.file, d.start, end, d.message, if d.help == "" then null else d.help, severity)
+    p.unnecessary = d.message.endsWith("is imported but never used") or d.message.startsWith("nothing from")
+    out.add(p)
+}
+
+fun lint(file: Int, s: Int, e: Int, message: String, help: String, severity: Int, code: String, unnecessary: Bool): LspProblem {
+    let p = LspProblem(file, s, e, message, help, severity)
+    p.code = code
+    p.unnecessary = unnecessary
+    return p
+}
+
+// The node around `s..e` of `file`, or -1.
+fun nodeIn(a: Analysis, file: Int, s: Int, e: Int): Int {
+    let tree = a.files[file].tree
+    if e > tree.text.byteCount or s < 0 {
+        return -1
+    }
+    return nodeAt(tree, s, e)
+}
+
+// Whether a `@Suppress("name")` on a declaration around the problem
+// silences it.
+fun suppressed(a: Analysis, p: LspProblem): Bool {
+    let code = p.code ?? return false
+    let tree = a.files[p.file].tree
+    var n = nodeIn(a, p.file, p.start, p.end)
+    while n >= 0 {
+        for c in tree.nodes(n) {
+            if tree.kinds[c] == Kind.ANNOTATION {
+                let t = tree.textOf(c)
+                if t.contains("Suppress") and t.contains("\"$code\"") {
+                    return true
+                }
+            }
+        }
+        n = tree.parents[n]
+    }
+    return false
+}
+
+// A binding nothing reads (chapter 18.4): a warning. A name starting with
+// `_` says it is unused on purpose; `use` bindings are closed, which is
+// their use.
+fun unusedBindings(a: Analysis, out: inout List<LspProblem>) {
+    var f = 0
+    while f < a.program.funcs.count {
+        let file = a.funcFile[f]
+        let bd = a.body(f)
+        if file < 0 or not a.files[file].user or bd == null {
+            f += 1
+            continue
+        }
+        let b = bd
+        var used: List<Bool> = []
+        for l in b.locals {
+            used.add(false)
+        }
+        for e in b.exprs {
+            if e.kind == E_LOCAL {
+                used[e.a] = true
+            }
+        }
+        let tree = a.files[file].tree
+        var i = 0
+        while i < b.locals.count {
+            let l = b.locals[i]
+            if l.defStart < 0 or used[i] or l.name.startsWith("_") or a.text(file, l.defStart, l.defEnd) != l.name {
+                i += 1
+                continue
+            }
+            var inUse = false
+            var n = nodeIn(a, file, l.defStart, l.defEnd)
+            var depth = 0
+            while n >= 0 and depth < 3 {
+                if tree.kinds[n] == Kind.USE_STMT {
+                    inUse = true
+                }
+                n = tree.parents[n]
+                depth += 1
+            }
+            if not inUse {
+                out.add(lint(file, l.defStart, l.defEnd, "`${l.name}` is never used", "remove it, or name it `_${l.name}` if that is on purpose", 2, "unused-binding", true))
+            }
+            i += 1
+        }
+        f += 1
+    }
+}
+
+// A tuple of more than three elements is easier to read as a `value` with
+// named fields (chapter 18.4).
+fun largeTuples(a: Analysis, out: inout List<LspProblem>) {
+    var fi = 0
+    while fi < a.files.count {
+        if not a.files[fi].user {
+            fi += 1
+            continue
+        }
+        let tree = a.files[fi].tree
+        var i = 0
+        while i < tree.count {
+            if not tree.isToken(i) and (tree.kinds[i] == Kind.TUPLE_EXPR or tree.kinds[i] == Kind.TUPLE_TYPE) {
+                let count = tree.nodes(i).count
+                if count > 3 {
+                    out.add(lint(fi, tree.starts[i], tree.ends[i], "a tuple of $count elements is hard to read", "declare a `value` with named fields", 3, "large-tuple", false))
+                }
+            }
+            i += 1
+        }
+        fi += 1
+    }
+}
+
+// The prelude's trait or type named `name`, or -1.
+fun traitNamed(a: Analysis, name: String): Int {
+    var i = 0
+    while i < a.program.traits.count {
+        if a.program.traits[i].name == name {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+fun adtNamed(a: Analysis, name: String): Int {
+    var i = 0
+    while i < a.program.adts.count {
+        if a.program.adts[i].name == name {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+// A class that nothing could tell from a value: no `var` or `weak` field,
+// not open, not extending another, not shared, not closed by `use`, and
+// without annotations (chapter 18.4).
+fun classesThatCouldBeValues(a: Analysis, out: inout List<LspProblem>) {
+    let closeable = traitNamed(a, "Closeable")
+    var i = 0
+    while i < a.program.adts.count {
+        let def = a.program.adts[i]
+        let skip = def.kind != AdtKind.Class or def.open or def.shared or def.parent != null
+        var changes = false
+        for f in def.fields {
+            if f.mutable or f.isWeak {
+                changes = true
+            }
+        }
+        var closes = false
+        for imp in def.impls {
+            if imp.traitRef.id == closeable {
+                closes = true
+            }
+        }
+        var extended = false
+        var k = 0
+        while k < a.program.adts.count {
+            if a.parentAdt(k) == i {
+                extended = true
+            }
+            k += 1
+        }
+        if skip or changes or closes or extended {
+            i += 1
+            continue
+        }
+        let d = a.defOf(Sym(T_ADT, i, 0))
+        if d == null {
+            i += 1
+            continue
+        }
+        let place = d
+        if not a.files[place.file].user {
+            i += 1
+            continue
+        }
+        let tree = a.files[place.file].tree
+        let decl = ancestorOf(tree, nodeIn(a, place.file, place.start, place.end), [Kind.CLASS_DECL])
+        if decl < 0 or tree.child(decl, Kind.ANNOTATION) >= 0 {
+            i += 1
+            continue
+        }
+        out.add(lint(place.file, place.start, place.end, "`${def.name}` could be a `value`: nothing in it changes", "a value is stored inline and copied; write `value` instead of `class`", 3, "class-could-be-value", false))
+        i += 1
+    }
+}
+
+// An `open class` with no fields holds no state: a trait says the same
+// and lets any type implement it (chapter 18.4).
+fun openClassesThatCouldBeTraits(a: Analysis, out: inout List<LspProblem>) {
+    var i = 0
+    while i < a.program.adts.count {
+        let def = a.program.adts[i]
+        if def.kind != AdtKind.Class or not def.open or def.parent != null or def.fields.count > 0 {
+            i += 1
+            continue
+        }
+        let d = a.defOf(Sym(T_ADT, i, 0))
+        if d != null {
+            let place = d
+            if a.files[place.file].user {
+                out.add(lint(place.file, place.start, place.end, "`${short(def.name)}` could be a trait: it is open and has no fields", "a trait gives the same methods, and lets values and other classes implement it", 3, "open-class-could-be-trait", false))
+            }
+        }
+        i += 1
+    }
+}
+
+// The bytes a value of `ty` takes inline, roughly: fields side by side,
+// references as one word (chapter 10.2).
+fun inlineSize(a: Analysis, ty: Type, depth: Int): Int {
+    let k = ty.kind
+    if k == TypeKind.Unit or k == TypeKind.Never or k == TypeKind.Null or k == TypeKind.Size or k == TypeKind.Error {
+        return 0
+    }
+    if k == TypeKind.Bool {
+        return 1
+    }
+    if k == TypeKind.Char {
+        return 4
+    }
+    if k == TypeKind.Int {
+        return (intBits(ty.id) + 7) / 8
+    }
+    if k == TypeKind.Float {
+        return if ty.id == F64 then 8 else if ty.id == F32 then 4 else 2
+    }
+    if k == TypeKind.Str or k == TypeKind.Dyn or k == TypeKind.Fn {
+        return 16
+    }
+    if k == TypeKind.Param {
+        return 8
+    }
+    if k == TypeKind.Nullable {
+        let inner = a.types.inner(ty) ?? return 8
+        let id = a.types.adtOf(inner)
+        let isClass = id >= 0 and a.program.adts[id].kind == AdtKind.Class
+        return inlineSize(a, inner, depth) + (if isClass then 0 else 1)
+    }
+    let id = a.types.adtOf(ty)
+    if id < 0 {
+        return 8
+    }
+    let def = a.program.adts[id]
+    if def.kind == AdtKind.Class or depth > 8 or id == adtNamed(a, "List") or id == adtNamed(a, "Map") or id == adtNamed(a, "Set") {
+        return 8
+    }
+    let args = a.types.argsOf(ty)
+    if def.kind == AdtKind.Enum {
+        var most = 0
+        for v in def.variants {
+            let n = fieldsSize(a, def.generics, args, v.fields, depth)
+            if n > most {
+                most = n
+            }
+        }
+        return most + 1
+    }
+    return fieldsSize(a, def.generics, args, def.fields, depth)
+}
+
+fun fieldsSize(a: Analysis, generics: List<Int>, args: List<Type>, fields: List<FieldDef>, depth: Int): Int {
+    var sum = 0
+    for f in fields {
+        if f.ty.kind == TypeKind.Param {
+            let k = generics.indexOf(f.ty.id) ?? -1
+            if k >= 0 and k < args.count {
+                sum += inlineSize(a, args[k], depth + 1)
+            } else {
+                sum += 8
+            }
+        } else {
+            sum += inlineSize(a, f.ty, depth + 1)
+        }
+    }
+    return sum
+}
+
+// A value larger than 64 bytes copied at each turn of a loop (chapter
+// 10.3): the loop's variable, or a `let` inside the loop that reads a
+// variable or a field.
+fun largeValuesCopiedInLoops(a: Analysis, out: inout List<LspProblem>) {
+    var f = 0
+    while f < a.program.funcs.count {
+        let file = a.funcFile[f]
+        let bd = a.body(f)
+        if file < 0 or not a.files[file].user or bd == null {
+            f += 1
+            continue
+        }
+        let b = bd
+        var loops: List<(Int, Int)> = []
+        for e in b.exprs {
+            if e.kind == E_FOR_EACH {
+                loops.add((b.exprs[e.b].start, b.exprs[e.b].end))
+                let l = b.locals[e.c]
+                if l.defStart >= 0 and isLarge(a, l.ty) and not l.name.startsWith("_") {
+                    out.add(largeCopy(a, file, l.defStart, l.defEnd, l.ty, l.name))
+                }
+            } else if e.kind == E_WHILE {
+                loops.add((b.exprs[e.b].start, b.exprs[e.b].end))
+            } else if e.kind == E_FOR_RANGE {
+                loops.add((b.exprs[e.d].start, b.exprs[e.d].end))
+            }
+        }
+        for e in b.exprs {
+            if e.kind != E_BLOCK {
+                continue
+            }
+            var inLoop = false
+            for r in loops {
+                if r.0 <= e.start and e.end <= r.1 {
+                    inLoop = true
+                }
+            }
+            if not inLoop {
+                continue
+            }
+            for st in e.stmts {
+                if st.kind == S_LET and st.b >= 0 {
+                    let init = b.exprs[st.b]
+                    let l = b.locals[st.a]
+                    if (init.kind == E_LOCAL or init.kind == E_FIELD) and isLarge(a, init.ty) and l.defStart >= 0 {
+                        out.add(largeCopy(a, file, l.defStart, l.defEnd, init.ty, l.name))
+                    }
+                }
+            }
+        }
+        f += 1
+    }
+}
+
+fun isLarge(a: Analysis, ty: Type): Bool {
+    let id = a.types.adtOf(ty)
+    return id >= 0 and a.program.adts[id].kind != AdtKind.Class and inlineSize(a, ty, 0) > 64
+}
+
+fun largeCopy(a: Analysis, file: Int, s: Int, e: Int, ty: Type, name: String): LspProblem =
+    lint(file, s, e, "`$name` copies a `${a.show(ty)}` of about ${inlineSize(a, ty, 0)} bytes at each turn of the loop", "read the fields you need where you use them, or make the type a `class`", 3, "large-copy-in-loop", false)
+
+// The classes a value of `ty` references strongly, directly or not.
+fun classesReached(a: Analysis, ty: Type, seen: inout List<Int>, found: inout List<Int>) {
+    if ty.kind == TypeKind.Nullable {
+        let inner = a.types.inner(ty) ?? return
+        classesReached(a, inner, &seen, &found)
+        return
+    }
+    if ty.kind != TypeKind.Adt and ty.kind != TypeKind.App {
+        return
+    }
+    let id = a.types.adtOf(ty)
+    if id < 0 {
+        return
+    }
+    for t in a.types.argsOf(ty) {
+        classesReached(a, t, &seen, &found)
+    }
+    if seen.contains(id) {
+        return
+    }
+    seen.add(id)
+    let def = a.program.adts[id]
+    if def.kind == AdtKind.Class {
+        found.add(id)
+    }
+    for f in def.fields {
+        if not f.isWeak {
+            classesReached(a, f.ty, &seen, &found)
+        }
+    }
+    for v in def.variants {
+        for f in v.fields {
+            if not f.isWeak {
+                classesReached(a, f.ty, &seen, &found)
+            }
+        }
+    }
+}
+
+const BACK_NAMES: List<String> = ["parent", "owner", "prev", "previous", "back", "up", "container", "outer"]
+
+// A field of a class through which an instance can come to reference
+// itself (chapter 10.5): a `var` field, or a list, whose type leads back to
+// the class. Such a cycle is freed only by the cycle collector; a
+// back-pointer should be `weak`.
+fun possibleCycles(a: Analysis, out: inout List<LspProblem>) {
+    let listId = adtNamed(a, "List")
+    var i = 0
+    while i < a.program.adts.count {
+        let def = a.program.adts[i]
+        if def.kind != AdtKind.Class or def.generics.count > 0 {
+            i += 1
+            continue
+        }
+        var k = def.inherited
+        while k < def.fields.count {
+            let field = def.fields[k]
+            k += 1
+            if field.isWeak {
+                continue
+            }
+            let base = a.innerOf(field.ty)
+            let isList = listId >= 0 and a.types.adtOf(base) == listId
+            if not field.mutable and not isList {
+                continue
+            }
+            var seen: List<Int> = []
+            var found: List<Int> = []
+            classesReached(a, field.ty, &seen, &found)
+            if not found.contains(i) {
+                continue
+            }
+            let d = a.defOf(Sym(T_FIELD, i, k - 1)) ?? continue
+            if not a.files[d.file].user {
+                continue
+            }
+            let back = BACK_NAMES.contains(field.name)
+            let help = if back and not isList then "a back-pointer should not keep its owner alive: make it `weak var`" else "such a cycle is freed only by the cycle collector; make the link that points back `weak var`"
+            out.add(lint(d.file, d.start, d.end, "`${field.name}` can close a reference cycle: a `${short(def.name)}` can come to reference itself through it", help, 3, "possible-cycle", false))
+        }
+        i += 1
+    }
+}
+
+// --------------------------------------------------------------- actions
+
+// The actions for `s..e` of `file`: fixes for the problems there, then the
+// refactorings that apply.
+internal fun actionsAt(a: Analysis, problems: List<LspProblem>, file: Int, s: Int, e: Int): List<Action> {
+    var out: List<Action> = []
+    var i = 0
+    while i < problems.count {
+        let p = problems[i]
+        let touches = (if p.start > s then p.start else s) <= (if p.end < e then p.end else e)
+        if p.file != file or not (touches or (p.start <= s and e <= p.end)) {
+            i += 1
+            continue
+        }
+        let help = p.help ?? ""
+        let name = between(help, "did you mean `", "`?")
+        if name != null {
+            add(&out, "Change to `${name}`", [Edit(file, p.start, p.end, name)], true, i)
+        }
+        if help == "remove the import" {
+            add(&out, "Remove the import", removeImport(a, file, p.start, p.end), true, i)
+        }
+        if p.message.startsWith("`match` does not handle every") {
+            add(&out, "Add the missing arms", missingArms(a, file, p.start, p.end), true, i)
+        }
+        if p.message.contains("is private to") and help.startsWith("mark it `pub`") {
+            add(&out, "Make it `pub`", makePub(a, file, p.start), false, i)
+        }
+        let code = p.code ?? ""
+        if code == "unused-binding" {
+            let text = a.text(file, p.start, p.end)
+            add(&out, "Rename to `_$text`", renameAll(a, file, p.start, "_$text"), false, i)
+        } else if code == "possible-cycle" {
+            let tree = a.files[file].tree
+            let field = ancestorOf(tree, nodeIn(a, file, p.start, p.end), [Kind.FIELD, Kind.BODY_FIELD])
+            if field >= 0 and tree.textOf(field).contains("?") {
+                var j = field
+                while j < tree.afters[field] {
+                    if tree.isToken(j) and tree.kinds[j] == Kind.VAR_KW {
+                        add(&out, "Make it `weak`", [Edit(file, tree.starts[j], tree.starts[j], "weak ")], false, i)
+                        break
+                    }
+                    j += 1
+                }
+            }
+        } else if code == "class-could-be-value" {
+            let tree = a.files[file].tree
+            let decl = ancestorOf(tree, nodeIn(a, file, p.start, p.end), [Kind.CLASS_DECL])
+            if decl >= 0 {
+                for c in childrenOf(tree, decl) {
+                    if tree.isToken(c) and tree.kinds[c] == Kind.CLASS_KW {
+                        add(&out, "Make it a `value`", [Edit(file, tree.starts[c], tree.ends[c], "value")], false, i)
+                        break
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    for x in addType(a, file, s, e) {
+        out.add(x)
+    }
+    for x in extractVariable(a, file, s, e) {
+        out.add(x)
+    }
+    for x in inlineVariable(a, file, s, e) {
+        out.add(x)
+    }
+    for x in extractFunction(a, file, s, e) {
+        out.add(x)
+    }
+    for x in inlineFunction(a, file, s, e) {
+        out.add(x)
+    }
+    for x in changeSignature(a, file, s, e) {
+        out.add(x)
+    }
+    return out
+}
+
+fun add(out: inout List<Action>, title: String, edits: List<Edit>, preferred: Bool, problem: Int) {
+    if edits.count > 0 {
+        out.add(Action(title, "quickfix", problem, edits, preferred))
+    }
+}
+
+fun between(text: String, open: String, close: String): String? {
+    let at = text.__find(open, 0)
+    if at < 0 {
+        return null
+    }
+    let start = at + open.byteCount
+    let end = text.__find(close, start)
+    if end < 0 {
+        return null
+    }
+    return text.__slice(start, end)
+}
+
+fun isBlank(text: String): Bool = text.trim() == ""
+
+fun lineStartOf(text: String, at: Int): Int {
+    var i = at
+    while i > 0 and text.__byte(i - 1) != 10 {
+        i -= 1
+    }
+    return i
+}
+
+// The range of `s..e` with its line, when nothing else is on it.
+fun wholeLines(text: String, s: Int, e: Int): (Int, Int) {
+    let ls = lineStartOf(text, s)
+    var le = e
+    while le < text.byteCount and text.__byte(le) != 10 {
+        le += 1
+    }
+    if le < text.byteCount {
+        le += 1
+    }
+    let alone = isBlank(text.__slice(ls, s)) and isBlank(text.__slice(e, le))
+    return if alone then (ls, le) else (s, e)
+}
+
+fun removeImport(a: Analysis, file: Int, s: Int, e: Int): List<Edit> {
+    let tree = a.files[file].tree
+    let importNode = ancestorOf(tree, nodeIn(a, file, s, e), [Kind.IMPORT])
+    if importNode < 0 {
+        return []
+    }
+    // `import a.{B, C}` with only `B` unused: remove `B` alone.
+    var names = -1
+    var j = importNode
+    while j < tree.afters[importNode] {
+        if not tree.isToken(j) and tree.kinds[j] == Kind.IMPORT_NAMES {
+            names = j
+            break
+        }
+        j += 1
+    }
+    if names >= 0 {
+        let items = tree.nodes(names)
+        if items.count > 1 {
+            var k = 0
+            while k < items.count {
+                let item = items[k]
+                if tree.starts[item] <= s and e <= tree.ends[item] {
+                    var rs = tree.starts[item]
+                    var re = tree.ends[item]
+                    // The item and the comma after it (or before it, for the
+                    // last).
+                    var comma = -1
+                    var x = tree.next(item)
+                    while x >= 0 and (tree.kinds[x] == Kind.COMMA or isTrivia(tree.kinds[x])) and tree.isToken(x) {
+                        comma = x
+                        x = tree.next(x)
+                    }
+                    if comma >= 0 and k + 1 < items.count {
+                        re = tree.ends[comma]
+                    } else if k > 0 {
+                        rs = tree.ends[items[k - 1]]
+                    }
+                    return [Edit(file, rs, re, "")]
+                }
+                k += 1
+            }
+        }
+    }
+    let r = wholeLines(a.files[file].text, tree.starts[importNode], tree.ends[importNode])
+    return [Edit(file, r.0, r.1, "")]
+}
+
+// The last name of a pattern's path, or of its text.
+fun lastName(tree: Tree, q: Int): String {
+    var text = tree.textOf(q)
+    var j = q
+    while j < tree.afters[q] {
+        if not tree.isToken(j) and tree.kinds[j] == Kind.PATH {
+            text = tree.textOf(j)
+            break
+        }
+        j += 1
+    }
+    let parts = text.split(".")
+    return parts[parts.count - 1].trim()
+}
+
+// One arm per variant (or value) the `match` at `s..e` misses, failing
+// until written.
+fun missingArms(a: Analysis, file: Int, s: Int, e: Int): List<Edit> {
+    let tree = a.files[file].tree
+    let m = ancestorOf(tree, nodeIn(a, file, s, e), [Kind.MATCH_EXPR])
+    if m < 0 {
+        return []
+    }
+    let list = tree.child(m, Kind.MATCH_ARM_LIST)
+    if list < 0 {
+        return []
+    }
+    var arms: List<Int> = []
+    for c in tree.nodes(list) {
+        if tree.kinds[c] == Kind.MATCH_ARM {
+            arms.add(c)
+        }
+    }
+    // The last name of each arm's pattern, and of each `|` alternative.
+    var given: List<String> = []
+    for arm in arms {
+        let p = tree.firstNode(arm)
+        if p < 0 {
+            continue
+        }
+        if tree.kinds[p] == Kind.OR_PAT {
+            for q in tree.nodes(p) {
+                given.add(lastName(tree, q))
+            }
+        } else {
+            given.add(lastName(tree, p))
+        }
+    }
+    var wanted: List<String> = []
+    let found = a.exprWithRange(file, s, e)
+    if found != null {
+        let ty = found
+        let inner = a.types.inner(ty)
+        let base = inner ?? ty
+        if inner != null and not given.contains("null") {
+            wanted.add("null")
+        }
+        let adt = a.types.adtOf(base)
+        if adt >= 0 and a.program.adts[adt].kind == AdtKind.Enum {
+            let def = a.program.adts[adt]
+            for v in def.variants {
+                if given.contains(v.name) {
+                    continue
+                }
+                var fields = ""
+                if v.fields.count > 0 {
+                    var parts: List<String> = []
+                    for _ in v.fields {
+                        parts.add("_")
+                    }
+                    fields = "(${parts.join(", ")})"
+                }
+                wanted.add("${short(def.name)}.${v.name}$fields")
+            }
+        } else if base == BOOL {
+            for b in ["true", "false"] {
+                if not given.contains(b) {
+                    wanted.add(b)
+                }
+            }
+        }
+    }
+    if wanted.count == 0 {
+        var message: String? = null
+        for d in a.errors {
+            if d.file == file and d.start == s and d.end == e and message == null {
+                message = d.message
+            }
+        }
+        let w = if message != null then between(message ?? "", ": `", "` is missing") else null
+        wanted.add(w ?? "else")
+    }
+    let text = a.files[file].text
+    let close = lastToken(tree, list)
+    if close < 0 or tree.kinds[close] != Kind.R_BRACE {
+        return []
+    }
+    let at = tree.starts[close]
+    let ls = lineStartOf(text, at)
+    var indent = "${text.__slice(ls, at)}    "
+    if arms.count > 0 {
+        let st = tree.starts[arms[0]]
+        indent = text.__slice(lineStartOf(text, st), st)
+    }
+    var body = StringBuilder()
+    for w in wanted {
+        body.append("$indent$w -> fail(\"not handled yet\")\n")
+    }
+    if isBlank(text.__slice(ls, at)) {
+        return [Edit(file, ls, ls, body.build())]
+    }
+    return [Edit(file, at, at, "\n${body.build()}")]
+}
+
+// `pub` on the declaration of what the problem at `s` names.
+fun makePub(a: Analysis, file: Int, s: Int): List<Edit> {
+    let occ = a.occAt(file, s) ?? return []
+    let d = a.defOf(occ.target) ?? return []
+    if not a.files[d.file].user or a.files[d.file].path == null {
+        return []
+    }
+    let tree = a.files[d.file].tree
+    let decl = ancestorOf(tree, nodeIn(a, d.file, d.start, d.end), [Kind.FUN_DECL, Kind.FIELD, Kind.BODY_FIELD, Kind.PROPERTY, Kind.CONST_DECL, Kind.LET_DECL, Kind.VALUE_DECL, Kind.CLASS_DECL, Kind.ENUM_DECL, Kind.TRAIT_DECL])
+    if decl < 0 {
+        return []
+    }
+    var j = decl
+    while j < tree.afters[decl] {
+        if not tree.isToken(j) and tree.kinds[j] == Kind.VISIBILITY {
+            let p = tree.parents[j]
+            if p == decl or tree.kinds[p] == Kind.MODIFIERS {
+                return [Edit(d.file, tree.starts[j], tree.ends[j], "pub")]
+            }
+        }
+        j += 1
+    }
+    for c in childrenOf(tree, decl) {
+        if tree.kinds[c] != Kind.ANNOTATION and not (tree.isToken(c) and isTrivia(tree.kinds[c])) {
+            return [Edit(d.file, tree.starts[c], tree.starts[c], "pub ")]
+        }
+    }
+    return []
+}
+
+// Rename what is declared at `s` everywhere.
+fun renameAll(a: Analysis, file: Int, s: Int, new: String): List<Edit> {
+    let occ = a.occAt(file, s) ?? return []
+    var out: List<Edit> = []
+    for o in a.references(occ.target) {
+        out.add(Edit(o.file, o.start, o.end, new))
+    }
+    return out
+}
+
+// The binding (`let`, lambda parameter) the cursor is on: its pattern.
+fun bindingLine(a: Analysis, file: Int, s: Int, e: Int): (Int, Int)? {
+    let tree = a.files[file].tree
+    let d = ancestorOf(tree, nodeIn(a, file, s, e), [Kind.LOCAL_DECL, Kind.LAMBDA_PARAM])
+    if d < 0 {
+        return null
+    }
+    let b = tree.child(d, Kind.BIND_PAT)
+    if b < 0 {
+        return null
+    }
+    return (tree.starts[b], tree.ends[b])
+}
+
+// The `let` around `s..e` whose type is inferred: write it.
+fun addType(a: Analysis, file: Int, s: Int, e: Int): List<Action> {
+    let bind = bindingLine(a, file, s, e) ?? return []
+    for h in a.inlayHints(file, bind.0, bind.1) {
+        if h.2 {
+            let shown = if h.1.startsWith(": ") then h.1.drop(2) else h.1
+            return [Action("Write the type `$shown`", "refactor.rewrite", -1, [Edit(file, h.0, h.0, h.1)], false)]
+        }
+    }
+    return []
+}
+
+// A name no local of the function has, nor `taken`.
+fun freeName(taken: List<String>): String {
+    var i = 1
+    while true {
+        let n = if i == 1 then "extracted" else "extracted$i"
+        if not taken.contains(n) {
+            return n
+        }
+        i += 1
+    }
+    return "extracted"
+}
+
+// The expression selected, moved into a `let` before its statement.
+fun extractVariable(a: Analysis, file: Int, s: Int, e: Int): List<Action> {
+    if s == e {
+        return []
+    }
+    let ty = a.exprWithRange(file, s, e) ?? return []
+    if ty == UNIT or ty == NEVER {
+        return []
+    }
+    let tree = a.files[file].tree
+    var n = nodeIn(a, file, s, e)
+    // The statement it is in, inside a block.
+    var stmt = -1
+    while n >= 0 {
+        let p = tree.parents[n]
+        if p >= 0 and tree.kinds[p] == Kind.BLOCK and tree.kinds[n] != Kind.L_BRACE {
+            stmt = n
+            break
+        }
+        n = p
+    }
+    if stmt < 0 {
+        return []
+    }
+    let text = a.files[file].text
+    let st = tree.starts[stmt]
+    let ls = lineStartOf(text, st)
+    let indent = text.__slice(ls, st)
+    if not isBlank(indent) {
+        return []
+    }
+    var taken: List<String> = []
+    let f = a.funcAt(file, s)
+    if f >= 0 {
+        let b = a.body(f)
+        if b != null {
+            for l in (b).locals {
+                taken.add(l.name)
+            }
+        }
+    }
+    let name = freeName(taken)
+    let expr = a.text(file, s, e)
+    return [Action("Extract into a variable", "refactor.extract", -1, [Edit(file, ls, ls, "${indent}let $name = $expr\n"), Edit(file, s, e, name)], false)]
+}
+
+const OPERANDS: List<Kind> = [Kind.LITERAL, Kind.STRING_LIT, Kind.PATH_EXPR, Kind.CALL_EXPR, Kind.FIELD_EXPR, Kind.PAREN_EXPR, Kind.LIST_EXPR, Kind.INDEX_EXPR, Kind.SELF_EXPR]
+
+// A `let` replaced by its value where it is read, when it is read.
+fun inlineVariable(a: Analysis, file: Int, s: Int, e: Int): List<Action> {
+    let occ = a.occAt(file, s) ?? return []
+    if occ.target.kind != T_LOCAL {
+        return []
+    }
+    let f = occ.target.a
+    let l = occ.target.b
+    let d = a.defOf(occ.target) ?? return []
+    let tree = a.files[file].tree
+    let decl = ancestorOf(tree, nodeIn(a, file, d.start, d.end), [Kind.LOCAL_DECL])
+    if decl < 0 {
+        return []
+    }
+    for c in childrenOf(tree, decl) {
+        if tree.kinds[c] == Kind.VAR_KW {
+            return []
+        }
+    }
+    // `let x = init`, with a plain name.
+    let pat = tree.child(decl, Kind.BIND_PAT)
+    if pat < 0 or tree.starts[pat] != d.start or tree.ends[pat] != d.end {
+        return []
+    }
+    let b = a.body(f) ?? return []
+    var init = -1
+    for x in b.exprs {
+        if x.kind == E_BLOCK and init < 0 {
+            for st in x.stmts {
+                if st.kind == S_LET and st.a == l and st.b >= 0 and init < 0 {
+                    init = st.b
+                }
+            }
+        }
+    }
+    if init < 0 {
+        return []
+    }
+    let iStart = b.exprs[init].start
+    let iEnd = b.exprs[init].end
+    let initText = a.text(file, iStart, iEnd)
+    if initText == "" {
+        return []
+    }
+    // An operand needs no parentheses wherever it goes.
+    let at = nodeIn(a, file, iStart, iEnd)
+    let simple = at >= 0 and tree.starts[at] == iStart and tree.ends[at] == iEnd and OPERANDS.contains(tree.kinds[at])
+    let value = if simple then initText else "($initText)"
+    var edits: List<Edit> = []
+    for o in a.references(occ.target) {
+        if not o.def {
+            edits.add(Edit(o.file, o.start, o.end, value))
+        }
+    }
+    if edits.count == 0 {
+        return []
+    }
+    let r = wholeLines(a.files[file].text, tree.starts[decl], tree.ends[decl])
+    edits.add(Edit(file, r.0, r.1, ""))
+    return [Action("Inline `${b.locals[l].name}`", "refactor.inline", -1, edits, false)]
+}
+
+// `s..e` without the blanks at its ends.
+fun trimmed(text: String, s: Int, e: Int): (Int, Int) {
+    var a = s
+    var b = e
+    while a < b and isSpace(text.__byte(a)) {
+        a += 1
+    }
+    while b > a and isSpace(text.__byte(b - 1)) {
+        b -= 1
+    }
+    return (a, b)
+}
+
+fun isSpace(b: Int): Bool = b == 32 or b == 9 or b == 10 or b == 13
+
+// The selection (an expression, or whole statements of one block) moved
+// into a function of its own, declared after the one it came from, with a
+// parameter for each local it reads from outside.
+fun extractFunction(a: Analysis, file: Int, s0: Int, e0: Int): List<Action> {
+    if s0 == e0 {
+        return []
+    }
+    let text = a.files[file].text
+    let r = trimmed(text, s0, e0)
+    let s = r.0
+    let e = r.1
+    let f = a.funcAt(file, s)
+    if f < 0 {
+        return []
+    }
+    let b = a.body(f) ?? return []
+    let tree = a.files[file].tree
+    if a.funcStart[f] < 0 {
+        return []
+    }
+    let decl = a.declNode(a.funcFile[f], a.funcStart[f], a.funcEnd[f])
+    if decl < 0 or tree.kinds[decl] != Kind.FUN_DECL or not (tree.starts[decl] <= s and e <= tree.ends[decl]) {
+        return []
+    }
+    // An expression, or statements that start and end with the selection.
+    let exprTy = a.exprWithRange(file, s, e)
+    if exprTy == null {
+        let node = nodeIn(a, file, s, e)
+        let block = ancestorOf(tree, node, [Kind.BLOCK])
+        if block < 0 {
+            return []
+        }
+        var inside: List<Int> = []
+        for c in tree.nodes(block) {
+            if s <= tree.starts[c] and tree.ends[c] <= e {
+                inside.add(c)
+            }
+        }
+        if inside.count == 0 or tree.starts[inside[0]] != s or tree.ends[inside[inside.count - 1]] != e {
+            return []
+        }
+    }
+    if exprTy != null and (exprTy) == NEVER {
+        return []
+    }
+    // Leaving the function from inside the selection cannot move.
+    for x in b.exprs {
+        if s <= x.start and x.end <= e and (x.kind == E_RETURN or x.kind == E_BREAK or x.kind == E_CONTINUE) {
+            return []
+        }
+    }
+    // The locals read inside and bound outside become parameters.
+    var params: List<Int> = []
+    for x in b.exprs {
+        if x.kind == E_LOCAL and s <= x.start and x.end <= e {
+            let l = b.locals[x.a]
+            if l.isSelf or l.name.startsWith("<") or params.contains(x.a) {
+                continue
+            }
+            let d = a.defOf(Sym(T_LOCAL, f, x.a))
+            if d == null or not (s <= (d).start and (d).end <= e) {
+                params.add(x.a)
+            }
+        }
+    }
+    for l in params {
+        let t = b.locals[l].ty
+        if a.types.hasParams(t) or t.kind == TypeKind.Error {
+            return []
+        }
+    }
+    // A local assigned inside but bound outside would need `inout`; one
+    // bound inside and read after cannot leave.
+    for x in b.exprs {
+        if x.kind == E_BLOCK {
+            for st in x.stmts {
+                if st.kind == S_ASSIGN or st.kind == S_COMPOUND {
+                    let target = b.exprs[st.a]
+                    if target.kind == E_LOCAL and s <= target.start and target.end <= e and params.contains(target.a) {
+                        return []
+                    }
+                }
+            }
+        }
+        if x.kind == E_LOCAL and x.start >= e {
+            let d = a.defOf(Sym(T_LOCAL, f, x.a))
+            if d != null and s <= (d).start and (d).end <= e {
+                return []
+            }
+        }
+    }
+    var taken: List<String> = []
+    for g in a.program.funcs {
+        taken.add(short(g.name))
+    }
+    let name = freeName(taken)
+    let ds = tree.starts[decl]
+    let indent = text.__slice(lineStartOf(text, ds), ds)
+    var declared: List<String> = []
+    var args: List<String> = []
+    for l in params {
+        declared.add("${b.locals[l].name}: ${a.show(b.locals[l].ty)}")
+        args.add(b.locals[l].name)
+    }
+    let call = "$name(${args.join(", ")})"
+    let selected = text.__slice(s, e)
+    var headerRet = ""
+    var inner = ""
+    if exprTy != null and (exprTy) != UNIT {
+        headerRet = ": ${a.show(exprTy)}"
+        inner = "$indent    $selected\n"
+    } else {
+        // The statements, moved to the new function's indentation.
+        let line = lineStartOf(text, s)
+        let old = text.__slice(line, s)
+        var lines: List<String> = []
+        for raw in text.__slice(line, e).split("\n") {
+            let l = if raw.endsWith("\r") then raw.__slice(0, raw.byteCount - 1) else raw
+            let rest = if l.startsWith(old) then l.__slice(old.byteCount, l.byteCount) else l.trimStart()
+            lines.add(if rest == "" then "" else "$indent    $rest")
+        }
+        inner = "${lines.join("\n")}\n"
+    }
+    let newFun = "\n\n${indent}fun $name(${declared.join(", ")})$headerRet {\n$inner$indent}"
+    return [Action("Extract into a function", "refactor.extract", -1, [Edit(file, s, e, call), Edit(file, tree.ends[decl], tree.ends[decl], newFun)], false)]
+}
+
+// The call whose callee is the name at `s..e`, and its arguments; null
+// when the name is not called there, or the call passes a trailing lambda.
+fun callOf(a: Analysis, file: Int, s: Int, e: Int): (Int, List<Int>)? {
+    let tree = a.files[file].tree
+    let call = ancestorOf(tree, nodeIn(a, file, s, e), [Kind.CALL_EXPR])
+    if call < 0 {
+        return null
+    }
+    let callee = tree.firstNode(call)
+    // `f(...)` or `x.f(...)`: the callee ends with the name.
+    if callee < 0 or tree.ends[callee] != e or tree.kinds[callee] == Kind.ARG_LIST {
+        return null
+    }
+    let list = tree.child(call, Kind.ARG_LIST)
+    if list < 0 or tree.child(call, Kind.LAMBDA) >= 0 {
+        return null
+    }
+    var args: List<Int> = []
+    for c in tree.nodes(list) {
+        if tree.kinds[c] == Kind.ARG {
+            args.add(c)
+        }
+    }
+    return (list, args)
+}
+
+// The name of a named argument, `name = value`.
+fun argName(tree: Tree, arg: Int): String? {
+    let n = tree.child(arg, Kind.NAME)
+    return if n >= 0 then tree.textOf(n) else null
+}
+
+// Whether the argument is `...spread` or `&inout`.
+fun argSpecial(tree: Tree, arg: Int): Bool {
+    for c in childrenOf(tree, arg) {
+        if tree.kinds[c] == Kind.DOT3 or tree.kinds[c] == Kind.AMP {
+            return true
+        }
+    }
+    return false
+}
+
+// The range that removes item `i` of a comma-separated list, with the
+// comma after it, or before it for the last.
+fun withoutItem(tree: Tree, items: List<Int>, i: Int): (Int, Int) {
+    var s = tree.starts[items[i]]
+    var e = tree.ends[items[i]]
+    if i + 1 < items.count {
+        e = tree.starts[items[i + 1]]
+    } else if i > 0 {
+        s = tree.ends[items[i - 1]]
+    }
+    return (s, e)
+}
+
+// The function a declaration names, with its parameters as written.
+fun funDecl(a: Analysis, f: Int): (Int, Int, List<Int>)? {
+    let d = a.defOf(Sym(T_FUNC, f, 0)) ?? return null
+    let tree = a.files[d.file].tree
+    let decl = ancestorOf(tree, nodeIn(a, d.file, d.start, d.end), [Kind.FUN_DECL])
+    if decl < 0 {
+        return null
+    }
+    var params: List<Int> = []
+    let list = tree.child(decl, Kind.PARAM_LIST)
+    if list >= 0 {
+        for c in tree.nodes(list) {
+            if tree.kinds[c] == Kind.PARAM {
+                params.add(c)
+            }
+        }
+    }
+    return (d.file, decl, params)
+}
+
+fun paramName(tree: Tree, p: Int): String? {
+    let n = tree.child(p, Kind.NAME)
+    return if n >= 0 then tree.textOf(n) else null
+}
+
+// The expression a function returns, when its body is only that.
+fun onlyExpression(tree: Tree, decl: Int): Int {
+    let body = tree.child(decl, Kind.FUN_BODY)
+    if body < 0 {
+        return -1
+    }
+    let first = tree.firstNode(body)
+    if first < 0 {
+        return -1
+    }
+    if tree.kinds[first] != Kind.BLOCK {
+        return first
+    }
+    let inner = tree.nodes(first)
+    if inner.count != 1 {
+        return -1
+    }
+    let only = inner[0]
+    let e = if tree.kinds[only] == Kind.EXPR_STMT then tree.firstNode(only) else only
+    if e < 0 {
+        return -1
+    }
+    if tree.kinds[e] == Kind.RETURN_EXPR {
+        return tree.firstNode(e)
+    }
+    let k = tree.kinds[e]
+    if k == Kind.LOCAL_DECL or k == Kind.USE_STMT or k == Kind.ASSIGN_STMT or k == Kind.FOR_STMT or k == Kind.WHILE_STMT or k == Kind.ASSERT_STMT {
+        return -1
+    }
+    return e
+}
+
+// A call replaced by the body of the function it calls, when the body is
+// one expression: each parameter becomes its argument (chapter 18.5).
+fun inlineFunction(a: Analysis, file: Int, s: Int, e: Int): List<Action> {
+    let occ = a.occAt(file, s) ?? return []
+    if occ.target.kind != T_FUNC or occ.def {
+        return []
+    }
+    let f = occ.target.a
+    let def = a.program.funcs[f]
+    if def.kind != FuncKind.Free or def.generics.count > 0 {
+        return []
+    }
+    let fd = funDecl(a, f) ?? return []
+    let df = fd.0
+    let decl = fd.1
+    let params = fd.2
+    let dtree = a.files[df].tree
+    if not a.files[df].user or dtree.child(decl, Kind.ANNOTATION) >= 0 {
+        return []
+    }
+    let expr = onlyExpression(dtree, decl)
+    if expr < 0 {
+        return []
+    }
+    let b = a.body(f) ?? return []
+    if b.params.count != params.count {
+        return []
+    }
+    let c = callOf(a, file, occ.start, occ.end) ?? return []
+    let tree = a.files[file].tree
+    // The text each parameter takes: its argument, or its default.
+    var values: List<String?> = []
+    var simples: List<Bool> = []
+    for p in params {
+        values.add(null)
+        simples.add(false)
+    }
+    var positional = 0
+    for arg in c.1 {
+        if argSpecial(tree, arg) {
+            return []
+        }
+        var value = -1
+        for x in tree.nodes(arg) {
+            if tree.kinds[x] != Kind.NAME {
+                value = x
+            }
+        }
+        if value < 0 {
+            return []
+        }
+        var k = -1
+        let named = argName(tree, arg)
+        if named != null {
+            var j = 0
+            while j < params.count {
+                if paramName(dtree, params[j]) == named {
+                    k = j
+                    break
+                }
+                j += 1
+            }
+            if k < 0 {
+                return []
+            }
+        } else {
+            k = positional
+            positional += 1
+        }
+        if k >= params.count {
+            return []
+        }
+        values[k] = tree.textOf(value)
+        simples[k] = OPERANDS.contains(tree.kinds[value])
+    }
+    var k = 0
+    while k < params.count {
+        if values[k] == null {
+            var afterEq = false
+            var fallback = -1
+            for x in childrenOf(dtree, params[k]) {
+                if afterEq and not dtree.isToken(x) {
+                    fallback = x
+                    break
+                }
+                if dtree.isToken(x) and dtree.kinds[x] == Kind.EQ {
+                    afterEq = true
+                }
+            }
+            if fallback < 0 {
+                return []
+            }
+            values[k] = dtree.textOf(fallback)
+            simples[k] = OPERANDS.contains(dtree.kinds[fallback])
+        }
+        k += 1
+    }
+    // Each use of a parameter inside the expression, from the end.
+    let es = dtree.starts[expr]
+    let ee = dtree.ends[expr]
+    var uses: List<(Int, Int, Int)> = []
+    for o in a.occs {
+        if o.file == df and es <= o.start and o.end <= ee and not o.def and o.target.kind == T_LOCAL and o.target.a == f {
+            let at = b.params.indexOf(o.target.b) ?? -1
+            if at >= 0 {
+                uses.add((o.start, o.end, at))
+            }
+        }
+    }
+    k = 0
+    while k < params.count {
+        var n = 0
+        for u in uses {
+            if u.2 == k {
+                n += 1
+            }
+        }
+        if not simples[k] and n > 1 {
+            return []
+        }
+        k += 1
+    }
+    let sorted = uses.sortedWith { x, y -> if x.0 > y.0 then -1 else if x.0 < y.0 then 1 else 0 }
+    var text = dtree.textOf(expr)
+    for u in sorted {
+        let v = values[u.2] ?? ""
+        let put = if simples[u.2] then v else "($v)"
+        text = text.__slice(0, u.0 - es) + put + text.__slice(u.1 - es, text.byteCount)
+    }
+    if not OPERANDS.contains(dtree.kinds[expr]) {
+        text = "($text)"
+    }
+    let call = ancestorOf(tree, nodeIn(a, file, occ.start, occ.end), [Kind.CALL_EXPR])
+    if call < 0 {
+        return []
+    }
+    return [Action("Inline the call of `${short(def.name)}`", "refactor.inline", -1, [Edit(file, tree.starts[call], tree.ends[call], text)], false)]
+}
+
+// The arguments given by position, before the first named one.
+fun positionalCount(tree: Tree, args: List<Int>): Int {
+    var n = 0
+    for x in args {
+        if argName(tree, x) != null {
+            break
+        }
+        n += 1
+    }
+    return n
+}
+
+// On a parameter of a function: move it left or right, or remove it when
+// the body never reads it, with every call changed to match (chapter
+// 18.5). Calls that name their arguments keep them.
+fun changeSignature(a: Analysis, file: Int, s: Int, e: Int): List<Action> {
+    var out: List<Action> = []
+    let tree = a.files[file].tree
+    if s >= tree.text.byteCount {
+        return out
+    }
+    let token = tokenAt(tree, s, false)
+    if token < 0 {
+        return out
+    }
+    let param = ancestorOf(tree, token, [Kind.PARAM])
+    if param < 0 {
+        return out
+    }
+    let decl = ancestorOf(tree, param, [Kind.FUN_DECL])
+    if decl < 0 {
+        return out
+    }
+    let nameNode = tree.child(decl, Kind.NAME)
+    if nameNode < 0 {
+        return out
+    }
+    let occ = a.occAt(file, tree.starts[nameNode]) ?? return out
+    if occ.target.kind != T_FUNC {
+        return out
+    }
+    let f = occ.target.a
+    let fd = funDecl(a, f) ?? return out
+    let params = fd.2
+    var i = -1
+    var k = 0
+    while k < params.count {
+        if tree.starts[params[k]] == tree.starts[param] and tree.ends[params[k]] == tree.ends[param] {
+            i = k
+        }
+        k += 1
+    }
+    if i < 0 {
+        return out
+    }
+    let pname = paramName(tree, param) ?? return out
+    // Every call, with its arguments; a use that is not a call (the
+    // function passed as a value) cannot follow a new signature.
+    var calls: List<(Int, List<Int>)> = []
+    for o in a.references(Sym(T_FUNC, f, 0)) {
+        if o.def {
+            continue
+        }
+        if not a.files[o.file].user {
+            return []
+        }
+        let c = callOf(a, o.file, o.start, o.end) ?? return []
+        let ct = a.files[o.file].tree
+        for x in c.1 {
+            if argSpecial(ct, x) {
+                return []
+            }
+        }
+        calls.add((o.file, c.1))
+    }
+    // A method may implement a trait or be overridden, whose signatures
+    // would have to follow: only functions and static functions change.
+    let def = a.program.funcs[f]
+    if def.kind != FuncKind.Free and def.kind != FuncKind.Static {
+        return []
+    }
+    for side in [(i - 1, "left"), (i + 1, "right")] {
+        let j = side.0
+        if j < 0 or j >= params.count {
+            continue
+        }
+        let other = params[j]
+        let lo = if i < j then i else j
+        let hi = if i < j then j else i
+        var edits: List<Edit> = [Edit(file, tree.starts[param], tree.ends[param], tree.textOf(other)), Edit(file, tree.starts[other], tree.ends[other], tree.textOf(param))]
+        var ok = true
+        for c in calls {
+            let ct = a.files[c.0].tree
+            let args = c.1
+            let n = positionalCount(ct, args)
+            if hi < n {
+                edits.add(Edit(c.0, ct.starts[args[lo]], ct.ends[args[lo]], ct.textOf(args[hi])))
+                edits.add(Edit(c.0, ct.starts[args[hi]], ct.ends[args[hi]], ct.textOf(args[lo])))
+            } else if lo < n {
+                // Only the first is passed by position: name it.
+                ok = false
+            }
+        }
+        if ok {
+            out.add(Action("Move the parameter `$pname` ${side.1}", "refactor.rewrite", -1, edits, false))
+        }
+    }
+    let bd = a.body(f)
+    var unused = false
+    if bd != null {
+        let b = bd
+        let at = i + (if b.params.count > params.count then 1 else 0)
+        if at < b.params.count {
+            unused = true
+            for o in a.references(Sym(T_LOCAL, f, b.params[at])) {
+                if not o.def {
+                    unused = false
+                }
+            }
+        }
+    }
+    if unused {
+        let w = withoutItem(tree, params, i)
+        var edits: List<Edit> = [Edit(file, w.0, w.1, "")]
+        for c in calls {
+            let ct = a.files[c.0].tree
+            let args = c.1
+            let n = positionalCount(ct, args)
+            var at = -1
+            if i < n {
+                at = i
+            } else {
+                var j = 0
+                while j < args.count {
+                    if argName(ct, args[j]) == pname {
+                        at = j
+                        break
+                    }
+                    j += 1
+                }
+            }
+            if at >= 0 {
+                let r = withoutItem(ct, args, at)
+                edits.add(Edit(c.0, r.0, r.1, ""))
+            }
+        }
+        out.add(Action("Remove the unused parameter `$pname`", "refactor.rewrite", -1, edits, false))
+    }
+    return out
+}

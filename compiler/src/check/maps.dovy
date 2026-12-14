@@ -54,7 +54,7 @@ extend BodyCk {
         var v0 = vt
         if k0 == null or v0 == null {
             if keys.count == 0 {
-                error(start, "cannot tell what this empty map holds")
+                error(start, "cannot tell what this empty map holds", end, "write the type: `let m: Map<String, Int> = [:]`")
                 return errorExpr(start, end)
             }
             let k = expr(keys[0], INFER)
@@ -120,7 +120,7 @@ extend BodyCk {
         let inner = types.inner(bt)
         if inner == null {
             if bt.kind != TypeKind.Error {
-                error(body.exprs[base].start, "`?.` is for values that may be null, and ${articled(show(bt))} never is")
+                error(body.exprs[base].start, "`?.` is for values that may be null, and ${articled(show(bt))} never is", body.exprs[base].end, "use `.`")
             }
             return -1
         }

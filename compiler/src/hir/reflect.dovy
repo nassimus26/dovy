@@ -96,7 +96,7 @@ extend Collector {
                 continue
             }
             if not def.known {
-                problem(spot.file, spot.tree, at, "`${def.name}` reflects on its types, so its result type must be written")
+                problem(spot.file, spot.tree, at, "`${def.name}` reflects on its types, so its result type must be written", "write it after the parameters: `fun ${def.name}<...>(...): Type = ...`")
                 def.known = true
                 def.ret = ERROR
             }

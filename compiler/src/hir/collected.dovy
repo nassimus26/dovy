@@ -922,6 +922,9 @@ pub class Collected(c: Collector) {
         return MemberRef(found.kind, found.id)
     }
 
+    // The top-level names `file` sees, for suggestions.
+    pub fun visibleNames(file: Int): List<String> = c.visibleNames(file)
+
     // The names of the members of `adt`.
     pub fun memberNames(adt: Int): List<String> {
         var out: List<String> = []
@@ -1069,12 +1072,12 @@ pub class Collected(c: Collector) {
             return
         }
         c.pkgs.dynWarned.add(pkg)
-        c.program.warnings.add(Problem(file, start, end, "`dyn` checks its operations only when the program runs"))
+        c.program.warnings.add(Problem(file, start, end, "`dyn` checks its operations only when the program runs", "give the value a static type, or mark the package as migrated: `migrated = true` under `[package]` in dovy.toml"))
     }
 
     // A warning `message` from `start` to `end` of `file`.
-    pub fun warn(file: Int, start: Int, end: Int, message: String) {
-        c.program.warnings.add(Problem(file, start, end, message))
+    pub fun warn(file: Int, start: Int, end: Int, message: String, help: String = "") {
+        c.program.warnings.add(Problem(file, start, end, message, help))
     }
 
     // The lint on a tuple of `n` elements, from `start` to `end` of `file`.
@@ -1320,7 +1323,7 @@ pub class Collected(c: Collector) {
                     continue
                 }
                 let what = if i.kind == IMPORT_STAR then "nothing from `${c.pkgs.names[i.pkg]}` is used" else "`${i.bind}` is imported but never used"
-                out.add(Problem(file, i.start, i.end, what))
+                out.add(Problem(file, i.start, i.end, what, "remove the import"))
             }
             file += 1
         }
@@ -1407,12 +1410,15 @@ pub class Collected(c: Collector) {
     // Why the last `qualifiedItem` found nothing, or "" when it reported
     // nothing.
     pub var qualifiedWhy = ""
+    // The help that goes with `qualifiedWhy`, or "".
+    pub var qualifiedHelp = ""
 
     // `pkg.name`, written in `file` with `pkg` an imported package; null,
     // with `qualifiedWhy` set, when the package has no such public
     // declaration.
     pub fun qualifiedItem(file: Int, pkg: Int, name: String): ItemRef? {
         qualifiedWhy = ""
+        qualifiedHelp = ""
         let found = c.pkgs.exported(pkg, name)
         if found != null {
             return ItemRef(found.kind, found.id)
@@ -1429,8 +1435,10 @@ pub class Collected(c: Collector) {
             qualifiedWhy = "$shown has no `$name`"
         } else if how.vis == Vis.Internal {
             qualifiedWhy = "`$name` is `internal` to $shown"
+            qualifiedHelp = "mark it `pub` to use it from another package"
         } else {
             qualifiedWhy = "`$name` is private to its file in $shown"
+            qualifiedHelp = "mark it `pub` to use it from another package"
         }
         return null
     }

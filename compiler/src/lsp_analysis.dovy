@@ -1,0 +1,1604 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the language server knows of a checked unit: the checker's bodies,
+// where each name in the source refers to, and where each item is
+// declared (crates/dovy_cli/src/lsp/analysis.rs). Everything here is read
+// from one check of the unit, the same one `dovyc build` runs.
+
+import check.{Checker, Body, children}
+import check.{E_LOCAL, E_CALL, E_CCALLBACK, E_FIELD, E_VARIANT, P_VARIANT, P_FIELDS}
+import hir.{Problem, Program, FuncKind, AdtKind, Collected, SOURCE_CONST}
+import syntax.{Tree, Kind}
+import types.{Type, TypeKind, TypeNames, TypeTable, UNIT}
+
+// One file of the check.
+internal class LspFile(internal path: String?, internal display: String, internal text: String, internal tree: Tree, internal user: Bool) {
+    internal var lines: LineIndex = lineIndex(text)
+}
+
+// What a name refers to: `kind` is one of the constants below.
+internal value Sym(internal kind: Int, internal a: Int, internal b: Int)
+
+internal const T_FUNC: Int = 0     // a: function
+internal const T_LOCAL: Int = 1    // a: function, b: local
+internal const T_FIELD: Int = 2    // a: type, b: field
+internal const T_VARIANT: Int = 3  // a: type, b: variant
+internal const T_ADT: Int = 4      // a: type
+internal const T_TRAIT: Int = 5    // a: trait
+
+// A name in the source and what it refers to; `def` for the name of the
+// declaration itself.
+internal value Occ(internal file: Int, internal start: Int, internal end: Int, internal target: Sym, internal def: Bool)
+
+// A declaration as written: the items of a file and their members.
+internal value Decl(internal name: String, internal kind: Kind, internal start: Int, internal end: Int, internal nameStart: Int, internal nameEnd: Int, internal parent: Int)
+
+// A place in a file.
+internal value Place(internal file: Int, internal start: Int, internal end: Int)
+
+// What a completion is.
+internal const M_FIELD: Int = 0
+internal const M_METHOD: Int = 1
+internal const M_LOCAL: Int = 2
+internal const M_FUNCTION: Int = 3
+internal const M_TYPE: Int = 4
+internal const M_TRAIT: Int = 5
+internal const M_KEYWORD: Int = 6
+internal const M_MODULE: Int = 7
+internal const M_VARIANT: Int = 8
+
+internal value Named(internal name: String, internal kind: Int, internal detail: String)
+
+// The part of a function's or type's name after its owner: `sum` of
+// `Point.sum`, `Date` of `time.Date`.
+internal fun short(name: String): String {
+    var depth = 0
+    var cut = 0
+    var i = 0
+    while i < name.byteCount {
+        let b = name.__byte(i)
+        if b == 60 or b == 40 {
+            depth += 1
+        } else if b == 62 or b == 41 {
+            depth -= 1
+        } else if b == 46 and depth == 0 {
+            cut = i + 1
+        }
+        i += 1
+    }
+    return name.__slice(cut, name.byteCount)
+}
+
+// A name the program wrote, as opposed to one the compiler made.
+internal fun written(name: String): Bool = name != "" and not name.startsWith("<") and not name.startsWith("__")
+
+// ------------------------------------------------------------ the tree
+
+internal fun isTrivia(k: Kind): Bool = k == Kind.WHITESPACE or k == Kind.NEWLINE or k == Kind.COMMENT or k == Kind.DOC_COMMENT
+
+// The children of the node at `i`, nodes and tokens.
+internal fun childrenOf(tree: Tree, i: Int): List<Int> {
+    var out: List<Int> = []
+    if tree.isToken(i) {
+        return out
+    }
+    var at = tree.first(i)
+    while at >= 0 {
+        out.add(at)
+        at = tree.next(at)
+    }
+    return out
+}
+
+// The innermost element covering the bytes `s..e`.
+internal fun coveringAt(tree: Tree, s: Int, e: Int): Int {
+    var at = 0
+    while true {
+        if tree.isToken(at) {
+            return at
+        }
+        var inner = -1
+        var c = tree.first(at)
+        while c >= 0 {
+            if tree.starts[c] <= s and e <= tree.ends[c] and (tree.ends[c] > tree.starts[c] or s == e) {
+                inner = c
+                break
+            }
+            c = tree.next(c)
+        }
+        if inner < 0 {
+            return at
+        }
+        at = inner
+    }
+    return at
+}
+
+// The node covering `s..e`: the covering element, or the node holding it.
+internal fun nodeAt(tree: Tree, s: Int, e: Int): Int {
+    let at = coveringAt(tree, s, e)
+    return if tree.isToken(at) then tree.parents[at] else at
+}
+
+// The token at `offset`: on a boundary between two, the one before it
+// (`left`) or after it.
+internal fun tokenAt(tree: Tree, offset: Int, left: Bool): Int {
+    var before = -1
+    var i = 0
+    while i < tree.count {
+        if tree.isToken(i) and tree.ends[i] > tree.starts[i] {
+            if tree.starts[i] < offset and offset < tree.ends[i] {
+                return i
+            }
+            if tree.ends[i] == offset {
+                before = i
+            }
+            if tree.starts[i] == offset {
+                if left and before >= 0 {
+                    return before
+                }
+                return i
+            }
+        }
+        i += 1
+    }
+    return before
+}
+
+// The first ancestor of `i` (itself included) of one of `kinds`, or -1.
+internal fun ancestorOf(tree: Tree, i: Int, kinds: List<Kind>): Int {
+    var at = i
+    while at >= 0 {
+        if not tree.isToken(at) and kinds.contains(tree.kinds[at]) {
+            return at
+        }
+        at = tree.parents[at]
+    }
+    return -1
+}
+
+// The first token of the element at `i`, or -1.
+internal fun firstToken(tree: Tree, i: Int): Int {
+    var at = i
+    while at < tree.afters[i] {
+        if tree.isToken(at) {
+            return at
+        }
+        at += 1
+    }
+    return -1
+}
+
+// The token before `t` in the text, or -1.
+internal fun prevToken(tree: Tree, t: Int): Int {
+    var at = t - 1
+    while at >= 0 {
+        if tree.isToken(at) {
+            return at
+        }
+        at -= 1
+    }
+    return -1
+}
+
+// The last token of the element at `i`, or -1.
+internal fun lastToken(tree: Tree, i: Int): Int {
+    var at = tree.afters[i] - 1
+    while at >= i {
+        if tree.isToken(at) {
+            return at
+        }
+        at -= 1
+    }
+    return -1
+}
+
+// The first element at or after byte `offset`, by binary search.
+fun firstFrom(tree: Tree, offset: Int): Int {
+    var lo = 0
+    var hi = tree.count
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if tree.starts[mid] < offset {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+
+internal fun hasChildKind(tree: Tree, i: Int, kind: Kind): Bool {
+    for c in childrenOf(tree, i) {
+        if tree.kinds[c] == kind {
+            return true
+        }
+    }
+    return false
+}
+
+// ------------------------------------------------------- declarations
+
+const FIELD_DECLS: List<Kind> = [Kind.FIELD, Kind.BODY_FIELD, Kind.PROPERTY, Kind.VARIANT_FIELD]
+
+// The declarations of a file: types, traits, functions, and their
+// members, without looking into function bodies.
+internal fun collectDecls(tree: Tree): List<Decl> {
+    var out: List<Decl> = []
+    walkDecls(tree, 0, -1, &out)
+    return out
+}
+
+const DECLARING: List<Kind> = [Kind.FUN_DECL, Kind.VALUE_DECL, Kind.CLASS_DECL, Kind.ENUM_DECL, Kind.TRAIT_DECL, Kind.EXTEND_DECL, Kind.TYPE_ALIAS, Kind.ANNOTATION_DECL, Kind.CONST_DECL, Kind.LET_DECL, Kind.FIELD, Kind.BODY_FIELD, Kind.PROPERTY, Kind.VARIANT, Kind.VARIANT_FIELD, Kind.TEST_DECL]
+
+fun walkDecls(tree: Tree, node: Int, parent: Int, out: inout List<Decl>) {
+    for child in tree.nodes(node) {
+        let kind = tree.kinds[child]
+        if DECLARING.contains(kind) {
+            var nameNode = tree.child(child, Kind.NAME)
+            if nameNode < 0 {
+                let bp = tree.child(child, Kind.BIND_PAT)
+                if bp >= 0 {
+                    nameNode = tree.child(bp, Kind.NAME)
+                }
+            }
+            var name = ""
+            var ns = 0
+            var ne = 0
+            if nameNode >= 0 {
+                name = tree.textOf(nameNode)
+                ns = tree.starts[nameNode]
+                ne = tree.ends[nameNode]
+            } else if kind == Kind.EXTEND_DECL {
+                let ty = tree.child(child, Kind.PATH_TYPE)
+                let shown = if ty >= 0 then tree.textOf(ty) else ""
+                name = "extend $shown"
+                ns = if ty >= 0 then tree.starts[ty] else tree.starts[child]
+                ne = if ty >= 0 then tree.ends[ty] else tree.ends[child]
+            } else if kind == Kind.TEST_DECL {
+                let s = tree.child(child, Kind.STRING_LIT)
+                let shown = if s >= 0 then tree.textOf(s) else ""
+                name = "test $shown"
+                ns = if s >= 0 then tree.starts[s] else tree.starts[child]
+                ne = if s >= 0 then tree.ends[s] else tree.ends[child]
+            } else {
+                continue
+            }
+            out.add(Decl(name, kind, tree.starts[child], tree.ends[child], ns, ne, parent))
+            let me = out.count - 1
+            if kind != Kind.FUN_DECL and kind != Kind.TEST_DECL {
+                walkDecls(tree, child, me, &out)
+            }
+        } else if kind == Kind.BODY or kind == Kind.HEADER or kind == Kind.VARIANT_LIST {
+            walkDecls(tree, child, parent, &out)
+        }
+    }
+}
+
+// ------------------------------------------------------------ analysis
+
+internal class Analysis(internal files: List<LspFile>, internal ck: Checker, internal packages: List<String>) {
+    internal var program: Program = ck.program
+    internal var cx: Collected = ck.cx
+    internal var names: TypeNames = ck.names
+    internal var types: TypeTable = ck.program.types
+    // Sorted by file, then position.
+    internal var occs: List<Occ> = []
+    // The declarations of each file, parents before their members.
+    internal var decls: List<List<Decl>> = []
+    // Where each type and trait is declared: file and declaration, or -1.
+    internal var adtFile: List<Int> = []
+    internal var adtDecl: List<Int> = []
+    internal var traitFile: List<Int> = []
+    internal var traitDecl: List<Int> = []
+    // Each function's file and the bytes of its name, -1 when it has none.
+    internal var funcFile: List<Int> = []
+    internal var funcStart: List<Int> = []
+    internal var funcEnd: List<Int> = []
+    // The prelude's file, the last.
+    internal var preludeFile: Int = files.count - 1
+    // The checker's errors, as `problemsOf` found them.
+    internal var errors: List<Problem> = []
+
+    internal fun build(): Analysis {
+        for f in files {
+            decls.add(collectDecls(f.tree))
+        }
+        var i = 0
+        while i < program.funcs.count {
+            let src = cx.source(i)
+            var file = -1
+            var s = -1
+            var e = -1
+            if src.file >= 0 and src.file < files.count and src.tree === files[src.file].tree and src.node >= 0 {
+                file = src.file
+                let tree = src.tree
+                // A constant's node is its value; the name is its parent's.
+                let node = if src.kind == SOURCE_CONST and tree.parents[src.node] >= 0 then tree.parents[src.node] else src.node
+                let n = tree.child(node, Kind.NAME)
+                if n >= 0 {
+                    s = tree.starts[n]
+                    e = tree.ends[n]
+                }
+            }
+            funcFile.add(file)
+            funcStart.add(s)
+            funcEnd.add(e)
+            i += 1
+        }
+        i = 0
+        while i < program.adts.count {
+            let found = findAdtDecl(i)
+            adtFile.add(found.0)
+            adtDecl.add(found.1)
+            i += 1
+        }
+        i = 0
+        while i < program.traits.count {
+            let found = findTraitDecl(i)
+            traitFile.add(found.0)
+            traitDecl.add(found.1)
+            i += 1
+        }
+        index()
+        return self
+    }
+
+    internal fun text(file: Int, s: Int, e: Int): String {
+        let t = files[file].text
+        if s < 0 or e > t.byteCount or s > e {
+            return ""
+        }
+        return t.__slice(s, e)
+    }
+
+    internal fun body(f: Int): Body? = ck.bodies[f]
+
+    internal fun show(t: Type): String = types.show(t, names)
+
+    internal fun isCtorOf(f: Int, adt: Int): Bool = f >= 0 and f < program.funcs.count and program.funcs[f].kind == FuncKind.Ctor and program.funcs[f].owner == adt
+
+    // The type a type names, through `?`.
+    internal fun innerOf(t: Type): Type = types.inner(t) ?? t
+
+    internal fun parentAdt(a: Int): Int {
+        let p = program.adts[a].parent ?? return -1
+        return types.adtOf(p)
+    }
+
+    // -------------------------------------------------- declarations
+
+    fun findAdtDecl(adt: Int): (Int, Int) {
+        let def = program.adts[adt]
+        let name = short(def.name)
+        let span = cx.adtNameSpan(adt)
+        var wanted: List<Kind> = if def.kind == AdtKind.Enum then [Kind.ENUM_DECL] else [Kind.VALUE_DECL, Kind.CLASS_DECL]
+        if span.count == 3 and span[0] >= 0 and span[0] < decls.count {
+            var k = 0
+            for d in decls[span[0]] {
+                if d.nameStart == span[1] and d.name == name and wanted.contains(d.kind) {
+                    return (span[0], k)
+                }
+                k += 1
+            }
+        }
+        return findDecl(name, wanted)
+    }
+
+    fun findTraitDecl(t: Int): (Int, Int) {
+        let def = program.traits[t]
+        // Near its first member when several traits share the name.
+        if def.members.count > 0 {
+            let src = cx.source(def.members[0].func)
+            if src.file >= 0 and src.file < decls.count and src.node >= 0 {
+                let at = src.tree.starts[src.node]
+                var k = 0
+                for d in decls[src.file] {
+                    if d.kind == Kind.TRAIT_DECL and d.name == short(def.name) and d.start <= at and at <= d.end {
+                        return (src.file, k)
+                    }
+                    k += 1
+                }
+            }
+        }
+        return findDecl(short(def.name), [Kind.TRAIT_DECL])
+    }
+
+    fun findDecl(name: String, kinds: List<Kind>): (Int, Int) {
+        var f = 0
+        while f < decls.count {
+            var i = 0
+            for d in decls[f] {
+                if d.name == name and kinds.contains(d.kind) {
+                    return (f, i)
+                }
+                i += 1
+            }
+            f += 1
+        }
+        return (-1, -1)
+    }
+
+    // The declaration node around the name at `s..e` of `file`.
+    internal fun declNode(file: Int, s: Int, e: Int): Int {
+        let tree = files[file].tree
+        if e > tree.text.byteCount {
+            return -1
+        }
+        return ancestorOf(tree, nodeAt(tree, s, e), [Kind.FUN_DECL, Kind.VALUE_DECL, Kind.CLASS_DECL, Kind.ENUM_DECL, Kind.TRAIT_DECL, Kind.PROPERTY, Kind.CONST_DECL, Kind.LET_DECL])
+    }
+
+    // Where `target` is declared: its file and the bytes of its name.
+    internal fun defOf(t: Sym): Place? {
+        if t.kind == T_FUNC {
+            let f = t.a
+            if f < 0 or f >= program.funcs.count {
+                return null
+            }
+            let def = program.funcs[f]
+            if def.kind == FuncKind.Ctor {
+                return defOf(Sym(T_ADT, def.owner, 0))
+            }
+            let file = funcFile[f]
+            if file < 0 or funcStart[f] < 0 or text(file, funcStart[f], funcEnd[f]) != short(def.name) {
+                return null
+            }
+            return Place(file, funcStart[f], funcEnd[f])
+        }
+        if t.kind == T_LOCAL {
+            let b = body(t.a) ?? return null
+            if t.b < 0 or t.b >= b.locals.count {
+                return null
+            }
+            let file = funcFile[t.a]
+            if file < 0 {
+                return null
+            }
+            let local = b.locals[t.b]
+            if local.defStart >= 0 {
+                return Place(file, local.defStart, local.defEnd)
+            }
+            return bindingOf(t.a, b, t.b)
+        }
+        if t.kind == T_ADT {
+            if t.a < 0 or t.a >= adtFile.count or adtFile[t.a] < 0 {
+                return null
+            }
+            let d = decls[adtFile[t.a]][adtDecl[t.a]]
+            return Place(adtFile[t.a], d.nameStart, d.nameEnd)
+        }
+        if t.kind == T_TRAIT {
+            if t.a < 0 or t.a >= traitFile.count or traitFile[t.a] < 0 {
+                return null
+            }
+            let d = decls[traitFile[t.a]][traitDecl[t.a]]
+            return Place(traitFile[t.a], d.nameStart, d.nameEnd)
+        }
+        if t.kind == T_FIELD {
+            if t.a < 0 or t.a >= program.adts.count or t.b >= program.adts[t.a].fields.count {
+                return null
+            }
+            let name = program.adts[t.a].fields[t.b].name
+            var adt = t.a
+            // An inherited field is declared by an ancestor.
+            while adt >= 0 {
+                if adtFile[adt] >= 0 {
+                    let d = member(adtFile[adt], adtDecl[adt], name, FIELD_DECLS)
+                    if d >= 0 {
+                        let m = decls[adtFile[adt]][d]
+                        return Place(adtFile[adt], m.nameStart, m.nameEnd)
+                    }
+                }
+                adt = parentAdt(adt)
+            }
+            return null
+        }
+        if t.a < 0 or t.a >= program.adts.count or t.b >= program.adts[t.a].variants.count or adtFile[t.a] < 0 {
+            return null
+        }
+        let name = program.adts[t.a].variants[t.b].name
+        let d = member(adtFile[t.a], adtDecl[t.a], name, [Kind.VARIANT])
+        if d < 0 {
+            return null
+        }
+        let m = decls[adtFile[t.a]][d]
+        return Place(adtFile[t.a], m.nameStart, m.nameEnd)
+    }
+
+    // The member of declaration `i` of file `f` named `name`, or -1.
+    internal fun member(f: Int, i: Int, name: String, kinds: List<Kind>): Int {
+        let list = decls[f]
+        var j = 0
+        while j < list.count {
+            let d = list[j]
+            var p = d.parent
+            var inside = false
+            while p >= 0 {
+                // A field of a variant is not a field of the type.
+                if p == i {
+                    inside = true
+                    break
+                }
+                if list[p].kind == Kind.VARIANT {
+                    break
+                }
+                p = list[p].parent
+            }
+            if j != i and inside and d.name == name and kinds.contains(d.kind) {
+                return j
+            }
+            j += 1
+        }
+        return -1
+    }
+
+    // A local without a recorded binding (a parameter, a pattern's name):
+    // the last name bound so before its first use, in its function.
+    fun bindingOf(f: Int, b: Body, l: Int): Place? {
+        let file = funcFile[f]
+        if funcStart[f] < 0 {
+            return null
+        }
+        let name = b.locals[l].name
+        var first = 1 << 60
+        for e in b.exprs {
+            if e.kind == E_LOCAL and e.a == l and e.start < first {
+                first = e.start
+            }
+        }
+        let decl = declNode(file, funcStart[f], funcEnd[f])
+        if decl < 0 {
+            return null
+        }
+        let tree = files[file].tree
+        var found: Place? = null
+        var i = decl
+        while i < tree.afters[decl] {
+            if not tree.isToken(i) and tree.kinds[i] == Kind.NAME {
+                let pk = tree.kinds[tree.parents[i]]
+                if (pk == Kind.BIND_PAT or pk == Kind.PARAM or pk == Kind.FIELD or pk == Kind.REST_PAT or pk == Kind.LAMBDA_PARAM) and tree.textOf(i) == name and tree.starts[i] < first {
+                    found = Place(file, tree.starts[i], tree.ends[i])
+                }
+            }
+            i += 1
+        }
+        return found
+    }
+
+    // ------------------------------------------------------------ index
+
+    // Find every name of the program's files and what it refers to.
+    fun index() {
+        var found: List<Occ> = []
+        var f = 0
+        while f < program.funcs.count {
+            let file = funcFile[f]
+            if file < 0 or not files[file].user {
+                f += 1
+                continue
+            }
+            let def = program.funcs[f]
+            if def.kind != FuncKind.Ctor and funcStart[f] >= 0 and text(file, funcStart[f], funcEnd[f]) == short(def.name) {
+                found.add(Occ(file, funcStart[f], funcEnd[f], Sym(T_FUNC, f, 0), true))
+            }
+            let b = body(f)
+            if b == null {
+                f += 1
+                continue
+            }
+            let bd = b
+            var li = 0
+            for l in bd.locals {
+                if l.defStart >= 0 and text(file, l.defStart, l.defEnd) == l.name {
+                    found.add(Occ(file, l.defStart, l.defEnd, Sym(T_LOCAL, f, li), true))
+                }
+                li += 1
+            }
+            var ei = 0
+            for e in bd.exprs {
+                let k = e.kind
+                if k == E_LOCAL {
+                    let local = bd.locals[e.a]
+                    if not local.isSelf and written(local.name) and text(file, e.start, e.end) == local.name {
+                        found.add(Occ(file, e.start, e.end, Sym(T_LOCAL, f, e.a), false))
+                    }
+                } else if k == E_CALL or k == E_CCALLBACK {
+                    let callee = program.funcs[e.a]
+                    let target = if callee.kind == FuncKind.Ctor then Sym(T_ADT, callee.owner, 0) else Sym(T_FUNC, e.a, 0)
+                    let r = nameIn(file, e.start, e.end, skipOf(bd, ei), short(callee.name))
+                    if r != null {
+                        let p = r
+                        found.add(Occ(file, p.start, p.end, target, false))
+                    }
+                } else if k == E_FIELD {
+                    let adt = types.adtOf(innerOf(bd.exprs[e.a].ty))
+                    if adt >= 0 and e.b >= 0 and e.b < program.adts[adt].fields.count {
+                        let r = nameIn(file, e.start, e.end, skipOf(bd, ei), program.adts[adt].fields[e.b].name)
+                        if r != null {
+                            let p = r
+                            found.add(Occ(file, p.start, p.end, Sym(T_FIELD, adt, e.b), false))
+                        }
+                    }
+                } else if k == E_VARIANT {
+                    if e.a >= 0 and e.b >= 0 and e.b < program.adts[e.a].variants.count {
+                        let r = nameIn(file, e.start, e.end, skipOf(bd, ei), program.adts[e.a].variants[e.b].name)
+                        if r != null {
+                            let p = r
+                            found.add(Occ(file, p.start, p.end, Sym(T_VARIANT, e.a, e.b), false))
+                        }
+                    }
+                }
+                ei += 1
+            }
+            for p in bd.pats {
+                if p.kind != P_VARIANT and p.kind != P_FIELDS {
+                    continue
+                }
+                var skip: List<(Int, Int)> = []
+                for q in p.items {
+                    skip.add((bd.pats[q].start, bd.pats[q].end))
+                }
+                let adt = p.a
+                if adt < 0 or adt >= program.adts.count {
+                    continue
+                }
+                var name = short(program.adts[adt].name)
+                var target = Sym(T_ADT, adt, 0)
+                if p.kind == P_VARIANT {
+                    if p.b < 0 or p.b >= program.adts[adt].variants.count {
+                        continue
+                    }
+                    name = program.adts[adt].variants[p.b].name
+                    target = Sym(T_VARIANT, adt, p.b)
+                }
+                let r = nameIn(file, p.start, p.end, skip, name)
+                if r != null {
+                    let at = r
+                    found.add(Occ(file, at.start, at.end, target, false))
+                }
+            }
+            f += 1
+        }
+        // The declarations of types, traits, fields and variants.
+        var a = 0
+        while a < program.adts.count {
+            let file = adtFile[a]
+            if file < 0 or not files[file].user {
+                a += 1
+                continue
+            }
+            let d = decls[file][adtDecl[a]]
+            found.add(Occ(file, d.nameStart, d.nameEnd, Sym(T_ADT, a, 0), true))
+            let def = program.adts[a]
+            var k = def.inherited
+            while k < def.fields.count {
+                let m = member(file, adtDecl[a], def.fields[k].name, FIELD_DECLS)
+                if m >= 0 {
+                    found.add(Occ(file, decls[file][m].nameStart, decls[file][m].nameEnd, Sym(T_FIELD, a, k), true))
+                }
+                k += 1
+            }
+            k = 0
+            while k < def.variants.count {
+                let m = member(file, adtDecl[a], def.variants[k].name, [Kind.VARIANT])
+                if m >= 0 {
+                    found.add(Occ(file, decls[file][m].nameStart, decls[file][m].nameEnd, Sym(T_VARIANT, a, k), true))
+                }
+                k += 1
+            }
+            a += 1
+        }
+        var t = 0
+        while t < program.traits.count {
+            let file = traitFile[t]
+            if file >= 0 and files[file].user {
+                let d = decls[file][traitDecl[t]]
+                found.add(Occ(file, d.nameStart, d.nameEnd, Sym(T_TRAIT, t, 0), true))
+            }
+            t += 1
+        }
+        // Names the checker leaves no trace of (types in annotations, the
+        // type before a variant or a static member): read by name.
+        var byName: Map<String, List<Sym>> = [:]
+        a = 0
+        while a < program.adts.count {
+            if adtFile[a] >= 0 {
+                let n = short(program.adts[a].name)
+                var list = byName[n] ?? []
+                list.add(Sym(T_ADT, a, 0))
+                byName[n] = list
+            }
+            a += 1
+        }
+        t = 0
+        while t < program.traits.count {
+            if traitFile[t] >= 0 {
+                let n = short(program.traits[t].name)
+                var list = byName[n] ?? []
+                list.add(Sym(T_TRAIT, t, 0))
+                byName[n] = list
+            }
+            t += 1
+        }
+        var sorted = sortOccs(found)
+        var extra: List<Occ> = []
+        var fi = 0
+        while fi < files.count {
+            if not files[fi].user {
+                fi += 1
+                continue
+            }
+            var mine: Map<String, Bool> = [:]
+            for o in sorted {
+                if o.file == fi {
+                    mine["${o.start}:${o.end}"] = true
+                }
+            }
+            let tree = files[fi].tree
+            var i = 0
+            while i < tree.count {
+                if tree.isToken(i) and tree.kinds[i] == Kind.IDENT and tree.parents[i] >= 0 and tree.kinds[tree.parents[i]] == Kind.NAME_REF {
+                    let s = tree.starts[i]
+                    let e = tree.ends[i]
+                    if not mine.containsKey("$s:$e") {
+                        let list = byName[tree.textOf(i)] ?? []
+                        if list.count == 1 {
+                            extra.add(Occ(fi, s, e, list[0], false))
+                        }
+                    }
+                }
+                i += 1
+            }
+            fi += 1
+        }
+        for o in extra {
+            sorted.add(o)
+        }
+        occs = sortOccs(sorted)
+    }
+
+    // Sorted by file, start and end; of those at the same place, the first.
+    fun sortOccs(list: List<Occ>): List<Occ> {
+        let sorted = list.sortedWith { x, y -> if x.file != y.file then (if x.file < y.file then -1 else 1) else if x.start != y.start then (if x.start < y.start then -1 else 1) else if x.end != y.end then (if x.end < y.end then -1 else 1) else 0 }
+        var out: List<Occ> = []
+        for o in sorted {
+            if out.count > 0 {
+                let last = out[out.count - 1]
+                if last.file == o.file and last.start == o.start and last.end == o.end {
+                    continue
+                }
+            }
+            out.add(o)
+        }
+        return out
+    }
+
+    // The ranges of the expressions directly under `e` that the program
+    // wrote: the compiler's own `self` receivers sit on the name.
+    fun skipOf(b: Body, e: Int): List<(Int, Int)> {
+        var out: List<(Int, Int)> = []
+        for c in children(b, e) {
+            let x = b.exprs[c]
+            if x.kind == E_LOCAL and b.locals[x.a].isSelf {
+                continue
+            }
+            out.add((x.start, x.end))
+        }
+        return out
+    }
+
+    // The identifier `name` inside `s..e` and outside `skip`.
+    internal fun nameIn(file: Int, s: Int, e: Int, skip: List<(Int, Int)>, name: String): Place? {
+        if name == "" {
+            return null
+        }
+        let tree = files[file].tree
+        if e > tree.text.byteCount or s < 0 {
+            return null
+        }
+        var i = firstFrom(tree, s)
+        while i < tree.count and tree.starts[i] < e {
+            if tree.isToken(i) and tree.kinds[i] == Kind.IDENT and tree.ends[i] <= e and tree.textOf(i) == name {
+                let ts = tree.starts[i]
+                let te = tree.ends[i]
+                var skipped = false
+                for k in skip {
+                    if k.0 <= ts and te <= k.1 and not (k.0 == s and k.1 == e) {
+                        skipped = true
+                    }
+                }
+                if not skipped {
+                    return Place(file, ts, te)
+                }
+            }
+            i += 1
+        }
+        return null
+    }
+
+    // ---------------------------------------------------------- queries
+
+    // The type declared around `offset`, the annotation under it (or -1),
+    // and the code the compiler wrote for that type (chapter 18.5).
+    internal fun generatedAt(file: Int, offset: Int): (Int, Int, List<String>)? {
+        let tree = files[file].tree
+        if offset > tree.text.byteCount {
+            return null
+        }
+        let token = tokenAt(tree, offset, false)
+        if token < 0 {
+            return null
+        }
+        let annotation = ancestorOf(tree, token, [Kind.ANNOTATION])
+        let decl = ancestorOf(tree, token, [Kind.VALUE_DECL, Kind.CLASS_DECL, Kind.ENUM_DECL])
+        if decl < 0 {
+            return null
+        }
+        let name = tree.child(decl, Kind.NAME)
+        if name < 0 {
+            return null
+        }
+        let o = occAt(file, tree.starts[name]) ?? return null
+        if o.target.kind != T_ADT {
+            return null
+        }
+        var code: List<String> = []
+        for w in program.written {
+            if w.adt == o.target.a {
+                code.add(w.text)
+            }
+        }
+        let ann = if annotation >= 0 and tree.parents[annotation] == decl then annotation else -1
+        return (o.target.a, ann, code)
+    }
+
+    // The name at `offset`: the innermost one around it, or the one that
+    // ends there (the cursor just after a name).
+    internal fun occAt(file: Int, offset: Int): Occ? {
+        var inside: Occ? = null
+        var insideLen = 1 << 60
+        var ending: Occ? = null
+        var endingLen = 1 << 60
+        for o in occs {
+            if o.file != file {
+                continue
+            }
+            let len = o.end - o.start
+            if o.start <= offset and offset < o.end and len < insideLen {
+                inside = o
+                insideLen = len
+            }
+            if o.end == offset and len < endingLen {
+                ending = o
+                endingLen = len
+            }
+        }
+        return inside ?? ending
+    }
+
+    // Every name that refers to `target`.
+    internal fun references(target: Sym): List<Occ> {
+        var out: List<Occ> = []
+        for o in occs {
+            if o.target == target {
+                out.add(o)
+            }
+        }
+        return out
+    }
+
+    // The functions whose bodies are written in `file`.
+    internal fun funcsIn(file: Int): List<Int> {
+        var out: List<Int> = []
+        var f = 0
+        while f < program.funcs.count {
+            if funcFile[f] == file and ck.bodies.containsKey(f) {
+                out.add(f)
+            }
+            f += 1
+        }
+        return out
+    }
+
+    // The innermost expression of a body around `offset`, and its type.
+    internal fun exprAt(file: Int, offset: Int): (Int, Int, Type)? {
+        var best: (Int, Int, Type)? = null
+        var bestLen = 1 << 60
+        for f in funcsIn(file) {
+            let b = body(f) ?? continue
+            for e in b.exprs {
+                if e.start <= offset and offset <= e.end and e.ty.kind != TypeKind.Error and e.end - e.start < bestLen {
+                    best = (e.start, e.end, e.ty)
+                    bestLen = e.end - e.start
+                }
+            }
+        }
+        return best
+    }
+
+    // The type of the expression written exactly at `s..e`, the outermost
+    // when several share it.
+    internal fun exprWithRange(file: Int, s: Int, e: Int): Type? {
+        for f in funcsIn(file) {
+            let b = body(f) ?? continue
+            for x in b.exprs {
+                if x.start == s and x.end == e and x.ty.kind != TypeKind.Error {
+                    // Wrappers (a lift to `T?`, a boxing) come after what
+                    // they wrap: keep the first, as written.
+                    return x.ty
+                }
+            }
+        }
+        return null
+    }
+
+    // The function whose declaration holds `offset`, innermost first.
+    internal fun funcAt(file: Int, offset: Int): Int {
+        let tree = files[file].tree
+        let at = if offset > tree.text.byteCount then tree.text.byteCount else offset
+        let token = tokenAt(tree, at, true)
+        var n = if token >= 0 then tree.parents[token] else -1
+        while n >= 0 {
+            if tree.kinds[n] == Kind.FUN_DECL {
+                let name = tree.child(n, Kind.NAME)
+                if name >= 0 {
+                    var f = 0
+                    while f < program.funcs.count {
+                        if funcFile[f] == file and funcStart[f] == tree.starts[name] and funcEnd[f] == tree.ends[name] {
+                            return f
+                        }
+                        f += 1
+                    }
+                }
+            }
+            n = tree.parents[n]
+        }
+        return -1
+    }
+
+    // How `target` is shown on hover, in Dovy.
+    internal fun describe(t: Sym): String {
+        if t.kind == T_FUNC {
+            return signature(t.a)
+        }
+        if t.kind == T_LOCAL {
+            let b = body(t.a) ?? return ""
+            let local = b.locals[t.b]
+            let shown = show(local.ty)
+            if b.params.contains(t.b) {
+                return "${local.name}: $shown"
+            }
+            return "${if local.mutable then "var" else "let"} ${local.name}: $shown"
+        }
+        if t.kind == T_FIELD {
+            let def = program.adts[t.a]
+            let field = def.fields[t.b]
+            let kw = if field.mutable and def.kind == AdtKind.Class then "var " else ""
+            return "$kw${short(def.name)}.${field.name}: ${show(field.ty)}"
+        }
+        if t.kind == T_VARIANT {
+            let def = program.adts[t.a]
+            let v = def.variants[t.b]
+            var parts: List<String> = []
+            for f in v.fields {
+                parts.add(if v.named then "${f.name}: ${show(f.ty)}" else show(f.ty))
+            }
+            let fields = if parts.count == 0 then "" else "(${parts.join(", ")})"
+            return "${short(def.name)}.${v.name}$fields"
+        }
+        if t.kind == T_ADT {
+            let def = program.adts[t.a]
+            let kw = match def.kind {
+                AdtKind.Value -> "value"
+                AdtKind.Enum -> "enum"
+                AdtKind.Class -> if def.shared then "shared class" else if def.open then "open class" else "class"
+            }
+            let generics = genericsOf(def.generics)
+            var header = ""
+            if def.kind != AdtKind.Enum and isCtorOf(def.ctor, t.a) {
+                header = "(${paramLabels(def.ctor).join(", ")})"
+            }
+            return "$kw ${short(def.name)}$generics$header"
+        }
+        let def = program.traits[t.a]
+        return "trait ${short(def.name)}${genericsOf(def.generics)}"
+    }
+
+    fun genericsOf(params: List<Int>): String {
+        if params.count == 0 {
+            return ""
+        }
+        var out: List<String> = []
+        for p in params {
+            out.add(program.params[p].name)
+        }
+        return "<${out.join(", ")}>"
+    }
+
+    // The parameters of a function as written, without `self`.
+    internal fun paramLabels(f: Int): List<String> {
+        var out: List<String> = []
+        for p in program.funcs[f].params {
+            if p.name == "self" {
+                continue
+            }
+            var ty = show(p.ty)
+            let args = types.argsOf(p.ty)
+            if p.variadic {
+                if types.adtOf(p.ty) >= 0 and args.count == 1 {
+                    ty = "${show(args[0])}..."
+                }
+            } else if p.isLazy {
+                if types.adtOf(p.ty) >= 0 and args.count == 1 {
+                    ty = "lazy ${show(args[0])}"
+                }
+            }
+            let inoutText = if p.isInout then "inout " else ""
+            let fallback = if p.fallback >= 0 then " = ..." else ""
+            out.add("${p.name}: ${inoutText}$ty$fallback")
+        }
+        return out
+    }
+
+    // `fun Point.scale(by: Int): Point`.
+    internal fun signature(f: Int): String {
+        let def = program.funcs[f]
+        if def.kind == FuncKind.Ctor {
+            return describe(Sym(T_ADT, def.owner, 0))
+        }
+        let ret = if def.ret == UNIT then "" else ": ${show(def.ret)}"
+        let staticText = if def.kind == FuncKind.Static then "static " else ""
+        return "${staticText}fun ${def.name}(${paramLabels(f).join(", ")})$ret"
+    }
+
+    // The doc comment written above the declaration named at `s..e`.
+    internal fun docs(file: Int, s: Int, e: Int): String? {
+        let tree = files[file].tree
+        if e > tree.text.byteCount {
+            return null
+        }
+        let token = tokenAt(tree, s, false)
+        if token < 0 {
+            return null
+        }
+        let decl = ancestorOf(tree, token, [Kind.FUN_DECL, Kind.VALUE_DECL, Kind.CLASS_DECL, Kind.ENUM_DECL, Kind.TRAIT_DECL, Kind.FIELD, Kind.BODY_FIELD, Kind.PROPERTY, Kind.VARIANT, Kind.CONST_DECL, Kind.LET_DECL, Kind.TYPE_ALIAS])
+        if decl < 0 {
+            return null
+        }
+        var lines: List<String> = []
+        let first = firstToken(tree, decl)
+        if first < 0 {
+            return null
+        }
+        var seenInside = false
+        for c in childrenOf(tree, decl) {
+            if not tree.isToken(c) {
+                break
+            }
+            if tree.kinds[c] == Kind.DOC_COMMENT {
+                lines.add(tree.textOf(c))
+                seenInside = true
+            } else if not isTrivia(tree.kinds[c]) {
+                break
+            }
+        }
+        if not seenInside {
+            var t = if tree.kinds[first] == Kind.DOC_COMMENT then first else prevToken(tree, first)
+            var back: List<String> = []
+            while t >= 0 {
+                let k = tree.kinds[t]
+                if k == Kind.DOC_COMMENT {
+                    back.add(tree.textOf(t))
+                } else if k != Kind.WHITESPACE and k != Kind.NEWLINE {
+                    break
+                }
+                t = prevToken(tree, t)
+            }
+            var i = back.count - 1
+            while i >= 0 {
+                lines.add(back[i])
+                i -= 1
+            }
+        }
+        var out: List<String> = []
+        for l in lines {
+            var x = l.trimEnd()
+            if x.startsWith("///") {
+                x = x.drop(3)
+            }
+            if x.startsWith(" ") {
+                x = x.drop(1)
+            }
+            out.add(x)
+        }
+        return if out.count == 0 then null else out.join("\n")
+    }
+
+    // ------------------------------------------------------ completion
+
+    // The type declared types `ty` names, with its ancestors.
+    fun adtChain(ty: Type): List<Int> {
+        var out: List<Int> = []
+        var cur = types.adtOf(ty)
+        while cur >= 0 {
+            out.add(cur)
+            cur = parentAdt(cur)
+        }
+        return out
+    }
+
+    // The members a value of type `ty` offers after `.`.
+    internal fun members(given: Type): List<Named> {
+        let ty = innerOf(given)
+        var out: List<Named> = []
+        var traits: List<Int> = []
+        let adts = adtChain(ty)
+        if adts.count > 0 {
+            let def = program.adts[adts[0]]
+            for f in def.fields {
+                if written(f.name) {
+                    out.add(Named(f.name, M_FIELD, show(f.ty)))
+                }
+            }
+            for a in adts {
+                for imp in program.adts[a].impls {
+                    traits.add(imp.traitRef.id)
+                }
+            }
+        }
+        let d = types.dynOf(ty)
+        if d != null {
+            traits.add((d).id)
+        }
+        if ty.kind == TypeKind.Param {
+            for b in program.params[ty.id].bounds {
+                traits.add(b.id)
+            }
+        }
+        var i = 0
+        while i < program.funcs.count {
+            let f = program.funcs[i]
+            var fits = false
+            if f.kind == FuncKind.Method or f.kind == FuncKind.MutMethod {
+                fits = adts.contains(f.owner)
+            } else if f.kind == FuncKind.Member {
+                fits = traits.contains(f.owner)
+            } else if f.kind == FuncKind.Extension or f.kind == FuncKind.Getter {
+                fits = f.recv == ty or (adts.count > 0 and types.adtOf(f.recv) == adts[0])
+            }
+            let name = short(f.name)
+            if fits and written(name) {
+                out.add(Named(name, M_METHOD, signature(i)))
+            }
+            i += 1
+        }
+        return unique(out)
+    }
+
+    fun unique(list: List<Named>): List<Named> {
+        var seen: Map<String, Bool> = [:]
+        var out: List<Named> = []
+        for n in list {
+            if not seen.containsKey(n.name) {
+                seen[n.name] = true
+                out.add(n)
+            }
+        }
+        return out
+    }
+
+    // The names in scope at `offset` of `file`: its function's locals bound
+    // before it, then the package's functions and types.
+    internal fun namesAt(file: Int, offset: Int): List<Named> {
+        var out: List<Named> = []
+        let f = funcAt(file, offset)
+        if f >= 0 {
+            let bd = body(f)
+            if bd != null {
+                let b = bd
+                var mine: List<Named> = []
+                var i = 0
+                for l in b.locals {
+                    if not l.isSelf and written(l.name) {
+                        let d = defOf(Sym(T_LOCAL, f, i))
+                        let bound = if d != null then (d).end <= offset else b.params.contains(i)
+                        if bound {
+                            mine.add(Named(l.name, M_LOCAL, show(l.ty)))
+                        }
+                    }
+                    i += 1
+                }
+                var k = mine.count - 1
+                while k >= 0 {
+                    out.add(mine[k])
+                    k -= 1
+                }
+            }
+        }
+        let package = if file < packages.count then packages[file] else ""
+        var i = 0
+        while i < program.funcs.count {
+            let def = program.funcs[i]
+            if def.kind == FuncKind.Free and funcFile[i] >= 0 and visibleAt(package, funcFile[i], funcStart[i], funcEnd[i]) and written(def.name) and not def.name.contains(".") {
+                out.add(Named(def.name, M_FUNCTION, signature(i)))
+            }
+            i += 1
+        }
+        i = 0
+        while i < program.adts.count {
+            let a = program.adts[i]
+            if adtFile[i] >= 0 {
+                let d = decls[adtFile[i]][adtDecl[i]]
+                if visibleAt(package, adtFile[i], d.nameStart, d.nameEnd) and written(a.name) {
+                    out.add(Named(short(a.name), M_TYPE, describe(Sym(T_ADT, i, 0))))
+                }
+            }
+            i += 1
+        }
+        i = 0
+        while i < program.traits.count {
+            let t = program.traits[i]
+            if traitFile[i] >= 0 {
+                let d = decls[traitFile[i]][traitDecl[i]]
+                if visibleAt(package, traitFile[i], d.nameStart, d.nameEnd) and written(t.name) {
+                    out.add(Named(short(t.name), M_TRAIT, describe(Sym(T_TRAIT, i, 0))))
+                }
+            }
+            i += 1
+        }
+        return unique(out)
+    }
+
+    // The prelude's own helpers are not `pub`, and not offered.
+    fun visibleAt(package: String, file: Int, s: Int, e: Int): Bool {
+        if file == preludeFile {
+            return isPub(file, s, e)
+        }
+        return file < packages.count and packages[file] == package
+    }
+
+    // Whether the declaration named at `s..e` is `pub`.
+    internal fun isPub(file: Int, s: Int, e: Int): Bool {
+        let tree = files[file].tree
+        if e > tree.text.byteCount {
+            return false
+        }
+        let t = tokenAt(tree, s, false)
+        if t < 0 {
+            return false
+        }
+        var decl = tree.parents[t]
+        while decl >= 0 {
+            var holds = false
+            for c in tree.nodes(decl) {
+                if tree.kinds[c] == Kind.NAME and tree.starts[c] == s and tree.ends[c] == e {
+                    holds = true
+                }
+            }
+            if holds {
+                break
+            }
+            decl = tree.parents[decl]
+        }
+        if decl < 0 {
+            return false
+        }
+        var isPublic = false
+        var i = decl + 1
+        while i < tree.afters[decl] {
+            if not tree.isToken(i) and tree.kinds[i] == Kind.VISIBILITY {
+                let v = tree.textOf(i)
+                if v.contains("(") {
+                    return false
+                }
+                if v.startsWith("pub") {
+                    isPublic = true
+                }
+            }
+            i += 1
+        }
+        return isPublic
+    }
+
+    // The type of the expression that ends at `offset` (the receiver
+    // before a `.`), the outermost one.
+    internal fun receiverType(file: Int, offset: Int): Type? {
+        var best: Type? = null
+        var bestLen = -1
+        for f in funcsIn(file) {
+            let b = body(f) ?? continue
+            for e in b.exprs {
+                if e.end == offset and e.ty.kind != TypeKind.Error and e.ty.kind != TypeKind.Never and e.end - e.start > bestLen {
+                    best = e.ty
+                    bestLen = e.end - e.start
+                }
+            }
+        }
+        return best
+    }
+
+    // The function a call at `s..e` (a `CALL_EXPR`) calls, or -1.
+    internal fun callee(file: Int, s: Int, e: Int, nameStart: Int, nameEnd: Int): Int {
+        for f in funcsIn(file) {
+            let b = body(f) ?? continue
+            for x in b.exprs {
+                if x.kind == E_CALL and x.start == s and x.end == e {
+                    return x.a
+                }
+            }
+        }
+        if nameStart < 0 {
+            return -1
+        }
+        for o in occs {
+            if o.file == file and o.start == nameStart and o.end == nameEnd {
+                if o.target.kind == T_FUNC {
+                    return o.target.a
+                }
+                if o.target.kind == T_ADT {
+                    let ctor = program.adts[o.target.a].ctor
+                    return if isCtorOf(ctor, o.target.a) then ctor else -1
+                }
+                return -1
+            }
+        }
+        return -1
+    }
+
+    // What the editor shows inline in `s..e` of `file`: the inferred type
+    // after a binding written without one (`: Int`), and the name of the
+    // parameter before an argument passed by position (`by:`). Each is the
+    // place, the text, and whether it is a type.
+    internal fun inlayHints(file: Int, s: Int, e: Int): List<(Int, String, Bool)> {
+        var out: List<(Int, String, Bool)> = []
+        let tree = files[file].tree
+        let end = tree.text.byteCount
+        for f in funcsIn(file) {
+            let b = body(f) ?? continue
+            for l in b.locals {
+                if l.defStart < 0 or l.defStart < s or l.defEnd > e {
+                    continue
+                }
+                if l.ty.kind == TypeKind.Error or not written(l.name) or l.defEnd > end {
+                    continue
+                }
+                // The binding's declaration: a `let`, a lambda's parameter,
+                // or a pattern; a type written there needs no hint.
+                let name = nodeAt(tree, l.defStart, l.defEnd)
+                var typed = false
+                var n = tree.parents[name]
+                var depth = 0
+                while n >= 0 and depth < 3 {
+                    let k = tree.kinds[n]
+                    if k == Kind.LOCAL_DECL or k == Kind.LAMBDA_PARAM or k == Kind.USE_STMT {
+                        for c in tree.nodes(n) {
+                            let ck = tree.kinds[c]
+                            if ck == Kind.PATH_TYPE or ck == Kind.NULLABLE_TYPE or ck == Kind.TUPLE_TYPE or ck == Kind.FUN_TYPE or ck == Kind.DYN_TYPE or ck == Kind.ANY_TYPE or ck == Kind.SOME_TYPE or ck == Kind.SELF_TYPE {
+                                typed = true
+                            }
+                        }
+                    }
+                    n = tree.parents[n]
+                    depth += 1
+                }
+                if not typed {
+                    out.add((l.defEnd, ": ${show(l.ty)}", true))
+                }
+            }
+            for x in b.exprs {
+                if x.kind != E_CALL or x.start < s or x.end > e {
+                    continue
+                }
+                let params = program.funcs[x.a].params
+                if params.count < 2 {
+                    continue
+                }
+                var k = 0
+                while k < x.items.count {
+                    let a = b.exprs[x.items[k]]
+                    let index = if k < x.places.count then x.places[k] else k
+                    k += 1
+                    if index < 0 or index >= params.count {
+                        continue
+                    }
+                    let param = params[index]
+                    if not written(param.name) or param.name == "self" or a.end > end or a.end < a.start {
+                        continue
+                    }
+                    // Only arguments written by position in a call's list.
+                    let at = nodeAt(tree, a.start, a.end)
+                    let arg = ancestorOf(tree, at, [Kind.ARG])
+                    if arg < 0 or tree.starts[arg] != a.start or tree.child(arg, Kind.NAME) >= 0 {
+                        continue
+                    }
+                    let shown = text(file, a.start, a.end)
+                    if shown == param.name or shown.endsWith(".${param.name}") {
+                        continue
+                    }
+                    out.add((a.start, "${param.name}:", false))
+                }
+            }
+        }
+        let sorted = out.sortedWith { x, y -> if x.0 < y.0 then -1 else if x.0 > y.0 then 1 else 0 }
+        var uniq: List<(Int, String, Bool)> = []
+        for h in sorted {
+            if uniq.count > 0 and uniq[uniq.count - 1].0 == h.0 and uniq[uniq.count - 1].1 == h.1 {
+                continue
+            }
+            uniq.add(h)
+        }
+        return uniq
+    }
+
+    // The calls in the declaration of `f`: each function called, and where.
+    internal fun callsFrom(f: Int): List<(Int, Place)> {
+        var out: List<(Int, Place)> = []
+        let file = funcFile[f]
+        if file < 0 or funcStart[f] < 0 {
+            return out
+        }
+        let decl = declNode(file, funcStart[f], funcEnd[f])
+        if decl < 0 {
+            return out
+        }
+        let tree = files[file].tree
+        for o in occs {
+            if o.file != file or o.def or o.start < tree.starts[decl] or o.end > tree.ends[decl] {
+                continue
+            }
+            var g = -1
+            if o.target.kind == T_FUNC {
+                g = o.target.a
+            } else if o.target.kind == T_ADT {
+                let ctor = program.adts[o.target.a].ctor
+                if isCtorOf(ctor, o.target.a) {
+                    g = ctor
+                }
+            }
+            // A name inside a nested function belongs to it.
+            if g >= 0 and funcAt(file, o.start) == f {
+                out.add((g, Place(file, o.start, o.end)))
+            }
+        }
+        return out
+    }
+
+    // The functions that call `f`, and where.
+    internal fun callsTo(f: Int): List<(Int, Place)> {
+        let def = program.funcs[f]
+        let target = if def.kind == FuncKind.Ctor then Sym(T_ADT, def.owner, 0) else Sym(T_FUNC, f, 0)
+        var out: List<(Int, Place)> = []
+        for o in references(target) {
+            if o.def {
+                continue
+            }
+            let caller = funcAt(o.file, o.start)
+            if caller >= 0 {
+                out.add((caller, Place(o.file, o.start, o.end)))
+            }
+        }
+        return out
+    }
+
+    // The types `target` extends or implements.
+    internal fun supertypes(t: Sym): List<Sym> {
+        var out: List<Sym> = []
+        if t.kind != T_ADT {
+            return out
+        }
+        let p = parentAdt(t.a)
+        if p >= 0 {
+            out.add(Sym(T_ADT, p, 0))
+        }
+        for imp in program.adts[t.a].impls {
+            let x = Sym(T_TRAIT, imp.traitRef.id, 0)
+            if out.count == 0 or out[out.count - 1] != x {
+                out.add(x)
+            }
+        }
+        return out
+    }
+
+    // The types that extend or implement `target`.
+    internal fun subtypes(t: Sym): List<Sym> {
+        var out: List<Sym> = []
+        var i = 0
+        while i < program.adts.count {
+            var fits = false
+            if t.kind == T_ADT {
+                fits = parentAdt(i) == t.a
+            } else if t.kind == T_TRAIT {
+                for imp in program.adts[i].impls {
+                    if imp.traitRef.id == t.a {
+                        fits = true
+                    }
+                }
+            }
+            if fits {
+                out.add(Sym(T_ADT, i, 0))
+            }
+            i += 1
+        }
+        return out
+    }
+
+    // What implements `target`: the types that implement a trait, or the
+    // functions that implement a trait's member.
+    internal fun implementations(t: Sym): List<Sym> {
+        var traitId = -1
+        var memberIndex = -1
+        if t.kind == T_TRAIT {
+            traitId = t.a
+        } else if t.kind == T_FUNC and program.funcs[t.a].kind == FuncKind.Member {
+            traitId = program.funcs[t.a].owner
+            memberIndex = program.funcs[t.a].index
+        } else {
+            return []
+        }
+        var out: List<Sym> = []
+        var a = 0
+        while a < program.adts.count {
+            for imp in program.adts[a].impls {
+                if imp.traitRef.id != traitId {
+                    continue
+                }
+                var x = Sym(T_ADT, a, 0)
+                if memberIndex >= 0 {
+                    if memberIndex >= imp.funcs.count or program.funcs[imp.funcs[memberIndex]].kind == FuncKind.Member {
+                        continue
+                    }
+                    x = Sym(T_FUNC, imp.funcs[memberIndex], 0)
+                }
+                if out.count == 0 or out[out.count - 1] != x {
+                    out.add(x)
+                }
+            }
+            a += 1
+        }
+        return out
+    }
+
+    // The semantic token type of a name.
+    internal fun tokenKind(t: Sym): Int {
+        if t.kind == T_FUNC {
+            let k = program.funcs[t.a].kind
+            return if k == FuncKind.Method or k == FuncKind.MutMethod or k == FuncKind.Member or k == FuncKind.Extension or k == FuncKind.Getter then SEM_METHOD else SEM_FUNCTION
+        }
+        if t.kind == T_LOCAL {
+            let b = body(t.a)
+            return if b != null and (b).params.contains(t.b) then SEM_PARAMETER else SEM_VARIABLE
+        }
+        if t.kind == T_FIELD {
+            return SEM_PROPERTY
+        }
+        if t.kind == T_VARIANT {
+            return SEM_ENUM_MEMBER
+        }
+        if t.kind == T_ADT {
+            return match program.adts[t.a].kind {
+                AdtKind.Class -> SEM_CLASS
+                AdtKind.Value -> SEM_STRUCT
+                AdtKind.Enum -> SEM_ENUM
+            }
+        }
+        return SEM_INTERFACE
+    }
+}
+
+// The token types of semantic highlighting, in the legend's order.
+internal const SEM_TYPES: List<String> = ["namespace", "type", "class", "enum", "interface", "struct", "typeParameter", "parameter", "variable", "property", "enumMember", "function", "method", "keyword", "comment", "string", "number", "operator"]
+internal const SEM_CLASS: Int = 2
+internal const SEM_ENUM: Int = 3
+internal const SEM_INTERFACE: Int = 4
+internal const SEM_STRUCT: Int = 5
+internal const SEM_PARAMETER: Int = 7
+internal const SEM_VARIABLE: Int = 8
+internal const SEM_PROPERTY: Int = 9
+internal const SEM_ENUM_MEMBER: Int = 10
+internal const SEM_FUNCTION: Int = 11
+internal const SEM_METHOD: Int = 12
+internal const SEM_KEYWORD: Int = 13
+internal const SEM_COMMENT: Int = 14
+internal const SEM_STRING: Int = 15
+internal const SEM_NUMBER: Int = 16
