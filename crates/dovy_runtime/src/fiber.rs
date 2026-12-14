@@ -21,7 +21,7 @@
 //! the scheduler's state; it is held only while queues change.
 
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use crate::stats::{self, Stat};
 use crate::sys;
@@ -651,6 +651,11 @@ pub struct Worker {
     idler: *mut Fiber,
     /// The timeouts of this worker's fibers.
     timers: Due<Timer>,
+    /// No sooner than the first of `sleepers` and `timers` is due, on
+    /// [`clock`]'s time; `u64::MAX` when none waits. Written under `LOCK`,
+    /// read without it by [`cancelled`]: until then, a fiber of this
+    /// worker that checks for cancellation has nothing to wake.
+    due: AtomicU64,
     /// When its current fiber started running, on `sys::now`'s clock.
     slice_start: u64,
     /// Its current fiber ran past its slice while others wait: it yields
@@ -955,6 +960,7 @@ unsafe fn new_worker(w: *mut Worker) {
             previous: null_mut(),
             idler: null_mut(),
             timers: Due::new(),
+            due: AtomicU64::new(u64::MAX),
             slice_start: 0,
             preempt: false,
             ffi_stack: null_mut(),
@@ -1676,9 +1682,22 @@ fn wake_sleepers(w: *mut Worker) -> Option<u64> {
             cancel_locked((*t).fiber, (*t).id);
             crate::raw_free(t.cast());
         }
-        match ((*w).sleepers.first(), (*w).timers.first()) {
+        let next = match ((*w).sleepers.first(), (*w).timers.first()) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
+        };
+        (*w).due.store(next.unwrap_or(u64::MAX), Ordering::Release);
+        next
+    }
+}
+
+/// Something of `w` waits until `at`: [`cancelled`] looks again then.
+/// `LOCK` held.
+fn due_by(w: *mut Worker, at: u64) {
+    // SAFETY: `LOCK` is held; workers live for the program.
+    unsafe {
+        if at < (*w).due.load(Ordering::Relaxed) {
+            (*w).due.store(at, Ordering::Release);
         }
     }
 }
@@ -1764,6 +1783,22 @@ fn cancel_locked(f: *mut Fiber, reason: u64) {
 
 /// The failure of the current fiber if it is cancelled, or null.
 fn cancelled() -> *mut u8 {
+    // Most checks find nothing to do: no cancellation, and nothing of
+    // this worker due yet. They take no lock. `cancel` is written under
+    // `LOCK` by whoever cancels; a cancellation that lands just after this
+    // read is seen at the next check, as it would be had it landed just
+    // after the lock was let go.
+    let w = worker();
+    let me = current();
+    // SAFETY: the running fiber, and its worker, live for the call;
+    // `cancel` is a `u64` read atomically.
+    let quiet = unsafe {
+        AtomicU64::from_ptr(&raw mut (*me).cancel).load(Ordering::Acquire) == 0
+            && clock(w) < (*w).due.load(Ordering::Acquire)
+    };
+    if quiet {
+        return null_mut();
+    }
     // SAFETY: the running fiber; its `cancel` changes only under `LOCK`,
     // which the caller does not hold, and is read once.
     let reason = unsafe {
@@ -2372,6 +2407,7 @@ pub extern "C" fn sleep(nanos: usize) -> *mut u8 {
         (*me).wake_turn = NEXT_TURN;
         NEXT_TURN += 1;
         (*w).sleepers.add(me);
+        due_by(w, (*me).wake_at);
         (*me).parked = Park::Sleep;
         SLEEPING += 1;
     }
@@ -2434,6 +2470,7 @@ pub extern "C" fn dovy_rt_timeout_arm(nanos: i64) -> i64 {
         NEXT_TURN += 1;
         (*me).timers = t;
         (*w).timers.add(t);
+        due_by(w, at);
         TIMERS += 1;
         id
     };

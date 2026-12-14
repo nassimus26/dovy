@@ -1,0 +1,638 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// C libraries that `dovy` builds itself (chapter 12.11), as
+// crates/dovy_cli/src/cbuild.rs builds them: from a Git repository or a
+// source archive, with CMake, Meson, `configure` or Make. Each is pinned
+// in `dovy.lock` (`[[foreign]]`), built once per commit, options and
+// target into `~/.dovy/cache/c/<hash>` (the same directory as the Rust
+// compiler's, so either compiler reuses the other's builds), without
+// network access where the system can forbid it, and linked statically.
+// Not ported yet: vcpkg and Conan (refused by `cLibraries`), builds for
+// another target, `--offline` and `dovy update`, which this compiler
+// does not have.
+
+import os
+import fs
+import crypto
+import json.{JsonValue}
+import toml
+
+// Changing how libraries are built makes every cached build stale; the
+// version is the toolchain's (`CARGO_PKG_VERSION` of the Rust compiler).
+const BUILDER: String = "dovy-cbuild 1 0.1.1"
+
+// A foreign artifact of the lock file (`lock::Foreign`), as far as C
+// libraries built from Git or archives use it.
+internal class Foreign(pub kind: String, pub name: String, pub source: String) {
+    pub var version: String? = null
+    pub var tag: String? = null
+    pub var branch: String? = null
+    pub var commit: String? = null
+    pub var baseline: String? = null
+    pub var sha256: String? = null
+}
+
+// What building the C libraries gave (`Built`).
+internal class BuiltLibs {
+    pub var cflags: List<String> = []
+    pub var link: List<String> = []
+    // Their lock file entries.
+    pub var lock: List<Foreign> = []
+}
+
+internal fun prepended(first: List<String>, rest: List<String>): List<String> {
+    var out = first
+    for x in rest {
+        out.add(x)
+    }
+    return out
+}
+
+// The `[[foreign]]` entries of a lock file (`parse_foreign`).
+internal fun parseForeign(text: String): Result<List<Foreign>, String> {
+    let tree = match toml.parse(text) {
+        Ok(t)  -> t
+        Err(e) -> return Err("dovy.lock is not valid TOML: ${e.message}")
+    }
+    let top = tableOf(tree) ?? return Ok([])
+    let list = memberOf(top, "foreign") ?? return Ok([])
+    let items = match list {
+        JsonValue.Array(items) -> items
+        else                   -> return Err("dovy.lock: `foreign` must be a list of tables")
+    }
+    var out: List<Foreign> = []
+    for item in items {
+        let t = tableOf(item) ?? return Err("dovy.lock: each foreign artifact is a table")
+        let kind =
+            stringOf(memberOf(t, "kind")) ?? return Err("dovy.lock: a foreign artifact has no kind")
+        let name =
+            stringOf(memberOf(t, "name")) ?? return Err("dovy.lock: a foreign artifact has no name")
+        let source = stringOf(memberOf(t, "source")) ?? return Err(
+            "dovy.lock: a foreign artifact has no source",
+        )
+        let f = Foreign(kind, name, source)
+        f.version = stringOf(memberOf(t, "version"))
+        f.tag = stringOf(memberOf(t, "tag"))
+        f.branch = stringOf(memberOf(t, "branch"))
+        f.commit = stringOf(memberOf(t, "commit"))
+        f.baseline = stringOf(memberOf(t, "baseline"))
+        f.sha256 = stringOf(memberOf(t, "sha256"))
+        out.add(f)
+    }
+    return Ok(out)
+}
+
+// The C libraries' entries as `lock::write_all` writes them, sorted.
+internal fun writeForeign(entries: List<Foreign>): String {
+    let sorted = entries.sortedWith { a, b ->
+        var c = compareBytes(a.kind, b.kind)
+        if c == 0 {
+            c = compareBytes(a.name, b.name)
+        }
+        if c == 0 {
+            c = compareBytes(a.source, b.source)
+        }
+        c
+    }
+    var out = StringBuilder()
+    for f in sorted {
+        out.append("\n[[foreign]]\n")
+        field(out, "kind", f.kind)
+        field(out, "name", f.name)
+        field(out, "source", f.source)
+        field(out, "version", f.version)
+        field(out, "tag", f.tag)
+        field(out, "branch", f.branch)
+        field(out, "commit", f.commit)
+        field(out, "baseline", f.baseline)
+        field(out, "sha256", f.sha256)
+    }
+    return out.build()
+}
+
+// The `[[foreign]]` entries of `text` that are not C libraries, as
+// written. Their kinds (`interpreter`, `python`) sort after `c`.
+internal fun otherForeign(text: String): String {
+    let part = foreignPart(text)
+    let mark = "\n[[foreign]]\n"
+    var out = StringBuilder()
+    var at = part.__find(mark, 0)
+    while at >= 0 {
+        var next = part.__find(mark, at + mark.byteCount)
+        let end = if next < 0 then part.byteCount else next
+        let block = part.__slice(at, end)
+        if not block.startsWith(mark + "kind     = \"c\"\n") {
+            out.append(block)
+        }
+        at = next
+    }
+    return out.build()
+}
+
+// Build the `[c-dependencies]` that come from Git or an archive, reusing
+// what the lock file pins and the cache holds (`build`).
+internal fun buildCLibs(deps: List<CDep>, locked: List<Foreign>): Result<BuiltLibs, String> {
+    let out = BuiltLibs()
+    let cache = joinPath(dovyHome(), "cache")
+    let triple = os.target()
+    for d in deps {
+        if d.kind == "url" {
+            let url = d.lib
+            let source = "archive+$url"
+            let old = findLocked(locked, d.key, source)
+            let fetched = match fetchArchive(url, cache) {
+                Ok(f)  -> f
+                Err(e) -> return Err("C dependency `${d.key}`: $e")
+            }
+            let sum = fetched.1
+            let want = if d.sha256 != null then "sha256:${d.sha256 ?? ""}" else old?.sha256
+            if want != null and want != sum {
+                return Err(
+                    "C dependency `${d.key}`: $url has the checksum $sum, but $want is required; the archive changed",
+                )
+            }
+            let prefix = buildOne(d, url, sum, cache, triple, { src -> unpackArchive(url, fetched.0, src) })?
+            addFlags(d, prefix, out)?
+            let entry = Foreign("c", d.key, source)
+            entry.sha256 = sum
+            out.lock.add(entry)
+            continue
+        }
+        if d.kind != "git" {
+            continue
+        }
+        let url = d.lib
+        let source = "git+$url"
+        let old = findLocked(locked, d.key, source)
+        var pinned: String? = null
+        if old != null {
+            let still = match d.select {
+                "tag"    -> old.tag == d.selectValue
+                "branch" -> old.branch == d.selectValue
+                "rev"    -> (old.commit ?? "\u{0}").startsWith(d.selectValue)
+                else     -> old.tag != null
+            }
+            if still {
+                pinned = old.commit
+            }
+        }
+        var commit = ""
+        var tag: String? = null
+        let p = pinned
+        if p != null {
+            match gitFetch(url, p, cache) {
+                Ok(_)  -> {}
+                Err(e) -> return Err("C dependency `${d.key}`: $e")
+            }
+            commit = p
+            tag = old?.tag
+        } else {
+            let r = resolveCommit(d, url, cache)?
+            commit = r.0
+            tag = r.1
+        }
+        let entry = Foreign("c", d.key, source)
+        entry.tag = tag
+        entry.branch = if d.select == "branch" then d.selectValue else null
+        entry.commit = commit
+        let at = commit
+        let prefix = buildOne(d, url, commit, cache, triple, { src -> checkoutInto(url, at, cache, src) })?
+        addFlags(d, prefix, out)?
+        out.lock.add(entry)
+    }
+    return Ok(out)
+}
+
+fun findLocked(locked: List<Foreign>, key: String, source: String): Foreign? {
+    for f in locked {
+        if f.kind == "c" and f.name == key and f.source == source {
+            return f
+        }
+    }
+    return null
+}
+
+// The commit a dependency's tag, branch or revision names, fetched, and
+// its tag (`resolve`).
+fun resolveCommit(d: CDep, url: String, cache: String): Result<(String, String?), String> {
+    let ctx = "C dependency `${d.key}`"
+    var refname = ""
+    var tag: String? = null
+    if d.select == "tag" {
+        refname = "refs/tags/${d.selectValue}"
+        tag = d.selectValue
+    } else if d.select == "branch" {
+        refname = "refs/heads/${d.selectValue}"
+    } else if d.select == "rev" {
+        if d.selectValue.byteCount == 40 {
+            refname = d.selectValue
+        } else {
+            refname = match resolvePrefix(url, d.selectValue, cache) {
+                Ok(c)  -> c
+                Err(e) -> return Err("$ctx: $e")
+            }
+        }
+    } else {
+        let refs = match listRefs(url, cache) {
+            Ok(r)  -> r
+            Err(e) -> return Err("$ctx: $e")
+        }
+        var best: Version? = null
+        var newest: String? = null
+        for r in refs {
+            if not r.name.startsWith("refs/tags/") {
+                continue
+            }
+            let t = r.name.__slice(10, r.name.byteCount)
+            let v = parseVersion(if t.startsWith("v") then t.__slice(1, t.byteCount) else t) ?? continue
+            if v.isPre() {
+                continue
+            }
+            let b = best
+            if b == null or v.compare(b) >= 0 {
+                best = v
+                newest = t
+            }
+        }
+        let n = newest ?? return Err("$ctx: $url has no version tag; give `tag`, `branch` or `rev`")
+        refname = "refs/tags/$n"
+        tag = n
+    }
+    let commit = match gitFetch(url, refname, cache) {
+        Ok(c)  -> c
+        Err(e) -> return Err("$ctx: $e")
+    }
+    return Ok((commit, tag))
+}
+
+// Write the files of `commit` into `dest` (`git::checkout`).
+fun checkoutInto(url: String, commit: String, cache: String, dest: String): Result<Unit, String> {
+    match fs.createDir(dest, parents = true) {
+        Err(e) -> return Err("cannot create $dest: ${e.message}")
+        else   -> {}
+    }
+    unpackInto(url, commit, "", cache, dest)?
+    return Ok(Unit)
+}
+
+// The bytes of an archive, kept in the cache by URL and reused: the file
+// that holds them, and their SHA-256 as `sha256:<hex>` (`archive::fetch`).
+fun fetchArchive(url: String, cache: String): Result<(String, String), String> {
+    if not url.startsWith("https://") and not url.startsWith("file://") {
+        return Err("`$url` is not fetched: archives come over `https://`")
+    }
+    let dir = joinPath(cache, "archives")
+    let path = joinPath(dir, hexDigest(url.bytes()).__slice(0, 32))
+    if isFile(path) {
+        let b = match fs.readBytes(path) {
+            Ok(b)  -> b
+            Err(e) -> return Err("cannot read $path: ${e.message}")
+        }
+        return Ok((path, "sha256:${hexDigest(b)}"))
+    }
+    match fs.createDir(dir, parents = true) {
+        Err(e) -> return Err("cannot write the cache: ${e.message}")
+        else   -> {}
+    }
+    let tmp = "$path.tmp${os.env("PPID") ?? "0"}"
+    if url.startsWith("file://") {
+        let local = url.__slice(7, url.byteCount)
+        let b = match fs.readBytes(local) {
+            Ok(b)  -> b
+            Err(e) -> return Err("cannot read $local: ${e.message}")
+        }
+        match fs.writeBytes(tmp, b) {
+            Err(e) -> return Err("cannot write the cache: ${e.message}")
+            else   -> {}
+        }
+    } else {
+        // The Rust compiler has an HTTP client built in; this one runs curl.
+        let got = match os.run("curl", ["-fsSL", "--max-filesize", "4294967296", "-o", tmp, url]) {
+            Ok(o)  -> o
+            Err(e) -> return Err("cannot download $url: `curl` could not be run (${e.message})")
+        }
+        if not got.success {
+            let _ = fs.remove(tmp)
+            return Err("cannot download $url: ${got.stderr.trim()}")
+        }
+    }
+    match fs.rename(tmp, path) {
+        Err(e) -> return Err("cannot write the cache: ${e.message}")
+        else   -> {}
+    }
+    let b = match fs.readBytes(path) {
+        Ok(b)  -> b
+        Err(e) -> return Err("cannot read $path: ${e.message}")
+    }
+    return Ok((path, "sha256:${hexDigest(b)}"))
+}
+
+// Unpack the tar archive at `file`, gzipped when `url` says so, into
+// `dest`, leaving out a single directory at the top (`archive::unpack`).
+fun unpackArchive(url: String, file: String, dest: String): Result<Unit, String> {
+    let last = url.split("/").last ?? url
+    let name = last.split("?").first ?? ""
+    if not name.endsWith(".tar.gz") and not name.endsWith(".tgz") and not name.endsWith(".tar") {
+        return Err("`$name` is not an archive `dovy` unpacks: `.tar.gz`, `.tgz` or `.tar`")
+    }
+    let tmp = "$dest.unpack"
+    removeTree(tmp)
+    match fs.createDir(tmp, parents = true) {
+        Err(e) -> return Err("cannot create $tmp: ${e.message}")
+        else   -> {}
+    }
+    let flags = if name.endsWith(".tar") then "-xf" else "-xzf"
+    let untar = match os.run("tar", [flags, file, "-C", tmp]) {
+        Ok(o)  -> o
+        Err(e) -> return Err("cannot read $name: `tar` could not be run (${e.message})")
+    }
+    if not untar.success {
+        removeTree(tmp)
+        return Err("cannot read $name: ${untar.stderr.trim()}")
+    }
+    // AppleDouble files (`._name`) and a `__MACOSX` folder are not part
+    // of the source.
+    dropAppleDouble(tmp)
+    removeTree(joinPath(tmp, "__MACOSX"))
+    let tops = fs.list(tmp).ok() ?? []
+    var from = tmp
+    if tops.count == 1 and fs.isDirectory(joinPath(tmp, tops[0])) and (fs.list(joinPath(tmp, tops[0])).ok() ?? []).count > 0 {
+        from = joinPath(tmp, tops[0])
+    }
+    match fs.rename(from, dest) {
+        Err(e) -> return Err("cannot write $dest: ${e.message}")
+        else   -> {}
+    }
+    removeTree(tmp)
+    return Ok(Unit)
+}
+
+fun dropAppleDouble(dir: String) {
+    for name in fs.list(dir).ok() ?? [] {
+        let p = joinPath(dir, name)
+        if name.startsWith("._") {
+            removeTree(p)
+        } else if fs.isDirectory(p) {
+            dropAppleDouble(p)
+        }
+    }
+}
+
+// `s` as Rust's `{:?}` writes a string.
+fun debugStr(s: String): String {
+    var out = StringBuilder()
+    out.append("\"")
+    for c in s.chars() {
+        match c {
+            '"'     -> out.append("\\\"")
+            '\\'    -> out.append("\\\\")
+            '\n'    -> out.append("\\n")
+            '\r'    -> out.append("\\r")
+            '\t'    -> out.append("\\t")
+            '\u{0}' -> out.append("\\0")
+            else    -> out.append("$c")
+        }
+    }
+    out.append("\"")
+    return out.build()
+}
+
+// Where a build of `d` at `commit` is kept: one directory per commit,
+// build system, options and compiler (`build_dir`). The key is the Rust
+// compiler's, `{:?}` formatting included.
+fun buildDir(cache: String, d: CDep, commit: String, triple: String): String {
+    let cc = os.env("CC") ?? ""
+    let build = if d.build != null then "Some(${debugStr(d.build ?? "")})" else "None"
+    var options: List<String> = []
+    for o in d.options {
+        options.add("(${debugStr(o.0)}, ${debugStr(o.1)})")
+    }
+    var libs: List<String> = []
+    for l in d.libs {
+        libs.add(debugStr(l))
+    }
+    let key = "$BUILDER\n$commit\n$build\n[${options.join(", ")}]\n[${libs.join(", ")}]\n$triple\n$cc"
+    return joinPath(joinPath(cache, "c"), hexDigest(key.bytes()).__slice(0, 24))
+}
+
+// A step of a build: the command and the directory it runs in.
+value Step(args: List<String>, dir: String)
+
+// Build `d` at `commit` (a Git commit, or an archive's checksum) unless
+// the cache has it, with `fetch` writing its sources; its install prefix
+// (`build_one`).
+fun buildOne(d: CDep, url: String, commit: String, cache: String, triple: String, fetch: (String) -> Result<Unit, String>): Result<String, String> {
+    let dir = buildDir(cache, d, commit, triple)
+    let prefix = joinPath(dir, "prefix")
+    if isFile(joinPath(dir, "built")) {
+        return Ok(prefix)
+    }
+    removeTree(dir)
+    let src = joinPath(dir, "src")
+    let work = joinPath(dir, "build")
+    match fetch(src) {
+        Err(e) -> return Err("C dependency `${d.key}`: $e")
+        else   -> {}
+    }
+    match fs.createDir(work, parents = true) {
+        Err(e) -> return Err("cannot create $work: ${e.message}")
+        else   -> {}
+    }
+    var system = d.build ?? ""
+    if system == "" {
+        if isFile(joinPath(src, "CMakeLists.txt")) {
+            system = "cmake"
+        } else if isFile(joinPath(src, "meson.build")) {
+            system = "meson"
+        } else if isFile(joinPath(src, "configure")) {
+            system = "configure"
+        } else if isFile(joinPath(src, "Makefile")) or isFile(joinPath(src, "makefile")) {
+            system = "make"
+        } else {
+            return Err("C dependency `${d.key}`: $url has no CMakeLists.txt, meson.build, configure or Makefile at its root; say how to build it with `build`")
+        }
+    }
+    if WINDOWS and (system == "configure" or system == "make") {
+        return Err("C dependency `${d.key}`: $system builds need a Unix shell and compiler, which MSVC targets do not have; use the library's CMake or Meson build (`build = \"cmake\"`), or vcpkg")
+    }
+    let shown = if commit.startsWith("sha256:") then commit.__slice(7, commit.byteCount) else commit
+    printError("   Building C library ${d.key} ($system, ${shown.__slice(0, 12)})")
+    let p = prefix
+    let jobs = "${os.cpuCount()}"
+    var steps: List<Step> = []
+    if system == "cmake" {
+        var configure = ["cmake", "-S", src, "-B", work, "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_INSTALL_PREFIX=$p", "-DCMAKE_INSTALL_LIBDIR=lib", "-DBUILD_SHARED_LIBS=OFF", "-DBUILD_TESTING=OFF", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", "-DCMAKE_EXPORT_NO_PACKAGE_REGISTRY=ON"]
+        for o in d.options {
+            configure.add("-D${o.0}=${o.1}")
+        }
+        steps.add(Step(configure, work))
+        steps.add(Step(["cmake", "--build", work, "--config", "Release", "--parallel", jobs], work))
+        steps.add(Step(["cmake", "--install", work, "--config", "Release"], work))
+    } else if system == "meson" {
+        var setup = ["meson", "setup", work, src, "--prefix=$p", "--libdir=lib", "--buildtype=release", "--default-library=static", "-Db_staticpic=true"]
+        for o in d.options {
+            setup.add("-D${o.0}=${o.1}")
+        }
+        steps.add(Step(setup, work))
+        steps.add(Step(["meson", "compile", "-C", work], work))
+        steps.add(Step(["meson", "install", "-C", work], work))
+    } else if system == "configure" {
+        var configure = ["sh", joinPath(src, "configure"), "--prefix=$p", "--libdir=$p/lib", "--disable-shared", "--enable-static", "--with-pic"]
+        for o in d.options {
+            configure.add("--${o.0}=${o.1}")
+        }
+        steps.add(Step(configure, work))
+        steps.add(Step(["make", "-j$jobs"], work))
+        steps.add(Step(["make", "install"], work))
+    } else {
+        // Make builds in its source directory.
+        var all = ["make", "-j$jobs", "PREFIX=$p"]
+        var install = ["make", "install", "PREFIX=$p"]
+        for o in d.options {
+            all.add("${o.0}=${o.1}")
+            install.add("${o.0}=${o.1}")
+        }
+        steps.add(Step(all, src))
+        steps.add(Step(install, src))
+    }
+    let logPath = joinPath(dir, "build.log")
+    var log = StringBuilder()
+    var env: Map<String, String?> = [:]
+    if not WINDOWS {
+        env["CFLAGS"] = appendEnv("CFLAGS", "-fPIC")
+        env["CXXFLAGS"] = appendEnv("CXXFLAGS", "-fPIC")
+    }
+    for step in steps {
+        let cmd = sandboxed(step.args, dir)
+        let output = match os.run(cmd[0], cmd.drop(1), dir = step.dir, env = env) {
+            Ok(o)  -> o
+            Err(e) -> return Err("C dependency `${d.key}`: cannot run `${step.args[0]}`: ${e.message}; install it to build the library with $system")
+        }
+        log.append("\$ ${step.args.join(" ")}\n")
+        log.append(output.stdout)
+        log.append(output.stderr)
+        let text = log.build()
+        log = StringBuilder()
+        log.append(text)
+        let _ = fs.writeText(logPath, text)
+        if not output.success {
+            var lines = text.split("\n")
+            if text.endsWith("\n") {
+                let _ = lines.removeLast()
+            }
+            let from = if lines.count > 25 then lines.count - 25 else 0
+            var tail: List<String> = []
+            var i = from
+            while i < lines.count {
+                tail.add(lines[i])
+                i += 1
+            }
+            return Err("C dependency `${d.key}`: `${step.args.join(" ")}` failed; the end of $logPath:\n${tail.join("\n")}")
+        }
+    }
+    match fs.writeText(joinPath(dir, "built"), commit) {
+        Err(e) -> return Err("cannot write the cache: ${e.message}")
+        else   -> {}
+    }
+    return Ok(prefix)
+}
+
+fun appendEnv(name: String, flag: String): String {
+    let v = os.env(name) ?? ""
+    return if v != "" then "$v $flag" else flag
+}
+
+// A command that may not reach the network and, on macOS, may write only
+// under `dir` and the temporary directories (chapter 12.11, *Safety*).
+fun sandboxed(args: List<String>, dir: String): List<String> {
+    if MACOS and isFile("/usr/bin/sandbox-exec") {
+        let real = os.run("/bin/pwd", ["-P"], dir = dir).ok()
+        let canonical = if real != null and real.success then real.stdout.trim() else dir
+        let profile = "(version 1)(allow default)(deny network*)(allow network* (local unix))(deny file-write*)(allow file-write* (subpath \"$canonical\") (subpath \"/private/tmp\") (subpath \"/private/var/folders\") (subpath \"/dev\"))"
+        return prepended(["/usr/bin/sandbox-exec", "-p", profile], args)
+    }
+    if LINUX and UNSHARE_WORKS {
+        return prepended(["unshare", "--user", "--map-root-user", "--net", "--"], args)
+    }
+    return args
+}
+
+// Whether this Linux lets an unprivileged process have its own network
+// namespace.
+lazy let UNSHARE_WORKS: Bool = unshareWorks()
+
+fun unshareWorks(): Bool {
+    let o = os.run("unshare", ["--user", "--map-root-user", "--net", "--", "true"]).ok() ?? return false
+    return o.success
+}
+
+// The flags that compile against and link a built library: its headers,
+// and its static libraries with what their pkg-config files add
+// (`add_flags`).
+fun addFlags(d: CDep, prefix: String, out: BuiltLibs): Result<Unit, String> {
+    out.cflags.add("-I${joinPath(prefix, "include")}")
+    let lib = joinPath(prefix, "lib")
+    var archives: List<String> = []
+    if d.libs.count == 0 {
+        var found: List<String> = []
+        for name in fs.list(lib).ok() ?? [] {
+            if name.endsWith(".a") or name.endsWith(".lib") {
+                found.add(joinPath(lib, name))
+            }
+        }
+        archives = found.sortedWith { a, b -> compareBytes(a, b) }
+    } else {
+        for name in d.libs {
+            archives.add(archiveIn(lib, name) ?? return Err("C dependency `${d.key}`: the build installed no static library `$name` in $lib"))
+        }
+    }
+    if archives.count == 0 {
+        return Err("C dependency `${d.key}`: the build installed no static library in $lib; name the libraries with `libs`")
+    }
+    // System libraries the archives need, from their pkg-config files.
+    var extra: List<String> = []
+    let pcDir = joinPath(lib, "pkgconfig")
+    var pcs: List<String> = []
+    for name in fs.list(pcDir).ok() ?? [] {
+        if name.endsWith(".pc") {
+            pcs.add(name.__slice(0, name.byteCount - 3))
+        }
+    }
+    let sortedPcs = pcs.sortedWith { a, b -> compareBytes(a, b) }
+    for name in sortedPcs {
+        let o = os.run("pkg-config", ["--static", "--libs", name], env = ["PKG_CONFIG_LIBDIR": pcDir, "PKG_CONFIG_PATH": ""]).ok() ?? break
+        for w in spaceWords(o.stdout) {
+            // The built libraries themselves are linked by path, so that
+            // no shared library of the same name is chosen.
+            let own = w.startsWith("-l") and archiveIn(lib, w.__slice(2, w.byteCount)) != null
+            if not own and not w.startsWith("-L") and not extra.contains(w) {
+                extra.add(w)
+            }
+        }
+    }
+    let group = LINUX and archives.count > 1
+    if group {
+        out.link.add("-Wl,--start-group")
+    }
+    for a in archives {
+        out.link.add(a)
+    }
+    if group {
+        out.link.add("-Wl,--end-group")
+    }
+    for x in extra {
+        out.link.add(x)
+    }
+    return Ok(Unit)
+}
+
+fun archiveIn(lib: String, name: String): String? {
+    for f in ["lib$name.a", "$name.lib", "$name.a"] {
+        let p = joinPath(lib, f)
+        if isFile(p) {
+            return p
+        }
+    }
+    return null
+}
