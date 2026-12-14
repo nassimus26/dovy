@@ -123,15 +123,26 @@ extend BodyCk {
                         guard = expr(g, want(BOOL))
                     }
                     next += 1
-                    // The rest of a list is made for the arm's body.
+                    // The rest of a list is made for the arm's body, and for
+                    // its guard too when the guard reads it.
+                    var readsRest = false
                     var j = gstart
                     while j < body.exprs.count {
                         let x = body.exprs[j]
                         if x.kind == E_LOCAL and restLocal(x.a) {
-                            notYet(x.start, "a `...rest` binding used in a guard")
+                            readsRest = true
                             break
                         }
                         j += 1
+                    }
+                    if readsRest and guard >= 0 {
+                        let gs = body.exprs[guard].start
+                        let ge = body.exprs[guard].end
+                        let stmts = restLets(armRests, gs, ge)
+                        let blk = alloc(E_BLOCK, BOOL, gs, ge)
+                        blk.stmts = stmts
+                        blk.a = guard
+                        guard = body.exprs.count - 1
                     }
                 }
                 if guard < 0 and pat >= 0 and matchesNull(pat) {
