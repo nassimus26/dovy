@@ -83,8 +83,8 @@ pub struct Failure {
 
 enum Flow {
     Ret(V),
-    Break,
-    Continue,
+    Break(u32),
+    Continue(u32),
     Fail(Failure),
 }
 
@@ -854,8 +854,10 @@ impl<'h> Interp<'h> {
             ExprKind::While { cond, body } => {
                 while truth(&self.eval(frame, cond)?) {
                     match self.eval(frame, body) {
-                        Ok(_) | Err(Flow::Continue) => {}
-                        Err(Flow::Break) => break,
+                        Ok(_) | Err(Flow::Continue(0)) => {}
+                        Err(Flow::Break(0)) => break,
+                        Err(Flow::Break(n)) => return Err(Flow::Break(n - 1)),
+                        Err(Flow::Continue(n)) => return Err(Flow::Continue(n - 1)),
                         Err(e) => return Err(e),
                     }
                 }
@@ -868,8 +870,10 @@ impl<'h> Interp<'h> {
                 for item in items.iter() {
                     frame.locals[var.0 as usize] = Some(cell(item.clone()));
                     match self.eval(frame, body) {
-                        Ok(_) | Err(Flow::Continue) => {}
-                        Err(Flow::Break) => break,
+                        Ok(_) | Err(Flow::Continue(0)) => {}
+                        Err(Flow::Break(0)) => break,
+                        Err(Flow::Break(n)) => return Err(Flow::Break(n - 1)),
+                        Err(Flow::Continue(n)) => return Err(Flow::Continue(n - 1)),
                         Err(e) => return Err(e),
                     }
                 }
@@ -891,8 +895,10 @@ impl<'h> Interp<'h> {
                 while i <= last {
                     frame.locals[var.0 as usize] = Some(cell(V::Int(i, t)));
                     match self.eval(frame, body) {
-                        Ok(_) | Err(Flow::Continue) => {}
-                        Err(Flow::Break) => break,
+                        Ok(_) | Err(Flow::Continue(0)) => {}
+                        Err(Flow::Break(0)) => break,
+                        Err(Flow::Break(n)) => return Err(Flow::Break(n - 1)),
+                        Err(Flow::Continue(n)) => return Err(Flow::Continue(n - 1)),
                         Err(e) => return Err(e),
                     }
                     i += 1;
@@ -906,8 +912,8 @@ impl<'h> Interp<'h> {
                 };
                 Err(Flow::Ret(v))
             }
-            ExprKind::Break => Err(Flow::Break),
-            ExprKind::Continue => Err(Flow::Continue),
+            ExprKind::Break(n) => Err(Flow::Break(n)),
+            ExprKind::Continue(n) => Err(Flow::Continue(n)),
             ExprKind::Interp(parts) => {
                 let mut s = String::new();
                 for p in parts {
