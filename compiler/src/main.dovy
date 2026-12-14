@@ -14,7 +14,7 @@
 
 import driver.{writeUnit, projectSignatures}
 import fs
-import hir.{collect, collectProject, Layout, ProjectScope}
+import hir.{collect, collectProject, Layout, Migration, ProjectScope}
 import hir.expanded
 import check.bodies
 import check.{evaluated, unitBodies, Session}
@@ -62,12 +62,23 @@ class SavedUnit(internal files: List<Tree>, internal layout: Layout) {
 fun readUnit(preludeDir: String, dir: String): SavedUnit {
     let text = fs.readText("$dir/layout.txt").ok() ?? fail("no layout.txt in $dir")
     var texts: List<String> = []
+    var sqls: List<String> = []
     for line in text.split("\n") {
         if line.startsWith("file ") {
             texts.add(fs.readText("$dir/files/${texts.count}.dovy").ok() ?? "")
+        } else if line.startsWith("migration ") {
+            sqls.add(fs.readText("$dir/migrations/${sqls.count}.sql").ok() ?? "")
         }
     }
-    return savedUnit(preludeDir, text, texts)
+    let unit = savedUnit(preludeDir, text, texts)
+    var m = 0
+    for line in text.split("\n") {
+        if line.startsWith("migration ") {
+            unit.layout.migrations.add(Migration(line.drop(10), sqls[m]))
+            m += 1
+        }
+    }
+    return unit
 }
 
 // A unit from its layout, as `unitLayout` writes it, and the texts of its
@@ -230,6 +241,22 @@ fun main(args: List<String>): Int {
         let unit = readUnit(args[1], args[2])
         unit.layout.tests = args[0] == "unit-test-bodies"
         show(unitBodies(unit.files, unit.layout))
+        return 0
+    }
+    if args.count == 3 and args[0] == "unit-problems" {
+        // What the first pass finds in a project `dovy unit` wrote, as
+        // its problems.txt: `file start..end message`, sorted.
+        let unit = readUnit(args[1], args[2])
+        let program = collectProject(unit.files, unit.layout)
+        var keyed: Map<String, String> = [:]
+        for p in program.problems {
+            keyed["${padded(p.file)}${padded(p.start)}${padded(p.end)}${p.message}"] = "${p.file} ${p.start}..${p.end} ${p.message}\n"
+        }
+        var out = StringBuilder()
+        for k in keyed.keys.sorted() {
+            out.append(keyed[k] ?? "")
+        }
+        show(out.build())
         return 0
     }
     if args.count == 3 and args[0] == "unit-signatures" {
@@ -435,4 +462,13 @@ fun main(args: List<String>): Int {
     print("       dovyc llvm-ir MIR_TEXT TRIPLE VNNI512 VNNI256 SDOT [PARTS]")
     print("       dovyc object MIR_TEXT TRIPLE VNNI512 VNNI256 SDOT OUT release|dev|mixed [PARTS] [--explain=FILE]")
     return 2
+}
+
+// `n` with leading zeros to ten digits, so that texts sort as numbers.
+fun padded(n: Int): String {
+    var t = "$n"
+    while t.byteCount < 10 {
+        t = "0$t"
+    }
+    return t
 }

@@ -1,0 +1,88 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import sql
+import sql.{Crud, Rel}
+
+@Table("todos")
+value Todo(@Id(generated = true) id: Int, title: String, done: Bool, owner: String)
+
+@Table("people")
+value Person(@Id id: Int, fullname: String, age: Int)
+
+@Table("Todos")
+value Late(@Id id: Int, title: String, due: Int)
+
+@Table("tasks")
+value Task(@Id id: Int)
+
+@Table("scratch")
+value Scratch(@Id id: Int)
+
+@Table("labels")
+value Label(@Id id: Int, label: String)
+
+@Table("todos")
+value Tagged(@Id id: Int, title: String, @ManyToMany(through = "todo_tags", by = "todo_id", to = "tag_id") tags: Rel<List<Label>>)
+
+@Table("todos")
+value Linked(@Id id: Int, title: String, @ManyToMany(through = "todo_links", by = "todo_id", to = "tag_id") tags: Rel<List<Label>>)
+
+@Table("todos")
+value BadLink(@Id id: Int, title: String, @ManyToMany(through = "todo_tags", by = "todo", to = "tag_id") tags: Rel<List<Label>>)
+
+@Repository
+trait TodoRepo : Crud<Todo, Int> {
+    fun findByDoneFalse(): Result<List<Todo>>
+
+    @Query("select id, title, done, owner from todos where title like ? order by id")
+    fun titled(pattern: String): Result<List<Todo>>
+
+    @Query("select t.id, t.titel, t.done, t.owner from todos t where t.title = :title")
+    fun aliased(title: String): Result<List<Todo>>
+
+    @Query("select id, title, done, owner from todo where titel like ?")
+    fun typos(pattern: String): Result<List<Todo>>
+
+    @Query("select count(*) as n from todos, people p where p.fullname = title and p.agee > 3")
+    fun counted(): Result<Int>
+
+    @Query("update todos set done = true where id = :id")
+    fun finish(id: Int): Result<Int>
+
+    @Query("insert into todos (title, done, whatever) values (?, false, 'x''s')")
+    fun add(title: String): Result<Int>
+
+    @Query("select distinct id, title, done, owner from todos where id in (select todo_id from todo_tags) -- note")
+    fun tagged(): Result<List<Todo>>
+}
+
+@Repository
+trait PersonRepo : Crud<Person, Int> {}
+
+@Repository
+trait LateRepo : Crud<Late, Int> {}
+
+@Repository
+trait TaskRepo : Crud<Task, Int> {}
+
+@Repository
+trait ScratchRepo : Crud<Scratch, Int> {}
+
+@Repository
+trait LabelRepo : Crud<Label, Int> {}
+
+@Repository
+trait TaggedRepo : Crud<Tagged, Int> {}
+
+@Repository
+trait LinkedRepo : Crud<Linked, Int> {}
+
+@Repository
+trait BadLinkRepo : Crud<BadLink, Int> {}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.migrate("migrations")?
+    return Ok(())
+}

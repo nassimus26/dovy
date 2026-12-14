@@ -183,7 +183,10 @@ internal class GeneratedFiles {
     internal var errorFiles: List<Int> = []
 }
 
-internal fun withGenerated(files: List<Tree>): GeneratedFiles {
+internal fun withGenerated(files: List<Tree>): GeneratedFiles = withGeneratedFor(files, Schema())
+
+// The same, checking repositories against `schema` when it is given.
+internal fun withGeneratedFor(files: List<Tree>, schema: Schema): GeneratedFiles {
     let out = GeneratedFiles()
     var anyRepo = false
     var anyGen = false
@@ -207,7 +210,7 @@ internal fun withGenerated(files: List<Tree>): GeneratedFiles {
             out.files.add(tree)
             continue
         }
-        let repos = repositoryClasses(tree, files)
+        let repos = repositoryClasses(tree, files, schema)
         var i = 0
         while i < repos.inheritedNames.count {
             out.inheritedKeys.add("${file - 1}:${repos.inheritedNames[i]}")

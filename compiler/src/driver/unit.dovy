@@ -31,6 +31,9 @@ pub fun unitLayout(unit: BuildUnit): String {
         out.append("file $scope\t${f.package}\t${flag(isTestFile(unit, f))}\t${shownPath(f.path)}\t${flag(f.script)}\n")
         i += 1
     }
+    for name in unit.migrationNames {
+        out.append("migration $name\n")
+    }
     return out.build()
 }
 
@@ -75,6 +78,22 @@ pub fun writeUnit(std: String, path: String, out: String): Result<Unit, String> 
             else -> {}
         }
         i += 1
+    }
+    if unit.migrationNames.count > 0 {
+        let dir = joinPath(out, "migrations")
+        match fs.createDir(dir, parents = true) {
+            Err(e) -> return Err("cannot create $dir: ${e.message}")
+            else -> {}
+        }
+        var m = 0
+        while m < unit.migrationTexts.count {
+            let at = joinPath(dir, "$m.sql")
+            match fs.writeText(at, unit.migrationTexts[m]) {
+                Err(e) -> return Err("cannot write $at: ${e.message}")
+                else -> {}
+            }
+            m += 1
+        }
     }
     let layout = joinPath(out, "layout.txt")
     match fs.writeText(layout, unitLayout(unit)) {

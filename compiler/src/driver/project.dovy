@@ -39,6 +39,11 @@ pub class BuildUnit(pub name: String) {
     // A package without `src/main.dovy`, checked and not linked (12.5).
     pub var packageOnly: Bool = false
     pub var graph: Graph? = null
+    // The `.sql` files of `migrations/`, sorted by name, as
+    // `sql.Database.migrate` applies them: names (`migrations/001.sql`)
+    // and texts.
+    pub var migrationNames: List<String> = []
+    pub var migrationTexts: List<String> = []
 }
 
 // A package name from a file or directory name: `hello-world` is
@@ -221,6 +226,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool): Result<BuildUnit, String
     let unit = BuildUnit(packageName(top.name))
     unit.root = root
     unit.graph = graph
+    loadMigrations(unit)?
     let src = joinPath(root, "src")
     let libType = top.libType
     if libType != null {
@@ -280,6 +286,32 @@ fun foreignBindings(unit: BuildUnit): Result<Unit, String> {
             return Err("${unit.files[i].path}: `import $lang` bindings are not written by this compiler yet; build the project with the compiler written in Rust")
         }
         i += 1
+    }
+    return Ok(Unit)
+}
+
+// The `.sql` files of `migrations/` under the unit's root, sorted by
+// name (`migrations` of project.rs).
+fun loadMigrations(unit: BuildUnit): Result<Unit, String> {
+    let dir = joinPath(unit.root, "migrations")
+    if not fs.isDirectory(dir) {
+        return Ok(Unit)
+    }
+    let names = match fs.list(dir) {
+        Ok(n) -> n
+        Err(e) -> return Err("cannot read $dir: ${e.message}")
+    }
+    for name in names.sorted() {
+        let p = joinPath(dir, name)
+        if extensionOf(p) != "sql" or fs.isDirectory(p) {
+            continue
+        }
+        let text = match fs.readText(p) {
+            Ok(t) -> t
+            Err(e) -> return Err("cannot read $p: ${e.message}")
+        }
+        unit.migrationNames.add("migrations/$name")
+        unit.migrationTexts.add(text)
     }
     return Ok(Unit)
 }
