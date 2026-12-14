@@ -325,6 +325,28 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, diags: &mut Vec<Diagnostic>) -> 
             });
         }
     }
+    let asked = REPORT.lock().unwrap().0.clone();
+    if let Some(name) = asked {
+        let text = report(hir, &pass, &name);
+        REPORT.lock().unwrap().1 = Some(text);
+    }
+    // `@NoSuspend` (chapter 11.6): the function never parks, through any
+    // call it may make.
+    for f in no_suspend(hir) {
+        if pass.any.contains_key(&Node::Func(f)) {
+            let def = &hir.funcs[f.0 as usize];
+            diags.push(Diagnostic {
+                file: def.span.file,
+                range: def.span.range,
+                message: format!(
+                    "`{}` is `@NoSuspend`, but may park: {}",
+                    def.name,
+                    pass.park_path(Node::Func(f), false)
+                ),
+                help: Some("move the call that parks out of it, or remove `@NoSuspend`".into()),
+            });
+        }
+    }
     Parking { facts: pass.facts, any: pass.any.into_keys().collect() }
 }
 
@@ -365,6 +387,77 @@ impl Parking {
         facts.calls.iter().flat_map(|(callees, _)| callees).any(|c| self.reaches(Node::Func(*c), allowed, seen))
             || facts.inline.iter().any(|l| self.reaches(*l, allowed, seen))
     }
+}
+
+/// `dovy check --effects NAME`: the name asked for, then the report.
+static REPORT: std::sync::Mutex<(Option<String>, Option<String>)> = std::sync::Mutex::new((None, None));
+
+/// Asks the next check for what the functions called `name` (`f`,
+/// `Type.f` or the end of a qualified name) may do.
+pub fn request_report(name: &str) {
+    *REPORT.lock().unwrap() = (Some(name.to_string()), None);
+}
+
+/// The report the last check made for [`request_report`].
+pub fn take_report() -> Option<String> {
+    REPORT.lock().unwrap().1.take()
+}
+
+/// What each function called `name` may do, with the call path of each
+/// effect (chapter 18.2): park, take the locks of other classes, hold its
+/// own object's lock.
+fn report(hir: &Hir, pass: &Pass<'_>, name: &str) -> String {
+    let mut out = String::new();
+    let marked = no_suspend(hir);
+    for (i, def) in hir.funcs.iter().enumerate() {
+        let full = &def.name;
+        let hit = full == name || full.ends_with(&format!(".{name}"));
+        if !hit || def.body.is_none() {
+            continue;
+        }
+        let f = FuncId(i as u32);
+        let n = Node::Func(f);
+        out += &format!("{full}\n");
+        if marked.contains(&f) {
+            out += "  @NoSuspend\n";
+        }
+        if let Some(adt) = lock_of(hir, f) {
+            out += &format!("  holds the lock of `{}`\n", hir.adts[adt.0 as usize].name);
+        }
+        match pass.any.contains_key(&n) {
+            true => out += &format!("  may park: {}\n", pass.park_path(n, false)),
+            false => out += "  never parks\n",
+        }
+        if let Some(t) = pass.takes.get(&n) {
+            for adt in t.keys() {
+                if lock_of(hir, f) == Some(*adt) {
+                    continue;
+                }
+                out +=
+                    &format!("  takes the lock of `{}`: {}\n", hir.adts[adt.0 as usize].name, pass.take_path(n, *adt));
+            }
+        }
+    }
+    if out.is_empty() {
+        out = format!("no function with a body is called `{name}`\n");
+    }
+    out
+}
+
+/// The functions marked `@NoSuspend`.
+fn no_suspend(hir: &Hir) -> Vec<FuncId> {
+    let mut out: Vec<FuncId> = hir
+        .annotations
+        .iter()
+        .filter(|u| hir.annotation_defs[u.ann.0 as usize].name == "NoSuspend")
+        .filter_map(|u| match u.owner {
+            crate::Annotated::Func(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    out.sort_by_key(|f| f.0);
+    out.dedup();
+    out
 }
 
 /// The class whose lock a method holds for its whole call: a method or

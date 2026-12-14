@@ -625,7 +625,10 @@ impl<'a> BodyCk<'a> {
             FuncKind::Free => (None, false, false),
             FuncKind::Method { adt, mutates } => (Some(adt), true, mutates),
             FuncKind::Static { adt } | FuncKind::Ctor { adt } => (Some(adt), false, false),
-            FuncKind::Trait { .. } | FuncKind::Extension { .. } => (None, true, false),
+            FuncKind::Trait { trait_, index } => {
+                (None, !cx.hir.trait_def(trait_).members.get(index).is_some_and(|m| m.is_static), false)
+            }
+            FuncKind::Extension { .. } => (None, true, false),
         };
         let ext_recv = match def.kind {
             FuncKind::Extension { recv, .. } => Some(recv),
@@ -1541,7 +1544,13 @@ impl<'a> BodyCk<'a> {
             // are bounds of its `Self`.
             let self_param = self.cx.hir.trait_def(t).self_param;
             let (f, getter) = self.bound_member(self_param, name)?;
-            return Some(if getter { Member::Getter(f) } else { Member::Method(f) });
+            return Some(if getter {
+                Member::Getter(f)
+            } else if self.is_static_member(f) {
+                Member::Static(f)
+            } else {
+                Member::Method(f)
+            });
         }
         self.cx.members[self.self_adt?.0 as usize].get(name).copied()
     }
@@ -1588,6 +1597,81 @@ impl<'a> BodyCk<'a> {
                 self.cx.hir.trait_def(trait_).members.get(index).is_some_and(|m| m.mutates)
             }
             _ => false,
+        }
+    }
+
+    /// Whether `f` is a trait's `static fun` (chapter 5.2).
+    fn is_static_member(&self, f: FuncId) -> bool {
+        match self.cx.hir.funcs[f.0 as usize].kind {
+            FuncKind::Trait { trait_, index } => {
+                self.cx.hir.trait_def(trait_).members.get(index).is_some_and(|m| m.is_static)
+            }
+            _ => false,
+        }
+    }
+
+    /// The type arguments of a call of a trait's static function `f` on
+    /// the type `on`: the trait's arguments for `on`, then `on` as `Self`;
+    /// none for a function of a type.
+    fn static_targs(&mut self, f: FuncId, on: Ty) -> Option<Vec<Ty>> {
+        let FuncKind::Trait { trait_, .. } = self.cx.hir.funcs[f.0 as usize].kind else { return None };
+        let mut targs = self.trait_args(on, trait_).unwrap_or_default();
+        targs.push(on);
+        Some(targs)
+    }
+
+    /// The type parameter (or a trait's `Self`) that `base` names, for
+    /// `T.parse(s)`.
+    fn type_param_base(&self, base: &SyntaxNode) -> Option<ParamId> {
+        if base.kind() != PATH_EXPR {
+            return None;
+        }
+        let name = base.text().to_string();
+        if self.lookup_local(&name).is_some() || self.member(&name).is_some() {
+            return None;
+        }
+        if name == "Self"
+            && let Some(t) = self.self_trait
+        {
+            return Some(self.cx.hir.trait_def(t).self_param);
+        }
+        self.cx
+            .scope
+            .iter()
+            .rev()
+            .copied()
+            .find(|p| self.cx.hir.params[p.0 as usize].name == name && !self.cx.hir.params[p.0 as usize].size)
+    }
+
+    /// `T.name(args)` on a type parameter: a static function of one of
+    /// its bounds (chapter 5.2).
+    fn param_static_call(
+        &mut self,
+        p: ParamId,
+        name: &str,
+        name_range: TextRange,
+        args: &[ast::Arg],
+        range: TextRange,
+        expect: Expect,
+    ) -> ExprId {
+        match self.bound_member(p, name) {
+            Some((f, false)) if self.is_static_member(f) => {
+                self.type_targs = self.static_targs(f, Ty::Param(p));
+                self.finish_call(f, None, args, range, expect)
+            }
+            Some(_) => {
+                let pname = self.cx.hir.params[p.0 as usize].name.clone();
+                self.error_help(
+                    name_range,
+                    format!("`{name}` belongs to each `{pname}`, not to the type"),
+                    format!("call it on an instance: `x.{name}(...)`"),
+                );
+                self.error_expr(range)
+            }
+            None => {
+                self.unknown_param_member(p, name, name_range);
+                self.error_expr(range)
+            }
         }
     }
 
@@ -6365,7 +6449,15 @@ impl<'a> BodyCk<'a> {
                             let recv = self.alloc(ExprKind::Local(s), self_ty, name_range);
                             self.finish_call(f, Some(recv), &args, range, expect)
                         }
-                        Member::Static(f) => self.finish_call(f, None, &args, range, expect),
+                        Member::Static(f) => {
+                            let on = match (self.self_trait, self.self_adt) {
+                                (Some(t), _) => Ty::Param(self.cx.hir.trait_def(t).self_param),
+                                (_, Some(adt)) => self.cx.hir.self_ty(adt),
+                                _ => Ty::Error,
+                            };
+                            self.type_targs = self.static_targs(f, on);
+                            self.finish_call(f, None, &args, range, expect)
+                        }
                         Member::Field(index) => {
                             let ty = self.field_ty(self.self_adt.unwrap(), index);
                             if self.cx.hir.fn_of(ty).is_some() {
@@ -6506,6 +6598,9 @@ impl<'a> BodyCk<'a> {
         {
             return self.generic_static_call(adt, &base, &name, name_range, args, range, expect);
         }
+        if let Some(p) = self.type_param_base(&base) {
+            return self.param_static_call(p, &name, name_range, args, range, expect);
+        }
         if let Some(adt) = self.static_base(&base) {
             let adt_name = self.cx.hir.adts[adt.0 as usize].name.clone();
             if base.kind() == PATH_EXPR {
@@ -6514,6 +6609,8 @@ impl<'a> BodyCk<'a> {
             return match self.cx.members[adt.0 as usize].get(&name).copied() {
                 Some(Member::Static(f)) => {
                     self.check_vis(adt, &name, name_range);
+                    let on = self.cx.hir.self_ty(adt);
+                    self.type_targs = self.static_targs(f, on);
                     self.finish_call(f, None, args, range, expect)
                 }
                 Some(Member::Variant(v)) => self.variant_call(adt, v, args, range, expect),
@@ -6760,6 +6857,15 @@ impl<'a> BodyCk<'a> {
                 }
             },
             Ty::Param(p) => match self.bound_member(p, &name) {
+                Some((f, false)) if self.is_static_member(f) => {
+                    let pname = self.cx.hir.params[p.0 as usize].name.clone();
+                    self.error_help(
+                        name_range,
+                        format!("`{name}` is a static function, called on the type"),
+                        format!("write `{pname}.{name}(...)`"),
+                    );
+                    self.error_expr(range)
+                }
                 Some((f, false)) => {
                     if self.trait_member_mutates(f)
                         && let Err((msg, help)) = self.assignable(recv)
@@ -7140,11 +7246,23 @@ impl<'a> BodyCk<'a> {
                 inf.set(p, t);
             }
         }
-        if let (Some(targs), FuncKind::Static { adt }) = (self.type_targs.take(), kind) {
-            let outer = self.cx.hir.adts[adt.0 as usize].generics.clone();
-            for (p, t) in outer.into_iter().zip(targs) {
-                inf.set(p, t);
+        match (self.type_targs.take(), kind) {
+            (Some(targs), FuncKind::Static { adt }) => {
+                let outer = self.cx.hir.adts[adt.0 as usize].generics.clone();
+                for (p, t) in outer.into_iter().zip(targs) {
+                    inf.set(p, t);
+                }
             }
+            // A trait's static function: the trait's arguments, then `Self`.
+            (Some(targs), FuncKind::Trait { trait_, .. }) => {
+                let t = self.cx.hir.trait_def(trait_);
+                let mut outer = t.generics.clone();
+                outer.push(t.self_param);
+                for (p, t) in outer.into_iter().zip(targs) {
+                    inf.set(p, t);
+                }
+            }
+            _ => {}
         }
         let ret = self.ret_of(func, range);
         if let Some(h) = expect.hint()

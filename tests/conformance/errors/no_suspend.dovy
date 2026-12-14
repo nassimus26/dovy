@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@NoSuspend` (11.6): a function so marked must not park, through any
+// call it may make; the error names the path. Functions that only compute,
+// take a lock or print pass.
+
+shared class Store(var items: List<Int> = []) {
+    pub fun add(x: Int) {
+        items.add(x)
+    }
+}
+
+trait Sink {
+    fun put(x: Int)
+}
+
+class Quiet : Sink {
+    fun put(x: Int) {
+        print(x)
+    }
+}
+
+class Slow : Sink {
+    fun put(x: Int) {
+        sleep(1ms)
+    }
+}
+
+fun slow() {
+    sleep(1ms)
+}
+
+fun middle() {
+    slow()
+}
+
+@NoSuspend
+fun sum(xs: List<Int>, store: Store): Int {
+    var s = 0
+    for x in xs {
+        s += x
+    }
+    store.add(s)
+    print(s)
+    return s
+}
+
+@NoSuspend
+fun direct() {
+    middle()
+}
+
+// A trait call may run any implementation.
+@NoSuspend
+fun through(s: any Sink) {
+    s.put(1)
+}
+
+@NoSuspend
+fun waits() {
+    let t = async { 1 }
+    print(await t)
+}
+
+fun main() {
+    print(sum([1, 2], Store()))
+    direct()
+    through(Quiet())
+    through(Slow())
+    waits()
+}

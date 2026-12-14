@@ -665,6 +665,14 @@ page for /b
 
 A method that must wait under its lock, for a reason the author has weighed, is marked `@ParksLocked`.
 
+The same inference answers for any function. Mark one `@NoSuspend` and the compiler proves it never parks, through every call it makes; otherwise the error names the path:
+
+```text
+error: `bad` is `@NoSuspend`, but may park: bad → middle → slow → `sleep`
+```
+
+`dovy check --effects NAME` prints what the functions called `NAME` may do, each effect with the call that brings it: whether it parks, the lock it holds, and the locks of other classes it may take.
+
 **No lock-order cycles.** While one object's lock is held, calling a method that takes another object's lock adds an edge between their classes. A cycle in that graph is a compile error, with both call paths:
 
 ```text

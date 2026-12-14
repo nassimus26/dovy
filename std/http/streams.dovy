@@ -1,0 +1,254 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Streamed bodies (chapter 17.5): a route whose handler reads the request
+// body as it arrives and writes its response piece by piece, on an HTTP/2
+// stream, and a client that does the same on its side. gRPC's streaming
+// calls (24.5) run on them. Over HTTP/1.1 a streamed route is answered
+// whole: its handler reads the body at once, and its response is sent
+// when it returns.
+
+// One request and its response, both streamed. It belongs to the fiber
+// that runs the route's handler.
+pub class Exchange(pub request: Request, internal inbox: Channel<Bytes>, internal out: Channel<H2Done>, internal stream: Int, internal state: ExchangeState = ExchangeState()) {
+    var headSent = false
+    var ended = false
+
+    // The next piece of the request body as it arrives, or null once the
+    // body has ended (or the client reset the stream).
+    pub fun receive(): Bytes? = inbox.receive()
+
+    // The status and headers of the response, sent before any of its body.
+    // Calling it is optional: the first `send` sends 200 with no headers.
+    pub fun respond(status: Int = 200, headers: Headers = Headers()) {
+        if headSent {
+            fail("the response's status and headers were already sent")
+        }
+        headSent = true
+        out.send(H2Done(stream, request.method, Response(status, headers), PART_HEAD))
+    }
+
+    // Whether the status and headers have been sent.
+    pub get responded: Bool = headSent
+
+    // Send `data` as the next piece of the response body, at once.
+    pub fun send(data: Bytes) {
+        if ended {
+            fail("the response has already ended")
+        }
+        if not headSent {
+            respond()
+        }
+        if not data.isEmpty {
+            out.send(H2Done(stream, request.method, Response(body = data), PART_DATA))
+        }
+    }
+
+    // End the response, with `trailers` after its body. Done when the
+    // handler returns, if it has not done it itself.
+    pub fun finish(trailers: Headers = Headers()) {
+        if ended {
+            return
+        }
+        if not headSent {
+            respond()
+        }
+        ended = true
+        out.send(H2Done(stream, request.method, Response(trailers = trailers), PART_END))
+    }
+
+    // Whether the response has ended.
+    pub get isFinished: Bool = ended
+
+    // Whether the client has gone: it reset the stream or closed the
+    // connection. A handler that streams without end stops then.
+    pub get isCancelled: Bool = state.isCancelled
+}
+
+// What the connection's fiber tells a streamed handler.
+internal shared class ExchangeState() {
+    var cancelled = false
+
+    internal fun cancel() {
+        cancelled = true
+    }
+
+    internal get isCancelled: Bool = cancelled
+}
+
+// The parts of a response a handler sends to its connection's fiber: the
+// whole response at once, or its head, a piece of its body, and its end.
+internal const PART_WHOLE: Int = 0
+internal const PART_HEAD: Int = 1
+internal const PART_DATA: Int = 2
+internal const PART_END: Int = 3
+
+// Run a streamed route's handler on `exchange`, then end the response if
+// the handler did not. A handler that fails answers 500 if it had not
+// responded yet, and ends its response otherwise.
+internal fun runExchange(handler: shared (Exchange) -> Unit, exchange: Exchange) {
+    let outcome = catchFailure { inRequest { handler(exchange) } }
+    if outcome is Err and not exchange.responded {
+        exchange.respond(500, Headers().with("content-type", "text/plain"))
+        exchange.send("internal server error".bytes())
+    }
+    exchange.finish()
+}
+
+// A streamed route answered whole, as HTTP/1.1 and `Router.handle` do: the
+// handler gets the whole body as one piece, and its response is gathered.
+internal fun answeredWhole(request: Request, handler: shared (Exchange) -> Unit): Response {
+    let inbox = Channel<Bytes>(1)
+    if not request.body.isEmpty {
+        inbox.send(request.body)
+    }
+    inbox.close()
+    let out = Channel<H2Done>(64)
+    let scope = TaskScope()
+    let req = request
+    scope.spawn {
+        runExchange(handler, Exchange(req, inbox, out, 0))
+    }
+    var status = 200
+    var headers = Headers()
+    let body = ByteBuffer()
+    var trailers = Headers()
+    while true {
+        let d = out.receive() ?? break
+        if d.part == PART_HEAD {
+            status = d.response.status
+            headers = d.response.headers
+        } else if d.part == PART_DATA {
+            body.addBytes(d.response.body)
+        } else if d.part == PART_END {
+            trailers = d.response.trailers
+            break
+        }
+    }
+    scope.close()
+    return Response(status, headers, body.toBytes(), trailers)
+}
+
+// A request sent with its body in pieces and its response read in pieces,
+// on an HTTP/2 stream of its own (`Client.stream`). It belongs to the fiber
+// that opened it; `close` gives its connection back to the client.
+pub class ClientStream(internal client: Client, internal pooled: Pooled, internal h2: H2Conn, internal id: Int) : Closeable {
+    var sentEnd = false
+    var gotEnd = false
+    var closed = false
+
+    // Send `data` as the next piece of the request body.
+    pub fun send(data: Bytes): Result<Unit, HttpError> {
+        if sentEnd {
+            return Err(HttpError(HttpErrorKind.Malformed, "the request body has already ended"))
+        }
+        if data.isEmpty {
+            return Ok(Unit)
+        }
+        return failedOn(h2.sendData(id, data, false))
+    }
+
+    // End the request body.
+    pub fun finish(): Result<Unit, HttpError> {
+        if sentEnd {
+            return Ok(Unit)
+        }
+        sentEnd = true
+        if h2.streams.get(id) == null {
+            return Ok(Unit)
+        }
+        return failedOn(h2.send(DATA, END_STREAM, id, Bytes.empty()))
+    }
+
+    // The status and headers of the response once they have arrived, with
+    // no body: null before.
+    pub fun response(): Response? {
+        let s = h2.streams.get(id) ?? h2.gone.get(id) ?? return null
+        if not s.gotHeaders {
+            return null
+        }
+        return Response(statusOf(s.headers), headersOf(s.headers))
+    }
+
+    // The trailers of the response, once it has ended.
+    pub fun trailers(): Headers {
+        let s = h2.streams.get(id) ?? h2.gone.get(id) ?? return Headers()
+        return headersOf(s.trailers)
+    }
+
+    // The next piece of the response body, or null once it has ended.
+    // With `within`, gives an empty piece if nothing arrived in that time,
+    // so a caller can send more of its request between reads.
+    pub fun receive(within: Duration? = null): Result<Bytes?, HttpError> {
+        while true {
+            let s = h2.streams.get(id) ?? h2.gone.get(id) ?? return Err(HttpError(HttpErrorKind.Network, "the server reset the stream"))
+            if s.body.count > 0 {
+                let piece = Bytes(s.body)
+                s.body = List<u8>()
+                return Ok(piece)
+            }
+            if s.ended {
+                gotEnd = true
+                return Ok(null)
+            }
+            if s.reset {
+                return Err(HttpError(HttpErrorKind.Network, "the server reset the stream"))
+            }
+            let wait = within
+            if wait != null {
+                let frame = timeout(wait) { h2.readFrame() } ?? return Ok(Bytes.empty())
+                let f = failedOn(frame)? ?? return Err(HttpError(HttpErrorKind.Network, "the connection ended before the response did"))
+                failedOn(h2.handle(f))?
+            } else if not failedOn(h2.step())? {
+                return Err(HttpError(HttpErrorKind.Network, "the connection ended before the response did"))
+            }
+        }
+        return Ok(null)
+    }
+
+    // Stop: a stream not yet ended on both sides is reset, and the
+    // connection goes back to the client.
+    pub fun close() {
+        if closed {
+            return
+        }
+        closed = true
+        let open = h2.streams.get(id) != null
+        _ = h2.streams.remove(id)
+        _ = h2.gone.remove(id)
+        if open and not (sentEnd and gotEnd) {
+            var p = ByteBuffer()
+            p.addU32(CANCEL, true)
+            _ = h2.send(RST_STREAM, 0, id, p.toBytes())
+        }
+        if not h2.goingAway {
+            client.keep(pooled)
+        } else {
+            pooled.conn.close()
+        }
+    }
+}
+
+internal fun failedOn<T>(r: Result<T, H2Failure>): Result<T, HttpError> = match r {
+    Ok(v) -> Ok(v)
+    Err(e) -> Err(HttpError(HttpErrorKind.Network, "HTTP/2: ${e.message}"))
+}
+
+internal fun statusOf(headers: List<Header>): Int {
+    for h in headers {
+        if h.name == ":status" {
+            return h.value.toInt() ?? 0
+        }
+    }
+    return 0
+}
+
+internal fun headersOf(headers: List<Header>): Headers {
+    var out = Headers()
+    for h in headers {
+        if not h.name.startsWith(":") {
+            out = out.with(h.name, h.value)
+        }
+    }
+    return out
+}

@@ -5,11 +5,12 @@
 // methods are the root fields; results are written with only the fields
 // selected, through aliases, fragments, variables and `@skip`; errors carry
 // their paths; the schema comes from the types; and the class serves
-// itself over HTTP.
+// itself over HTTP. A `@Subscription` gives a response per event, served
+// over WebSocket (`graphql-transport-ws`) and server-sent events.
 
 import graphql
 import http
-import http.{Server, HttpError}
+import http.{Server, HttpError, WebSocket, WsMessage, EventSource}
 import json
 
 enum State {
@@ -85,6 +86,23 @@ shared class TodoGraph() {
     @Query
     fun batchCount(): Int = batches
 
+    // Events: `count` new todos, one after another.
+    @Subscription
+    fun ticks(count: Int = 3): Seq<Todo> = seq {
+        var i = 1
+        while i <= count {
+            yield(Todo(100 + i, "tick $i", State.Open, User(7, "ana")))
+            i += 1
+        }
+    }
+
+    // Events that end with an error.
+    @Subscription
+    fun failing(): Seq<Int, graphql.GraphQLFailure> = seq {
+        yield(1)
+        Err(graphql.GraphQLFailure("no more"))
+    }
+
     @Mutation
     fun addTodo(input: NewTodo): Todo {
         let t = Todo(items.count + 1, input.title, State.Open, User(7, "ana"), input.tags)
@@ -121,12 +139,51 @@ fun main(): Result<Unit, HttpError> {
     print(TodoGraph.graphqlSchema())
     show(g.execute("{ __schema { queryType { name } types { name kind } } }"))
     show(g.execute("{ __type(name: \"Todo\") { name fields { name args { name defaultValue } type { kind name ofType { kind name } } } } }"))
+    for r in g.subscribe("subscription { ticks(count: 2) { id title shout(times: 2) } }") {
+        show(r)
+    }
+    for r in g.subscribe("subscription { failing }") {
+        show(r)
+    }
+    for r in g.subscribe("subscription { ticks { id } failing }") {
+        show(r)
+    }
+    for r in g.subscribe("subscription { nope }") {
+        show(r)
+    }
     let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
-    let serving = async { server.serve(g.graphqlRouter(), connections = 2) }
+    let serving = async { server.serve(g.graphqlRouter(), connections = 4) }
     let posted = http.send("POST", "http://127.0.0.1:${server.port}/graphql", "{\"query\": \"{ todo(id: 1) { title } }\"}".bytes(), http.Headers().with("Content-Type", "application/json"))?
     print(posted.body.decodeUtf8() ?? "")
     let got = http.send("GET", "http://127.0.0.1:${server.port}/graphql?query=%7Btodos%7Bid%7D%7D")?
     print(got.body.decodeUtf8() ?? "")
+    // graphql-transport-ws: initialise, subscribe, read until `complete`.
+    let socket = WebSocket.connect("ws://127.0.0.1:${server.port}/graphql", protocols = [graphql.TRANSPORT_WS])?
+    print("protocol ${socket.protocol ?? "none"}")
+    socket.send("{\"type\": \"connection_init\"}")?
+    socket.send("{\"type\": \"subscribe\", \"id\": \"s1\", \"payload\": {\"query\": \"subscription { ticks(count: 2) { title } }\"}}")?
+    while true {
+        let m = socket.receive()? ?? break
+        let text = match m {
+            WsMessage.Text(t) -> t
+            else -> "binary"
+        }
+        print(text)
+        if text.contains("complete") {
+            break
+        }
+    }
+    socket.close()
+    // Server-sent events at `/graphql/stream`.
+    let source = EventSource.open("http://127.0.0.1:${server.port}/graphql/stream?query=subscription%7Bticks(count:2)%7Bid%7D%7D")?
+    while true {
+        let e = source.next()? ?? break
+        print("${e.event}: ${e.data}")
+        if e.event == "complete" {
+            break
+        }
+    }
+    source.close()
     let _ = await serving
     return Ok(())
 }

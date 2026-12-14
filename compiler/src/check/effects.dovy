@@ -21,7 +21,7 @@
 
 import syntax.{Kind}
 import types.{Type, TypeKind, TypeTable}
-import hir.{Program, FuncKind, AdtKind, Collected, SOURCE_FUN, ITEM_ANNOTATION}
+import hir.{Program, FuncKind, AdtKind, Collected, SOURCE_FUN, SOURCE_GENERATED, ITEM_ANNOTATION}
 
 // A node is a function body, numbered as the function, or a lambda in
 // one: these sort after every function, by function then expression, as
@@ -924,12 +924,39 @@ internal class LockPass(internal ck: Checker) {
         }
     }
 
-    // Whether the method `f` is marked `@ParksLocked`.
+    // Whether the method `f` is marked `@ParksLocked`, as the members a
+    // GraphQL class writes may be; a `@Subscription` of a class that locks
+    // counts as marked, since it only starts its sequence (24.5).
     internal fun parksLocked(f: Int): Bool {
         let def = program.funcs[f]
         if def.owner < 0 or (def.kind != FuncKind.Method and def.kind != FuncKind.MutMethod and def.kind != FuncKind.Static) {
             return false
         }
+        let src = cx.source(f)
+        if (src.kind != SOURCE_FUN and src.kind != SOURCE_GENERATED) or src.node < 0 {
+            return false
+        }
+        let tree = src.tree
+        if tree.kinds[src.node] != Kind.FUN_DECL {
+            return false
+        }
+        for a in tree.nodes(src.node) {
+            if tree.kinds[a] == Kind.ANNOTATION {
+                let p = tree.child(a, Kind.PATH)
+                if p >= 0 and tree.textOf(p) == "ParksLocked" and tree.child(a, Kind.ARG_LIST) < 0 {
+                    return true
+                }
+                if p >= 0 and tree.textOf(p) == "Subscription" and tree.child(a, Kind.ARG_LIST) < 0 and lockOf(f) >= 0 {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    // Whether the function `f` is marked with the annotation `name`,
+    // which takes no arguments.
+    internal fun marked(f: Int, name: String): Bool {
         let src = cx.source(f)
         if src.kind != SOURCE_FUN or src.node < 0 {
             return false
@@ -941,7 +968,7 @@ internal class LockPass(internal ck: Checker) {
         for a in tree.nodes(src.node) {
             if tree.kinds[a] == Kind.ANNOTATION {
                 let p = tree.child(a, Kind.PATH)
-                if p >= 0 and tree.textOf(p) == "ParksLocked" and tree.child(a, Kind.ARG_LIST) < 0 {
+                if p >= 0 and tree.textOf(p) == name and tree.child(a, Kind.ARG_LIST) < 0 {
                     return true
                 }
             }
@@ -1233,6 +1260,15 @@ internal class LockPass(internal ck: Checker) {
         while f < program.funcs.count {
             if parksLocked(f) and lockOf(f) < 0 {
                 errors.add(BodyError(fileOf(f), nameStart(f), "`${program.funcs[f].name}` holds no lock, so `@ParksLocked` says nothing"))
+            }
+            f += 1
+        }
+        // `@NoSuspend` (chapter 11.6): the function never parks, through
+        // any call it may make.
+        f = 0
+        while f < program.funcs.count {
+            if marked(f, "NoSuspend") and anyPark[f] != null {
+                errors.add(BodyError(fileOf(f), nameStart(f), "`${program.funcs[f].name}` is `@NoSuspend`, but may park: ${parkPath(f, false)}"))
             }
             f += 1
         }

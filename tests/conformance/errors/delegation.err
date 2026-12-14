@@ -1,0 +1,39 @@
+error: `motor` is not a field of `NoField`
+  --> delegation.dovy:24:45
+   |
+24 | class NoField(engine: Engine) : Drivable by motor {
+   |                                             ^^^^^
+error: `engine` is a `var`, and a part is never replaced
+  --> delegation.dovy:27:49
+   |
+27 | class Varying(var engine: Engine) : Drivable by engine {
+   |                                                 ^^^^^^
+   |
+help: declare it without `var`: `engine: Type`
+error: `by` names a field of the type that holds the part
+  --> delegation.dovy:30:39
+   |
+30 | class Call(engine: Engine) : Drivable by engine.copy() {
+   |                                       ^^^^^^^^^^^^^^^^
+   |
+help: declare the part in `Call`'s header: `Call(part: Type) : Trait by part`
+error: `start` replaces the member `Drivable` forwards to `engine`
+  --> delegation.dovy:34:9
+   |
+34 |     fun start() {}
+   |         ^^^^^
+   |
+help: mark it `override`: `override fun`
+error: both `Drivable` and `Playable` give `Both` a `status`
+  --> delegation.dovy:37:7
+   |
+37 | class Both(engine: Engine, radio: Radio) : Drivable by engine, Playable by radio {
+   |       ^^^^
+   |
+help: replace it here: `override fun status ...`
+error: `Radio` has no member `start`
+  --> delegation.dovy:40:7
+   |
+40 | class WrongPart(radio: Radio) : Drivable by radio {
+   |       ^^^^^^^^^
+error: could not compile `delegation`: 6 errors
