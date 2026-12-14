@@ -47,13 +47,28 @@ pub class IncrStats {
     // Named items whose header changed while every declaration kept its
     // id: only the bodies naming them were checked again.
     pub var signaturesChanged = 0
+    // Free functions and fields that came, went or changed while every
+    // other item held: ids moved, and the bodies kept were moved to them.
+    pub var declarationsChanged = 0
     // Whether the first pass's input changed, so nothing was reused.
     pub var itemsChanged = false
+    // Bodies whose effects were collected again (`effects(fn)`), whether
+    // the lock facts were solved again (`lockOrder(program)`), and bodies
+    // walked again for lock-order edges and parking under a lock.
+    pub var effects = 0
+    pub var lockOrderSolved = false
+    pub var walked = 0
 }
 
 // The incremental state the checker sees during one check.
 internal class Incr {
     internal var prior: Map<Int, Cached> = [:]
+    // After free functions or fields came or went: each function's
+    // identity in the previous check, by its id then; the previous id of
+    // each function now, and the id now of each previous one.
+    internal var priorIds: List<String> = []
+    internal var oldOf: Map<Int, Int> = [:]
+    internal var newOf: Map<Int, Int> = [:]
     internal var produced: Map<Int, Cached> = [:]
     // The reads of each body being checked, innermost last.
     internal var reading: List<List<Int>> = []
@@ -65,6 +80,14 @@ internal class Incr {
     // The types with a field whose type the constructor infers.
     internal var inferredFields: Map<Int, Bool> = [:]
     internal var stats: IncrStats = IncrStats()
+    // The bodies taken from the previous check, by id now.
+    internal var reusedIds: Map<Int, Bool> = [:]
+    // `effects(fn)` and the walk of each body, and `lockOrder(program)`,
+    // from the previous check and for the next.
+    internal var priorEffects: Map<Int, EffCollected> = [:]
+    internal var effects: Map<Int, EffCollected> = [:]
+    internal var priorSolved: Solved? = null
+    internal var solved: Solved? = null
 }
 
 // A program checked again and again as its files change.
@@ -73,8 +96,12 @@ pub class Session {
     var items = ""
     var shape = ""
     var headers: List<Head> = []
+    var rest = ""
     var declared: List<String> = []
+    var identities: List<String> = []
     var cache: Map<Int, Cached> = [:]
+    var effects: Map<Int, EffCollected> = [:]
+    var solved: Solved? = null
     pub var stats: IncrStats = IncrStats()
 
     // `evaluated` of `files`, the prelude last, reusing what the last
@@ -91,6 +118,10 @@ pub class Session {
         var signatures = false
         if fingerprint == items {
             incr.prior = cache
+            // The effects and lock facts read every header: kept only
+            // while no item changed.
+            incr.priorEffects = effects
+            incr.priorSolved = solved
         } else if split.shape == shape and split.headers.count == headers.count {
             // Only the types in some named items' headers changed: every
             // declaration keeps its id, and a body that names none of
@@ -119,6 +150,46 @@ pub class Session {
                 }
             }
             signatures = true
+        } else if split.rest == rest and fixedHeaders(split.headers) == fixedHeaders(headers) {
+            // Free functions and fields came, went or changed, and nothing
+            // else did: ids move. The bodies kept are moved to the new ids
+            // by identity, and those that name a function, or a type or
+            // any field of a type, that came, went or changed are checked
+            // again.
+            let before = movableHeads(headers)
+            let after = movableHeads(split.headers)
+            var names: Map<String, Bool> = [:]
+            for (k, h) in before {
+                if (after[k]?.count ?? -1) != h.count {
+                    for n in h.names {
+                        names[n] = true
+                    }
+                    incr.stats.declarationsChanged += 1
+                }
+            }
+            for (k, h) in after {
+                if (before[k]?.count ?? -1) != h.count {
+                    for n in h.names {
+                        names[n] = true
+                    }
+                    incr.stats.declarationsChanged += 1
+                }
+            }
+            for (f, c) in cache {
+                // A body with errors may suggest names (`did you mean`),
+                // which read every name in scope.
+                var reads = c.errors.count > 0
+                for (n, _) in names {
+                    if c.idents[n] != null {
+                        reads = true
+                        break
+                    }
+                }
+                if not reads {
+                    incr.prior[f] = c
+                }
+            }
+            incr.priorIds = identities
         } else {
             incr.stats.itemsChanged = true
         }
@@ -127,8 +198,10 @@ pub class Session {
         var out = dumpChecked(cx, packages, project, incr)
         var stats = incr.stats
         var produced = incr.produced
+        var madeEffects = incr.effects
+        var madeSolved = incr.solved
         let now = declaredOf(cx)
-        if signatures and now != declared {
+        if signatures and now != declared or (incr.priorIds.count > 0 and countsOf(now) != countsOf(declared)) {
             // The declarations did not keep their ids after all: check
             // from scratch.
             let fresh = Incr()
@@ -137,16 +210,63 @@ pub class Session {
             out = dumpChecked(cx, packages, project, fresh)
             stats = fresh.stats
             produced = fresh.produced
+            madeEffects = fresh.effects
+            madeSolved = fresh.solved
         }
         cache = produced
+        effects = madeEffects
+        solved = madeSolved
         items = fingerprint
         shape = split.shape
         headers = split.headers
+        rest = split.rest
         declared = declaredOf(cx)
+        identities = identitiesOf(cx)
         self.stats = stats
         return out
     }
 }
+
+// The headers that may not come and go, in order.
+fun fixedHeaders(heads: List<Head>): List<String> {
+    var out: List<String> = []
+    for h in heads {
+        if not h.movable {
+            out.add(h.text)
+        }
+    }
+    return out
+}
+
+// How many movable items of each name and header there are, with the
+// names their readers mention (a field's siblings too).
+internal class Movable {
+    internal var count = 0
+    internal var names: List<String> = []
+}
+
+fun movableHeads(heads: List<Head>): Map<String, Movable> {
+    var out: Map<String, Movable> = [:]
+    for h in heads {
+        if not h.movable {
+            continue
+        }
+        let key = "${h.names.join(",")}|${h.text}"
+        let m = out[key] ?? Movable()
+        m.count += 1
+        for n in h.names {
+            m.names.add(n)
+        }
+        for n in h.siblings {
+            m.names.add(n)
+        }
+        out[key] = m
+    }
+    return out
+}
+
+// The counts of type parameters, types and traits at the end of `declared`.
+fun countsOf(declared: List<String>): String = if declared.count > 0 then declared[declared.count - 1] else ""
 
 // What a check declared, in order: what must hold for the ids of the
 // previous check to mean the same.
@@ -161,7 +281,7 @@ internal fun declaredOf(cx: Collected): List<String> {
 
 // A named item of `Split`: the names whose mention marks a body as its
 // reader, and its whole header.
-internal value Head(names: List<String>, text: String)
+internal value Head(names: List<String>, text: String, movable: Bool, siblings: List<String>)
 
 // The first pass's input split for `signature(item)`: every token
 // outside bodies, except that in the parameter and result types of named
@@ -169,6 +289,9 @@ internal value Head(names: List<String>, text: String)
 // counts, not its names; and each named item's header.
 internal class Split(internal shape: String) {
     internal var headers: List<Head> = []
+    // The same without free functions and fields: what must hold for them
+    // to come and go while every other item keeps its meaning.
+    internal var rest = ""
 }
 
 // Members the language calls without their name appearing in the
@@ -177,6 +300,12 @@ internal class Split(internal shape: String) {
 const IMPLICIT: List<String> = ["compare", "get", "set", "iterator", "next", "hasNext", "contains", "show", "hash", "equals", "close", "invoke", "builder", "default", "fromRaw", "parse", "count", "add", "sub", "mul", "div", "rem", "pow", "neg", "bitAnd", "bitOr", "bitXor", "bitNot", "shl", "shr", "lt", "le", "gt", "ge"]
 
 internal fun splitItems(files: List<Tree>, layout: Layout): Split {
+    let out = splitPass(files, layout, false)
+    out.rest = splitPass(files, layout, true).shape
+    return out
+}
+
+fun splitPass(files: List<Tree>, layout: Layout, skipFree: Bool): Split {
     var shape = StringBuilder()
     var heads: List<Head> = []
     shape.append("${layout.library}|${layout.tests}|${layout.packages.join(",")}|${layout.fileScope.count}|${layout.scopes.count}\n")
@@ -185,7 +314,9 @@ internal fun splitItems(files: List<Tree>, layout: Layout): Split {
         while at < tree.count {
             let kind = tree.kinds[at]
             if tree.isToken(at) {
-                if not isTrivia(kind) {
+                let p = tree.parents[at]
+                let fieldComma = skipFree and kind == Kind.COMMA and p >= 0 and tree.kinds[p] == Kind.HEADER and headerHasNamedField(tree, p)
+                if not isTrivia(kind) and not fieldComma {
                     shape.append("${kind.raw}:${tree.textOf(at)} ")
                 }
                 at += 1
@@ -193,6 +324,12 @@ internal fun splitItems(files: List<Tree>, layout: Layout): Split {
             }
             if isFunBody(tree, at) {
                 shape.append(bodyShape(tree, at))
+                at = tree.afters[at]
+                continue
+            }
+            // A generic or annotated function stays in `rest`: its type
+            // parameters are numbered in declaration order.
+            if skipFree and ((isNamedItem(tree, at) and isMovableFun(tree, at)) or isNamedField(tree, at)) {
                 at = tree.afters[at]
                 continue
             }
@@ -214,7 +351,8 @@ internal fun splitItems(files: List<Tree>, layout: Layout): Split {
                     }
                     head.append(" @$place")
                 }
-                heads.add(Head(readersNames(tree, at), head.build()))
+                let movable = field or (kind == Kind.FUN_DECL and isMovableFun(tree, at))
+                heads.add(Head(readersNames(tree, at), head.build(), movable, if field then fieldsOf(tree, at) else []))
                 at = tree.afters[at]
                 continue
             }
@@ -225,6 +363,34 @@ internal fun splitItems(files: List<Tree>, layout: Layout): Split {
     }
     let out = Split(shape.build())
     out.headers = heads
+    return out
+}
+
+// A free function that may come and go without moving any other id.
+fun isMovableFun(tree: Tree, n: Int): Bool {
+    let p = tree.parents[n]
+    return p >= 0 and tree.kinds[p] == Kind.SOURCE_FILE and not hasChild(tree, n, Kind.TYPE_PARAMS) and not hasChild(tree, n, Kind.ANNOTATION)
+}
+
+fun headerHasNamedField(tree: Tree, header: Int): Bool {
+    for f in tree.nodes(header) {
+        if isNamedField(tree, f) {
+            return true
+        }
+    }
+    return false
+}
+
+// Each function's identity across checks: its name, and how many
+// functions of that name come before it.
+internal fun identitiesOf(cx: Collected): List<String> {
+    var seen: Map<String, Int> = [:]
+    var out: List<String> = []
+    for f in cx.program.funcs {
+        let n = seen[f.name] ?? 0
+        seen[f.name] = n + 1
+        out.add("${f.name}#$n")
+    }
     return out
 }
 
@@ -523,6 +689,7 @@ internal fun selfContained(cx: Collected, f: Int, body: Body, errors: List<BodyE
 internal fun movedBody(body: Body, delta: Int): Body {
     let out = Body()
     out.comptime = body.comptime
+    out.comptimeConds = body.comptimeConds
     out.params = body.params
     out.root = body.root
     out.discarded = body.discarded
@@ -572,6 +739,24 @@ extend Checker {
     // Set up the facts one body may learn from another, once `start` ran.
     internal fun startIncremental(incr: Incr) {
         self.incr = incr
+        if incr.priorIds.count > 0 {
+            var before: Map<String, Int> = [:]
+            var k = 0
+            while k < incr.priorIds.count {
+                before[incr.priorIds[k]] = k
+                k += 1
+            }
+            let now = identitiesOf(self.cx)
+            k = 0
+            while k < now.count {
+                let o = before[now[k]]
+                if o != null {
+                    incr.oldOf[k] = o
+                    incr.newOf[o] = k
+                }
+                k += 1
+            }
+        }
         var f = 0
         while f < self.program.funcs.count {
             if not self.program.funcs[f].known {
@@ -589,6 +774,27 @@ extend Checker {
             }
             a += 1
         }
+    }
+
+    // `c` with every function it names moved to its id now, or null when
+    // one of them is gone.
+    internal fun remapped(c: Cached, incr: Incr): Cached? {
+        let body = movedBody(c.body, 0)
+        for e in body.exprs {
+            if e.kind == E_CALL or e.kind == E_CCALLBACK {
+                e.a = incr.newOf[e.a] ?? return null
+            }
+        }
+        let out = Cached(c.key, c.start, body)
+        out.exports = c.exports
+        out.reflective = c.reflective
+        out.errors = c.errors
+        out.idents = c.idents
+        out.readExports = c.readExports
+        for g in c.reads {
+            out.reads.add(incr.newOf[g] ?? return null)
+        }
+        return out
     }
 
     // What other bodies may learn from checking `f`.
@@ -643,8 +849,17 @@ extend Checker {
     // and every fact it read from other bodies still holds.
     internal fun reuseBody(f: Int): Bool {
         let incr = self.incr ?? return false
-        let c = incr.prior[f] ?? return false
-        incr.prior.remove(f)
+        // After free functions came or went, ids moved: this function's
+        // previous id, by its identity.
+        var old = f
+        if incr.priorIds.count > 0 {
+            old = incr.oldOf[f] ?? return false
+        }
+        var c = incr.prior[old] ?? return false
+        incr.prior.remove(old)
+        if incr.priorIds.count > 0 {
+            c = self.remapped(c, incr) ?? return false
+        }
         let key = bodyKey(self.cx, f) ?? return false
         if c.key != key or c.reflective != (self.reflective[f] ?? false) {
             return false
@@ -690,6 +905,7 @@ extend Checker {
         self.retState[f] = RET_KNOWN
         self.checked[f] = DONE
         incr.stats.reused += 1
+        incr.reusedIds[f] = true
         // Kept for the next check, at its new place.
         let kept = Cached(key, now, movedBody(c.body, delta))
         kept.exports = c.exports

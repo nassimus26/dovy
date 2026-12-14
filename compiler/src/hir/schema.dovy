@@ -1,0 +1,630 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The schema built from a project's `migrations/` (chapter 24.6): the
+// tables and their columns after every migration, in order. Repositories
+// check their `@Query` SQL and their row types against it at compile
+// time; a program with no migrations is not checked against a schema. It
+// follows crates/dovy_hir/src/schema.rs of the compiler written in Rust,
+// and gives the same messages.
+
+import syntax.{Tree, Kind}
+
+// A migration: its file's name (`migrations/001_init.sql`) and text.
+pub value Migration(name: String, text: String)
+
+// A table: its columns, and the migration that made it.
+internal value Table(name: String, columns: List<String>, from: String)
+
+// The schema of a program: `given` when it has migrations, `error` when
+// they do not build one.
+internal class Schema {
+    internal var given: Bool = false
+    internal var error: String = ""
+    internal var tables: List<Table> = []
+
+    // The table named `name`, ignoring ASCII case.
+    internal fun table(name: String): Table? {
+        let n = name.lower()
+        for t in tables {
+            if t.name.lower() == n {
+                return t
+            }
+        }
+        return null
+    }
+
+    internal fun names(): List<String> {
+        var out: List<String> = []
+        for t in tables {
+            out.add(t.name)
+        }
+        return out
+    }
+}
+
+// The schema after `migrations`, in order.
+internal fun schemaOf(migrations: List<Migration>): Schema {
+    let s = Schema()
+    if migrations.count == 0 {
+        return s
+    }
+    s.given = true
+    let built = sqlBuildSchema(migrations)
+    if built.error != "" {
+        s.error = built.error
+    } else {
+        s.tables = built.tables
+    }
+    return s
+}
+
+// A token of SQL: words lowercased, strings and numbers as one token.
+internal const TOK_WORD: Int = 0
+internal const TOK_TEXT: Int = 1
+internal const TOK_NUMBER: Int = 2
+internal const TOK_PARAM: Int = 3
+internal const TOK_PUNCT: Int = 4
+
+internal value Tok(kind: Int, text: String)
+
+fun sqlIsSpaceByte(b: Int): Bool = b == 0x20 or b == 0x09 or b == 0x0A or b == 0x0D or b == 0x0B or b == 0x0C
+fun sqlIsDigit(b: Int): Bool = b >= 0x30 and b <= 0x39
+// Letters, counting every byte of a multi-byte character as one.
+fun sqlIsLetter(b: Int): Bool = (b >= 0x41 and b <= 0x5A) or (b >= 0x61 and b <= 0x7A) or b >= 0x80
+fun sqlIsAlnum(b: Int): Bool = sqlIsLetter(b) or sqlIsDigit(b)
+
+fun sqlByteAt(s: String, i: Int): Int = if i >= 0 and i < s.byteCount then s.__byte(i) else -1
+
+internal fun sqlTokens(sql: String): List<Tok> {
+    var out: List<Tok> = []
+    let n = sql.byteCount
+    var i = 0
+    while i < n {
+        let c = sql.__byte(i)
+        if sqlIsSpaceByte(c) {
+            i += 1
+        } else if c == 0x2D and sqlByteAt(sql, i + 1) == 0x2D {
+            while i < n and sql.__byte(i) != 0x0A {
+                i += 1
+            }
+        } else if c == 0x27 {
+            i += 1
+            while i < n {
+                if sql.__byte(i) == 0x27 {
+                    if sqlByteAt(sql, i + 1) == 0x27 {
+                        i += 2
+                        continue
+                    }
+                    break
+                }
+                i += 1
+            }
+            i += 1
+            out.add(Tok(TOK_TEXT, ""))
+        } else if c == 0x22 or c == 0x60 {
+            let start = i + 1
+            i += 1
+            while i < n and sql.__byte(i) != c {
+                i += 1
+            }
+            out.add(Tok(TOK_WORD, sql.__slice(start, if i < n then i else n).lower()))
+            i += 1
+        } else if sqlIsDigit(c) {
+            while i < n and (sqlIsAlnum(sql.__byte(i)) or sql.__byte(i) == 0x2E) {
+                i += 1
+            }
+            out.add(Tok(TOK_NUMBER, ""))
+        } else if sqlIsLetter(c) or c == 0x5F {
+            let start = i
+            while i < n and (sqlIsAlnum(sql.__byte(i)) or sql.__byte(i) == 0x5F) {
+                i += 1
+            }
+            out.add(Tok(TOK_WORD, sql.__slice(start, i).lower()))
+        } else if c == 0x3F {
+            i += 1
+            out.add(Tok(TOK_PARAM, ""))
+        } else if c == 0x3A and sqlIsLetter(sqlByteAt(sql, i + 1)) {
+            i += 1
+            while i < n and (sqlIsAlnum(sql.__byte(i)) or sql.__byte(i) == 0x5F) {
+                i += 1
+            }
+            out.add(Tok(TOK_PARAM, ""))
+        } else {
+            // One character, all its bytes.
+            var end = i + 1
+            if c >= 0x80 {
+                while end < n and sql.__byte(end) >= 0x80 and sql.__byte(end) < 0xC0 {
+                    end += 1
+                }
+            }
+            out.add(Tok(TOK_PUNCT, sql.__slice(i, end)))
+            i = end
+        }
+    }
+    return out
+}
+
+fun sqlIsPunct(t: Tok, p: String): Bool = t.kind == TOK_PUNCT and t.text == p
+
+fun sqlStatements(toks: List<Tok>): List<List<Tok>> {
+    var out: List<List<Tok>> = []
+    var cur: List<Tok> = []
+    for t in toks {
+        if sqlIsPunct(t, ";") {
+            if cur.count > 0 {
+                out.add(cur)
+            }
+            cur = []
+        } else {
+            cur.add(t)
+        }
+    }
+    if cur.count > 0 {
+        out.add(cur)
+    }
+    return out
+}
+
+// The word at `i` of `st`, or "" (no word is empty).
+fun sqlWordAt(st: List<Tok>, i: Int): String {
+    if i < 0 or i >= st.count or st[i].kind != TOK_WORD {
+        return ""
+    }
+    return st[i].text
+}
+
+fun sqlPunctAt(st: List<Tok>, i: Int, p: String): Bool = i >= 0 and i < st.count and sqlIsPunct(st[i], p)
+
+value SqlBuilt(tables: List<Table>, error: String)
+
+fun sqlIndexOfTable(tables: List<Table>, name: String): Int {
+    var i = 0
+    while i < tables.count {
+        if tables[i].name == name {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+fun sqlWithoutTable(tables: List<Table>, name: String): List<Table> {
+    var out: List<Table> = []
+    for t in tables {
+        if t.name != name {
+            out.add(t)
+        }
+    }
+    return out
+}
+
+fun sqlBuildSchema(migrations: List<Migration>): SqlBuilt {
+    var tables: List<Table> = []
+    for m in migrations {
+        let file = m.name
+        for st in sqlStatements(sqlTokens(m.text)) {
+            var at = 2
+            let w0 = sqlWordAt(st, 0)
+            let w1 = sqlWordAt(st, 1)
+            if w0 == "create" and w1 == "table" {
+                if sqlWordAt(st, 2) == "if" {
+                    at = 5
+                }
+                let name = sqlWordAt(st, at)
+                if name == "" {
+                    return SqlBuilt([], "$file: `create table` without a name")
+                }
+                var columns: List<String> = []
+                var depth = 0
+                var start = true
+                var k = at + 1
+                while k < st.count {
+                    let t = st[k]
+                    k += 1
+                    if sqlIsPunct(t, "(") {
+                        depth += 1
+                        if depth == 1 {
+                            start = true
+                            continue
+                        }
+                    } else if sqlIsPunct(t, ")") {
+                        depth -= 1
+                    } else if sqlIsPunct(t, ",") and depth == 1 {
+                        start = true
+                        continue
+                    }
+                    if start and depth == 1 and t.kind == TOK_WORD {
+                        let c = t.text
+                        if c != "primary" and c != "unique" and c != "foreign" and c != "constraint" and c != "check" {
+                            columns.add(c)
+                        }
+                    }
+                    start = false
+                }
+                tables = sqlWithoutTable(tables, name)
+                tables.add(Table(name, columns, file))
+            } else if w0 == "drop" and w1 == "table" {
+                if sqlWordAt(st, 2) == "if" {
+                    at = 4
+                }
+                let name = sqlWordAt(st, at)
+                if name != "" {
+                    tables = sqlWithoutTable(tables, name)
+                }
+            } else if w0 == "alter" and w1 == "table" {
+                let name = sqlWordAt(st, 2)
+                let ti = sqlIndexOfTable(tables, name)
+                if ti < 0 {
+                    return SqlBuilt([], "$file: `alter table $name`, a table no migration before it creates")
+                }
+                let t = tables[ti]
+                var columns = t.columns
+                var tname = t.name
+                let w3 = sqlWordAt(st, 3)
+                let w4 = sqlWordAt(st, 4)
+                if w3 == "add" and w4 == "column" {
+                    let c = sqlWordAt(st, 5)
+                    if c != "" {
+                        columns.add(c)
+                    }
+                } else if w3 == "add" and w4 != "" {
+                    columns.add(w4)
+                } else if w3 == "drop" and w4 == "column" {
+                    let c = sqlWordAt(st, 5)
+                    var kept: List<String> = []
+                    for x in columns {
+                        if x != c {
+                            kept.add(x)
+                        }
+                    }
+                    columns = kept
+                } else if w3 == "rename" and w4 == "to" {
+                    tname = sqlWordAt(st, 5)
+                } else if w3 == "rename" and w4 == "column" {
+                    let a = sqlWordAt(st, 5)
+                    let b = sqlWordAt(st, 7)
+                    var renamed: List<String> = []
+                    for x in columns {
+                        renamed.add(if x == a then b else x)
+                    }
+                    columns = renamed
+                }
+                tables[ti] = Table(tname, columns, t.from)
+            }
+        }
+    }
+    return SqlBuilt(tables, "")
+}
+
+internal const SQL_KEYWORDS: List<String> = ["select", "from", "where", "and", "or", "not", "in", "is", "null", "like", "between", "order", "by", "asc", "desc", "limit", "offset", "group", "having", "as", "on", "join", "left", "right", "inner", "outer", "cross", "full", "insert", "into", "values", "update", "set", "delete", "distinct", "true", "false", "exists", "case", "when", "then", "else", "end", "union", "all", "returning", "default", "escape", "collate", "nocase", "using", "natural", "ilike", "glob", "nulls", "first", "last", "any", "some", "with", "recursive", "conflict", "do", "nothing", "replace", "ignore", "abort", "fail", "rollback", "except", "intersect", "cast", "integer", "text", "real"]
+
+fun sqlIsKeyword(w: String): Bool = SQL_KEYWORDS.contains(w)
+
+// A name bound to a table in a statement: the table itself or an alias.
+value SqlBound(name: String, table: Table)
+
+// The tables and columns `sql` names that `schema` has not, each as a
+// message.
+internal fun checkQuery(sql: String, schema: Schema): List<String> {
+    var problems: List<String> = []
+    for st in sqlStatements(sqlTokens(sql)) {
+        var tables: List<SqlBound> = []
+        var names: List<String> = []
+        var skip: List<Bool> = []
+        for _ in st {
+            skip.add(false)
+        }
+        var i = 0
+        while i < st.count {
+            let w = sqlWordAt(st, i)
+            if w == "" {
+                i += 1
+                continue
+            }
+            let namesTable = (w == "from" or w == "join" or w == "into" or w == "update") and not (w == "from" and sqlWordAt(st, i - 1) == "distinct")
+            if not namesTable {
+                if w == "as" {
+                    let a = sqlWordAt(st, i + 1)
+                    if a != "" {
+                        names.add(a)
+                        skip[i + 1] = true
+                    }
+                }
+                i += 1
+                continue
+            }
+            // `from a, b`: each table of a list.
+            var j = i + 1
+            while true {
+                let t = sqlWordAt(st, j)
+                if t == "" or sqlIsKeyword(t) {
+                    break
+                }
+                skip[j] = true
+                let table = schema.table(t)
+                if table != null {
+                    tables.add(SqlBound(t, table))
+                    var k = j + 1
+                    if sqlWordAt(st, k) == "as" {
+                        k += 1
+                    }
+                    let a = sqlWordAt(st, k)
+                    if a != "" and not sqlIsKeyword(a) and not sqlPunctAt(st, k + 1, "(") {
+                        tables.add(SqlBound(a, table))
+                        skip[k] = true
+                        j = k
+                    }
+                } else {
+                    let c = closestName(t, schema.names())
+                    problems.add(if c != null then "no migration creates the table `$t`; did you mean `$c`?" else "no migration creates the table `$t`")
+                }
+                if sqlPunctAt(st, j + 1, ",") and sqlWordAt(st, j + 2) != "" and w == "from" {
+                    j += 2
+                } else {
+                    break
+                }
+            }
+            i += 1
+        }
+        if tables.count == 0 {
+            continue
+        }
+        i = 0
+        while i < st.count {
+            let w = sqlWordAt(st, i)
+            if w == "" or skip[i] or sqlIsKeyword(w) or names.contains(w) {
+                i += 1
+                continue
+            }
+            // A function: `count(`, `lower(`.
+            if sqlPunctAt(st, i + 1, "(") {
+                i += 1
+                continue
+            }
+            // `t.column`.
+            if sqlPunctAt(st, i + 1, ".") {
+                let c = sqlWordAt(st, i + 2)
+                if c != "" {
+                    for b in tables {
+                        if b.name == w {
+                            if not b.table.columns.contains(c) {
+                                problems.add(sqlMissingColumn(c, b.table))
+                            }
+                            break
+                        }
+                    }
+                }
+                i += 1
+                continue
+            }
+            if sqlPunctAt(st, i - 1, ".") {
+                i += 1
+                continue
+            }
+            var found = false
+            for b in tables {
+                found = found or b.table.columns.contains(w)
+            }
+            if not found {
+                problems.add(sqlMissingColumn(w, tables[0].table))
+            }
+            i += 1
+        }
+    }
+    // Repeats next to each other go, as `dedup` does.
+    var out: List<String> = []
+    for p in problems {
+        if out.count == 0 or out[out.count - 1] != p {
+            out.add(p)
+        }
+    }
+    return out
+}
+
+fun sqlMissingColumn(c: String, t: Table): String {
+    let n = closestName(c, t.columns)
+    if n != null {
+        return "the table `${t.name}` has no column `$c`; did you mean `$n`?"
+    }
+    return "the table `${t.name}` has no column `$c` (its columns, from ${t.from}: ${t.columns.join(", ")})"
+}
+
+// The candidate closest to `name`, if within a third of its length, as
+// `closest` of check.rs: ties go to the one that sorts first.
+internal fun closestName(name: String, candidates: List<String>): String? {
+    var limit = sqlCharsOf(name).count / 3
+    if limit < 1 {
+        limit = 1
+    }
+    var best: String? = null
+    var bestD = 0
+    for c in candidates {
+        if c == name {
+            continue
+        }
+        let d = typoDistance(name, c)
+        if d > limit {
+            continue
+        }
+        let b = best
+        if b == null or d < bestD or (d == bestD and c < b) {
+            best = c
+            bestD = d
+        }
+    }
+    return best
+}
+
+// Edit distance counting a swap of two neighbours as one edit.
+internal fun typoDistance(a: String, b: String): Int {
+    let x = sqlCharsOf(a)
+    let y = sqlCharsOf(b)
+    var d: List<List<Int>> = []
+    var i = 0
+    while i <= x.count {
+        var row: List<Int> = []
+        var j = 0
+        while j <= y.count {
+            row.add(if i == 0 then j else if j == 0 then i else 0)
+            j += 1
+        }
+        d.add(row)
+        i += 1
+    }
+    i = 1
+    while i <= x.count {
+        var j = 1
+        while j <= y.count {
+            let cost = if x[i - 1] == y[j - 1] then 0 else 1
+            var v = d[i - 1][j] + 1
+            if d[i][j - 1] + 1 < v {
+                v = d[i][j - 1] + 1
+            }
+            if d[i - 1][j - 1] + cost < v {
+                v = d[i - 1][j - 1] + cost
+            }
+            if i > 1 and j > 1 and x[i - 1] == y[j - 2] and x[i - 2] == y[j - 1] and d[i - 2][j - 2] + 1 < v {
+                v = d[i - 2][j - 2] + 1
+            }
+            d[i][j] = v
+            j += 1
+        }
+        i += 1
+    }
+    return d[x.count][y.count]
+}
+
+fun sqlCharsOf(s: String): List<Char> {
+    var out: List<Char> = []
+    for c in s.chars() {
+        out.add(c)
+    }
+    return out
+}
+
+// `dovy db diff` (24.6), as `diff` of repo.rs: the statements that bring
+// the schema built from `migrations` to the mapped types of `files`: a
+// table for each `@Table` type and `@ManyToMany` link that has none, and
+// the columns missing, renamed (`@Renamed("old")`) or no longer mapped,
+// the last as a comment, since dropping data is a decision to write by
+// hand.
+pub fun schemaDiff(files: List<Tree>, migrations: List<Migration>): Result<List<String>, String> {
+    let built = sqlBuildSchema(migrations)
+    if built.error != "" {
+        return Err(built.error)
+    }
+    let schema = Schema()
+    schema.given = true
+    schema.tables = built.tables
+    var out: List<String> = []
+    var made: List<String> = []
+    for tree in files {
+        for decl in tree.nodes(0) {
+            let k = tree.kinds[decl]
+            if k != Kind.VALUE_DECL and k != Kind.CLASS_DECL {
+                continue
+            }
+            let name = nameOf(tree, decl) ?? continue
+            let rt = rowType(files, name) ?? continue
+            let table = rt.table ?? continue
+            // `@Renamed("old")` on a field: its column's old name.
+            var oldNames: List<String> = []
+            var newNames: List<String> = []
+            for h in tree.nodes(decl) {
+                if tree.kinds[h] != Kind.HEADER {
+                    continue
+                }
+                for f in tree.nodes(h) {
+                    let a = annotationNamed(tree, f, "Renamed")
+                    if a < 0 {
+                        continue
+                    }
+                    let old = annotationString(tree, a) ?? continue
+                    let new = nameOf(tree, f) ?? continue
+                    oldNames.add(old)
+                    newNames.add(new)
+                }
+            }
+            let t = schema.table(table)
+            if t == null {
+                var cols: List<String> = []
+                for f in rt.fields {
+                    cols.add(sqlColumn(f))
+                }
+                out.add("create table $table (${cols.join(", ")});")
+            } else {
+                var i = 0
+                while i < oldNames.count {
+                    if hasColumn(t, oldNames[i]) and not hasColumn(t, newNames[i]) {
+                        out.add("alter table $table rename column ${oldNames[i]} to ${newNames[i]};")
+                    }
+                    i += 1
+                }
+                for f in rt.fields {
+                    var renamedHere = false
+                    i = 0
+                    while i < oldNames.count {
+                        renamedHere = renamedHere or (newNames[i] == f.name and hasColumn(t, oldNames[i]))
+                        i += 1
+                    }
+                    if not renamedHere and not hasColumn(t, f.name) {
+                        out.add("alter table $table add column ${f.name} ${sqlKind(f.ty)};")
+                    }
+                }
+                for c in t.columns {
+                    var mapped = false
+                    for f in rt.fields {
+                        mapped = mapped or f.name.lower() == c.lower()
+                    }
+                    for old in oldNames {
+                        mapped = mapped or old.lower() == c.lower()
+                    }
+                    if not mapped {
+                        out.add("-- `$name` no longer maps the column `$c`: alter table $table drop column $c;")
+                    }
+                }
+            }
+            for r in rt.rels {
+                if r.kind == "ManyToMany" and schema.table(r.through) == null and not made.contains(r.through) {
+                    made.add(r.through)
+                    out.add("create table ${r.through} (${r.by} integer not null, ${r.to} integer not null);")
+                }
+            }
+        }
+    }
+    return Ok(out)
+}
+
+// The SQL type of a field's written type, as `sql_type` of repo.rs.
+fun sqlKind(ty: String): String {
+    let base = sqlBaseType(ty)
+    if base == "Int" or base == "i64" or base == "i32" or base == "i16" or base == "i8" or base == "u64" or base == "u32" or base == "u16" or base == "u8" {
+        return "integer"
+    }
+    if base == "f64" or base == "f32" or base == "Decimal" {
+        return "real"
+    }
+    if base == "Bool" {
+        return "boolean"
+    }
+    return "text"
+}
+
+fun sqlBaseType(ty: String): String {
+    var t = ty.trim()
+    while t.endsWith("?") {
+        t = t.dropLast(1)
+    }
+    return t.trim()
+}
+
+fun sqlColumn(f: Field): String {
+    var c = "${f.name} ${sqlKind(f.ty)}"
+    if f.id {
+        c = "$c primary key"
+    } else if not f.ty.trim().endsWith("?") {
+        c = "$c not null"
+    }
+    return c
+}

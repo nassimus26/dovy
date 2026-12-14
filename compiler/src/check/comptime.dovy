@@ -456,6 +456,8 @@ internal class Interp(internal ck: Checker) {
     // How control left the last expression, with the value returned or
     // why it failed.
     var flow = F_NONE
+    // How many loops further out a `break` or `continue` goes.
+    var flowDepth = 0
     internal var returned: CV = unitV()
     var failure: Failure = Failure("", Span(0, 0, 0))
     // The values of the receiver and parameters when the last call ended,
@@ -953,8 +955,7 @@ internal class Interp(internal ck: Checker) {
         if kind == FuncKind.Static and def.owner >= 0 and cx.isPrelude(fileOf(f)) {
             let owner = program.adts[def.owner].name
             if owner == "Feature" and short == "enabled" and args.count > 0 and args[0].kind == V_STR {
-                // No feature is enabled yet in a build of this compiler.
-                return vBool(false)
+                return vBool(cx.featureEnabled(args[0].text))
             }
             if owner == "Target" and short == "os" {
                 return vStr(BUILD_OS)
@@ -1544,6 +1545,11 @@ internal class Interp(internal ck: Checker) {
                     break
                 }
                 eval(frame, x.b)
+                if (flow == F_CONTINUE or flow == F_BREAK) and flowDepth > 0 {
+                    // Out of a loop further out: `break outer`.
+                    flowDepth -= 1
+                    return unitV()
+                }
                 if flow == F_CONTINUE {
                     flow = F_NONE
                 } else if flow == F_BREAK {
@@ -1566,6 +1572,11 @@ internal class Interp(internal ck: Checker) {
             for item in list.items {
                 setLocal(frame, x.c, item)
                 eval(frame, x.b)
+                if (flow == F_CONTINUE or flow == F_BREAK) and flowDepth > 0 {
+                    // Out of a loop further out: `break outer`.
+                    flowDepth -= 1
+                    return unitV()
+                }
                 if flow == F_CONTINUE {
                     flow = F_NONE
                 } else if flow == F_BREAK {
@@ -1607,6 +1618,11 @@ internal class Interp(internal ck: Checker) {
             while i <= last {
                 setLocal(frame, x.c, vInt(i, s.num))
                 eval(frame, x.d)
+                if (flow == F_CONTINUE or flow == F_BREAK) and flowDepth > 0 {
+                    // Out of a loop further out: `break outer`.
+                    flowDepth -= 1
+                    return unitV()
+                }
                 if flow == F_CONTINUE {
                     flow = F_NONE
                 } else if flow == F_BREAK {
@@ -1636,10 +1652,12 @@ internal class Interp(internal ck: Checker) {
         }
         if k == E_BREAK {
             flow = F_BREAK
+            flowDepth = if x.a > 0 then x.a else 0
             return unitV()
         }
         if k == E_CONTINUE {
             flow = F_CONTINUE
+            flowDepth = if x.a > 0 then x.a else 0
             return unitV()
         }
         if k == E_INTERP {

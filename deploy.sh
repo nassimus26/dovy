@@ -47,6 +47,16 @@ if [ -z "$latest" ]; then
     exit 1
 fi
 cp "$latest" "$stage/data/bench.json"
+# The Markdown of every page beside its HTML, the specification and the
+# agent skill, for language models and other tools (llms.txt lists them).
+for d in docs tutorials spec; do
+    mkdir -p "$stage/$d"
+    cp "$d"/*.md "$stage/$d/"
+done
+mkdir -p "$stage/docs/ai" "$stage/skills/dovy"
+cp docs/ai/*.md "$stage/docs/ai/"
+cp SPEC.md LICENSE-DOCS COMMERCIAL-LICENSE.md "$stage/"
+cp .claude/skills/dovy/SKILL.md "$stage/skills/dovy/"
 # The web server must be able to read every file: files kept private in
 # the checkout (mode 600) would be uploaded unreadable.
 chmod -R u=rwX,go=rX "$stage"

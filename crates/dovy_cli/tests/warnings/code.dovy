@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Warnings about code: long tuples, an `open class` that is a trait in
+// disguise, a type test that always holds, `dyn`, and tasks started in a
+// loop.
+
+open class Marker()
+
+open class Used()
+
+class Child() : Used()
+
+fun four(): (Int, Int, Int, Int) = (1, 2, 3, 4)
+
+fun always(x: Int): Bool = x is Int
+
+fun loose(d: dyn): dyn = d
+
+fun work(n: Int): Int = n * 2
+
+fun tasks() {
+    for i in 0..3 {
+        async { work(i) }
+    }
+}
+
+fun main() {
+    let u = Used()
+    let (a, b, c, d) = four()
+    print(a + b + c + d)
+    print(always(1))
+    let x: dyn = 3
+    print(loose(x))
+    tasks()
+}

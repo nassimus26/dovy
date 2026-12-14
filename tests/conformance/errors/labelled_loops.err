@@ -1,0 +1,29 @@
+error: a loop inside the loop `outer` cannot be labelled `outer` too
+ --> labelled_loops.dovy:8:9
+  |
+8 |         outer: for j in 0..<3 {
+  |         ^^^^^
+  |
+help: give it another label
+error: `break inner`: no loop around it is labelled `inner`
+  --> labelled_loops.dovy:11:15
+   |
+11 |         break inner
+   |               ^^^^^
+   |
+help: the loops around it are labelled `outer`
+error: `continue missing`: no loop around it is labelled `missing`
+  --> labelled_loops.dovy:14:18
+   |
+14 |         continue missing
+   |                  ^^^^^^^
+   |
+help: label the loop to leave: `missing: for x in xs { ... }`
+error: `break rows`: no loop around it is labelled `rows`
+  --> labelled_loops.dovy:19:23
+   |
+19 |                 break rows
+   |                       ^^^^
+   |
+help: label the loop to leave: `rows: for x in xs { ... }`
+error: could not compile `labelled_loops`: 4 errors

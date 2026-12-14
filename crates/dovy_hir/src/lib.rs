@@ -1193,6 +1193,8 @@ pub struct Body {
     pub discarded: Vec<ExprId>,
     /// `comptime { ... }` blocks, inner ones first (chapter 13.4).
     pub comptime: Vec<ExprId>,
+    /// The conditions of `comptime if`, which run at compile time too.
+    pub comptime_conds: Vec<ExprId>,
     /// Calls through `super`: they run the implementation named, never a
     /// subclass's replacement (chapter 5.4).
     pub direct: Vec<ExprId>,
@@ -1563,8 +1565,10 @@ pub enum ExprKind {
         body: ExprId,
     },
     Return(Option<ExprId>),
-    Break,
-    Continue,
+    /// `break` and `continue`: of the innermost loop with 0, of the loop
+    /// that many loops further out with a label (`break outer`).
+    Break(u32),
+    Continue(u32),
     Interp(Vec<InterpPart>),
     Error,
 }
@@ -1869,6 +1873,53 @@ pub fn project_bodies(
     out
 }
 
+/// The warnings of a project with its dependencies, as [`warnings`], in
+/// the files outside the standard library, as `warning FILE
+/// START..END: message` (`warnings.txt` of `dovy unit`).
+pub fn project_warnings(
+    files: &[Parse],
+    packages: &[&str],
+    file_scope: &[usize],
+    scopes: &[ProjectScope],
+    library: bool,
+) -> String {
+    use std::fmt::Write;
+    let mut all = files.to_vec();
+    all.push(dovy_syntax::parse(PRELUDE));
+    let mut pkgs = packages.to_vec();
+    pkgs.push("");
+    let layout = Layout { packages: &pkgs, file_scope, scopes, tests: None, library };
+    let warnings = checked_warnings(&all, &layout);
+    let shown = |file: usize| file < packages.len() && !packages[file].starts_with("std.") && packages[file] != "std";
+    let mut out = String::new();
+    for d in warnings.iter().filter(|d| shown(d.file)) {
+        let _ = writeln!(
+            out,
+            "warning {} {}..{}: {}",
+            d.file,
+            u32::from(d.range.start()),
+            u32::from(d.range.end()),
+            d.message
+        );
+    }
+    out
+}
+
+/// Every warning of checking `all` as `check_parses` does.
+fn checked_warnings(all: &[Parse], layout: &Layout<'_>) -> Vec<Diagnostic> {
+    let mut cx = collect::collect_with(all, layout, TyTable::default());
+    check::check_bodies(&mut cx);
+    check::remote_dispatch(&mut cx);
+    let mut diags = std::mem::take(&mut cx.diags);
+    after_bodies(&mut cx, &mut diags, !layout.library);
+    let unused = packages::unused_imports(&cx);
+    cx.hir.warnings.extend(unused);
+    if diags.is_empty() {
+        cx.hir.warnings.extend(annotations::deprecations(&cx.hir));
+    }
+    cx.hir.warnings
+}
+
 /// [`signatures`] of a project with its dependencies, laid out as
 /// [`check_view`] takes it: the package of each file, its project in
 /// `scopes`, and whether it is a library.
@@ -1955,6 +2006,31 @@ pub fn project_signatures(
 /// The problems the first pass records in the first of `files`, one per
 /// line as `start..end message`, in the order they are found. The compiler
 /// written in Dovy prints the same (`dovyc problems`).
+/// The problems the first pass finds in a whole project (generated code
+/// that cannot be written, repositories that do not fit the migrations'
+/// schema...), one per line, sorted: `file start..end message`.
+pub fn project_problems(
+    files: &[Parse],
+    packages: &[&str],
+    file_scope: &[usize],
+    scopes: &[ProjectScope],
+    library: bool,
+) -> String {
+    let mut all = files.to_vec();
+    all.push(dovy_syntax::parse(PRELUDE));
+    let mut pkgs = packages.to_vec();
+    pkgs.push("");
+    let layout = Layout { packages: &pkgs, file_scope, scopes, tests: None, library };
+    let cx = collect::collect_with(&all, &layout, TyTable::default());
+    let mut lines: Vec<(usize, u32, u32, &str)> = cx
+        .diags
+        .iter()
+        .map(|d| (d.file, u32::from(d.range.start()), u32::from(d.range.end()), d.message.as_str()))
+        .collect();
+    lines.sort();
+    lines.iter().map(|(f, a, b, m)| format!("{f} {a}..{b} {m}\n")).collect()
+}
+
 pub fn problems(files: &[Parse]) -> String {
     use std::fmt::Write;
     let mut all = files.to_vec();
@@ -1964,6 +2040,23 @@ pub fn problems(files: &[Parse]) -> String {
     let cx = collect::collect_with(&all, &layout, TyTable::default());
     let mut out = String::new();
     for d in cx.diags.iter().filter(|d| d.file == 0) {
+        let _ = writeln!(out, "{}..{} {}", u32::from(d.range.start()), u32::from(d.range.end()), d.message);
+    }
+    out
+}
+
+/// The warnings a check of the first of `files` gives, one per line as
+/// `start..end message`, in the order they are found (`dovy warnings`).
+/// The compiler written in Dovy prints the same (`dovyc
+/// warnings`).
+pub fn warnings(files: &[Parse]) -> String {
+    use std::fmt::Write;
+    let mut all = files.to_vec();
+    all.push(dovy_syntax::parse(PRELUDE));
+    let pkgs = vec![""; all.len()];
+    let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: true };
+    let mut out = String::new();
+    for d in checked_warnings(&all, &layout).iter().filter(|d| d.file == 0) {
         let _ = writeln!(out, "{}..{} {}", u32::from(d.range.start()), u32::from(d.range.end()), d.message);
     }
     out
@@ -1999,7 +2092,8 @@ fn build_facts_at_compile_time(cx: &collect::Cx, diags: &mut Vec<Diagnostic>) {
             continue;
         }
         let Some(body) = &def.body else { continue };
-        let blocks: Vec<TextRange> = body.comptime.iter().map(|e| body.expr(*e).span.range).collect();
+        let blocks: Vec<TextRange> =
+            body.comptime.iter().chain(&body.comptime_conds).map(|e| body.expr(*e).span.range).collect();
         for e in &body.exprs {
             if let ExprKind::Call { func, .. } = e.kind
                 && facts.contains(&func)
@@ -2011,7 +2105,7 @@ fn build_facts_at_compile_time(cx: &collect::Cx, diags: &mut Vec<Diagnostic>) {
                     file: e.span.file,
                     range: e.span.range,
                     message: format!("`{name}` describes the build, so it is known only at compile time"),
-                    help: Some("use it in a `const`, an annotation's argument such as `@Component(when = ...)`, or a `comptime` block".into()),
+                    help: Some("use it in a `const`, an annotation's argument such as `@Component(when = ...)`, a `comptime` block or the condition of a `comptime if`".into()),
                 });
             }
         }

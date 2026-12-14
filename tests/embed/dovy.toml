@@ -1,0 +1,4 @@
+# `embed` and `embedBytes` (chapter 13.4): files read when the program is
+# built. `main` is right; `wrong` gets each error on purpose.
+[package]
+name = "embed_checks"

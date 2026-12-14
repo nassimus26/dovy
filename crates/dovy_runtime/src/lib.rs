@@ -50,13 +50,29 @@ pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: e
     fiber::init();
     io::init();
     sys::fault_init(stack_overflow);
-    entry();
-    fiber::release_main_scope();
-    fiber::release_onces();
-    epoch::flush();
-    // Cycles still alive at the end are freed, so that the leak check sees
-    // only real leaks.
-    cycles::collect_if_linked();
+    // Where compiled code checks its stack, `main` and what the end of
+    // the program releases run on a stack laid out for the check, as deep
+    // as the system's own usually is.
+    extern "C" fn run(entry: *mut u8) {
+        // SAFETY: `entry` is the function `dovy_rt_main` was given.
+        let entry: extern "C" fn() = unsafe { core::mem::transmute(entry) };
+        entry();
+        fiber::release_main_scope();
+        fiber::release_onces();
+        epoch::flush();
+        // Cycles still alive at the end are freed, so that the leak check
+        // sees only real leaks.
+        cycles::collect_if_linked();
+    }
+    match fiber::stack_forever() {
+        // SAFETY: the stack is new, and no one else's.
+        stack if fiber::CHECKED && !stack.is_null() => unsafe {
+            let here = 0u8;
+            fiber::main_c_stack(&raw const here as usize);
+            ffi::on_stack(run, entry as *mut u8, stack.add(fiber::STACK_SIZE))
+        },
+        _ => run(entry as *mut u8),
+    }
     check_leaks();
     stats::report();
     EXIT_STATUS.load(Ordering::Relaxed) as c_int
@@ -2390,6 +2406,35 @@ fn stack_overflow(pc: usize, fp: usize) -> ! {
     trace::print_interrupted(pc, fp, &mut out);
     sys::write_stderr(&text[..len]);
     sys::exit_now(FAILURE_STATUS)
+}
+
+/// Compiled code found its stack nearly full at the start of a function
+/// (chapter 9.6), whose frame pointer is `fp`; `pc` is where that
+/// function called here.
+extern "C" fn stack_full(fp: usize, pc: usize) -> ! {
+    stack_overflow(pc.wrapping_sub(2), fp)
+}
+
+/// What a function calls when it finds its stack nearly full: it passes
+/// its frame pointer, and never gets an answer.
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+#[unsafe(no_mangle)]
+#[unsafe(naked)]
+pub unsafe extern "C" fn dovy_rt_stack_overflow(fp: usize) -> ! {
+    core::arch::naked_asm!("mov rsi, [rsp]", "jmp {full}", full = sym stack_full)
+}
+
+#[cfg(all(target_arch = "aarch64", not(windows)))]
+#[unsafe(no_mangle)]
+#[unsafe(naked)]
+pub unsafe extern "C" fn dovy_rt_stack_overflow(fp: usize) -> ! {
+    core::arch::naked_asm!("mov x1, x30", "b {full}", full = sym stack_full)
+}
+
+#[cfg(any(windows, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_stack_overflow(fp: usize) -> ! {
+    stack_overflow(0, fp)
 }
 
 /// A crash nothing handled on Windows, the exception `code` at `pc`: what

@@ -43,6 +43,11 @@ pub fn set_target(target: Option<String>) {
     *TARGET.lock().unwrap_or_else(|e| e.into_inner()) = target;
 }
 
+/// The features enabled, sorted.
+pub fn features() -> Vec<String> {
+    FEATURES.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// Whether the feature `name` is enabled.
 pub fn feature(name: &str) -> bool {
     FEATURES.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|f| f == name)
