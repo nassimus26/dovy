@@ -325,3 +325,133 @@ fn the_dovy_compiler_builds_the_objects_of_the_rust_compiler() {
         assert!(compare_object(&exe, dir.path(), &calls, Some(target), "dev", None), "c_calls on {target}");
     }
 }
+
+/// The runtime library `dovy build` writes beside its objects, for
+/// `dovyc build` to link with: the directory that holds it.
+fn runtime_dir(dir: &Path) -> PathBuf {
+    let project = dir.join("runtime");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("hello.dovy"), "fun main() {\n    print(\"hello\")\n}\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .arg("build")
+        .arg("hello.dovy")
+        .current_dir(&project)
+        .output()
+        .expect("runs dovy");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    project.join(".dovy-build")
+}
+
+/// What a conformance program printed, its status and its error output
+/// against the files beside it, as tests/conformance.rs compares them.
+fn behaves_as_specified(program: &Path, out: &std::process::Output) -> Result<(), String> {
+    let text = |b: &[u8]| String::from_utf8_lossy(b).replace("\r\n", "\n");
+    // The compiler's own warnings lead what `dovy run` wrote on the
+    // standard error; `dovyc build` does not write them yet.
+    let file = |ext: &str| {
+        std::fs::read_to_string(program.with_extension(ext)).map(|s| {
+            let s = s.replace("\r\n", "\n");
+            if !s.starts_with("warning: ") {
+                return s;
+            }
+            let at = s.find("\nfailure:").map_or(s.len(), |i| i + 1);
+            s[at..].to_string()
+        })
+    };
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    let code = out.status.code();
+    if let Ok(status) = file("status") {
+        let want: i32 = status.trim().parse().expect("a `.status` file holds a number");
+        if code != Some(want) || file("stderr").unwrap_or_default() != stderr {
+            return Err(format!("status {code:?}, expected {want}\n{stderr}"));
+        }
+    } else if let Ok(failure) = file("fail") {
+        if code != Some(70) || failure != stderr {
+            return Err(format!("status {code:?}, expected the failure\n{failure}--- got\n{stderr}"));
+        }
+        return Ok(());
+    } else if code != Some(0) {
+        return Err(format!("failed with {code:?}\n{stderr}"));
+    }
+    let want = file("out").unwrap_or_default();
+    if want != stdout {
+        return Err(format!("printed\n{stdout}--- expected\n{want}"));
+    }
+    Ok(())
+}
+
+/// `dovyc build` builds a program from its sources alone, as `dovy build`
+/// does: the driver loads it with the standard library, lowering and the
+/// passes make its MIR, the backend its object, and `cc` links it with the
+/// runtime. The programs it builds behave as the conformance suite says,
+/// in dev and release builds. A sample of the suite, on x86-64 Linux:
+/// `DOVY_SELFHOST_ALL=1` takes every program. Programs that import C
+/// headers are left out: this compiler does not write their bindings yet.
+#[test]
+fn the_dovy_compiler_builds_programs_that_run() {
+    if !(cfg!(target_os = "linux") && cfg!(target_arch = "x86_64")) {
+        eprintln!("selfhost build: SKIPPED, checked on x86-64 Linux");
+        return;
+    }
+    if dovy_codegen_llvm::find_clang().is_err() {
+        eprintln!("selfhost build: SKIPPED, clang is missing");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dovyc(dir.path());
+    let runtime = runtime_dir(dir.path());
+    let run = root().join("tests/conformance/run");
+    let all = std::env::var_os("DOVY_SELFHOST_ALL").is_some();
+    let programs: Vec<PathBuf> = sorted(run.clone(), None)
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "dovy"))
+        .filter(|p| !std::fs::read_to_string(p).unwrap_or_default().contains("import c "))
+        .collect();
+    let (mut built, mut failures) = (0, Vec::new());
+    for (i, program) in programs.iter().enumerate() {
+        if !all && i % 20 != 2 {
+            continue;
+        }
+        // One program in three is built for release.
+        let release = (if all { i } else { i / 20 }) % 3 == 1;
+        let name = program.file_name().unwrap().to_str().unwrap();
+        let output = dir.path().join(program.file_stem().unwrap());
+        let mut build = Command::new(&exe);
+        build.arg("build").arg(name).arg("-o").arg(&output).current_dir(&run);
+        build.arg("--std").arg(root().join("std")).arg("--prelude").arg(root().join("crates/dovy_hir/src"));
+        build.arg("--runtime").arg(&runtime);
+        if release {
+            build.arg("--release");
+        }
+        let b = build.output().expect("runs dovyc");
+        let errors = String::from_utf8_lossy(&b.stderr);
+        // The runtime with AWS-LC is written only by a build that needs it.
+        if errors.contains("no libdovy_runtime_crypto.a") {
+            continue;
+        }
+        if !b.status.success() {
+            failures.push(format!("{name}: dovyc build failed\n{errors}"));
+            continue;
+        }
+        let input = std::fs::read(program.with_extension("in")).ok();
+        let args = std::fs::read_to_string(program.with_extension("args")).unwrap_or_default();
+        let mut command = Command::new(&output);
+        command.args(args.lines()).current_dir(&run).env("DOVY_PROFILE", "dev");
+        command.stdin(if input.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() });
+        command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let mut child = command.spawn().expect("the program starts");
+        if let Some(bytes) = input {
+            use std::io::Write;
+            let mut stdin = child.stdin.take().unwrap();
+            std::thread::spawn(move || stdin.write_all(&bytes));
+        }
+        let out = child.wait_with_output().expect("the program runs");
+        built += 1;
+        if let Err(e) = behaves_as_specified(program, &out) {
+            failures.push(format!("{name} ({}): {e}", if release { "release" } else { "dev" }));
+        }
+        let _ = std::fs::remove_file(&output);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(built >= 10, "only {built} programs built");
+}
