@@ -856,7 +856,7 @@ fn each_target_locks_its_own_wheel() {
     assert!(lock.contains("win_amd64.whl\", sha256 = \""), "{lock}");
     assert!(lock.contains("{ target = \"macos-arm64\", file = \"fast-1.0-"), "{lock}");
     assert!(lock.contains("{ target = \"windows-x64\", file = \"helper-1.0-py3-none-any.whl\""), "{lock}");
-    // On Windows, windows-x64 is the host, whose packages are in the
+    // On x64 Windows, windows-x64 is the host, whose packages are in the
     // environment `run` uses, `<version>/Lib/site-packages`.
     let site = std::fs::read_dir(project.join("target/python"))
         .unwrap()
@@ -864,7 +864,7 @@ fn each_target_locks_its_own_wheel() {
         .map(|e| e.path())
         .find_map(|p| {
             let name = p.file_name().unwrap().to_string_lossy().to_string();
-            if cfg!(windows) {
+            if cfg!(all(windows, target_arch = "x86_64")) {
                 (!name.contains('-')).then(|| p.join("Lib/site-packages"))
             } else {
                 name.ends_with("-windows-x64").then(|| p.join("site"))

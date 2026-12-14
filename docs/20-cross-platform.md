@@ -94,7 +94,7 @@ true
 | Floats | IEEE 754, with the same rounding; printing gives the shortest text that reads back to the same number |
 | Text | UTF-8 everywhere; `byteCount` and `charCount()` mean the same thing on every system |
 | Time | The time-zone database is built into the program, so the same instant shows the same local time everywhere, whatever the system's database says |
-| Paths | `fs.join` uses the system's separator; `fs.readLines` accepts `\n` and `\r\n` |
+| Paths | `fs.join` uses the system's separator; `fs.readLines` accepts `\n` and `\r\n`; `os.tempDir()` is the place for temporary files on every system, where `/tmp` is Unix only |
 | Sockets | One API over epoll, kqueue and Winsock |
 | Threads and fibers | The same scheduler on every system; `DOVY_THREADS` works everywhere |
 | Dependencies | C libraries, Python wheels and the Python interpreter are resolved and locked per target |

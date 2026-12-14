@@ -607,7 +607,7 @@ fn dovy_test_measures_line_coverage() {
     assert!(t.status.success(), "{err}");
     assert!(err.contains("coverage: 50.0% of lines (4 of 8)"), "{err}");
     assert!(err.contains("src/main.dovy") && err.contains("not run: 6, 12-13, 17"), "{err}");
-    let lcov = std::fs::read_to_string(root.join("target/test/lcov.info")).unwrap();
+    let lcov = std::fs::read_to_string(root.join("target/test/lcov.info")).unwrap().replace('\\', "/");
     assert!(
         lcov.starts_with("SF:src/main.dovy\nDA:2,1\n") && lcov.contains("DA:6,0\n") && lcov.contains("LH:4\n"),
         "{lcov}"
@@ -1238,6 +1238,8 @@ fn the_database_packages_pass_their_tests() {
         .current_dir(&root)
         .env("NO_COLOR", "1")
         .env("DOVY_VERIFY_MIR", "0")
+        // Where the time goes, for a slow runner's log.
+        .env("DOVY_TEST_SLOWEST", "8")
         .output()
         .expect("dovy runs");
     let both = stdout(&out) + &stderr(&out);
@@ -1333,5 +1335,47 @@ fn modules_depend_only_on_what_they_declare() {
                 }
             }
         }
+    }
+}
+
+/// A linker that crashes, as GNU ld 2.42 has on large aarch64 programs,
+/// is not the end of the build: `dovy` links again, with lld when it is
+/// installed, and says so.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_crashing_linker_is_run_again() {
+    use std::os::unix::fs::PermissionsExt;
+    // Crashes the first time, then links as `cc`: killed by the signal
+    // itself, or as GCC's driver reports a crash of the `ld` it ran.
+    let crashes = [
+        "kill -SEGV $$",
+        "echo 'collect2: fatal error: ld terminated with signal 11 [Segmentation fault], core dumped' >&2; exit 1",
+    ];
+    for crash in crashes {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let script = root.join("crashing-cc");
+        let mark = root.join("crashed");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\nif [ ! -e '{0}' ]; then touch '{0}'; {crash}; fi\nexec cc \"$@\"\n", mark.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(root.join("main.dovy"), "fun main() {\n    print(\"linked\")\n}\n").unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(["run", "main.dovy"])
+            .current_dir(root)
+            .env("NO_COLOR", "1")
+            .env("DOVY_LINKER", &script)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{crash}: {}", stderr(&out));
+        assert_eq!(stdout(&out), "linked\n");
+        assert!(
+            stderr(&out).contains("warning: the linker crashed (signal 11); linking again"),
+            "{crash}: {}",
+            stderr(&out)
+        );
     }
 }

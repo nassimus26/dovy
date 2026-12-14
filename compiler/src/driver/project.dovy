@@ -80,7 +80,7 @@ internal fun isPackageName(name: String): Bool {
 // that describes a package, not only a workspace (`find_root`).
 internal fun findRoot(path: String): Result<String, String> {
     if not fs.exists(path) {
-        return Err("cannot open $path: No such file or directory (os error 2)")
+        return Err("cannot open $path: ${notFound(path)}")
     }
     let start = absolute(path)
     var at = start

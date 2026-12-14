@@ -692,7 +692,7 @@ fn select_target(triple: &str) -> Result<(), Failure> {
     targets::runtime(triple)?;
     toolchain::current()?;
     dovy_hir::foreign::set_long_is_32(triple.contains("windows"));
-    dovy_hir::facts::set_target(Some(triple.to_string()));
+    dovy_hir::facts::set_target(Some(targets::name_of(triple).to_string()));
     Ok(())
 }
 
@@ -1139,7 +1139,18 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     if args.timings {
         timings::enable();
     }
-    let single_out = if for_run { run_dir() } else { std::env::current_dir().map_err(|e| e.to_string())? };
+    // A single file builds beside its output: in the working directory,
+    // or where `-o` puts the executable, so that builds of one file to
+    // two places never share their objects.
+    let single_out = match &args.output {
+        _ if for_run => run_dir(),
+        Some(o) => {
+            let dir = o.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf);
+            let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+            dir.map_or(cwd.clone(), |d| cwd.join(d))
+        }
+        None => std::env::current_dir().map_err(|e| e.to_string())?,
+    };
     dovy_hir::foreign::set_vector_bytes(vector_bytes(targets::current(), args.cpu.as_deref()));
     let (mut unit, program) = frontend(args.path.as_deref(), &single_out)?;
     // A package without `src/main.dovy` is checked: it has nothing to

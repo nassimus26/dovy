@@ -252,6 +252,16 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
             eprintln!("  {line}");
         }
     }
+    // `DOVY_TEST_SLOWEST=n`: the n slowest tests, to see where the time
+    // of a run goes on a slow machine.
+    if let Some(n) = std::env::var("DOVY_TEST_SLOWEST").ok().and_then(|v| v.parse::<usize>().ok()) {
+        let mut by_time: Vec<_> = results.iter().collect();
+        by_time.sort_by_key(|r| std::cmp::Reverse(r.ms));
+        for r in by_time.into_iter().take(n) {
+            let t = &tests[r.k];
+            eprintln!("slow: {} ms  \"{}\" ({})", r.ms, t.name, unit.files[t.file].display);
+        }
+    }
     if (!failed.is_empty() || crashed) && !other.trim().is_empty() {
         eprintln!("\noutput of the tests:\n{other}");
     }
