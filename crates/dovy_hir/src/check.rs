@@ -4371,6 +4371,106 @@ impl<'a> BodyCk<'a> {
         self.trait_operator(trait_name, method, ty)
     }
 
+    /// `v.mul<f64>(2.0)` and `Mul<f64>.mul(v, 2.0)` (4.7): the receiver's
+    /// implementation of the operator trait whose right operand is `rhs`,
+    /// called by name.
+    fn operator_by_name(&mut self, kind: BinOp, recv: ExprId, rhs: Ty, args: &[ast::Arg], range: TextRange) -> ExprId {
+        let (trait_name, method) = operator_trait(kind).unwrap_or_default();
+        let [arg] = args else {
+            self.error(range, format!("`{method}` takes one argument, the right operand"));
+            return self.error_expr(range);
+        };
+        let Some(node) = arg.expr() else { return self.error_expr(range) };
+        let rt = self.ty(recv);
+        if rt == Ty::Error || rhs == Ty::Error {
+            return self.error_expr(range);
+        }
+        let choices = self.operator_choices(kind, rt);
+        if !choices.contains(&rhs) {
+            let (t, r) = (self.show(rt), self.show(rhs));
+            if choices.is_empty() {
+                self.error_help(
+                    range,
+                    format!("`{t}` has no implementation of `{trait_name}<{r}>` to call by name"),
+                    format!("write the operator: `x {} y`", operator_symbol(kind)),
+                );
+            } else {
+                let offered: Vec<String> =
+                    choices.iter().map(|c| format!("`{trait_name}<{}>`", self.show(*c))).collect();
+                self.error_help(
+                    range,
+                    format!("`{t}` does not implement `{trait_name}<{r}>`"),
+                    format!("`{t}` implements {}", offered.join(" and ")),
+                );
+            }
+            return self.error_expr(range);
+        }
+        let r = self.expr(&node, Expect::Ty(rhs));
+        self.operator_rhs = Some(rhs);
+        let found = self.operator_impl(kind, rt);
+        self.operator_rhs = None;
+        let Some((func, _, out, targs)) = found else { return self.error_expr(range) };
+        let call = ExprKind::Call { func, receiver: Some(recv), args: vec![(0, r)], defaults: Vec::new(), targs };
+        self.alloc(call, out, range)
+    }
+
+    /// `Mul<f64>.mul(v, 2.0)`: `base` is a prelude operator trait with its
+    /// right operand, and `name` its method.
+    fn trait_operator_call(
+        &mut self,
+        base: &SyntaxNode,
+        name: &str,
+        name_range: TextRange,
+        args: &[ast::Arg],
+        range: TextRange,
+    ) -> Option<ExprId> {
+        let inner = base.children().next()?;
+        if inner.kind() != PATH_EXPR {
+            return None;
+        }
+        let trait_name = inner.text().to_string();
+        if self.lookup_local(&trait_name).is_some() || self.member(&trait_name).is_some() {
+            return None;
+        }
+        if !matches!(self.cx.lookup(self.file, &trait_name), Some(Item::Trait(t)) if Some(Item::Trait(t)) == self.cx.prelude_item(&trait_name))
+        {
+            return None;
+        }
+        let ops = [
+            BinOp::Add,
+            BinOp::Sub,
+            BinOp::Mul,
+            BinOp::Div,
+            BinOp::Rem,
+            BinOp::Pow,
+            BinOp::BitAnd,
+            BinOp::BitOr,
+            BinOp::BitXor,
+            BinOp::Shl,
+            BinOp::Shr,
+            BinOp::MatMul,
+        ];
+        let (kind, method) =
+            ops.into_iter().find_map(|k| operator_trait(k).filter(|(t, _)| *t == trait_name).map(|(_, m)| (k, m)))?;
+        if method != name {
+            self.error(name_range, format!("`{trait_name}` has one method, `{method}`"));
+            return Some(self.error_expr(range));
+        }
+        let given = crate::collect::type_args(base).unwrap_or_default();
+        let [rhs] = given.as_slice() else {
+            self.error(base.text_range(), format!("name the right operand: `{trait_name}<Type>.{name}(x, y)`"));
+            return Some(self.error_expr(range));
+        };
+        let rhs = self.cx.resolve_targ(self.file, rhs, self.self_adt);
+        let Some((first, rest)) = args.split_first() else {
+            self.error(range, format!("`{trait_name}<...>.{name}` takes the left operand, then the right one"));
+            return Some(self.error_expr(range));
+        };
+        let Some(node) = first.expr() else { return Some(self.error_expr(range)) };
+        let recv = self.expr(&node, Expect::Infer);
+        Some(self.operator_by_name(kind, recv, rhs, rest, range))
+    }
+
     /// `2.0 * v`: an operator trait implemented for a built-in type in an
     /// `extend` block (4.9), picked by the right operand's type.
     fn builtin_operator(&mut self, kind: BinOp, l: ExprId, r: ExprId, range: TextRange) -> Option<ExprId> {
@@ -5989,6 +6089,11 @@ impl<'a> BodyCk<'a> {
             return self.text_from_c(args, range);
         }
         if base.kind() == GENERIC_EXPR
+            && let Some(e) = self.trait_operator_call(&base, &name, name_range, args, range)
+        {
+            return e;
+        }
+        if base.kind() == GENERIC_EXPR
             && let Some(inner) = base.children().next()
             && let Some(adt) = self.static_base(&inner)
         {
@@ -6099,13 +6204,28 @@ impl<'a> BodyCk<'a> {
             return self.error_expr(range);
         }
         if let Some(kind) = operator_of_method(&name)
+            && !self.operator_choices(kind, rt).is_empty()
+            && let Some((tys, _)) = self.explicit_targs.as_ref()
+            && tys.len() == 1
+        {
+            // `v.mul<f64>(2.0)`: the implementation for that right operand.
+            let rhs = tys[0];
+            self.explicit_targs = None;
+            return self.operator_by_name(kind, recv, rhs, args, range);
+        }
+        if let Some(kind) = operator_of_method(&name)
             && self.operator_choices(kind, rt).len() > 1
         {
             let sym = operator_symbol(kind);
+            let (trait_name, _) = operator_trait(kind).unwrap_or_default();
+            let first = self.operator_choices(kind, rt)[0];
+            let first = self.show(first);
             self.error_help(
                 name_range,
                 format!("`{name}` has several implementations here, one for each right operand"),
-                format!("write the operator, `x {sym} y`, whose right operand picks one"),
+                format!(
+                    "write the operator, `x {sym} y`, whose right operand picks one, or name it: `x.{name}<{first}>(y)` or `{trait_name}<{first}>.{name}(x, y)`"
+                ),
             );
             return self.error_expr(range);
         }
