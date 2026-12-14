@@ -12,7 +12,7 @@ import os
 // server, and are joined with `\`, as Rust's `Path` does there.
 internal const WINDOWS: Bool = Target.os() == "windows"
 
-const SEP: String = if WINDOWS then "\\" else "/"
+internal const SEP: String = if WINDOWS then "\\" else "/"
 
 // The directory `dovyc` runs in: `PWD`, which every shell sets.
 internal fun workingDir(): String = os.env("PWD") ?? "."

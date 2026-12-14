@@ -844,6 +844,18 @@ fn write_unit(path: &Path, out: &Path) -> Result<(), String> {
     if !features.is_empty() {
         layout.push_str(&format!("features {}\n", features.join(",")));
     }
+    // What `embed` and `embedBytes` read (13.4), by file and path.
+    let embeds = project::embeds(&unit);
+    let mut read: Vec<_> = embeds.iter().collect();
+    read.sort_by(|a, b| a.0.cmp(b.0));
+    for ((file, path), got) in read {
+        let shown = match got {
+            Ok(bytes) => format!("+{}", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+            Err(why) => format!("-{why}"),
+        };
+        layout.push_str(&format!("embed {file}\t{path}\t{shown}\n"));
+    }
+    dovy_hir::embed::set_embeds(embeds);
     // The migrations, which repositories are checked against (24.6).
     if !unit.migrations.is_empty() {
         let dir = out.join("migrations");
