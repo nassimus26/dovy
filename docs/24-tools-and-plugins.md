@@ -23,14 +23,16 @@ Older versions, and the notes of each release, are on the [releases page](https:
 
 Releases are pre-1.0 (0.x) and every channel below serves the same binaries, those attached to the [latest GitHub Release](https://github.com/nassimus26/dovy/releases/latest), and updates itself when a new release is published.
 
-| System | Command |
-|---|---|
-| macOS, Linux (Homebrew) | `brew install nassimus26/dovy/dovy` |
-| macOS, Linux (script) | `curl -fsSL https://dovy.cc/install.sh \| sh` |
-| Debian, Ubuntu | `apt`, from Dovy's signed repository, [below](#debian-and-ubuntu-apt) |
-| Fedora, RHEL | `dnf`, from Dovy's signed repository, [below](#fedora-and-rhel-dnf) |
-| Windows (Scoop) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` |
-| Windows (winget) | `winget install NassimMoualek.Dovy` |
+| Way | Supported systems | Command |
+|---|---|---|
+| Homebrew | macOS 13+ (Apple silicon, Intel), Linux (x86-64, Arm) | `brew install nassimus26/dovy/dovy` |
+| Install script | macOS, Linux | `curl -fsSL https://dovy.cc/install.sh \| sh` |
+| apt | Debian 12+, Ubuntu 22.04+ (x86-64, Arm) | `curl -fsSL https://dovy.cc/apt.sh \| sudo sh` then `sudo apt install dovy` |
+| dnf | Fedora 36+, RHEL 10+ (x86-64, Arm) | [below](#fedora-and-rhel-dnf) |
+| PowerShell script | Windows 10+ (x64, Arm64) | `irm https://dovy.cc/install.ps1 \| iex` |
+| Scoop | Windows 10+ (x64, Arm64) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` |
+| winget | Windows 10+ (x64, Arm64) | `winget install NassimMoualek.Dovy`, once Microsoft has accepted the package |
+| By hand | every system | the archives in the [table above](#downloads) |
 
 The Linux packages and binaries need glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10 and later. Alpine and other musl systems build `dovy` from source ([Getting started](01-getting-started.md)).
 
@@ -56,6 +58,13 @@ The script downloads the archive for your system and processor, checks it agains
 ### Debian and Ubuntu (apt)
 
 ```sh
+curl -fsSL https://dovy.cc/apt.sh | sudo sh
+sudo apt install dovy
+```
+
+[apt.sh](https://dovy.cc/apt.sh) adds the signing key (after checking its fingerprint) and the repository, then runs `apt-get update`; it installs nothing else. The same by hand:
+
+```sh
 sudo install -d -m 0755 /etc/apt/keyrings
 curl -fsSL https://nassimus26.github.io/dovy-packages/dovy.gpg | sudo tee /etc/apt/keyrings/dovy.gpg >/dev/null
 curl -fsSL https://nassimus26.github.io/dovy-packages/apt/dovy.sources | sudo tee /etc/apt/sources.list.d/dovy.sources >/dev/null
@@ -75,6 +84,14 @@ dnf asks once to import the signing key. Check its fingerprint before you accept
 
 ### Windows
 
+In PowerShell:
+
+```powershell
+irm https://dovy.cc/install.ps1 | iex
+```
+
+The script downloads the archive for your processor (x64 or Arm64), checks it against the release's `SHA256SUMS`, puts `dovy.exe` in `%USERPROFILE%\.dovy\bin` and adds that folder to your user `Path`. Run it again to update. `DOVY_VERSION=v0.1.1` installs a given release, `DOVY_INSTALL_DIR` another folder, and `DOVY_NO_MODIFY_PATH=1` leaves the `Path` alone.
+
 With [Scoop](https://scoop.sh):
 
 ```powershell
@@ -82,7 +99,7 @@ scoop bucket add dovy https://github.com/nassimus26/dovy-packages
 scoop install dovy
 ```
 
-With winget, once Microsoft's [winget-pkgs](https://github.com/microsoft/winget-pkgs) repository has accepted the package: `winget install NassimMoualek.Dovy`.
+`scoop update dovy` updates it. With winget, once Microsoft's [winget-pkgs](https://github.com/microsoft/winget-pkgs) repository has accepted the package: `winget install NassimMoualek.Dovy`.
 
 ### By hand
 

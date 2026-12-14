@@ -39,15 +39,18 @@ Because today a team has to choose which half of a good language it wants.
 
 ## Quick start
 
-Install `dovy` with a package manager, or with the install script on macOS and Linux:
+Install `dovy` for your system (pre-1.0 releases):
 
-```bash
-brew install nassimus26/dovy/dovy                  # macOS and Linux (Homebrew)
-curl -fsSL https://dovy.cc/install.sh | sh         # macOS and Linux, into ~/.dovy/bin
-scoop bucket add dovy https://github.com/nassimus26/dovy-packages; scoop install dovy   # Windows
-```
+| System | Command |
+|---|---|
+| macOS (Homebrew) | `brew install nassimus26/dovy/dovy` |
+| macOS, Linux (script) | `curl -fsSL https://dovy.cc/install.sh \| sh` |
+| Debian, Ubuntu (apt) | `curl -fsSL https://dovy.cc/apt.sh \| sudo sh` then `sudo apt install dovy` |
+| Fedora, RHEL (dnf) | `sudo curl -fsSLo /etc/yum.repos.d/dovy.repo https://nassimus26.github.io/dovy-packages/rpm/dovy.repo` then `sudo dnf install dovy` |
+| Windows (PowerShell) | `irm https://dovy.cc/install.ps1 \| iex` |
+| Windows (Scoop) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` |
 
-Debian and Ubuntu (`apt`), Fedora (`dnf`), winget and direct downloads are on the [download page](docs/24-tools-and-plugins.md#install-the-dovy-command). These are pre-1.0 releases (0.x); `dovy` carries the standard library and the runtime, and links programs with your platform's C toolchain. Then:
+Homebrew also works on Linux. Each way, its requirements and direct downloads are on the [download page](docs/24-tools-and-plugins.md#install-the-dovy-command). `dovy` carries the standard library and the runtime, and links programs with your platform's C toolchain. Then:
 
 ```bash
 dovy new hello && cd hello

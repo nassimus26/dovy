@@ -434,3 +434,13 @@ table.data thead th { color: var(--ink-2); font-weight: 600; }
 .news-page td, .news-page th { padding: 10px 6px; border-bottom: 1px solid var(--line); }
 @media (max-width: 800px) { .news-grid { grid-template-columns: 1fr; gap: 22px; } }
 @media (max-width: 440px) { .news-row button { width: 100%; } }
+
+/* Get started: install commands per system. */
+.install-tabs { margin: 4px 0 6px; }
+.install[hidden] { display: none; }
+.how { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 18px 0 8px; }
+.how strong { font-weight: 600; }
+.how span { color: var(--ink-2); font-size: .88rem; }
+.how-note { color: var(--ink-2); font-size: .9rem; margin: 12px 0 0; }
+#start .code-card.small pre { white-space: pre-wrap; overflow-wrap: anywhere; margin-right: 80px; padding-right: 8px; }
+@media (max-width: 560px) { #start .code-card.small pre { margin-right: 0; padding-top: 44px; } }
