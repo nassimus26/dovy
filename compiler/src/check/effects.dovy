@@ -1270,7 +1270,7 @@ internal class LockPass(internal ck: Checker) {
         f = 0
         while f < program.funcs.count {
             if marked(f, "NoSuspend") and anyPark[f] != null {
-                errors.add(BodyError(fileOf(f), nameStart(f), "`${program.funcs[f].name}` is `@NoSuspend`, but may park: ${parkPath(f, false)}"))
+                errors.add(BodyError(fileOf(f), nameStart(f), "`${program.funcs[f].name}` is `@NoSuspend`, but may park: ${parkPath(f, false)}", help = "move the call that parks out of it, or remove `@NoSuspend`"))
             }
             f += 1
         }
