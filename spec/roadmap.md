@@ -263,6 +263,24 @@ Each step ends with conformance tests that run in both build modes once the seco
 6. D2, the cluster module: sharding, transactions across ranges and nodes, range moves, distributed queries, backups consistent across nodes.
 7. Simulated cluster tests with faults, then the published benchmarks.
 
+## Ideas adopted from other languages
+
+From the survey of newer languages of 14 December 2026 ([docs/research/language-survey.md](../docs/research/language-survey.md), which ranks them and gives gain and cost). These rows are not weighted into the phases above; each names the phase it belongs to when it is scheduled.
+
+| | Item | From | Phase | Done |
+|---|---|---|---|---|
+| 🔄 | `min`, `max` and `clamp` on any `Ord`; `String.byteAt`; `String.editDistance` (bit-parallel up to 64 bytes); the Levenshtein benchmark in nine languages | Zig, Rust, Mk | 2 | 0% |
+| ⬜ | `@NoAlloc`, `@NoSuspend` and `@NoFail` on any function on every target, checked by the effects pass; `dovy check --effects NAME` | Mk, Nim, Koka | 9 | 0% |
+| ⬜ | Error return traces: an `Err` records the `?` sites it passed through in dev builds; printed by `main` and `dovy test` | Zig | 9 | 0% |
+| ⬜ | `@MustConsume` classes: every instance reaches a consuming method on every path | Austral, Swift, Blood | 9 | 0% |
+| ⬜ | `collections.Pool<T>` with generational `Handle<T>` | Vale, Blood, slotmap | 9 | 0% |
+| ⬜ | Wavefront (anti-diagonal) `Simd` kernels for dynamic programming in `std.text` and the numeric package; the two-row Wagner-Fischer loop recognised by the compiler | Mk, parasail | 2 | 0% |
+| ⬜ | SwissTable control groups for `Map`/`Set`; `Simd` search in `String` and `Bytes` (`indexOf`, `indexOfAny`, `split`) | Mk, hashbrown, Go | 2 | 0% |
+| ⬜ | `@Soa` lists of values: one array per field | Jai, Odin, Zig | 9 | 0% |
+| ⬜ | Fix classes `proven` and `compiles` in diagnostics; JSON diagnostics grouped by root cause | Mk | 4 | 0% |
+| ⬜ | Build speed: whole-build fingerprint, largest-first jobs, reused backend command lines; in-place patching of dev binaries | Mk, Zig | 3 | 0% |
+| ⬜ | Research: content-addressed functions in the build cache and the cluster; one-shot effect handlers on fibers | Unison, Koka, Blood | — | 0% |
+
 ## Main risks
 
 | # | Risk | Mitigation |
