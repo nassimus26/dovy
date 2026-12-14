@@ -1,0 +1,255 @@
+# Handoff: how this project is run, and where every lane stands
+
+This file is for the next Claude account or session that picks the project
+up. Read it together with [CLAUDE.md](CLAUDE.md). It sums up what earlier sessions
+knew from outside the repository: the owner's standing rules, the lanes that
+were running, what each one has left, and how the site and releases go out.
+State as of 2026-12-14.
+
+## The owner's standing rules
+
+These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every session.
+
+- **Never stop, never ask.** When a choice comes up, take the recommended
+  option, note it in the commit or the lane's notes, and keep working. If you
+  hit a usage limit, resume once it resets. If you can, schedule the resume.
+- **Merge to main yourself.** Do it as soon as the tests that cover the
+  change pass: fetch, merge `origin/main` into your branch (merge, never
+  rebase), test, then `git push origin HEAD:main`. Never force-push. See
+  [CLAUDE.md](CLAUDE.md). If a tool's permission check still blocks the
+  push, say so and keep working on the next thing.
+- **Commits** carry no Claude co-author line. Author:
+  `Nassim MOUALEK <12020542+nassimus26@users.noreply.github.com>`.
+- **Batch pushes.** The repository is on a free GitHub plan, so CI minutes
+  and runners are scarce: 20 concurrent jobs, 5 macOS, and runs queue for hours.
+- **Run the conformance suite in the session's container, not GitHub CI.**
+  Run the selfhost tests plus the conformance programs that the change
+  touches locally, then merge. Main runs the full CI, and it is fixed forward.
+- **After visible or significant progress, update the roadmap figures** in
+  `spec/roadmap.md` ("Implementation status"), `README.md` and
+  `site/index.html`, then redeploy dovy.cc (see below). The phase summaries
+  in the README table and on dovy.cc ("Where it stands") stay to 1 or 2
+  short sentences. Lanes change only the percentages there, and the detail
+  goes in the status rows of `spec/roadmap.md`.
+- **Add what the language is missing, without asking.** When something
+  should be in the language and isn't, extend the spec, implement it in both
+  compilers (Rust `crates/` and Dovy `compiler/`), and update the docs,
+  examples, tutorials and `docs/ai/dovy-essentials.md`.
+- **Production standard, without being told the obvious.** Anticipate what
+  the domain requires. For distributed systems that means rebalancing when
+  a node joins or is lost, failover, replication, upgrades, security,
+  observability and failure tests. Build it once in `std/cluster`, so that
+  Dovy-DB, Dovy-Cache and Dovy-Stream share it.
+- **At most 6 lanes at once** (the token cost). Each lane is one session on
+  its own branch, `claude/<topic>`.
+- **Priority:** Phase 3, the compiler written in Dovy, comes before
+  everything else. Phase 6 (cache and broker) waits for it.
+- Cartocrypt is a separate product and not part of this repository.
+
+## Where progress is recorded
+
+- `spec/roadmap.md`, "Implementation status": the source of truth. It has
+  one row per step, with a percentage and what is left. Overall on
+  2026-12-14: about 48% (55.0 of 114.2 units). Phase 3 is at about 86%.
+- `bench/results/HISTORY.md` and `bench/results/*.json|md` hold benchmark runs; see
+  `bench/README.md`.
+- `docs/ai/dovy-essentials.md`: the hand-written guide to the language for
+  models, plus "write this, not that" gotchas. `site/llms.txt`,
+  `site/llms-full.txt` and `.claude/skills/dovy/SKILL.md` are generated from
+  it with `DOVY_BLESS=1 cargo test -p dovy_cli --test tutorials the_site_pages`.
+
+## Lanes on 2026-12-14 and what each has left
+
+Phase 3 is split by compiler stage. Each stage of `compiler/` (Dovy) is checked
+against the Rust compiler by a selfhost test in `crates/dovy_cli/tests/selfhost*.rs`
+that compares their dumps.
+
+1. **Self-hosting and code generation** (`compiler/src/codegen`, `compiler/src/build.dovy`).
+   Done: `dovyc build` compiles itself to a fixed point (gen1 = gen2 = gen3,
+   in dev and release; 7.4 s for a dev build of the compiler by a
+   release-built dovyc, against 9 s for the Rust compiler cold, 3.3 s warm).
+   Dev builds on x86-64 Linux use the native generator only
+   (`native.dovy`, `x64.dovy`, `elfout.dovy`, `debugout.dovy`: DWARF +
+   `.eh_frame`, data, entry points, and trace tables as bytes) and run no
+   clang. Release builds write LLVM IR and run `clang`. The self-built compiler passes 365/365 dev
+   conformance programs. Build times are published in
+   `bench/results/2026-12-14-build-times-linux-x64.md`. Tests: `selfhost_llvm`
+   (the fixed point and gdb are checked at the end of
+   `the_dovy_compiler_builds_programs_that_run`). Manual checks: build with
+   `dovyc build PATH -o OUT` with `DOVY_STD`, `DOVY_PRELUDE` and
+   `DOVY_RUNTIME_DIR` set (that is a `.dovy-build` dir from `dovy build` of a
+   plain program and of a crypto one). `DOVY_TIMINGS=1` prints the steps.
+   Left: a build cache to beat the Rust compiler's warm builds (checking the
+   bodies takes 2.1 s of the 7.4, lowering 1.3 s, native code 1.1 s, all on
+   one thread); the whole suite in release builds, and the benchmark gates
+   on dovyc builds; native Arm64 and Windows; LLVM through its C API.
+   `dovyc build` still lacks type-check diagnostics: it stops with the names
+   of unported functions instead. It also lacks Python, profiles,
+   `--explain`, and Windows outside a VS prompt.
+2. **Type checking** (`compiler/src/check`, plus the language additions).
+   The checker is ported; `selfhost` compares `bodies`, `evaluated` and
+   problems. The language additions done on 2026-12-14 include labelled loops,
+   constant patterns, `a?[i]`, float math and `**`, format specs `${x:spec}`,
+   `x in c`, local functions, deferred `let`, and class patterns. Left: smaller
+   gaps such as `show()` naming the dynamic class, `Mul<f64>.mul(v, 2.0)` call
+   forms, and wrapping `mut fun`s. When the Rust MIR lowering changes, mirror it in
+   `compiler/src/lower` and check with `compiler/tools/lower_compare.py`.
+3. **MIR, then driver and tools** (`compiler/src/mir`, `compiler/src/lower`,
+   `compiler/src/driver`, `compiler/src/query`). MIR is complete: lowering is
+   identical across the whole repository. `dovyc fmt` is done (test
+   `selfhost_fmt`). Left for Phase 3 step 5: `dovyc test` (port
+   `crates/dovy_cli/src/test.rs` and `coverage.rs`), `dovy lsp`
+   (`crates/dovy_cli/src/lsp`, 4.1k lines), pip environments and pinned
+   interpreters, C dependencies from source, and queries after checking
+   (MIR and codegen per function). Also noticed: path dependencies are
+   locked with absolute paths, so a committed `dovy.lock` differs from one
+   machine to another.
+4. **CI and Windows** (this file's author). Done: CI is split. Pushes to lane
+   branches run only linux-x64; main and manual runs run all 12 jobs. A manual run
+   can take a `probe` input that runs one command on one runner (see
+   `.github/workflows/ci.yml`). `DOVY_RUNTIME_STATS=1` prints scheduler counters
+   when a program ends, including the places that take the scheduler's lock most.
+   Fixed with those counters: Windows Dovy-DB cluster tests went from 1,900 s to
+   about 155 s, because threads are now woken after the scheduler's lock is let
+   go and preemption polls no longer take the lock. Refused loopback connections
+   no longer take 2 s on Windows (`SIO_TCP_INITIAL_RTO`).
+   Left:
+   - 2 Dovy-DB tests still time out on windows-x64: membership ("a node that
+     joins … a lost node's ranges are copied") stalls after node 2 is closed,
+     and "a cluster grows from 3 nodes to 6" stalls after the joins. The next
+     step is a probe that logs the cluster's view each second (a script in
+     the CI lane's notes; it appends to `progress.txt` from inside the test).
+   - Check the macOS jobs: macos-x64 needs up to 300 min.
+   - A one-off leak report in `cluster_shard_moves` on one carrier in a
+     release build. It did not reproduce in 600 local runs.
+   - The cancellation check in `cancelled()` takes the scheduler's lock on
+     every call. It could read a per-worker "next due" without the lock.
+5. **Packaging and releases**: see "Releases and packages". Left: publish
+   v0.1.1 on the Mac, check that every channel serves it, submit winget.
+6. **Language survey** (branch `claude/project-thread-8lc4ay`). The report is
+   [docs/research/language-survey.md](docs/research/language-survey.md): Mk,
+   Blood, Zig, Mojo, Odin, Jai, Vale, Roc, Koka, Austral, Hylo, Pony, Nim and
+   others, why Mk/Blood/Zig beat C on the Levenshtein chart, and 15 ranked
+   proposals with gain and cost. The accepted ones are rows of
+   `spec/roadmap.md`, section "Ideas adopted from other languages". Being
+   built now (proposals 1 to 4): `min`/`max`/`clamp`, `String.byteAt`,
+   `String.editDistance` (bit-parallel), and `bench/general/levenshtein` in
+   nine languages. Next, in rank order: effect annotations on every target
+   (`@NoAlloc`, `@NoSuspend`, `dovy check --effects`), error return traces,
+   `@MustConsume` classes, `collections.Pool` with generational handles.
+
+## Deploying dovy.cc
+
+- Pushing to main runs the `deploy-site` workflow, which uploads `site/`,
+  `docs/`, `tutorials/`, `spec/` and the skill by FTP. Secrets
+  `OVH_FTP_USER`, `OVH_FTP_PASSWORD`. Never print or commit them.
+- The job often waits for hours behind CI on free runners. The fast path is
+  `./deploy.sh` on the owner's Mac: a fresh clone of main into a temporary
+  folder, `.deploy.env` copied from the Mac checkout, and the password in the
+  Keychain item `dovy-deploy`. It takes under a minute. Cloud sessions reach
+  the Mac through Remote Control.
+- Hazard: `deploy.sh` mirrors with deletion. The Mac working folder has site
+  work that isn't committed (`site/newsletter.php`, `site/videos/`, pages that
+  embed the video). A deploy from main deletes those from dovy.cc, so after
+  one, re-upload them add-only until they are committed.
+- Site pages under `site/docs/` are generated from `docs/` with
+  `DOVY_BLESS=1 cargo test -p dovy_cli --test tutorials`.
+
+## Releases and packages
+
+State on 2026-12-14 16:40 UTC: **v0.1.0** is the latest release (binaries,
+vsix, IntelliJ zip, no `.deb`/`.rpm`). **v0.1.1** is prepared but not
+published: main has version 0.1.1, the notes are in
+`/mnt/project-files/release-v0.1.1/notes.md` (project files), the IntelliJ zip
+was built on the Mac, and `gh release create` there is waiting for the owner
+to allow it. Until v0.1.1 exists, the apt and dnf repositories serve nothing
+(their Publish job skips: no release carries Linux packages); Homebrew, Scoop
+and the install scripts serve 0.1.0.
+
+### Every way to install, and where it lives
+
+| Way | Command | Source of truth |
+|---|---|---|
+| Homebrew (macOS, Linux) | `brew install nassimus26/dovy/dovy` | repo `nassimus26/homebrew-dovy`: `Formula/dovy.rb`, written by `scripts/render-formula.sh TAG SHA256SUMS` |
+| Install script (macOS, Linux) | `curl -fsSL https://dovy.cc/install.sh \| sh` | `site/install.sh` (to `~/.dovy/bin`, checks `SHA256SUMS`; `--version`, `--dir`, `--modify-path`) |
+| Install script (Windows) | `irm https://dovy.cc/install.ps1 \| iex` | `site/install.ps1` (to `%USERPROFILE%\.dovy\bin`, user `Path`; `DOVY_VERSION`, `DOVY_INSTALL_DIR`, `DOVY_NO_MODIFY_PATH`) |
+| apt (Debian 12+, Ubuntu 22.04+) | `curl -fsSL https://dovy.cc/apt.sh \| sudo sh` then `sudo apt install dovy` | `site/apt.sh` (checks the key fingerprint); repository built by `nassimus26/dovy-packages` |
+| dnf (Fedora 36+, RHEL 10+) | `/etc/yum.repos.d/dovy.repo` from `https://nassimus26.github.io/dovy-packages/rpm/dovy.repo` | `nassimus26/dovy-packages` |
+| Scoop (Windows) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` | `bucket/dovy.json` in dovy-packages |
+| winget (Windows) | `winget install NassimMoualek.Dovy` | manifests in dovy-packages `winget/`; **not yet submitted** to microsoft/winget-pkgs (needs a PR from the owner's account, then the optional `WINGET_TOKEN` secret automates updates with komac) |
+| By hand | archives on the release page | `.github/workflows/release.yml` |
+
+All docs that list these: README Quick start, `docs/01-getting-started.md`
+section 1, `docs/24-tools-and-plugins.md` "Install the dovy command",
+`tutorials/01-hello-dovy.md`, the home page Get started tabs
+(`site/index.html`, tab script in `site/common.js`), and
+`docs/ai/dovy-essentials.md` (which feeds llms.txt and the skill). Change them
+together and re-bless the site pages.
+
+### How a release flows
+
+1. Bump the version in the workspace `Cargo.toml`,
+   `crates/dovy_runtime/Cargo.toml` (it has its own `Cargo.lock`),
+   `editors/vscode/package.json` and `package-lock.json`,
+   `editors/intellij/gradle.properties`; `cargo update -w`; merge to main.
+2. On the Mac (cloud sessions cannot create releases: the API refuses):
+   `gh release create vX.Y.Z --repo nassimus26/dovy --target <main sha> --title "Dovy X.Y.Z" --notes-file NOTES --latest`.
+   Never mark it as a pre-release: `releases/latest` skips those, and so does
+   every channel.
+3. `release.yml` (on publish) builds `dovy-<target>.tar.gz|.zip` for six
+   targets, `dovy_X.Y.Z_{amd64,arm64}.deb` and `dovy-X.Y.Z-1.{x86_64,aarch64}.rpm`
+   (`tools/packaging/build-deb.sh`, `build-rpm.sh`; the .deb is installed and
+   run on the runner), `dovy.vsix`, then `SHA256SUMS`, then the `channels` job.
+4. IntelliJ: on the Mac, from a worktree of the tag,
+   `editors/release-intellij.sh vX.Y.Z`; if it lands after the checksums job,
+   regenerate `SHA256SUMS` over all assets and re-upload it.
+5. Channels: `channels` dispatches `dovy-release` to homebrew-dovy and
+   dovy-packages if the `PACKAGES_TOKEN` secret exists (a fine-grained token
+   with Actions: write on both; **not set yet**). Without it, both repos poll
+   hourly (`bump.yml` at :23, `publish.yml` at :41).
+   - homebrew-dovy `bump.yml`: renders the formula, installs it, runs
+     `brew test` and `brew audit --strict` on Linux, pushes, then `test.yml`
+     installs it on macOS arm64, macOS x64 and Linux.
+   - dovy-packages `publish.yml`: `scripts/fetch-packages.sh` (3 newest
+     releases with Linux packages, checked against `SHA256SUMS`),
+     `scripts/build-repos.sh` (apt `InRelease`/`Release.gpg` and signed rpms
+     plus `repomd.xml.asc`), `scripts/render-manifests.py` (Scoop and winget),
+     deploys GitHub Pages, then installs from the live repos on Ubuntu
+     22.04/24.04 (x64 and Arm, one via `apt.sh`), Debian 12 and Fedora.
+   - Re-run either by hand from its Actions tab with a tag (and `force`).
+
+### Package signing key
+
+"Nassim MOUALEK (Dovy package signing) <nmoualek@dovy.cc>", RSA 4096,
+never expires, fingerprint `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`
+(also hard-coded in `site/apt.sh` and the download page).
+
+- Private key: only on the owner's Mac, keyring `~/.dovy-signing/gnupg/` and
+  `~/.dovy-signing/dovy-packages-secret.asc` (mode 600), and in the
+  `GPG_PRIVATE_KEY` Actions secret of `nassimus26/dovy-packages`. Never copy
+  it anywhere else: no repo, no project file, no cloud container.
+- Public key and revocation certificate: `~/dovy-keys/` on the Mac; the
+  public key is also served at `https://nassimus26.github.io/dovy-packages/dovy.gpg`
+  and `dovy.asc`.
+- Replacing the key means every apt and dnf user must fetch the new public
+  key, and `site/apt.sh` and the docs must get the new fingerprint.
+
+### homebrew-core
+
+`dovy` is free in homebrew-core, but Homebrew's audit rejects repositories
+under 30 days old (eligible from 2027-01-05) and, for a self-submitted
+project, under 90 forks, 90 watchers or 225 stars. Revisit then.
+
+## Working tips that cost time to learn
+
+- The cloud container has 4 cores and 15 GB, no faster than a GitHub
+  runner. The whole conformance suite in debug takes hours. Build a release
+  `dovy`, compile each program once with `dovy build -o`, and run the binaries
+  in parallel.
+- The std is embedded in the `dovy` binary: rebuild `dovy` after changing `std/`.
+- Background jobs in the container can be killed when it restarts. Check that
+  each log ends with a result.
+- Windows-only failures: probe on the runner (`ci.yml` input `probe`) rather
+  than guess. Wine does not reproduce scheduler or socket timing.
+- Dovy gotchas found by lanes are collected in `docs/ai/dovy-essentials.md`.
+  Add new ones there.

@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `==` and `!=` between a `T?` and a `T` (7.4): the `T` is lifted, so
+// null is unequal to every value.
+
+fun find(xs: List<String>, i: Int): String? = if i < xs.count then xs[i] else null
+
+value P(x: Int)
+
+fun main() {
+    let a = find(["a", "b"], 0)
+    let b = find(["a", "b"], 5)
+    print(a == "a")
+    print("a" == a)
+    print(b == "a")
+    print(b != "a")
+    let n: Int? = 3
+    print(n == 3)
+    print(3 != n)
+    let p: P? = P(1)
+    print(p == P(1))
+    print(P(2) == p)
+    let none: P? = null
+    print(none == P(1))
+}

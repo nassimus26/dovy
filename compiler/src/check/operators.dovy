@@ -3,7 +3,8 @@
 // and `operator_choices` of check.rs).
 
 import types.{Type, TypeKind, Bind, ERROR, INT, BOOL}
-import hir.{MEMBER_METHOD}
+import hir.{MEMBER_METHOD, ITEM_TRAIT}
+import syntax.{Kind}
 
 // The implementation an operator reaches: the method, the type of the
 // right operand, the result, and the type arguments of the call.
@@ -42,6 +43,92 @@ internal fun operatorOfMethod(name: String): Int {
 }
 
 extend BodyCk {
+    // `v.mul<f64>(2.0)` and `Mul<f64>.mul(v, 2.0)` (4.7): the receiver's
+    // implementation of the operator trait whose right operand is `rhs`,
+    // called by name.
+    internal fun operatorByName(op: Int, recv: Int, rhs: Type, args: List<Int>, start: Int, end: Int): Int {
+        let traitName = self.operatorTrait(op) ?? ""
+        let method = operatorMethod(op)
+        if args.count != 1 {
+            error(start, "`$method` takes one argument, the right operand")
+            return errorExpr(start, end)
+        }
+        let node = tree.firstNode(args[0])
+        if node < 0 {
+            return errorExpr(start, end)
+        }
+        let rt = ty(recv)
+        if rt.kind == TypeKind.Error or rhs.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        let choices = self.operatorChoices(op, rt)
+        if not choices.contains(rhs) {
+            if choices.count == 0 {
+                error(start, "`${show(rt)}` has no implementation of `$traitName<${show(rhs)}>` to call by name")
+            } else {
+                error(start, "`${show(rt)}` does not implement `$traitName<${show(rhs)}>`")
+            }
+            return errorExpr(start, end)
+        }
+        let r = expr(node, want(rhs))
+        operatorRhs = rhs
+        let found = self.operatorImpl(op, rt)
+        operatorRhs = null
+        let o = found ?? return errorExpr(start, end)
+        return self.operatorCall(o, recv, r, start, end)
+    }
+
+    // `Mul<f64>.mul(v, 2.0)`: `base` is a prelude operator trait with its
+    // right operand, and `name` its method. -2 when it is not.
+    internal fun traitOperatorCall(base: Int, name: String, nameAt: Int, args: List<Int>, start: Int, end: Int): Int {
+        let inner = tree.firstNode(base)
+        if inner < 0 or tree.kinds[inner] != Kind.PATH_EXPR {
+            return -2
+        }
+        let traitName = tree.textOf(inner)
+        if lookupLocal(traitName) >= 0 or member(traitName) != null {
+            return -2
+        }
+        let found = ck.cx.lookup(file, traitName) ?? return -2
+        if found.kind != ITEM_TRAIT or found.id != self.preludeTrait(traitName) {
+            return -2
+        }
+        var op = 0
+        while op <= 11 and (self.operatorTrait(op) ?? "") != traitName {
+            op += 1
+        }
+        if op > 11 {
+            return -2
+        }
+        let method = operatorMethod(op)
+        if method != name {
+            error(nameAt, "`$traitName` has one method, `$method`")
+            return errorExpr(start, end)
+        }
+        let given = ck.cx.typeArgNodes(tree, base)
+        if given.count != 1 {
+            error(tree.starts[base], "name the right operand: `$traitName<Type>.$name(x, y)`")
+            return errorExpr(start, end)
+        }
+        let rhs = self.resolveTargBound(given[0])
+        if args.count == 0 {
+            error(start, "`$traitName<...>.$name` takes the left operand, then the right one")
+            return errorExpr(start, end)
+        }
+        let first = tree.firstNode(args[0])
+        if first < 0 {
+            return errorExpr(start, end)
+        }
+        let recv = expr(first, INFER)
+        var rest: List<Int> = []
+        var i = 1
+        while i < args.count {
+            rest.add(args[i])
+            i += 1
+        }
+        return self.operatorByName(op, recv, rhs, rest, start, end)
+    }
+
     // `2.0 * v`: an operator trait implemented for a built-in type on the
     // left (`extend f64 : Mul<V, V>`), whose right operand is another
     // type; -1 when none applies.
