@@ -310,7 +310,7 @@ impl BodyCk<'_> {
                         continue;
                     }
                     let first = binds.list[start..].to_vec();
-                    let mut b = Binds { list: Vec::new(), first: Some(first.clone()), rests: Vec::new() };
+                    let mut b = Binds { list: Vec::new(), first: Some(first.clone()), rests: binds.rests.clone() };
                     out.push(self.pattern(alt, ty, &mut b));
                     for (name, ..) in first.iter().filter(|(n, ..)| !b.list.iter().any(|(m, ..)| m == n)) {
                         self.error_help(
@@ -566,7 +566,19 @@ impl BodyCk<'_> {
         let mut whole = None;
         if let Some((Some((name, nrange)), _)) = &rest {
             if binds.first.is_some() {
-                self.not_yet(*nrange, "a `...rest` binding in an alternative of `|`");
+                // A later alternative of `|`: the rest is the first
+                // alternative's, cut from the same places of the list.
+                if let PatKind::Bind(r) = self.bind(name.clone(), ty, *nrange, binds) {
+                    match binds.rests.iter().find(|x| x.0 == r).copied() {
+                        Some((_, w, front, back)) if front == before.len() && back == after.len() => whole = Some(w),
+                        Some(_) => self.error_help(
+                            *nrange,
+                            format!("`...{name}` leaves out other elements here than in the first alternative"),
+                            "give each alternative as many elements before and after the `...`",
+                        ),
+                        None => self.error(*nrange, format!("`{name}` is not a `...` in the first alternative")),
+                    }
+                }
             } else if let PatKind::Bind(r) = self.bind(name.clone(), ty, *nrange, binds) {
                 let l = LocalId(self.body.locals.len() as u32);
                 self.body.locals.push(LocalDef {

@@ -32,6 +32,12 @@ fun heads(words: List<String>): String = match words {
     [a, ...rest] -> "$a then $rest"
 }
 
+// A `...rest` bound in each alternative of `|`.
+fun after(xs: List<String>): String = match xs {
+    ["a", ...rest] | ["b", ...rest] -> "after a or b: $rest"
+    _ -> "other"
+}
+
 fun main() {
     print(describe([]))
     print(describe([7]))
@@ -47,4 +53,7 @@ fun main() {
     print(heads(["a", "b", "c"]))
     print(heads(["a", "b"]))
     print(heads(["a"]))
+    print(after(["a", "x", "y"]))
+    print(after(["b"]))
+    print(after(["c", "d"]))
 }

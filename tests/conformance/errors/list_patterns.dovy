@@ -7,6 +7,13 @@ fun f(l: List<Int>): Int = match l {
     [a, b] -> a + b
 }
 
+fun g(xs: List<Int>): Int = match xs {
+    [0, ...rest] | [0, 1, ...rest] -> rest.count
+    [1, rest] | [2, ...rest] -> 0
+    _ -> 1
+}
+
 fun main() {
     print(f([1]))
+    print(g([1]))
 }

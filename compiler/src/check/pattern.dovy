@@ -436,6 +436,7 @@ extend BodyCk {
                     }
                     let b = Binds()
                     b.first = first
+                    b.rests = binds.rests
                     out.add(pattern(alt, t, b))
                     for name in first.names {
                         if not b.names.contains(name) {
@@ -956,7 +957,29 @@ extend BodyCk {
         if restName >= 0 {
             let at = tree.starts[restName]
             if binds.first != null {
-                notYet(at, "a `...rest` binding in an alternative of `|`")
+                // A later alternative of `|`: the rest is the first
+                // alternative's, cut from the same places of the list.
+                let name = tree.textOf(restName)
+                let r = bind(name, t, at, binds)
+                if r >= 0 {
+                    var k = 0
+                    var found = false
+                    while k + 3 < binds.rests.count {
+                        if binds.rests[k] == r {
+                            found = true
+                            if binds.rests[k + 2] == before.count and binds.rests[k + 3] == after.count {
+                                whole = binds.rests[k + 1]
+                            } else {
+                                error(at, "`...$name` leaves out other elements here than in the first alternative")
+                            }
+                            break
+                        }
+                        k += 4
+                    }
+                    if not found {
+                        error(at, "`$name` is not a `...` in the first alternative")
+                    }
+                }
             } else {
                 let r = bind(tree.textOf(restName), t, at, binds)
                 if r >= 0 {

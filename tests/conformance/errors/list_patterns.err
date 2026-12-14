@@ -5,4 +5,21 @@ error: `match` does not handle every case: `[_, _, _, ...]` is missing
   |                                  ^
   |
 help: add an arm for it, or end with `else -> ...`
-error: could not compile `list_patterns`: 1 error
+error: `...rest` leaves out other elements here than in the first alternative
+  --> list_patterns.dovy:11:30
+   |
+11 |     [0, ...rest] | [0, 1, ...rest] -> rest.count
+   |                              ^^^^
+   |
+help: give each alternative as many elements before and after the `...`
+error: `rest` is a `List<Int>` here and a `Int` in the first alternative
+  --> list_patterns.dovy:12:24
+   |
+12 |     [1, rest] | [2, ...rest] -> 0
+   |                        ^^^^
+error: `rest` is not a `...` in the first alternative
+  --> list_patterns.dovy:12:24
+   |
+12 |     [1, rest] | [2, ...rest] -> 0
+   |                        ^^^^
+error: could not compile `list_patterns`: 4 errors
