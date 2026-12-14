@@ -607,7 +607,7 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
     // fail, is translated again with the failure in hand, up to
     // `--retries` times; the units it uses go first.
     loop {
-        let spans = assemble(&out, &names, &units, &order, &translated)?;
+        let spans = assemble(&out, &files, &names, &units, &order, &translated)?;
         let check = std::process::Command::new(&dovy)
             .arg("check")
             .current_dir(&out)
@@ -908,8 +908,12 @@ fn measure(command: &[&std::ffi::OsStr]) -> Option<(f64, Option<u64>)> {
 /// Writes the project's files from the units' Dovy, in dependency order
 /// within each file and with imports first, and returns where each unit
 /// landed: the unit, its file under `src/`, and its first and last lines.
+/// Each part is preceded by its source map (16.8), `// FILE:FIRST-LAST`,
+/// FILE being the original's path from the project's directory, which the
+/// language server follows to show the original beside the translation.
 fn assemble(
     out: &Path,
+    sources: &[PathBuf],
     names: &[String],
     units: &[Unit],
     order: &[usize],
@@ -943,8 +947,9 @@ fn assemble(
             text.push_str(&imports.join("\n"));
             text.push('\n');
         }
+        let original = sources.get(f).map(|p| relative_path(out, p)).unwrap_or_else(|| name.clone());
         for (u, code) in parts {
-            text.push_str(&format!("\n// {name}:{}-{}\n", units[u].start, units[u].end));
+            text.push_str(&format!("\n// {original}:{}-{}\n", units[u].start, units[u].end));
             let first = text.lines().count() + 1;
             text.push_str(&code);
             text.push('\n');
@@ -954,6 +959,23 @@ fn assemble(
         std::fs::write(&dest, text).map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
     }
     Ok(spans)
+}
+
+/// `to` as a path from the directory `from`, with `/` between its parts
+/// (`../app/shop.py`); absolute when the two share no root.
+fn relative_path(from: &Path, to: &Path) -> String {
+    let (Ok(from), Ok(to)) = (std::fs::canonicalize(from), std::fs::canonicalize(to)) else {
+        return to.to_string_lossy().replace('\\', "/");
+    };
+    let a: Vec<_> = from.components().collect();
+    let b: Vec<_> = to.components().collect();
+    let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    if common == 0 {
+        return to.to_string_lossy().replace('\\', "/");
+    }
+    let mut parts: Vec<String> = vec!["..".to_string(); a.len() - common];
+    parts.extend(b[common..].iter().map(|c| c.as_os_str().to_string_lossy().into_owned()));
+    parts.join("/")
 }
 
 /// The errors of `dovy check`'s output, one block each.

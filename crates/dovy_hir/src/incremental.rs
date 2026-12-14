@@ -639,6 +639,8 @@ pub(crate) fn idents(source: &Source) -> Vec<u64> {
         | Source::ParentInit { node, .. }
         | Source::Lazy { node, .. }
         | Source::LazyGetter { node, .. }
+        | Source::Setter { node, .. }
+        | Source::LazyField { node, .. }
         | Source::Generated { node, .. } => vec![node],
         Source::Default { expr, .. } => vec![expr],
         Source::Script { node, stmts, .. } => std::iter::once(node).chain(stmts).collect(),
@@ -721,6 +723,8 @@ pub(crate) fn key(source: &Source, func: FuncId) -> u64 {
         Source::Lazy { file, node } => hash(&(5u8, *file, node.text().to_string())),
         Source::LazyGetter { file, node, init } => hash(&(6u8, *file, node.text().to_string(), init.0)),
         Source::FieldGetter { file, adt, index } => hash(&(2u8, *file, adt.0, *index, func.0)),
+        Source::Setter { file, node, guard } => hash(&(8u8, *file, node.text().to_string(), *guard)),
+        Source::LazyField { file, node, field } => hash(&(9u8, *file, node.text().to_string(), *field)),
         Source::Generated { file, node, at } => hash(&(3u8, *file, node.text().to_string(), u32::from(at.start()))),
         Source::Script { file, stmts, .. } => {
             // With where each statement is, after the first: declarations
@@ -742,9 +746,11 @@ pub(crate) fn extent(source: &Source, span: crate::Span) -> (usize, TextRange) {
         | Source::Ctor { file, node }
         | Source::Test { file, node } => (*file, node.text_range()),
         Source::Default { file, expr } => (*file, expr.text_range()),
-        Source::ParentInit { file, node } | Source::Lazy { file, node } | Source::LazyGetter { file, node, .. } => {
-            (*file, node.text_range())
-        }
+        Source::ParentInit { file, node }
+        | Source::Lazy { file, node }
+        | Source::LazyGetter { file, node, .. }
+        | Source::Setter { file, node, .. }
+        | Source::LazyField { file, node, .. } => (*file, node.text_range()),
         Source::FieldGetter { file, .. } => (*file, span.range),
         Source::Generated { file, at, .. } => (*file, *at),
         Source::Script { file, stmts, .. } => {
