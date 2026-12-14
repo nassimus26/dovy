@@ -31,8 +31,7 @@ extend FnLower {
         assign(last, Rvalue.Use(e))
         let st = site(start)
         loopUnsure = false
-        let none: List<Access> = []
-        let plan = if inclusive then none else self.affinePlan(v, start, end, loopBody0, false)
+        let plan = self.affinePlan(v, start, end, loopBody0, false, inclusive)
         if loopUnsure {
             unported("a `for` whose indices a test may prove in range")
         }
@@ -41,13 +40,14 @@ extend FnLower {
         } else {
             // The loop twice: without the index checks a test before it
             // proves, and as written for when the test does not hold.
-            let begun = self.affineBegin(plan, i, last)
+            let begun = self.affineBegin(plan, i, last, inclusive)
             let fast = newBlock()
             let slow = newBlock()
             let done = newBlock()
             termTo(Terminator.Branch(begun.ok, fast, slow), fast)
             let outer = proven
             proven = begun.proven
+            self.carryStart()
             rangeLoop(i, last, num, st, inclusive, loopBody0)
             proven = outer
             termTo(Terminator.Goto(done), slow)
@@ -79,8 +79,11 @@ extend FnLower {
         } else {
             termTo(Terminator.Goto(step), step)
         }
-        assign(i, Rvalue.Bin(BinOp.Add, num, Operand.Copy(i), intOp(1, m), st))
-        termTo(Terminator.Goto(cond), exit)
+        // Past the test above, `i < last` in an inclusive range, so the
+        // step cannot overflow (the loop's variable is a `let`).
+        assign(i, Rvalue.Bin(if inclusive then BinOp.AddWrap else BinOp.Add, num, Operand.Copy(i), intOp(1, m), st))
+        // And `i <= last` holds after it: the next turn needs no test.
+        termTo(Terminator.Goto(if inclusive then bodyB else cond), exit)
     }
 }
 

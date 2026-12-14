@@ -46,6 +46,8 @@ internal class Manifest(pub name: String) {
     pub var dependencies: List<Dep> = []
     pub var devDependencies: List<Dep> = []
     pub var libType: String? = null
+    // `[package] dovy = "0.1"`: the toolchain versions the project builds with.
+    pub var dovy: Req? = null
     pub var migrated: Bool = false
     pub var license: String? = null
     pub var injectProfile: String? = null
@@ -454,6 +456,14 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
                 else -> {}
             }
             m.registries.add((r.key, u))
+        }
+    }
+    let toolchain = memberOf(package, "dovy")
+    if toolchain != null {
+        let text = stringOf(toolchain) ?? return Err("[package] dovy is a version requirement of the toolchain, like \"0.1\"")
+        m.dovy = match parseReq(text) {
+            Ok(r) -> r
+            Err(e) -> return Err("[package] dovy: $e")
         }
     }
     let migrated = memberOf(package, "migrated")

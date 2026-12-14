@@ -285,6 +285,10 @@ fn migrating_python_translates_checks_and_compares() {
     assert!(written.contains("Run time") && written.contains("Peak memory"), "{written}");
     let main = std::fs::read_to_string(work.join("out/src/main.dovy")).unwrap();
     assert!(main.starts_with("// Translated by `dovy migrate` from shop.py"), "{main}");
+    // Each part's source map names the original from the project's directory (16.8).
+    let map = main.lines().find(|l| l.starts_with("// ") && l.contains("shop.py:")).unwrap();
+    let original = map[3..].rsplit_once(':').unwrap().0;
+    assert!(work.join("out").join(original).is_file(), "{map}");
     assert!(main.find("priceWithTax").unwrap() < main.find("fun total").unwrap(), "{main}");
     // A first answer that does not compile, one that computes something
     // else and ones that depart from the analyses of 16.3 (a value written
