@@ -839,6 +839,11 @@ fn write_unit(path: &Path, out: &Path) -> Result<(), String> {
     let write = |name: &str, text: &str| {
         std::fs::write(out.join(name), text).map_err(|e| format!("cannot write {}: {e}", out.join(name).display()))
     };
+    // The features enabled, which compile-time code reads (12.7).
+    let features = dovy_hir::facts::features();
+    if !features.is_empty() {
+        layout.push_str(&format!("features {}\n", features.join(",")));
+    }
     // The migrations, which repositories are checked against (24.6).
     if !unit.migrations.is_empty() {
         let dir = out.join("migrations");

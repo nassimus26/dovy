@@ -31,6 +31,9 @@ pub fun unitLayout(unit: BuildUnit): String {
         out.append("file $scope\t${f.package}\t${flag(isTestFile(unit, f))}\t${shownPath(f.path)}\t${flag(f.script)}\n")
         i += 1
     }
+    if unit.features.count > 0 {
+        out.append("features ${unit.features.join(",")}\n")
+    }
     for name in unit.migrationNames {
         out.append("migration $name\n")
     }

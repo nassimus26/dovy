@@ -44,6 +44,8 @@ pub class BuildUnit(pub name: String) {
     // and texts.
     pub var migrationNames: List<String> = []
     pub var migrationTexts: List<String> = []
+    // The features the build enables, sorted (chapter 12.7).
+    pub var features: List<String> = []
 }
 
 // A package name from a file or directory name: `hello-world` is
@@ -227,6 +229,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool): Result<BuildUnit, String
     unit.root = root
     unit.graph = graph
     loadMigrations(unit)?
+    unit.features = enabledFeatures(top.features, [], false)?
     let src = joinPath(root, "src")
     let libType = top.libType
     if libType != null {
@@ -314,4 +317,53 @@ fun loadMigrations(unit: BuildUnit): Result<Unit, String> {
         unit.migrationTexts.add(text)
     }
     return Ok(Unit)
+}
+
+// The features a build enables: `default` unless `noDefault`, then those
+// asked for, each with the features it lists in `[features]`,
+// transitively, sorted (`enabled` of facts.rs). A `dep/feature` entry
+// names a dependency's feature and adds nothing here.
+pub fun enabledFeatures(table: List<(String, List<String>)>, asked: List<String>, noDefault: Bool): Result<List<String>, String> {
+    var todo = asked
+    if not noDefault {
+        for entry in table {
+            if entry.0 == "default" {
+                for d in entry.1 {
+                    todo.add(d)
+                }
+                break
+            }
+        }
+    }
+    var out: List<String> = []
+    while todo.count > 0 {
+        let f = todo.removeLast() ?? break
+        if f.contains("/") or out.contains(f) {
+            continue
+        }
+        var found = false
+        for entry in table {
+            if entry.0 == f {
+                found = true
+                for x in entry.1 {
+                    todo.add(x)
+                }
+                break
+            }
+        }
+        if not found {
+            var known: List<String> = []
+            for entry in table {
+                if entry.0 != "default" {
+                    known.add(entry.0)
+                }
+            }
+            if known.count == 0 {
+                return Err("the feature `$f` is not declared: add it to [features] in dovy.toml")
+            }
+            return Err("the feature `$f` is not declared in [features]; the features are ${known.join(", ")}")
+        }
+        out.add(f)
+    }
+    return Ok(out.sorted())
 }
