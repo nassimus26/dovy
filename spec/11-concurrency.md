@@ -106,7 +106,7 @@ A `TaskScope` is closed like any `Closeable`; closing it cancels and awaits its 
 | It fails, or its fiber is cancelled | Cancelled, then awaited, before the failure goes on |
 | A task is cancelled with `task.cancel()` | That task alone fails with `cancelled` at its next cancellation point |
 
-The last holder of a task does the waiting: a task in a variable and in a list is awaited when the list goes. Awaiting a task twice gives its result twice. The end of a block holding a task is a cancellation point ([11.4](#114-cancellation-and-timeouts)).
+The last holder of a task does the waiting: a task in a variable and in a list is awaited when the list goes. Awaiting a task twice gives its result twice. The wait at a block's end is not a cancellation point of its own, so a cleanup that waits for its task while its fiber unwinds finishes; a cancellation that arrives during the wait is passed on to the tasks, and the block fails with it once they have stopped ([11.4](#114-cancellation-and-timeouts)).
 
 ### Loops
 
@@ -137,7 +137,7 @@ urls.parEach(limit = 8) { warm(it) }              // for the effect only
 
 A failure is a bug, not a value ([9.6](09-errors.md#96-bugs-fail-require-assert)). Among the tasks one call started:
 
-1. **The first failure wins.** It cancels the call's other tasks at once, wherever they are, and the owning fiber fails with it at its next cancellation point: its next `await`, wait or park, or the end of the block holding a task. The owner is not interrupted between two cancellation points, so its own code never sees a half-done statement.
+1. **The first failure wins.** It cancels the call's other tasks at once, wherever they are, and the owning fiber fails with it, once, at its next cancellation point: its next `await`, wait or park, or the end of the block holding a task. Like any failure it is raised once: code that handles it, such as `catchFailure { await task }`, has handled it. The owner is not interrupted between two cancellation points, so its own code never sees a half-done statement.
 2. **Awaiting a task that a sibling's failure cancelled** gives that sibling's failure, not `cancelled`: the cause is never hidden behind its effect.
 3. **Later failures are attached, never lost.** A second task that fails before its cancellation reaches it is added to the first failure's trace as `also failed in a sibling task: ...`. Java leaves unspecified which failure its `join()` reports, and Dart's `Future.wait` drops all but the first; Python groups them all in an `ExceptionGroup`, which every handler then has to unpack. Dovy raises the first and keeps the others with it.
 4. **Cancellations are not failures.** A task ending with `cancelled` because its owner, a timeout or `task.cancel()` stopped it is never reported and never cancels its siblings.
@@ -214,7 +214,7 @@ This takes the policies Java's `StructuredTaskScope` joiners (`allSuccessfulOrTh
 let page = timeout(2s) { fetch(url) } ?? cachedPage        // T?: null if the time ran out
 ```
 
-- Cancellation is cooperative. It takes effect at the next cancellation point: a park the fiber can leave (`sleep`, `await`, `waitUntil`, and the channel operations and `select`), the end of a block holding a task, its next time-slice yield, and `checkCancelled()`. A loop that runs long is therefore cancellable without changes.
+- Cancellation is cooperative. It takes effect at the next cancellation point: a park the fiber can leave (`sleep`, `await`, `waitUntil`, and the channel operations and `select`), its next time-slice yield, and `checkCancelled()`. The wait for a block's tasks at its end passes a cancellation on to them and fails once they have stopped. A loop that runs long is therefore cancellable without changes.
 - Waiting for a lock is not a cancellation point: the wait is short, and leaving it would add an exit to every locked method. A blocking system call is not one either: it runs to its end ([11.11](#1111-blocking-the-thread)).
 - Cancellation is sticky: once a fiber is cancelled, every later cancellation point unwinds too, until the `timeout`, the catch boundary or the scope that cancelled it has handled it. Code that catches a cancellation by mistake cannot swallow it.
 - Cancelling a scope or a call cancels every task in it, and their own tasks in turn, down the tree; it then waits for them all, so cancellation never leaves work running behind it. A `timeout` around a block that is waiting for its tasks cancels those tasks.

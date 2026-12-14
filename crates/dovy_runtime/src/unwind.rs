@@ -423,18 +423,18 @@ pub extern "C" fn dovy_rt_fiber_wait_value(fiber: usize) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_task_wait_value(task: *mut u8, fiber_at: usize) -> *mut u8 {
     if task.is_null() {
-        return crate::fiber::fiber_wait(0);
+        return crate::fiber::task_end_wait(0);
     }
     // A task something else also holds, such as a list it was added to,
     // is waited for when that lets go of it: only the last holder waits.
     // SAFETY: guaranteed by the caller; the count word is read atomically.
     let count = unsafe { core::sync::atomic::AtomicU64::from_ptr(task.cast::<u64>()).load(Ordering::Acquire) };
     if count & crate::STRONG > 1 {
-        return crate::fiber::fiber_wait(0);
+        return crate::fiber::task_end_wait(0);
     }
     // SAFETY: guaranteed by the caller.
     let f = unsafe { *task.add(fiber_at).cast::<usize>() };
-    crate::fiber::fiber_wait(f)
+    crate::fiber::task_end_wait(f)
 }
 
 /// `waitUntil`: a failure, or null.

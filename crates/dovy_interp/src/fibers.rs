@@ -45,6 +45,8 @@ pub(crate) enum Park {
     None,
     Sleep(u64),
     Wait(usize),
+    /// Waiting for a task at the end of the block holding it (11.3).
+    Join(usize),
     Condition(u64),
     /// Waiting for a lock, or a `lazy let`: not cancellable there.
     Lock,
@@ -286,6 +288,7 @@ impl Machine<'_> {
                 self.sched.fibers[target].waiter = None;
                 self.make_ready(f);
             }
+            Some(Park::Join(target)) => self.cancel_fiber(target, CANCELLED),
             Some(Park::Condition(obj)) => {
                 // Back to waiting for the lock: it fails once it holds it.
                 // A fiber that a change already moved to the lock's queue,
@@ -312,6 +315,8 @@ impl Machine<'_> {
             return Ok(None);
         }
         if reason == TASK_FAILED {
+            // Raised once, like any failure (chapter 11.3).
+            self.sched.fibers[self.sched.cur].cancel = 0;
             let f = self.sched.fibers[self.sched.cur].task_failure;
             if f != 0 {
                 self.retain(f)?;
@@ -439,6 +444,26 @@ impl Machine<'_> {
         Ok(())
     }
 
+    /// The wait for a task at the end of the block holding it: as in the
+    /// runtime's `task_end_wait`.
+    pub(crate) fn task_end_wait(&mut self, h: u64) -> Result<(), Raise> {
+        let me = self.sched.cur;
+        let before = self.sched.fibers[me].cancel;
+        if h != 0 {
+            let f = self.fiber_of(h)?;
+            if !self.sched.fibers[f].done {
+                self.sched.fibers[f].waiter = Some(me);
+                self.sched.fibers[me].parked = Some(Park::Join(f));
+                self.park()?;
+            }
+        }
+        let now = self.sched.fibers[me].cancel;
+        if now == TASK_FAILED || (now != 0 && before == 0) {
+            return self.fail_if_cancelled();
+        }
+        Ok(())
+    }
+
     pub(crate) fn fiber_join(&mut self, h: u64) -> Result<(), Raise> {
         if h == 0 {
             return Ok(());
@@ -527,11 +552,16 @@ impl Machine<'_> {
     /// failure of the current fiber's tasks if a sibling's failure
     /// cancelled this one.
     pub(crate) fn seen_by_owner(&mut self, f: u64) -> Result<u64, Raise> {
-        if f == 0 || self.load(f + 40, MTy::I64)? != SIBLING_FAILED {
+        if f == 0 {
             return Ok(f);
         }
-        let first = self.sched.fibers[self.sched.cur].task_failure;
-        if first == 0 {
+        let me = self.sched.cur;
+        let first = self.sched.fibers[me].task_failure;
+        let sibling = self.load(f + 40, MTy::I64)? == SIBLING_FAILED;
+        if first != 0 && (f == first || sibling) && self.sched.fibers[me].cancel == TASK_FAILED {
+            self.sched.fibers[me].cancel = 0;
+        }
+        if !sibling || first == 0 {
             return Ok(f);
         }
         self.retain(first)?;
