@@ -242,6 +242,33 @@ class Square(pub length: Int) : Shape(4) {
 }
 ```
 
+A `get` property is computed on each read; `set name(v) { }` makes it assignable. A `set` named like a `var` field guards it: it runs on every write, the constructor's included, and `field` is the storage. A `lazy let` field is computed the first time it is read:
+
+```kotlin dovy
+class Person(pub name: String, pub var age: Int) {
+    pub get decade: Int = age / 10
+    set decade(d) {
+        age = d * 10
+    }
+    set age(v) {
+        require(v in 0..150, "age out of range: $v")
+        field = v
+    }
+    pub lazy let greeting: String = "Hello, $name"
+}
+
+fun main() {
+    let p = Person("Ada", 36)
+    p.decade = 4
+    p.age += 1
+    print("${p.age} ${p.greeting}")
+}
+```
+
+```text
+41 Hello, Ada
+```
+
 ## Nullable types and errors
 
 `T?` may be `null`. `?.` reads through it and `??` gives a fallback. Errors are values of `Result<T, E>`, and `?` returns the error to the caller.
