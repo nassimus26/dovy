@@ -303,6 +303,11 @@ internal class A64 {
         three(0xAA000000, dst, a, b)
     }
 
+    // `dst = a | (b << n)`.
+    pub fun orrLsl(dst: Int, a: Int, b: Int, n: Int) {
+        emit(0xAA000000 | (b << 16) | (n << 10) | (a << 5) | dst)
+    }
+
     pub fun eor(dst: Int, a: Int, b: Int) {
         three(0xCA000000, dst, a, b)
     }
