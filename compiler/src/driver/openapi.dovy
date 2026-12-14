@@ -1,0 +1,1539 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `import openapi "api.yaml" as api` (chapters 18.8 and 24.5): an OpenAPI
+// 3.0 or 3.1 document, in JSON or YAML, read into a package of Dovy
+// declarations, which the import binds, with the same text as
+// crates/dovy_cli/src/openapi.rs writes:
+//
+// - each schema of `components.schemas` as a value (a class when it
+//   refers to itself), an enum, or a one-field value for other types,
+//   written as JSON reads and writes them;
+// - `Api`, an `@HttpClient` trait with one method per operation, so the
+//   package also has `ApiClient`, its generated client class;
+// - `ApiService`, a trait with the same operations as a server sees them,
+//   and `ApiController`, a `@Controller` serving the document's routes by
+//   calling an `ApiService`.
+
+import fs
+
+// ------------------------------------------------------------ the binding
+
+// `import openapi` (openapi.rs, `add_bindings`).
+internal fun addOpenApiBindings(unit: BuildUnit): Result<Unit, String> {
+    let wanted = wantedOf(unit, "openapi", "openapi")
+    if wanted.count == 0 {
+        return Ok(Unit)
+    }
+    let dir = joinPath(unit.outDir, "openapi")
+    match fs.createDir(dir, parents = true) {
+        Err(e) -> return Err("cannot create $dir: ${e.message}")
+        else -> {}
+    }
+    for w in wanted {
+        let package = bindingPackage("openapi", w.target)
+        let first = unit.files[w.first]
+        let root: String? = if unit.root == "" then null else unit.root
+        let path = oaFind(w.target, dirOf(first.path), root)
+        let text = match oaRead(path) {
+            Ok(doc) -> match oaGenerate(doc, w.target) {
+                Ok(t) -> t
+                Err(e) -> return Err("${shownOf(first)}: `import openapi \"${w.target}\"`: $e")
+            }
+            Err(e) -> return Err("${shownOf(first)}: `import openapi \"${w.target}\"`: $e")
+        }
+        addBinding(unit, w, dir, package, text, "<openapi \"${w.target}\">")
+    }
+    return Ok(Unit)
+}
+
+// The document: next to the importing file, else under the project.
+fun oaFind(target: String, at: String?, root: String?): String {
+    if isAbsolute(target) {
+        return target
+    }
+    var bases: List<String> = []
+    if at != null {
+        bases.add(at)
+    }
+    if root != null {
+        bases.add(root)
+    }
+    for b in bases {
+        let c = joinPath(b, target)
+        if fs.exists(c) {
+            return c
+        }
+    }
+    if bases.count > 0 {
+        return joinPath(bases[0], target)
+    }
+    return target
+}
+
+// The text of `path`, or what Rust's `read_to_string` says when it fails.
+fun oaRead(path: String): Result<String, String> {
+    if not fs.exists(path) {
+        return Err(notFound(path))
+    }
+    if fs.isDirectory(path) {
+        return Err(if WINDOWS then "Access is denied. (os error 5)" else "Is a directory (os error 21)")
+    }
+    return match fs.readText(path) {
+        Ok(t) -> Ok(t)
+        Err(e) -> Err(e.message)
+    }
+}
+
+// ------------------------------------------------------------- documents
+
+// A document's tree, with mappings in their written order.
+const OA_NULL: Int = 0
+const OA_BOOL: Int = 1
+const OA_NUM: Int = 2
+const OA_STR: Int = 3
+const OA_LIST: Int = 4
+const OA_MAP: Int = 5
+
+internal class OaNode(pub kind: Int) {
+    // A number's or a string's text; a Bool's is `true` or `false`.
+    pub var text: String = ""
+    pub var items: List<OaNode> = []
+    pub var keys: List<String> = []
+    pub var values: List<OaNode> = []
+
+    pub fun get(key: String): OaNode? {
+        if kind != OA_MAP {
+            return null
+        }
+        var i = 0
+        while i < keys.count {
+            if keys[i] == key {
+                return values[i]
+            }
+            i += 1
+        }
+        return null
+    }
+
+    pub fun str(key: String): String? {
+        let v = get(key) ?? return null
+        return if v.kind == OA_STR then v.text else null
+    }
+
+    pub fun truthy(key: String): Bool {
+        let v = get(key) ?? return false
+        return v.kind == OA_BOOL and v.text == "true"
+    }
+
+    // The number of entries of a mapping, or 0.
+    pub fun entryCount(): Int = if kind == OA_MAP then keys.count else 0
+
+    // The items of a sequence, or none.
+    pub fun list(): List<OaNode> = if kind == OA_LIST then items else []
+
+    // The same mapping without the entries named `key`.
+    pub fun without(key: String): OaNode {
+        let out = OaNode(OA_MAP)
+        var i = 0
+        while i < keys.count {
+            if keys[i] != key {
+                out.keys.add(keys[i])
+                out.values.add(values[i])
+            }
+            i += 1
+        }
+        return out
+    }
+}
+
+fun oaLeaf(kind: Int, text: String): OaNode {
+    let n = OaNode(kind)
+    n.text = text
+    return n
+}
+
+// Whether two trees are the same.
+internal fun oaEqual(a: OaNode, b: OaNode): Bool {
+    if a.kind != b.kind or a.text != b.text or a.items.count != b.items.count or a.keys.count != b.keys.count {
+        return false
+    }
+    var i = 0
+    while i < a.items.count {
+        if not oaEqual(a.items[i], b.items[i]) {
+            return false
+        }
+        i += 1
+    }
+    i = 0
+    while i < a.keys.count {
+        if a.keys[i] != b.keys[i] or not oaEqual(a.values[i], b.values[i]) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// Reads a JSON or YAML document.
+internal fun oaParseDocument(text: String): Result<OaNode, String> {
+    var t = text
+    while t.startsWith("\u{feff}") {
+        t = t.__slice(3, t.byteCount)
+    }
+    let first = t.trimStart()
+    if first.startsWith("{") or first.startsWith("[") {
+        let f = OaFlow(t)
+        let n = f.value()?
+        f.ws()
+        if f.i < t.byteCount {
+            return Err("unexpected text at line ${f.line()}")
+        }
+        return Ok(n)
+    }
+    return OaYaml(t).document()
+}
+
+fun oaScalar(text: String): OaNode {
+    if text == "" or text == "null" or text == "~" or text == "Null" or text == "NULL" {
+        return OaNode(OA_NULL)
+    }
+    if text == "true" or text == "True" or text == "TRUE" {
+        return oaLeaf(OA_BOOL, "true")
+    }
+    if text == "false" or text == "False" or text == "FALSE" {
+        return oaLeaf(OA_BOOL, "false")
+    }
+    if rustFloat(text) and not text.startsWith("+") and not text.endsWith(".") {
+        return oaLeaf(OA_NUM, text)
+    }
+    return oaLeaf(OA_STR, text)
+}
+
+// Whether Rust's `f64::from_str` reads `text`.
+internal fun rustFloat(text: String): Bool {
+    var i = 0
+    let n = text.byteCount
+    if n > 0 and (text.__byte(0) == 43 or text.__byte(0) == 45) {
+        i = 1
+    }
+    let rest = lowerAsciiText(text.__slice(i, n))
+    if rest == "inf" or rest == "infinity" or rest == "nan" {
+        return true
+    }
+    var digits = 0
+    while i < n and isAsciiDigit(text.__byte(i)) {
+        i += 1
+        digits += 1
+    }
+    if i < n and text.__byte(i) == 46 {
+        i += 1
+        while i < n and isAsciiDigit(text.__byte(i)) {
+            i += 1
+            digits += 1
+        }
+    }
+    if digits == 0 {
+        return false
+    }
+    if i < n and (text.__byte(i) == 101 or text.__byte(i) == 69) {
+        i += 1
+        if i < n and (text.__byte(i) == 43 or text.__byte(i) == 45) {
+            i += 1
+        }
+        var e = 0
+        while i < n and isAsciiDigit(text.__byte(i)) {
+            i += 1
+            e += 1
+        }
+        if e == 0 {
+            return false
+        }
+    }
+    return i == n
+}
+
+// The value of four hex digits, as Rust's `u32::from_str_radix` reads
+// them (a `+` may lead), or null.
+fun oaHex(h: String): Int? {
+    var i = 0
+    if h.byteCount > 1 and h.__byte(0) == 43 {
+        i = 1
+    }
+    var v = 0
+    while i < h.byteCount {
+        let b = h.__byte(i)
+        var d = -1
+        if isAsciiDigit(b) {
+            d = b - 48
+        } else if b >= 97 and b <= 102 {
+            d = b - 87
+        } else if b >= 65 and b <= 70 {
+            d = b - 55
+        }
+        if d < 0 {
+            return null
+        }
+        v = v * 16 + d
+        i += 1
+    }
+    return v
+}
+
+// JSON, and YAML's flow collections.
+internal class OaFlow(pub s: String) {
+    pub var i: Int = 0
+
+    pub fun at(k: Int): Int = if k >= 0 and k < s.byteCount then s.__byte(k) else -1
+
+    pub fun line(): Int {
+        var n = 1
+        var k = 0
+        let end = if i < s.byteCount then i else s.byteCount
+        while k < end {
+            if s.__byte(k) == 10 {
+                n += 1
+            }
+            k += 1
+        }
+        return n
+    }
+
+    pub fun ws() {
+        while i < s.byteCount {
+            let c = s.__byte(i)
+            if c == 32 or c == 9 or c == 10 or c == 13 {
+                i += 1
+            } else if c == 35 and (i == 0 or s.__byte(i - 1) == 32 or s.__byte(i - 1) == 9 or s.__byte(i - 1) == 10) {
+                while i < s.byteCount and s.__byte(i) != 10 {
+                    i += 1
+                }
+            } else {
+                break
+            }
+        }
+    }
+
+    pub fun value(): Result<OaNode, String> {
+        ws()
+        let c = at(i)
+        if c < 0 {
+            return Err("the document ends early")
+        }
+        if c == 123 {
+            i += 1
+            let out = OaNode(OA_MAP)
+            while true {
+                ws()
+                if at(i) == 125 {
+                    i += 1
+                    return Ok(out)
+                }
+                let k = value()?
+                var key = ""
+                if k.kind == OA_STR or k.kind == OA_NUM or k.kind == OA_BOOL {
+                    key = k.text
+                } else if k.kind == OA_NULL {
+                    key = "null"
+                } else {
+                    return Err("a key must be a string, at line ${line()}")
+                }
+                ws()
+                if at(i) != 58 {
+                    return Err("expected `:` at line ${line()}")
+                }
+                i += 1
+                let v = value()?
+                out.keys.add(key)
+                out.values.add(v)
+                ws()
+                let d = at(i)
+                if d == 44 {
+                    i += 1
+                } else if d != 125 {
+                    return Err("expected `,` or `}` at line ${line()}")
+                }
+            }
+            return Ok(out)
+        }
+        if c == 91 {
+            i += 1
+            let out = OaNode(OA_LIST)
+            while true {
+                ws()
+                if at(i) == 93 {
+                    i += 1
+                    return Ok(out)
+                }
+                out.items.add(value()?)
+                ws()
+                let d = at(i)
+                if d == 44 {
+                    i += 1
+                } else if d != 93 {
+                    return Err("expected `,` or `]` at line ${line()}")
+                }
+            }
+            return Ok(out)
+        }
+        if c == 34 {
+            return Ok(oaLeaf(OA_STR, double()?))
+        }
+        if c == 39 {
+            return Ok(oaLeaf(OA_STR, single()?))
+        }
+        let start = i
+        while i < s.byteCount {
+            let d = s.__byte(i)
+            if d == 44 or d == 93 or d == 125 or d == 10 {
+                break
+            }
+            if d == 58 {
+                let e = at(i + 1)
+                if e < 0 or e == 32 or e == 10 or e == 13 or e == 9 or e == 44 {
+                    break
+                }
+            }
+            i += 1
+        }
+        return Ok(oaScalar(s.__slice(start, i).trim()))
+    }
+
+    pub fun hex(): Result<Int, String> {
+        if i + 4 > s.byteCount {
+            return Err("a short `\\u` escape")
+        }
+        let h = s.__slice(i, i + 4)
+        i += 4
+        return match oaHex(h) {
+            null -> Err("a bad `\\u` escape")
+            v -> Ok(v)
+        }
+    }
+
+    pub fun double(): Result<String, String> {
+        i += 1
+        var out = StringBuilder()
+        var run = i
+        // Where Rust's bytes stop being UTF-8, after an escaped byte that
+        // starts a longer character.
+        var bad = -1
+        while i < s.byteCount {
+            let c = s.__byte(i)
+            i += 1
+            if c == 34 {
+                out.append(s.__slice(run, i - 1))
+                if bad >= 0 {
+                    return Err("invalid utf-8 sequence of 1 bytes from index $bad")
+                }
+                return Ok(out.build())
+            }
+            if c != 92 {
+                continue
+            }
+            out.append(s.__slice(run, i - 1))
+            let e = at(i)
+            if e < 0 {
+                return Err("the document ends in a string")
+            }
+            i += 1
+            if e == 110 {
+                out.append("\n")
+            } else if e == 116 {
+                out.append("\t")
+            } else if e == 114 {
+                out.append("\r")
+            } else if e == 98 {
+                out.appendChar(Char(8))
+            } else if e == 102 {
+                out.appendChar(Char(12))
+            } else if e == 48 {
+                out.appendChar(Char(0))
+            } else if e == 117 {
+                var u = hex()?
+                if u >= 0xd800 and u < 0xdc00 and at(i) == 92 and at(i + 1) == 117 {
+                    i += 2
+                    let lo = hex()?
+                    u = 0x10000 + (u - 0xd800) * 1024 + ((lo - 0xdc00) & 0x3ff)
+                }
+                let valid = u <= 0x10ffff and not (u >= 0xd800 and u < 0xe000)
+                out.appendChar(Char(if valid then u else 0xfffd))
+            } else if e < 0x80 {
+                out.append(s.__slice(i - 1, i))
+            } else {
+                // Rust takes the byte as a character of its own: the bytes
+                // after it are no longer UTF-8.
+                out.appendChar(Char(e))
+                if bad < 0 {
+                    bad = out.byteCount
+                }
+                // The rest of the character stays in the text, as Rust
+                // copies it byte by byte.
+            }
+            run = i
+        }
+        return Err("the document ends in a string")
+    }
+
+    pub fun single(): Result<String, String> {
+        i += 1
+        var out = StringBuilder()
+        var run = i
+        while i < s.byteCount {
+            let c = s.__byte(i)
+            i += 1
+            if c == 39 {
+                out.append(s.__slice(run, i - 1))
+                if at(i) == 39 {
+                    i += 1
+                    out.append("'")
+                    run = i
+                    continue
+                }
+                return Ok(out.build())
+            }
+        }
+        return Err("the document ends in a string")
+    }
+}
+
+// A line of block YAML: its indentation, its text without its comment,
+// and its index among the raw lines.
+value YLine(indent: Int, text: String, n: Int)
+
+value KeyRest(key: String, rest: String)
+
+fun stripComment(s: String): String {
+    var single = false
+    var double = false
+    var i = 0
+    while i < s.byteCount {
+        let b = s.__byte(i)
+        if b == 39 and not double {
+            single = not single
+        } else if b == 34 and not single and (i == 0 or s.__byte(i - 1) != 92) {
+            double = not double
+        } else if b == 35 and not single and not double and (i == 0 or s.__byte(i - 1) == 32 or s.__byte(i - 1) == 9) {
+            return s.__slice(0, i)
+        }
+        i += 1
+    }
+    return s
+}
+
+fun isDash(text: String): Bool = text == "-" or text.startsWith("- ")
+
+// Block YAML: mappings, sequences, scalars (plain, quoted, `|` and `>`)
+// and flow collections. Anchors, aliases and tags are not read.
+internal class OaYaml(text: String) {
+    pub var raw: List<String> = rustLines(text)
+    pub var lines: List<YLine> = yamlLines(rustLines(text))
+    pub var at: Int = 0
+
+    pub fun document(): Result<OaNode, String> {
+        if lines.count == 0 {
+            return Ok(OaNode(OA_NULL))
+        }
+        let n = block(lines[0].indent)?
+        if at < lines.count {
+            return Err("unexpected indentation at line ${lines[at].n + 1}")
+        }
+        return Ok(n)
+    }
+
+    pub fun block(indent: Int): Result<OaNode, String> {
+        let text = lines[at].text
+        if isDash(text) {
+            return sequence(indent)
+        }
+        if keyOf(text) != null {
+            return mapping(indent)
+        }
+        // A scalar or flow collection on lines of its own.
+        let n = lines[at].n
+        at += 1
+        return inline(text, n)
+    }
+
+    pub fun sequence(indent: Int): Result<OaNode, String> {
+        let out = OaNode(OA_LIST)
+        while at < lines.count {
+            let l = lines[at]
+            if l.indent != indent or not isDash(l.text) {
+                break
+            }
+            let rest = l.text.__slice(1, l.text.byteCount).trimStart()
+            if rest == "" {
+                at += 1
+                out.items.add(child(indent, false)?)
+            } else {
+                // The item's text continues as a block at its own column.
+                let col = indent + (l.text.byteCount - rest.byteCount)
+                lines[at] = YLine(col, rest, l.n)
+                out.items.add(block(col)?)
+            }
+        }
+        return Ok(out)
+    }
+
+    pub fun mapping(indent: Int): Result<OaNode, String> {
+        let out = OaNode(OA_MAP)
+        while at < lines.count {
+            let l = lines[at]
+            if l.indent != indent {
+                if l.indent > indent {
+                    return Err("unexpected indentation at line ${l.n + 1}")
+                }
+                break
+            }
+            let kr = keyOf(l.text) ?? return Err("expected `key: value` at line ${l.n + 1}")
+            at += 1
+            let rest = kr.rest.trim()
+            var value = OaNode(OA_NULL)
+            if rest == "" {
+                value = child(indent, true)?
+            } else if rest.startsWith("|") or rest.startsWith(">") {
+                value = literal(indent, rest, l.n)
+            } else if rest.startsWith("&") or rest.startsWith("*") or rest.startsWith("!") {
+                return Err("anchors, aliases and tags are not read, at line ${l.n + 1}")
+            } else {
+                value = inline(rest, l.n)?
+            }
+            if out.keys.contains(kr.key) {
+                return Err("the key `${kr.key}` is written twice, at line ${l.n + 1}")
+            }
+            out.keys.add(kr.key)
+            out.values.add(value)
+        }
+        return Ok(out)
+    }
+
+    // The value on the lines after a key or a `-`: deeper, or a sequence
+    // at the key's own indentation.
+    pub fun child(indent: Int, key: Bool): Result<OaNode, String> {
+        if at >= lines.count {
+            return Ok(OaNode(OA_NULL))
+        }
+        let l = lines[at]
+        if l.indent > indent or (key and l.indent == indent and isDash(l.text)) {
+            return block(l.indent)
+        }
+        return Ok(OaNode(OA_NULL))
+    }
+
+    // A scalar or flow collection that starts at line `n`, joined with
+    // the lines after while its brackets are open.
+    pub fun inline(first: String, n: Int): Result<OaNode, String> {
+        var text = first
+        if text.startsWith("[") or text.startsWith("{") {
+            while bracketsOpen(text) and at < lines.count {
+                text = "$text\n${lines[at].text}"
+                at += 1
+            }
+            return match OaFlow(text).value() {
+                Ok(v) -> Ok(v)
+                Err(e) -> Err("$e (in the value at line ${n + 1})")
+            }
+        }
+        if text.startsWith("\"") {
+            return Ok(oaLeaf(OA_STR, OaFlow(text).double()?))
+        }
+        if text.startsWith("'") {
+            return Ok(oaLeaf(OA_STR, OaFlow(text).single()?))
+        }
+        // A plain scalar may continue on deeper lines, folded with spaces.
+        let indent = raw[n].byteCount - raw[n].trimStart().byteCount
+        while at < lines.count {
+            let l = lines[at]
+            if l.indent <= indent or keyOf(l.text) != null or l.text.startsWith("- ") {
+                break
+            }
+            text = "$text ${l.text}"
+            at += 1
+        }
+        return Ok(oaScalar(text))
+    }
+
+    // `|` and `>` block scalars, read from the raw lines.
+    pub fun literal(indent: Int, head: String, n: Int): OaNode {
+        let folded = head.startsWith(">")
+        let keep = head.contains("+")
+        let strip = head.contains("-")
+        var body: List<String> = []
+        var col = -1
+        var last = n
+        var i = n + 1
+        while i < raw.count {
+            let l = raw[i]
+            let t = l.trimStart()
+            if t == "" {
+                body.add("")
+                i += 1
+                continue
+            }
+            let ind = l.byteCount - t.byteCount
+            if ind <= indent {
+                break
+            }
+            if col < 0 {
+                col = ind
+            }
+            let from = if col < ind then col else ind
+            body.add(if l.byteCount >= col then l.__slice(from, l.byteCount) else t)
+            last = i
+            i += 1
+        }
+        while at < lines.count and lines[at].n <= last {
+            at += 1
+        }
+        while body.count > 0 and body[body.count - 1] == "" {
+            let _ = body.removeLast()
+        }
+        var out = StringBuilder()
+        var k = 0
+        while k < body.count {
+            if k > 0 {
+                if folded {
+                    let l = body[k]
+                    out.append(if l == "" or body[k - 1] == "" or l.startsWith(" ") then "\n" else " ")
+                } else {
+                    out.append("\n")
+                }
+            }
+            out.append(body[k])
+            k += 1
+        }
+        if not strip or keep {
+            out.append("\n")
+        }
+        return oaLeaf(OA_STR, out.build())
+    }
+}
+
+fun yamlLines(raw: List<String>): List<YLine> {
+    var out: List<YLine> = []
+    var n = 0
+    while n < raw.count {
+        let body = stripComment(raw[n]).trimEnd()
+        let t = body.trimStart()
+        if not (t == "" or t == "---" or t.startsWith("%YAML") or t == "...") {
+            out.add(YLine(body.byteCount - t.byteCount, t, n))
+        }
+        n += 1
+    }
+    return out
+}
+
+fun bracketsOpen(t: String): Bool {
+    var open = 0
+    var close = 0
+    var i = 0
+    while i < t.byteCount {
+        let b = t.__byte(i)
+        if b == 91 or b == 123 {
+            open += 1
+        } else if b == 93 or b == 125 {
+            close += 1
+        }
+        i += 1
+    }
+    return open > close
+}
+
+// `key: rest` when `text` starts a mapping entry.
+fun keyOf(text: String): KeyRest? {
+    if text.startsWith("\"") or text.startsWith("'") {
+        let f = OaFlow(text)
+        let read = if text.startsWith("\"") then f.double() else f.single()
+        let key = read.ok() ?? return null
+        let after = text.__slice(f.i, text.byteCount).trimStart()
+        if not after.startsWith(":") {
+            return null
+        }
+        let rest = after.__slice(1, after.byteCount)
+        if not (rest == "" or rest.startsWith(" ")) {
+            return null
+        }
+        return KeyRest(key, rest)
+    }
+    if text.startsWith("[") or text.startsWith("{") or text.startsWith("- ") {
+        return null
+    }
+    var i = 0
+    while i < text.byteCount {
+        if text.__byte(i) == 58 {
+            let e = if i + 1 < text.byteCount then text.__byte(i + 1) else -1
+            if e < 0 or e == 32 or e == 9 {
+                return KeyRest(text.__slice(0, i).trimEnd(), text.__slice(i + 1, text.byteCount))
+            }
+        }
+        i += 1
+    }
+    return null
+}
+
+// ------------------------------------------------------ the generated package
+
+// The Dovy package for the OpenAPI document `doc`, read from `file`.
+internal fun oaGenerate(doc: String, file: String): Result<String, String> {
+    let root = oaParseDocument(doc)?
+    let version = root.str("openapi") ?? ""
+    if not version.startsWith("3.") {
+        let what = if root.get("swagger") != null then "Swagger 2.0 documents are not read" else "this is not an OpenAPI document"
+        return Err("$what; Dovy reads OpenAPI 3.0 and 3.1")
+    }
+    let g = OaGen(root)
+    g.declareComponents()
+    let ops = g.operations()
+    g.emitComponents()
+    var out = StringBuilder()
+    let info = root.get("info")
+    let title = if info != null then info.str("title") ?? "" else ""
+    let titled = if title == "" then "" else ", ${oneLine(title)}"
+    out.append("// Generated from the OpenAPI $version document \"$file\"$titled (chapter 18.8).\n// Edit the document, not this file.\n\n")
+    if ops.count > 0 {
+        out.append("import web\n")
+    }
+    if g.json {
+        out.append("import json\n")
+    }
+    out.append("\n")
+    for t in g.decls {
+        out.append(t)
+        out.append("\n")
+    }
+    if ops.count == 0 {
+        return Ok(out.build())
+    }
+    var client = StringBuilder()
+    client.append("// The document's operations, as a client calls them: `ApiClient(base)` implements it.\n@HttpClient\npub trait Api {\n")
+    var service = StringBuilder()
+    service.append("// The document's operations, as a server answers them: serve an implementation with `ApiController(it).router()`.\npub trait ApiService {\n")
+    var controller = StringBuilder()
+    controller.append("// Serves the document's routes by calling `service`.\n@Controller\npub shared class ApiController<S: ApiService>(service: S) {\n")
+    var i = 0
+    while i < ops.count {
+        let op = ops[i]
+        if i > 0 {
+            client.append("\n")
+            service.append("\n")
+            controller.append("\n")
+        }
+        var docText = StringBuilder()
+        for l in op.doc {
+            docText.append("    // $l\n")
+        }
+        let d = docText.build()
+        var clientParams: List<String> = []
+        var plainParams: List<String> = []
+        var servedParams: List<String> = []
+        var names: List<String> = []
+        for p in op.params {
+            let c = p.client()
+            if c != null {
+                clientParams.add(c)
+            }
+            plainParams.add(p.decl())
+            servedParams.add(p.served())
+            names.add(p.name)
+        }
+        client.append("$d    @${op.verb}(\"${op.path}\")\n    fun ${op.name}(${clientParams.join(", ")}): ${op.clientRet}\n")
+        service.append("$d    fun ${op.name}(${plainParams.join(", ")}): ${op.serverRet}\n")
+        controller.append("    @${op.verb}(\"${op.path}\")\n    fun ${op.name}(${servedParams.join(", ")}): ${op.serverRet} = service.${op.name}(${names.join(", ")})\n")
+        i += 1
+    }
+    client.append("}\n")
+    service.append("}\n")
+    controller.append("}\n")
+    out.append(client.build())
+    out.append("\n")
+    out.append(service.build())
+    out.append("\n")
+    out.append(controller.build())
+    return Ok(out.build())
+}
+
+fun isSpaceByte(b: Int): Bool = b == 32 or (b >= 9 and b <= 13)
+
+// The words of `s`, joined by one space.
+fun oneLine(s: String): String {
+    var words: List<String> = []
+    var i = 0
+    while i < s.byteCount {
+        while i < s.byteCount and isSpaceByte(s.__byte(i)) {
+            i += 1
+        }
+        let start = i
+        while i < s.byteCount and not isSpaceByte(s.__byte(i)) {
+            i += 1
+        }
+        if i > start {
+            words.add(s.__slice(start, i))
+        }
+    }
+    return words.join(" ")
+}
+
+fun docLines(n: OaNode): List<String> {
+    var out: List<String> = []
+    for key in ["summary", "description"] {
+        let t = n.str(key)
+        if t != null {
+            for line in rustLines(t) {
+                let l = line.trimEnd()
+                let skip = l == "" and (out.count == 0 or out[out.count - 1] == "")
+                if not skip {
+                    out.add(l)
+                }
+            }
+        }
+        if out.count > 0 {
+            break
+        }
+    }
+    while out.count > 0 and out[out.count - 1] == "" {
+        let _ = out.removeLast()
+    }
+    return out
+}
+
+// Where a parameter goes.
+const AT_PATH: Int = 0
+const AT_QUERY: Int = 1
+const AT_HEADER: Int = 2
+const AT_BODY: Int = 3
+
+internal value OaParam(name: String, original: String, ty: String, at: Int, optional: Bool) {
+    pub fun decl(): String {
+        if optional {
+            return "$name: ${trimQuestions(ty)}? = null"
+        }
+        return "$name: $ty"
+    }
+
+    pub fun named(ann: String): String = if original == name then "@$ann " else "@$ann(\"$original\") "
+
+    pub fun client(): String? {
+        if at == AT_PATH {
+            return decl()
+        }
+        if at == AT_QUERY {
+            return "${named("Query")}${decl()}"
+        }
+        if at == AT_BODY {
+            return "@Body ${decl()}"
+        }
+        // Generated clients send no headers of their own; the client's
+        // `headers` carry them.
+        return null
+    }
+
+    pub fun served(): String {
+        if at == AT_PATH {
+            return decl()
+        }
+        if at == AT_QUERY {
+            return "${named("Query")}${decl()}"
+        }
+        if at == AT_HEADER {
+            return "@RequestHeader(\"$original\") ${decl()}"
+        }
+        return "@Body ${decl()}"
+    }
+}
+
+fun trimQuestions(t: String): String {
+    var end = t.byteCount
+    while end > 0 and t.__byte(end - 1) == 63 {
+        end -= 1
+    }
+    return t.__slice(0, end)
+}
+
+internal value OaOp(verb: String, path: String, name: String, doc: List<String>, params: List<OaParam>, clientRet: String, serverRet: String)
+
+value OaPending(name: String, schema: OaNode)
+
+value OaReturns(client: String, server: String)
+
+const SCHEMAS: String = "#/components/schemas/"
+
+// The component a `$ref` names, or null.
+fun schemaRef(r: String): String? = if r.startsWith(SCHEMAS) then r.__slice(SCHEMAS.byteCount, r.byteCount) else null
+
+fun sameOpt(a: String?, b: String?): Bool {
+    if a == null or b == null {
+        return a == null and b == null
+    }
+    return a == b
+}
+
+internal class OaGen(pub root: OaNode) {
+    // Component schema name -> Dovy type name.
+    pub var names: Map<String, String> = [:]
+    pub var taken: Map<String, Bool> = [
+        "Api": true, "ApiClient": true, "ApiService": true, "ApiController": true,
+        // Prelude types that a component must not hide.
+        "String": true, "Int": true, "Bool": true, "List": true, "Map": true, "Set": true, "Result": true,
+        "Option": true, "Error": true, "Bytes": true, "Duration": true, "Unit": true,
+    ]
+    // Components and inline objects still to write.
+    pub var pending: List<OaPending> = []
+    pub var decls: List<String> = []
+    pub var json: Bool = false
+
+    pub fun schemas(): OaNode {
+        let c = root.get("components") ?? return OaNode(OA_MAP)
+        let s = c.get("schemas") ?? return OaNode(OA_MAP)
+        return if s.kind == OA_MAP then s else OaNode(OA_MAP)
+    }
+
+    pub fun fresh(wanted: String): String {
+        let base = oaTypeName(wanted)
+        var name = base
+        var n = 2
+        while taken.containsKey(name) {
+            name = "$base$n"
+            n += 1
+        }
+        taken[name] = true
+        return name
+    }
+
+    pub fun declareComponents() {
+        for k in schemas().keys {
+            let name = fresh(k)
+            names[k] = name
+        }
+    }
+
+    pub fun resolve(start: OaNode): OaNode {
+        var n = start
+        var round = 0
+        while round < 16 {
+            let r = n.str("\$ref") ?? return n
+            if not r.startsWith("#/") {
+                return n
+            }
+            var at = root
+            for raw in r.__slice(2, r.byteCount).split("/") {
+                let part = raw.replace("~1", "/").replace("~0", "~")
+                at = at.get(part) ?? return n
+            }
+            n = at
+            round += 1
+        }
+        return n
+    }
+
+    pub fun jsonValue(): String {
+        json = true
+        return "json.JsonValue"
+    }
+
+    // The Dovy type of schema `s`; `hint` names an inline object.
+    pub fun ty(s: OaNode, hint: String): String {
+        let r = s.str("\$ref")
+        if r != null {
+            let k = schemaRef(r)
+            if k != null {
+                let name = names[k]
+                if name != null {
+                    return name
+                }
+            }
+            let target = resolve(s)
+            if not (target === s) {
+                return ty(target, hint)
+            }
+            return jsonValue()
+        }
+        if s.truthy("nullable") {
+            return nullable(ty(s.without("nullable"), hint))
+        }
+        let types = s.get("type")
+        if types != null and types.kind == OA_LIST {
+            var rest: List<OaNode> = []
+            for t in types.items {
+                if not (t.kind == OA_STR and t.text == "null") {
+                    rest.add(t)
+                }
+            }
+            let hadNull = rest.count < types.items.count
+            if rest.count == 1 {
+                let copy = OaNode(OA_MAP)
+                var i = 0
+                while i < s.keys.count {
+                    copy.keys.add(s.keys[i])
+                    copy.values.add(if s.keys[i] == "type" then rest[0] else s.values[i])
+                    i += 1
+                }
+                let t = ty(copy, hint)
+                return if hadNull then nullable(t) else t
+            }
+            return jsonValue()
+        }
+        for key in ["anyOf", "oneOf"] {
+            let choices = s.get(key)
+            if choices != null and choices.kind == OA_LIST {
+                var rest: List<OaNode> = []
+                for c in choices.items {
+                    if (c.str("type") ?? "") != "null" or c.str("type") == null {
+                        rest.add(c)
+                    }
+                }
+                if rest.count == 1 {
+                    let t = ty(rest[0], hint)
+                    return if rest.count < choices.items.count then nullable(t) else t
+                }
+                return jsonValue()
+            }
+        }
+        let all = s.get("allOf")
+        if all != null and all.kind == OA_LIST {
+            if all.items.count == 1 {
+                return ty(all.items[0], hint)
+            }
+            return jsonValue()
+        }
+        let kind = s.str("type")
+        if kind == null or kind == "object" {
+            let props = s.get("properties")
+            if props != null and props.entryCount() > 0 {
+                let name = fresh(hint)
+                pending.add(OaPending(name, s))
+                return name
+            }
+            let extra = s.get("additionalProperties")
+            if extra != null and extra.kind == OA_MAP and extra.keys.count > 0 {
+                let v = ty(extra, "${hint}Value")
+                return "Map<String, $v>"
+            }
+            return jsonValue()
+        }
+        return match kind {
+            "string" -> "String"
+            "integer" -> "Int"
+            "number" -> "f64"
+            "boolean" -> "Bool"
+            "array" -> arrayOf(s, hint)
+            else -> jsonValue()
+        }
+    }
+
+    pub fun arrayOf(s: OaNode, hint: String): String {
+        let items = s.get("items")
+        let item = if items != null then ty(items, "${hint}Item") else jsonValue()
+        let plain = item == "String" or item == "Int" or item == "Bool"
+        return if s.truthy("uniqueItems") and plain then "Set<$item>" else "List<$item>"
+    }
+
+    // The component names that `s` refers to.
+    pub fun refs(s: OaNode, out: inout List<String>) {
+        if s.kind == OA_MAP {
+            var i = 0
+            while i < s.keys.count {
+                let v = s.values[i]
+                var named = false
+                if s.keys[i] == "\$ref" and v.kind == OA_STR {
+                    let name = schemaRef(v.text)
+                    if name != null {
+                        out.add(name)
+                        named = true
+                    }
+                }
+                if not named {
+                    refs(v, &out)
+                }
+                i += 1
+            }
+        } else if s.kind == OA_LIST {
+            for v in s.items {
+                refs(v, &out)
+            }
+        }
+    }
+
+    // Whether component `name` reaches itself through its references.
+    pub fun cyclic(name: String): Bool {
+        var byName: Map<String, OaNode> = [:]
+        let all = schemas()
+        var i = 0
+        while i < all.keys.count {
+            byName[all.keys[i]] = all.values[i]
+            i += 1
+        }
+        var seen: Map<String, Bool> = [:]
+        var todo: List<String> = []
+        let s = byName[name]
+        if s != null {
+            refs(s, &todo)
+        }
+        while todo.count > 0 {
+            let n = todo.removeLast() ?? break
+            if n == name {
+                return true
+            }
+            if not seen.containsKey(n) {
+                seen[n] = true
+                let next = byName[n]
+                if next != null {
+                    refs(next, &todo)
+                }
+            }
+        }
+        return false
+    }
+
+    pub fun emitComponents() {
+        let all = schemas()
+        var order: List<OaPending> = []
+        var cycles: List<Bool> = []
+        var i = 0
+        while i < all.keys.count {
+            order.add(OaPending(names[all.keys[i]] ?? "", all.values[i]))
+            cycles.add(cyclic(all.keys[i]))
+            i += 1
+        }
+        i = 0
+        while i < order.count {
+            emit(order[i].name, order[i].schema, true, cycles[i])
+            drain()
+            i += 1
+        }
+        drain()
+    }
+
+    pub fun drain() {
+        while pending.count > 0 {
+            let p = pending.removeLast() ?? break
+            emit(p.name, p.schema, false, false)
+        }
+    }
+
+    pub fun emit(name: String, schema: OaNode, component: Bool, cyclic: Bool) {
+        var text = StringBuilder()
+        for l in docLines(schema) {
+            text.append("// $l\n")
+        }
+        let s = resolve(schema)
+        let propsNode = s.get("properties")
+        let props = if propsNode != null and propsNode.kind == OA_MAP then propsNode else OaNode(OA_MAP)
+        let isObject = props.keys.count > 0 or ((s.str("type") ?? "") == "object" and s.get("additionalProperties") == null)
+        let enumValues = s.get("enum")
+        if isObject and s.get("allOf") == null and s.get("anyOf") == null and s.get("oneOf") == null {
+            var required: List<String> = []
+            let req = s.get("required")
+            if req != null {
+                for r in req.list() {
+                    if r.kind == OA_STR {
+                        required.add(r.text)
+                    }
+                }
+            }
+            var fields: List<String> = []
+            var used: Map<String, Bool> = [:]
+            var i = 0
+            while i < props.keys.count {
+                let key = props.keys[i]
+                let p = props.values[i]
+                var field = oaFieldName(key)
+                while used.containsKey(field) {
+                    field = "${field}_"
+                }
+                used[field] = true
+                let t = ty(p, "$name${oaTypeName(key)}")
+                let rename = if field != key then "@Name(\"${oaEscape(key)}\") " else ""
+                let doc = docLines(p)
+                let docText = if doc.count == 0 then "" else "    // ${doc.join(" ")}\n"
+                let decl = if required.contains(key) then "$field: $t" else "$field: ${trimQuestions(t)}? = null"
+                let modifier = if cyclic then "pub let" else "pub"
+                fields.add("$docText    $rename$modifier $decl")
+                i += 1
+            }
+            let kind = if cyclic then "class" else "value"
+            if fields.count == 1 and not cyclic {
+                // JSON writes other one-field values as their field.
+                text.append("@AsObject\n")
+            }
+            if fields.count == 0 {
+                text.append("pub $kind $name()\n")
+            } else {
+                text.append("pub $kind $name(\n${fields.join(",\n")}\n)\n")
+            }
+        } else if component and (s.str("type") ?? "") == "string" and enumValues != null and enumLike(enumValues) {
+            var variants = StringBuilder()
+            for v in enumValues.items {
+                variants.append("    ${v.text}\n")
+            }
+            text.append("pub enum $name {\n${variants.build()}}\n")
+        } else {
+            // Any other type: a one-field value, which JSON writes as its
+            // field.
+            let t = ty(s, "${name}Value")
+            text.append("pub value $name(pub value: $t)\n")
+        }
+        decls.add(text.build())
+    }
+
+    pub fun operations(): List<OaOp> {
+        var ops: List<OaOp> = []
+        var opNames: Map<String, Bool> = [:]
+        let pathsNode = root.get("paths")
+        let paths = if pathsNode != null and pathsNode.kind == OA_MAP then pathsNode else OaNode(OA_MAP)
+        var pi = 0
+        while pi < paths.keys.count {
+            let path = paths.keys[pi]
+            let item = resolve(paths.values[pi])
+            pi += 1
+            let sharedNode = item.get("parameters")
+            let shared = if sharedNode != null then sharedNode.list() else []
+            for verbKey in [("get", "Get"), ("post", "Post"), ("put", "Put"), ("patch", "Patch"), ("delete", "Delete")] {
+                let key = verbKey.0
+                let verb = verbKey.1
+                let op = item.get(key) ?? continue
+                let id = op.str("operationId")
+                let wanted = if id != null then oaFieldName(id) else oaFieldName("${key}_${path.replace("{", "").replace("}", "")}")
+                var name = wanted
+                var n = 2
+                while opNames.containsKey(name) {
+                    name = "$wanted$n"
+                    n += 1
+                }
+                opNames[name] = true
+                let hint = oaTypeName(name)
+                // Parameters: the operation's replace the path's of the
+                // same name and place.
+                var all: List<OaNode> = []
+                for p in shared {
+                    all.add(p)
+                }
+                let own = op.get("parameters")
+                if own != null {
+                    for p in own.list() {
+                        all.add(p)
+                    }
+                }
+                var list: List<OaNode> = []
+                for raw in all {
+                    let p = resolve(raw)
+                    var kept: List<OaNode> = []
+                    for q in list {
+                        if not (sameOpt(q.str("name"), p.str("name")) and sameOpt(q.str("in"), p.str("in"))) {
+                            kept.add(q)
+                        }
+                    }
+                    kept.add(p)
+                    list = kept
+                }
+                var params: List<OaParam> = []
+                var used: Map<String, Bool> = [:]
+                var dovyPath = path
+                for p in list {
+                    let original = p.str("name") ?? ""
+                    let place = p.str("in") ?? ""
+                    let at = if place == "path" then AT_PATH else if place == "query" then AT_QUERY else if place == "header" then AT_HEADER else -1
+                    if at < 0 {
+                        continue
+                    }
+                    var pname = oaFieldName(original)
+                    while used.containsKey(pname) {
+                        pname = "${pname}_"
+                    }
+                    used[pname] = true
+                    let schema = p.get("schema")
+                    let t = if schema != null then ty(schema, "$hint${oaTypeName(original)}") else "String"
+                    if at == AT_PATH {
+                        dovyPath = dovyPath.replace("{$original}", "{$pname}")
+                    }
+                    let optional = at != AT_PATH and not p.truthy("required")
+                    params.add(OaParam(pname, original, t, at, optional))
+                }
+                let bodyNode = op.get("requestBody")
+                if bodyNode != null {
+                    let body = resolve(bodyNode)
+                    let schema = contentSchema(body)
+                    if schema != null {
+                        let t = ty(schema, "${hint}Body")
+                        var pname = "body"
+                        while used.containsKey(pname) {
+                            pname = "${pname}_"
+                        }
+                        used[pname] = true
+                        params.add(OaParam(pname, pname, t, AT_BODY, false))
+                    }
+                }
+                let ret = returns(op, hint)
+                ops.add(OaOp(verb, dovyPath, name, docLines(op), params, ret.client, ret.server))
+            }
+        }
+        return ops
+    }
+
+    // What an operation returns to a client and from a server.
+    pub fun returns(op: OaNode, hint: String): OaReturns {
+        let rNode = op.get("responses")
+        let responses = if rNode != null and rNode.kind == OA_MAP then rNode else OaNode(OA_MAP)
+        var success = -1
+        var errors = false
+        var has404 = false
+        var i = 0
+        while i < responses.keys.count {
+            let k = responses.keys[i]
+            if k.startsWith("2") and (success < 0 or compareBytes(k, responses.keys[success]) < 0) {
+                success = i
+            }
+            if k == "404" {
+                has404 = true
+            }
+            if k == "default" or ((k.startsWith("4") or k.startsWith("5")) and k != "400" and k != "404") {
+                errors = true
+            }
+            i += 1
+        }
+        var okClient = "Unit"
+        var okServer = "Unit"
+        if success >= 0 {
+            let code = responses.keys[success]
+            let r = resolve(responses.values[success])
+            let schema = contentSchema(r)
+            if schema != null and code != "204" {
+                let t = ty(schema, "${hint}Response")
+                if code == "201" {
+                    okClient = t
+                    okServer = "web.Created<$t>"
+                } else if has404 and not t.endsWith("?") {
+                    okClient = "$t?"
+                    okServer = "$t?"
+                } else {
+                    okClient = t
+                    okServer = t
+                }
+            }
+        }
+        let server = if errors then "Result<$okServer, web.HttpStatus>" else okServer
+        return OaReturns("Result<$okClient>", server)
+    }
+}
+
+fun nullable(t: String): String = if t.endsWith("?") then t else "$t?"
+
+fun enumLike(values: OaNode): Bool {
+    if values.kind != OA_LIST or values.items.count == 0 {
+        return false
+    }
+    for v in values.items {
+        if v.kind != OA_STR or not variantLike(v.text) {
+            return false
+        }
+    }
+    return true
+}
+
+// The schema of a body or response: JSON's, else the first.
+fun contentSchema(n: OaNode): OaNode? {
+    let content = n.get("content") ?? return null
+    if content.kind != OA_MAP or content.keys.count == 0 {
+        return null
+    }
+    var i = 0
+    while i < content.keys.count {
+        let k = content.keys[i]
+        if k == "application/json" or k.endsWith("+json") {
+            return content.values[i].get("schema")
+        }
+        i += 1
+    }
+    return content.values[0].get("schema")
+}
+
+fun oaEscape(s: String): String = s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\$", "\\\$")
+
+fun isAsciiAlnum(b: Int): Bool = isAsciiAlpha(b) or isAsciiDigit(b)
+
+fun isAsciiUpper(b: Int): Bool = b >= 65 and b <= 90
+
+fun isAsciiLower(b: Int): Bool = b >= 97 and b <= 122
+
+fun oaWords(s: String): List<String> {
+    var out: List<String> = []
+    var cur = StringBuilder()
+    var curLen = 0
+    let n = s.byteCount
+    var i = 0
+    while i < n {
+        let c = s.__byte(i)
+        if not isAsciiAlnum(c) {
+            if curLen > 0 {
+                out.add(cur.build())
+                cur = StringBuilder()
+                curLen = 0
+            }
+            i += 1
+            continue
+        }
+        let prev = if i > 0 then s.__byte(i - 1) else -1
+        let next = if i + 1 < n then s.__byte(i + 1) else -1
+        let boundary = isAsciiUpper(c) and curLen > 0 and (isAsciiLower(prev) or isAsciiDigit(prev) or isAsciiLower(next))
+        if boundary {
+            out.add(cur.build())
+            cur = StringBuilder()
+            curLen = 0
+        }
+        cur.append(s.__slice(i, i + 1))
+        curLen += 1
+        i += 1
+    }
+    if curLen > 0 {
+        out.add(cur.build())
+    }
+    return out
+}
+
+fun capital(w: String): String = if w == "" then "" else "${upperAscii(w.__slice(0, 1))}${lowerAsciiText(w.__slice(1, w.byteCount))}"
+
+// `created_at` and `Created-At` as `createdAt`.
+internal fun oaFieldName(s: String): String {
+    var out = StringBuilder()
+    var first = true
+    for w in oaWords(s) {
+        out.append(if first then lowerAsciiText(w) else capital(w))
+        first = false
+    }
+    var name = out.build()
+    if name == "" or isAsciiDigit(name.__byte(0)) {
+        name = "n$name"
+    }
+    if isReservedWord(name) {
+        name = "${name}_"
+    }
+    return name
+}
+
+// `todo_item` and `todo-item` as `TodoItem`; names already in upper camel
+// case stay as written.
+internal fun oaTypeName(s: String): String {
+    var out = StringBuilder()
+    for w in oaWords(s) {
+        out.append(if isAsciiUpper(w.__byte(0)) then w else capital(w))
+    }
+    var name = out.build()
+    if name == "" or isAsciiDigit(name.__byte(0)) {
+        name = "T$name"
+    }
+    return name
+}
+
+fun variantLike(s: String): Bool {
+    if s == "" or not isAsciiUpper(s.__byte(0)) {
+        return false
+    }
+    var i = 1
+    while i < s.byteCount {
+        if not isAsciiAlnum(s.__byte(i)) {
+            return false
+        }
+        i += 1
+    }
+    return not isReservedWord(s)
+}

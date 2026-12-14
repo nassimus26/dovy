@@ -24,9 +24,9 @@ enum ProtoTokKind { Ident, Int, Str, Sym }
 
 value ProtoTok(kind: ProtoTokKind, text: String, number: Int, line: Int)
 
-fun isAsciiAlpha(b: Int): Bool = (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+internal fun isAsciiAlpha(b: Int): Bool = (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
 
-fun isAsciiDigit(b: Int): Bool = b >= 48 and b <= 57
+internal fun isAsciiDigit(b: Int): Bool = b >= 48 and b <= 57
 
 fun isAsciiSpace(b: Int): Bool = b == 32 or b == 9 or b == 10 or b == 12 or b == 13
 
@@ -551,7 +551,7 @@ fun lowerFirst(part: String): String {
     return "$low${part.__slice(1, part.byteCount)}"
 }
 
-fun upperAscii(s: String): String {
+internal fun upperAscii(s: String): String {
     var out = StringBuilder()
     var i = 0
     while i < s.byteCount {
@@ -580,7 +580,7 @@ fun protoTypeName(full: String, package: String): String {
 }
 
 // The words Dovy reserves, which a field cannot be named.
-fun isReservedWord(s: String): Bool = [
+internal fun isReservedWord(s: String): Bool = [
     "and", "as", "assert", "async", "await", "break", "class", "const", "continue", "else", "enum", "extend",
     "false", "for", "fun", "if", "import", "in", "inout", "is", "let", "match", "mut", "not", "null", "or",
     "override", "internal", "protected", "pub", "return", "self", "Self", "static", "super", "then", "trait",
@@ -652,7 +652,7 @@ fun variantName(value: String, enumName: String): String {
     return "V$name"
 }
 
-fun lowerAsciiText(s: String): String {
+internal fun lowerAsciiText(s: String): String {
     var out = StringBuilder()
     var i = 0
     while i < s.byteCount {

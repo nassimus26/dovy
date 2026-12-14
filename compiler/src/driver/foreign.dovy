@@ -162,7 +162,7 @@ internal fun addBinding(unit: BuildUnit, w: Wanted, dir: String, package: String
 }
 
 // The directory a file is in, or null.
-fun dirOf(path: String): String? = parentOf(path)
+internal fun dirOf(path: String): String? = parentOf(path)
 
 // `import proto` (proto.rs, `add_bindings`).
 internal fun addProtoBindings(unit: BuildUnit): Result<Unit, String> {
