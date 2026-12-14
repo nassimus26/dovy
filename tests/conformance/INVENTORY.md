@@ -66,7 +66,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.1 Everything useful is an expression | none |
 | 7.2 Precedence | none |
 | 7.3 Arithmetic | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
-| 7.4 Comparison, equality and identity | none |
+| 7.4 Comparison, equality and identity | run/nullable_equality.dovy |
 | 7.5 Logic | none |
 | 7.6 Bitwise | none |
 | 7.7 Null and error operators *(Locked)* | run/optional_index.dovy, errors/optional_index.dovy |
@@ -316,4 +316,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.8 Tooling | none |
 | 30.9 What it builds on | none |
 
-115 of 309 sections named; 87 programs name no section.
+116 of 309 sections named; 87 programs name no section.

@@ -3617,6 +3617,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 e.flag = kind == B_NE
                 return body.exprs.count - 1
             }
+            // `name == "x"` with `name` a `String?`: the other side is
+            // lifted, so null is unequal to every value (7.4).
+            if liftable(ty(r), ty(l)) {
+                lift(r, ty(l))
+            } else if liftable(ty(l), ty(r)) {
+                lift(l, ty(r))
+            }
         }
         let lt = ty(l)
         let rt = ty(r)

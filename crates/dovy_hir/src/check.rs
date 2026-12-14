@@ -5193,6 +5193,14 @@ impl<'a> BodyCk<'a> {
                 let negated = kind == BinOp::Ne;
                 return self.alloc(ExprKind::IsNull { value, negated }, Ty::Bool, range);
             }
+            // `name == "x"` with `name` a `String?`: the other side is
+            // lifted, so null is unequal to every value (7.4).
+            let (lt, rt) = (self.ty(l), self.ty(r));
+            if self.liftable(rt, lt) {
+                self.lift(r, lt);
+            } else if self.liftable(lt, rt) {
+                self.lift(l, rt);
+            }
         }
         if (self.cx.hir.is_dyn(self.ty(l)) || self.cx.hir.is_dyn(self.ty(r)))
             && !matches!(kind, BinOp::Identical | BinOp::NotIdentical)
