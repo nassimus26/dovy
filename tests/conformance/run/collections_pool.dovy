@@ -1,0 +1,89 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Pool` of chapter 28.3: handles that reach their element in O(1), slots
+// reused under a new generation so that stale handles are refused, value
+// semantics, iteration in slot order, literals and `collect(into = ...)`,
+// and a graph whose nodes name each other by handle.
+
+import collections.*
+
+class Node(pub name: String, pub var edges: List<Handle<Node>> = [])
+
+fun reachable(g: Pool<Node>, from: Handle<Node>): List<String> {
+    var seen: Set<Handle<Node>> = [from]
+    var todo = [from]
+    var out: List<String> = []
+    while not todo.isEmpty {
+        let h = todo.removeLast() ?? break
+        let n = g.find(h) ?? continue
+        out.add(n.name)
+        for e in n.edges {
+            if seen.add(e) {
+                todo.add(e)
+            }
+        }
+    }
+    return out.sorted()
+}
+
+fun refused<T>(r: Result<T, Failure>) {
+    match r {
+        Ok(v) -> print("gave $v")
+        Err(e) -> print("refused: ${e.message}")
+    }
+}
+
+fun main() {
+    var p = Pool<String>()
+    let a = p.insert("a")
+    let b = p.insert("b")
+    let c = p.insert("c")
+    print("$p ${p.count} ${p[b]} ${p.get(c)} $a $c")
+    print(p.remove(b))
+    print("${p.contains(b)} ${p.find(b)} ${p.count} ${p.capacity}")
+    // The free slot is reused under the next generation: the old handle
+    // still fails.
+    let d = p.insert("d")
+    print("$d ${d.slot == b.slot} ${d == b} ${p.contains(b)} ${p[d]}")
+    p[a] = "A"
+    print("$p ${p.handles}")
+    var total = ""
+    for s in p {
+        total += s
+    }
+    print(total)
+
+    // Value semantics: the copy keeps its elements.
+    let before = p
+    _ = p.remove(a)
+    print("$before $p ${before.contains(a)} ${p.contains(a)}")
+    print("${p.discard(a)} ${p.discard(c)} $p ${p.isEmpty}")
+
+    // `clear` makes every handle stale.
+    var q: Pool<Int> = [10, 20, 30]
+    let hs = q.handles
+    q.clear()
+    print("${q.count} ${q.capacity} ${hs.map { q.contains(it) }}")
+    let e = q.insert(40)
+    print("$e ${q.toList()}")
+    let r = [1, 2, 3].collect(into = Pool<Int>())
+    print(r)
+
+    // Nodes that point at each other through handles: no references, no
+    // cycle to collect, and a removed node is skipped.
+    var g = Pool<Node>()
+    let x = g.insert(Node("x"))
+    let y = g.insert(Node("y"))
+    let z = g.insert(Node("z"))
+    g[x].edges = [y]
+    g[y].edges = [z, x]
+    g[z].edges = [x]
+    print(reachable(g, x))
+    _ = g.remove(z)
+    print(reachable(g, x))
+
+    refused(catchFailure { p[b] })
+    refused(catchFailure { q.remove(hs[0]) })
+    refused(catchFailure { r[Handle<Int>(7, 0)] })
+}
