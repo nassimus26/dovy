@@ -6,11 +6,11 @@
 // (whether a callee is closed, which function a trait member is for a
 // type).
 
-import check.{Checker, Body, Expr, afterBodies, remoteDispatch}
+import check.{Checker, Body, Expr, afterBodies, remoteDispatch, finishWarnings, lintOpen}
 import check.{E_LOCAL, E_CALL, E_CALL_VALUE, E_CCALLBACK, E_BLOCK, E_RETURN, E_LAMBDA, E_WHILE, E_FOR_EACH, E_FOR_RANGE, E_LIT}
 import check.{S_LET, S_USE, S_ASSIGN, S_COMPOUND, L_INT, B_ADD}
 import check.children
-import hir.{Collected, AdtKind, FuncKind, FieldDef, Layout, collected, collectedProject, MEMBER_METHOD}
+import hir.{Collected, AdtKind, FuncKind, FieldDef, Layout, Problem, collected, collectedProject, MEMBER_METHOD}
 import hir.Program as Hir
 import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_TEST, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT, SOURCE_GENERATED, SOURCE_FIELD_GETTER, SOURCE_CONST}
 import syntax.Tree
@@ -809,7 +809,44 @@ fun lap(step: String, start: Int) {
     }
 }
 
-fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name: String): Program {
+fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name: String): Program =
+    checkCollected(texts, cx, shown, name, false).program ?? fail("the unit was not lowered")
+
+// What checking a unit found, as `check_view` of crates/dovy_hir gives
+// it: the errors in the order of the files and of their places in them,
+// the warnings, and the MIR when the unit was lowered.
+pub class Checked {
+    pub var errors: List<Problem> = []
+    pub var warnings: List<Problem> = []
+    pub var program: Program? = null
+}
+
+// A unit checked, then lowered when nothing is wrong with it and `lower`,
+// as `check_and_lower` of crates/dovy_cli/src/main.rs (`dovyc build`).
+pub fun checkUnitProgram(files: List<Tree>, layout: Layout, displays: List<String>, name: String, lower: Bool = true): Checked {
+    let start = __monotonicNanos()
+    let cx = collectedProject(files, layout)
+    lap("collect", start)
+    let checked = checkCollected(textsOf(files), cx, displays, name, true, lower)
+    return checked
+}
+
+// `errors` sorted by file, then by start, keeping the order of equal ones.
+fun inOrder(errors: List<Problem>): List<Problem> {
+    var out: List<Problem> = []
+    for p in errors {
+        var at = out.count
+        while at > 0 and (out[at - 1].file > p.file or (out[at - 1].file == p.file and out[at - 1].start > p.start)) {
+            at -= 1
+        }
+        out.insert(at, p)
+    }
+    return out
+}
+
+// Check the collected unit `cx`, then lower it, unless `stop` and
+// something is wrong.
+fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name: String, stop: Bool, lower: Bool = true): Checked {
     var t = __monotonicNanos()
     let ck = Checker(cx)
     ck.start()
@@ -830,7 +867,31 @@ fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name
     // Constants and `comptime` blocks are computed when nothing is wrong
     // so far, as in the compiler written in Rust.
     var computed = false
-    if cx.program.problems.count == 0 and ck.errors.count == 0 {
+    let report = Checked()
+    if stop {
+        // Every error, as `check_parses` collects them: the first pass's
+        // (with the syntax errors), the bodies', then those of the checks
+        // that need every body.
+        lintOpen(ck)
+        for p in cx.program.problems {
+            report.errors.add(p)
+        }
+        for e in ck.errors {
+            report.errors.add(Problem(e.file, e.start, e.end, e.message, e.help))
+        }
+        let known = report.errors.count
+        let found = afterBodies(ck, known, not cx.library)
+        for e in found {
+            report.errors.add(Problem(e.file, e.start, e.end, e.message, e.help))
+        }
+        computed = known == 0 and found.count == 0
+        report.errors = inOrder(report.errors)
+        report.warnings = finishWarnings(ck, report.errors.count)
+        if report.errors.count > 0 or not lower {
+            lap("check", t)
+            return report
+        }
+    } else if cx.program.problems.count == 0 and ck.errors.count == 0 {
         computed = afterBodies(ck, 0, false).count == 0
     }
     lap("comptime", t)
@@ -953,5 +1014,6 @@ fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         l.program.entry = l.funcs[fkey(l.hir.entry, [])]
     }
     lap("lower functions", t)
-    return l.program
+    report.program = l.program
+    return report
 }

@@ -898,7 +898,7 @@ extend Checker {
         // Its errors are its own, not those of a body that asked for it.
         let before = self.errors.count
         for d in c.errors {
-            self.errors.add(BodyError(d.file, d.start + delta, d.message))
+            self.errors.add(d.moved(delta))
         }
         incr.nested.add(before)
         incr.nested.add(self.errors.count)
@@ -914,7 +914,7 @@ extend Checker {
         kept.readExports = c.readExports
         kept.idents = c.idents
         for d in c.errors {
-            kept.errors.add(BodyError(d.file, d.start + delta, d.message))
+            kept.errors.add(d.moved(delta))
         }
         incr.produced[f] = kept
         return true

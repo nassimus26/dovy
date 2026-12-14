@@ -141,7 +141,7 @@ extend BodyCk {
                 let why = self.assignable(e)
                 if why != null {
                     let m = why.replace(", so it cannot be assigned", "").replace(", so its fields cannot change", "").replace(", and parameters cannot be assigned", "")
-                    self.error(body.exprs[e].start, "$m, so it cannot be passed `inout`")
+                    self.error(body.exprs[e].start, "$m, so it cannot be passed `inout`", body.exprs[e].end, whyHelp)
                     return null
                 }
                 var out: List<Int> = [x.a]
@@ -164,7 +164,7 @@ extend BodyCk {
                 cur = x.a
                 continue
             }
-            self.error(body.exprs[e].start, "only a `var`, or a field reached through one, can be passed `inout`")
+            self.error(body.exprs[e].start, "only a `var`, or a field reached through one, can be passed `inout`", body.exprs[e].end, "store the value in a `var` first, then pass `&` that variable")
             return null
         }
         return null
@@ -197,7 +197,8 @@ extend BodyCk {
                     }
                 }
                 if clash {
-                    self.error(ats[j], "`$name` is passed `inout` to this call, so no other argument of it can use `$name`")
+                    let help = if roots[j] >= 0 then "pass each storage `inout` at most once; to exchange two elements use `list.swap(i, j)`" else "copy it into a `let` before the call"
+                    self.error(ats[j], "`$name` is passed `inout` to this call, so no other argument of it can use `$name`", help = help)
                     return
                 }
                 j += 1
@@ -243,7 +244,7 @@ extend BodyCk {
         let def = program.adts[adt]
         let ctor = def.ctor
         if self.ck.cx.isReadOnly(adt) and selfAdt != adt and not self.ck.cx.testsSee(file, adt) {
-            self.error(nameAt, "`copy` makes a new `${def.name}` with its constructor, which is private to it")
+            self.error(nameAt, "`copy` makes a new `${def.name}` with its constructor, which is private to it", help = "use one of its static functions")
         }
         let subst = self.adtSubst(t)
         var names: List<String> = []
@@ -264,7 +265,7 @@ extend BodyCk {
             }
             let n = tree.child(a, Kind.NAME)
             if n < 0 {
-                self.error(tree.starts[a], "`copy` takes the fields to change by name")
+                self.errorAt(a, "`copy` takes the fields to change by name", "write `x.copy(${if names.count > 0 then names[0] else "field"} = ...)`")
                 self.expr(e, INFER)
                 ok = false
                 continue
@@ -279,13 +280,13 @@ extend BodyCk {
                 j += 1
             }
             if i < 0 {
-                self.error(tree.starts[n], "`${def.name}` has no field `$text` to copy")
+                self.errorAt(n, "`${def.name}` has no field `$text` to copy", didYouMean(text, names))
                 self.expr(e, INFER)
                 ok = false
                 continue
             }
             if given[i] >= 0 {
-                self.error(tree.starts[a], "`$text` is given twice")
+                self.errorAt(a, "`$text` is given twice")
                 ok = false
             }
             given[i] = self.expr(e, want(tys[i]))

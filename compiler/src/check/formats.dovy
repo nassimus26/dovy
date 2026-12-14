@@ -25,6 +25,7 @@ internal class FormatSpec() {
     internal var upper: Bool = false
     internal var radixText: String = ""
     internal var error: String = ""
+    internal var help: String = "a specification is `[[fill]align][0][width][,][.decimals][x|X|b|o]`, as in `\${x:>8.2}`"
 }
 
 fun formatAlign(c: Char): Int {
@@ -63,6 +64,7 @@ internal fun parseFormatSpec(text: String): FormatSpec {
     if i < chars.count and chars[i] == '0' {
         if spec.align != 0 {
             spec.error = "`0` pads a number with zeros after its sign, so it takes no alignment"
+            spec.help = "pad with zeros (`\${n:05}`), or align with a fill character (`\${n:0>5}`)"
             return spec
         }
         spec.zero = true
@@ -79,6 +81,7 @@ internal fun parseFormatSpec(text: String): FormatSpec {
     spec.width = w
     if spec.width > FORMAT_WIDTH_LIMIT {
         spec.error = "a format specification pads to at most $FORMAT_WIDTH_LIMIT characters"
+        spec.help = "pad longer text with `padStart` or `padEnd`"
         return spec
     }
     if spec.zero and spec.width == 0 {
@@ -106,6 +109,7 @@ internal fun parseFormatSpec(text: String): FormatSpec {
         }
         if d > 100 {
             spec.error = "a format specification gives at most 100 decimals"
+            spec.help = "100 decimals already show a `f64` exactly in most cases"
             return spec
         }
         spec.precision = d
@@ -125,6 +129,7 @@ internal fun parseFormatSpec(text: String): FormatSpec {
     }
     if spec.radix > 0 and spec.group {
         spec.error = "`,` groups decimal digits, not those of another base"
+        spec.help = "leave out `,`, or the base"
         return spec
     }
     if spec.radix > 0 and spec.precision >= 0 {
@@ -142,22 +147,22 @@ extend BodyCk {
         }
         let spec = parseFormatSpec(text)
         if spec.error != "" {
-            error(start, spec.error)
+            error(start, spec.error, end, spec.help)
             return errorExpr(start, end)
         }
         let shown = articled(show(t))
         let number = t.kind == TypeKind.Int or t.kind == TypeKind.Float
         if not number and (spec.zero or spec.group) {
             let what = if spec.zero then "`0`" else "`,`"
-            error(start, "$what in a format specification is for numbers, and this is $shown")
+            error(start, "$what in a format specification is for numbers, and this is $shown", end, "align text with `<`, `>` or `^` and a width, as in `\${name:>10}`")
             return errorExpr(start, end)
         }
         if spec.precision >= 0 and t.kind != TypeKind.Float {
-            error(start, "`.N` is for floats, and this is $shown")
+            error(start, "`.N` is for floats, and this is $shown", end, if number then "convert it first: `\${f64(n):.2}`" else "`.N` gives a float its decimals")
             return errorExpr(start, end)
         }
         if spec.radix > 0 and t.kind != TypeKind.Int {
-            error(start, "`${spec.radixText}` writes an integer in another base, and this is $shown")
+            error(start, "`${spec.radixText}` writes an integer in another base, and this is $shown", end, "`x`, `X`, `b` and `o` are for integers")
             return errorExpr(start, end)
         }
         var made = -1
