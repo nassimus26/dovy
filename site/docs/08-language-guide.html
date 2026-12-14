@@ -251,7 +251,12 @@ true
 at x = 1
 1</div></div>
 <p>Patterns take values and classes apart by their fields: <code>Point(x, _)</code>, and <code>Counter(n)</code> reads the fields a class declares in its header.</p>
-<p>Fields are private unless marked <code>pub</code>; <code>internal</code> makes a member visible to its whole package. Classes can be <code>open</code> and extended, override members and call <code>super</code>.</p>
+<p>Fields are private unless marked <code>pub</code>; <code>internal</code> makes a member visible to its whole package. Classes can be <code>open</code> and extended, override members and call <code>super</code>. A subclass's fields and <code>init</code> read the fields it inherits by name, once the parent part has run (a <code>private</code> field of the parent stays hidden):</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">open class Shape(pub sides: Int)
+
+class Square(pub length: Int) : Shape(4) {
+    pub let perimeter = sides * length
+}</code></pre></div>
 <h2 id="nullable-types-and-errors">Nullable types and errors</h2>
 <p><code>T?</code> may be <code>null</code>. <code>?.</code> reads through it and <code>??</code> gives a fallback. Errors are values of <code>Result&lt;T, E&gt;</code>, and <code>?</code> returns the error to the caller.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value BadPort(text: String) : Error {
