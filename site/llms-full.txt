@@ -81,6 +81,7 @@ Point(x=1, y=5)
 - A `value` is copied on assignment and compared by its fields; its fields are as visible as the value itself. Change a field of a `var` copy, or make a changed copy with `copy(field = ...)`. Its fields are never declared `var`.
 - A `class` is shared by reference. Its members are private unless marked `pub` (or `internal`, `protected`): `class Counter(pub var count: Int = 0)`.
 - `List`, `Map`, `Set`, `String` and tuples are values too: copying one is cheap (copy-on-write), and a change never shows through another copy.
+- Properties: `get area: f64 = w * h` is computed on each read; `set area(v) { ... }` makes it assignable. A `set age(v) { require(...); field = v }` named like a `var` field guards every write, the constructor's too (`field` is the storage). `lazy let index = build()` in a class is computed on first read. Setters and guards exist only in classes; write the type of a property or field that has one.
 - Parameters are immutable. A function that must change the caller's variable takes it `inout`, and the call says so with `&`.
 
 ```kotlin dovy
@@ -495,6 +496,33 @@ open class Shape(pub sides: Int)
 class Square(pub length: Int) : Shape(4) {
     pub let perimeter = sides * length
 }
+```
+
+A `get` property is computed on each read; `set name(v) { }` makes it assignable. A `set` named like a `var` field guards it: it runs on every write, the constructor's included, and `field` is the storage. A `lazy let` field is computed the first time it is read:
+
+```kotlin dovy
+class Person(pub name: String, pub var age: Int) {
+    pub get decade: Int = age / 10
+    set decade(d) {
+        age = d * 10
+    }
+    set age(v) {
+        require(v in 0..150, "age out of range: $v")
+        field = v
+    }
+    pub lazy let greeting: String = "Hello, $name"
+}
+
+fun main() {
+    let p = Person("Ada", 36)
+    p.decade = 4
+    p.age += 1
+    print("${p.age} ${p.greeting}")
+}
+```
+
+```text
+41 Hello, Ada
 ```
 
 ## Nullable types and errors
@@ -1909,6 +1937,7 @@ class Cache(capacity: Int) {
 - A value type declares all its fields in the header, so that its layout and its generated `copy` and equality are visible in one place.
 - `lazy let` runs its initializer on first access and stores the result.
 - `weak var` holds a reference that does not count. It reads as null once the object is gone. Its type must be a nullable class type.
+- Status: `lazy let` fields are implemented in classes: each keeps its value in a hidden field, empty until the first read, and is read through a getter that computes it then; a `pub` one writes its type, and one with a setter is an error (`run/setters_lazy_fields.dovy`, `errors/setters_lazy_fields.dovy`). The value is computed by the fiber that reads it first, as any method of the class runs; a `shared class` serializes it like its other members.
 
 ## 4.2 Construction
 
@@ -2040,6 +2069,8 @@ p.age = 37                // runs the guard
 ```
 
 The guard runs on every write, including the value passed to the constructor. Callers still write `p.age = 37`, so a guard can be added later without changing them.
+
+**Status:** setters and guards are implemented in classes (`run/setters_lazy_fields.dovy`, `errors/setters_lazy_fields.dovy`). A setter is a method `Type.name$set` taking the new value, with the type of its property or field, which must be written. `x.name = v` calls it, and `x.name op= v` reads the property once, on `x` evaluated once, then calls it. Every write of a guarded field goes through its guard, inside the class too, except the guard's own writes of the field (`field`, or the field by name on `self`); the constructor runs the guards of the class and of its superclasses after the fields are stored, in field order. Not yet: `x.name ??= v` on a property with a setter, and modifiers (`override`, `open`) on a setter.
 
 A method with no parameters keeps its parentheses. The convention: a property for something that is cheap and has no side effects, a method for anything else.
 
@@ -3414,7 +3445,7 @@ A `TaskScope` is closed like any `Closeable`; closing it cancels and awaits its 
 | It fails, or its fiber is cancelled | Cancelled, then awaited, before the failure goes on |
 | A task is cancelled with `task.cancel()` | That task alone fails with `cancelled` at its next cancellation point |
 
-The last holder of a task does the waiting: a task in a variable and in a list is awaited when the list goes. Awaiting a task twice gives its result twice. The end of a block holding a task is a cancellation point ([11.4](#114-cancellation-and-timeouts)).
+The last holder of a task does the waiting: a task in a variable and in a list is awaited when the list goes. Awaiting a task twice gives its result twice. The wait at a block's end is not a cancellation point of its own, so a cleanup that waits for its task while its fiber unwinds finishes; a cancellation that arrives during the wait is passed on to the tasks, and the block fails with it once they have stopped ([11.4](#114-cancellation-and-timeouts)).
 
 ### Loops
 
@@ -3445,7 +3476,7 @@ urls.parEach(limit = 8) { warm(it) }              // for the effect only
 
 A failure is a bug, not a value ([9.6](https://dovy.cc/spec/09-errors.md#96-bugs-fail-require-assert)). Among the tasks one call started:
 
-1. **The first failure wins.** It cancels the call's other tasks at once, wherever they are, and the owning fiber fails with it at its next cancellation point: its next `await`, wait or park, or the end of the block holding a task. The owner is not interrupted between two cancellation points, so its own code never sees a half-done statement.
+1. **The first failure wins.** It cancels the call's other tasks at once, wherever they are, and the owning fiber fails with it, once, at its next cancellation point: its next `await`, wait or park, or the end of the block holding a task. Like any failure it is raised once: code that handles it, such as `catchFailure { await task }`, has handled it. The owner is not interrupted between two cancellation points, so its own code never sees a half-done statement.
 2. **Awaiting a task that a sibling's failure cancelled** gives that sibling's failure, not `cancelled`: the cause is never hidden behind its effect.
 3. **Later failures are attached, never lost.** A second task that fails before its cancellation reaches it is added to the first failure's trace as `also failed in a sibling task: ...`. Java leaves unspecified which failure its `join()` reports, and Dart's `Future.wait` drops all but the first; Python groups them all in an `ExceptionGroup`, which every handler then has to unpack. Dovy raises the first and keeps the others with it.
 4. **Cancellations are not failures.** A task ending with `cancelled` because its owner, a timeout or `task.cancel()` stopped it is never reported and never cancels its siblings.
@@ -3522,7 +3553,7 @@ This takes the policies Java's `StructuredTaskScope` joiners (`allSuccessfulOrTh
 let page = timeout(2s) { fetch(url) } ?? cachedPage        // T?: null if the time ran out
 ```
 
-- Cancellation is cooperative. It takes effect at the next cancellation point: a park the fiber can leave (`sleep`, `await`, `waitUntil`, and the channel operations and `select`), the end of a block holding a task, its next time-slice yield, and `checkCancelled()`. A loop that runs long is therefore cancellable without changes.
+- Cancellation is cooperative. It takes effect at the next cancellation point: a park the fiber can leave (`sleep`, `await`, `waitUntil`, and the channel operations and `select`), its next time-slice yield, and `checkCancelled()`. The wait for a block's tasks at its end passes a cancellation on to them and fails once they have stopped. A loop that runs long is therefore cancellable without changes.
 - Waiting for a lock is not a cancellation point: the wait is short, and leaving it would add an exit to every locked method. A blocking system call is not one either: it runs to its end ([11.11](#1111-blocking-the-thread)).
 - Cancellation is sticky: once a fiber is cancelled, every later cancellation point unwinds too, until the `timeout`, the catch boundary or the scope that cancelled it has handled it. Code that catches a cancellation by mistake cannot swallow it.
 - Cancelling a scope or a call cancels every task in it, and their own tasks in turn, down the tree; it then waits for them all, so cancellation never leaves work running behind it. A `timeout` around a block that is waiting for its tasks cancels those tasks.
