@@ -108,9 +108,13 @@ Properties are O(1) and have no effects; anything else is a method ([4.4](04-typ
 
 In-place operations on a `var` collection: `add`, `addAll`, `insert`, `remove`, `removeAt`, `removeWhere`, `clear`, `sort`, `sortBy`, `reverse`.
 
+**Comparing two values.** `min(a, b)` and `max(a, b)` take any `Ord` and return `a` when the two are equal; `clamp(x, low, high)` brings `x` into `low...high` and fails when `low > high`. On numbers each is a compare and a conditional move, with no branch, so they cost nothing in a hot loop. More than two values: `min(a, min(b, c))`; a collection: `list.min()`. Taken from Zig's `@min`, Rust's `Ord::min` and Kotlin's `minOf` and `coerceIn` (survey in `docs/research/language-survey.md`).
+
 ## 17.4 Strings
 
 `byteCount`, `charCount()`, `graphemeCount()`, `isEmpty`, `isBlank`, `upper`, `lower`, `trim`, `split`, `lines`, `chars`, `graphemes`, `bytes`, `contains`, `startsWith`, `endsWith`, `indexOf`, `find`, `replace`, `take`, `drop`, `padStart`, `padEnd`, `repeat`, `reversed`, `normalized`, `equalsIgnoringCase`, `toInt`, `toFloat`, `toDecimal`, `matches(regex)`. Lengths always name their unit, and slicing takes the `StrIndex` positions that searching returns ([2.3](02-types.md#23-strings)).
+
+`s.byteAt(i)` reads one byte of the UTF-8 encoding without copying the string. `a.editDistance(b)` is the Levenshtein distance in characters: the fewest insertions, deletions and substitutions that turn `a` into `b`. When the shorter string is ASCII and at most 64 bytes long it uses the bit-parallel algorithm of Myers and Hyyrö, which computes 64 cells of the table in a few word operations; otherwise the two-row Wagner-Fischer algorithm. It is what "did you mean" suggestions and fuzzy search call (`run/min_max_edit_distance.dovy`).
 
 `upper` and `lower` follow the Unicode case mappings, special cases included. Text that is ASCII takes a short way: it is returned as it is when it already has that case, and is mapped eight bytes at a time otherwise, with the same result as the tables give.
 

@@ -51,7 +51,7 @@ The standard library adds `BigInt` (unbounded integer) and `Decimal` (128-bit de
 | `s.charCount()` | Unicode scalar values, the unit of `Char` | O(n) |
 | `s.graphemeCount()` | Grapheme clusters: what a reader sees as one character, such as `é` or 👍🏽 | O(n) |
 
-- `s[i]` is not defined, because no unit makes it O(1) and correct at once. Iterate with `s.chars()`, `s.graphemes()` or `s.bytes()`.
+- `s[i]` is not defined, because no unit makes it O(1) and correct at once. Iterate with `s.chars()`, `s.graphemes()` or `s.bytes()`. Code that reads bytes (parsers, protocols, byte-level distances) uses `s.byteAt(i)`, a `u8` read in O(1) without copying the string, where `s.bytes()` copies it.
 - Searching returns a `StrIndex`, a byte position that is always on a character boundary: `s.indexOf("@")`, `s.find(regex)`. Slicing takes a range of them and is O(1): `s[start..<end]`. `s.take(n)`, `s.drop(n)` and `s.prefix(n)` count characters and say so in their documentation.
 - `+` concatenates. `StringBuilder` is for loops.
 - `==` compares the code points, so it is exact and O(n) in the worst case. It does not normalize: text from outside the program is compared after `s.normalized(NFC)`, or with `s.equalsIgnoringCase(other)`, which uses Unicode case folding.
