@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What definite assignment rejects for a `let` without a value (3.1).
+
+fun main() {
+    let a: Int
+    print(a)
+    let b: Int
+    if a > 0 {
+        b = 1
+    }
+    print(b)
+    let c: Int
+    c = 1
+    c = 2
+    let d: Int
+    for i in 0..<3 {
+        d = i
+    }
+    let e: Int
+    let g = { -> e = 1 }
+    var h: Int
+    let k
+    let m: Int
+    m += 1
+}

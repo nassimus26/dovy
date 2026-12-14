@@ -30,7 +30,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.15 The `dyn` type *(Locked as a feature)* | run/dyn.dovy, run/dyn_convert.dovy, run/dyn_methods.dovy, run/dyn_missing.dovy, run/dyn_operators.dovy, errors/dyn.dovy |
 | 2.16 Type tests and casts | run/cast_failure.dovy, run/type_tests.dovy, errors/type_tests.dovy |
 | 2.17 Type inference | none |
-| 3.1 Local bindings | run/function_values.dovy, run/lazy_let.dovy, run/tuples.dovy, errors/lazy_let.dovy, errors/tuples.dovy |
+| 3.1 Local bindings | run/deferred_let.dovy, run/function_values.dovy, run/lazy_let.dovy, run/tuples.dovy, errors/deferred_let.dovy, errors/lazy_let.dovy, errors/tuples.dovy |
 | 3.2 Constants and top-level bindings | none |
 | 3.3 Functions | none |
 | 3.4 Parameters and arguments | run/params.dovy, run/value_semantics.dovy, errors/inout.dovy, errors/params.dovy |

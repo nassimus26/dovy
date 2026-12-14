@@ -121,6 +121,22 @@
 Ada visited 2 times, ratio true, 9000000000, 100
 3 bytes, upper ADA</div></div>
 <ul>
+<li>A <code>let</code> may get its value later, once on each path, when that is clearer than a nested expression. The compiler checks that it is assigned before every read and never twice.</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
+    let score = 72
+    let grade: String
+    if score &gt;= 90 {
+        grade = "A"
+    } else if score &gt;= 60 {
+        grade = "B"
+    } else {
+        grade = "C"
+    }
+    print(grade)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+B</div></div>
+<ul>
 <li>Integers are <code>Int</code> (64 bits), <code>i8</code> to <code>i64</code>, <code>u8</code> to <code>u64</code>; floats are <code>f64</code>, <code>f32</code>, <code>f16</code> and <code>bf16</code>.</li>
 <li>Floats have the usual functions as methods, with no import: <code>x.sqrt()</code>, <code>x.exp()</code>, <code>x.log()</code>, <code>x.sin()</code>, <code>y.atan2(x)</code>, <code>x.floor()</code>, <code>x.round()</code>, <code>x ** y</code> and the others of the C math library; <code>math</code> gives <code>PI</code>, <code>TAU</code> and <code>E</code>.</li>
 </ul>

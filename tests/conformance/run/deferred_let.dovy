@@ -1,0 +1,75 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `let` declared without a value and assigned later, once on each path
+// (3.1).
+
+class Box(pub let v: Int)
+
+fun grade(score: Int): String {
+    let label: String
+    if score > 90 {
+        label = "A"
+    } else if score > 50 {
+        label = "B"
+    } else {
+        label = "C"
+    }
+    return label
+}
+
+fun firstBig(xs: List<Int>): Int {
+    let found: Int
+    var i = 0
+    while true {
+        if xs[i] > 10 {
+            found = xs[i]
+            break
+        }
+        i += 1
+    }
+    return found
+}
+
+fun main() {
+    partly(true)
+    partly(false)
+    print(grade(95))
+    print(grade(60))
+    print(grade(10))
+    let b: Box
+    let n: Int? 
+    match grade(70) {
+        "B" -> {
+            b = Box(2)
+            n = null
+        }
+        _ -> {
+            b = Box(3)
+            n = 4
+        }
+    }
+    print(b.v)
+    print(n ?? -1)
+    print(firstBig([1, 5, 12, 40]))
+    let f: (Int) -> Int
+    f = { x -> x * b.v }
+    print(f(21))
+    for k in 0..<3 {
+        let s: String
+        if k % 2 == 0 {
+            s = "even"
+        } else {
+            s = "odd"
+        }
+        print(s)
+    }
+}
+
+fun partly(c: Bool) {
+    let s: String
+    if c {
+        s = "built " + "here"
+        print(s)
+    }
+}

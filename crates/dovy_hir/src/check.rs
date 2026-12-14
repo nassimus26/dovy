@@ -4,6 +4,7 @@
 //! The second pass: each function body, checked on its own against the
 //! signatures the first pass collected.
 
+mod assigned;
 mod dynamic;
 mod infer;
 mod lanes;
@@ -574,6 +575,8 @@ struct BodyCk<'a> {
     arg_modes: Vec<(bool, bool)>,
     /// The `lazy` parameters of the function: a read runs `Lazy.get`.
     lazy_locals: Vec<LocalId>,
+    /// The `let`s declared without a value, with their written types.
+    deferred: Vec<(LocalId, Ty)>,
     loops: Vec<Loop>,
     /// The label of the loop about to be pushed.
     loop_label: Option<String>,
@@ -676,6 +679,7 @@ impl<'a> BodyCk<'a> {
             c_varargs: false,
             arg_modes: Vec::new(),
             lazy_locals: Vec::new(),
+            deferred: Vec::new(),
             loops: Vec::new(),
             loop_label: None,
             own_iterator: false,
@@ -755,6 +759,9 @@ impl<'a> BodyCk<'a> {
                 ck.finish_inferred(root);
                 ck.body.root = Some(root);
             }
+        }
+        if !ck.deferred.is_empty() {
+            assigned::check(&mut ck);
         }
         for (l, range) in std::mem::take(&mut ck.inout_roots) {
             let local = &ck.body.locals[l.0 as usize];
@@ -2321,7 +2328,10 @@ impl<'a> BodyCk<'a> {
         }
         let mut ok = true;
         let mut written = Vec::new();
-        for p in child(node, PARAM_LIST).map(|l| l.children().filter(|n| n.kind() == PARAM).collect::<Vec<_>>()).unwrap_or_default() {
+        for p in child(node, PARAM_LIST)
+            .map(|l| l.children().filter(|n| n.kind() == PARAM).collect::<Vec<_>>())
+            .unwrap_or_default()
+        {
             let Some((pname, prange)) = name_of(&p) else {
                 ok = false;
                 continue;
@@ -2407,7 +2417,11 @@ impl<'a> BodyCk<'a> {
         let ptys: Vec<Ty> = params.iter().map(|p| self.body.locals[p.0 as usize].ty).collect();
         let ty = self.cx.hir.fn_(ptys, ret);
         let end = self.body.locals.len() as u32;
-        Some(self.alloc(ExprKind::Lambda { params, body: root, captures: frame.captures, locals: (start, end) }, ty, range))
+        Some(self.alloc(
+            ExprKind::Lambda { params, body: root, captures: frame.captures, locals: (start, end) },
+            ty,
+            range,
+        ))
     }
 
     /// `use name = init`: a `let` whose value is closed when the block
@@ -2515,8 +2529,7 @@ impl<'a> BodyCk<'a> {
         };
         let declared = written_type(node).map(|t| self.cx.resolve_type(self.file, &t, self.self_adt));
         let Some(init) = initializer(node) else {
-            self.not_yet(node.text_range(), "a binding without an initial value");
-            return None;
+            return self.deferred_let(node, name, declared, mutable);
         };
         let init = match declared {
             Some(t) => self.expr(&init, Expect::Ty(t)),
@@ -2550,6 +2563,91 @@ impl<'a> BodyCk<'a> {
         Some(Stmt::Let { local, init: Some(init) })
     }
 
+    /// `let x: T` with no value: assigned later, once on each path, before
+    /// it is read (3.1). It is kept as a `T?` that starts as `null` and is
+    /// read as `T`, which `assigned::check` proves sound when the body is done.
+    fn deferred_let(
+        &mut self,
+        node: &SyntaxNode,
+        name: Option<(String, TextRange)>,
+        declared: Option<Ty>,
+        mutable: bool,
+    ) -> Option<Stmt> {
+        let range = node.text_range();
+        let Some((name, nrange)) = name else {
+            self.error(range, "`let _` needs a value");
+            return None;
+        };
+        if mutable {
+            self.error_help(
+                nrange,
+                format!("the `var` `{name}` needs a starting value"),
+                format!("give it one: `var {name} = ...`, or declare it `let {name}: Type` and assign it once"),
+            );
+            self.add_local(name, Ty::Error, true, false);
+            return None;
+        }
+        let Some(ty) = declared else {
+            self.error_help(
+                nrange,
+                format!("`{name}` has no value, so its type must be written"),
+                format!("write it: `let {name}: Type`"),
+            );
+            self.add_local(name, Ty::Error, false, false);
+            return None;
+        };
+        if self.scopes.in_last(&name) {
+            self.error_help(
+                nrange,
+                format!("`{name}` is already declared in this block"),
+                "give it another name, or assign to the existing binding",
+            );
+        }
+        let nullable = ty == Ty::Error || self.cx.hir.inner(ty).is_some();
+        let held = if nullable { ty } else { self.cx.hir.nullable(ty) };
+        let local = self.add_local(name, held, false, false);
+        self.body.locals[local.0 as usize].def = Some(nrange);
+        self.deferred.push((local, ty));
+        if !nullable {
+            // Read as `T`: the check proves it is assigned by then.
+            self.narrow.push((local, ty));
+        }
+        let none = self.alloc(ExprKind::Lit(Lit::Null), held, range);
+        Some(Stmt::Let { local, init: Some(none) })
+    }
+
+    /// `x = value` on a `let x: T` declared without a value.
+    fn deferred_assign(
+        &mut self,
+        lhs: &SyntaxNode,
+        op: &dovy_syntax::SyntaxToken,
+        rhs: Option<SyntaxNode>,
+    ) -> Option<Option<Stmt>> {
+        if lhs.kind() != PATH_EXPR {
+            return None;
+        }
+        let l = self.lookup_local(&lhs.text().to_string())?;
+        let &(_, ty) = self.deferred.iter().find(|(d, _)| *d == l)?;
+        let Some(rhs) = rhs else { return Some(None) };
+        if op.kind() != EQ {
+            let name = self.body.locals[l.0 as usize].name.clone();
+            self.error_help(
+                op.text_range(),
+                format!("`{name}` is declared with `let`, so it is assigned once, with `=`"),
+                format!("declare it with `var {name}`"),
+            );
+            self.expr(&rhs, Expect::Infer);
+            return Some(None);
+        }
+        let value = self.expr(&rhs, Expect::Ty(ty));
+        let held = self.body.locals[l.0 as usize].ty;
+        if held != ty {
+            self.coerce(value, held);
+        }
+        let target = self.alloc(ExprKind::Local(l), held, lhs.text_range());
+        Some(Some(Stmt::Assign { target, value }))
+    }
+
     fn assign(&mut self, node: &SyntaxNode) -> Option<Stmt> {
         let mut parts = node.children();
         let (lhs, rhs) = (parts.next()?, parts.next());
@@ -2562,6 +2660,11 @@ impl<'a> BodyCk<'a> {
             let e = self.expr(&rhs, Expect::Infer);
             self.body.discarded.push(e);
             return Some(Stmt::Expr(e));
+        }
+        if !self.deferred.is_empty()
+            && let Some(done) = self.deferred_assign(&lhs, &op, rhs.clone())
+        {
+            return done;
         }
         if matches!(lhs.kind(), TUPLE_EXPR) {
             if op.kind() != EQ {
@@ -4080,7 +4183,11 @@ impl<'a> BodyCk<'a> {
         let call = |s: &mut Self, name: &str, args: Vec<ExprId>| -> ExprId {
             let Some(Item::Func(func)) = s.cx.prelude_item(name) else { return s.error_expr(range) };
             let args = args.into_iter().enumerate().collect();
-            s.alloc(ExprKind::Call { func, receiver: None, args, defaults: Vec::new(), targs: Vec::new() }, Ty::Str, range)
+            s.alloc(
+                ExprKind::Call { func, receiver: None, args, defaults: Vec::new(), targs: Vec::new() },
+                Ty::Str,
+                range,
+            )
         };
         let int = |s: &mut Self, v: i128| s.alloc(ExprKind::Lit(Lit::Int(v)), Ty::INT, range);
         let boolean = |s: &mut Self, b: bool| s.alloc(ExprKind::Lit(Lit::Bool(b)), Ty::Bool, range);
@@ -4933,7 +5040,8 @@ impl<'a> BodyCk<'a> {
             self.not_yet(range, "`**` on this floating-point type");
             return self.error_expr(range);
         };
-        let call = ExprKind::Call { func, receiver: Some(l), args: vec![(0, r)], defaults: Vec::new(), targs: Vec::new() };
+        let call =
+            ExprKind::Call { func, receiver: Some(l), args: vec![(0, r)], defaults: Vec::new(), targs: Vec::new() };
         self.alloc(call, ty, range)
     }
 
@@ -5575,6 +5683,13 @@ impl<'a> BodyCk<'a> {
                     return self.method_of(recv, "emit", name_range, &args, range, expect);
                 }
                 if let Some(l) = self.lookup_local(&name) {
+                    if let Some(&(_, t)) = self.deferred.iter().find(|(d, _)| *d == l)
+                        && self.cx.hir.fn_of(t).is_some()
+                    {
+                        // Read as its written type (3.1).
+                        let callee = self.expr(callee, Expect::Infer);
+                        return self.call_value(callee, &args, range);
+                    }
                     let ty = self.body.locals[l.0 as usize].ty;
                     if self.cx.hir.fn_of(ty).is_none() {
                         let inner = self.cx.hir.inner(ty).unwrap_or(ty);
@@ -7812,7 +7927,10 @@ const FORMAT_WIDTH_LIMIT: i128 = 10_000;
 
 fn parse_format_spec(text: &str) -> Result<FormatSpec, (String, String)> {
     let bad = |what: String| {
-        Err((what, "a specification is `[[fill]align][0][width][,][.decimals][x|X|b|o]`, as in `${x:>8.2}`".to_string()))
+        Err((
+            what,
+            "a specification is `[[fill]align][0][width][,][.decimals][x|X|b|o]`, as in `${x:>8.2}`".to_string(),
+        ))
     };
     let chars: Vec<char> = text.chars().collect();
     let align_of = |c: char| match c {

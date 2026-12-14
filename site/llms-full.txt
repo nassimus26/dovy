@@ -116,6 +116,7 @@ A function that calls `add` on a plain `List` parameter does not compile ("chang
 
 - `T?` may be `null`. `a?.b` reads through it, `a ?? b` gives a fallback, `let x = a ?? return` leaves early, `a ?? fail("...")` stops on a bug.
 - `??` binds tighter than every other binary operator: `a ?? 0 + 1` is `(a ?? 0) + 1`. Using `??` on a type that cannot be null is an error.
+- `let x: T` without a value must be assigned once on every path before it is read (not from a lambda, not again in a loop turn); a `var` always needs a starting value.
 - `if x != null` narrows a `let`, not a `var`: copy a `var` into a `let` first, or use `??`.
 - `map[key]` gives `V?`. `list[i]` out of range is a failure, not `null`: check `i < list.count` first.
 - An error type is a value implementing the `Error` trait, with a `message`. `Error` itself is a trait and cannot be constructed.
@@ -267,6 +268,27 @@ fun main() {
 ```text
 Ada visited 2 times, ratio true, 9000000000, 100
 3 bytes, upper ADA
+```
+
+- A `let` may get its value later, once on each path, when that is clearer than a nested expression. The compiler checks that it is assigned before every read and never twice.
+
+```kotlin dovy
+fun main() {
+    let score = 72
+    let grade: String
+    if score >= 90 {
+        grade = "A"
+    } else if score >= 60 {
+        grade = "B"
+    } else {
+        grade = "C"
+    }
+    print(grade)
+}
+```
+
+```text
+B
 ```
 
 - Integers are `Int` (64 bits), `i8` to `i64`, `u8` to `u64`; floats are `f64`, `f32`, `f16` and `bf16`.
@@ -1472,6 +1494,8 @@ let _ = compute()                // discard the result on purpose
 let label: String
 if score > 90 { label = "A" } else { label = "B" }
 ```
+
+- Such a `let` has a written type. Every read must follow an assignment on every path that reaches it, and no path may assign it twice: an assignment in a loop is allowed only when the loop is left (`break`, `return`) before its next turn, and a lambda or an `async` block cannot assign it, though it may read it once it is assigned. A path that leaves the scope without assigning it is fine. A `var` always has a starting value. Status: implemented (`run/deferred_let.dovy`).
 
 - Destructuring assignment works on existing variables: `(a, b) = (b, a + b)`.
 - A binding may shadow one from an outer scope. Declaring the same name twice in one scope is an error.
