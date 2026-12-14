@@ -193,6 +193,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var backings: Map<Int, Backing> = [:]
     // Each builder with the type it builds.
     internal var builders: List<BuilderOf> = []
+    // The columns declared for each `@Soa` type, as `builders`.
+    internal var soas: List<BuilderOf> = []
     // The types declared `pub(read)`.
     internal var readOnly: List<Int> = []
     // The members of each type that are not public, with how far they
@@ -676,33 +678,55 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     continue
                 }
                 readLayout(file, tree, decl, id, kind)
-                if kind == AdtKind.Enum {
+                if kind != AdtKind.Enum {
+                    declareBuilder(file, tree, decl, id)
+                }
+                // `@Soa`: the columns of a value type, declared next to it.
+                let soa = soaOf(tree, decl, kind == AdtKind.Value) ?? continue
+                if soa.refused != "" {
+                    problem(file, tree, soa.at, soa.refused)
                     continue
                 }
-                // `@Builder`: a value type declared next to it.
-                let builder = builderOf(tree, decl) ?? continue
-                if builder.refused != "" {
-                    problem(file, tree, builder.at, "${builder.refused} is not compiled yet")
-                }
-                if builder.text == "" {
-                    continue
-                }
-                let written = parse(builder.text)
-                if written.errors.count > 0 {
-                    problem(file, tree, builder.at, "`@Builder` on this type is not compiled yet")
-                    continue
-                }
+                let written = parse(soa.text)
                 for node in written.nodes(0) {
                     if written.kinds[node] == Kind.VALUE_DECL {
                         let b = declareAdt(file, written, node, AdtKind.Value)
                         if b >= 0 {
                             program.written.add(Written(id, written.textOf(node)))
-                            builders.add(BuilderOf(b, id, file))
+                            soas.add(BuilderOf(b, id, file))
                         }
                         program.generated.add(written)
                         break
                     }
                 }
+            }
+        }
+    }
+
+    // `@Builder` on the type `id` declared at `decl`: its builder, a value
+    // type declared next to it.
+    fun declareBuilder(file: Int, tree: Tree, decl: Int, id: Int) {
+        let builder = builderOf(tree, decl) ?? return
+        if builder.refused != "" {
+            problem(file, tree, builder.at, "${builder.refused} is not compiled yet")
+        }
+        if builder.text == "" {
+            return
+        }
+        let written = parse(builder.text)
+        if written.errors.count > 0 {
+            problem(file, tree, builder.at, "`@Builder` on this type is not compiled yet")
+            return
+        }
+        for node in written.nodes(0) {
+            if written.kinds[node] == Kind.VALUE_DECL {
+                let b = declareAdt(file, written, node, AdtKind.Value)
+                if b >= 0 {
+                    program.written.add(Written(id, written.textOf(node)))
+                    builders.add(BuilderOf(b, id, file))
+                }
+                program.generated.add(written)
+                return
             }
         }
     }

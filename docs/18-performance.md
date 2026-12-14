@@ -175,6 +175,7 @@ A few `+=` on short strings are fine; the trap is a loop whose string keeps grow
 ## Writing fast code
 
 - **Prefer values for data.** `value` types live inline in lists and on the stack. Use a `class` when the object has an identity or is shared and changed in place.
+- **Split hot fields into columns.** A loop that reads one or two fields of every element of a large list loads the whole value each time. `@Soa value Particle(...)` declares `ParticleSoa`, a list of particles kept as one list per field: `ps.x[i] += ps.vx[i] * dt` reads two plain `List<f64>`, which the optimizer vectorizes, while `ps[i]`, `add` and `for p in ps` still work on whole particles.
 - **Let pipelines fuse.** `xs.filter { }.map { }.sum()` runs as one loop, without lists in between, when its lambdas only compute; `--explain` shows chains that did not fuse.
 - **Index steadily.** A loop `for i in 0..<xs.count` that reads `xs[i]` has its index check removed; one that indexes several lists by `i` or `i + k` is checked once before the loop.
 - **Reserve when you know the size.** A list that grows to a known size can be built with `map` over another list of that size, or with `StringBuilder(capacity = n)` for text, which allocates once.
