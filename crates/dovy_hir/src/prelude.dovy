@@ -4008,6 +4008,14 @@ unsafe fun __f64Acosh(x: f64): f64
 unsafe fun __f64Atanh(x: f64): f64
 @Foreign("cbrt")
 unsafe fun __f64Cbrt(x: f64): f64
+@Foreign("tgamma")
+unsafe fun __f64Gamma(x: f64): f64
+@Foreign("lgamma")
+unsafe fun __f64LnGamma(x: f64): f64
+@Foreign("erf")
+unsafe fun __f64Erf(x: f64): f64
+@Foreign("erfc")
+unsafe fun __f64Erfc(x: f64): f64
 @Foreign("floor")
 unsafe fun __f64Floor(x: f64): f64
 @Foreign("ceil")
@@ -4064,6 +4072,14 @@ unsafe fun __f32Acosh(x: f32): f32
 unsafe fun __f32Atanh(x: f32): f32
 @Foreign("cbrtf")
 unsafe fun __f32Cbrt(x: f32): f32
+@Foreign("tgammaf")
+unsafe fun __f32Gamma(x: f32): f32
+@Foreign("lgammaf")
+unsafe fun __f32LnGamma(x: f32): f32
+@Foreign("erff")
+unsafe fun __f32Erf(x: f32): f32
+@Foreign("erfcf")
+unsafe fun __f32Erfc(x: f32): f32
 @Foreign("floorf")
 unsafe fun __f32Floor(x: f32): f32
 @Foreign("ceilf")
@@ -4141,6 +4157,20 @@ extend f64 {
 
     /// The cube root, negative for a negative number.
     pub fun cbrt(): f64 = unsafe { __f64Cbrt(self) }
+
+    /// The gamma function: `(n - 1)!` at a whole number `n`; infinite at 0
+    /// and NaN at a negative whole number.
+    pub fun gamma(): f64 = unsafe { __f64Gamma(self) }
+
+    /// The natural logarithm of the absolute value of the gamma function,
+    /// finite where `gamma()` overflows.
+    pub fun lnGamma(): f64 = unsafe { __f64LnGamma(self) }
+
+    /// The error function, from -1 to 1.
+    pub fun erf(): f64 = unsafe { __f64Erf(self) }
+
+    /// The complementary error function, `1 - erf()`, exact for large values.
+    pub fun erfc(): f64 = unsafe { __f64Erfc(self) }
 
     /// The largest integer not above it, as a float.
     pub fun floor(): f64 = unsafe { __f64Floor(self) }
@@ -4237,6 +4267,20 @@ extend f32 {
     /// The cube root, negative for a negative number.
     pub fun cbrt(): f32 = unsafe { __f32Cbrt(self) }
 
+    /// The gamma function: `(n - 1)!` at a whole number `n`; infinite at 0
+    /// and NaN at a negative whole number.
+    pub fun gamma(): f32 = unsafe { __f32Gamma(self) }
+
+    /// The natural logarithm of the absolute value of the gamma function,
+    /// finite where `gamma()` overflows.
+    pub fun lnGamma(): f32 = unsafe { __f32LnGamma(self) }
+
+    /// The error function, from -1 to 1.
+    pub fun erf(): f32 = unsafe { __f32Erf(self) }
+
+    /// The complementary error function, `1 - erf()`, exact for large values.
+    pub fun erfc(): f32 = unsafe { __f32Erfc(self) }
+
     /// The largest integer not above it, as a float.
     pub fun floor(): f32 = unsafe { __f32Floor(self) }
 
@@ -4313,6 +4357,20 @@ extend f16 {
 
     pub fun cbrt(): f16 = f16(f32(self).cbrt())
 
+    /// The gamma function: `(n - 1)!` at a whole number `n`; infinite at 0
+    /// and NaN at a negative whole number.
+    pub fun gamma(): f16 = f16(f32(self).gamma())
+
+    /// The natural logarithm of the absolute value of the gamma function,
+    /// finite where `gamma()` overflows.
+    pub fun lnGamma(): f16 = f16(f32(self).lnGamma())
+
+    /// The error function, from -1 to 1.
+    pub fun erf(): f16 = f16(f32(self).erf())
+
+    /// The complementary error function, `1 - erf()`, exact for large values.
+    pub fun erfc(): f16 = f16(f32(self).erfc())
+
     pub fun floor(): f16 = f16(f32(self).floor())
 
     pub fun ceil(): f16 = f16(f32(self).ceil())
@@ -4377,6 +4435,20 @@ extend bf16 {
     pub fun atanh(): bf16 = bf16(f32(self).atanh())
 
     pub fun cbrt(): bf16 = bf16(f32(self).cbrt())
+
+    /// The gamma function: `(n - 1)!` at a whole number `n`; infinite at 0
+    /// and NaN at a negative whole number.
+    pub fun gamma(): bf16 = bf16(f32(self).gamma())
+
+    /// The natural logarithm of the absolute value of the gamma function,
+    /// finite where `gamma()` overflows.
+    pub fun lnGamma(): bf16 = bf16(f32(self).lnGamma())
+
+    /// The error function, from -1 to 1.
+    pub fun erf(): bf16 = bf16(f32(self).erf())
+
+    /// The complementary error function, `1 - erf()`, exact for large values.
+    pub fun erfc(): bf16 = bf16(f32(self).erfc())
 
     pub fun floor(): bf16 = bf16(f32(self).floor())
 

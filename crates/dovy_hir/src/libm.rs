@@ -10,6 +10,9 @@
 /// others on `f64`, `expf` and the others on `f32` (computed in `f32`).
 /// `None` for any other function.
 pub fn call(symbol: &str, args: &[f64]) -> Option<f64> {
+    if let Some(r) = special(symbol, args) {
+        return Some(r);
+    }
     if let Some(r) = f64_fn(symbol, args) {
         return Some(r);
     }
@@ -58,3 +61,36 @@ macro_rules! math {
 
 math!(f64_fn, f64);
 math!(f32_fn, f32);
+
+unsafe extern "C" {
+    fn tgamma(x: f64) -> f64;
+    fn lgamma(x: f64) -> f64;
+    fn erf(x: f64) -> f64;
+    fn erfc(x: f64) -> f64;
+    fn tgammaf(x: f32) -> f32;
+    fn lgammaf(x: f32) -> f32;
+    fn erff(x: f32) -> f32;
+    fn erfcf(x: f32) -> f32;
+}
+
+/// The functions Rust's floats do not have, from the C library itself.
+fn special(symbol: &str, args: &[f64]) -> Option<f64> {
+    let &[x] = args else { return None };
+    let y = x as f32;
+    // SAFETY: the C math library's functions of one number, which read
+    // nothing but their argument (`lgamma` also sets `signgam`, which
+    // nothing here reads).
+    unsafe {
+        Some(match symbol {
+            "tgamma" => tgamma(x),
+            "lgamma" => lgamma(x),
+            "erf" => erf(x),
+            "erfc" => erfc(x),
+            "tgammaf" => f64::from(tgammaf(y)),
+            "lgammaf" => f64::from(lgammaf(y)),
+            "erff" => f64::from(erff(y)),
+            "erfcf" => f64::from(erfcf(y)),
+            _ => return None,
+        })
+    }
+}
