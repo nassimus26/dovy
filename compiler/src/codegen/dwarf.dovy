@@ -1027,6 +1027,8 @@ fun loadSection(obj: ObjFile, name: String): Sec? {
 // Read the functions, rows and inlined frames of an object file.
 pub fun readDebugInfo(program: Program, obj: ObjFile): Result<DebugInfo, String> {
     let macho = obj.format == ObjFormat.MachO
+    // Neither Mach-O nor COFF symbols have a size.
+    let sizeless = macho or obj.format == ObjFormat.Coff
     var s = Sections()
     s.abbrev = loadSection(obj, ".debug_abbrev")
     s.addr = loadSection(obj, ".debug_addr")
@@ -1124,8 +1126,8 @@ pub fun readDebugInfo(program: Program, obj: ObjFile): Result<DebugInfo, String>
     }
     let sortedLines = lines.sortedWith { a, b -> if a.address < b.address then -1 else if a.address > b.address then 1 else 0 }
 
-    // The functions, with their rows. Mach-O symbols have no size: a
-    // function ends where the next one of its section starts. Assembler
+    // The functions, with their rows. Mach-O and COFF symbols have no
+    // size: a function ends where the next one of its section starts. Assembler
     // temporaries (`ltmp0`, and other `l` and `L` labels) are not
     // functions and do not end one.
     let temporary = { n: String -> macho and (n.startsWith("l") or n.startsWith("L")) }
@@ -1143,7 +1145,7 @@ pub fun readDebugInfo(program: Program, obj: ObjFile): Result<DebugInfo, String>
             continue
         }
         var size = sym.size
-        if macho and size == 0 {
+        if sizeless and size == 0 {
             var next = -1
             var found = false
             for (sec, a) in starts {

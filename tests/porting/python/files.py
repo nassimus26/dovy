@@ -11,8 +11,10 @@ root = Path("files-pair.tmp")
 notes = root / "notes"
 notes.mkdir(parents=True, exist_ok=True)
 todo = notes / "todo.txt"
-todo.write_text("buy ink\n")
-with todo.open("a") as f:
+# `\n` as written on every system, as Dovy writes it (Python's text mode
+# would write `\r\n` on Windows).
+todo.write_text("buy ink\n", newline="\n")
+with todo.open("a", newline="\n") as f:
     f.write("fix pen\n")
     f.write("send mail\n")
 for number, line in enumerate(todo.read_text().splitlines(), start=1):

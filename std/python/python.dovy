@@ -112,8 +112,10 @@ unsafe fun PyErr_Occurred(): Ptr<Unit>?
 unsafe fun PyErr_GetRaisedException(): Ptr<Unit>?
 @Foreign
 unsafe fun PyErr_Clear()
+// `Py_BuildValue("")` is `None`, a new reference, in every version
+// (`Py_GetConstantBorrowed` is 3.13's, and the bridge needs 3.12, 15.3).
 @Foreign
-unsafe fun Py_GetConstantBorrowed(which: c.UInt): Ptr<Unit>?
+unsafe fun Py_BuildValue(format: c.Str): Ptr<Unit>?
 @Foreign
 unsafe fun PyRun_String(code: c.Str, start: c.Int, globals: Ptr<Unit>, locals: Ptr<Unit>): Ptr<Unit>?
 @Foreign
@@ -621,7 +623,7 @@ pub class PyObject(internal ptr: Ptr<Unit>) : Closeable {
         var out = false
         let p = ptr
         locked {
-            let n = unsafe { Py_GetConstantBorrowed(0) }
+            let n = noneBorrowed()
             out = n != null and n.address == p.address
         }
         return out
@@ -751,12 +753,24 @@ fun run(code: String, start: Int): Result<PyObject, PyError> {
     })
 }
 
+// Python's `None`, borrowed: it lives as long as the interpreter. Called
+// with the interpreter's lock held.
+fun noneBorrowed(): Ptr<Unit>? {
+    return unsafe {
+        let n = Py_BuildValue("".toC())
+        if n != null {
+            Py_DecRef(n)
+        }
+        n
+    }
+}
+
 // `None`.
 pub fun none(): PyObject {
     var out: PyObject? = null
     locked {
         unsafe {
-            let n = Py_GetConstantBorrowed(0)
+            let n = noneBorrowed()
             if n != null {
                 Py_IncRef(n)
                 out = PyObject(n)

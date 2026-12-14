@@ -235,6 +235,31 @@ mod value_entries {
         };
     }
 
+    // Win64 passes the fifth argument and on on the stack, above the
+    // caller's 32 bytes of shadow space, and the caller made room for five:
+    // the entry calls with a frame of its own, the fifth argument and the
+    // return address as the fifth and sixth.
+    #[cfg(all(target_arch = "x86_64", windows))]
+    macro_rules! with_pc {
+        ($name:ident, $entry:path) => {
+            #[unsafe(naked)]
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $name() {
+                core::arch::naked_asm!(
+                    "sub rsp, 56",
+                    "mov rax, [rsp + 96]",
+                    "mov [rsp + 32], rax",
+                    "mov rax, [rsp + 56]",
+                    "mov [rsp + 40], rax",
+                    "call {entry}",
+                    "add rsp, 56",
+                    "ret",
+                    entry = sym $entry
+                )
+            }
+        };
+    }
+
     #[cfg(target_arch = "aarch64")]
     macro_rules! with_pc {
         ($name:ident, $entry:path) => {
@@ -248,7 +273,7 @@ mod value_entries {
 
     // Elsewhere the return address is not passed: the trace leaves out the
     // functions inlined where the failure happened.
-    #[cfg(not(any(all(target_arch = "x86_64", not(windows)), target_arch = "aarch64")))]
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     macro_rules! with_pc {
         ($name:ident, $entry:path) => {
             /// # Safety

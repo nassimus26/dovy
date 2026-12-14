@@ -778,6 +778,9 @@ test "a cluster grows from 3 nodes to 6 and back under load, losing no commit" {
     stop(r)
 }
 
+// Settling what the cuts left takes `resolveAfter` per stuck intent: on a
+// slow machine (CI's macOS) more than the default minute in all.
+@Timeout(180s)
 test "transfers under repeated partitions of every node keep the total and every acknowledged commit" {
     let r = ring("chaos", factor = 3)
     let accounts = ["ant", "bee", "hen", "jay", "owl", "pig", "yak", "zoo"]

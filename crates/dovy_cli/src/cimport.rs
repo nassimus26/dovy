@@ -63,6 +63,10 @@ pub fn system_libs(deps: &[CDep]) -> Result<CLibs, String> {
                     install_hint(d)
                 ));
             }
+            PkgConfig::Missing if crate::targets::msvc(crate::targets::current()) && windows_sdk(lib).is_some() => {
+                // Windows ships it in its SDK, under its own name.
+                out.link.push(format!("-l{}", windows_sdk(lib).unwrap_or(lib)));
+            }
             PkgConfig::Missing => {
                 // Not in pkg-config: a library the linker finds by name,
                 // with Homebrew's prefix when it has one.
@@ -79,6 +83,17 @@ pub fn system_libs(deps: &[CDep]) -> Result<CLibs, String> {
         }
     }
     Ok(out)
+}
+
+/// The name under which the Windows SDK ships a system library that
+/// Windows itself carries: SQLite, as `winsqlite3`, since Windows 10. Its
+/// functions have the same names and, on 64-bit Windows, the same calling
+/// convention.
+fn windows_sdk(lib: &str) -> Option<&'static str> {
+    match lib.strip_prefix("lib").unwrap_or(lib) {
+        "sqlite3" => Some("winsqlite3"),
+        _ => None,
+    }
 }
 
 /// How to install a missing library on this machine, from `install`.
@@ -283,6 +298,13 @@ fn bindings(dir: &Path, package: &str, header: &str, flags: &[String]) -> Result
         .map_err(|e| format!("cannot write {}: {e}", source.display()))?;
     let base = |cmd: &mut Command| {
         cmd.args(["-x", "c"]).args(flags).arg(&source);
+        // The Universal CRT defines `printf` and the rest of its stdio
+        // family as variadic inline functions, which no shim can forward;
+        // without them inline it declares them, and
+        // `legacy_stdio_definitions.lib` (linked with every program) has them.
+        if cfg!(windows) {
+            cmd.arg("-D_NO_CRT_STDIO_INLINE");
+        }
     };
     let mut ast = Command::new(clang());
     ast.args(["-fsyntax-only", "-Xclang", "-ast-dump=json", "-MD", "-MF"]).arg(&depfile);
@@ -302,7 +324,15 @@ fn bindings(dir: &Path, package: &str, header: &str, flags: &[String]) -> Result
         let c = dir.join(format!("{package}.shims.c"));
         std::fs::write(&c, shims).map_err(|e| format!("cannot write {}: {e}", c.display()))?;
         let mut cc = Command::new(clang());
-        cc.args(["-c", "-O2", "-fPIC", "-w", "-x", "c"]).args(flags).arg(&c).arg("-o").arg(&shim_obj);
+        cc.args(["-c", "-O2", "-w", "-x", "c"]).args(flags).arg(&c).arg("-o").arg(&shim_obj);
+        if cfg!(windows) {
+            cc.arg("-D_NO_CRT_STDIO_INLINE");
+        }
+        // Windows code is position-independent without it, and clang
+        // refuses it for MSVC targets.
+        if !cfg!(windows) {
+            cc.arg("-fPIC");
+        }
         let done = cc.output().map_err(|e| no_clang(&e))?;
         if !done.status.success() {
             return Err(format!(
@@ -439,11 +469,11 @@ fn builtin(words: &str) -> Option<Base> {
         "float" => Base::Num("c.Float"),
         "double" => Base::Num("c.Double"),
         "_Bool" | "bool" => Base::Num("c.Bool"),
-        "size_t" => Base::Num("c.Size"),
-        "ssize_t" => Base::Num("c.SSize"),
+        "size_t" | "__size_t" => Base::Num("c.Size"),
+        "ssize_t" | "__signed_size_t" => Base::Num("c.SSize"),
         "intptr_t" => Base::Num("c.IntPtr"),
         "uintptr_t" => Base::Num("c.UIntPtr"),
-        "ptrdiff_t" => Base::Num("c.PtrDiff"),
+        "ptrdiff_t" | "__ptrdiff_t" => Base::Num("c.PtrDiff"),
         "int8_t" => Base::Num("i8"),
         "int16_t" => Base::Num("i16"),
         "int32_t" => Base::Num("i32"),
@@ -522,6 +552,10 @@ impl<'a> Gen<'a> {
                 break;
             }
         }
+        // The C calling convention, which Windows' headers spell out, is
+        // the one `@Convention(C)` means.
+        let plain = t.replace(" __attribute__((cdecl))", "").replace("__attribute__((cdecl)) ", "");
+        let t = plain.trim();
         let (ret, rest) = t.split_once("(*")?;
         let (quals, params) = rest.split_once(")(")?;
         let params = params.strip_suffix(')')?;
@@ -1186,6 +1220,11 @@ mod tests {
         assert_eq!(g.dovy("cmp_t", Pos::Param).unwrap(), "(@Convention(C) (Ptr<Unit>?, Ptr<Unit>?) -> c.Int)?");
         assert_eq!(g.dovy("void (* _Nonnull)(void)", Pos::Param).unwrap(), "@Convention(C) () -> Unit");
         assert!(g.dovy("void (*)(int, ...)", Pos::Param).is_err());
+        // As Windows' `stdlib.h` declares `qsort`'s comparison.
+        assert_eq!(
+            g.dovy("int (*)(const void *, const void *) __attribute__((cdecl))", Pos::Param).unwrap(),
+            g.dovy("int (*)(const void *, const void *)", Pos::Param).unwrap()
+        );
         assert!(g.dovy("void (*)(void (*)(int))", Pos::Param).is_err());
     }
 

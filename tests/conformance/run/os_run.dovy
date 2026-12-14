@@ -56,7 +56,7 @@ fun main() {
     // Arguments reach the program as they are, spaces and quotes included.
     if windows {
         let r = os.run("cmd", ["/d", "/c", "echo", "a b", "c"])
-        print(ok(r) == "\"a b\" c")
+        print(ok(r).trim() == "\"a b\" c")
     } else {
         let r = os.run("sh", ["-c", "printf '%s|' \"\$@\"", "sh", "a b", "c\"d", "", "e\\\\f"])
         print(ok(r) == "a b|c\"d||e\\\\f|")
@@ -79,7 +79,8 @@ fun main() {
     // The environment: set, removed, inherited, or cleared.
     let name = if windows { "%DOVY_A%-%DOVY_B%" } else { "\${DOVY_A}-\${DOVY_B:-unset}" }
     let e = shell("echo $name", env = ["DOVY_A": "1", "DOVY_B": null])
-    print("env ${e.stdout.trim()}")
+    // `cmd` leaves an unset variable as written.
+    print("env ${e.stdout.trim().replace("%DOVY_B%", "unset")}")
     let inherited = shell(if windows { "echo %PATH%" } else { "echo \$PATH" })
     print("inherited ${inherited.stdout.trim() == (os.env("PATH") ?? "")}")
     let cleared = os.run(

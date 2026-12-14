@@ -805,6 +805,10 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         if have != null and have.isOpen() {
             return have
         }
+        if have != null {
+            have.close()
+            _ = peers.removeIf { id, p -> id == target.id and p === have }
+        }
         let wire = port.connect(node, target) ?? return null
         let peer = Peer(target, wire)
         // Say who calls, so the other side knows the node of each call.
@@ -812,9 +816,16 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
             peer.close()
             return null
         }
-        let old = peers.put(target.id, peer)
-        if old != null {
-            old.close()
+        // Two fibers of this node may connect to `target` at once: the
+        // first open connection put in place is kept, and the other is
+        // closed before anything waits on it. Replacing a connection in
+        // use would cut off the requests waiting on it, which their
+        // callers would take for the node lost.
+        let other = peers.putIfAbsent(target.id, peer)
+        if other != null {
+            peer.close()
+            // One that died already is replaced on the next try.
+            return if other.isOpen() { other } else { peerFor(target) }
         }
         later {
             readReplies(peer)
