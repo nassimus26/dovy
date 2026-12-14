@@ -24,6 +24,14 @@ fun pairs(l: List<Int>): String = match l {
     _ -> "other"
 }
 
+// A `...rest` binding read in the guard.
+fun heads(words: List<String>): String = match words {
+    [first, ...rest] if rest.count > 1 -> "$first and ${rest.count} more: $rest"
+    [only] -> "just $only"
+    [] -> "nothing"
+    [a, ...rest] -> "$a then $rest"
+}
+
 fun main() {
     print(describe([]))
     print(describe([7]))
@@ -36,4 +44,7 @@ fun main() {
     print(pairs([3, 3]))
     print(pairs([3, 4]))
     print(pairs([3]))
+    print(heads(["a", "b", "c"]))
+    print(heads(["a", "b"]))
+    print(heads(["a"]))
 }
