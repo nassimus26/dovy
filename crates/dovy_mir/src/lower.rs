@@ -3805,6 +3805,18 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 }
             };
         }
+        // `a ** b` in generic code whose `T` is a float here: the
+        // prelude's `pow`, as the checker makes of `**` on a float.
+        if op == hir::BinOp::Pow
+            && let Some(f) = self.l.hir.float_pow(ty)
+        {
+            let mty = self.l.mty(ty).expect("a float has a machine type");
+            let args = vec![self.arg(a, mty), self.arg(b, mty)];
+            let out = self.temp(mty);
+            let callee = Callee::Func(self.l.func_id(f, Vec::new()));
+            self.push(Stmt::Call { dest: Some(out), callee, args });
+            return Val::Op(Operand::Copy(out));
+        }
         let num = self.l.num(ty);
         let (oa, ob) = (self.op(a, num.mty()), self.op(b, num.mty()));
         let mop = match op {

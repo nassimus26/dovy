@@ -911,12 +911,27 @@ impl Hir {
             Operator::Bin(BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem) | Operator::Un(UnOp::Neg) => {
                 ty.is_numeric()
             }
-            Operator::Bin(BinOp::Pow) => matches!(ty, Ty::Int(_)),
+            Operator::Bin(BinOp::Pow) => matches!(ty, Ty::Int(_) | Ty::Float(_)),
             Operator::Bin(BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor) => matches!(ty, Ty::Int(_) | Ty::Bool),
             Operator::Bin(BinOp::Shl | BinOp::Shr) | Operator::Un(UnOp::BitNot) => matches!(ty, Ty::Int(_)),
             _ => false,
         };
         (fits && all_ty).then_some(op)
+    }
+
+    /// The prelude's `pow` on the float type `ty`, which `a ** b` calls
+    /// when `a` is a type parameter that is a float in this
+    /// specialization (chapter 7.3).
+    pub fn float_pow(&self, ty: Ty) -> Option<FuncId> {
+        if !matches!(ty, Ty::Float(_)) {
+            return None;
+        }
+        let at = self.funcs.iter().position(|f| {
+            f.name.ends_with(".pow")
+                && f.params.len() == 1
+                && matches!(f.kind, FuncKind::Extension { recv, getter: false } if recv == ty)
+        })?;
+        Some(FuncId(at as u32))
     }
 
     /// The length of an `Array<T, N>` whose `N` is known.

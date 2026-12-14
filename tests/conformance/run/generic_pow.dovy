@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `**` in generic code bounded by `Pow`, on integers and on every float
+// type, where it is the C library's `pow` (7.3, 14.4).
+
+fun power<T: Pow>(a: T, b: T): T = a ** b
+
+fun square<T: Mul>(a: T): T = a * a
+
+fun main() {
+    print(power(2, 10))
+    print(power(2.0, 0.5))
+    print(power(f32(2.0), f32(10.0)))
+    print(power(f16(2.0), f16(3.0)))
+    print(power(bf16(3.0), bf16(2.0)))
+    print(square(1.5))
+}
