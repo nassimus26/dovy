@@ -59,6 +59,7 @@ pub import orders.Order                   // import and re-export
 name = "shop"
 version = "0.3.0"
 edition = "2027"
+dovy = "0.1"                                                   # the toolchain versions it builds with
 description = "Order service"
 license = "MIT OR Apache-2.0"
 
@@ -90,6 +91,8 @@ tracing = ["metrics/tracing"]
 lto = true
 debug = false
 ```
+
+`dovy` names the versions of the toolchain the project builds with, as a requirement written like a dependency's (`"0.1"`, `">=0.1.1, <0.3"`). A `dovy` outside it stops with the version the project asks for, and the editor plugins download a release that satisfies it ([18.5](18-tooling.md#185-editor-support)). Without it, any version builds the project.
 
 ## 12.4 Dependencies, versions and resolution
 

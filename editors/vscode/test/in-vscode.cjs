@@ -75,6 +75,17 @@ async function run() {
   assert.match(doc.getText(), /fun __eq\(other: User\): Bool/);
 
   step("generated code");
+  // Show Original Source opens the Python a migrated part came from.
+  const rates = await vscode.workspace.openTextDocument(path.join(root, "src", "rates.dovy"));
+  const ratesEditor = await vscode.window.showTextDocument(rates);
+  const inRate = rates.positionAt(rates.getText().indexOf("fun rate"));
+  ratesEditor.selection = new vscode.Selection(inRate, inRate);
+  const original = await vscode.commands.executeCommand("dovy.showOriginalSource");
+  assert.ok(original, "the original opened");
+  assert.equal(path.basename(original.document.fileName), "rates.py");
+  assert.equal(original.selection.start.line, 0);
+  assert.equal(original.selection.end.line, 2);
+  step("original source");
   // The tasks the extension provides.
   const tasks = await vscode.tasks.fetchTasks({ type: "dovy" });
   const names = tasks.map((t) => t.name);
