@@ -467,6 +467,15 @@ impl Cx {
         self.hir.show(ty)
     }
 
+    pub(crate) fn add_func(&mut self, def: FuncDef, source: Source, ret: RetState) -> FuncId {
+        let id = FuncId(self.hir.funcs.len() as u32);
+        self.hir.funcs.push(def);
+        self.sources.push(source);
+        self.ret_state.push(ret);
+        self.checked.push(Progress::NotStarted);
+        id
+    }
+
     /// A type named through reflection in an expansion (chapter 13.5):
     /// `T.inner`, `f.type` for a field `f` of `comptime for`, or `a` for a
     /// type of `T.typeArgs`.
