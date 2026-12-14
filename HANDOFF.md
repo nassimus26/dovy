@@ -168,8 +168,9 @@ that compares their dumps.
    `ziglang/zig` on PATH). Result 14 Dec: C 0.25 s, Rust 0.48, Go 0.63,
    Dovy 0.63 (2.5x C), Zig 0.94; cause and compiler fix in
    `bench/results/HISTORY.md` and a roadmap row.
-   Next, in order: (a) Zig programs for the other 25 benchmarks, then a full
-   `compare.py` run and README/site figures; (b) Mk and Blood columns: Mk
+   Zig programs now exist for every benchmark but `regex` (no std regex).
+   Next, in order: (a) a full `compare.py` run with Zig and README/site
+   figures (one was started 14 Dec; see `bench/results/HISTORY.md`); (b) Mk and Blood columns: Mk
    needs LLVM 21 (the container has clang 18) and its signed installer
    script was refused by auto mode here, so build it on the owner's Mac or
    get clang 21 another way; Blood is pre-release research on LLVM 18;

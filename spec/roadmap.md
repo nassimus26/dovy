@@ -270,7 +270,8 @@ From the survey of newer languages of 14 December 2026 ([docs/research/language-
 | | Item | From | Phase | Done |
 |---|---|---|---|---|
 | ✅ | `min`, `max` and `clamp` on any `Ord`; `String.byteAt`; `String.editDistance` (bit-parallel up to 64 bytes); the Levenshtein benchmark in the nine languages and Zig, Zig a column of `compare.py` | Zig, Rust, Mk | 2 | 100% |
-| ⬜ | Zig programs for the other 25 benchmarks; Mk and Blood columns (Mk needs LLVM 21 and its signed installer; Blood is a pre-release research compiler on LLVM 18) | survey | 2 | 4% |
+| ✅ | Zig programs for every benchmark of `compare.py` but `regex` (Zig's standard library has no regular expressions, as Rust's has none) | survey | 2 | 100% |
+| ⬜ | Mk and Blood columns (Mk needs LLVM 21 and its signed installer; Blood is a pre-release research compiler on LLVM 18) | survey | 2 | 0% |
 | ⬜ | `wrappingAdd`, `checkedAdd` and `saturatingAdd` (2.4) compiled: specified but "not compiled yet"; `String.editDistance` adds 64-bit words from two halves meanwhile | Zig, Rust | 2 | 0% |
 | ⬜ | `@NoAlloc`, `@NoSuspend` and `@NoFail` on any function on every target, checked by the effects pass; `dovy check --effects NAME` | Mk, Nim, Koka | 9 | 0% |
 | ⬜ | Error return traces: an `Err` records the `?` sites it passed through in dev builds; printed by `main` and `dovy test` | Zig | 9 | 0% |
