@@ -23,6 +23,7 @@
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicUsize, Ordering};
 
+use crate::stats::{self, Stat};
 use crate::sys;
 
 /// Whether compiled code checks the stack at the start of each function
@@ -96,7 +97,11 @@ fn stack_take() -> *mut u8 {
     };
     if !kept.is_null() || !CHECKED {
         KEPT_LOCK.store(false, Ordering::Release);
-        return if kept.is_null() { sys::stack_alloc(STACK_SIZE) } else { kept };
+        if kept.is_null() {
+            stats::count(Stat::StackNew);
+            return sys::stack_alloc(STACK_SIZE);
+        }
+        return kept;
     }
     // SAFETY: `KEPT_LOCK` is held.
     let stack = unsafe { checked_take() };
@@ -124,6 +129,7 @@ unsafe fn checked_take() -> *mut u8 {
             SLAB_NEXT = slab;
             SLAB_LEFT = SLAB_STACKS;
         }
+        stats::count(Stat::StackNew);
         let stack = SLAB_NEXT;
         SLAB_NEXT = stack.add(STACK_SIZE);
         SLAB_LEFT -= 1;
@@ -838,7 +844,9 @@ pub fn run_foreign(entry: extern "C" fn(*mut u8), arg: *mut u8) {
         valgrind_stack(stack, stack.add(STACK_SIZE));
         make_ready(f);
         while !core::ptr::read_volatile(&raw const visit.done) {
+            stats::releasing();
             sys::cond_wait(cond, LOCK, None);
+            stats::acquired();
         }
         unlock();
         while !(*f).exited.load(Ordering::Acquire) {
@@ -1166,17 +1174,22 @@ fn lock() {
     unsafe {
         for _ in 0..100 {
             if sys::try_lock(LOCK) {
+                stats::acquired();
                 return;
             }
             for _ in 0..8 {
                 core::hint::spin_loop();
             }
         }
-        sys::lock(LOCK)
+        let since = stats::start();
+        sys::lock(LOCK);
+        stats::waited(Stat::LockWait, since);
+        stats::acquired();
     }
 }
 
 fn unlock() {
+    stats::releasing();
     // SAFETY: the current thread holds `LOCK`.
     unsafe { sys::unlock(LOCK) }
 }
@@ -1704,6 +1717,7 @@ fn park_locked() {
                     (*w).previous = me;
                     (*w).slice_start = sys::now();
                     (*w).preempt = false;
+                    stats::count(Stat::Switch);
                     unlock();
                     switch(&raw mut (*me).sp, (*next).sp);
                     after_switch(worker());
@@ -1713,7 +1727,12 @@ fn park_locked() {
                 return;
             }
             let due = wake_sleepers(w);
-            if !(*w).ready_head.is_null() || (!(*w).pinned && steal(w)) {
+            if !(*w).ready_head.is_null()
+                || (!(*w).pinned && steal(w) && {
+                    stats::count(Stat::Steal);
+                    true
+                })
+            {
                 continue;
             }
             if let (false, Some(at)) = ((*w).sim.is_null(), due) {
@@ -1721,6 +1740,7 @@ fn park_locked() {
                 // its clock jumps there.
                 let sim = (*w).sim;
                 (*sim).now = (*sim).now.max(at);
+                stats::count(Stat::SimJump);
                 continue;
             }
             // Once per park: a queue with only fibers that cannot move
@@ -1737,7 +1757,18 @@ fn park_locked() {
                 crate::fail_plain(b"deadlock: every fiber is waiting, and nothing can wake one");
             }
             (*w).idle = true;
-            sys::cond_wait((*w).cond, LOCK, due.map(|t| t.saturating_sub(clock(w))));
+            let since = stats::start();
+            let timeout = due.map(|t| t.saturating_sub(clock(w)));
+            stats::releasing();
+            sys::cond_wait((*w).cond, LOCK, timeout);
+            stats::acquired();
+            stats::waited(Stat::Idle, since);
+            if !(*w).sim.is_null() {
+                stats::waited(Stat::IdleSim, since);
+            }
+            if timeout.is_some_and(|t| t < 2_000_000) {
+                stats::waited(Stat::IdleShort, since);
+            }
             if (*w).idle {
                 // A timer, or a spurious wake.
                 (*w).idle = false;
@@ -1760,6 +1791,7 @@ const SPIN_NANOS: u64 = 50_000;
 /// microseconds, and a carrier that has not gone to sleep needs no system
 /// call to wake. Called with `LOCK` held, which it holds again on return.
 fn spin(w: *mut Worker) {
+    stats::count(Stat::Spin);
     unlock();
     let start = sys::now();
     'spin: loop {
@@ -1908,7 +1940,9 @@ fn ticker(_: *mut u8) {
             }
             dovy_rt_preempt.store(any as u8, Ordering::Relaxed);
             TICKER_IDLE = !busy;
+            stats::releasing();
             sys::cond_wait(TICK_COND, LOCK, if busy { Some(TICK) } else { None });
+            stats::acquired();
         }
     }
 }
@@ -2564,6 +2598,7 @@ unsafe fn acquire_locked(m: *mut Monitor, me: *mut Fiber, depth: usize) {
                     outside_since = now;
                 }
                 if now - outside_since < OUTSIDE_WAIT_NANOS {
+                    stats::count(Stat::Outside);
                     unlock();
                     if now - outside_since < OUTSIDE_SPIN_NANOS {
                         for _ in 0..64 {
@@ -3112,7 +3147,9 @@ fn io_main(_: *mut u8) {
             let j = IO_HEAD;
             if j.is_null() {
                 IO_IDLE += 1;
+                stats::releasing();
                 sys::cond_wait(IO_COND, LOCK, None);
+                stats::acquired();
                 IO_IDLE -= 1;
                 continue;
             }
@@ -3163,6 +3200,11 @@ static mut FDS: *mut FdWait = null_mut();
 static mut FDS_LEN: usize = 0;
 /// The poller's handle, once started; -1 before.
 static mut POLLER: i64 = -1;
+
+/// Whether the Windows poller was woken since it last listed the sockets
+/// fibers wait on. Set and cleared under `LOCK`.
+#[cfg(windows)]
+static POLL_ASKED: AtomicBool = AtomicBool::new(false);
 
 /// The state of `fd`, the table grown to hold it. `LOCK` held.
 fn fd_slot(fd: usize) -> *mut FdWait {
@@ -3290,9 +3332,14 @@ pub fn wait_fd(handle: i64, write: bool) -> FdReady {
         }
         (*me).parked = Park::Io(fd, write);
         FD_WAITING += 1;
-        // The Windows poller asks only about the sockets fibers wait on.
+        // The Windows poller asks only about the sockets fibers wait on:
+        // it looks again once a round, however many fibers start waiting
+        // in it. A wake for each was a system call under `LOCK` for every
+        // socket wait, which kept the other carriers waiting for `LOCK`.
         #[cfg(windows)]
-        crate::net::poll::wake(POLLER);
+        if !POLL_ASKED.swap(true, Ordering::AcqRel) {
+            crate::net::poll::wake(POLLER);
+        }
     }
     park_locked();
     lock();
@@ -3333,6 +3380,9 @@ fn poller_main(handle: *mut u8) {
     let mut cap = 0usize;
     loop {
         lock();
+        // Fibers that start waiting from here on are not in this round's
+        // list: the first of them wakes the poller.
+        POLL_ASKED.store(false, Ordering::Release);
         // SAFETY: `LOCK` is held; `wants` has room for `cap` entries.
         let count = unsafe {
             if cap < FDS_LEN {
