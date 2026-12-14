@@ -26,7 +26,7 @@ A good default: plain sequential code, `async` where two waits can overlap, `par
 
 A fiber is what runs your code. `main` runs on one; `async`, `spawn` and `parMap` start more.
 
-- **Starting a fiber** costs about a microsecond and a stack of 256 KB of reserved address space, of which only the pages it touches use memory.
+- **Starting a fiber** costs about a microsecond and a stack of 8 MB of reserved address space (256 KB on Windows), of which only the pages it touches use memory: about 8 KB for a fiber that waits, so a million of them fit in a few gigabytes.
 - **Carriers.** The runtime runs fibers on a pool of OS threads, one per core. `DOVY_THREADS=n` sets another number; `DOVY_THREADS=1` makes a program single-threaded without changing its code, which is handy to tell a concurrency bug from a logic bug.
 - **Parking.** A fiber that waits (for a timer, a socket, a channel, a lock or a task) parks: its carrier picks up another fiber at once. A blocking system call the runtime knows (files, the console) runs on an I/O thread while the fiber parks.
 - **Work stealing.** An idle carrier takes work from a busy one, so CPU-bound fibers spread over every core.

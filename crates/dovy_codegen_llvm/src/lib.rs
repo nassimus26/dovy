@@ -929,7 +929,8 @@ impl<'p> Module<'p> {
         let base = "nounwind uwtable \"frame-pointer\"=\"all\" \"disable-tail-calls\"=\"true\"";
         let _ = writeln!(out, "attributes #4 = {{ alwaysinline {base} }}");
         let _ = writeln!(out, "attributes #5 = {{ noinline {base} }}");
-        let _ = writeln!(out, "attributes #6 = {{ cold noinline {base} }}\n");
+        let _ = writeln!(out, "attributes #6 = {{ cold noinline {base} }}");
+        out += "attributes #7 = { noreturn }\n\n";
         let _ = writeln!(out, "!llvm.dbg.cu = !{{!{}}}", self.unit);
         let dwarf = if self.darwin { 4 } else { 5 };
         let flags = self.meta.len();
@@ -1341,6 +1342,26 @@ impl<'m, 'p> FnGen<'m, 'p> {
                     let _ = writeln!(self.out, "  %l{i} = alloca {}, align {align}", ty(*t));
                 }
             }
+        }
+        // Deep enough to leave room under this frame (chapter 9.6)? The
+        // stack's size is a power of two and so is where it starts, so
+        // the low bits of an address in it are the bytes left under it.
+        // Nothing comes back from the call: once this test has passed,
+        // the same test in a function inlined here is known to pass.
+        if func.abi == Abi::Dovy && self.c_plan.is_none() && dovy_codegen::stack_checked(&self.m.triple) {
+            let frame: u64 = func.locals.iter().map(|t| program.size_of(*t).max(1) as u64).sum();
+            let room = dovy_codegen::STACK_ROOM + if frame >= dovy_codegen::STACK_FRAME { frame } else { 0 };
+            self.m.runtime("dovy_rt_stack_overflow", &["ptr"], None, true);
+            let fp = self.ins("call ptr @llvm.frameaddress.p0(i32 0)".into());
+            let at = self.ins(format!("ptrtoint ptr {fp} to i64"));
+            let left = self.ins(format!("and i64 {at}, {}", dovy_codegen::STACK_SIZE - 1));
+            let full = self.ins(format!("icmp ult i64 {left}, {room}"));
+            let (bad, ok) = (self.label(), self.label());
+            self.term_line(format!("br i1 {full}, label %{bad}, label %{ok}, !prof !{}", self.m.unlikely));
+            self.start(&bad);
+            self.emit(format!("call void @dovy_rt_stack_overflow(ptr {fp}) #7"));
+            self.term_line("unreachable".into());
+            self.start(&ok);
         }
         // Every scalar starts at zero, so no path reads an undefined one.
         for (i, t) in func.locals.iter().enumerate() {
