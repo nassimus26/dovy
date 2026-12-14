@@ -2603,7 +2603,7 @@ if varx ?? 5 > 3 {
 
 ## 7.3 Arithmetic
 
-`+ - * / %` work on numbers of the same type. Mixed types need a conversion: `f64(count) * rate`. Overflow, division and remainder are specified in [chapter 2](https://dovy.cc/spec/02-types.md#22-primitive-types). `+` also concatenates strings and lists. `**` is power and `@` is the matrix product. On integers, `**` multiplies exactly and a negative exponent fails; on `f64` and `f32` it is the C library's `pow` (`x.pow(y)`), so `2.0 ** 0.5` is √2 and `x **= y` works on a variable (on a field or element, not yet). All of them can be given to user types through operator traits ([chapter 2](https://dovy.cc/spec/02-types.md#operator-traits)).
+`+ - * / %` work on numbers of the same type. Mixed types need a conversion: `f64(count) * rate`. Overflow, division and remainder are specified in [chapter 2](https://dovy.cc/spec/02-types.md#22-primitive-types). `+` also concatenates strings and lists. `**` is power and `@` is the matrix product. On integers, `**` multiplies exactly and a negative exponent fails; on `f64` and `f32` it is the C library's `pow` (`x.pow(y)`), so `2.0 ** 0.5` is √2 and `x **= y` works on a variable, a field and an element. All of them can be given to user types through operator traits ([chapter 2](https://dovy.cc/spec/02-types.md#operator-traits)).
 
 ## 7.4 Comparison, equality and identity
 
@@ -2706,6 +2706,8 @@ points[i].x = 3             // the element is taken out, changed and stored agai
 ```
 
 `c[i] op= v` reads the element with `get` and stores the result with `set`, so it works on any type that has both; on a `Map`, whose `get` gives `V?`, there is nothing to add to when the key is absent, so `counts[word] += 1` is refused with that advice: the program says what an absent key counts as, `counts[word] = (counts[word] ?? 0) + 1`, which finds the entry once ([27.4](https://dovy.cc/spec/27-performance.md)). An index that is more than names, literals and operators is computed once, before the element is read. A field of an element that is a value (`points[i].x = 3`, `lines[i].to.y += 1`) is changed through a copy of the element that is then stored at the same index; for an element that is a class instance, it is the instance that changes.
+
+On a type with an operator trait, and for `**=` on floats, `a.b op= v` is `a.b = a.b.op(v)`: the field is read again, which has no effect since the left side is a variable and its fields. Status: implemented (`run/compound_fields.dovy`).
 
 The left side must be a `var`, a mutable field, an index expression or a property with a setter. There is no `++` or `--`.
 
