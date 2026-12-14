@@ -402,3 +402,123 @@ fn a_pinned_interpreter_is_fetched_and_locked_the_same() {
         eprintln!("{}", failed.message);
     }
 }
+
+/// A Python extension module (`[lib] type = "python"`, chapter 15.3):
+/// `dovyc build` writes the same C code as `dovy build` and links a module
+/// that Python imports and that answers as the one `dovy build` makes, in
+/// dev and release builds; `-o` names a directory that is made.
+#[test]
+fn a_python_extension_module_builds_the_same() {
+    if !python() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let exe = dovyc(&dir);
+    let project = dir.join("fasttext");
+    write(&project.join("dovy.toml"), "[package]\nname = \"fasttext\"\n\n[lib]\ntype = \"python\"\n");
+    write(
+        &project.join("src/lib.dovy"),
+        r#"@Export
+pub fun tokenize(text: String): List<String> = text.split(" ")
+
+@Export
+pub fun add(a: Int, b: Int): Int = a + b
+
+@Export
+pub value Span(start: Int, end: Int)
+
+@Export
+pub fun widen(s: Span, by: Int): Span = Span(s.start - by, s.end + by)
+
+@Export("first")
+pub fun firstOf(items: List<Int>): Int = items[0]
+
+@Export
+pub fun halve(x: f64): Result<f64> {
+    if x < 0.0 {
+        return Err(Invalid("negative"))
+    }
+    return Ok(x / 2.0)
+}
+
+value Invalid(pub message: String) : Error
+
+@Export
+pub fun greet(name: String, greeting: String = "Hello", times: Int = 1, end: String? = "!"): String {
+    var s = ""
+    for i in 0..<times {
+        s = s + "$greeting, $name${end ?? ""} "
+    }
+    return s.trim()
+}
+"#,
+    );
+    let script = r#"
+import fasttext as f
+print(f.tokenize("a b c"))
+print(f.add(2, b=3))
+s = f.Span(1, 4)
+print(f.widen(s, 2), f.widen(s, 2) == f.Span(-1, 6), hash(s) == hash(f.Span(1, 4)), repr(s))
+print(f.first([7, 8]), f.halve(3))
+print(f.greet("Ada"), "|", f.greet("Ada", "Hi"), "|", f.greet("Ada", times=2), "|", f.greet(name="Bo", end=None))
+for call in [lambda: f.halve(-1.0), lambda: f.add("x", 1), lambda: f.add(1), lambda: f.first([]), lambda: f.greet()]:
+    try:
+        call()
+    except Exception as e:
+        print(type(e).__name__, str(e).splitlines()[0])
+try:
+    s.start = 2
+except AttributeError:
+    print("immutable")
+"#;
+    let runtime = dir.join("runtime");
+    write(&runtime.join("hello.dovy"), "fun main() {\n    print(\"hello\")\n}\n");
+    let built =
+        Command::new(env!("CARGO_BIN_EXE_dovy")).arg("build").arg("hello.dovy").current_dir(&runtime).output().unwrap();
+    assert!(built.status.success(), "{}", text(&built));
+    let imported = |at: &Path| {
+        let run = Command::new(interpreter()).args(["-c", script]).env("PYTHONPATH", at).output().unwrap();
+        assert!(run.status.success(), "{}", text(&run));
+        String::from_utf8_lossy(&run.stdout).into_owned()
+    };
+    for release in [false, true] {
+        let mut rust = Command::new(env!("CARGO_BIN_EXE_dovy"));
+        rust.arg("build").current_dir(&project).env("NO_COLOR", "1");
+        let mut mine = Command::new(&exe);
+        // A directory that is not there yet.
+        let out = dir.join(if release { "module/release" } else { "module/dev" });
+        mine.arg("build").arg(".").arg("-o").arg(&out).current_dir(&project).env("NO_COLOR", "1");
+        mine.arg("--std").arg(root().join("std")).arg("--prelude").arg(root().join("crates/dovy_hir/src"));
+        mine.arg("--runtime").arg(runtime.join(".dovy-build"));
+        if release {
+            rust.arg("--release");
+            mine.arg("--release");
+        }
+        let r = rust.output().unwrap();
+        assert!(r.status.success(), "{}", text(&r));
+        let m = mine.output().unwrap();
+        assert!(m.status.success(), "{}", text(&m));
+        let theirs = project.join(if release { "target/release" } else { "target/dev" });
+        let c = "fasttext-python.c";
+        assert_eq!(
+            std::fs::read_to_string(theirs.join(c)).unwrap(),
+            std::fs::read_to_string(out.join(c)).unwrap(),
+            "the C code differs"
+        );
+        let modules = |d: &Path| -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(d)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with("fasttext.") && !n.ends_with(".exports") && !n.ends_with(".o"))
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(modules(&theirs), modules(&out));
+        let want = imported(&theirs);
+        assert!(want.contains("Span(start=-1, end=6) True True"), "{want}");
+        assert_eq!(want, imported(&out));
+    }
+}
