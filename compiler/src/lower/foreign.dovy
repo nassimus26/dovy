@@ -351,6 +351,17 @@ extend Lower {
         if cx.cVariadic(f) {
             c.variadic = c.params.count
         }
+        // Another declaration of the same C function, as the prelude's
+        // `exp` and a program's own: one function, one thunk.
+        if c.variadic == null {
+            for (_, same) in ffis {
+                let o = program.foreigns[same.id]
+                if o.symbol == c.symbol and o.variadic == null and sameCTypes(o.params, c.params) and sameCType(o.ret, c.ret) {
+                    ffis[f] = same
+                    return same
+                }
+            }
+        }
         let id = program.foreigns.count
         program.foreigns.add(c)
         foreignNames.add(symbol)
@@ -855,4 +866,25 @@ fun numOf(m: MTy, signed: Bool): Num = match m {
     MTy.I16 -> Num.Int(16, signed)
     MTy.I32 -> Num.Int(32, signed)
     else -> Num.Int(64, signed)
+}
+
+fun sameCType(a: CType?, b: CType?): Bool {
+    if a == null or b == null {
+        return a == null and b == null
+    }
+    return a.signed == b.signed and showTy(a.ty) == showTy(b.ty)
+}
+
+fun sameCTypes(a: List<CType>, b: List<CType>): Bool {
+    if a.count != b.count {
+        return false
+    }
+    var i = 0
+    while i < a.count {
+        if not sameCType(a[i], b[i]) {
+            return false
+        }
+        i += 1
+    }
+    return true
 }
