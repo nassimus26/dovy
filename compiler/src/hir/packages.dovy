@@ -48,6 +48,10 @@ pub class Layout {
     // The features the build enables (chapter 12.7), which compile-time
     // code reads with `Feature.enabled(name)`.
     pub var features: List<String> = []
+    // What each file's `embed("path")` and `embedBytes("path")` read
+    // (chapter 13.4), by `file<TAB>path`: `+` and the bytes in hex, or
+    // `-` and why the file could not be read.
+    pub var embeds: Map<String, String> = [:]
 }
 
 internal class Packages {

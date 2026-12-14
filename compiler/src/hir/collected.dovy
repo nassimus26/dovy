@@ -1176,6 +1176,9 @@ pub class Collected(c: Collector) {
     pub get library: Bool = c.layout.library
     // Whether the build enables the feature `name` (chapter 12.7).
     pub fun featureEnabled(name: String): Bool = c.layout.features.contains(name)
+    // What `file` embeds as `path`: `+` and its bytes in hex, `-` and why
+    // it could not be read, or null when nothing read it.
+    pub fun embedded(file: Int, path: String): String? = c.layout.embeds["$file\t$path"]
 
     // Whether the built-in annotation `name` is written on the function `f`.
     pub fun funcHas(f: Int, name: String): Bool = c.hasBuiltin(ON_FUNC, f, 0, name)

@@ -102,6 +102,11 @@ internal fun savedUnit(preludeDir: String, text: String, texts: List<String>): S
                 }
             }
             layout.scopes.add(ProjectScope(parts[0], parts[1], parts[2] == "1", parts[3] == "1", keys, prefixes))
+        } else if line.startsWith("embed ") {
+            let parts = line.drop(6).split("\t")
+            if parts.count > 2 {
+                layout.embeds["${parts[0]}\t${parts[1]}"] = parts[2]
+            }
         } else if line.startsWith("features ") {
             layout.features = line.drop(9).split(",")
         } else if line.startsWith("file ") {
