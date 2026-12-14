@@ -277,3 +277,34 @@ internal fun comparePaths(a: String, b: String): Int {
     }
     return pa.count - pb.count
 }
+
+// `to` as a path from the directory `from`, with `/` between its parts
+// (`../utils`), worked out without reading the disk; as it is when the
+// two share no root (`relative_path` of crates/dovy_pkg/src/resolve.rs).
+internal fun relativePath(from: String, to: String): String {
+    if isAbsolute(from) != isAbsolute(to) or headOf(from) != headOf(to) {
+        return to
+    }
+    let a = partsOf(normalize(from))
+    let b = partsOf(normalize(to))
+    var common = 0
+    while common < a.count and common < b.count and a[common] == b[common] {
+        common += 1
+    }
+    // Two absolute paths always share their root.
+    if common == 0 and headOf(from) == "" {
+        return to
+    }
+    var parts: List<String> = []
+    var i = common
+    while i < a.count {
+        parts.add("..")
+        i += 1
+    }
+    i = common
+    while i < b.count {
+        parts.add(b[i])
+        i += 1
+    }
+    return if parts.isEmpty then "." else parts.join("/")
+}

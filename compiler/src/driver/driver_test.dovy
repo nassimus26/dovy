@@ -25,6 +25,11 @@ test "paths are normalized, joined and split as Rust's Path does" {
     assert comparePaths("/a/b", "/a/b/c") < 0
     // Part by part, not byte by byte, where `-` comes before `/`.
     assert comparePaths("/a/b-c", "/a/b/c") > 0
+    // Path dependencies are locked relative to the project.
+    assert relativePath("/w/app", "/w/app/../lib") == "../lib"
+    assert relativePath("/w/app", "/w/app/vendor/x") == "vendor/x"
+    assert relativePath("/w/app", "/w/app") == "."
+    assert relativePath("/w/app/", "/other/x") == "../../other/x"
 }
 
 test "versions and requirements match as in dovy_pkg" {
