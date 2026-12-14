@@ -33,3 +33,10 @@ secrets or session transcripts (`*.jsonl`, `sessions/`, `.deploy.env`).
 - Commit messages carry no Claude co-author line.
 - Batch pushes: the repository is on a free GitHub plan and CI minutes are
   limited.
+
+## Handoff
+
+[HANDOFF.md](HANDOFF.md) holds what earlier sessions knew outside the
+repository: the owner's rules in full, the lanes and what each has left, how
+dovy.cc is deployed and how releases and packages go out. Read it first, and
+keep it current when a lane's state changes.
