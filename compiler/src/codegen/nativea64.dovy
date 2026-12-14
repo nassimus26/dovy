@@ -30,9 +30,7 @@ internal fun nativeGapA64(program: Program, func: Function): String? {
             return gap
         }
     }
-    if func.dotAccumulate {
-        return "dot product"
-    }
+    // A `dotAccumulate` function (27.5) is compiled as written.
     for p in func.params {
         if not scalarOrAgg(func.locals[p]) {
             return "vector argument"
@@ -85,7 +83,6 @@ fun cGapA64(program: Program, params: List<MTy>, ret: MTy?, variadic: Bool): Str
     }
     for pass in made.params {
         match pass {
-            Pass.Ref      -> return "C struct by reference"
             Pass.Stack(_) -> return "C struct on the stack"
             else          -> {}
         }
@@ -96,7 +93,8 @@ fun cGapA64(program: Program, params: List<MTy>, ret: MTy?, variadic: Bool): Str
 // One scalar of a call as LLVM lowers the IR's signature: an operand
 // (`part` -1), or `bytes` bytes at `part` in the struct an operand is or
 // points to; `ext` 1 or 2 to zero- or sign-extend a narrow integer;
-// `skip` for a register left unused.
+// `skip` for a register left unused; `part` -2 for the address of the
+// frame's copy at `bytes` (below the frame pointer).
 value ArgItem(pub source: Operand, pub part: Int, pub bytes: Int, pub ty: MTy, pub ext: Int, pub skip: Bool)
 
 fun isFloatA64(t: MTy): Bool = match t {
@@ -411,6 +409,7 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
     var slots: List<Int> = []
     var sretSlot = 0
     var vecTemp = 0
+    var refCopies = 0
     var scratch = 0
     // The bytes from the stack pointer to the frame pointer.
     var frame = 0
@@ -514,6 +513,38 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
                 }
             }
         }
+        // The copies of the C structs passed by reference: the most any
+        // call passes.
+        var copies = 0
+        for b in func.blocks {
+            for s in b.stmts {
+                match s.kind {
+                    Stmt.Call(_, callee, args) -> {
+                        var c: Foreign? = null
+                        match callee {
+                            Callee.Foreign(id)       -> { c = program.foreigns[id] }
+                            Callee.ForeignPtr(id, _) -> { c = program.foreigns[id] }
+                            else                     -> {}
+                        }
+                        let f = c
+                        if f != null {
+                            var n = 0
+                            for p in f.params {
+                                if isAggTy(p.ty) and program.sizeOf(p.ty) > 16 {
+                                    n += align(program.sizeOf(p.ty), 16)
+                                }
+                            }
+                            if n > copies {
+                                copies = n
+                            }
+                        }
+                    }
+                    else -> {}
+                }
+            }
+        }
+        cursor = align(cursor + copies, 16)
+        refCopies = -cursor
         cursor += most * 8
         scratch = -cursor
         frame = align(cursor + most * 8, 16)
@@ -638,6 +669,13 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
                 Pass.Enum(et, _) -> {
                     types.add(et)
                     dests.add((slots[p], bytesOf(et)))
+                }
+                Pass.Ref -> {
+                    // The address of the caller's copy.
+                    let slot = scratch + k * 8
+                    types.add(MTy.Ptr)
+                    dests.add((slot, 8))
+                    copies.add((p, slot))
                 }
                 else -> {
                     if isAggTy(t) {
@@ -946,6 +984,10 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
     // The value of an item into `reg`, touching no other register but
     // x16 and x17.
     fun loadItem(reg: Int, item: ArgItem) {
+        if item.part == -2 {
+            asm.lea(reg, XSP, sp(item.bytes))
+            return
+        }
         if item.part < 0 {
             operand(reg, item.source)
         } else {
@@ -1005,10 +1047,34 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
             Err(_) -> Plan([], Ret.None)    // nativeGapA64 keeps those out
         }
         var items: List<ArgItem> = []
+        // The structs passed by reference are copied first: memmove leaves
+        // no register as it was.
+        var copied = 0
         var i = 0
         for a in args {
             let pass = if i < made.params.count then made.params[i] else Pass.Scalar
             match pass {
+                Pass.Ref -> {
+                    let size = program.sizeOf(c.params[i].ty)
+                    let at = refCopies + copied
+                    structAddr(X1, a)
+                    asm.lea(X0, XSP, sp(at))
+                    memmove(size)
+                    copied += align(size, 16)
+                }
+                else -> {}
+            }
+            i += 1
+        }
+        copied = 0
+        i = 0
+        for a in args {
+            let pass = if i < made.params.count then made.params[i] else Pass.Scalar
+            match pass {
+                Pass.Ref -> {
+                    items.add(ArgItem(a, -2, refCopies + copied, MTy.Ptr, 0, false))
+                    copied += align(program.sizeOf(c.params[i].ty), 16)
+                }
                 Pass.Parts(skip, parts) -> {
                     for sk in skip {
                         items.add(ArgItem(a, -1, sizeOfTy(sk), sk, 0, true))
