@@ -309,9 +309,24 @@ extend Collector {
         for a in all {
             let def = program.adts[a.id]
             if def.kind != AdtKind.Class {
+                let data = self.builtinSpot(ON_ADT, a.id, 0, "Data")
+                if data != null {
+                    let what = if def.kind == AdtKind.Enum then "an enum" else "a value"
+                    program.warnings.add(Problem(data.file, data.tree.starts[data.node], data.tree.ends[data.node], "`@Data` is redundant on $what"))
+                }
                 continue
             }
             let derived = derivesEquality(a.id)
+            if derived {
+                var i = 0
+                while i < def.fields.count {
+                    let at = self.builtinSpot(ON_FIELD, a.id, i, "Key")
+                    if at != null and def.fields[i].mutable {
+                        program.warnings.add(Problem(at.file, at.tree.starts[at.node], at.tree.ends[at.node], "the key field `${def.fields[i].name}` is a `var`"))
+                    }
+                    i += 1
+                }
+            }
             if not derived {
                 var i = 0
                 while i < def.fields.count {
@@ -868,6 +883,7 @@ extend Collector {
         }
         for imp in pkgs.imports {
             if imp.file == file and imp.kind == IMPORT_PACKAGE and imp.pkg == pkg {
+                let _ = pkgs.alias(file, imp.bind)
                 return imp.bind
             }
         }

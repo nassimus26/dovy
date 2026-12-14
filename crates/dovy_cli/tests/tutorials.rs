@@ -472,6 +472,7 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame
 <title>{title} · Dovy {section_name}</title>
 <meta name="description" content="{description}">
 <link rel="canonical" href="{url}">
+<link rel="alternate" type="text/markdown" href="{markdown}">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, {section_name}, {title}">
 <meta property="og:type" content="article">
@@ -535,6 +536,7 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame
     <div class="foot-links">
       <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
     </div>
   </div>
@@ -551,6 +553,7 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame
         toc = frame.toc,
         description = attr(seo.description),
         url = format!("{SITE}{}", seo.path),
+        markdown = markdown_of(seo.path),
         site = SITE,
         ld = ld(section, title, seo),
     )
@@ -820,7 +823,247 @@ fn generated() -> Vec<(String, String)> {
     }
     map.push_str("</urlset>\n");
     out.push(("site/sitemap.xml".to_string(), map));
+    out.extend(for_language_models());
     out
+}
+
+// ------------------------------------------------------------ language models
+
+/// The Markdown a page is generated from, as the site serves it
+/// (`deploy.sh` copies the Markdown beside the pages); an index has none,
+/// so it points to the site's map for language models.
+fn markdown_of(path: &str) -> String {
+    match path.strip_suffix(".html") {
+        Some(stem) if !stem.ends_with("index") => format!("{SITE}{stem}.md"),
+        _ => format!("{SITE}llms.txt"),
+    }
+}
+
+/// The essentials for assistants: written by hand, tested like a guide,
+/// and the start of llms-full.txt and of the agent skill.
+const ESSENTIALS: &str = "docs/ai/dovy-essentials.md";
+
+/// What llms-full.txt carries after the essentials, in reading order: the
+/// language as a whole, then the rules of each part of it.
+const FULL: &[&str] = &[
+    "docs/08-language-guide.md",
+    "spec/00-tour.md",
+    "spec/01-lexical.md",
+    "spec/02-types.md",
+    "spec/03-bindings-and-functions.md",
+    "spec/04-type-members.md",
+    "spec/05-traits-and-inheritance.md",
+    "spec/06-visibility.md",
+    "spec/07-expressions.md",
+    "spec/08-control-flow.md",
+    "spec/09-errors.md",
+    "spec/11-concurrency.md",
+    "spec/12-modules-and-packages.md",
+    "spec/22-grammar.md",
+    "docs/07-standard-library.md",
+    "spec/17-standard-library.md",
+];
+
+/// A repository path with `..` and `.` resolved.
+fn normalized(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => parts.push(p),
+        }
+    }
+    parts.join("/")
+}
+
+/// Where a repository file is read on the web: the site serves the
+/// Markdown of the documentation, the tutorials and the specification;
+/// anything else is on GitHub.
+fn served(path: &str) -> String {
+    let (file, anchor) = path.split_once('#').map_or((path, ""), |(f, a)| (f, a));
+    let on_site = file == "SPEC.md"
+        || file == "LICENSE-DOCS"
+        || file == "COMMERCIAL-LICENSE.md"
+        || ["docs/", "tutorials/", "spec/"].iter().any(|d| file.starts_with(d) && file.ends_with(".md"));
+    let anchor = if anchor.is_empty() { String::new() } else { format!("#{anchor}") };
+    if on_site { format!("{SITE}{file}{anchor}") } else { format!("{GITHUB}{file}{anchor}") }
+}
+
+/// A Markdown file of the repository made to stand alone: relative links
+/// become absolute, and the back link and the licence line, which the
+/// file's header says once, are dropped.
+fn standalone_markdown(path: &str) -> String {
+    let md = std::fs::read_to_string(repo().join(path)).unwrap();
+    let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
+    let mut out = String::new();
+    let mut fence = false;
+    for line in md.lines() {
+        if line.starts_with("```") {
+            fence = !fence;
+        }
+        if !fence && (line.starts_with("[Back to the index]") || line.starts_with("This document is licensed")) {
+            continue;
+        }
+        if fence {
+            out.push_str(line);
+        } else {
+            let mut rest = line;
+            while let Some(at) = rest.find("](") {
+                out.push_str(&rest[..at + 2]);
+                rest = &rest[at + 2..];
+                let end = rest.find(')').unwrap_or(rest.len());
+                let target = &rest[..end];
+                if target.starts_with("http") || target.starts_with('#') || target.starts_with("mailto:") {
+                    out.push_str(target);
+                } else {
+                    let joined = if dir.is_empty() { target.to_string() } else { format!("{dir}/{target}") };
+                    out.push_str(&served(&normalized(&joined)));
+                }
+                rest = &rest[end..];
+            }
+            out.push_str(rest);
+        }
+        out.push('\n');
+    }
+    // A trailing rule was there only to set the licence line apart.
+    let trimmed = out.trim_end();
+    let trimmed = trimmed.strip_suffix("---").unwrap_or(trimmed).trim_end();
+    format!("{trimmed}\n")
+}
+
+/// The first sentence of a Markdown paragraph, as plain text.
+fn sentence(md: &str) -> String {
+    let text = plain(md);
+    // A tutorial's lead starts with its level: "Level 3 · Beginner. ...".
+    let text = match text.strip_prefix("Level ").and_then(|t| t.find(". ").map(|at| t[at + 2..].to_string())) {
+        Some(rest) if !rest.is_empty() => rest,
+        _ => text,
+    };
+    match text.find(". ") {
+        Some(at) => text[..=at].to_string(),
+        None => text,
+    }
+}
+
+/// The specification's chapters as its index lists them: the title, the
+/// file and what it covers.
+fn spec_chapters() -> Vec<(String, String, String)> {
+    let index = std::fs::read_to_string(repo().join("SPEC.md")).unwrap();
+    let mut out = Vec::new();
+    for line in index.lines() {
+        let cells: Vec<&str> = line.split('|').map(str::trim).filter(|c| !c.is_empty()).collect();
+        let Some(link) = cells.iter().position(|c| c.starts_with('[') && c.contains("](spec/")) else {
+            continue;
+        };
+        let cell = cells[link];
+        let title = &cell[1..cell.find("](").unwrap()];
+        let file = &cell[cell.find("](").unwrap() + 2..cell.len() - 1];
+        let covers = cells.get(link + 1).map(|c| plain(c)).unwrap_or_default();
+        out.push((title.to_string(), file.to_string(), covers));
+    }
+    out
+}
+
+const SUMMARY: &str = "Dovy is a statically typed, compiled, general-purpose programming language with a Kotlin-like syntax: native code with no virtual machine, reference counting with no garbage-collector pauses and no borrow checker, fibers instead of async functions, values and classes, `T?` and `Result` instead of null and exceptions, and a large standard library for web services, data, AI and distributed systems.";
+
+/// llms.txt (https://llmstxt.org): what Dovy is, the rules a model most
+/// often gets wrong, and every page of the documentation, the tutorials
+/// and the specification as Markdown.
+fn llms_txt() -> String {
+    let mut out = format!(
+        "# Dovy\n\n> {SUMMARY}\n\n\
+         Dovy is not Kotlin: logic is written `and`, `or`, `not`; there is no `when`, `loop`, `if let`, `!!`, `try`/`catch` or `new`; \
+         top-level declarations are private to their file unless marked `internal` or `pub`; a literal `$` in a string is written `\\$`; \
+         numbers never convert implicitly. The essentials page lists these rules with tested examples; llms-full.txt has it all in one file.\n\n\
+         Every page below is Markdown. The HTML pages of the site are at the same address with `.html`.\n\n\
+         ## Start here\n\n\
+         - [Dovy essentials for AI assistants]({SITE}docs/ai/dovy-essentials.md): the syntax, the rules models get wrong, with tested examples\n\
+         - [Everything in one file]({SITE}llms-full.txt): the essentials, the language guide, the core of the specification and the standard library\n\
+         - [Agent skill]({SITE}skills/dovy/SKILL.md): the essentials as a skill for coding agents\n\n\
+         ## Documentation\n\n"
+    );
+    let mut docs = pages("docs");
+    docs.sort_by_key(|p| (group_of(&p.file), p.file.clone()));
+    for p in &docs {
+        out.push_str(&format!("- [{}]({SITE}docs/{}.md): {}\n", p.title, p.file, sentence(&p.lead)));
+    }
+    out.push_str("\n## Tutorials\n\n");
+    for p in pages("tutorials") {
+        out.push_str(&format!("- [{}]({SITE}tutorials/{}.md): {}\n", p.title, p.file, sentence(&p.lead)));
+    }
+    out.push_str(&format!(
+        "\n## Specification\n\n- [The specification's index]({SITE}SPEC.md): how to read it, its goals and its rules\n"
+    ));
+    let mut optional = String::new();
+    for (title, file, covers) in spec_chapters() {
+        let line = format!("- [{title}]({SITE}{file}): {covers}\n");
+        if file.ends_with("decisions.md") || file.ends_with("roadmap.md") || file.ends_with("design-foundations.md") {
+            optional.push_str(&line);
+        } else {
+            out.push_str(&line);
+        }
+    }
+    out.push_str(&format!(
+        "\n## Optional\n\n{optional}\
+         - [Source code]({GITHUB}README.md): the compiler, the standard library (`std/`) and the conformance programs (`tests/conformance/`)\n"
+    ));
+    out
+}
+
+/// llms-full.txt: the essentials, the language guide and the core of the
+/// specification, each with the address it comes from.
+fn llms_full_txt() -> String {
+    let mut out = format!(
+        "# Dovy: the language in one file, for AI assistants\n\n> {SUMMARY}\n\n\
+         This file collects the essentials for assistants, the language guide, the specification of the language itself \
+         (chapters 1 to 9, 11, 12 and the grammar) and the standard library. The rest of the documentation, the tutorials \
+         and the other chapters are listed in {SITE}llms.txt. The documentation and the specification are licensed under \
+         CC BY-NC-SA 4.0 ({GITHUB}LICENSE-DOCS).\n"
+    );
+    for path in std::iter::once(ESSENTIALS).chain(FULL.iter().copied()) {
+        out.push_str(&format!("\n\n---\n\nSource: {}\n\n", served(path)));
+        out.push_str(&standalone_markdown(path));
+    }
+    out
+}
+
+/// The agent skill: the essentials, for Claude Code and other agents
+/// working in this repository (`.claude/skills/dovy`) or elsewhere (the
+/// site serves the same file).
+fn skill() -> String {
+    let body = standalone_markdown(ESSENTIALS);
+    let body = body.split_once('\n').map_or(body.as_str(), |(_, rest)| rest).trim_start();
+    format!(
+        "---\n\
+         name: dovy\n\
+         description: Write, read and fix code in the Dovy programming language (.dovy files, dovy.toml projects, the `dovy` command). Use whenever a task touches Dovy source, its standard library or its compiler written in Dovy.\n\
+         ---\n\n\
+         # Writing Dovy\n\n\
+         <!-- Generated from {ESSENTIALS} by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->\n\n\
+         {body}\n\
+         ## In this repository\n\n\
+         - The spec is the authority: `SPEC.md` and `spec/NN-*.md` (chapter 22 is the grammar, 25 the semantics). The prelude is `crates/dovy_hir/src/prelude.dovy`; the standard library is `std/`.\n\
+         - Thousands of small programs with their expected output are in `tests/conformance/run/` (and the expected errors in `tests/conformance/errors/`): grep them for a working example of any feature before guessing.\n\
+         - A member that says \"is not compiled yet\" is specified but not built: find another way rather than working around the compiler.\n\
+         - Check a file quickly with `dovy check FILE` or run it with `dovy run FILE` (build `dovy` with `cargo build -p dovy_cli --bin dovy`).\n"
+    )
+}
+
+fn for_language_models() -> Vec<(String, String)> {
+    vec![
+        ("site/llms.txt".to_string(), llms_txt()),
+        ("site/llms-full.txt".to_string(), llms_full_txt()),
+        (".claude/skills/dovy/SKILL.md".to_string(), skill()),
+    ]
+}
+
+/// The essentials for assistants show only examples that run.
+#[test]
+fn the_essentials_for_assistants_run_as_shown() {
+    run_tutorial(&repo().join(ESSENTIALS));
 }
 
 #[test]

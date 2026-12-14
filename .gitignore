@@ -1,6 +1,8 @@
 /target/
 **/target/
-.claude/
+.claude/*
+# The Dovy agent skill is generated from docs/ai and kept (tutorials.rs).
+!.claude/skills/
 .idea/caches/
 .idea/workspace.xml
 .idea/shelf/

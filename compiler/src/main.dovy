@@ -17,7 +17,7 @@ import fs
 import hir.{collect, collectProject, Layout, ProjectScope}
 import hir.expanded
 import check.bodies
-import check.{evaluated, unitBodies, Session}
+import check.{evaluated, unitBodies, Session, warnings, unitWarnings}
 import codegen.{buildObject, objectTraceTable, emitIr, emitPart, mixedFunctions, splitFunctions, BuildOptions, DotFeatures, SplitPart}
 import lower.{lowerProgram, lowerUnit}
 import mir.{optimize, readMir, Report, showReport, verify, verifyFunction, writeMir}
@@ -164,7 +164,7 @@ fun incrementalCheck(preludeDir: String, paths: List<String>): Int {
         }
         if paths.count > 1 {
             let st = session.stats
-            print("version ${n + 1}: reused ${st.reused} checked ${st.checked}${if st.itemsChanged then ", declarations changed" else if st.signaturesChanged > 0 then ", ${st.signaturesChanged} signatures changed" else ""}")
+            print("version ${n + 1}: reused ${st.reused} checked ${st.checked}${if st.itemsChanged then ", items changed" else if st.declarationsChanged > 0 then ", ${st.declarationsChanged} declarations changed" else if st.signaturesChanged > 0 then ", ${st.signaturesChanged} signatures changed" else ""}")
         }
         n += 1
     }
@@ -187,6 +187,18 @@ fun main(args: List<String>): Int {
     if args.count == 3 and args[0] == "bodies" {
         let file = parse(fs.readText(args[2]).ok() ?? "")
         show(bodies([file, parse(preludeText(args[1]))]))
+        return 0
+    }
+    if args.count >= 3 and args[0] == "warnings" {
+        let prelude = parse(preludeText(args[1]))
+        var i = 2
+        while i < args.count {
+            if args.count > 3 {
+                print("== ${args[i]}")
+            }
+            show(warnings([parse(fs.readText(args[i]).ok() ?? ""), prelude]))
+            i += 1
+        }
         return 0
     }
     if args.count == 3 and args[0] == "evaluated" {
@@ -230,6 +242,11 @@ fun main(args: List<String>): Int {
         let unit = readUnit(args[1], args[2])
         unit.layout.tests = args[0] == "unit-test-bodies"
         show(unitBodies(unit.files, unit.layout))
+        return 0
+    }
+    if args.count == 3 and args[0] == "unit-warnings" {
+        let unit = readUnit(args[1], args[2])
+        show(unitWarnings(unit.files, unit.layout))
         return 0
     }
     if args.count == 3 and args[0] == "unit-signatures" {
@@ -428,6 +445,8 @@ fun main(args: List<String>): Int {
     print("       dovyc mir-lower PRELUDE_DIR FILE NAME")
     print("       dovyc unit-mir-lower PRELUDE_DIR UNIT_DIR NAME")
     print("       dovyc unit-test-bodies PRELUDE_DIR UNIT_DIR")
+    print("       dovyc unit-warnings PRELUDE_DIR UNIT_DIR")
+    print("       dovyc warnings PRELUDE_DIR FILE")
     print("       dovyc incremental PRELUDE_DIR FILE [NEXT_VERSION...]")
     print("       dovyc mir MIR_TEXT")
     print("       dovyc mir-optimized MIR_TEXT")
