@@ -627,10 +627,13 @@ pub struct Worker {
     /// Its current fiber ran past its slice while others wait: it yields
     /// at its next poll (chapter 11.1).
     preempt: bool,
-    /// The stack C calls run on, made at the first one, and how many C
-    /// calls run on it now (chapter 15.8).
+    /// The top of the stack C calls run on, found at the first one (see
+    /// [`c_stack_top`]), and how many C calls run on it now (chapter 15.8).
     ffi_stack: *mut u8,
     ffi_depth: usize,
+    /// A thread the runtime started, parked for good in `worker_main`:
+    /// what is left of its own stack is free for C calls.
+    own_stack: bool,
     /// The small blocks this thread keeps for reuse.
     pool: crate::pool::Pool,
     /// Outside the pool (the dedicated thread, a simulation): never
@@ -918,6 +921,7 @@ unsafe fn new_worker(w: *mut Worker) {
             preempt: false,
             ffi_stack: null_mut(),
             ffi_depth: 0,
+            own_stack: false,
             pool: crate::pool::Pool::new(),
             pinned: false,
             sim: null_mut(),
@@ -1307,13 +1311,41 @@ pub(crate) fn ffi_enter(size: usize) -> Option<*mut u8> {
             return (main && top != 0).then_some(top as *mut u8);
         }
         if (*w).ffi_stack.is_null() {
-            let s = if CHECKED { stack_forever() } else { sys::stack_alloc(size) };
-            if s.is_null() {
-                crate::fail_plain(b"out of memory for the stack of C calls");
-            }
-            (*w).ffi_stack = s;
+            (*w).ffi_stack = c_stack_top(w, size);
         }
-        Some((*w).ffi_stack.add(if CHECKED { STACK_SIZE } else { size }))
+        Some((*w).ffi_stack)
+    }
+}
+
+/// The top of the stack the C calls of the fibers on `w` run on.
+///
+/// Where stacks are checked, it is what is left of the thread's own stack:
+/// a carrier's own fiber parks for good once the thread has started, and
+/// the first thread's waits for `main` (see [`main_c_stack`]). A C library
+/// that asks the system for its thread's stack then finds its calls inside
+/// it, from whichever fiber they come (CPython measures its depth so). On
+/// a thread the runtime did not start, in a simulation, or without the
+/// check, it is a stack made for the purpose.
+///
+/// # Safety
+/// `w` is this thread's worker, running a fiber with a stack of its own.
+unsafe fn c_stack_top(w: *mut Worker, size: usize) -> *mut u8 {
+    /// Left free under the frames a carrier's own fiber parked in.
+    const UNDER_OWN: usize = 64 << 10;
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        if CHECKED && (*w).own_stack {
+            return (((*w).base.sp as usize - UNDER_OWN) & !15) as *mut u8;
+        }
+        let main = MAIN_C_TOP.load(Ordering::Relaxed);
+        if main != 0 && MAIN_C_WORKER.load(Ordering::Relaxed) == w as usize {
+            return main as *mut u8;
+        }
+        let s = if CHECKED { stack_forever() } else { sys::stack_alloc(size) };
+        if s.is_null() {
+            crate::fail_plain(b"out of memory for the stack of C calls");
+        }
+        s.add(if CHECKED { STACK_SIZE } else { size })
     }
 }
 
@@ -1894,6 +1926,8 @@ extern "C" fn idle_main(_: *mut u8) {
 /// A thread of the pool: it waits for fibers placed on it.
 fn worker_main(w: *mut u8) {
     sys::worker_set(w);
+    // SAFETY: this thread's worker, which no fiber runs on yet.
+    unsafe { (*w.cast::<Worker>()).own_stack = true }
     publish_pool();
     // Its own fiber is never made ready, so this never returns.
     park();
