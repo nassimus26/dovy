@@ -346,7 +346,18 @@ fn runtime_dir(dir: &Path) -> PathBuf {
 /// against the files beside it, as tests/conformance.rs compares them.
 fn behaves_as_specified(program: &Path, out: &std::process::Output) -> Result<(), String> {
     let text = |b: &[u8]| String::from_utf8_lossy(b).replace("\r\n", "\n");
-    let file = |ext: &str| std::fs::read_to_string(program.with_extension(ext)).map(|s| s.replace("\r\n", "\n"));
+    // The compiler's own warnings lead what `dovy run` wrote on the
+    // standard error; `dovyc build` does not write them yet.
+    let file = |ext: &str| {
+        std::fs::read_to_string(program.with_extension(ext)).map(|s| {
+            let s = s.replace("\r\n", "\n");
+            if !s.starts_with("warning: ") {
+                return s;
+            }
+            let at = s.find("\nfailure:").map_or(s.len(), |i| i + 1);
+            s[at..].to_string()
+        })
+    };
     let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
     let code = out.status.code();
     if let Ok(status) = file("status") {
