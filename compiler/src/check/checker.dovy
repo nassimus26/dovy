@@ -10,7 +10,7 @@
 
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, TypeTable, TypeNames, TraitRef, Bind, primitive, paramType, adtType, intSigned, ERROR, UNIT, NEVER, BOOL, CHAR, STR, INT, FLOAT, NULL, F16, BF16, F32}
-import hir.{Program, FuncDef, FieldDef, Param, FuncKind, AdtKind, Collected, FuncSource, ItemRef, MemberRef, Vis, visOf, initializer}
+import hir.{closestName, NOT_YET, Program, FuncDef, FieldDef, Param, FuncKind, AdtKind, Collected, FuncSource, ItemRef, MemberRef, Vis, visOf, initializer}
 import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_FIELD_GETTER, SOURCE_PARENT_INIT, SOURCE_SCRIPT, SOURCE_TEST, SOURCE_SETTER, SOURCE_LAZY_FIELD}
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION, ITEM_ALIAS}
 import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VARIANT, MEMBER_STATIC_GETTER}
@@ -55,8 +55,13 @@ const VALUE_BUILTINS: List<String> = ["print", "require", "fail", "waitUntil"]
 
 const CONVERSIONS: List<String> = ["Int", "Float", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "f16", "bf16", "Char"]
 
-// Something wrong in a body: its file, where it starts, and the message.
-pub value BodyError(pub file: Int, pub start: Int, pub message: String)
+// Something wrong in a body: its file, where it starts, and the message;
+// where it ends (-1 when not known: the diagnostic marks the syntax there)
+// and the suggestion shown under it ("" for none).
+pub value BodyError(pub file: Int, pub start: Int, pub message: String, pub end: Int = -1, pub help: String = "") {
+    // The same error `delta` bytes further.
+    pub fun moved(delta: Int): BodyError = BodyError(file, start + delta, message, if end < 0 then end else end + delta, help)
+}
 
 // An extension function or property, under its short name.
 internal fun isWordByte(b: Int): Bool =
@@ -67,6 +72,12 @@ value Extension(func: Int, file: Int, isPublic: Bool, exported: Bool)
 // The bodies of a program, checked on demand.
 // A remote task: its key, its entry point, what it captures and gives.
 pub value RemoteTask(pub key: String, pub entry: Int, pub names: List<String>, pub tys: List<Type>, pub ret: Type)
+
+// The help naming the candidate closest to a misspelt `name`, or "".
+internal fun didYouMean(name: String, candidates: List<String>): String {
+    let close = closestName(name, candidates) ?? return ""
+    return "did you mean `$close`?"
+}
 
 pub class Checker(pub cx: Collected) {
     pub var program: Program = cx.program
@@ -286,7 +297,7 @@ pub class Checker(pub cx: Collected) {
             let expandable = k == FuncKind.Free or ((k == FuncKind.Method or k == FuncKind.MutMethod or k == FuncKind.Static) and plain)
             if expandable and retState[g] == RET_INFER {
                 let src = cx.source(g)
-                error(src.file, src.tree.starts[src.node], "`${def.name}` reflects on its types, so its result type must be written")
+                error(src.file, src.tree.starts[src.node], "`${def.name}` reflects on its types, so its result type must be written", help = "write it after the parameters: `fun ${def.name}<...>(...): Type = ...`")
                 retState[g] = RET_KNOWN
                 def.ret = ERROR
             }
@@ -365,8 +376,10 @@ pub class Checker(pub cx: Collected) {
 
     pub fun retKnown(f: Int): Bool = retState[f] == RET_KNOWN
 
-    pub fun error(file: Int, start: Int, message: String) {
-        errors.add(BodyError(file, start, message))
+    pub fun error(file: Int, start: Int, message: String, end: Int = -1, help: String = "") {
+        // As `not_yet` of check.rs: what is not compiled yet says what is.
+        let shown = if help == "" and message.endsWith(" is not compiled yet") then NOT_YET else help
+        errors.add(BodyError(file, start, message, end, shown))
     }
 
     // Check the body of `f` now, if it has not been checked yet: called in
@@ -412,7 +425,7 @@ pub class Checker(pub cx: Collected) {
             var i = errorsBefore
             while i < errors.count {
                 let d = errors[i]
-                errors[i] = BodyError(d.file, at, d.message)
+                errors[i] = BodyError(d.file, at, d.message, -1, d.help)
                 i += 1
             }
             for d in held {
@@ -894,6 +907,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var annId: Int = -1
     // A trailing lambda for the call being checked, or -1.
     internal var extraArg: Int = -1
+    // The help for the reason `assignable` or `changeable` last gave.
+    internal var whyHelp: String = ""
     // A node checked ahead of its turn, and index expressions computed once
     // into temporaries (`xs[i] += v`, `ps[i].x = v`).
     internal var given: Given? = null
@@ -943,12 +958,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return errorExpr(0, 0)
     }
 
-    internal fun error(start: Int, message: String) {
-        ck.error(file, start, message)
+    internal fun error(start: Int, message: String, end: Int = -1, help: String = "") {
+        ck.error(file, start, message, end, help)
     }
 
-    internal fun errorAt(node: Int, message: String) {
-        error(tree.starts[node], message)
+    internal fun errorAt(node: Int, message: String, help: String = "") {
+        error(tree.starts[node], message, tree.ends[node], help)
     }
 
     internal fun show(t: Type): String = types.show(t, ck.names)
@@ -1214,7 +1229,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         while r < inoutRoots.count {
             let local = body.locals[inoutRoots[r]]
             if local.boxed {
-                error(inoutAt[r], "`${local.name}` is captured by a lambda, so it cannot be passed `inout`: the lambda could change it during the call")
+                error(inoutAt[r], "`${local.name}` is captured by a lambda, so it cannot be passed `inout`: the lambda could change it during the call", help = "pass a copy: `var ${local.name}Copy = ${local.name}`, then `&${local.name}Copy`")
             }
             r += 1
         }
@@ -1261,7 +1276,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         def.ret = t
         if t != ERROR and not self.shareable(t, []) {
-            errorAt(at, "`${def.name}` is read from any fiber, so its type must be safe to share, and `${show(t)}` is not")
+            errorAt(at, "`${def.name}` is read from any fiber, so its type must be safe to share, and `${show(t)}` is not", "use a value type or a `shared class`")
         }
     }
 
@@ -1919,7 +1934,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     internal fun noValue(node: Int, w: Type) {
-        error(tree.ends[node] - 1, "this block ends without a value of type `${show(w)}`")
+        error(tree.ends[node] - 1, "this block ends without a value of type `${show(w)}`", tree.ends[node], "the last expression of a block is its value")
     }
 
     internal fun stmt(node: Int): Stmt? {
@@ -1941,10 +1956,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             // A task started in a loop's body and left there belongs to
             // the turn (11.3): the tasks run one after another.
             if body.exprs[e].kind == E_ASYNC and loops.count > 0 {
-                ck.cx.warn(file, body.exprs[e].start, body.exprs[e].end, "this task belongs to one turn of the loop, which waits for it before the next turn starts, so the tasks run one after another")
+                ck.cx.warn(file, body.exprs[e].start, body.exprs[e].end, "this task belongs to one turn of the loop, which waits for it before the next turn starts, so the tasks run one after another", "to run them together use `parEach` or `parMap` on the elements, or keep each task in a list and `await` them after the loop")
             }
             if isResult(ty(e)) {
-                error(body.exprs[e].start, "this `Result` is not used, so a failure would go unnoticed")
+                error(body.exprs[e].start, "this `Result` is not used, so a failure would go unnoticed", body.exprs[e].end, "handle it with `match`, `?` or `??`, or ignore it on purpose with `_ = ...`")
             }
             return exprStmt(e)
         }
@@ -1993,7 +2008,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal fun localDecl(node: Int): Stmt? {
         let lazyKw = tree.token(node, Kind.LAZY_KW)
         if lazyKw >= 0 {
-            error(tree.starts[lazyKw], "a `lazy let` is written at the top of a file, or at the start of an annotation's wrap block")
+            errorAt(lazyKw, "a `lazy let` is written at the top of a file, or at the start of an annotation's wrap block", "compute it with `let`, or give a lambda: `let f = { -> compute() }`")
             return null
         }
         let mutable = tree.token(node, Kind.VAR_KW) >= 0
@@ -2018,7 +2033,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let init = if declared != null then expr(i, want(declared)) else expr(i, INFER)
         var t = declared ?? ty(init)
         if t == NULL {
-            error(body.exprs[init].start, "the type of `null` alone is unknown")
+            error(body.exprs[init].start, "the type of `null` alone is unknown", body.exprs[init].end, "write the type: `let x: Type? = null`")
             t = ERROR
         }
         let n = name ?? {
@@ -2026,7 +2041,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return exprStmt(init)
         }
         if scopes.inLast(n) {
-            error(nameAt, "`$n` is already declared in this block")
+            error(nameAt, "`$n` is already declared in this block", help = "give it another name, or assign to the existing binding")
         }
         let local = addLocal(n, t, mutable, false)
         if not mutable {
@@ -2071,7 +2086,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if scope >= 0 {
                 let scopeTy = ty(scope)
                 if scopes.inLast(name) {
-                    error(nameAt, "`$name` is already declared in this block")
+                    error(nameAt, "`$name` is already declared in this block", nameEnd, "give it another name")
                 }
                 let hidden = addLocal("<use>", scopeTy, false, false)
                 alloc(E_LOCAL, scopeTy, nameAt, nameEnd).a = hidden
@@ -2089,11 +2104,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         if self.traitArgs(t, closeable) == null {
-            error(body.exprs[init].start, "`${show(t)}` is not `Closeable`")
+            let help = if types.inner(t) != null then "`use` needs the object itself: handle null first, for example with `?`" else "`use` closes what it binds; implement `Closeable` for `${show(t)}`, or bind it with `let`"
+            error(body.exprs[init].start, "`${show(t)}` is not `Closeable`", body.exprs[init].end, help)
             return exprStmt(init)
         }
         if scopes.inLast(name) {
-            error(nameAt, "`$name` is already declared in this block")
+            error(nameAt, "`$name` is already declared in this block", nameEnd, "give it another name")
         }
         let local = addLocal(name, t, false, false)
         let recv = alloc(E_LOCAL, t, nameAt, nameEnd)
@@ -2138,7 +2154,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if tree.kinds[lhs] == Kind.TUPLE_EXPR {
             if tree.kinds[op] != Kind.EQ {
-                error(tree.starts[op], "`${tree.textOf(op)}` does not take values apart; use `=`")
+                errorAt(op, "`${tree.textOf(op)}` does not take values apart; use `=`")
                 return null
             }
             if rhs < 0 {
@@ -2260,7 +2276,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if bin < 0 {
             return Stmt(S_ASSIGN, target, value, -1)
         }
-        let rt = binaryResult(bin, tree.textOf(op), target, value, tree.starts[op])
+        let rt = binaryResult(bin, tree.textOf(op), target, value, tree.starts[op], tree.ends[op])
         if bin == B_POW and rt.kind == TypeKind.Float {
             // `x **= y` is `x = x.pow(y)`, on a variable.
             let readId = self.reread(target)
@@ -2295,12 +2311,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     internal fun checkAssignable(target: Int): Bool {
         let why = assignable(target) ?? return true
-        error(body.exprs[target].start, why)
+        error(body.exprs[target].start, why, body.exprs[target].end, whyHelp)
         return false
     }
 
     // Why `target` cannot be assigned to, or null when it can.
     internal fun assignable(target: Int): String? {
+        whyHelp = ""
         let e = body.exprs[target]
         if e.kind == E_ERROR {
             return null
@@ -2311,14 +2328,17 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return null
             }
             if local.isSelf {
+                whyHelp = "declare it `mut fun`; it can then be called only on a `var`"
                 return "this method changes `self`"
             }
             if body.params.contains(e.a) and not inCtor {
                 return "`${local.name}` is a parameter, and parameters cannot be assigned"
             }
             if inCtor and body.params.contains(e.a) {
+                whyHelp = "declare it `var` in the header"
                 return "`${local.name}` is not a `var` field"
             }
+            whyHelp = "declare it with `var ${local.name}`"
             return "`${local.name}` is declared with `let`, so it cannot be assigned"
         }
         if e.kind == E_FIELD {
@@ -2336,7 +2356,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return "`${adef.name}` is `pub(read)`, so only `${adef.name}` can change it"
             }
             if adef.kind == AdtKind.Class {
-                return if field.mutable then null else "`${field.name}` is not a `var` field of `${adef.name}`"
+                if field.mutable {
+                    return null
+                }
+                whyHelp = "declare it `var ${field.name}`"
+                return "`${field.name}` is not a `var` field of `${adef.name}`"
             }
             let base = body.exprs[e.a]
             if base.kind == E_LOCAL or base.kind == E_FIELD or base.kind == E_ERROR {
@@ -2344,11 +2368,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 if base.kind == E_LOCAL {
                     let local = body.locals[base.a]
                     if not local.isSelf and not body.params.contains(base.a) {
+                        whyHelp = "declare it with `var ${local.name}`"
                         return "`${local.name}` is declared with `let`, so its fields cannot change"
                     }
                 }
                 return inner
             }
+            whyHelp = "store the value in a `var` first"
             return "this changes a field of a temporary value, which is then lost"
         }
         if e.kind == E_CALL and e.a >= 0 {
@@ -2415,7 +2441,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             name = nameOf(pat)
         } else if tree.kinds[pat] != Kind.WILDCARD_PAT {
             if tree.kinds[head] == Kind.RANGE_EXPR {
-                errorAt(pat, "a range gives integers, which cannot be taken apart")
+                errorAt(pat, "a range gives integers, which cannot be taken apart", "name the integer: `for i in a..b`")
                 return errorAtNode(node)
             }
             forPat = pat
@@ -2688,7 +2714,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if big != "" and not (h != null and h.kind == TypeKind.Float) {
                 let t = if h != null and h.kind == TypeKind.Int then h else INT
                 if intSigned(t.id) or intBitsOf(t.id) < 64 {
-                    ck.error(file, start, "`$big` does not fit in `${show(t)}`")
+                    ck.error(file, start, "`$big` does not fit in `${show(t)}`", end, intRangeHelp(t))
                     return errorExpr(start, end)
                 }
                 let e = alloc(E_LIT, t, start, end)
@@ -2767,7 +2793,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         if not fitsIn {
-            ck.error(file, start, "`$v` does not fit in `${show(t)}`")
+            ck.error(file, start, "`$v` does not fit in `${show(t)}`", end, intRangeHelp(t))
             return errorExpr(start, end)
         }
         let e = alloc(E_LIT, t, start, end)
@@ -2820,6 +2846,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     internal fun intBitsOf(int: Int): Int = if int == 0 or int == 4 then 8 else if int == 1 or int == 5 then 16 else if int == 2 or int == 6 then 32 else 64
+
+    // The help for a literal past the integer type `t`: what it holds.
+    internal fun intRangeHelp(t: Type): String {
+        let bits = intBitsOf(t.id)
+        let range = if intSigned(t.id) then (if bits < 64 then "${-(1 << (bits - 1))} to ${(1 << (bits - 1)) - 1}" else "-9223372036854775808 to 9223372036854775807") else (if bits < 64 then "0 to ${(1 << bits) - 1}" else "0 to 18446744073709551615")
+        return "`${show(t)}` holds $range"
+    }
 
     internal fun stringLit(node: Int): Int {
         var raw = StringBuilder()
@@ -3110,9 +3143,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return self.builtinValue(name, start, end, expect)
             }
             if scopes.behindBarrier(name) {
-                error(start, "`$name` is a variable of the running program, which a `comptime` block cannot read")
+                error(start, "`$name` is a variable of the running program, which a `comptime` block cannot read", end, "a `comptime` block runs in the compiler: it sees constants and functions, and its own variables")
             } else {
-                error(start, "cannot find `$name`")
+                error(start, "cannot find `$name`", end, unknownHelp(name))
             }
             return errorExpr(start, end)
         }
@@ -3137,19 +3170,25 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return errorExpr(start, end)
         }
         if item.kind == ITEM_ANNOTATION {
-            error(start, "`$name` is an annotation")
+            error(start, "`$name` is an annotation", end, "write it before a declaration: `@$name`")
             return errorExpr(start, end)
         }
         if item.kind == ITEM_ALIAS {
-            error(start, "`$name` is a type")
+            error(start, "`$name` is a type", end, "make one with `$name(...)`")
             return errorExpr(start, end)
         }
         if program.adts[item.id].kind == AdtKind.Enum {
-            error(start, "`$name` is an enum")
+            error(start, "`$name` is an enum", end, enumHelp(item.id))
             return errorExpr(start, end)
         }
-        error(start, "`$name` is a type")
+        error(start, "`$name` is a type", end, "make one with `$name(...)`")
         return errorExpr(start, end)
+    }
+
+    // The help for an enum used as a value: make one of its variants.
+    internal fun enumHelp(adt: Int): String {
+        let def = program.adts[adt]
+        return if def.variants.count > 0 then "make one of its variants, as in `${def.name}.${def.variants[0].name}`" else "it has no variants yet"
     }
 
     // The result of `f`, inferred from its body if need be; null after
@@ -3164,7 +3203,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if t == null {
             let name = program.funcs[f].name
-            error(at, "the result type of `$name` depends on itself")
+            error(at, "the result type of `$name` depends on itself", help = "write it: `fun $name(...): Type = ...`")
             return ERROR
         }
         return t
@@ -3182,7 +3221,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 if owner != selfAdt {
                     return errorExpr(start, end)
                 }
-                error(start, "`$name` is used before it is initialized")
+                error(start, "`$name` is used before it is initialized", end, "fields are initialized from top to bottom")
                 return errorExpr(start, end)
             }
             if selfLocal < 0 {
@@ -3210,7 +3249,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if m.kind == MEMBER_VARIANT {
             return variantValue(selfAdt, m.id, start, end, INFER)
         }
-        error(start, "`$name` is a function")
+        error(start, "`$name` is a function", end, "call it: `$name(...)`")
         return errorExpr(start, end)
     }
 
@@ -3280,7 +3319,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return a
     }
 
-    internal fun checkVis(adt: Int, name: String, at: Int) {
+    internal fun checkVis(adt: Int, name: String, at: Int, end: Int = -2) {
+        // Without an end, `at` starts the member's name.
+        let to = if end == -2 then at + name.byteCount else end
         // An inherited member is judged from the class that declares it.
         let owner = self.memberOwner(adt, name)
         if selfAdt == owner or ck.cx.testsSee(file, owner) {
@@ -3293,14 +3334,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let adtName = program.adts[owner].name
         if v == Vis.Internal {
             if ck.cx.adtPkg(owner) != ck.cx.pkgOf(file) {
-                error(at, "`$name` of `$adtName` is `internal` to ${ck.cx.pkgShown(ck.cx.adtPkg(owner))}")
+                error(at, "`$name` of `$adtName` is `internal` to ${ck.cx.pkgShown(ck.cx.adtPkg(owner))}", to, "mark it `pub` to use it from another package")
             }
             return
         }
         if v == Vis.Private {
-            error(at, "`$name` is private to `$adtName`")
+            error(at, "`$name` is private to `$adtName`", to, "mark it `pub` or `internal` to use it outside `$adtName`")
         } else if v == Vis.Protected {
-            error(at, "`$name` is protected in `$adtName`")
+            error(at, "`$name` is protected in `$adtName`", to, "mark it `pub` or `internal` to use it outside `$adtName`")
         }
     }
 
@@ -3321,7 +3362,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 }
                 return
             }
-            error(x.start, "expected `${show(target)}`, found `${show(got)}`")
+            error(x.start, "expected `${show(target)}`, found `${show(got)}`", x.end, "a function value is `shared` when it is written as a lambda where a `shared` function is expected")
             return
         }
         // Any static value is a `dyn` (chapter 2.15).
@@ -3366,11 +3407,23 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         if got == NULL and w.kind != TypeKind.Error {
-            error(body.exprs[e].start, "`null` is not ${articled(show(w))}")
+            error(body.exprs[e].start, "`null` is not ${articled(show(w))}", body.exprs[e].end, "declare the type `${show(w)}?` to allow null")
             return
         }
         if not fits(got, w) {
-            error(body.exprs[e].start, "expected `${show(w)}`, found `${show(got)}`")
+            let gs = show(got)
+            let ws = show(w)
+            var help = ""
+            let gadt = types.adtOf(got)
+            if (got.kind == TypeKind.Int or got.kind == TypeKind.Float) and (w.kind == TypeKind.Int or w.kind == TypeKind.Float) {
+                help = "convert it: `$ws(...)`"
+            } else if w.kind == TypeKind.Dyn and gadt >= 0 {
+                let bare = if ws.startsWith("any ") then ws.drop(4) else ws
+                help = "`$gs` does not implement `$bare`; list it after `:` where `${program.adts[gadt].name}` is declared"
+            } else if w == STR {
+                help = "make text from it with interpolation: \"\$x\""
+            }
+            error(body.exprs[e].start, "expected `$ws`, found `$gs`", body.exprs[e].end, help)
         }
     }
 
@@ -3606,7 +3659,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return [l, r]
     }
 
-    internal fun sameType(l: Int, r: Int, op: String, at: Int): Type {
+    internal fun sameType(l: Int, r: Int, op: String, at: Int, end: Int = -1): Type {
         let a = ty(l)
         let b = ty(r)
         if a == b {
@@ -3621,7 +3674,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if b == NEVER {
             return a
         }
-        error(at, "`$op` cannot combine `${show(a)}` and `${show(b)}`")
+        let sa = show(a)
+        let sb = show(b)
+        let simd = types.adtOf(a) >= 0 and types.adtOf(a) == preludeAdt("Simd")
+        let help = if a.isNumeric and b.isNumeric then "numbers are never converted implicitly; convert one, as in `$sb(x)` or `$sa(x)`" else if simd and (op == "<<" or op == ">>" or op == "&" or op == "|" or op == "^") then "the bitwise operators and shifts of `Simd` need integer lanes" else "`$op` needs two operands of the same type"
+        error(at, "`$op` cannot combine `$sa` and `$sb`", end, help)
         return ERROR
     }
 
@@ -3801,7 +3858,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let name = if isMap then "containsKey" else "contains"
         let has = self.hasIndexMethod(ct, name) or extensionsFor(ct, name).count > 0
         if not has {
-            error(body.exprs[coll].start, "`in` asks a collection whether it holds a value, and ${articled(show(ct))} has no `contains`")
+            error(body.exprs[coll].start, "`in` asks a collection whether it holds a value, and ${articled(show(ct))} has no `contains`", body.exprs[coll].end, "`in` works on ranges, lists, sets, map keys, strings and any type with `contains(x): Bool`")
             return errorExpr(start, end)
         }
         let tv = temp(vt)
@@ -3898,7 +3955,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 }
                 operatorRhs = null
                 if ty(r).kind != TypeKind.Error {
-                    error(start, "`${opText}` cannot combine `${show(ty(l))}` and `${show(ty(r))}`")
+                    var offered: List<String> = []
+                    for c in choices {
+                        offered.add("`${show(c)}`")
+                    }
+                    error(start, "`${opText}` cannot combine `${show(ty(l))}` and `${show(ty(r))}`", end, "`${show(ty(l))}` takes ${offered.join(" or ")} on the right")
                 }
                 return errorExpr(start, end)
             }
@@ -3925,7 +3986,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if value >= 0 {
                 let vt = ty(value)
                 if vt.kind != TypeKind.Nullable and vt.kind != TypeKind.Null and vt.kind != TypeKind.Error and vt.kind != TypeKind.Never {
-                    error(start, "${articled(show(vt))} is never null")
+                    error(start, "${articled(show(vt))} is never null", end, "declare the type `${show(vt)}?` if it can be missing")
                     return errorExpr(start, end)
                 }
                 let e = alloc(E_IS_NULL, BOOL, start, end)
@@ -3962,7 +4023,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return c
             }
         }
-        let t = binaryResult(kind, opText, l, r, start)
+        let t = binaryResult(kind, opText, l, r, start, end)
         if t.kind == TypeKind.Error {
             return errorExpr(start, end)
         }
@@ -3976,8 +4037,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return body.exprs.count - 1
     }
 
-    internal fun binaryResult(op: Int, text: String, l: Int, r: Int, at: Int): Type {
-        let t = sameType(l, r, text, at)
+    internal fun binaryResult(op: Int, text: String, l: Int, r: Int, at: Int, end: Int = -1): Type {
+        let t = sameType(l, r, text, at, end)
         let k = t.kind
         let numeric = t.isNumeric
         var ok = false
@@ -4005,11 +4066,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     }
                 }
                 if def.kind == AdtKind.Class {
-                    error(at, "`$text` on a class compares contents, and `${def.name}` does not implement `Eq`")
+                    error(at, "`$text` on a class compares contents, and `${def.name}` does not implement `Eq`", end, "compare identity with `===`, or compare contents with `@Data` or `@Derive(Eq, Hash)` on the class")
                 } else if (id == preludeAdt("Map") or id == preludeAdt("Set")) and argsEq {
                     self.notYet(at, "`==` on maps and sets of different types")
                 } else {
-                    error(at, "`$text` compares contents, and `${show(t)}` holds a type without `Eq`")
+                    error(at, "`$text` compares contents, and `${show(t)}` holds a type without `Eq`", end, "compare the fields that have it")
                 }
                 return ERROR
             }
@@ -4021,7 +4082,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if adt >= 0 and program.adts[adt].kind == AdtKind.Class {
                 ok = true
             } else if adt >= 0 {
-                error(at, "a value has no identity, so `===` does not apply")
+                error(at, "a value has no identity, so `===` does not apply", end, "compare it with `==`")
                 return ERROR
             }
         }
@@ -4029,7 +4090,27 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return if isComparison(op) and t == NEVER then BOOL else t
         }
         if not ok {
-            error(at, "`$text` is not defined for `${show(t)}`")
+            let ts = show(t)
+            let tr = self.operatorTrait(op)
+            let simd = types.adtOf(t) >= 0 and types.adtOf(t) == preludeAdt("Simd")
+            let declared = k == TypeKind.Adt or k == TypeKind.App
+            var help = ""
+            if tr != null and not (simd and isComparison(op)) {
+                if isComparison(op) {
+                    if declared {
+                        help = "implement `Ord` on `$ts`, with `fun compare(other: $ts): Int`"
+                    } else if k == TypeKind.Param {
+                        help = "bound it with `Ord`: `<$ts: Ord>`"
+                    }
+                } else if simd {
+                    help = "the bitwise operators and shifts of `Simd` need integer lanes"
+                } else if k == TypeKind.Param {
+                    help = "bound it with `$tr`: `<$ts: $tr>`"
+                } else if declared {
+                    help = "implement `$tr` on `$ts`, with `fun ${operatorMethod(op)}(other: $ts): $ts`"
+                }
+            }
+            error(at, "`$text` is not defined for `$ts`", end, help)
             return ERROR
         }
         return if isComparison(op) then BOOL else t
@@ -4068,7 +4149,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             t = if never then NEVER else UNIT
         } else if elseNode < 0 {
             if expect.kind == X_TY and expect.ty != UNIT and expect.ty.kind != TypeKind.Error {
-                errorAt(node, "an `if` without `else` has no value, and a `${show(expect.ty)}` is expected here")
+                errorAt(node, "an `if` without `else` has no value, and a `${show(expect.ty)}` is expected here", "add an `else` branch")
             }
             th = branch(thenNode, tf, DISCARD)
             t = UNIT
@@ -4088,7 +4169,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 coerce(el, joined)
                 t = joined
             } else {
-                error(body.exprs[el].start, "the branches of this `if` have different types: `${show(tt)}` and `${show(et)}`")
+                error(body.exprs[el].start, "the branches of this `if` have different types: `${show(tt)}` and `${show(et)}`", body.exprs[el].end, "both branches must give a value of the same type")
                 t = ERROR
             }
         }
@@ -4117,7 +4198,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let value = tree.firstNode(node)
         let r = ret ?? {
-            errorAt(node, "a function that uses `return` needs a written result type")
+            errorAt(node, "a function that uses `return` needs a written result type", "write it: `fun ${program.funcs[func].name}(...): Type = ...`")
             return errorAtNode(node)
         }
         var v = -1
@@ -4139,7 +4220,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let variant = program.adts[adt].variants[v]
         if variant.fields.count > 0 {
             let n = variant.fields.count
-            error(start, "`${variant.name}` carries $n field${if n == 1 then "" else "s"}")
+            error(start, "`${variant.name}` carries $n field${if n == 1 then "" else "s"}", end, "give its fields: `${variant.name}(...)`")
             return errorExpr(start, end)
         }
         let inf = enumInfer(adt, expect)
@@ -4175,7 +4256,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal fun enumType(adt: Int, v: Int, inf: Infer, at: Int): Type? {
         let p = inf.unsolved()
         if p >= 0 {
-            error(at, "cannot tell which type `${program.params[p].name}` is in this `${program.adts[adt].name}`")
+            let def = program.adts[adt]
+            var holes: List<String> = []
+            for _ in def.generics {
+                holes.add("Type")
+            }
+            let vname = if def.variants[v].fields.count > 0 then "${def.variants[v].name}(...)" else def.variants[v].name
+            error(at, "cannot tell which type `${program.params[p].name}` is in this `${def.name}`", help = "write the type, as in `let x: ${def.name}<${holes.join(", ")}> = $vname`")
             return null
         }
         let args = inf.solution()
@@ -4191,13 +4278,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal fun variantCall(adt: Int, v: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
         let variant = program.adts[adt].variants[v]
         if variant.fields.count == 0 {
-            error(start, "`${variant.name}` carries no fields")
+            error(start, "`${variant.name}` carries no fields", end, "write it without `()`: `${variant.name}`")
             return errorExpr(start, end)
         }
         if not variant.named {
             for a in args {
                 if tree.child(a, Kind.NAME) >= 0 {
-                    error(tree.starts[a], "the fields of `${variant.name}` have no names; give them in order")
+                    errorAt(a, "the fields of `${variant.name}` have no names; give them in order")
                     return errorExpr(start, end)
                 }
             }
@@ -4291,7 +4378,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return errorExpr(start, end)
         }
         if size.kind != TypeKind.Size {
-            error(start, "the length of `${show(h)}` is not known here, so a literal cannot be checked against it")
+            error(start, "the length of `${show(h)}` is not known here, so a literal cannot be checked against it", end, "make it with `Array.filled(x)` and set the elements")
             return errorExpr(start, end)
         }
         let e = alloc(E_LIST_LIT, h, start, end)
@@ -4330,7 +4417,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             elem = w
         } else {
             if elems.count == 0 {
-                errorAt(node, "cannot tell what this empty list holds")
+                errorAt(node, "cannot tell what this empty list holds", "write the type: `let xs: List<Int> = []`")
                 return errorAtNode(node)
             }
             let f = expr(elems[0], INFER)
@@ -4396,7 +4483,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if args.count == 1 {
             let bounds = tree.firstNode(args[0])
             if bounds >= 0 and tree.kinds[bounds] == Kind.RANGE_EXPR {
-                error(tree.starts[bounds], "`?[` reads one element, not a slice")
+                errorAt(bounds, "`?[` reads one element, not a slice", "slice with `[a..<b]`, whose bounds must be in range")
                 return errorExpr(start, end)
             }
         }
@@ -4426,13 +4513,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if et.kind == TypeKind.Error or types.inner(et) != null {
             return e
         }
-        error(start, "${articled(show(t))} has no `getOrNull`, and its `get` never gives null, so `?[` cannot read it")
+        error(start, "${articled(show(t))} has no `getOrNull`, and its `get` never gives null, so `?[` cannot read it", end, "use `[ ]`, or give the type a `getOrNull` that gives null for a missing element")
         return errorExpr(start, end)
     }
 
     // `a?[i] = v` and `a?[i] += v`: there may be no element to change.
     internal fun optionalTarget(lhs: Int) {
-        error(tree.starts[lhs], "`?[` reads an element that may be missing, so it cannot be assigned to")
+        errorAt(lhs, "`?[` reads an element that may be missing, so it cannot be assigned to", "check that the element is there first, then assign with `[ ]`")
     }
 
     // Whether a `t` has the method `name`, itself or through the trait of
@@ -4471,7 +4558,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let value = expr(lhs, hint)
         let vt = ty(value)
         if isResult(vt) {
-            error(body.exprs[value].start, "`??` is for values that may be null; a `Result` drops its error only through a word that says so")
+            error(body.exprs[value].start, "`??` is for values that may be null; a `Result` drops its error only through a word that says so", body.exprs[value].end, "write `${tree.textOf(lhs)}.ok() ?? ${tree.textOf(rhs)}`, `.orElse(...)` or `.orFail(\"message\")`")
             expr(rhs, INFER)
             return errorAtNode(node)
         }
@@ -4484,7 +4571,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 expr(rhs, INFER)
                 return value
             }
-            error(body.exprs[value].start, "`??` needs a value that may be null on its left, and ${articled(show(vt))} never is")
+            error(body.exprs[value].start, "`??` needs a value that may be null on its left, and ${articled(show(vt))} never is", body.exprs[value].end, "remove `??` and what follows it")
             expr(rhs, INFER)
             return errorAtNode(node)
         }
@@ -4549,7 +4636,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return errorAtNode(node)
         }
         let r = ret ?? {
-            errorAt(node, "a function that uses `?` needs a written result type")
+            errorAt(node, "a function that uses `?` needs a written result type", "write it: `fun ${program.funcs[func].name}(...): Type = ...`")
             return errorAtNode(node)
         }
         let retResult = resultArgs(r)
@@ -4559,11 +4646,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let va = resultArgs(vt)
         if vi != null {
             if retResult != null {
-                errorAt(node, "`?` on a value that may be null cannot say which error to return")
+                errorAt(node, "`?` on a value that may be null cannot say which error to return", "write `x ?? return Err(...)`")
                 return errorAtNode(node)
             }
             if not retNullable and r.kind != TypeKind.Error {
-                errorAt(node, "`?` returns null, and this function returns ${articled(show(r))}")
+                errorAt(node, "`?` returns null, and this function returns ${articled(show(r))}", "give a default with `??`, or return a nullable type")
                 return errorAtNode(node)
             }
             t = vi
@@ -4580,16 +4667,19 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 } else if f.kind == TypeKind.Dyn and self.implements(e, types.dynOf(f) ?? TraitRef(-1, [])) {
                     t = va[0]
                 } else {
-                    errorAt(node, "`?` returns the error, ${articled(show(e))}, and this function's errors are `${show(f)}`")
+                    let es = show(e)
+                    let fs = show(f)
+                    let help = if f.kind == TypeKind.Dyn then "`$es` does not implement `${if fs.startsWith("any ") then fs.drop(4) else fs}`; list it after `:` where `$es` is declared" else "handle the error with `match`, or make the error types the same"
+                    errorAt(node, "`?` returns the error, ${articled(es)}, and this function's errors are `$fs`", help)
                     return errorAtNode(node)
                 }
             } else if retNullable {
-                errorAt(node, "`?` on a `Result` in a function returning a nullable type would drop the error")
+                errorAt(node, "`?` on a `Result` in a function returning a nullable type would drop the error", "handle the error with `match` or `??`")
                 return errorAtNode(node)
             } else if r.kind == TypeKind.Error {
                 t = va[0]
             } else {
-                errorAt(node, "`?` returns the error, and this function returns ${articled(show(r))}")
+                errorAt(node, "`?` returns the error, and this function returns ${articled(show(r))}", "return a `Result`, or handle the error with `match` or `??`")
                 return errorAtNode(node)
             }
         } else {
@@ -4621,9 +4711,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let d = body.locals[l]
         if d.isInout {
-            error(at, "a lambda cannot use the `inout` parameter `${d.name}`, which refers to the caller's variable")
+            error(at, "a lambda cannot use the `inout` parameter `${d.name}`, which refers to the caller's variable", at + d.name.byteCount, "copy it into a `let` first: `let ${d.name}Now = ${d.name}`")
         } else if d.isSelf and mutates {
-            error(at, "a lambda cannot use `self` in a `mut fun`, which changes the value in place")
+            error(at, "a lambda cannot use `self` in a `mut fun`, which changes the value in place", help = "copy what it needs into a `let` first")
         } else if d.mutable and not body.params.contains(l) {
             d.boxed = true
         }
@@ -4673,7 +4763,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let wp = wantParams
         if written.count == 0 and wp != null and wp.count == 1 {
             let t = wp[0] ?? {
-                error(start, "the type of `it` is not known here")
+                error(start, "the type of `it` is not known here", end, "name the parameter with its type: `{ x: Type -> ... }`")
                 scopes.pop()
                 return errorExpr(start, end)
             }
@@ -4720,7 +4810,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                         if given != null {
                             pt = given ?? ERROR
                         } else if ok {
-                            error(tree.starts[pat], "the type of this parameter is not known here")
+                            errorAt(pat, "the type of this parameter is not known here", "pass the lambda where a function type is expected, or name the parameter with its type: `{ p: (Int, Int) -> p.0 }`")
                             ok = false
                         }
                     }
@@ -4748,7 +4838,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     if given != null {
                         t = given ?? ERROR
                     } else if ok {
-                        error(tree.starts[p], "the type of `$n` is not known here")
+                        errorAt(p, "the type of `$n` is not known here", "write it: `{ $n: Type -> ... }`")
                         ok = false
                     }
                 }
@@ -4816,13 +4906,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal fun functionValue(f: Int, name: String, start: Int, end: Int): Int {
         let def = program.funcs[f]
         if def.generics.count > 0 {
-            error(start, "`$name` is generic, so it is used as a value only through a lambda that says its types")
+            error(start, "`$name` is generic, so it is used as a value only through a lambda that says its types", end, "write `{ x: Type -> $name(x) }`")
             return errorExpr(start, end)
         }
         for p in def.params {
             if p.isInout or p.isLazy or p.variadic {
                 let what = if p.isInout then "an `inout` parameter" else if p.isLazy then "a lazy parameter" else "a variadic parameter"
-                error(start, "`$name` takes $what, `${p.name}`, which a function value cannot pass")
+                error(start, "`$name` takes $what, `${p.name}`, which a function value cannot pass", end, "call it in a lambda: `{ ... -> $name(...) }`")
                 return errorExpr(start, end)
             }
         }
@@ -4931,7 +5021,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             c = true
         } else if cf >= 0 and types.adtOf(types.inner(fty) ?? ERROR) == cf {
             let ce = body.exprs[callee]
-            error(ce.start, "this C function pointer may be null")
+            error(ce.start, "this C function pointer may be null", ce.end, "check it first: `if f != null { ... }`")
             return errorExpr(ce.start, ce.end)
         }
         if not isFn(fty) {
@@ -5022,7 +5112,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else if extended {
             return forIterator(node, name, list, parts)
         } else {
-            error(tree.starts[parts[1]], "`for` goes over a range, a list, or something with an `iterator()`, and this is a `${show(lt)}`")
+            errorAt(parts[1], "`for` goes over a range, a list, or something with an `iterator()`, and this is a `${show(lt)}`", "give the type `fun iterator()` returning something with `mut fun next(): T?`")
             return errorAtNode(node)
         }
         scopes.push()
@@ -5232,7 +5322,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         extraArg = trailing
         let e = callInner(callee, args, node, expect)
         if extraArg >= 0 {
-            error(tree.starts[extraArg], "this call does not take a trailing lambda")
+            errorAt(extraArg, "this call does not take a trailing lambda")
         }
         extraArg = outerExtra
         if explicitTargs != null {
@@ -5292,7 +5382,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                         return callValue(cal, args, start, end)
                     }
                     if lt.kind != TypeKind.Error {
-                        error(nameAt, "`$name` is not a function")
+                        error(nameAt, "`$name` is not a function", nameAt + name.byteCount)
                     }
                     extraArg = -1
                     return errorExpr(start, end)
@@ -5320,7 +5410,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                         return errorExpr(start, end)
                     }
                     if program.funcs[m.id].kind == FuncKind.MutMethod and not mutates {
-                        error(nameAt, "`$name` changes `self`, so this method changes it too")
+                        error(nameAt, "`$name` changes `self`, so this method changes it too", help = "declare this method `mut fun`")
                     }
                     let recv = localExpr(selfLocal, tree.starts[callee], tree.ends[callee])
                     return finishCall(m.id, recv, args, start, end, expect)
@@ -5340,7 +5430,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     error(nameAt, "`$name` is a field, not a function")
                     return errorExpr(start, end)
                 }
-                error(nameAt, "`$name` is a property")
+                error(nameAt, "`$name` is a property", help = "read it without `()`: `$name`")
                 return errorExpr(start, end)
             }
             let h = expect.hint
@@ -5366,7 +5456,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let t = ty(f)
         if not isFn(t) {
             if t.kind != TypeKind.Error {
-                error(tree.starts[callee], "a `${show(t)}` cannot be called")
+                errorAt(callee, "a `${show(t)}` cannot be called")
             }
             extraArg = -1
             return errorExpr(start, end)
@@ -5383,11 +5473,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if item.kind == ITEM_ADT {
             let adef = program.adts[item.id]
             if adef.kind == AdtKind.Enum {
-                error(nameAt, "`$name` is an enum")
+                error(nameAt, "`$name` is an enum", nameAt + name.byteCount, enumHelp(item.id))
                 return errorExpr(start, end)
             }
             if ck.cx.isReadOnly(item.id) and selfAdt != item.id and not ck.cx.testsSee(file, item.id) {
-                error(nameAt, "`$name` is `pub(read)`, so only `$name` itself can make one")
+                error(nameAt, "`$name` is `pub(read)`, so only `$name` itself can make one", nameAt + name.byteCount, "use one of its static functions")
             }
             return finishCall(adef.ctor, -1, args, start, end, expect)
         }
@@ -5399,13 +5489,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return errorExpr(start, end)
         }
         if item.kind == ITEM_ANNOTATION {
-            error(nameAt, "`$name` is an annotation, not a function")
+            error(nameAt, "`$name` is an annotation, not a function", nameAt + name.byteCount, "write it before a declaration: `@$name(...)`")
             return errorExpr(start, end)
         }
         if item.kind == ITEM_ALIAS {
             return self.aliasCall(item.id, name, nameAt, args, start, end, expect)
         }
-        error(nameAt, "`$name` is a trait, so it cannot be made")
+        error(nameAt, "`$name` is a trait, so it cannot be made", nameAt + name.byteCount, "make a type that implements it: `class Name : $name { ... }`")
         return errorExpr(start, end)
     }
 
@@ -5418,7 +5508,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let adt = types.adtOf(t)
         if adt < 0 or ck.cx.aliasIsGeneric(id) or program.adts[adt].kind == AdtKind.Enum {
-            error(nameAt, "`$name` names `${show(t)}`, which is not made by calling it")
+            error(nameAt, "`$name` names `${show(t)}`, which is not made by calling it", nameAt + name.byteCount)
             return errorExpr(start, end)
         }
         if explicitTargs != null {
@@ -5523,7 +5613,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 let tys = explicitTargs
                 explicitTargs = null
                 if tys == null or tys.count != 1 {
-                    error(start, "`wire` needs the type to build")
+                    error(start, "`wire` needs the type to build", end, "write it: `wire<Service>()`")
                     return errorExpr(start, end)
                 }
                 let f = ck.cx.wireFunc(file, tys[0], start, name == "wireClosing")
@@ -5688,7 +5778,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let tys = explicitTargs
             explicitTargs = null
             if tys == null or tys.count != 1 {
-                error(start, "`wire` needs the type to build")
+                error(start, "`wire` needs the type to build", end, "write it: `wire<Service>()`")
                 return errorExpr(start, end)
             }
             if exprs.count > 0 {
@@ -5715,14 +5805,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if text != null {
                 error(start, text)
             } else {
-                error(start, "`compileError` takes text the compiler knows")
+                error(start, "`compileError` takes text the compiler knows", end, "write a string, with reflection such as `\${T.name}` inside")
             }
             return errorExpr(start, end)
         }
         if name == "embed" or name == "embedBytes" {
             return self.embedCall(name, exprs, start, end)
         }
-        error(nameAt, "cannot find `$name`")
+        error(nameAt, "cannot find `$name`", nameAt + name.byteCount, unknownHelp(name))
         for e in exprs {
             expr(e, INFER)
         }
@@ -5776,7 +5866,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal fun qualified(pkg: Int, name: String, at: Int): ItemRef? {
         let found = ck.cx.qualifiedItem(file, pkg, name)
         if found == null and ck.cx.qualifiedWhy != "" {
-            error(at, ck.cx.qualifiedWhy)
+            error(at, ck.cx.qualifiedWhy, help = ck.cx.qualifiedHelp)
         }
         return found
     }
@@ -5822,7 +5912,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if adt >= 0 {
             let m = ck.cx.member(adt, name) ?? {
-                error(nameAt, "`${program.adts[adt].name}` has no member `$name`")
+                error(nameAt, "`${program.adts[adt].name}` has no member `$name`", help = memberHelp(adt, name))
                 return errorExpr(start, end)
             }
             if m.kind == MEMBER_STATIC {
@@ -5832,7 +5922,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if m.kind == MEMBER_VARIANT {
                 return variantCall(adt, m.id, args, start, end, expect)
             }
-            error(nameAt, "`$name` belongs to each `${program.adts[adt].name}`, not to the type")
+            error(nameAt, "`$name` belongs to each `${program.adts[adt].name}`, not to the type", help = "call it on an instance: `x.$name(...)`")
             return errorExpr(start, end)
         }
         let extra = extraArg
@@ -5878,7 +5968,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return errorExpr(start, end)
         }
         let m = ck.cx.member(adt, name) ?? {
-            error(nameAt, "`$adtName` has no member `$name`")
+            error(nameAt, "`$adtName` has no member `$name`", help = memberHelp(adt, name))
             return errorExpr(start, end)
         }
         if m.kind == MEMBER_STATIC {
@@ -5886,7 +5976,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             typeTargs = targs
             return finishCall(m.id, -1, args, start, end, expect)
         }
-        error(nameAt, "`$name` belongs to each `$adtName`, not to the type")
+        error(nameAt, "`$name` belongs to each `$adtName`, not to the type", help = "call it on an instance: `x.$name(...)`")
         return errorExpr(start, end)
     }
 
@@ -5933,8 +6023,44 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     internal fun unknownDynMember(t: Type, name: String, at: Int) {
         let d = types.dynOf(t) ?? return
-        error(at, "`${program.traits[d.id].name}` has no member `$name`")
+        var names: List<String> = []
+        for m in program.traits[d.id].members {
+            names.add(m.name)
+        }
+        error(at, "`${program.traits[d.id].name}` has no member `$name`", help = didYouMean(name, names))
     }
+
+    // The help for a name nothing declares: the closest one in scope,
+    // among locals, members of `self`, top-level names and builtins.
+    internal fun unknownHelp(name: String): String {
+        var candidates: List<String> = []
+        for n in scopes.names {
+            candidates.add(n)
+        }
+        if selfAdt >= 0 {
+            for n in ck.cx.memberNames(selfAdt) {
+                candidates.add(n)
+            }
+        }
+        if selfTrait >= 0 {
+            for m in program.traits[selfTrait].members {
+                candidates.add(m.name)
+            }
+        }
+        // An annotation is not a value, so it is not suggested for one.
+        for n in ck.cx.visibleNames(file) {
+            if not n.startsWith("@") {
+                candidates.add(n)
+            }
+        }
+        for n in VALUE_BUILTINS {
+            candidates.add(n)
+        }
+        return didYouMean(name, candidates)
+    }
+
+    // The help for a member `adt` lacks: the closest name it has.
+    internal fun memberHelp(adt: Int, name: String): String = didYouMean(name, ck.cx.memberNames(adt))
 
     internal fun boundMember(p: Int, name: String): Int {
         for b in program.params[p].bounds {
@@ -6054,7 +6180,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 for f in found {
                     shown.add(extShown(f))
                 }
-                error(nameAt, "more than one extension `$name` applies to ${articled(show(actual))}: ${shown.join(", ")}")
+                error(nameAt, "more than one extension `$name` applies to ${articled(show(actual))}: ${shown.join(", ")}", help = "remove or rename one of them")
             }
             if found.count == 0 {
                 return -1
@@ -6103,7 +6229,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if inner != null and extensionsFor(inner, name).count > 0 {
             return false
         }
-        error(nameAt, "no extension `$name` applies to ${articled(show(actual))}")
+        var names: List<String> = []
+        for f in visible {
+            names.add(extShown(f))
+        }
+        error(nameAt, "no extension `$name` applies to ${articled(show(actual))}", help = "the extensions of that name: ${names.join(", ")}")
         return true
     }
 
@@ -6163,13 +6293,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return self.operatorByName(opk, recv, given[0], args, start, end)
         }
         if opk >= 0 and self.operatorChoices(opk, rt).count > 1 {
-            error(nameAt, "`$name` has several implementations here, one for each right operand")
+            let first = show(self.operatorChoices(opk, rt)[0])
+            let tn = self.operatorTrait(opk) ?? ""
+            error(nameAt, "`$name` has several implementations here, one for each right operand", help = "write the operator, `x ${operatorSymbol(opk)} y`, whose right operand picks one, or name it: `x.$name<$first>(y)` or `$tn<$first>.$name(x, y)`")
             return errorExpr(start, end)
         }
         let f = extensionFor(recv, name, nameAt)
         if f >= 0 {
             if program.funcs[f].kind == FuncKind.Getter {
-                error(nameAt, "`$name` is a property")
+                error(nameAt, "`$name` is a property", help = "read it without `()`: `x.$name`")
                 return errorExpr(start, end)
             }
             return finishCall(f, recv, args, start, end, expect)
@@ -6193,7 +6325,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let adt = types.adtOf(rt)
         if adt >= 0 {
             let m = ck.cx.member(adt, name) ?? {
-                error(nameAt, "`${program.adts[adt].name}` has no member `$name`")
+                error(nameAt, "`${program.adts[adt].name}` has no member `$name`", help = memberHelp(adt, name))
                 return errorExpr(start, end)
             }
             if m.kind == MEMBER_METHOD {
@@ -6201,7 +6333,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 if program.funcs[m.id].kind == FuncKind.MutMethod {
                     let why = changeable(recv, m.id)
                     if why != null {
-                        error(nameAt, mutMessage(recv, name, why))
+                        error(nameAt, mutMessage(recv, name, why), if nameAt == start then end else -1, whyHelp)
                     }
                 }
                 return finishCall(m.id, recv, args, start, end, expect)
@@ -6224,30 +6356,30 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return errorExpr(start, end)
             }
             if boundGetter {
-                error(nameAt, "`$name` is a property")
+                error(nameAt, "`$name` is a property", help = "read it without `()`: `x.$name`")
                 return errorExpr(start, end)
             }
             // A trait object may hold a value shared by its copies:
             // changing it in place would change them all.
             if program.traits[program.funcs[f2].owner].members[program.funcs[f2].index].mutates and not ownIterator {
-                error(nameAt, "`$name` changes its receiver, and a trait object (`${show(rt)}`) is read-only")
+                error(nameAt, "`$name` changes its receiver, and a trait object (`${show(rt)}`) is read-only", if nameAt == start then end else -1, "change it through a generic parameter, `fun f<C: Trait>(c: inout C)`, or through its own type")
             }
             return finishCall(f2, recv, args, start, end, expect)
         }
         if rt.kind == TypeKind.Param {
             let f2 = boundMember(rt.id, name)
             if f2 < 0 {
-                error(nameAt, "`${show(rt)}` has no member `$name`")
+                error(nameAt, "`${show(rt)}` has no member `$name`", help = if program.params[rt.id].bounds.count == 0 then "`${show(rt)}` can be any type; a bound names a trait that has `$name`: `<${show(rt)}: Trait>`" else "")
                 return errorExpr(start, end)
             }
             if boundGetter {
-                error(nameAt, "`$name` is a property")
+                error(nameAt, "`$name` is a property", help = "read it without `()`: `x.$name`")
                 return errorExpr(start, end)
             }
             if program.traits[program.funcs[f2].owner].members[program.funcs[f2].index].mutates {
                 let why = assignable(recv)
                 if why != null {
-                    error(nameAt, mutMessage(recv, name, why))
+                    error(nameAt, mutMessage(recv, name, why), if nameAt == start then end else -1, whyHelp)
                 }
             }
             return finishCall(f2, recv, args, start, end, expect)
@@ -6288,7 +6420,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal fun maybeNull(e: Int, t: Type, at: Int) {
         let x = body.exprs[e]
         let what = if x.kind == E_LOCAL then "`${body.locals[x.a].name}`" else "this"
-        error(at, "$what may be null (its type is `${show(t)}`)")
+        let help = if x.kind == E_LOCAL and body.locals[x.a].mutable then "a `var` is not narrowed by a null check, since it can change; copy it to a `let` first, or use `?.` or `??`" else "check it first (`if x != null`), or use `?.` or `??`"
+        error(at, "$what may be null (its type is `${show(t)}`)", help = help)
     }
 
     // The error for a `mut fun` called on `recv`, which cannot change.
@@ -6302,6 +6435,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     // Why a `mut fun` cannot be called on `recv`, or null.
     internal fun changeable(recv: Int, f: Int): String? {
+        whyHelp = ""
         if not rowOfRows(recv) {
             return assignable(recv)
         }
@@ -6309,6 +6443,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         // nothing else may run until the call ends: no lambda.
         for p in program.funcs[f].params {
             if p.ty.kind == TypeKind.Fn or p.ty.kind == TypeKind.Dyn {
+                whyHelp = "take the element out into a `var`, change it and store it back"
                 return "it takes a function, which could change the list this element is in while it runs"
             }
         }
@@ -6371,7 +6506,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let adt = staticBase(base)
         if adt >= 0 {
             let m = ck.cx.member(adt, name) ?? {
-                error(nameAt, "`${program.adts[adt].name}` has no member `$name`")
+                error(nameAt, "`${program.adts[adt].name}` has no member `$name`", help = memberHelp(adt, name))
                 return errorExpr(start, end)
             }
             if m.kind == MEMBER_VARIANT {
@@ -6381,7 +6516,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return finishCall(m.id, -1, [], start, end, expect)
             }
             if m.kind == MEMBER_STATIC {
-                error(nameAt, "`$name` is a function")
+                error(nameAt, "`$name` is a function", help = "call it: `$name(...)`")
             } else {
                 error(nameAt, "`$name` belongs to each `${program.adts[adt].name}`, not to the type")
             }
@@ -6409,7 +6544,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let f = extensionFor(base, name, nameAt)
         if f >= 0 {
             if program.funcs[f].kind == FuncKind.Extension {
-                error(nameAt, "`$name` is a function")
+                error(nameAt, "`$name` is a function", help = "call it: `$name(...)`")
                 return errorExpr(start, end)
             }
             return finishCall(f, base, [], start, end, INFER)
@@ -6424,7 +6559,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let adt = types.adtOf(bt)
         if adt >= 0 {
             let m = ck.cx.member(adt, name) ?? {
-                error(nameAt, "`${program.adts[adt].name}` has no member `$name`")
+                error(nameAt, "`${program.adts[adt].name}` has no member `$name`", help = memberHelp(adt, name))
                 return errorExpr(start, end)
             }
             if m.kind == MEMBER_FIELD {
@@ -6441,7 +6576,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return finishCall(m.id, base, [], start, end, INFER)
             }
             if m.kind == MEMBER_METHOD or m.kind == MEMBER_STATIC {
-                error(nameAt, "`$name` is a function")
+                error(nameAt, "`$name` is a function", help = "call it: `$name(...)`")
                 return errorExpr(start, end)
             }
             error(nameAt, "`$name` cannot be read on a `${show(bt)}`")
@@ -6454,7 +6589,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return errorExpr(start, end)
             }
             if not boundGetter {
-                error(nameAt, "`$name` is a function")
+                error(nameAt, "`$name` is a function", help = "call it: `$name(...)`")
                 return errorExpr(start, end)
             }
             return finishCall(f2, base, [], start, end, INFER)
@@ -6462,11 +6597,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if bt.kind == TypeKind.Param {
             let f2 = boundMember(bt.id, name)
             if f2 < 0 {
-                error(nameAt, "`${show(bt)}` has no member `$name`")
+                error(nameAt, "`${show(bt)}` has no member `$name`", help = if program.params[bt.id].bounds.count == 0 then "`${show(bt)}` can be any type; a bound names a trait that has `$name`: `<${show(bt)}: Trait>`" else "")
                 return errorExpr(start, end)
             }
             if not boundGetter {
-                error(nameAt, "`$name` is a function")
+                error(nameAt, "`$name` is a function", help = "call it: `$name(...)`")
                 return errorExpr(start, end)
             }
             return finishCall(f2, base, [], start, end, INFER)
@@ -6478,7 +6613,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return body.exprs.count - 1
         }
         if bt == STR and name == "count" {
-            error(nameAt, "a `String` has no `count`: its length is counted in bytes or in characters")
+            error(nameAt, "a `String` has no `count`: its length is counted in bytes or in characters", help = "use `byteCount` (immediate) or `charCount()` (reads the text)")
             return errorExpr(start, end)
         }
         if bt.kind == TypeKind.Error {
@@ -6599,7 +6734,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     let e = written.items[i]
                     if fd.params[written.places[i]].isInout and self.rootLocal(e) == root {
                         let name = body.locals[root].name
-                        error(body.exprs[e].start, "`${fd.name}` changes `$name` in place, so `$name` cannot also be passed `inout` to it")
+                        error(body.exprs[e].start, "`${fd.name}` changes `$name` in place, so `$name` cannot also be passed `inout` to it", body.exprs[e].end, "copy the argument into a `var` first")
                         break
                     }
                     i += 1
@@ -6619,7 +6754,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let open = inf.unsolved()
         if open >= 0 {
-            error(start, "cannot tell which type `${program.params[open].name}` is in this call to `${fd.name}`")
+            error(start, "cannot tell which type `${program.params[open].name}` is in this call to `${fd.name}`", end, "give it: `${fd.name}<Type>(...)`, or write the type of the result")
             return errorExpr(start, end)
         }
         let t = inf.apply(types, r)
@@ -6836,7 +6971,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 continue
             }
             if tree.token(a, Kind.DOT3) >= 0 and (variadic < 0 or tree.child(a, Kind.NAME) >= 0) {
-                error(tree.starts[a], "a list can be spread only into a variadic parameter")
+                errorAt(a, "a list can be spread only into a variadic parameter", if variadic < 0 then "only a variadic parameter, `p: T...`, takes `...list`" else "pass the list itself to the named parameter: `name = list`")
                 expr(e, INFER)
                 ok = false
                 continue
@@ -6911,14 +7046,18 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     i += 1
                 }
                 if index < 0 {
-                    error(tree.starts[nameN], "`$fname` has no parameter named `$n`")
+                    var pnames: List<String> = []
+                    for q in params {
+                        pnames.add(q.name)
+                    }
+                    errorAt(nameN, "`$fname` has no parameter named `$n`", didYouMean(n, pnames))
                     expr(e, INFER)
                     ok = false
                     continue
                 }
             } else {
                 if seenNamed {
-                    error(tree.starts[a], "positional arguments come before named ones")
+                    errorAt(a, "positional arguments come before named ones")
                     expr(e, INFER)
                     ok = false
                     continue
@@ -6960,7 +7099,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     continue
                 }
                 if positional > params.count {
-                    error(tree.starts[a], "too many arguments: `$fname` takes ${params.count} argument${if params.count == 1 then "" else "s"}")
+                    errorAt(a, "too many arguments: `$fname` takes ${params.count} argument${if params.count == 1 then "" else "s"}")
                     expr(e, INFER)
                     ok = false
                     continue
@@ -6973,14 +7112,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if params[index].isInout or amp {
                 let pname = params[index].name
                 if not params[index].isInout {
-                    error(tree.starts[a], "`$pname` is not an `inout` parameter, so its argument takes no `&`")
+                    errorAt(a, "`$pname` is not an `inout` parameter, so its argument takes no `&`", "pass it as it is: `${tree.textOf(e)}`")
                     expr(e, INFER)
                     ok = false
                     continue
                 }
                 let v = expr(e, INFER)
                 if not amp {
-                    error(tree.starts[a], "`$pname` is `inout`: the call shows that it changes the variable")
+                    errorAt(a, "`$pname` is `inout`: the call shows that it changes the variable", "write `&${tree.textOf(e)}`")
                     ok = false
                     continue
                 }
@@ -6988,7 +7127,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 inf.unify(types, pt, got)
                 let pt2 = inf.apply(types, pt)
                 if pt2 != got and pt2.kind != TypeKind.Error and got.kind != TypeKind.Error {
-                    error(tree.starts[a], "the `inout` parameter `$pname` has the type `${show(pt2)}`, and this has the type `${show(got)}`: they must be the same")
+                    errorAt(a, "the `inout` parameter `$pname` has the type `${show(pt2)}`, and this has the type `${show(got)}`: they must be the same")
                     ok = false
                     continue
                 }
@@ -7002,7 +7141,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 placePath.add(if place.count > 0 then place.drop(1) else [])
                 placeAt.add(tree.starts[a])
                 if given[index] >= 0 {
-                    error(tree.starts[a], "`$pname` is given twice")
+                    errorAt(a, "`$pname` is given twice")
                     ok = false
                     continue
                 }
@@ -7014,7 +7153,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if params[index].isLazy {
                 let v = lazyArg(e, pt, inf)
                 if given[index] >= 0 {
-                    error(tree.starts[a], "`${params[index].name}` is given twice")
+                    errorAt(a, "`${params[index].name}` is given twice")
                     ok = false
                     continue
                 }
@@ -7046,7 +7185,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 v = expr(e, want(pt))
             }
             if given[index] >= 0 {
-                error(tree.starts[a], "`${params[index].name}` is given twice")
+                errorAt(a, "`${params[index].name}` is given twice")
                 ok = false
                 continue
             }
@@ -7076,7 +7215,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 coerce(v, pt2)
             }
             if given[index] >= 0 {
-                error(tree.starts[deferredNode[d]], "`${params[index].name}` is given twice")
+                errorAt(deferredNode[d], "`${params[index].name}` is given twice")
                 ok = false
                 d += 1
                 continue
@@ -7318,13 +7457,13 @@ extend BodyCk {
         let arg = self.expr(exprs[0], want(STR))
         let x = self.body.exprs[arg]
         if x.kind != E_LIT or x.lit.kind != L_STR {
-            self.error(x.start, "`$name` needs the path written as a string literal")
+            self.error(x.start, "`$name` needs the path written as a string literal", x.end, "the file is read when the program is built, so its path cannot be computed")
             return self.errorExpr(start, end)
         }
         let path = x.lit.text
         let got = self.ck.cx.embedded(self.file, path)
         if got == null {
-            self.error(x.start, "the file `$path` was not read")
+            self.error(x.start, "the file `$path` was not read", x.end, "`embed` is compiled by the `dovy` command, which reads the file")
             return self.errorExpr(start, end)
         }
         if got.startsWith("-") {
@@ -7336,7 +7475,7 @@ extend BodyCk {
             let bytes = Bytes.fromHex(hex) ?? Bytes.of([])
             let text = bytes.decodeUtf8()
             if text == null {
-                self.error(x.start, "`$path` is not UTF-8 text")
+                self.error(x.start, "`$path` is not UTF-8 text", x.end, "embed its bytes: `embedBytes(\"$path\")`")
                 return self.errorExpr(start, end)
             }
             let lit = self.alloc(E_LIT, STR, start, end)
@@ -7374,7 +7513,7 @@ extend BodyCk {
         let name = self.tree.textOf(nameAt)
         for l in self.loops {
             if l.label == name {
-                self.error(self.tree.starts[nameAt], "a loop inside the loop `$name` cannot be labelled `$name` too")
+                self.errorAt(nameAt, "a loop inside the loop `$name` cannot be labelled `$name` too", "give it another label")
                 break
             }
         }
@@ -7399,7 +7538,14 @@ extend BodyCk {
         }
         if at < 0 {
             let word = if isBreak then "break" else "continue"
-            self.error(self.tree.starts[labelAt], "`$word $name`: no loop around it is labelled `$name`")
+            var known: List<String> = []
+            for l in self.loops {
+                if l.label != "" {
+                    known.add("`${l.label}`")
+                }
+            }
+            let help = if known.count == 0 then "label the loop to leave: `$name: for x in xs { ... }`" else "the loops around it are labelled ${known.join(", ")}"
+            self.errorAt(labelAt, "`$word $name`: no loop around it is labelled `$name`", help)
             return self.errorAtNode(node)
         }
         if isBreak {
@@ -7423,7 +7569,7 @@ extend BodyCk {
         let nameAt = self.tree.starts[self.nameNode(node)]
         let lambda = self.localLambda(node, name, nameAt)
         if self.scopes.inLast(name) {
-            self.error(nameAt, "`$name` is already declared in this block")
+            self.error(nameAt, "`$name` is already declared in this block", self.tree.ends[self.nameNode(node)], "give it another name")
         }
         // After an error the name is still bound, so its uses are not
         // reported again.
@@ -7445,7 +7591,7 @@ extend BodyCk {
                 continue
             }
             let what = if k == Kind.TYPE_PARAMS then "type parameters" else if k == Kind.RECEIVER then "a receiver" else "modifiers or annotations"
-            self.error(tree.starts[c], "a local function cannot have $what")
+            self.errorAt(c, "a local function cannot have $what", "declare it at the top level of the file")
             return -1
         }
         let fb = tree.child(node, Kind.FUN_BODY)
@@ -7458,7 +7604,7 @@ extend BodyCk {
         var at = fb + 1
         while at < tree.afters[fb] {
             if tree.kinds[at] == Kind.PATH_EXPR and not tree.tokens[at] and tree.textOf(at) == name {
-                self.error(tree.starts[at], "the local function `$name` cannot call itself")
+                self.errorAt(at, "the local function `$name` cannot call itself", "declare it at the top level of the file, where functions can be recursive")
                 return -1
             }
             at += 1
@@ -7477,14 +7623,14 @@ extend BodyCk {
                     continue
                 }
                 if tree.token(p, Kind.INOUT_KW) >= 0 or tree.token(p, Kind.LAZY_KW) >= 0 or tree.token(p, Kind.DOT3) >= 0 {
-                    self.error(tree.starts[p], "the parameter `$pname` of a local function cannot be `inout`, lazy or variadic")
+                    self.errorAt(p, "the parameter `$pname` of a local function cannot be `inout`, lazy or variadic", "declare the function at the top level of the file")
                     ok = false
                     names.add(pname)
                     types.add(ERROR)
                     continue
                 }
                 if initializer(tree, p) >= 0 {
-                    self.error(tree.starts[p], "the parameter `$pname` of a local function cannot have a default value")
+                    self.errorAt(p, "the parameter `$pname` of a local function cannot have a default value", "declare the function at the top level of the file, or pass the value at each call")
                     ok = false
                     names.add(pname)
                     types.add(ERROR)
@@ -7492,7 +7638,7 @@ extend BodyCk {
                 }
                 let tn = self.ck.cx.writtenTypeOf(tree, p)
                 if tn < 0 {
-                    self.error(tree.starts[self.nameNode(p)], "the parameter `$pname` has no type")
+                    self.errorAt(self.nameNode(p), "the parameter `$pname` has no type", "write it: `$pname: Type`")
                     ok = false
                     names.add(pname)
                     types.add(ERROR)
@@ -7584,17 +7730,17 @@ extend BodyCk {
             return null
         }
         if mutable {
-            self.error(nameAt, "the `var` `$n` needs a starting value")
+            self.error(nameAt, "the `var` `$n` needs a starting value", help = "give it one: `var $n = ...`, or declare it `let $n: Type` and assign it once")
             self.addLocal(n, ERROR, true, false)
             return null
         }
         let t = declared ?? {
-            self.error(nameAt, "`$n` has no value, so its type must be written")
+            self.error(nameAt, "`$n` has no value, so its type must be written", help = "write it: `let $n: Type`")
             self.addLocal(n, ERROR, false, false)
             return null
         }
         if self.scopes.inLast(n) {
-            self.error(nameAt, "`$n` is already declared in this block")
+            self.error(nameAt, "`$n` is already declared in this block", help = "give it another name, or assign to the existing binding")
         }
         let nullable = t.kind == TypeKind.Error or self.types.inner(t) != null
         let held = if nullable then t else self.types.nullable(t)
@@ -7625,7 +7771,7 @@ extend BodyCk {
         }
         if self.tree.kinds[op] != Kind.EQ {
             let name = self.body.locals[l].name
-            self.error(self.tree.starts[op], "`$name` is declared with `let`, so it is assigned once, with `=`")
+            self.error(self.tree.starts[op], "`$name` is declared with `let`, so it is assigned once, with `=`", self.tree.ends[op], "declare it with `var $name`")
             self.expr(rhs, INFER)
             return null
         }
@@ -7651,7 +7797,7 @@ extend BodyCk {
             return null
         }
         if types.inner(t) == null {
-            error(at, "`??=` sets what may be null, and this is ${articled(show(t))}, never null")
+            error(at, "`??=` sets what may be null, and this is ${articled(show(t))}, never null", to, "assign it with `=`")
             return null
         }
         let value = expr(rhs, want(t))
@@ -7710,7 +7856,7 @@ extend BodyCk {
             return self.body.exprs.count - 1
         }
         if (t.kind == TypeKind.Float or t == CHAR) and (target == CHAR or t == CHAR) {
-            self.error(start, "`$name` does not convert a `${self.show(t)}`")
+            self.error(start, "`$name` does not convert a `${self.show(t)}`", end, "a `Char` converts to and from integers, its code point: go through `Int`")
             return self.errorExpr(start, end)
         }
         if t.kind == TypeKind.Int or t.kind == TypeKind.Float {
@@ -7739,7 +7885,7 @@ extend BodyCk {
     // context expects.
     internal fun builtinValue(name: String, start: Int, end: Int, expect: Expect): Int {
         if name != "print" and not CONVERSIONS.contains(name) {
-            self.error(start, "`$name` is used only in a call")
+            self.error(start, "`$name` is used only in a call", end, "call it in a lambda: `{ x -> $name(x) }`")
             return self.errorExpr(start, end)
         }
         let open = self.openInf
@@ -7756,7 +7902,7 @@ extend BodyCk {
             }
         }
         let p = param ?? {
-            self.error(start, "the type `$name` takes is not known here")
+            self.error(start, "the type `$name` takes is not known here", end, "write a lambda that says it: `{ x: Type -> $name(x) }`")
             return self.errorExpr(start, end)
         }
         if p.kind == TypeKind.Error {

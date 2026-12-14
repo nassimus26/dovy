@@ -200,7 +200,7 @@ pub fun evaluateConsts(ck: Checker): List<BodyError> {
         if why != null {
             let w = why
             if w.message != "" {
-                diags.add(BodyError(w.at.file, w.at.start, "the `comptime` block in `${program.funcs[owner].name}` failed: ${w.message}"))
+                diags.add(BodyError(w.at.file, w.at.start, "the `comptime` block in `${program.funcs[owner].name}` failed: ${w.message}", help = "a `comptime` block is run by the compiler, before the program exists"))
             }
             b += 1
             continue
@@ -216,7 +216,7 @@ pub fun evaluateConsts(ck: Checker): List<BodyError> {
             while body.locals.count > localsBefore {
                 body.locals.removeLast()
             }
-            diags.add(BodyError(it.fileOf(owner), at.start, "the value of a `comptime` block must be data, but ${m.why}"))
+            diags.add(BodyError(it.fileOf(owner), at.start, "the value of a `comptime` block must be data, but ${m.why}", help = "a `comptime` block is run by the compiler, before the program exists"))
         } else {
             takeKind(at, body.exprs[root])
         }
@@ -233,14 +233,14 @@ pub fun evaluateConsts(ck: Checker): List<BodyError> {
             let w = why
             if w.message != "" {
                 let message = if w.at == span then "$shown cannot be computed at compile time: ${w.message}" else "computing $shown at compile time stopped here: ${w.message}"
-                diags.add(BodyError(w.at.file, w.at.start, message))
+                diags.add(BodyError(w.at.file, w.at.start, message, help = "a `const` is computed by the compiler; use a function for a value known only at run time"))
             }
         } else {
             let body = Body()
             let m = Materialize(it, body, span.start, span.end)
             let root = m.expr(values[i], def.ret)
             if root < 0 {
-                diags.add(BodyError(span.file, span.start, "$shown cannot be a constant: ${m.why}"))
+                diags.add(BodyError(span.file, span.start, "$shown cannot be a constant: ${m.why}", help = "a constant holds data: numbers, text, lists, maps, values and enums"))
             } else {
                 body.root = root
                 ck.bodies[c] = body
@@ -352,7 +352,7 @@ fun checkRegexes(it: Interp, sites: List<LiteralSite>): List<BodyError> {
         } else {
             continue
         }
-        out.add(BodyError(s.at.file, s.at.start, "this is not a valid regular expression: $why"))
+        out.add(BodyError(s.at.file, s.at.start, "this is not a valid regular expression: $why", help = "patterns use the RE2 syntax (chapter 17.4); write `\\` before a character to match it as itself"))
     }
     return out
 }
@@ -457,7 +457,8 @@ fun checkTimeLiterals(it: Interp, sites: List<LiteralSite>): List<BodyError> {
             continue
         }
         let message = if zone then "this is not a time zone: $why" else "this is not a valid pattern: $why"
-        out.add(BodyError(s.at.file, s.at.start, message))
+        let help = if zone then "write a name from the IANA database, such as `Europe/Paris`, or an offset such as `+05:30` (chapter 17.6)" else "patterns use the letters of the Unicode CLDR, such as `dd MMM yyyy HH:mm`; write other text between single quotes (chapter 17.6)"
+        out.add(BodyError(s.at.file, s.at.start, message, help = help))
     }
     return out
 }

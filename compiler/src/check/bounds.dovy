@@ -290,7 +290,8 @@ extend BodyCk {
                 }
                 let tr = TraitRef(b.id, args)
                 if not implements(b0.ty, tr) {
-                    error(at, "`${show(b0.ty)}` does not implement `${showTrait(tr)}`, which `${param.name}` requires in `$fname`")
+                    let badt = types.adtOf(b0.ty)
+                    error(at, "`${show(b0.ty)}` does not implement `${showTrait(tr)}`, which `${param.name}` requires in `$fname`", help = if badt >= 0 then "list it after `:` where `${program.adts[badt].name}` is declared" else "")
                 }
             }
         }

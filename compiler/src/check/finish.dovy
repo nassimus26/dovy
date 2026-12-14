@@ -16,7 +16,7 @@ pub fun afterBodies(ck: Checker, known: Int, needsMain: Bool): List<BodyError> {
     let cx = ck.cx
     var found = mustUse(ck)
     if needsMain and cx.program.entry < 0 and known == 0 and found.count == 0 {
-        found.add(BodyError(0, 0, "this program has no `fun main`"))
+        found.add(BodyError(0, 0, "this program has no `fun main`", help = "a program starts at `fun main() { ... }` in `src/main.dovy`"))
     }
     if known > 0 or found.count > 0 {
         return found
@@ -71,7 +71,7 @@ fun mustUse(ck: Checker): List<BodyError> {
                     let byType = adt >= 0 and cx.adtHas(adt, "MustUse")
                     if cx.funcHas(x.a, "MustUse") or byType {
                         let what = if byType then "its result, a `${program.types.show(x.ty, ck.names)}`, is marked `@MustUse`" else "`${program.funcs[x.a].name}` is marked `@MustUse`"
-                        out.add(BodyError(file, x.start, "the result of this call is dropped, but $what"))
+                        out.add(BodyError(file, x.start, "the result of this call is dropped, but $what", help = "use it, or drop it on purpose with `let _ = ...`"))
                     }
                 }
             }
@@ -87,22 +87,23 @@ fun unreportedError(ck: Checker): List<BodyError> {
     let cx = ck.cx
     let program = cx.program
     let message = "internal compiler error: this was rejected without a reason"
+    let help = "this is a bug in the compiler; please report it with this program"
     var f = 0
     while f < program.funcs.count {
         let body = ck.bodies[f]
         if body != null {
             let file = cx.source(f).file
             if program.funcs[f].ret.kind == TypeKind.Error {
-                return [BodyError(file, declStart(cx, f), message)]
+                return [BodyError(file, declStart(cx, f), message, help = help)]
             }
             for e in body.exprs {
                 if e.ty.kind == TypeKind.Error or e.kind == E_ERROR {
-                    return [BodyError(file, e.start, message)]
+                    return [BodyError(file, e.start, message, help = help)]
                 }
             }
             for l in body.locals {
                 if l.ty.kind == TypeKind.Error {
-                    return [BodyError(file, declStart(cx, f), message)]
+                    return [BodyError(file, declStart(cx, f), message, help = help)]
                 }
             }
         }
@@ -146,7 +147,7 @@ fun factsAtCompileTime(ck: Checker): List<BodyError> {
         if body != null and src.kind != SOURCE_CONST and src.kind != SOURCE_DEFAULT and not cx.isPrelude(src.file) {
             for e in body.exprs {
                 if e.kind == E_CALL and facts[e.a] != null and not insideComptime(body, e.start, e.end) {
-                    out.add(BodyError(src.file, e.start, "`${program.funcs[e.a].name}` describes the build, so it is known only at compile time"))
+                    out.add(BodyError(src.file, e.start, "`${program.funcs[e.a].name}` describes the build, so it is known only at compile time", help = "use it in a `const`, an annotation's argument such as `@Component(when = ...)`, a `comptime` block or the condition of a `comptime if`"))
                 }
             }
         }
@@ -172,7 +173,7 @@ fun insideComptime(body: Body, start: Int, end: Int): Bool {
 }
 
 // A statically known call of one function from another, and where.
-value CallEdge(to: Int, start: Int)
+value CallEdge(to: Int, start: Int, end: Int = -1)
 
 // Initialization cycles (chapter 12.2): a top-level value whose
 // initializer needs that same value, directly or through other values and
@@ -194,7 +195,7 @@ fun initCycles(ck: Checker): List<BodyError> {
                     continue
                 }
                 if not hasEdge(calls, e.a) {
-                    calls.add(CallEdge(e.a, e.start))
+                    calls.add(CallEdge(e.a, e.start, e.end))
                 }
                 // Omitted arguments run their parameters' defaults.
                 for d in e.more {
@@ -202,7 +203,7 @@ fun initCycles(ck: Checker): List<BodyError> {
                     if d >= 0 and d < params.count {
                         let def = params[d].fallback
                         if def >= 0 and not hasEdge(calls, def) {
-                            calls.add(CallEdge(def, e.start))
+                            calls.add(CallEdge(def, e.start, e.end))
                         }
                     }
                 }
@@ -280,13 +281,15 @@ fun initCycles(ck: Checker): List<BodyError> {
         }
         var file = cx.source(start).file
         var at = declStart(cx, start)
+        var atEnd = -1
         for edge in edges[start] {
             if edge.to == path[1] {
                 at = edge.start
+                atEnd = edge.end
                 break
             }
         }
-        out.add(BodyError(file, at, "`${program.funcs[start].name}` needs its own value to be computed: ${text.build()}"))
+        out.add(BodyError(file, at, "`${program.funcs[start].name}` needs its own value to be computed: ${text.build()}", end = atEnd, help = "a top-level value cannot depend on itself; compute one of them from a literal, or pass the value as a parameter"))
         start += 1
     }
     return out

@@ -10,10 +10,10 @@ import syntax.Kind
 
 extend Collector {
     // A problem at the name of the function `f`.
-    fun funcProblem(f: Int, message: String) {
+    fun funcProblem(f: Int, message: String, help: String = "") {
         let spot = funcSpots[f] ?? return
         let at = spot.tree.child(spot.node, Kind.NAME)
-        problem(spot.file, spot.tree, if at >= 0 then at else spot.node, message)
+        problem(spot.file, spot.tree, if at >= 0 then at else spot.node, message, help)
     }
 
     internal fun transactional() {
