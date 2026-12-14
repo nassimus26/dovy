@@ -14,7 +14,10 @@
 #
 # When the signing variables are set (CERTIFICATE_CHAIN, PRIVATE_KEY,
 # PRIVATE_KEY_PASSWORD, as the IntelliJ Platform Gradle plugin reads them),
-# the signed zip is attached instead.
+# the signed zip is attached instead. When PUBLISH_TOKEN is set too (a
+# JetBrains Marketplace token of the vendor that owns `dev.dovy`), the plugin
+# is also published to the Marketplace, where Android Studio and IntelliJ IDEA
+# find it under Settings > Plugins and offer its updates.
 set -euo pipefail
 
 tag="${1:?usage: editors/release-intellij.sh TAG}"
@@ -33,3 +36,10 @@ out="$(mktemp -d)/dovy-intellij.zip"
 cp "$zip" "$out"
 gh release upload "$tag" "$out" --clobber --repo nassimus26/dovy
 echo "Attached $(basename "$zip") to $tag as dovy-intellij.zip"
+
+if [ -n "${PUBLISH_TOKEN:-}" ]; then
+    ./gradlew --no-configuration-cache publishPlugin
+    echo "Published $(basename "$zip") to the JetBrains Marketplace"
+else
+    echo "No PUBLISH_TOKEN: the JetBrains Marketplace is skipped"
+fi

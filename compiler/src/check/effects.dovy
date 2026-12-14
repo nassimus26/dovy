@@ -953,6 +953,28 @@ internal class LockPass(internal ck: Checker) {
         return false
     }
 
+    // Whether the function `f` is marked with the annotation `name`,
+    // which takes no arguments.
+    internal fun marked(f: Int, name: String): Bool {
+        let src = cx.source(f)
+        if src.kind != SOURCE_FUN or src.node < 0 {
+            return false
+        }
+        let tree = src.tree
+        if tree.kinds[src.node] != Kind.FUN_DECL {
+            return false
+        }
+        for a in tree.nodes(src.node) {
+            if tree.kinds[a] == Kind.ANNOTATION {
+                let p = tree.child(a, Kind.PATH)
+                if p >= 0 and tree.textOf(p) == name and tree.child(a, Kind.ARG_LIST) < 0 {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     // Where `f` is named.
     fun nameStart(f: Int): Int {
         let src = cx.source(f)
@@ -1240,6 +1262,15 @@ internal class LockPass(internal ck: Checker) {
         while f < program.funcs.count {
             if parksLocked(f) and lockOf(f) < 0 {
                 errors.add(BodyError(fileOf(f), nameStart(f), "`${program.funcs[f].name}` holds no lock, so `@ParksLocked` says nothing", help = "only a method of a `shared class` with a `var` field holds its object's lock"))
+            }
+            f += 1
+        }
+        // `@NoSuspend` (chapter 11.6): the function never parks, through
+        // any call it may make.
+        f = 0
+        while f < program.funcs.count {
+            if marked(f, "NoSuspend") and anyPark[f] != null {
+                errors.add(BodyError(fileOf(f), nameStart(f), "`${program.funcs[f].name}` is `@NoSuspend`, but may park: ${parkPath(f, false)}"))
             }
             f += 1
         }

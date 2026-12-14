@@ -4134,6 +4134,403 @@ unsafe fun __f32Atan2(x: f32, y: f32): f32
 @Foreign("hypotf")
 unsafe fun __f32Hypot(x: f32, y: f32): f32
 
+// Integer arithmetic that says what happens past the ends of the type
+// (2.2): the operators fail on overflow; these wrap around, give null or
+// hold at the nearest end. `wrapping*` are intrinsics of the compiler (one
+// machine instruction); the others are written from them.
+extend i8 {
+    /// `self + other` wrapped around at the ends of `i8` (two's complement): never fails.
+    pub fun wrappingAdd(other: i8): i8 = intrinsic()
+
+    /// `self - other` wrapped around at the ends of `i8`.
+    pub fun wrappingSub(other: i8): i8 = intrinsic()
+
+    /// `self * other` wrapped around at the ends of `i8`: the low 8 bits of the product.
+    pub fun wrappingMul(other: i8): i8 = intrinsic()
+
+    /// `self + other`, or null when it does not fit in `i8`.
+    pub fun checkedAdd(other: i8): i8? {
+        let r = wrappingAdd(other)
+        return if ((self ^ r) & (other ^ r)) < 0 { null } else { r }
+    }
+
+    /// `self - other`, or null when it does not fit in `i8`.
+    pub fun checkedSub(other: i8): i8? {
+        let r = wrappingSub(other)
+        return if ((self ^ other) & (self ^ r)) < 0 { null } else { r }
+    }
+
+    /// `self * other`, or null when it does not fit in `i8`.
+    pub fun checkedMul(other: i8): i8? {
+        let r = wrappingMul(other)
+        let over = Int(self) * Int(other) != Int(r)
+        return if over { null } else { r }
+    }
+
+    /// `self + other`, held at the nearest end of `i8` when it does not fit.
+    pub fun saturatingAdd(other: i8): i8 {
+        let r = wrappingAdd(other)
+        return if ((self ^ r) & (other ^ r)) < 0 { if other > 0 { 127 } else { -127 - 1 } } else { r }
+    }
+
+    /// `self - other`, held at the nearest end of `i8` when it does not fit.
+    pub fun saturatingSub(other: i8): i8 {
+        let r = wrappingSub(other)
+        return if ((self ^ other) & (self ^ r)) < 0 { if other < 0 { 127 } else { -127 - 1 } } else { r }
+    }
+
+    /// `self * other`, held at the nearest end of `i8` when it does not fit.
+    pub fun saturatingMul(other: i8): i8 {
+        let r = wrappingMul(other)
+        let over = Int(self) * Int(other) != Int(r)
+        return if over { if (self < 0) != (other < 0) { -127 - 1 } else { 127 } } else { r }
+    }
+}
+
+extend i16 {
+    /// `self + other` wrapped around at the ends of `i16` (two's complement): never fails.
+    pub fun wrappingAdd(other: i16): i16 = intrinsic()
+
+    /// `self - other` wrapped around at the ends of `i16`.
+    pub fun wrappingSub(other: i16): i16 = intrinsic()
+
+    /// `self * other` wrapped around at the ends of `i16`: the low 16 bits of the product.
+    pub fun wrappingMul(other: i16): i16 = intrinsic()
+
+    /// `self + other`, or null when it does not fit in `i16`.
+    pub fun checkedAdd(other: i16): i16? {
+        let r = wrappingAdd(other)
+        return if ((self ^ r) & (other ^ r)) < 0 { null } else { r }
+    }
+
+    /// `self - other`, or null when it does not fit in `i16`.
+    pub fun checkedSub(other: i16): i16? {
+        let r = wrappingSub(other)
+        return if ((self ^ other) & (self ^ r)) < 0 { null } else { r }
+    }
+
+    /// `self * other`, or null when it does not fit in `i16`.
+    pub fun checkedMul(other: i16): i16? {
+        let r = wrappingMul(other)
+        let over = Int(self) * Int(other) != Int(r)
+        return if over { null } else { r }
+    }
+
+    /// `self + other`, held at the nearest end of `i16` when it does not fit.
+    pub fun saturatingAdd(other: i16): i16 {
+        let r = wrappingAdd(other)
+        return if ((self ^ r) & (other ^ r)) < 0 { if other > 0 { 32767 } else { -32767 - 1 } } else { r }
+    }
+
+    /// `self - other`, held at the nearest end of `i16` when it does not fit.
+    pub fun saturatingSub(other: i16): i16 {
+        let r = wrappingSub(other)
+        return if ((self ^ other) & (self ^ r)) < 0 { if other < 0 { 32767 } else { -32767 - 1 } } else { r }
+    }
+
+    /// `self * other`, held at the nearest end of `i16` when it does not fit.
+    pub fun saturatingMul(other: i16): i16 {
+        let r = wrappingMul(other)
+        let over = Int(self) * Int(other) != Int(r)
+        return if over { if (self < 0) != (other < 0) { -32767 - 1 } else { 32767 } } else { r }
+    }
+}
+
+extend i32 {
+    /// `self + other` wrapped around at the ends of `i32` (two's complement): never fails.
+    pub fun wrappingAdd(other: i32): i32 = intrinsic()
+
+    /// `self - other` wrapped around at the ends of `i32`.
+    pub fun wrappingSub(other: i32): i32 = intrinsic()
+
+    /// `self * other` wrapped around at the ends of `i32`: the low 32 bits of the product.
+    pub fun wrappingMul(other: i32): i32 = intrinsic()
+
+    /// `self + other`, or null when it does not fit in `i32`.
+    pub fun checkedAdd(other: i32): i32? {
+        let r = wrappingAdd(other)
+        return if ((self ^ r) & (other ^ r)) < 0 { null } else { r }
+    }
+
+    /// `self - other`, or null when it does not fit in `i32`.
+    pub fun checkedSub(other: i32): i32? {
+        let r = wrappingSub(other)
+        return if ((self ^ other) & (self ^ r)) < 0 { null } else { r }
+    }
+
+    /// `self * other`, or null when it does not fit in `i32`.
+    pub fun checkedMul(other: i32): i32? {
+        let r = wrappingMul(other)
+        let over = Int(self) * Int(other) != Int(r)
+        return if over { null } else { r }
+    }
+
+    /// `self + other`, held at the nearest end of `i32` when it does not fit.
+    pub fun saturatingAdd(other: i32): i32 {
+        let r = wrappingAdd(other)
+        return if ((self ^ r) & (other ^ r)) < 0 { if other > 0 { 2147483647 } else { -2147483647 - 1 } } else { r }
+    }
+
+    /// `self - other`, held at the nearest end of `i32` when it does not fit.
+    pub fun saturatingSub(other: i32): i32 {
+        let r = wrappingSub(other)
+        return if ((self ^ other) & (self ^ r)) < 0 { if other < 0 { 2147483647 } else { -2147483647 - 1 } } else { r }
+    }
+
+    /// `self * other`, held at the nearest end of `i32` when it does not fit.
+    pub fun saturatingMul(other: i32): i32 {
+        let r = wrappingMul(other)
+        let over = Int(self) * Int(other) != Int(r)
+        return if over { if (self < 0) != (other < 0) { -2147483647 - 1 } else { 2147483647 } } else { r }
+    }
+}
+
+extend Int {
+    /// `self + other` wrapped around at the ends of `Int` (two's complement): never fails.
+    pub fun wrappingAdd(other: Int): Int = intrinsic()
+
+    /// `self - other` wrapped around at the ends of `Int`.
+    pub fun wrappingSub(other: Int): Int = intrinsic()
+
+    /// `self * other` wrapped around at the ends of `Int`: the low 64 bits of the product.
+    pub fun wrappingMul(other: Int): Int = intrinsic()
+
+    /// `self + other`, or null when it does not fit in `Int`.
+    pub fun checkedAdd(other: Int): Int? {
+        let r = wrappingAdd(other)
+        return if ((self ^ r) & (other ^ r)) < 0 { null } else { r }
+    }
+
+    /// `self - other`, or null when it does not fit in `Int`.
+    pub fun checkedSub(other: Int): Int? {
+        let r = wrappingSub(other)
+        return if ((self ^ other) & (self ^ r)) < 0 { null } else { r }
+    }
+
+    /// `self * other`, or null when it does not fit in `Int`.
+    pub fun checkedMul(other: Int): Int? {
+        let r = wrappingMul(other)
+        let over = if self == -1 { other == -9223372036854775807 - 1 } else { self != 0 and r / self != other }
+        return if over { null } else { r }
+    }
+
+    /// `self + other`, held at the nearest end of `Int` when it does not fit.
+    pub fun saturatingAdd(other: Int): Int {
+        let r = wrappingAdd(other)
+        return if ((self ^ r) & (other ^ r)) < 0 { if other > 0 { 9223372036854775807 } else { -9223372036854775807 - 1 } } else { r }
+    }
+
+    /// `self - other`, held at the nearest end of `Int` when it does not fit.
+    pub fun saturatingSub(other: Int): Int {
+        let r = wrappingSub(other)
+        return if ((self ^ other) & (self ^ r)) < 0 { if other < 0 { 9223372036854775807 } else { -9223372036854775807 - 1 } } else { r }
+    }
+
+    /// `self * other`, held at the nearest end of `Int` when it does not fit.
+    pub fun saturatingMul(other: Int): Int {
+        let r = wrappingMul(other)
+        let over = if self == -1 { other == -9223372036854775807 - 1 } else { self != 0 and r / self != other }
+        return if over { if (self < 0) != (other < 0) { -9223372036854775807 - 1 } else { 9223372036854775807 } } else { r }
+    }
+}
+
+extend u8 {
+    /// `self + other` wrapped around at the ends of `u8` (two's complement): never fails.
+    pub fun wrappingAdd(other: u8): u8 = intrinsic()
+
+    /// `self - other` wrapped around at the ends of `u8`.
+    pub fun wrappingSub(other: u8): u8 = intrinsic()
+
+    /// `self * other` wrapped around at the ends of `u8`: the low 8 bits of the product.
+    pub fun wrappingMul(other: u8): u8 = intrinsic()
+
+    /// `self + other`, or null when it does not fit in `u8`.
+    pub fun checkedAdd(other: u8): u8? {
+        let r = wrappingAdd(other)
+        return if r < self { null } else { r }
+    }
+
+    /// `self - other`, or null when it does not fit in `u8`.
+    pub fun checkedSub(other: u8): u8? {
+        let r = wrappingSub(other)
+        return if other > self { null } else { r }
+    }
+
+    /// `self * other`, or null when it does not fit in `u8`.
+    pub fun checkedMul(other: u8): u8? {
+        let r = wrappingMul(other)
+        let over = u64(self) * u64(other) != u64(r)
+        return if over { null } else { r }
+    }
+
+    /// `self + other`, held at the nearest end of `u8` when it does not fit.
+    pub fun saturatingAdd(other: u8): u8 {
+        let r = wrappingAdd(other)
+        return if r < self { 255 } else { r }
+    }
+
+    /// `self - other`, held at the nearest end of `u8` when it does not fit.
+    pub fun saturatingSub(other: u8): u8 {
+        let r = wrappingSub(other)
+        return if other > self { 0 } else { r }
+    }
+
+    /// `self * other`, held at the nearest end of `u8` when it does not fit.
+    pub fun saturatingMul(other: u8): u8 {
+        let r = wrappingMul(other)
+        let over = u64(self) * u64(other) != u64(r)
+        return if over { 255 } else { r }
+    }
+}
+
+extend u16 {
+    /// `self + other` wrapped around at the ends of `u16` (two's complement): never fails.
+    pub fun wrappingAdd(other: u16): u16 = intrinsic()
+
+    /// `self - other` wrapped around at the ends of `u16`.
+    pub fun wrappingSub(other: u16): u16 = intrinsic()
+
+    /// `self * other` wrapped around at the ends of `u16`: the low 16 bits of the product.
+    pub fun wrappingMul(other: u16): u16 = intrinsic()
+
+    /// `self + other`, or null when it does not fit in `u16`.
+    pub fun checkedAdd(other: u16): u16? {
+        let r = wrappingAdd(other)
+        return if r < self { null } else { r }
+    }
+
+    /// `self - other`, or null when it does not fit in `u16`.
+    pub fun checkedSub(other: u16): u16? {
+        let r = wrappingSub(other)
+        return if other > self { null } else { r }
+    }
+
+    /// `self * other`, or null when it does not fit in `u16`.
+    pub fun checkedMul(other: u16): u16? {
+        let r = wrappingMul(other)
+        let over = u64(self) * u64(other) != u64(r)
+        return if over { null } else { r }
+    }
+
+    /// `self + other`, held at the nearest end of `u16` when it does not fit.
+    pub fun saturatingAdd(other: u16): u16 {
+        let r = wrappingAdd(other)
+        return if r < self { 65535 } else { r }
+    }
+
+    /// `self - other`, held at the nearest end of `u16` when it does not fit.
+    pub fun saturatingSub(other: u16): u16 {
+        let r = wrappingSub(other)
+        return if other > self { 0 } else { r }
+    }
+
+    /// `self * other`, held at the nearest end of `u16` when it does not fit.
+    pub fun saturatingMul(other: u16): u16 {
+        let r = wrappingMul(other)
+        let over = u64(self) * u64(other) != u64(r)
+        return if over { 65535 } else { r }
+    }
+}
+
+extend u32 {
+    /// `self + other` wrapped around at the ends of `u32` (two's complement): never fails.
+    pub fun wrappingAdd(other: u32): u32 = intrinsic()
+
+    /// `self - other` wrapped around at the ends of `u32`.
+    pub fun wrappingSub(other: u32): u32 = intrinsic()
+
+    /// `self * other` wrapped around at the ends of `u32`: the low 32 bits of the product.
+    pub fun wrappingMul(other: u32): u32 = intrinsic()
+
+    /// `self + other`, or null when it does not fit in `u32`.
+    pub fun checkedAdd(other: u32): u32? {
+        let r = wrappingAdd(other)
+        return if r < self { null } else { r }
+    }
+
+    /// `self - other`, or null when it does not fit in `u32`.
+    pub fun checkedSub(other: u32): u32? {
+        let r = wrappingSub(other)
+        return if other > self { null } else { r }
+    }
+
+    /// `self * other`, or null when it does not fit in `u32`.
+    pub fun checkedMul(other: u32): u32? {
+        let r = wrappingMul(other)
+        let over = u64(self) * u64(other) != u64(r)
+        return if over { null } else { r }
+    }
+
+    /// `self + other`, held at the nearest end of `u32` when it does not fit.
+    pub fun saturatingAdd(other: u32): u32 {
+        let r = wrappingAdd(other)
+        return if r < self { 4294967295 } else { r }
+    }
+
+    /// `self - other`, held at the nearest end of `u32` when it does not fit.
+    pub fun saturatingSub(other: u32): u32 {
+        let r = wrappingSub(other)
+        return if other > self { 0 } else { r }
+    }
+
+    /// `self * other`, held at the nearest end of `u32` when it does not fit.
+    pub fun saturatingMul(other: u32): u32 {
+        let r = wrappingMul(other)
+        let over = u64(self) * u64(other) != u64(r)
+        return if over { 4294967295 } else { r }
+    }
+}
+
+extend u64 {
+    /// `self + other` wrapped around at the ends of `u64` (two's complement): never fails.
+    pub fun wrappingAdd(other: u64): u64 = intrinsic()
+
+    /// `self - other` wrapped around at the ends of `u64`.
+    pub fun wrappingSub(other: u64): u64 = intrinsic()
+
+    /// `self * other` wrapped around at the ends of `u64`: the low 64 bits of the product.
+    pub fun wrappingMul(other: u64): u64 = intrinsic()
+
+    /// `self + other`, or null when it does not fit in `u64`.
+    pub fun checkedAdd(other: u64): u64? {
+        let r = wrappingAdd(other)
+        return if r < self { null } else { r }
+    }
+
+    /// `self - other`, or null when it does not fit in `u64`.
+    pub fun checkedSub(other: u64): u64? {
+        let r = wrappingSub(other)
+        return if other > self { null } else { r }
+    }
+
+    /// `self * other`, or null when it does not fit in `u64`.
+    pub fun checkedMul(other: u64): u64? {
+        let r = wrappingMul(other)
+        let over = self != 0 and r / self != other
+        return if over { null } else { r }
+    }
+
+    /// `self + other`, held at the nearest end of `u64` when it does not fit.
+    pub fun saturatingAdd(other: u64): u64 {
+        let r = wrappingAdd(other)
+        return if r < self { 18446744073709551615 } else { r }
+    }
+
+    /// `self - other`, held at the nearest end of `u64` when it does not fit.
+    pub fun saturatingSub(other: u64): u64 {
+        let r = wrappingSub(other)
+        return if other > self { 0 } else { r }
+    }
+
+    /// `self * other`, held at the nearest end of `u64` when it does not fit.
+    pub fun saturatingMul(other: u64): u64 {
+        let r = wrappingMul(other)
+        let over = self != 0 and r / self != other
+        return if over { 18446744073709551615 } else { r }
+    }
+}
+
+
 extend f64 {
     /// e raised to this power.
     pub fun exp(): f64 = unsafe { __f64Exp(self) }
@@ -5045,6 +5442,10 @@ pub annotation Suppress(lint: String)
 /// A method that may park holding its object's lock (chapter 11.6).
 pub annotation ParksLocked on Function
 
+/// A function that never parks, through any call it may make: checked
+/// over the whole call graph, the error naming the path (chapter 11.6).
+pub annotation NoSuspend on Function
+
 // `dyn` (chapter 2.15): a value of any type, with its fields and elements
 // reached by name at run time. Every type implements `Anything`, so any
 // value can be held; `is` and `as` test the value held.
@@ -5660,13 +6061,6 @@ fun __isAscii(s: String): Bool {
     return true
 }
 
-// `a + b` modulo 2^64, from two 32-bit halves so that no step overflows.
-fun __addWrap64(a: u64, b: u64): u64 {
-    let low = (a & 0xFFFFFFFF) + (b & 0xFFFFFFFF)
-    let high = (a >> 32) + (b >> 32) + (low >> 32)
-    return (high << 32) | (low & 0xFFFFFFFF)
-}
-
 // Myers (1999) as Hyyrö (2001) gives it for the edit distance of the whole
 // strings: `pattern` (1 to 64 ASCII bytes) is a column of bits; each byte
 // of `text` updates the vertical deltas of the column in a few word
@@ -5690,7 +6084,7 @@ fun __editDistanceBits(pattern: String, text: String): Int {
     for i in 0..<text.byteCount {
         let eq = peq[text.__byte(i)]
         let xv = eq | mv
-        let xh = (__addWrap64(eq & pv, pv) ^ pv) | eq
+        let xh = ((eq & pv).wrappingAdd(pv) ^ pv) | eq
         var ph = mv | ~(xh | pv)
         var mh = pv & xh
         if ph & last != 0 {

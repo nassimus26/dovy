@@ -112,6 +112,22 @@ pub fn find_root(path: &Path) -> Result<PathBuf, String> {
         .to_path_buf())
 }
 
+/// `[package] dovy` (chapter 12.3): the project names the toolchain
+/// versions it builds with, and this `dovy` must be one of them.
+pub fn check_toolchain(manifest: &dovy_pkg::manifest::Manifest) -> Result<(), String> {
+    let Some(req) = &manifest.dovy else { return Ok(()) };
+    let this = dovy_pkg::version::Version::parse(env!("CARGO_PKG_VERSION")).expect("the crate's version parses");
+    if req.matches(&this) {
+        return Ok(());
+    }
+    Err(format!(
+        "this project builds with dovy {req} (`[package] dovy` in dovy.toml), and this is dovy {}; \
+         install one with `curl -fsSL https://dovy.cc/install.sh | sh -s -- --version VERSION`, \
+         or let the editor's plugin download it",
+        env!("CARGO_PKG_VERSION")
+    ))
+}
+
 /// Read the manifest and resolve the dependency graph against the lock
 /// file, writing the lock file when it changes. Warnings are printed.
 pub fn graph(root: &Path, opts: &DepOptions) -> Result<dovy_pkg::resolve::Graph, String> {
@@ -123,6 +139,7 @@ pub fn graph(root: &Path, opts: &DepOptions) -> Result<dovy_pkg::resolve::Graph,
         ));
     }
     let manifest = dovy_pkg::manifest::parse(&text, root)?;
+    check_toolchain(&manifest)?;
     for d in manifest.dependencies.iter().chain(&manifest.dev_dependencies) {
         if root.join("src").join(&d.key).is_dir() {
             return Err(format!(

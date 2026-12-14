@@ -160,33 +160,37 @@ that compares their dumps.
      every call. It could read a per-worker "next due" without the lock.
 5. **Packaging and releases**: see "Releases and packages". Left: publish
    v0.1.1 on the Mac, check that every channel serves it, submit winget.
-6. **Language survey** (branch `claude/project-thread-8lc4ay`). The report is
+6. **Language survey** (branch `claude/language-survey`; the older
+   `claude/project-thread-8lc4ay` is fully merged). The report is
    [docs/research/language-survey.md](docs/research/language-survey.md): Mk,
    Blood, Zig, Mojo, Odin, Jai, Vale, Roc, Koka, Austral, Hylo, Pony, Nim and
-   others, why Mk/Blood/Zig beat C on the Levenshtein chart, and 15 ranked
-   proposals with gain and cost. The accepted ones are rows of
-   `spec/roadmap.md`, section "Ideas adopted from other languages".
+   others, and 15 ranked proposals with gain and cost. The accepted ones are
+   rows of `spec/roadmap.md`, section "Ideas adopted from other languages".
    Done and merged: `min`/`max`/`clamp`, `String.byteAt`,
-   `String.editDistance` (bit-parallel Myers/Hyyrö), conformance program
-   `run/min_max_edit_distance`; `bench/general/levenshtein` in the nine
-   languages plus Zig, and Zig is a column of `bench/compare.py` (zig 0.17.1
-   from the `ziglang` wheel on PyPI: `pip download ziglang`, unzip, put
-   `ziglang/zig` on PATH). Result 14 Dec: C 0.25 s, Rust 0.48, Go 0.63,
-   Dovy 0.63 (2.5x C), Zig 0.94; cause and compiler fix in
-   `bench/results/HISTORY.md` and a roadmap row.
-   Zig programs now exist for every benchmark but `regex` (no std regex).
-   Next, in order: (a) a full `compare.py` run with Zig and README/site
-   figures (one was started 14 Dec; see `bench/results/HISTORY.md`); (b) Mk and Blood columns: Mk
-   needs LLVM 21 (the container has clang 18) and its signed installer
-   script was refused by auto mode here, so build it on the owner's Mac or
-   get clang 21 another way; Blood is pre-release research on LLVM 18;
-   (c) the Levenshtein compiler fix (store-to-load forwarding across loop
-   turns, bounds proofs); (d) `wrappingAdd`/`checkedAdd`/`saturatingAdd`
-   are specified but "not compiled yet"; (e) the ranked proposals 5 to 13:
-   `@NoAlloc`/`@NoSuspend` everywhere with `dovy check --effects`, error
-   return traces, `@MustConsume`, `collections.Pool` with generational
-   handles, wavefront SIMD kernels, SwissTable maps, `@Soa`, fix classes,
-   build fingerprint.
+   `String.editDistance`; `bench/general/levenshtein` in every language;
+   Zig programs for every benchmark but `regex`; `wrappingAdd`/`checkedAdd`/
+   `saturatingAdd` (and `Sub`, `Mul`) on every integer type in both
+   compilers (`run/explicit_overflow`); inclusive-range loops proven in range
+   and elements carried between loop turns (`run/carried_elements`;
+   Levenshtein 1.75 G cycles to 1.38 G on the Mac, C 0.99 G);
+   `collections.Pool` with generational `Handle` (`run/collections_pool`);
+   `@NoSuspend` in both checkers and `dovy check --effects NAME`
+   (`errors/no_suspend`). A Mk column (`main.mk`, Levenshtein only so far).
+   Toolchains on the owner's Mac (M5 Pro): `source ~/.dovy-bench/env.sh`
+   sets every `BENCH_*` variable (Homebrew clang, rustup rustc, Go, Zig,
+   OpenJDK, Node, PHP, Python 3.15, .NET 11 in `~/.dovy-bench/dotnet`, Mk
+   0.13.0 built from source in `~/.dovy-bench/mk-src` on brew `llvm@21` and
+   `lld@21`). Blood is skipped: its bootstrap compiler is an x86-64 Linux
+   binary, it needs LLVM 18 and has no release tag. On macOS `run/os_run`
+   fails before and after this lane's changes (SIGPIPE writing to a child
+   that does not read its input): a runtime bug for the platform lane.
+   Left, in order: the Mac `compare.py` run's figures in README, site and
+   HISTORY (see below if done); Mk programs for more benchmarks; `@NoAlloc`
+   and `@NoFail` (need allocation and failure inference); error return
+   traces; `@MustConsume`; wavefront SIMD kernels; SwissTable maps; `@Soa`;
+   fix classes (diagnostics have no structured fixes or JSON output yet, so
+   this is larger than the survey's S); build fingerprint (must cover
+   embedded files and C sources, not only `.dovy` files).
 
 ## Deploying dovy.cc
 

@@ -95,23 +95,22 @@ It can flag potential deadlocks before your
 program runs.
 
 22
-00:01:08,033 --> 00:01:09,269
-Working with numbers?
+00:01:08,053 --> 00:01:09,823
+Keep the libraries you rely on.
 
 23
-00:01:09,439 --> 00:01:14,151
-Multiply matrices with a single operator and
-use tensors right in Dovy.
+00:01:10,113 --> 00:01:12,897
+Call C directly and import Python modules.
 
 24
-00:01:14,600 --> 00:01:15,965
-Building an AI model?
+00:01:13,283 --> 00:01:15,526
+Add Rust crates with automatic bindings.
 
 25
-00:01:16,135 --> 00:01:21,662
-Use automatic differentiation, neural
-network layers, and optimizers in the same
-language.
+00:01:16,283 --> 00:01:21,780
+Dovy brings tensors, neural networks, and
+machine learning algorithms together in
+native code.
 
 26
 00:01:22,100 --> 00:01:23,368
