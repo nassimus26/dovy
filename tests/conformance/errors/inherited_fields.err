@@ -1,0 +1,8 @@
+error: `secret` is private to `Base`
+  --> inherited_fields.dovy:10:15
+   |
+10 |         print(secret)
+   |               ^^^^^^
+   |
+help: mark it `pub` or `internal` to use it outside `Base`
+error: could not compile `inherited_fields`: 1 error

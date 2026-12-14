@@ -176,14 +176,14 @@ extend Collector {
         let name = tree.textOf(last)
         var found: Item? = null
         if names.count == 1 {
-            found = item(file, tree, last, name)
+            found = item(file, tree, last, "@$name") ?? lookup(file, name)
         } else if names.count == 2 {
             let pkg = pkgs.alias(file, tree.textOf(names[0]))
             if pkg < 0 {
                 problem(file, tree, names[0], "no package `${tree.textOf(names[0])}` is imported here")
                 return -1
             }
-            found = qualifiedItem(file, tree, last, pkg, name)
+            found = pkgs.exported(pkg, "@$name") ?? qualifiedItem(file, tree, last, pkg, name)
         } else {
             problem(file, tree, node, "an annotation named by a path longer than `package.Name` is not compiled yet")
             return -1

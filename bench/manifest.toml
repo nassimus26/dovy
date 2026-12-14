@@ -231,6 +231,18 @@ start = "cold"
 precision = { float = "none", relative = 0.0 }
 
 [[bench]]
+name = "levenshtein"
+suite = "general"
+dir = "general/levenshtein"
+size = 600
+quick_size = 60
+compare_size = 600
+metric = "wall-time"
+unit = "s"
+start = "cold"
+precision = { float = "none", relative = 0.0 }
+
+[[bench]]
 name = "matmul"
 suite = "general"
 dir = "general/matmul"

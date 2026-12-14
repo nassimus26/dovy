@@ -9,6 +9,15 @@ name: Release
 # https://github.com/nassimus26/dovy/releases/latest/download/<name> always
 # serves the newest release (the download page on dovy.cc links there).
 #
+# Linux targets also attach a .deb and an .rpm (tools/packaging). After the
+# checksums, the `channels` job asks nassimus26/homebrew-dovy (the Homebrew
+# tap) and nassimus26/dovy-packages (the signed apt and dnf repositories and
+# the Scoop bucket) to pick the release up at once. That needs the
+# PACKAGES_TOKEN secret, a fine-grained token with Actions: write on those
+# two repositories; without it they still pick the release up on their own
+# schedule, within the hour. Releases must not be marked as pre-releases:
+# releases/latest, and so every channel, skips those.
+#
 # The IntelliJ plugin (dovy-intellij.zip) builds against an installed
 # Android Studio (editors/intellij/gradle.properties), which runners cannot
 # download by version: build it with `./gradlew buildPlugin` on a machine
@@ -79,11 +88,31 @@ jobs:
             tar -C dist -czf "dist/$name.tar.gz" "$name"
             echo "ASSET=dist/$name.tar.gz" >> "$GITHUB_ENV"
           fi
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq rpm >/dev/null
+          version="${TAG#v}"
+          case "${{ matrix.target }}" in
+            linux-x64) deb=amd64 rpm=x86_64 ;;
+            linux-arm64) deb=arm64 rpm=aarch64 ;;
+          esac
+          tools/packaging/build-deb.sh "$version" "$deb" target/release/dovy dist/pkg
+          tools/packaging/build-rpm.sh "$version" "$rpm" target/release/dovy dist/pkg
+          # The package installs and runs.
+          sudo dpkg -i dist/pkg/dovy_*.deb
+          /usr/bin/dovy --version
+          sudo dpkg -r dovy
+          ls -l dist/pkg
       - name: Attach to the release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" "$ASSET" --clobber --repo "$GITHUB_REPOSITORY"
+        run: |
+          files=("$ASSET")
+          [ -d dist/pkg ] && files+=(dist/pkg/*)
+          gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
 
   vscode:
     name: VS Code extension
@@ -123,3 +152,21 @@ jobs:
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
           gh release upload "$TAG" SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+
+  channels:
+    name: Homebrew, apt, dnf and Scoop
+    needs: checksums
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ask the tap and the package repositories to update
+        env:
+          GH_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "No PACKAGES_TOKEN secret: the tap and the package repositories pick $TAG up on their own schedule (hourly)."
+            exit 0
+          fi
+          for repo in nassimus26/homebrew-dovy nassimus26/dovy-packages; do
+            gh api -X POST "repos/$repo/dispatches" -f event_type=dovy-release -f "client_payload[tag]=$TAG"
+            echo "Asked $repo to publish $TAG"
+          done

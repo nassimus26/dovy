@@ -138,7 +138,7 @@ Ada visited 2 times, ratio true, 9000000000, 100
 B</div></div>
 <ul>
 <li>Integers are <code>Int</code> (64 bits), <code>i8</code> to <code>i64</code>, <code>u8</code> to <code>u64</code>; floats are <code>f64</code>, <code>f32</code>, <code>f16</code> and <code>bf16</code>.</li>
-<li>Floats have the usual functions as methods, with no import: <code>x.sqrt()</code>, <code>x.exp()</code>, <code>x.log()</code>, <code>x.sin()</code>, <code>y.atan2(x)</code>, <code>x.floor()</code>, <code>x.round()</code>, <code>x ** y</code> and the others of the C math library; <code>math</code> gives <code>PI</code>, <code>TAU</code> and <code>E</code>.</li>
+<li>Floats have the usual functions as methods, with no import: <code>x.sqrt()</code>, <code>x.exp()</code>, <code>x.log()</code>, <code>x.sin()</code>, <code>y.atan2(x)</code>, <code>x.floor()</code>, <code>x.round()</code>, <code>x.gamma()</code>, <code>x.erf()</code>, <code>x ** y</code> and the others of the C math library; <code>math</code> gives <code>PI</code>, <code>TAU</code>, <code>E</code> and the aliases <code>π</code> and <code>τ</code>.</li>
 </ul>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.{PI}
 
@@ -164,6 +164,20 @@ fun main() {
 tea       3.50
 cake     12.25
 1,234,567 ff 007</div></div>
+<p><code>type</code> gives a type another name, which is the same type under it. It may take type parameters, and calling it makes the type it names:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">type Headers = Map&lt;String, List&lt;String&gt;&gt;
+type Pair&lt;T&gt; = (T, T)
+
+fun swap&lt;T&gt;(p: Pair&lt;T&gt;): Pair&lt;T&gt; = (p.1, p.0)
+
+fun main() {
+    var headers = Headers()
+    headers["accept"] = ["json"]
+    print(headers)
+    print(swap((1, 2)))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[accept: [json]]
+(2, 1)</div></div>
 <h2 id="functions">Functions</h2>
 <p>Functions take named and default arguments, and a function of one expression is written with <code>=</code>.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun area(width: f64, height: f64 = 1.0): f64 = width * height
@@ -210,6 +224,16 @@ pass
 0,0
 1,0
 1,1</div></div>
+<p>A range is also a value, <code>Range&lt;Int&gt;</code> or <code>Range&lt;Char&gt;</code>, to keep, pass and step through:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
+    let hours = 9..&lt;17
+    print("$hours ${12 in hours} ${hours.size()}")
+    print((0..&lt;100).step(25).toList())
+    print(('a'..'e').toList())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+9..&lt;17 true 8
+[0, 25, 50, 75]
+[a, b, c, d, e]</div></div>
 <h2 id="classes-values-and-enums">Classes, values and enums</h2>
 <p>A <code>value</code> is copied like a number and compared by its fields. A <code>class</code> is shared by reference. An <code>enum</code> lists cases, which can carry data, and <code>match</code> must cover every case.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Point(pub x: Int, pub y: Int)
@@ -251,7 +275,12 @@ true
 at x = 1
 1</div></div>
 <p>Patterns take values and classes apart by their fields: <code>Point(x, _)</code>, and <code>Counter(n)</code> reads the fields a class declares in its header.</p>
-<p>Fields are private unless marked <code>pub</code>; <code>internal</code> makes a member visible to its whole package. Classes can be <code>open</code> and extended, override members and call <code>super</code>.</p>
+<p>Fields are private unless marked <code>pub</code>; <code>internal</code> makes a member visible to its whole package. Classes can be <code>open</code> and extended, override members and call <code>super</code>. A subclass's fields and <code>init</code> read the fields it inherits by name, once the parent part has run (a <code>private</code> field of the parent stays hidden):</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">open class Shape(pub sides: Int)
+
+class Square(pub length: Int) : Shape(4) {
+    pub let perimeter = sides * length
+}</code></pre></div>
 <h2 id="nullable-types-and-errors">Nullable types and errors</h2>
 <p><code>T?</code> may be <code>null</code>. <code>?.</code> reads through it and <code>??</code> gives a fallback. Errors are values of <code>Result&lt;T, E&gt;</code>, and <code>?</code> returns the error to the caller.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value BadPort(text: String) : Error {
@@ -277,11 +306,17 @@ fun main() {
     print(config())
     print(parsePort("http"))
     print(parsePort("99999").ok() ?? 80)
+    var cache = ["a": 1]
+    cache["b"] ??= 2
+    cache["a"] ??= 10
+    print(cache)
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 no nickname
 Ok(8081)
 Err(BadPort(text=http))
-80</div></div>
+80
+[a: 1, b: 2]</div></div>
+<p><code>x ??= v</code> sets <code>x</code> only when it is null, and on a map adds a key only when it is absent.</p>
 <p>A bug, such as an index out of range, is not an error to handle: it is a *failure*, which stops the program with a stack trace. <code>catchFailure</code> catches one at a boundary, such as a request handler. When an index may be out of range on purpose, <code>?[</code> reads the element as a <code>T?</code> instead:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
     let args = ["build"]
@@ -352,6 +387,29 @@ true false true true
 [2 tea, 3 cake]
 [36, 15, 90, 24]</div></div>
 <p><code>x in c</code> asks a list, set, map (by key), string or range whether it holds <code>x</code>. <code>List</code>, <code>Map</code> (in insertion order) and <code>Set</code> are values: copying one is cheap, and a change makes a private copy only when it is shared. The <a href="04-collections.html">collections guide</a> lists the others.</p>
+<p><code>seq { ... }</code> builds a lazy sequence: each <code>yield(x)</code> hands one element to the reader and waits until the next is asked for. The elements have the type of the values yielded, and a <code>?</code> inside makes it a sequence that can fail with that error, ending at the first one:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun evens(limit: Int) = seq {
+    var n = 0
+    while n &lt;= limit {
+        yield(n)
+        n += 2
+    }
+}
+
+fun parsed(texts: List&lt;String&gt;) = seq {
+    for t in texts {
+        yield(t.toInt() ?? 0)
+    }
+}
+
+fun main() {
+    print(evens(6).toList())
+    print(evens(1000).take(3).toList())
+    print(parsed(["1", "x"]).toList())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[0, 2, 4, 6]
+[0, 2, 4]
+[1, 0]</div></div>
 <h2 id="tuples-extensions-and-operators">Tuples, extensions and operators</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value V(a: f64, b: f64) : Add {
     pub fun add(other: V): V = V(a + other.a, b + other.b)
@@ -372,7 +430,7 @@ hi!
 V(a=4, b=6)</div></div>
 <ul>
 <li><strong>Extensions</strong> add functions and properties to any type, including built-in ones; <code>extend T : Trait { }</code> implements a trait for a type you did not write.</li>
-<li><strong>Operators</strong> come from traits: <code>Add</code>, <code>Mul</code> and the others, and one type can implement <code>Mul&lt;f64, V&gt;</code> beside <code>Mul</code> to take another right operand.</li>
+<li><strong>Operators</strong> come from traits: <code>Add</code>, <code>Mul</code> and the others, and one type can implement <code>Mul&lt;f64, V&gt;</code> beside <code>Mul</code> to take another right operand; called by name, the right operand's type picks it: <code>v.mul&lt;f64&gt;(2.0)</code> or <code>Mul&lt;f64&gt;.mul(v, 2.0)</code>.</li>
 </ul>
 <h2 id="compile-time-code">Compile-time code</h2>
 <p><code>const</code> values and <code>comptime</code> blocks run in the compiler, and generic functions can look at their types' fields with <code>comptime for</code>. That is how JSON, validation and the database mapping are generated, with no run-time reflection.</p>

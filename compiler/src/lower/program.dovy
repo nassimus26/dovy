@@ -12,11 +12,12 @@ import check.{S_LET, S_USE, S_ASSIGN, S_COMPOUND, L_INT, B_ADD}
 import check.children
 import hir.{Collected, AdtKind, FuncKind, FieldDef, Layout, collected, collectedProject, MEMBER_METHOD}
 import hir.Program as Hir
-import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT, SOURCE_GENERATED, SOURCE_FIELD_GETTER, SOURCE_CONST}
+import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_TEST, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT, SOURCE_GENERATED, SOURCE_FIELD_GETTER, SOURCE_CONST}
 import syntax.Tree
 import types.{Type, TypeKind, Bind, UNIT, ERROR, adtType, intBits, intSigned}
 import mir.{Block, Function, Inline, Loc, LocalFlag, LocalKind, LocalNumber, MTy, Operand, Place, Program, RcKind, RuntimeFn, SourceFile, Stmt, Terminator, Var, ByRef}
 import mir.{writeMir, hexOf, localPlace, Rvalue, OBJECT_HEADER}
+import os
 
 // A function and the type arguments it is called with.
 internal value Target(pub func: Int, pub targs: List<Type>)
@@ -310,6 +311,14 @@ extend Lower {
         }
         var name = def.name
         var symbol = mangle(path, base)
+        if cx.source(f).kind == SOURCE_TEST {
+            // A test is shown by what it is called.
+            for t in cx.tests() {
+                if t.func == f {
+                    name = "test \"${t.name}\""
+                }
+            }
+        }
         if targs.count > 0 {
             var shown = StringBuilder()
             var plain = StringBuilder()
@@ -771,7 +780,7 @@ fun settle(hir: Hir, id: Int) {
     }
 }
 
-pub fun lowerProgram(files: List<Tree>, display: String, name: String): String = lowerCollected(textsOf(files), collected(files), [display], name)
+pub fun lowerProgram(files: List<Tree>, display: String, name: String): String = writeMir(lowerCollected(textsOf(files), collected(files), [display], name))
 
 fun textsOf(files: List<Tree>): List<String> {
     var out: List<String> = []
@@ -783,9 +792,25 @@ fun textsOf(files: List<Tree>): List<String> {
 
 // The MIR of a unit: a program's files with those of its dependencies,
 // the prelude last; `displays` is how messages name each.
-pub fun lowerUnit(files: List<Tree>, layout: Layout, displays: List<String>, name: String): String = lowerCollected(textsOf(files), collectedProject(files, layout), displays, name)
+pub fun lowerUnit(files: List<Tree>, layout: Layout, displays: List<String>, name: String): String = writeMir(lowerUnitProgram(files, layout, displays, name))
 
-fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name: String): String {
+// The MIR of a unit, without going through its text (`dovyc build`).
+pub fun lowerUnitProgram(files: List<Tree>, layout: Layout, displays: List<String>, name: String): Program {
+    let start = __monotonicNanos()
+    let cx = collectedProject(files, layout)
+    lap("collect", start)
+    return lowerCollected(textsOf(files), cx, displays, name)
+}
+
+// With `DOVY_TIMINGS`, how long a step of lowering took since `start`.
+fun lap(step: String, start: Int) {
+    if os.env("DOVY_TIMINGS") != null {
+        printError("  ${step}: ${(__monotonicNanos() - start) / 1000000} ms")
+    }
+}
+
+fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name: String): Program {
+    var t = __monotonicNanos()
     let ck = Checker(cx)
     ck.start()
     // Every body, in the order the compiler written in Rust checks them:
@@ -798,6 +823,8 @@ fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         }
         f += 1
     }
+    lap("check bodies", t)
+    t = __monotonicNanos()
     remoteDispatch(ck)
     settleFields(cx)
     // Constants and `comptime` blocks are computed when nothing is wrong
@@ -806,6 +833,8 @@ fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name
     if cx.program.problems.count == 0 and ck.errors.count == 0 {
         computed = afterBodies(ck, 0, false).count == 0
     }
+    lap("comptime", t)
+    t = __monotonicNanos()
     let l = Lower(cx, ck, [name])
     l.constsComputed = computed
     l.texts = texts
@@ -838,6 +867,8 @@ fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         }
         f += 1
     }
+    lap("lower start", t)
+    t = __monotonicNanos()
     l.exportAll()
     while l.nextWork < l.queue.count {
         let work = l.queue[l.nextWork]
@@ -921,5 +952,6 @@ fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name
     if l.hir.entry >= 0 {
         l.program.entry = l.funcs[fkey(l.hir.entry, [])]
     }
-    return writeMir(l.program)
+    lap("lower functions", t)
+    return l.program
 }

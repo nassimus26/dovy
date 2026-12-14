@@ -428,13 +428,14 @@ mod imp {
             // TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS (0xFE).
             let params: [u8; 4] = [0xFF, 0xFF, 0xFE, 0];
             let mut returned = 0u32;
-            // SAFETY: `SIO_TCP_INITIAL_RTO` takes those three bytes.
+            // SAFETY: `SIO_TCP_INITIAL_RTO` takes the structure: 4 bytes
+            // with its padding.
             unsafe {
                 WSAIoctl(
                     s,
                     0x98000011,
                     params.as_ptr().cast(),
-                    3,
+                    4,
                     core::ptr::null_mut(),
                     0,
                     &raw mut returned,

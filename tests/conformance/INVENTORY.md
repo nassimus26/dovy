@@ -15,7 +15,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 1.7 Statement termination | none |
 | 2.1 Overview | none |
 | 2.2 Primitive types | run/bigint.dovy, run/char_conversions.dovy, run/decimal.dovy |
-| 2.3 Strings | run/string_api.dovy, run/string_builder.dovy, run/string_slice_boundary.dovy, run/unicode_text.dovy |
+| 2.3 Strings | run/min_max_edit_distance.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_slice_boundary.dovy, run/unicode_text.dovy |
 | 2.4 Value types *(Locked)* | none |
 | 2.5 Classes *(Locked)* | none |
 | 2.6 Enums | run/enum_backing.dovy, errors/enum_backing.dovy |
@@ -24,7 +24,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.9 Nullable types *(Locked)* | none |
 | 2.10 Function types | none |
 | 2.11 `Unit` and `Never` | none |
-| 2.12 Type aliases | none |
+| 2.12 Type aliases | run/type_aliases.dovy, errors/type_aliases.dovy |
 | 2.13 Generics | run/type_param_defaults.dovy |
 | 2.14 Traits | run/arrays.dovy, run/operator_traits.dovy, run/primitive_operators.dovy, run/show.dovy, run/some_types.dovy, errors/primitive_operators.dovy, errors/some_types.dovy |
 | 2.15 The `dyn` type *(Locked as a feature)* | run/dyn.dovy, run/dyn_convert.dovy, run/dyn_methods.dovy, run/dyn_missing.dovy, run/dyn_operators.dovy, errors/dyn.dovy |
@@ -53,7 +53,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 5.3 Traits with state | none |
 | 5.4 Implementing and overriding | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 Delegation | none |
-| 5.6 Class inheritance | run/inheritance.dovy |
+| 5.6 Class inheritance | run/inheritance.dovy, run/inherited_fields.dovy, errors/inherited_fields.dovy |
 | 5.7 Inheritance and composition | errors/inheritance.dovy |
 | 5.8 Closed hierarchies | run/trait_types.dovy |
 | 5.9 Using a trait as a type: `any` | none |
@@ -66,11 +66,11 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.1 Everything useful is an expression | none |
 | 7.2 Precedence | none |
 | 7.3 Arithmetic | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
-| 7.4 Comparison, equality and identity | none |
+| 7.4 Comparison, equality and identity | run/nullable_equality.dovy |
 | 7.5 Logic | none |
-| 7.6 Bitwise | none |
+| 7.6 Bitwise | run/null_assign.dovy, errors/null_assign.dovy |
 | 7.7 Null and error operators *(Locked)* | run/optional_index.dovy, errors/optional_index.dovy |
-| 7.8 Ranges | none |
+| 7.8 Ranges | run/range_values.dovy, errors/range_values.dovy |
 | 7.9 Membership | run/membership.dovy, errors/membership.dovy |
 | 7.10 Indexing and slicing | run/element_updates.dovy, run/optional_index.dovy |
 | 7.11 Calls and member access | none |
@@ -83,7 +83,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 8.3 Loops | run/labelled_loops.dovy, run/tuples.dovy, errors/labelled_loops.dovy |
 | 8.4 `return` | none |
 | 8.5 Scoped cleanup with `use` | none |
-| 8.6 Sequences and `yield` | run/seq.dovy |
+| 8.6 Sequences and `yield` | run/seq.dovy, run/seq_inferred.dovy |
 | 9.1 Three kinds of "it did not work" | none |
 | 9.2 Null operators *(Locked)* | none |
 | 9.3 `Result` | run/par_errors.dovy |
@@ -170,8 +170,8 @@ with no program is a gap of the suite (chapter 25.10).
 | 16.13 What Dovy maintains | none |
 | 17.1 Principles | none |
 | 17.2 Modules | run/cli_args.dovy, run/compress_brotli.dovy, run/compress_gzip.dovy, run/compress_zstd.dovy, run/fs_files.dovy, run/fs_open_files.dovy, run/mail_smtp.dovy, run/ml_layers.dovy, run/ml_xor.dovy, run/net_sockets.dovy, run/objectstore_sigv4.dovy, run/parquet_files.dovy, run/term_output.dovy, run/uuid_versions.dovy |
-| 17.3 Collections | run/list_helpers.dovy, run/sort_radix.dovy |
-| 17.4 Strings | run/chars_cursor.dovy, run/format_integers.dovy, run/regex.dovy, run/regex_runtime_pattern.dovy, run/regex_search.dovy, run/split_pieces.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_case_ascii.dovy, run/string_parse.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
+| 17.3 Collections | run/list_helpers.dovy, run/min_max_edit_distance.dovy, run/sort_radix.dovy |
+| 17.4 Strings | run/chars_cursor.dovy, run/format_integers.dovy, run/min_max_edit_distance.dovy, run/regex.dovy, run/regex_runtime_pattern.dovy, run/regex_search.dovy, run/split_pieces.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_case_ascii.dovy, run/string_parse.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
 | 17.5 A web service | run/http2.dovy, run/http3.dovy, run/http_client_pool.dovy, run/http_keep_alive.dovy, run/http_middleware.dovy, run/http_server.dovy, run/http_timeout.dovy, run/https.dovy, run/server_events.dovy, run/websocket.dovy |
 | 17.6 Time | run/time_calendar.dovy, run/time_format.dovy, run/time_zones.dovy, errors/time_literals.dovy |
 | 17.7 Logging and observability | run/observability.dovy |
@@ -316,4 +316,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.8 Tooling | none |
 | 30.9 What it builds on | none |
 
-115 of 309 sections named; 87 programs name no section.
+119 of 309 sections named; 87 programs name no section.

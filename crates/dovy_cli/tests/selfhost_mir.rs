@@ -187,6 +187,37 @@ fn the_dovy_compiler_moves_references_as_the_rust_compiler_does() {
     assert!(changed * 2 > compared, "the passes changed only {changed} of {compared} programs");
 }
 
+/// Line coverage (`opt::cover`, for `dovy test --coverage`): `dovyc
+/// mir-covered` adds the calls this compiler adds with `--cover`, in the
+/// program's own file and in the one after it.
+#[test]
+fn the_dovy_compiler_records_coverage_as_the_rust_compiler_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dovyc(dir.path());
+    let text = dir.path().join("plain.mir");
+    let mut compared = 0;
+    for program in &programs() {
+        let plain = dovy().arg("mir-text").arg(program).output().expect("runs dovy");
+        if !plain.status.success() {
+            continue;
+        }
+        let want = dovy().arg("mir-text").arg("--cover").arg("0,1").arg(program).output().expect("runs dovy");
+        assert!(want.status.success(), "dovy mir-text --cover failed on {}", program.display());
+        assert!(want.stdout != plain.stdout, "nothing is covered in {}", program.display());
+        std::fs::write(&text, &plain.stdout).unwrap();
+        let got = Command::new(&exe).arg("mir-covered").arg(&text).arg("0,1").output().expect("runs dovyc");
+        assert!(
+            got.status.success(),
+            "dovyc mir-covered failed on {}:\n{}",
+            program.display(),
+            String::from_utf8_lossy(&got.stderr)
+        );
+        assert!(want.stdout == got.stdout, "{}", difference(program, &want.stdout, &got.stdout));
+        compared += 1;
+    }
+    assert!(compared > 40, "only {compared} programs compared");
+}
+
 #[test]
 fn the_dovy_verifier_refuses_what_the_rust_verifier_refuses() {
     let dir = tempfile::tempdir().unwrap();

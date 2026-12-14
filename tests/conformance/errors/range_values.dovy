@@ -1,0 +1,11 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A range's bounds have one type, and `..` alone needs its type written
+// (7.8).
+
+fun main() {
+    let mixed = 1..'z'
+    let all = ..
+    print("$mixed $all")
+}

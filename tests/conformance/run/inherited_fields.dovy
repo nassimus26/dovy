@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Inherited fields read by name in a subclass's fields and `init` (5.6).
+
+open class Base(pub name: String, secret: Int) {
+    pub var size = 3
+}
+
+class Derived(name: String, pub extra: Int) : Base(name + "!", 9) {
+    pub var total = 0
+    init {
+        size += extra
+        total = size
+        print("init $name $total")
+    }
+}
+
+fun main() {
+    let d = Derived("d", 4)
+    print("${d.name} ${d.size} ${d.total}")
+    more()
+}
+
+open class Shape(pub sides: Int)
+
+class Square(pub length: Int) : Shape(4) {
+    pub let perimeter = sides * length
+}
+
+fun more() {
+    print(Square(3).perimeter)
+}

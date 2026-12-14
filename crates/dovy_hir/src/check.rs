@@ -548,6 +548,13 @@ struct BodyCk<'a> {
     fusable: std::collections::HashMap<ExprId, remote::Fusable>,
     /// The lambda about to be checked is the block of `seq { ... }`.
     seq_block: bool,
+    /// While a `seq { ... }` block without a written type is checked to
+    /// learn its type: the types of its `yield`s, and the errors its `?`s
+    /// return.
+    yields: Option<(Vec<Ty>, Vec<Ty>)>,
+    /// The block about to be checked is that of a `seq { ... }` of a
+    /// `Seq<T, E>`: when it ends without a value, its value is `Ok(())`.
+    ok_tail: bool,
     /// `m[k] = ... m[k] ...` checked as `m.update(k) { ... }`: the value
     /// expression, to be checked as the lambda, with the text of `m[k]`.
     update_rhs: Option<(SyntaxNode, String)>,
@@ -669,6 +676,8 @@ impl<'a> BodyCk<'a> {
             placed_scope: None,
             fusable: std::collections::HashMap::new(),
             seq_block: false,
+            yields: None,
+            ok_tail: false,
             update_rhs: None,
             update_subst: None,
             given: None,
@@ -1223,11 +1232,13 @@ impl<'a> BodyCk<'a> {
             Some((a, args)) if a == seq && args.len() == 2 => Some((args[0], args[1])),
             _ => None,
         });
-        let Some((item, error)) = want else {
+        // Without a written type, the elements have the type of the
+        // values the block yields.
+        let Some((item, error)) = want.or_else(|| self.seq_item(&block, emitter)) else {
             self.error_help(
                 range,
                 "the type of the elements of this `seq` block is not known here",
-                "write the type of the sequence: `let s: Seq<Int> = seq { ... }`, or `fun f(): Seq<Int> = seq { ... }`",
+                "yield a value in it, or write the type of the sequence: `let s: Seq<Int> = seq { ... }`",
             );
             return self.error_expr(range);
         };
@@ -1241,8 +1252,10 @@ impl<'a> BodyCk<'a> {
         };
         let fn_ty = self.cx.hir.fn_(vec![emitter_ty], body_ret);
         self.seq_block = true;
+        self.ok_tail = fallible;
         let f = self.lambda(&block, Expect::Ty(fn_ty));
         self.seq_block = false;
+        self.ok_tail = false;
         if let ExprKind::Lambda { captures, .. } = self.kind(f) {
             let captures = captures.clone();
             for c in captures {
@@ -1281,6 +1294,46 @@ impl<'a> BodyCk<'a> {
             None => ExprKind::Call { func: make, receiver: None, args: vec![(0, f)], defaults: Vec::new(), targs },
         };
         self.alloc(kind, ty, range)
+    }
+
+    /// The type of a `seq { ... }` block written without one: the block is
+    /// checked once, its errors put aside, to learn the types of the values
+    /// it yields and of the errors its `?`s return. The elements have the
+    /// type they all fit, and so has the error, `Never` without a `?`.
+    /// `None` when it yields nothing.
+    fn seq_item(&mut self, block: &SyntaxNode, emitter: AdtId) -> Option<(Ty, Ty)> {
+        let result = self.cx.hir.result?;
+        let (diags, warnings) = (self.cx.diags.len(), self.cx.hir.warnings.len());
+        let (deferred, roots) = (self.deferred.len(), self.inout_roots.len());
+        let outer = self.yields.replace((Vec::new(), Vec::new()));
+        let probe = self.cx.hir.app(emitter, vec![Ty::Error, Ty::Error]);
+        let ret = self.cx.hir.app(result, vec![Ty::Unit, Ty::Error]);
+        let fn_ty = self.cx.hir.fn_(vec![probe], ret);
+        self.seq_block = true;
+        self.ok_tail = true;
+        self.lambda(block, Expect::Ty(fn_ty));
+        self.seq_block = false;
+        self.ok_tail = false;
+        let (items, errors) = std::mem::replace(&mut self.yields, outer).unwrap_or_default();
+        self.cx.diags.truncate(diags);
+        self.cx.hir.warnings.truncate(warnings);
+        self.deferred.truncate(deferred);
+        self.inout_roots.truncate(roots);
+        let item = self.fitting(items)?;
+        let error = self.fitting(errors).unwrap_or(Ty::Never);
+        Some((item, error))
+    }
+
+    /// The type all of `tys` fit, leaving out errors.
+    fn fitting(&mut self, tys: Vec<Ty>) -> Option<Ty> {
+        let mut out = None;
+        for t in tys.into_iter().filter(|&t| t != Ty::Error) {
+            out = Some(match out {
+                None => t,
+                Some(o) => self.lub(o, t).unwrap_or(o),
+            });
+        }
+        out
     }
 
     /// `await task`: waits for the task and gives its result.
@@ -2138,7 +2191,15 @@ impl<'a> BodyCk<'a> {
             let ty = self.field_ty(adt, i);
             let base = self.alloc(ExprKind::Local(tmp), sty, at);
             let value = self.alloc(ExprKind::Field { base, index: i }, ty, at);
-            let l = self.add_local("<inherited>".into(), ty, false, false);
+            // The subclass's fields and `init` read an inherited field by
+            // its name, unless the superclass keeps it private or a header
+            // parameter has the name.
+            let field = &self.cx.hir.adts[adt.0 as usize].fields[i];
+            let (name, mutable) = (field.name.clone(), field.mutable);
+            let private = matches!(self.cx.member_vis[adt.0 as usize].get(&name), Some(Vis::Private));
+            let named = !private && self.lookup_local(&name).is_none();
+            let shown = if named { name } else { "<inherited>".into() };
+            let l = self.add_local(shown, ty, named && mutable, false);
             stmts.push(Stmt::Let { local: l, init: Some(value) });
             out.push(l);
         }
@@ -2148,6 +2209,9 @@ impl<'a> BodyCk<'a> {
     // -------------------------------------------------------------- blocks
 
     fn block(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        // The block of a `seq { ... }` of a `Seq<T, E>` that ends without
+        // a value ends with `Ok(())` (8.6).
+        let ok_tail = std::mem::take(&mut self.ok_tail);
         self.scopes.push();
         let narrowed = self.narrow.len();
         let children: Vec<SyntaxNode> =
@@ -2164,6 +2228,10 @@ impl<'a> BodyCk<'a> {
                         // `Unit`, means the block has no value.
                         Expect::Ty(want) => {
                             let t = self.expr(&e, Expect::Hint(want));
+                            if ok_tail && self.ty(t) == Ty::Unit {
+                                stmts.push(Stmt::Expr(t));
+                                continue;
+                            }
                             if self.ty(t) == Ty::Unit && want != Ty::Unit && want != Ty::Error {
                                 self.no_value(node, want);
                             } else {
@@ -2190,6 +2258,15 @@ impl<'a> BodyCk<'a> {
         }
         self.scopes.pop();
         self.narrow.truncate(narrowed);
+        if ok_tail
+            && tail.is_none()
+            && !diverges
+            && let (Expect::Ty(want), Some(result)) = (expect, self.cx.hir.result)
+        {
+            let end = TextRange::empty(node.text_range().end());
+            let unit = self.alloc(ExprKind::Lit(Lit::Unit), Ty::Unit, end);
+            tail = Some(self.alloc(ExprKind::Variant { adt: result, variant: 0, fields: vec![(0, unit)] }, want, end));
+        }
         let ty = match tail {
             Some(t) => self.ty(t),
             None if diverges => Ty::Never,
@@ -2823,6 +2900,9 @@ impl<'a> BodyCk<'a> {
         rhs: &SyntaxNode,
         op: &SyntaxToken,
     ) -> Option<Stmt> {
+        if op.kind() == QUESTION2_EQ {
+            return self.index_null_assign(node, lhs, rhs);
+        }
         let Some(kind) = compound_op(op.kind()) else {
             self.not_yet(op.text_range(), &format!("`{}`", op.text()));
             return None;
@@ -2865,11 +2945,54 @@ impl<'a> BodyCk<'a> {
         Some(Stmt::Expr(self.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, node.text_range())))
     }
 
+    /// `m[k] ??= v` (7.6): `m[k] = v` when `m[k]` is null, a map's absent
+    /// key or a null element; an index that is more than names, literals
+    /// and operators is computed once.
+    fn index_null_assign(&mut self, node: &SyntaxNode, lhs: &SyntaxNode, rhs: &SyntaxNode) -> Option<Stmt> {
+        if token(lhs, QUESTION_BRACK).is_some() {
+            self.optional_target(lhs);
+            return None;
+        }
+        let base = lhs.children().next()?;
+        if !quiet(&base) {
+            self.not_yet(base.text_range(), "`??=` on an element of a computed collection");
+            return None;
+        }
+        let range = node.text_range();
+        let start = self.cx.diags.len();
+        let mark = self.given_locals.len();
+        let mut stmts = self.index_temps(lhs, quiet(rhs));
+        let read = self.expr(lhs, Expect::Infer);
+        let rt = self.ty(read);
+        let Some(inner) = self.cx.hir.inner(rt) else {
+            if rt != Ty::Error {
+                let shown = self.show(rt);
+                self.error_help(
+                    lhs.text_range(),
+                    format!("`??=` sets what may be null, and this element is {}, never null", a(shown.as_str())),
+                    "assign it with `=`",
+                );
+            }
+            self.given_locals.truncate(mark);
+            return None;
+        };
+        let value = self.expr(rhs, Expect::Ty(inner));
+        let store = self.store_element(lhs, value, start);
+        self.given_locals.truncate(mark);
+        let cond = self.alloc(ExprKind::IsNull { value: read, negated: false }, Ty::Bool, range);
+        let then = self.alloc(ExprKind::Block { stmts: vec![Stmt::Expr(store)], tail: None }, Ty::Unit, range);
+        stmts.push(Stmt::Expr(self.alloc(ExprKind::If { cond, then, els: None }, Ty::Unit, range)));
+        Some(Stmt::Expr(self.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, range)))
+    }
+
     /// `target op rhs` for an assignment operator, `target` checked.
     fn assign_to(&mut self, target: ExprId, op: &SyntaxToken, rhs: Option<SyntaxNode>) -> Option<Stmt> {
         let target_ty = self.ty(target);
         let ok = self.check_assignable(target);
         let rhs = rhs?;
+        if op.kind() == QUESTION2_EQ {
+            return self.null_assign(target, op, &rhs, ok);
+        }
         let bin = match op.kind() {
             EQ => None,
             k => match compound_op(k) {
@@ -2923,6 +3046,36 @@ impl<'a> BodyCk<'a> {
 
     /// The target of `a.b op= v` read once more, for `a.b = a.b.op(v)`:
     /// a local or fields of a local, so reading it again has no effect.
+    /// `x ??= v` (7.6): `x = v` when `x` is null, `x` being a `T?`.
+    fn null_assign(&mut self, target: ExprId, op: &SyntaxToken, rhs: &SyntaxNode, ok: bool) -> Option<Stmt> {
+        let ty = self.ty(target);
+        let range = op.text_range();
+        if ty == Ty::Error {
+            return None;
+        }
+        if self.cx.hir.inner(ty).is_none() {
+            let shown = self.show(ty);
+            self.error_help(
+                range,
+                format!("`??=` sets what may be null, and this is {}, never null", a(shown.as_str())),
+                "assign it with `=`",
+            );
+            return None;
+        }
+        let value = self.expr(rhs, Expect::Ty(ty));
+        let Some(read) = self.reread(target) else {
+            self.not_yet(range, "`??=` on an element");
+            return None;
+        };
+        if !ok {
+            return None;
+        }
+        let cond = self.alloc(ExprKind::IsNull { value: read, negated: false }, Ty::Bool, range);
+        let then =
+            self.alloc(ExprKind::Block { stmts: vec![Stmt::Assign { target, value }], tail: None }, Ty::Unit, range);
+        Some(Stmt::Expr(self.alloc(ExprKind::If { cond, then, els: None }, Ty::Unit, range)))
+    }
+
     fn reread(&mut self, target: ExprId) -> Option<ExprId> {
         let (ty, range) = (self.ty(target), self.range(target));
         match *self.kind(target) {
@@ -3334,6 +3487,8 @@ impl<'a> BodyCk<'a> {
             t @ Ty::Dyn(_) => self.dyn_member(t, "iterator").is_some(),
             _ => false,
         };
+        // An `iterator()` added by `extend`, as on `Range<Int>`.
+        let extended = lt != Ty::Error && !self.extensions_for(lt, "iterator").is_empty();
         let elem = match self.cx.hir.adt_of(lt) {
             Some((a, args)) if Some(a) == self.cx.hir.list => args[0],
             Some((a, args)) if Some(a) == self.cx.hir.array => {
@@ -3345,6 +3500,9 @@ impl<'a> BodyCk<'a> {
                 return self.for_iterator(node, name, list, parts);
             }
             None if iterable => return self.for_iterator(node, name, list, parts),
+            _ if extended => {
+                return self.for_iterator(node, name, list, parts);
+            }
             _ => {
                 let t = self.show(lt);
                 self.error_help(
@@ -3965,6 +4123,7 @@ impl<'a> BodyCk<'a> {
             BIN_EXPR => self.binary(node, expect),
             CALL_EXPR => self.call(node, expect),
             LIST_EXPR => self.list_lit(node, expect),
+            RANGE_EXPR => self.range_value(node, expect),
             MAP_EXPR => self.map_lit(node, expect),
             TUPLE_EXPR => self.tuple_lit(node, expect),
             INDEX_EXPR => match &self.update_subst {
@@ -4294,6 +4453,141 @@ impl<'a> BodyCk<'a> {
         self.trait_operator(trait_name, method, ty)
     }
 
+    /// `v.mul<f64>(2.0)` and `Mul<f64>.mul(v, 2.0)` (4.7): the receiver's
+    /// implementation of the operator trait whose right operand is `rhs`,
+    /// called by name.
+    fn operator_by_name(&mut self, kind: BinOp, recv: ExprId, rhs: Ty, args: &[ast::Arg], range: TextRange) -> ExprId {
+        let (trait_name, method) = operator_trait(kind).unwrap_or_default();
+        let [arg] = args else {
+            self.error(range, format!("`{method}` takes one argument, the right operand"));
+            return self.error_expr(range);
+        };
+        let Some(node) = arg.expr() else { return self.error_expr(range) };
+        let rt = self.ty(recv);
+        if rt == Ty::Error || rhs == Ty::Error {
+            return self.error_expr(range);
+        }
+        let choices = self.operator_choices(kind, rt);
+        if !choices.contains(&rhs) {
+            let (t, r) = (self.show(rt), self.show(rhs));
+            if choices.is_empty() {
+                self.error_help(
+                    range,
+                    format!("`{t}` has no implementation of `{trait_name}<{r}>` to call by name"),
+                    format!("write the operator: `x {} y`", operator_symbol(kind)),
+                );
+            } else {
+                let offered: Vec<String> =
+                    choices.iter().map(|c| format!("`{trait_name}<{}>`", self.show(*c))).collect();
+                self.error_help(
+                    range,
+                    format!("`{t}` does not implement `{trait_name}<{r}>`"),
+                    format!("`{t}` implements {}", offered.join(" and ")),
+                );
+            }
+            return self.error_expr(range);
+        }
+        let r = self.expr(&node, Expect::Ty(rhs));
+        self.operator_rhs = Some(rhs);
+        let found = self.operator_impl(kind, rt);
+        self.operator_rhs = None;
+        let Some((func, _, out, targs)) = found else { return self.error_expr(range) };
+        let call = ExprKind::Call { func, receiver: Some(recv), args: vec![(0, r)], defaults: Vec::new(), targs };
+        self.alloc(call, out, range)
+    }
+
+    /// `Mul<f64>.mul(v, 2.0)`: `base` is a prelude operator trait with its
+    /// right operand, and `name` its method.
+    fn trait_operator_call(
+        &mut self,
+        base: &SyntaxNode,
+        name: &str,
+        name_range: TextRange,
+        args: &[ast::Arg],
+        range: TextRange,
+    ) -> Option<ExprId> {
+        let inner = base.children().next()?;
+        if inner.kind() != PATH_EXPR {
+            return None;
+        }
+        let trait_name = inner.text().to_string();
+        if self.lookup_local(&trait_name).is_some() || self.member(&trait_name).is_some() {
+            return None;
+        }
+        if !matches!(self.cx.lookup(self.file, &trait_name), Some(Item::Trait(t)) if Some(Item::Trait(t)) == self.cx.prelude_item(&trait_name))
+        {
+            return None;
+        }
+        let ops = [
+            BinOp::Add,
+            BinOp::Sub,
+            BinOp::Mul,
+            BinOp::Div,
+            BinOp::Rem,
+            BinOp::Pow,
+            BinOp::BitAnd,
+            BinOp::BitOr,
+            BinOp::BitXor,
+            BinOp::Shl,
+            BinOp::Shr,
+            BinOp::MatMul,
+        ];
+        let (kind, method) =
+            ops.into_iter().find_map(|k| operator_trait(k).filter(|(t, _)| *t == trait_name).map(|(_, m)| (k, m)))?;
+        if method != name {
+            self.error(name_range, format!("`{trait_name}` has one method, `{method}`"));
+            return Some(self.error_expr(range));
+        }
+        let given = crate::collect::type_args(base).unwrap_or_default();
+        let [rhs] = given.as_slice() else {
+            self.error(base.text_range(), format!("name the right operand: `{trait_name}<Type>.{name}(x, y)`"));
+            return Some(self.error_expr(range));
+        };
+        let rhs = self.cx.resolve_targ(self.file, rhs, self.self_adt);
+        let Some((first, rest)) = args.split_first() else {
+            self.error(range, format!("`{trait_name}<...>.{name}` takes the left operand, then the right one"));
+            return Some(self.error_expr(range));
+        };
+        let Some(node) = first.expr() else { return Some(self.error_expr(range)) };
+        let recv = self.expr(&node, Expect::Infer);
+        Some(self.operator_by_name(kind, recv, rhs, rest, range))
+    }
+
+    /// `Headers()` with `type Headers = Map<String, String>` (2.12): the
+    /// aliased type's constructor, with the alias's type arguments.
+    fn alias_call(
+        &mut self,
+        id: usize,
+        name: &str,
+        name_range: TextRange,
+        args: &[ast::Arg],
+        range: TextRange,
+        expect: Expect,
+    ) -> ExprId {
+        let t = self.cx.alias_type(id);
+        if t == Ty::Error {
+            return self.error_expr(range);
+        }
+        let made = match self.cx.hir.adt_of(t) {
+            Some((adt, targs)) if self.cx.aliases[id].generics.is_empty() => Some((adt, targs.to_vec())),
+            _ => None,
+        };
+        let Some((adt, targs)) = made.filter(|(a, _)| self.cx.hir.adts[a.0 as usize].kind != AdtKind::Enum) else {
+            let shown = self.show(t);
+            self.error(name_range, format!("`{name}` names `{shown}`, which is not made by calling it"));
+            return self.error_expr(range);
+        };
+        if self.explicit_targs.is_some() {
+            self.error(name_range, format!("`{name}` already gives the type arguments of `{}`", self.show(t)));
+            return self.error_expr(range);
+        }
+        if !targs.is_empty() {
+            self.explicit_targs = Some((targs, name_range));
+        }
+        let ctor = self.cx.hir.adts[adt.0 as usize].ctor;
+        self.finish_call(ctor, None, args, range, expect)
+    }
+
     /// `2.0 * v`: an operator trait implemented for a built-in type in an
     /// `extend` block (4.9), picked by the right operand's type.
     fn builtin_operator(&mut self, kind: BinOp, l: ExprId, r: ExprId, range: TextRange) -> Option<ExprId> {
@@ -4562,6 +4856,8 @@ impl<'a> BodyCk<'a> {
         qualified: bool,
     ) -> ExprId {
         let name = name.to_string();
+        // An annotation's name, used without `@`.
+        let found = if found.is_none() && !qualified { self.cx.lookup(self.file, &format!("@{name}")) } else { found };
         match found {
             Some(Item::Variant(adt, v)) => self.variant_value(adt, v, range, expect),
             Some(Item::Const(f)) => {
@@ -4588,6 +4884,10 @@ impl<'a> BodyCk<'a> {
                     format!("`{name}` is an annotation"),
                     format!("write it before a declaration: `@{name}`"),
                 );
+                self.error_expr(range)
+            }
+            Some(Item::Alias(_)) => {
+                self.error_help(range, format!("`{name}` is a type"), format!("make one with `{name}(...)`"));
                 self.error_expr(range)
             }
             Some(Item::Adt(id)) => {
@@ -4642,6 +4942,12 @@ impl<'a> BodyCk<'a> {
         match m {
             Member::Field(index) => {
                 if self.in_ctor {
+                    // An inherited field is initialized already; when it is not
+                    // a local here, it is private, which check_vis reported.
+                    let adt = self.self_adt.unwrap();
+                    if self.cx.member_owner[adt.0 as usize].get(name).is_some_and(|&o| o != adt) {
+                        return self.error_expr(range);
+                    }
                     self.error_help(
                         range,
                         format!("`{name}` is used before it is initialized"),
@@ -5009,6 +5315,14 @@ impl<'a> BodyCk<'a> {
                 }
                 let negated = kind == BinOp::Ne;
                 return self.alloc(ExprKind::IsNull { value, negated }, Ty::Bool, range);
+            }
+            // `name == "x"` with `name` a `String?`: the other side is
+            // lifted, so null is unequal to every value (7.4).
+            let (lt, rt) = (self.ty(l), self.ty(r));
+            if self.liftable(rt, lt) {
+                self.lift(r, lt);
+            } else if self.liftable(lt, rt) {
+                self.lift(l, rt);
             }
         }
         if (self.cx.hir.is_dyn(self.ty(l)) || self.cx.hir.is_dyn(self.ty(r)))
@@ -5553,7 +5867,15 @@ impl<'a> BodyCk<'a> {
             t
         } else if let Some((t, e)) = self.cx.hir.result_of(vt) {
             match self.cx.hir.result_of(ret) {
-                Some((_, f)) if f == e || f == Ty::Error || e == Ty::Error => t,
+                Some((_, f)) if f == e || f == Ty::Error || e == Ty::Error => {
+                    // In a `seq` block checked to learn its type.
+                    if f == Ty::Error
+                        && let Some((_, errors)) = self.yields.as_mut()
+                    {
+                        errors.push(e);
+                    }
+                    t
+                }
                 Some((_, f))
                     if let Some(tr) = self.cx.hir.dyn_of(f).cloned()
                         && self.implements(e, &tr) =>
@@ -5689,6 +6011,23 @@ impl<'a> BodyCk<'a> {
                     && let Some(l) = self.lookup_local("__yield")
                 {
                     let ty = self.body.locals[l.0 as usize].ty;
+                    // Checked to learn the type of the elements: the value
+                    // yielded is noted.
+                    if self.yields.is_some()
+                        && self.cx.hir.adt_of(ty).is_some_and(|(_, a)| a.first() == Some(&Ty::Error))
+                    {
+                        let mut t = Ty::Error;
+                        if let [a] = &args[..]
+                            && let Some(x) = a.expr()
+                        {
+                            let e = self.expr(&x, Expect::Infer);
+                            t = self.ty(e);
+                        }
+                        if let Some((found, _)) = self.yields.as_mut() {
+                            found.push(t);
+                        }
+                        return self.alloc(ExprKind::Lit(Lit::Unit), Ty::Unit, range);
+                    }
                     let recv = self.alloc(ExprKind::Local(l), ty, name_range);
                     return self.method_of(recv, "emit", name_range, &args, range, expect);
                 }
@@ -5813,6 +6152,8 @@ impl<'a> BodyCk<'a> {
         qualified: bool,
     ) -> ExprId {
         let name = name.to_string();
+        // An annotation's name, used without `@`.
+        let found = if found.is_none() && !qualified { self.cx.lookup(self.file, &format!("@{name}")) } else { found };
         match found {
             Some(Item::Variant(adt, v)) => self.variant_call(adt, v, args, range, expect),
             Some(Item::Func(f)) => self.finish_call(f, None, args, range, expect),
@@ -5831,6 +6172,7 @@ impl<'a> BodyCk<'a> {
                 let ctor = self.cx.hir.adts[id.0 as usize].ctor;
                 self.finish_call(ctor, None, args, range, expect)
             }
+            Some(Item::Alias(id)) => self.alias_call(id, &name, name_range, args, range, expect),
             Some(Item::Const(_)) => {
                 self.error(name_range, format!("`{name}` is a constant, not a function"));
                 self.error_expr(range)
@@ -5879,6 +6221,11 @@ impl<'a> BodyCk<'a> {
             && self.lookup_local("String").is_none()
         {
             return self.text_from_c(args, range);
+        }
+        if base.kind() == GENERIC_EXPR
+            && let Some(e) = self.trait_operator_call(&base, &name, name_range, args, range)
+        {
+            return e;
         }
         if base.kind() == GENERIC_EXPR
             && let Some(inner) = base.children().next()
@@ -5991,13 +6338,28 @@ impl<'a> BodyCk<'a> {
             return self.error_expr(range);
         }
         if let Some(kind) = operator_of_method(&name)
+            && !self.operator_choices(kind, rt).is_empty()
+            && let Some((tys, _)) = self.explicit_targs.as_ref()
+            && tys.len() == 1
+        {
+            // `v.mul<f64>(2.0)`: the implementation for that right operand.
+            let rhs = tys[0];
+            self.explicit_targs = None;
+            return self.operator_by_name(kind, recv, rhs, args, range);
+        }
+        if let Some(kind) = operator_of_method(&name)
             && self.operator_choices(kind, rt).len() > 1
         {
             let sym = operator_symbol(kind);
+            let (trait_name, _) = operator_trait(kind).unwrap_or_default();
+            let first = self.operator_choices(kind, rt)[0];
+            let first = self.show(first);
             self.error_help(
                 name_range,
                 format!("`{name}` has several implementations here, one for each right operand"),
-                format!("write the operator, `x {sym} y`, whose right operand picks one"),
+                format!(
+                    "write the operator, `x {sym} y`, whose right operand picks one, or name it: `x.{name}<{first}>(y)` or `{trait_name}<{first}>.{name}(x, y)`"
+                ),
             );
             return self.error_expr(range);
         }
@@ -7000,6 +7362,60 @@ impl<'a> BodyCk<'a> {
             ty,
             range,
         )
+    }
+
+    /// `a..b`, `a..<b`, `a..`, `..<b`, `..b` and `..` as a value (7.8): the
+    /// prelude's `Range<T>`, a bound left out being null.
+    fn range_value(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        let range = node.text_range();
+        let Some(Item::Adt(adt)) = self.cx.prelude_item("Range") else { return self.error_expr(range) };
+        let ends: Vec<SyntaxNode> = node.children().collect();
+        let lower = ends.first().filter(|e| e.text_range().start() == range.start()).cloned();
+        let upper = ends.iter().find(|e| lower.as_ref() != Some(*e)).cloned();
+        let hint = expect.hint().and_then(|t| match self.cx.hir.adt_of(t) {
+            Some((a, args)) if a == adt && args.len() == 1 => Some(args[0]),
+            _ => None,
+        });
+        let as_hint = |t: Option<Ty>| t.map_or(Expect::Infer, Expect::Hint);
+        let lo = lower.map(|n| self.expr(&n, as_hint(hint)));
+        let next = hint.or(lo.map(|e| self.ty(e)));
+        let hi = upper.map(|n| self.expr(&n, as_hint(next)));
+        let ty = match (lo, hi) {
+            (Some(a), Some(b)) => self.same_type(a, b, "..", range),
+            (Some(a), None) => self.ty(a),
+            (None, Some(b)) => self.ty(b),
+            (None, None) => match hint {
+                Some(t) => t,
+                None => {
+                    self.error_help(
+                        range,
+                        "the type of the values of `..` is not known here",
+                        "write the type: `let all: Range<Int> = ..`, or use `..` as an index",
+                    );
+                    return self.error_expr(range);
+                }
+            },
+        };
+        if ty == Ty::Error {
+            return self.error_expr(range);
+        }
+        let bound = self.cx.hir.nullable(ty);
+        let mut bounds = Vec::new();
+        for e in [lo, hi] {
+            bounds.push(match e {
+                Some(e) => {
+                    self.coerce(e, bound);
+                    e
+                }
+                None => self.alloc(ExprKind::Lit(Lit::Null), bound, range),
+            });
+        }
+        let inclusive = token(node, DOT2).is_some() || hi.is_none();
+        let flag = self.alloc(ExprKind::Lit(Lit::Bool(inclusive)), Ty::Bool, range);
+        let ctor = self.cx.hir.adts[adt.0 as usize].ctor;
+        let t = self.cx.hir.app(adt, vec![ty]);
+        let args = vec![(0, bounds[0]), (1, bounds[1]), (2, flag)];
+        self.alloc(ExprKind::Call { func: ctor, receiver: None, args, defaults: Vec::new(), targs: vec![ty] }, t, range)
     }
 
     /// A read of a `lazy` parameter: `Lazy.get`, which computes the
