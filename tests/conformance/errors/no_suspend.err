@@ -1,0 +1,22 @@
+error: `direct` is `@NoSuspend`, but may park: direct → middle → slow → `sleep`
+  --> no_suspend.dovy:50:5
+   |
+50 | fun direct() {
+   |     ^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `through` is `@NoSuspend`, but may park: through → Slow.put → `sleep`
+  --> no_suspend.dovy:56:5
+   |
+56 | fun through(s: any Sink) {
+   |     ^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `waits` is `@NoSuspend`, but may park: waits → waiting for the task it starts
+  --> no_suspend.dovy:61:5
+   |
+61 | fun waits() {
+   |     ^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: could not compile `no_suspend`: 3 errors

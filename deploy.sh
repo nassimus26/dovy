@@ -51,7 +51,31 @@ if [ -z "$latest" ]; then
     echo "error: no bench/results/*-languages-*.json; run bench/compare.py --json first" >&2
     exit 1
 fi
+# The newest run of each machine (the name's end: linux-x64, macos-arm64,
+# ...) for the site's machine switch; the Linux cloud runs stay the default.
+newest_of() {
+    local last=""
+    for f in bench/results/*-languages-"$1".json; do
+        [ -e "$f" ] && last="$f"
+    done
+    echo "$last"
+}
+linux="$(newest_of linux-x64)"
+[ -n "$linux" ] && latest="$linux"
 cp "$latest" "$stage/data/bench.json"
+list=""
+for m in $(ls bench/results/*-languages-*.json | sed -E 's/.*-languages-(.*)\.json/\1/' | sort -u); do
+    f="$(newest_of "$m")"
+    cp "$f" "$stage/data/bench-$m.json"
+    case "$m" in
+        linux-x64) label="Linux x86-64 (cloud, 4 cores)" ;;
+        macos-arm64) label="macOS Apple silicon" ;;
+        *) label="$m" ;;
+    esac
+    entry="{\"id\": \"$m\", \"file\": \"bench-$m.json\", \"label\": \"$label\"}"
+    if [ "$m" = linux-x64 ]; then list="$entry${list:+, $list}"; else list="${list:+$list, }$entry"; fi
+done
+echo "[$list]" > "$stage/data/machines.json"
 # The Markdown of every page beside its HTML, the specification and the
 # agent skill, for language models and other tools (llms.txt lists them).
 for d in docs tutorials spec; do
