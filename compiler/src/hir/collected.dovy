@@ -1376,7 +1376,7 @@ pub fun collectedProject(files: List<Tree>, layout: Layout): Collected = collect
 // The same, interning types in `types` when given: a table kept across
 // checks keeps every type's id (incremental checking, chapter 21.3).
 pub fun collectedWith(files: List<Tree>, layout: Layout, types: TypeTable?): Collected {
-    let g = withGenerated(files)
+    let g = withGeneratedFor(files, schemaOf(layout.migrations))
     let c = Collector(g.files, layout)
     if types != null {
         c.program.types = types
