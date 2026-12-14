@@ -29,8 +29,8 @@
 import codegen.{buildObject, buildParts, buildQuick, dotFeatures, emitIr, emitPart, mixedFunctions, releaseParts, BuildOptions, SplitPart}
 import driver.{loadUnit, unitLayout, BuildUnit}
 import fs
-import lower.lowerUnit
-import mir.{hexOf, optimize, readMir, Program, SourceFile, textOf}
+import lower.lowerUnitProgram
+import mir.{hexOf, optimize, readMir, writeMir, Program, SourceFile, textOf}
 import os
 
 // The system this compiler runs on, which it builds for.
@@ -208,10 +208,13 @@ fun buildProgram(request: BuildRequest): Result<Unit, String> {
         }
     }
     let saved = savedUnit(request.prelude, unitLayout(unit), texts)
-    let mirText = lowerUnit(saved.files, saved.layout, saved.displays, unit.name)
+    // `DOVY_MIR_TEXT=1` goes through the MIR's text, as the tests compare it.
+    var program = lowerUnitProgram(saved.files, saved.layout, saved.displays, unit.name)
     times.mark("lower")
-    let program = readMir(mirText)
-    times.mark("read MIR")
+    if os.env("DOVY_MIR_TEXT") != null {
+        program = readMir(writeMir(program))
+        times.mark("MIR text")
+    }
     // Lowering names each file as messages show it; the debug information
     // names the program's own files by their full paths, as the compiler
     // written in Rust does (the standard library's stay `<std>/...`).
