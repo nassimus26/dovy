@@ -77,9 +77,22 @@ that compares their dumps.
    The checker is ported; `selfhost` compares `bodies`, `evaluated` and
    problems. The language additions done on 2026-12-14 include labelled loops,
    constant patterns, `a?[i]`, float math and `**`, format specs `${x:spec}`,
-   `x in c`, local functions, deferred `let`, and class patterns. Left: smaller
-   gaps such as `show()` naming the dynamic class, `Mul<f64>.mul(v, 2.0)` call
-   forms, and wrapping `mut fun`s. When the Rust MIR lowering changes, mirror it in
+   `x in c`, local functions, deferred `let`, class patterns, `...rest` in
+   guards and `|` alternatives, gamma/erf and `π`/`τ`, inherited fields read by
+   name in a subclass's `init`, `seq { }` types inferred from its `yield`s and
+   `?`s (no final `Ok(())`), operators called by name (`v.mul<f64>(2.0)`,
+   `Mul<f64>.mul(v, 2.0)`), `T? == T`, and `x ??= v` (also `map[k] ??= v`).
+   Working branch: `claude/project-thread-4dhba9`. How gaps were found: compile
+   each `kotlin dovy` block of `spec/02`-`11` with `dovy check` and look for
+   "not compiled yet". Left, in that order: type aliases (in progress), ranges
+   as values (`Range<T>`, spec 7.8), setters and `lazy` fields (4), static
+   functions and fields in traits, delegation with `by` (5), nested types,
+   `show()` naming the dynamic class (MIR/runtime), wrapping `mut fun`s (13).
+   Each addition: both checkers (Rust `crates/dovy_hir/src/check.rs`, Dovy
+   `compiler/src/check/`), `dovy bodies|evaluated F` equal to `dovyc bodies|evaluated
+   crates/dovy_hir/src F`, a `tests/conformance/run/` program agreeing in `run`,
+   `run --release` and `interpret`, an `errors/` program, the spec status, the
+   guide and `docs/ai/dovy-essentials.md`. When the Rust MIR lowering changes, mirror it in
    `compiler/src/lower` and check with `compiler/tools/lower_compare.py`.
 3. **MIR, then driver and tools** (`compiler/src/mir`, `compiler/src/lower`,
    `compiler/src/driver`, `compiler/src/query`). MIR is complete: lowering is
