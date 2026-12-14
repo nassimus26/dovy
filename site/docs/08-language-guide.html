@@ -152,7 +152,7 @@ fun main() {
 1
 1</div></div>
 <ul>
-<li>Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too.</li>
+<li>Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too. When another behaviour is wanted, say so: <code>h.wrappingMul(p)</code> wraps around (hashes, checksums), <code>a.checkedAdd(b)</code> gives null when the sum does not fit, <code>level.saturatingSub(1)</code> stops at the end of the type; each also for <code>Add</code>, <code>Sub</code> and <code>Mul</code>, on every integer type.</li>
 <li><code>String</code> is UTF-8; <code>"$x"</code> and <code>"${expr}"</code> interpolate, and a format specification after a colon pads, aligns, rounds and groups: <code>"${price:.2}"</code>, <code>"${total:&gt;12,.2}"</code>, <code>"${name:&lt;10}"</code>, <code>"${n:08b}"</code>.</li>
 </ul>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {

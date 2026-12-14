@@ -82,6 +82,7 @@ Point(x=1, y=5)
 - A `class` is shared by reference. Its members are private unless marked `pub` (or `internal`, `protected`): `class Counter(pub var count: Int = 0)`.
 - `List`, `Map`, `Set`, `String` and tuples are values too: copying one is cheap (copy-on-write), and a change never shows through another copy.
 - Parameters are immutable. A function that must change the caller's variable takes it `inout`, and the call says so with `&`.
+- Objects that point at each other (graph nodes, entities) can live in a `collections.Pool<T>` and name each other by `Handle<T>`: `let h = pool.insert(x)`, `pool[h]`, `pool.remove(h)`. A handle to a removed element fails when used (`pool.find(h)` gives `null`); handles hold no reference, so they make no cycles.
 
 ```kotlin dovy
 class Counter(pub var count: Int = 0) {
@@ -124,6 +125,7 @@ A function that calls `add` on a plain `List` parameter does not compile ("chang
 - An error type is a value implementing the `Error` trait, with a `message`. `Error` itself is a trait and cannot be constructed.
 - `Result<T>` is `Result<T, any Error>`. Postfix `?` returns the `Err` to the caller. `.ok()` turns a result into `T?`.
 - A bug (index out of range, integer overflow, a failed conversion, division by zero) is a *failure*: it stops the program with a stack trace. `catchFailure { ... }` turns one into an `Err` at a boundary such as a request handler.
+- Integer `+`, `-` and `*` fail on overflow. For hashes and checksums write `h.wrappingMul(p)` / `wrappingAdd` / `wrappingSub`; `a.checkedAdd(b)` (also `Sub`, `Mul`) gives `T?`; `a.saturatingAdd(b)` holds at the type's end. They are methods of every integer type, not operators (`&+` does not exist).
 
 ```kotlin dovy
 value BadPort(text: String) : Error {
@@ -240,6 +242,7 @@ language
 - Every call may block; blocking parks a lightweight fiber, never a thread. There are no `async` functions and no colored functions.
 - `let t = async { work() }` starts a task and `await t` gets its value; tasks are structured, so a scope waits for the tasks it started. `list.parMap(limit = 8) { fetch(it) }` runs work in parallel.
 - Mutable state shared between fibers is a `shared class` (its methods take its lock) or a type from `sync` such as `Atomic`; channels connect producers and consumers.
+- `@NoSuspend` on a function makes the compiler prove it never parks (sleep, I/O, `await`, channels), through every call; `dovy check --effects NAME` shows what a function may do and through which call.
 
 ## Where to read more
 
@@ -320,7 +323,7 @@ fun main() {
 1
 ```
 
-- Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too.
+- Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too. When another behaviour is wanted, say so: `h.wrappingMul(p)` wraps around (hashes, checksums), `a.checkedAdd(b)` gives null when the sum does not fit, `level.saturatingSub(1)` stops at the end of the type; each also for `Add`, `Sub` and `Mul`, on every integer type.
 - `String` is UTF-8; `"$x"` and `"${expr}"` interpolate, and a format specification after a colon pads, aligns, rounds and groups: `"${price:.2}"`, `"${total:>12,.2}"`, `"${name:<10}"`, `"${n:08b}"`.
 
 ```kotlin dovy
@@ -1186,7 +1189,7 @@ Everything in this chapter is **Locked**.
 Arithmetic rules:
 
 - There are no implicit conversions between numeric types. Convert with the type's name: `f64(count)`, `u8(n)`. A conversion to an integer type fails if the value is not whole or out of range; `u8.wrapping(n)` and `u8.saturating(n)` are the explicit alternatives. A conversion to a float type rounds to the nearest representable value and fails only if the value is too large.
-- Integer overflow fails in every build ([Q6](https://dovy.cc/spec/decisions.md#q6)). `a.wrappingAdd(b)`, `a.checkedAdd(b)` (returns `Int?`) and `a.saturatingAdd(b)` are explicit.
+- Integer overflow fails in every build ([Q6](https://dovy.cc/spec/decisions.md#q6)). Every integer type has the explicit alternatives `a.wrappingAdd(b)`, `a.checkedAdd(b)` (null when the sum does not fit: `Int?` for an `Int`) and `a.saturatingAdd(b)` (held at the nearest end of the type), and the same three for `Sub` and `Mul`. The `wrapping` forms are one machine instruction; they never fail.
 - Integer `/` truncates toward zero and `%` takes the sign of the left operand, as in C. `floorDiv` and `mod` give floored division and a modulus with the sign of the right operand.
 - Integer division by zero fails. Float division follows IEEE 754.
 - `Char` converts to and from integer types by name: `Int(c)` is its scalar value, and `Char(n)` fails unless `n` is a Unicode scalar value, from 0 to 0x10FFFF outside the surrogates 0xD800 to 0xDFFF. Floats do not convert to or from `Char`.
@@ -3414,7 +3417,7 @@ A `TaskScope` is closed like any `Closeable`; closing it cancels and awaits its 
 | It fails, or its fiber is cancelled | Cancelled, then awaited, before the failure goes on |
 | A task is cancelled with `task.cancel()` | That task alone fails with `cancelled` at its next cancellation point |
 
-The last holder of a task does the waiting: a task in a variable and in a list is awaited when the list goes. Awaiting a task twice gives its result twice. The end of a block holding a task is a cancellation point ([11.4](#114-cancellation-and-timeouts)).
+The last holder of a task does the waiting: a task in a variable and in a list is awaited when the list goes. Awaiting a task twice gives its result twice. The wait at a block's end is not a cancellation point of its own, so a cleanup that waits for its task while its fiber unwinds finishes; a cancellation that arrives during the wait is passed on to the tasks, and the block fails with it once they have stopped ([11.4](#114-cancellation-and-timeouts)).
 
 ### Loops
 
@@ -3445,7 +3448,7 @@ urls.parEach(limit = 8) { warm(it) }              // for the effect only
 
 A failure is a bug, not a value ([9.6](https://dovy.cc/spec/09-errors.md#96-bugs-fail-require-assert)). Among the tasks one call started:
 
-1. **The first failure wins.** It cancels the call's other tasks at once, wherever they are, and the owning fiber fails with it at its next cancellation point: its next `await`, wait or park, or the end of the block holding a task. The owner is not interrupted between two cancellation points, so its own code never sees a half-done statement.
+1. **The first failure wins.** It cancels the call's other tasks at once, wherever they are, and the owning fiber fails with it, once, at its next cancellation point: its next `await`, wait or park, or the end of the block holding a task. Like any failure it is raised once: code that handles it, such as `catchFailure { await task }`, has handled it. The owner is not interrupted between two cancellation points, so its own code never sees a half-done statement.
 2. **Awaiting a task that a sibling's failure cancelled** gives that sibling's failure, not `cancelled`: the cause is never hidden behind its effect.
 3. **Later failures are attached, never lost.** A second task that fails before its cancellation reaches it is added to the first failure's trace as `also failed in a sibling task: ...`. Java leaves unspecified which failure its `join()` reports, and Dart's `Future.wait` drops all but the first; Python groups them all in an `ExceptionGroup`, which every handler then has to unpack. Dovy raises the first and keeps the others with it.
 4. **Cancellations are not failures.** A task ending with `cancelled` because its owner, a timeout or `task.cancel()` stopped it is never reported and never cancels its siblings.
@@ -3522,7 +3525,7 @@ This takes the policies Java's `StructuredTaskScope` joiners (`allSuccessfulOrTh
 let page = timeout(2s) { fetch(url) } ?? cachedPage        // T?: null if the time ran out
 ```
 
-- Cancellation is cooperative. It takes effect at the next cancellation point: a park the fiber can leave (`sleep`, `await`, `waitUntil`, and the channel operations and `select`), the end of a block holding a task, its next time-slice yield, and `checkCancelled()`. A loop that runs long is therefore cancellable without changes.
+- Cancellation is cooperative. It takes effect at the next cancellation point: a park the fiber can leave (`sleep`, `await`, `waitUntil`, and the channel operations and `select`), its next time-slice yield, and `checkCancelled()`. The wait for a block's tasks at its end passes a cancellation on to them and fails once they have stopped. A loop that runs long is therefore cancellable without changes.
 - Waiting for a lock is not a cancellation point: the wait is short, and leaving it would add an exit to every locked method. A blocking system call is not one either: it runs to its end ([11.11](#1111-blocking-the-thread)).
 - Cancellation is sticky: once a fiber is cancelled, every later cancellation point unwinds too, until the `timeout`, the catch boundary or the scope that cancelled it has handled it. Code that catches a cancellation by mistake cannot swallow it.
 - Cancelling a scope or a call cancels every task in it, and their own tasks in turn, down the tree; it then waits for them all, so cancellation never leaves work running behind it. A `timeout` around a block that is waiting for its tasks cancels those tasks.
@@ -3630,6 +3633,8 @@ Two instances of the same class form a cycle with themselves (`a.transferTo(b)` 
 - a foreign function is unknown unless its binding is marked `@NoCallback` and not `@Blocking`; a Dovy function C calls back into runs with its own summary, and C code that called it while a Dovy lock was held is the case above.
 
 An unknown call is an error under an object lock, with the same message as a call that parks, unless the method is `@ParksLocked`. `@ParksLocked` waives the first proof for that method, and the second still holds for the locks the compiler sees, but not for what unknown code may take: so the claim of [29.4](https://dovy.cc/spec/29-distributed-execution.md) that no remote call is made under an object lock holds for every method except a `@ParksLocked` one, where a remote call is allowed and its deadlocks are left to the runtime check below.
+
+**`@NoSuspend`.** The inference of the first proof also answers for any function: marked `@NoSuspend`, a function must not park, through any call it may make (trait implementations and lambdas included, unknown calls counting as parking, as above), and the error names the path, `` `pump` is `@NoSuspend`, but may park: pump → flush → `sleep` ``. It is for code that must keep its carrier: a loop that holds a spin lock or a thread-local resource, an audio or input callback, a hot path that must not be descheduled. `dovy check --effects NAME` prints what the functions called `NAME` may do and through which call: whether each parks, the lock it holds, and the other classes' locks it may take ([18.1](https://dovy.cc/spec/18-tooling.md#181-the-dovy-command)) (`errors/no_suspend.dovy`). `@NoAlloc` and `@NoFail`, the same claim for allocation and failure, wait on an inference of those effects.
 
 **What remains dynamic.** The proof covers object locks, the locks most code uses. A program can still wait forever on its own logic: a channel nobody sends on, a task that waits for its own awaiter, or explicit `Lock` objects taken in conflicting orders across `any` boundaries the compiler cannot see through. For those, the runtime keeps the graph of which fiber waits for which; a fiber whose wait would close a cycle fails with a `deadlock` failure that lists the fibers, what each waits for and their stacks, and a program whose every fiber waits fails the same way. The check runs only on the slow path of a wait.
 
@@ -4553,7 +4558,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | Module | Contents |
 |---|---|
 | `core` (prelude) | Primitives, `String`, `List`, `Map`, `Set`, `Range`, `Result`, `Error`, core traits, `print`, `printError` (to standard error), `require`, `fail` |
-| `collections` | `Deque`, `SortedMap`, `SortedSet`, `PriorityQueue`, `LinkedList`, `BitSet`, `SmallList`, `MultiMap`, persistent collections, `Seq` operators, `Broadcast`, `Signal`; [chapter 28](https://dovy.cc/spec/28-collections-and-streams.md) |
+| `collections` | `Deque`, `SortedMap`, `SortedSet`, `PriorityQueue`, `LinkedList`, `Pool`, `BitSet`, `SmallList`, `MultiMap`, persistent collections, `Seq` operators, `Broadcast`, `Signal`; [chapter 28](https://dovy.cc/spec/28-collections-and-streams.md) |
 | `text` | `StringBuilder`, `Regex`, Unicode, formatting, encodings |
 | `math` | Functions, constants, `BigInt`, `Decimal`, `Rational`, `Complex`, `random`, `simd` (portable vectors, stable from the first release), `diff` (automatic differentiation) |
 | `time` | `Instant`, `Duration`, `Date`, `Time`, `DateTime`, `ZonedDateTime`, `TimeZone`, formatting |
