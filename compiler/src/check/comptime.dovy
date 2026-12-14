@@ -503,6 +503,47 @@ internal class Interp(internal ck: Checker) {
 
     fun failed(): Bool = flow != F_NONE
 
+    // A call of the C function `f` (`@Foreign`): one of the math
+    // library's, computed here, or a failure.
+    fun cMath(f: Int, args: List<CV>, at: Span): CV {
+        let name = program.funcs[f].name
+        // The name after its package's, unless the annotation gives one.
+        var from = 0
+        var i = 0
+        while i < name.byteCount {
+            if name.__byte(i) == 0x2e {
+                from = i + 1
+            }
+            i += 1
+        }
+        var symbol = name.__slice(from, name.byteCount)
+        let arg = ck.cx.funcAnnotationArg(f, "Foreign", 0)
+        if arg >= 0 {
+            ck.ensure(arg)
+            let b = ck.bodies[arg]
+            if b != null and b.root >= 0 {
+                let e = b.exprs[b.root]
+                if e.kind == E_LIT and e.lit.kind == L_STR and e.lit.text != "" {
+                    symbol = e.lit.text
+                }
+            }
+        }
+        var xs: List<Float> = []
+        for a in args {
+            if a.kind != V_FLOAT {
+                return fail(at, "`$name` calls C, which cannot run at compile time")
+            }
+            xs.add(a.float)
+        }
+        if xs.count > 0 {
+            let r = libmCall(symbol, xs)
+            if r != null {
+                return vFloat(r, args[0].num)
+            }
+        }
+        return fail(at, "`$name` calls C, which cannot run at compile time")
+    }
+
     fun subst(ty: Type, frame: Frame): Type = if frame.subst.count == 0 then ty else types.subst(ty, frame.subst)
 
     // ------------------------------------------------------------ program
@@ -719,6 +760,11 @@ internal class Interp(internal ck: Checker) {
         // `List()`: a list is held as one at compile time, like `[]`.
         if def.kind == FuncKind.Ctor and def.owner == listAdt and listAdt >= 0 {
             return vList([])
+        }
+        // The C math library's functions the prelude declares (14.4).
+        let own = bodyOf(f)
+        if (own == null or own.root < 0) and ck.cx.funcHasBuiltin(f, "Foreign") {
+            return self.cMath(f, args, at)
         }
         let body = bodyOf(f) ?? return fail(at, "`${def.name}` has no body to run at compile time")
         var binds: List<Bind> = []
@@ -2686,4 +2732,213 @@ internal class Materialize(internal it: Interp, internal body: Body, internal st
         block.a = tail
         return last()
     }
+}
+
+// The C math library's functions the prelude declares (chapter 14.4),
+// computed at compile time through the prelude's own methods: `exp` and
+// the others on `f64`, `expf` and the others on `f32`, in `f32`.
+internal fun libmCall(symbol: String, xs: List<Float>): Float? {
+    let wide = libm64(symbol, xs)
+    if wide != null {
+        return wide
+    }
+    if not symbol.endsWith("f") {
+        return null
+    }
+    var narrow: List<f32> = []
+    for x in xs {
+        narrow.add(f32(x))
+    }
+    let r = libm32(symbol.dropLast(1), narrow) ?? return null
+    return f64(r)
+}
+
+internal fun libm64(symbol: String, xs: List<f64>): f64? {
+    if xs.count == 1 {
+        let x = xs[0]
+        if symbol == "exp" {
+            return x.exp()
+        }
+        if symbol == "exp2" {
+            return x.exp2()
+        }
+        if symbol == "expm1" {
+            return x.expm1()
+        }
+        if symbol == "log" {
+            return x.log()
+        }
+        if symbol == "log2" {
+            return x.log2()
+        }
+        if symbol == "log10" {
+            return x.log10()
+        }
+        if symbol == "log1p" {
+            return x.log1p()
+        }
+        if symbol == "sin" {
+            return x.sin()
+        }
+        if symbol == "cos" {
+            return x.cos()
+        }
+        if symbol == "tan" {
+            return x.tan()
+        }
+        if symbol == "asin" {
+            return x.asin()
+        }
+        if symbol == "acos" {
+            return x.acos()
+        }
+        if symbol == "atan" {
+            return x.atan()
+        }
+        if symbol == "sinh" {
+            return x.sinh()
+        }
+        if symbol == "cosh" {
+            return x.cosh()
+        }
+        if symbol == "tanh" {
+            return x.tanh()
+        }
+        if symbol == "asinh" {
+            return x.asinh()
+        }
+        if symbol == "acosh" {
+            return x.acosh()
+        }
+        if symbol == "atanh" {
+            return x.atanh()
+        }
+        if symbol == "cbrt" {
+            return x.cbrt()
+        }
+        if symbol == "floor" {
+            return x.floor()
+        }
+        if symbol == "ceil" {
+            return x.ceil()
+        }
+        if symbol == "round" {
+            return x.round()
+        }
+        if symbol == "trunc" {
+            return x.trunc()
+        }
+        if symbol == "fabs" {
+            return x.abs()
+        }
+    }
+    if xs.count == 2 {
+        let x = xs[0]
+        let y = xs[1]
+        if symbol == "pow" {
+            return x.pow(y)
+        }
+        if symbol == "atan2" {
+            return x.atan2(y)
+        }
+        if symbol == "hypot" {
+            return x.hypot(y)
+        }
+    }
+    return null
+}
+
+internal fun libm32(symbol: String, xs: List<f32>): f32? {
+    if xs.count == 1 {
+        let x = xs[0]
+        if symbol == "exp" {
+            return x.exp()
+        }
+        if symbol == "exp2" {
+            return x.exp2()
+        }
+        if symbol == "expm1" {
+            return x.expm1()
+        }
+        if symbol == "log" {
+            return x.log()
+        }
+        if symbol == "log2" {
+            return x.log2()
+        }
+        if symbol == "log10" {
+            return x.log10()
+        }
+        if symbol == "log1p" {
+            return x.log1p()
+        }
+        if symbol == "sin" {
+            return x.sin()
+        }
+        if symbol == "cos" {
+            return x.cos()
+        }
+        if symbol == "tan" {
+            return x.tan()
+        }
+        if symbol == "asin" {
+            return x.asin()
+        }
+        if symbol == "acos" {
+            return x.acos()
+        }
+        if symbol == "atan" {
+            return x.atan()
+        }
+        if symbol == "sinh" {
+            return x.sinh()
+        }
+        if symbol == "cosh" {
+            return x.cosh()
+        }
+        if symbol == "tanh" {
+            return x.tanh()
+        }
+        if symbol == "asinh" {
+            return x.asinh()
+        }
+        if symbol == "acosh" {
+            return x.acosh()
+        }
+        if symbol == "atanh" {
+            return x.atanh()
+        }
+        if symbol == "cbrt" {
+            return x.cbrt()
+        }
+        if symbol == "floor" {
+            return x.floor()
+        }
+        if symbol == "ceil" {
+            return x.ceil()
+        }
+        if symbol == "round" {
+            return x.round()
+        }
+        if symbol == "trunc" {
+            return x.trunc()
+        }
+        if symbol == "fabs" {
+            return x.abs()
+        }
+    }
+    if xs.count == 2 {
+        let x = xs[0]
+        let y = xs[1]
+        if symbol == "pow" {
+            return x.pow(y)
+        }
+        if symbol == "atan2" {
+            return x.atan2(y)
+        }
+        if symbol == "hypot" {
+            return x.hypot(y)
+        }
+    }
+    return null
 }

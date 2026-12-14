@@ -24,13 +24,6 @@ error: a range pattern needs integers or characters
    |
 23 |     .."m" -> "first half"
    |     ^^^^^
-error: a constant in a pattern is not compiled yet
-  --> range_patterns.dovy:28:9
-   |
-28 |     0..<LIMIT -> "small"
-   |         ^^^^^
-   |
-help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
 error: `match` does not handle every case: `100` is missing
   --> range_patterns.dovy:32:33
    |
@@ -38,4 +31,4 @@ error: `match` does not handle every case: `100` is missing
    |                                 ^
    |
 help: add an arm for it, or end with `else -> ...`
-error: could not compile `range_patterns`: 6 errors
+error: could not compile `range_patterns`: 5 errors
