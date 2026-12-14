@@ -3,6 +3,11 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 #
 # Publish the website in site/ to the web host over SFTP.
+# The newsletter needs PHP 8.1+, PDO SQLite, sessions and outgoing PHP mail.
+# PHP must be able to create .dovy-newsletter beside the published directory.
+# The list lives outside the mirror. Sign in at /newsletter.php?admin with
+# the link emailed to the site contact. Include /newsletter.php?unsubscribe
+# in campaigns. Test with python3 tools/test_newsletter.py (local outbox).
 #
 #     ./deploy.sh            stage the site and upload it
 #     ./deploy.sh --dry-run  only stage it into target/site (open it with
