@@ -117,6 +117,9 @@ that compares their dumps.
    and a dev build on x86-64 Linux, whose native objects may not be
    position-independent, is untested); not on Windows (MSVC) or cross; an
    extension module is not relinked from the build cache's record.
+   Runtime bug seen there: an extension module, from either compiler,
+   segfaults in `dovy_runtime::fiber::park_locked` (a worker thread) in
+   about one Python run in ten on macOS; the test runs Python again then.
    The Dovy checker lacks `T.construct` on a type parameter
    (`run/reflection_construct` fails in dovyc builds: lane 2).
 2. **Type checking** (`compiler/src/check`, plus the language additions).
