@@ -4547,6 +4547,41 @@ impl<'a> BodyCk<'a> {
         Some(self.operator_by_name(kind, recv, rhs, rest, range))
     }
 
+    /// `Headers()` with `type Headers = Map<String, String>` (2.12): the
+    /// aliased type's constructor, with the alias's type arguments.
+    fn alias_call(
+        &mut self,
+        id: usize,
+        name: &str,
+        name_range: TextRange,
+        args: &[ast::Arg],
+        range: TextRange,
+        expect: Expect,
+    ) -> ExprId {
+        let t = self.cx.alias_type(id);
+        if t == Ty::Error {
+            return self.error_expr(range);
+        }
+        let made = match self.cx.hir.adt_of(t) {
+            Some((adt, targs)) if self.cx.aliases[id].generics.is_empty() => Some((adt, targs.to_vec())),
+            _ => None,
+        };
+        let Some((adt, targs)) = made.filter(|(a, _)| self.cx.hir.adts[a.0 as usize].kind != AdtKind::Enum) else {
+            let shown = self.show(t);
+            self.error(name_range, format!("`{name}` names `{shown}`, which is not made by calling it"));
+            return self.error_expr(range);
+        };
+        if self.explicit_targs.is_some() {
+            self.error(name_range, format!("`{name}` already gives the type arguments of `{}`", self.show(t)));
+            return self.error_expr(range);
+        }
+        if !targs.is_empty() {
+            self.explicit_targs = Some((targs, name_range));
+        }
+        let ctor = self.cx.hir.adts[adt.0 as usize].ctor;
+        self.finish_call(ctor, None, args, range, expect)
+    }
+
     /// `2.0 * v`: an operator trait implemented for a built-in type in an
     /// `extend` block (4.9), picked by the right operand's type.
     fn builtin_operator(&mut self, kind: BinOp, l: ExprId, r: ExprId, range: TextRange) -> Option<ExprId> {
@@ -4841,6 +4876,10 @@ impl<'a> BodyCk<'a> {
                     format!("`{name}` is an annotation"),
                     format!("write it before a declaration: `@{name}`"),
                 );
+                self.error_expr(range)
+            }
+            Some(Item::Alias(_)) => {
+                self.error_help(range, format!("`{name}` is a type"), format!("make one with `{name}(...)`"));
                 self.error_expr(range)
             }
             Some(Item::Adt(id)) => {
@@ -6123,6 +6162,7 @@ impl<'a> BodyCk<'a> {
                 let ctor = self.cx.hir.adts[id.0 as usize].ctor;
                 self.finish_call(ctor, None, args, range, expect)
             }
+            Some(Item::Alias(id)) => self.alias_call(id, &name, name_range, args, range, expect),
             Some(Item::Const(_)) => {
                 self.error(name_range, format!("`{name}` is a constant, not a function"));
                 self.error_expr(range)

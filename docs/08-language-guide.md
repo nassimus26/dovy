@@ -83,6 +83,27 @@ cake     12.25
 1,234,567 ff 007
 ```
 
+`type` gives a type another name, which is the same type under it. It may take type parameters, and calling it makes the type it names:
+
+```kotlin dovy
+type Headers = Map<String, List<String>>
+type Pair<T> = (T, T)
+
+fun swap<T>(p: Pair<T>): Pair<T> = (p.1, p.0)
+
+fun main() {
+    var headers = Headers()
+    headers["accept"] = ["json"]
+    print(headers)
+    print(swap((1, 2)))
+}
+```
+
+```text
+[accept: [json]]
+(2, 1)
+```
+
 ## Functions
 
 Functions take named and default arguments, and a function of one expression is written with `=`.
