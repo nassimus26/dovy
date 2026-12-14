@@ -194,7 +194,15 @@ at x = 1
 
 Patterns take values and classes apart by their fields: `Point(x, _)`, and `Counter(n)` reads the fields a class declares in its header.
 
-Fields are private unless marked `pub`; `internal` makes a member visible to its whole package. Classes can be `open` and extended, override members and call `super`.
+Fields are private unless marked `pub`; `internal` makes a member visible to its whole package. Classes can be `open` and extended, override members and call `super`. A subclass's fields and `init` read the fields it inherits by name, once the parent part has run (a `private` field of the parent stays hidden):
+
+```dovy
+open class Shape(pub sides: Int)
+
+class Square(pub length: Int) : Shape(4) {
+    pub let perimeter = sides * length
+}
+```
 
 ## Nullable types and errors
 
