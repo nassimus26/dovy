@@ -243,6 +243,12 @@ fun unescape(s: String): String {
     var out: List<u8> = []
     var i = 0
     while i < s.byteCount {
+        // LLVM 21 and later write a backslash as `\\`.
+        if s.__byte(i) == 92 and i + 1 < s.byteCount and s.__byte(i + 1) == 92 {
+            out.add(u8(92))
+            i += 2
+            continue
+        }
         if s.__byte(i) == 92 and i + 2 < s.byteCount {
             let pair = s.__slice(i + 1, i + 3)
             let v = if hexPair(pair) { pair.toInt(16) } else { null }

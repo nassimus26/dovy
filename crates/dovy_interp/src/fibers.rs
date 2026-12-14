@@ -104,8 +104,14 @@ pub(crate) struct Sched {
     onces: HashMap<u64, (usize, Vec<usize>)>,
     rng: Option<u64>,
     polls: u64,
-    /// The schedules of the simulations entered, to go back to (19.9).
-    outer: Vec<(Option<u64>, u64)>,
+    /// The schedules and clocks of the simulations entered, to go back
+    /// to (19.9).
+    outer: Vec<(Option<u64>, u64, Option<u64>)>,
+    /// In a simulation, the time skipped to timers when it started. Its
+    /// clock, as the runtime's, starts at 0 and moves only to the next
+    /// timer when every fiber waits: the statements run take no time, so
+    /// work done once per process (a `lazy let`) does not shift a replay.
+    sim_skip: Option<u64>,
     pub end: Option<End>,
     pub stopping: bool,
     baton: Arc<Baton>,
@@ -125,6 +131,7 @@ impl Sched {
             rng: seed.map(|s| s.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
             polls: if seed.is_some() { 0 } else { SLICE - 1 },
             outer: Vec::new(),
+            sim_skip: None,
             end: None,
             stopping: false,
             baton: Arc::new(Baton::default()),
@@ -134,16 +141,18 @@ impl Sched {
     /// Enter a deterministic simulation (19.9): its seed picks the
     /// schedule with `shuffle`, else fibers run in order.
     pub fn sim_enter(&mut self, seed: u64, shuffle: bool) {
-        self.outer.push((self.rng, self.polls));
+        self.outer.push((self.rng, self.polls, self.sim_skip));
+        self.sim_skip = Some(self.skip);
         self.rng = shuffle.then(|| seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         self.polls = if shuffle { 0 } else { SLICE - 1 };
     }
 
     /// Leave the simulation, back to the schedule from before it.
     pub fn sim_leave(&mut self) {
-        if let Some((rng, polls)) = self.outer.pop() {
+        if let Some((rng, polls, sim_skip)) = self.outer.pop() {
             self.rng = rng;
             self.polls = polls;
+            self.sim_skip = sim_skip;
         }
     }
 
@@ -188,7 +197,10 @@ fn handle(id: usize) -> u64 {
 
 impl Machine<'_> {
     pub(crate) fn now(&self) -> u64 {
-        self.steps.saturating_mul(NANOS_PER_STEP).saturating_add(self.sched.skip)
+        match self.sched.sim_skip {
+            Some(start) => self.sched.skip.saturating_sub(start),
+            None => self.steps.saturating_mul(NANOS_PER_STEP).saturating_add(self.sched.skip),
+        }
     }
 
     fn fiber_of(&self, h: u64) -> Result<usize, Raise> {
@@ -435,7 +447,13 @@ impl Machine<'_> {
 
     /// A preemption poll: in the fixed order, yield every `SLICE` polls;
     /// with a seed, after a random number of polls, `GAP` on average.
+    /// Inside `deterministic { }` polls do not yield, as on the runtime's
+    /// simulation carrier: fibers switch where they wait, so the work done
+    /// once per process does not change the schedule of a replay.
     pub(crate) fn poll(&mut self) -> Result<(), Raise> {
+        if self.sched.sim_skip.is_some() {
+            return Ok(());
+        }
         if self.sched.polls > 0 {
             self.sched.polls -= 1;
             return Ok(());

@@ -112,6 +112,12 @@ fn unescape(s: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         let hex = |c: u8| (c as char).to_digit(16);
+        // LLVM 21 and later write a backslash as `\\`.
+        if b[i] == b'\\' && b.get(i + 1) == Some(&b'\\') {
+            out.push(b'\\');
+            i += 2;
+            continue;
+        }
         if b[i] == b'\\'
             && i + 2 < b.len()
             && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
@@ -436,6 +442,7 @@ mod tests {
         assert_eq!(unescape(r"C:\5Cx\5Cmain.dovy"), r"C:\x\main.dovy");
         assert_eq!(unescape(r"a\22b\"), "a\"b\\");
         assert_eq!(unescape("plain/path"), "plain/path");
+        assert_eq!(unescape(r"C:\\Users\\a.dovy"), r"C:\Users\a.dovy");
     }
 
     const IR: &str = r#"define void @"f"(ptr %p) !dbg !4 {
