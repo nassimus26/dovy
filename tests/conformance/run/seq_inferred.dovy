@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `seq { ... }` without a written type (8.6): the elements have the type
+// the yielded values all fit, and the error the type of what its `?`s
+// return. A block of a `Seq<T, E>` that ends without a value ends with
+// `Ok(())`.
+
+fun parse(s: String): Result<Int, String> = match s.toInt() {
+    null -> Err("not a number: $s")
+    v -> Ok(v)
+}
+
+fun squares(n: Int) = seq {
+    var i = 1
+    while i <= n {
+        yield(i * i)
+        i += 1
+    }
+}
+
+fun words() = seq {
+    for w in ["a", "b"] {
+        yield(w)
+    }
+    yield(null)
+}
+
+// The error type comes from the `?`: a `Seq<Int, String>`.
+fun numbers(texts: List<String>) = seq {
+    for t in texts {
+        yield(parse(t)?)
+    }
+}
+
+// Written, with no `Ok(())` at the end.
+fun doubled(texts: List<String>): Seq<Int, String> = seq {
+    for t in texts {
+        yield(parse(t)? * 2)
+    }
+}
+
+// Still allowed: the block's own value.
+fun counted(texts: List<String>): Seq<Int, String> = seq {
+    yield(texts.count)
+    Ok(())
+}
+
+fun main() {
+    print(squares(4).toList())
+    print(words().toList())
+    let halves = seq {
+        yield(1.5)
+        yield(2.5)
+    }
+    print(halves.toList())
+    print(numbers(["1", "2"]).toList())
+    print(numbers(["1", "x", "3"]).toList())
+    print(doubled(["4", "5"]).toList())
+    print(doubled(["4", "?"]).toList())
+    print(counted(["a"]).toList())
+    let nested = seq {
+        for n in squares(3) {
+            let inner: Seq<String> = seq {
+                yield("<$n>")
+            }
+            yield(inner.toList())
+        }
+    }
+    print(nested.toList())
+}
