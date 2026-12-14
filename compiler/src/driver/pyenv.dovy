@@ -11,8 +11,9 @@
 // relocatable build of python-build-standalone in `dovy`'s cache. The same
 // files are written, with the same messages.
 //
-// Downloads over `https://` go through `curl`, and archives are unpacked
-// by `tar`, where the compiler written in Rust has them built in.
+// Downloads over `https://` go through the standard library's HTTP
+// client (download.dovy); archives are unpacked by `tar`, as the standard
+// library has no tar reader yet.
 
 import fs
 import os
@@ -842,13 +843,10 @@ internal fun fetchArchive(url: String, cache: String, offline: Bool): Result<(St
                 else   -> {}
             }
         } else {
-            let out = match os.run("curl", ["-fsSL", "--max-filesize", "4294967296", "-o", tmp, url]) {
-                Ok(o)  -> o
-                Err(e) -> return Err("cannot download $url: `curl` could not be run (${e.message})")
-            }
-            if not out.success {
-                let _ = fs.remove(tmp)
-                return Err("cannot download $url: ${out.stderr.trim()}")
+            let bytes = downloadBytes(url)?
+            match fs.writeBytes(tmp, bytes) {
+                Err(e) -> return Err("cannot write the cache: ${e.message}")
+                else   -> {}
             }
         }
         match fs.rename(tmp, path) {
