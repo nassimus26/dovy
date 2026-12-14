@@ -93,13 +93,16 @@ impl BodyCk<'_> {
                     let start = self.body.exprs.len();
                     guard = g.children().next().map(|e| self.expr(&e, Expect::Ty(Ty::Bool)));
                     next += 1;
-                    // The rest of a list is made for the arm's body.
+                    // The rest of a list is made for the arm's body, and for
+                    // its guard too when the guard reads it.
                     let rests: Vec<LocalId> = self.arm_rests.iter().map(|r| r.0).collect();
-                    if let Some(e) = (start..self.body.exprs.len())
-                        .find(|i| matches!(self.body.exprs[*i].kind, ExprKind::Local(l) if rests.contains(&l)))
-                    {
-                        let r = self.body.exprs[e].span.range;
-                        self.not_yet(r, "a `...rest` binding used in a guard");
+                    let reads_rest = (start..self.body.exprs.len())
+                        .any(|i| matches!(self.body.exprs[i].kind, ExprKind::Local(l) if rests.contains(&l)));
+                    if reads_rest && let Some(g) = guard {
+                        let span = self.range(g);
+                        let all = self.arm_rests.clone();
+                        let stmts = self.rest_lets(&all, span);
+                        guard = Some(self.alloc(ExprKind::Block { stmts, tail: Some(g) }, Ty::Bool, span));
                     }
                 }
                 if guard.is_none() && pat.is_some_and(|p| self.matches_null(p)) {
