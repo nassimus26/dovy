@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The functions lowered identically in the programs compared, at least.
-const FLOOR: usize = 1164;
+const FLOOR: usize = 1942;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -75,7 +75,15 @@ fn programs() -> Vec<String> {
         .map(|p| format!("tests/conformance/run/{}", p.file_name().unwrap().to_string_lossy()))
         .collect();
     run.sort();
-    run.into_iter().enumerate().filter(|(i, _)| all || i % 8 == 0).map(|(_, p)| p).collect()
+    // One program in eight, chosen by its name, so that adding a program
+    // does not change which of the others are compared.
+    run.into_iter().filter(|p| all || picked(p)).collect()
+}
+
+/// Whether the FNV-1a hash of `path` falls in the eighth compared.
+fn picked(path: &str) -> bool {
+    let hash = path.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    hash % 8 == 0
 }
 
 /// A word written in hexadecimal after `x`, as text.
