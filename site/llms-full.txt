@@ -237,10 +237,10 @@ language
 
 - Everything is private unless it says otherwise. A top-level declaration with no modifier is private to its *file*; `internal` opens it to the package (the directory), `pub` to everyone who imports it. Forgetting `internal` is the usual cause of "`helper` is private to the file that declares it".
 - Return types may be left out only on an expression body, and never on a `pub` or recursive function.
-- Extensions: `fun String.shout(): String = self + "!"` adds a method to any type; `extend T : Trait { ... }` implements a trait for a type you did not write.
-- Traits are interfaces and abstract classes at once (they may carry fields); there is no `interface` or `abstract`. `any Trait` is a boxed value of any implementing type; generics `fun f<T: Ord>(x: T)` are compiled per type. A trait's `static fun empty(): Self` is called on a type: `Total.empty()`, `T.empty()` in a generic function, `Self.empty()` inside the trait; never on a value, and such a trait cannot be used with `any`. Delegation: `class Car(engine: Engine) : Drivable by engine` forwards every member of `Drivable` that `Car` does not write to `engine` (a field, not `var`); replacing a forwarded member takes `override`.
+- Extensions: `fun String.shout(): String = self + "!"` adds a method to any type; `extend T : Trait { ... }` implements a trait for a type you did not write, built-in types included (`extend Int : Describe { fun describe(): String = ... }`, then `5.describe()`, `T: Describe` and `any Describe` all work). `Show`, `Hash`, `Eq` and `Ord` of built-in types cannot be replaced.
+- Traits are interfaces and abstract classes at once (they may carry fields); there is no `interface` or `abstract`. `any Trait` is a boxed value of any implementing type; generics `fun f<T: Ord>(x: T)` are compiled per type. A trait's `static fun empty(): Self` is called on a type: `Total.empty()`, `T.empty()` in a generic function, `Self.empty()` inside the trait; never on a value, and such a trait cannot be used with `any`. A trait's `pub static const MAX: Int = 12` (or `static lazy let`) is one value for the trait: `MAX` inside it, `Shape.MAX` outside; never on an implementing type. Delegation: `class Car(engine: Engine) : Drivable by engine` forwards every member of `Drivable` that `Car` does not write to `engine` (a field, not `var`); replacing a forwarded member takes `override`.
 - Imports name packages: `import http.{Server, Router}`, `import json`. The prelude (`List`, `Map`, `Set`, `String`, `Result`, `Duration`, `print`...) needs no import.
-- Tests sit beside the code: `test "name" { assert 1 + 1 == 2 }`, run with `dovy test`.
+- Tests sit beside the code: `test "name" { assert 1 + 1 == 2 }`, run with `dovy test`. A ` ```dovy ` block in a `///` comment is a test too, named `doc: NAME` (`dovy test --doc` runs only those). `dovy test --changed` runs the tests uncommitted changes can affect, `--release` tests the optimized build.
 
 ## Concurrency
 
@@ -717,6 +717,32 @@ fun main() {
 0
 ```
 
+A trait may hold constants too, one value for the trait whatever implements it: `static const` computed by the compiler, `static lazy let` on first read. Its members name them by their short name; elsewhere they are read through the trait, and only the `pub` ones.
+
+```kotlin dovy
+trait Shape {
+    pub static const MAX_SIDES: Int = 12
+    static const UNIT = "cm"
+
+    fun sides(): Int
+    fun describe() = "${sides()} sides in $UNIT, at most $MAX_SIDES"
+}
+
+value Square(side: Int) : Shape {
+    fun sides() = 4
+}
+
+fun main() {
+    print(Square(2).describe())
+    print(Shape.MAX_SIDES)
+}
+```
+
+```text
+4 sides in cm, at most 12
+12
+```
+
 A type can also implement a trait by handing it to a part it holds: `Drivable by engine` forwards every member of `Drivable` that the type does not write itself, and `override` replaces one.
 
 ```kotlin dovy
@@ -845,6 +871,35 @@ V(a=4, b=6)
 ```
 
 - **Extensions** add functions and properties to any type, including built-in ones; `extend T : Trait { }` implements a trait for a type you did not write.
+
+A trait of your own can be implemented for a built-in type too, and then works everywhere the trait does: on a value, through a bound, and as `any Trait`.
+
+```kotlin dovy
+trait Describe {
+    fun describe(): String
+    fun loud(): String = describe() + "!"
+}
+
+extend Int : Describe {
+    fun describe(): String = "the number ${self}"
+}
+
+fun both<T: Describe>(a: T, b: T): String = a.describe() + ", " + b.describe()
+
+fun main() {
+    print(7.loud())
+    print(both(1, 2))
+    let things: List<any Describe> = [3, 4]
+    print(things[1].describe())
+}
+```
+
+```text
+the number 7!
+the number 1, the number 2
+the number 4
+```
+
 - **Operators** come from traits: `Add`, `Mul` and the others, and one type can implement `Mul<f64, V>` beside `Mul` to take another right operand; called by name, the right operand's type picks it: `v.mul<f64>(2.0)` or `Mul<f64>.mul(v, 2.0)`.
 
 ## Compile-time code
@@ -2259,7 +2314,7 @@ To keep behaviour predictable, a trait can be implemented for a type only in the
 
 **Several implementations of one operator trait** with different right operands are allowed, `Mul<Vector>` and `Mul<f64>` on one type, and do not break the rule that names are not overloaded ([3.5](https://dovy.cc/spec/03-bindings-and-functions.md#35-overloading)): an operator is dispatched on the static types of both operands, picking the one implementation whose arguments match exactly. Calling such a member by name needs the trait: `Mul<f64>.mul(v, 2.0)` or `v.mul<f64>(2.0)`; `v.mul(2.0)` alone is ambiguous and an error with both forms as fixes.
 
-**Status:** several implementations of one operator trait are implemented when they are listed in the type's own declaration, `value V(..) : Mul, Mul<f64, V>`, each with its own method (`run/operator_overloads.dovy`); the operator picks the one whose right operand matches exactly, a number literal taking the one number type offered. Calling such a method by name takes the trait's argument, `v.mul<f64>(2.0)` or `Mul<f64>.mul(v, 2.0)`, which works on a type with one implementation too; an argument that is not a number literal picks the implementation by its own type, as the operator does (`v.mul(w)`), while `v.mul(2.0)` alone is an error whose help gives both forms (`run/operator_overloads.dovy`, `errors/operator_overloads.dovy`). `extend` blocks compile methods and properties, on any type, built-in types and instantiations such as `List<Int>` included, and with type parameters, `extend<T> List<T>`: each is an extension of the type, so a member of the same name wins (`run/extend_blocks.dovy`). Traits implemented in an `extend` block are compiled on declared types, generic ones included (`extend<T> Box<T> : Area`), with the trait's defaults and as `any Trait`; on built-in types, the prelude's operator traits, so a scalar on the left is written `extend f64 : Mul<V, V>` and `2.0 * v` works, a number literal on the left of a `Simd` taking its lane type (`run/extend_traits.dovy`). Not yet: other traits on built-in types, methods beside the operator in such a block, and static members.
+**Status:** several implementations of one operator trait are implemented when they are listed in the type's own declaration, `value V(..) : Mul, Mul<f64, V>`, each with its own method (`run/operator_overloads.dovy`); the operator picks the one whose right operand matches exactly, a number literal taking the one number type offered. Calling such a method by name takes the trait's argument, `v.mul<f64>(2.0)` or `Mul<f64>.mul(v, 2.0)`, which works on a type with one implementation too; an argument that is not a number literal picks the implementation by its own type, as the operator does (`v.mul(w)`), while `v.mul(2.0)` alone is an error whose help gives both forms (`run/operator_overloads.dovy`, `errors/operator_overloads.dovy`). `extend` blocks compile methods and properties, on any type, built-in types and instantiations such as `List<Int>` included, and with type parameters, `extend<T> List<T>`: each is an extension of the type, so a member of the same name wins (`run/extend_blocks.dovy`). Traits implemented in an `extend` block are compiled on declared types, generic ones included (`extend<T> Box<T> : Area`), with the trait's defaults and as `any Trait`; on built-in types, the prelude's operator traits, so a scalar on the left is written `extend f64 : Mul<V, V>` and `2.0 * v` works, a number literal on the left of a `Simd` taking its lane type (`run/extend_traits.dovy`). Any other trait is implemented for a built-in type the same way, `extend Int : Describe { fun describe(): String = ... }`: the members the block writes, with the trait's defaults for the rest, are reached on a value (`5.describe()`), through a bound (`T: Describe`) and as `any Describe`; a method of the block that no trait declares is an extension of the type. `Show`, `Hash`, `Eq` and `Ord` come with the language on the built-in types and cannot be replaced (`run/builtin_traits.dovy`, `errors/builtin_traits.dovy`). Not yet: a trait for a built-in type with type parameters (`extend<T> (T, T) : Describe`), properties and static functions of such a trait, and static members. A method of such a block that no trait declares is an extension of the type, beside an operator too.
 
 ## 4.8 Generated members
 
@@ -2450,7 +2505,8 @@ A trait may contain:
 | Default property | `get label = name.upper()` | May replace it |
 | Required static function | `static fun parse(s: String): Self?` | Must provide it |
 | Fields | In the trait's header | Inherits them; see below |
-| Constants and nested types | `const`, nested declarations | |
+| Constants | `static const MAX: Int = 12`, `static lazy let` | Shares the trait's one value |
+| Nested types | nested declarations | |
 
 Rules:
 
@@ -2462,7 +2518,8 @@ Rules:
 - A trait may have type parameters: `trait Repository<T, Id>`.
 - A member that must not be replaced is written as an extension function on the types that implement the trait, `fun T.id<T: Shape>() = name.lower()`, which is dispatched statically ([3.8](https://dovy.cc/spec/03-bindings-and-functions.md#38-extension-functions)).
 - A static function of a trait is called on a type: on the implementing type, `Celsius.parse(s)`; on a type parameter bound by the trait, `T.parse(s)`, which a generic function calls once per type it is expanded for; and on `Self` in the trait's own default members, `Self.parse(s)`, or by its bare name. It has no `self`, so it is never `mut`, and a value of the trait does not reach it: `x.parse(s)` on a `T` is refused, and a trait with a static function cannot be used with `any`. A static function with a body is a default, which an implementing type may replace with `override static fun`.
-- Status: implemented: required members, defaults, properties, `mut fun`s, traits extending traits, type parameters, and static functions (`run/trait_static_functions.dovy`, `errors/trait_static_functions.dovy`). Not yet: static properties and constants in a trait, nested types in a trait, traits with fields (5.3).
+- A trait's `static const` and `static lazy let` are values of the trait itself, the same whatever implements it, so their type cannot name the trait's type parameters or `Self`. As in a type (4.5), the trait's own members name them by their short name and code elsewhere through the trait, `Shape.MAX_SIDES`; one without `pub` or `internal` is private to the trait. A trait extending it reads its visible ones by their short name too. An implementing type does not inherit them: `Square.MAX_SIDES` is not a member. They are computed once and never assigned, and there is no `static var` or `static let`.
+- Status: implemented: required members, defaults, properties, `mut fun`s, traits extending traits, type parameters, static functions (`run/trait_static_functions.dovy`, `errors/trait_static_functions.dovy`), and constants (`run/trait_constants.dovy`, `errors/trait_constants.dovy`). Not yet: static properties (`static get`) in a trait, nested types in a trait, traits with fields (5.3).
 
 ## 5.3 Traits with state
 
@@ -2649,7 +2706,7 @@ class BasicAccount(id: Int, balance: Money) : Account(id, balance) {
 - **Overriding.** `override` must name an `open` member with the same signature, and keeps its visibility. Replacing a member without `override` is an error. In an `open` class an override stays open below. A method with type parameters of its own cannot be `open`. `super.fee()` calls the superclass's version directly; `super<Polite>.greet()` picks a trait's default when two parents supply one. `protected` members are visible in every descendant.
 - **Dispatch.** A call to an `open` method that something below overrides goes through the class's method table; every other call is direct. A subclass converts to its superclass implicitly, and an open class keeps its overrides when used as `any Trait`.
 - **Closing.** A `Closeable` line closes once: `close()` overridden below runs once even when it calls `super.close()`.
-- Status: implemented: open classes and members, inherited fields, parent construction, overrides, `super` and `super<T>` calls, virtual dispatch, upcasts and closing along a line. The subclass's field initializers and `init` blocks read an inherited field that is not private by its name, and change it when it is a `var`; a header parameter of the same name wins (`run/inherited_fields.dovy`). Not yet: `show()` on a class names the static type, not the dynamic one.
+- Status: implemented: open classes and members, inherited fields, parent construction, overrides, `super` and `super<T>` calls, virtual dispatch, upcasts and closing along a line. The subclass's field initializers and `init` blocks read an inherited field that is not private by its name, and change it when it is a `var`; a header parameter of the same name wins (`run/inherited_fields.dovy`). `show()`, and so `print` and string templates, name the instance's own class: the generated `show()` of an open class is open, and each subclass's, generated or written, replaces it (`run/dynamic_show.dovy`).
 
 ## 5.7 Inheritance and composition
 
@@ -4766,7 +4823,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `math` | Functions, constants, `BigInt`, `Decimal`, `Rational`, `Complex`, `random`, `simd` (portable vectors, stable from the first release), `diff` (automatic differentiation) |
 | `time` | `Instant`, `Duration`, `Date`, `Time`, `DateTime`, `ZonedDateTime`, `TimeZone`, formatting |
 | `io` | `Reader`, `Writer`, buffering, `stdin`, `stdout`, `stderr` |
-| `fs` | `Path`, `File`, directories, `walk` over a tree, watching, temporary files, positional and direct I/O, durability (17.10) |
+| `fs` | `Path`, `File`, the standard streams as files (`fs.stdin()`, `fs.stdout()`, `fs.stderr()`), directories, `walk` over a tree, watching, temporary files, positional and direct I/O, durability (17.10) |
 | `net` | TCP, UDP, Unix sockets; DNS with record queries (`net.dns`); TLS 1.3 and 1.2 with session inspection and X.509 validation (`net.tls`); QUIC (`net.quic`) (17.11). Each is a package of its own, compiled only when imported |
 | `http` | Client, server, routing, middleware, HTTP/1.1, HTTP/2 and HTTP/3, WebSocket, server-sent events |
 | `json`, `toml`, `yaml`, `csv`, `xml` | Parsing and writing; `@Derive` support |
@@ -5036,6 +5093,40 @@ On Linux these go through `io_uring` and park only the fiber ([11.1](https://dov
 **Views of bytes.** A `value` whose fields are all fixed-size numbers, arrays of them, or other such values has a canonical little-endian layout ([29.3](https://dovy.cc/spec/29-distributed-execution.md#293-what-may-cross-machines)). For exactly those types, `bytes.view<T>(at = offset)` reads a `T` in place and `bytes.viewList<T>(at = offset, count = n)` gives a read-only list over the bytes, without copying; length and alignment are checked once, when the view is made, and `bytes.write(at = offset, value)` writes one back into a mutable buffer. No pointer and no unsafe code is involved, and a type with any other field is rejected at compile time with the field named.
 
 **Status (bytes):** `Bytes` and `ByteBuffer` are in the prelude: `Bytes` from a list, hexadecimal text or a string (`s.bytes()`), with indexing, `slice`, `take`, `drop`, `+`, `indexOf`, `startsWith`, `decodeUtf8`, `hex`, and integers read at an offset in either byte order (`readU16(at, bigEndian = true)` and the 8-, 32- and 64-bit forms), with `readI64s(at, count)` reading many little-endian 64-bit integers at once into a `List<Int>` (one copy by the runtime, `run/bytes_read_i64s.dovy`); `ByteBuffer` appends bytes, text and integers and writes integers in place, and `toBytes()` shares its bytes until either side changes. The `fs` package reads and writes whole files as bytes (`fs.readBytes`, `fs.writeBytes`) and `File` reads and writes them at the cursor or at an offset (`readBytes`, `writeBytes`, `readBytesAt`, `writeBytesAt`); the `net` package's sockets read and write `Bytes`. `File.open(path, direct = true)` and `File.update(path, direct = true)` bypass the page cache (`O_DIRECT` on Linux and FreeBSD, `F_NOCACHE` on macOS), with offsets and counts checked against `fs.DIRECT_ALIGNMENT` (4096) and the transfer done through an aligned buffer of the runtime, so any `Bytes` serves; `file.allocate(offset, length)` reserves space (`posix_fallocate`, `F_PREALLOCATE` on macOS) and grows the file to the end of it; `sync` uses `F_FULLFSYNC` on macOS. The `memory` package has `Budget(limit, name, parent)` with nested children, `reserve` giving a `Lease` that returns its bytes on `close()`, at the end of `use` or when its last reference goes away, `resize`, `buffer(size)` for a zeroed buffer paid for by the budget, and its use, peak and refusals; `Bytes.zeros(n)` makes a buffer. Tested by `run/bytes.dovy` and `run/memory_budget.dovy` in every build and the reference interpreter. `file.readInto(buffer, offset = at)` appends to the caller's `ByteBuffer`, from `at` or from the cursor without one, and returns the count read, so one buffer serves a loop of reads; `memory.stats()` gives the bytes of the allocator's chunks and of the pages given to each size class, counted per page and never per block, so allocating costs nothing more (the reference interpreter has no pool and reports none) (`run/systems_core.dovy`). `fs.walk` is as described below, a lazy iterator of `WalkEntry` whose links are told apart with `lstat`, loops found by device and file number, on macOS, Linux on x86-64 and AArch64 (`run/fs_walk.dovy`); it holds the sorted names of each directory on the current path, so its memory is the depth times the widest directory. `bytes.view<T>(at)` reads a value in place and `bytes.viewList<T>(at, count)` gives a `ViewList` that shares the bytes and reads each element when asked; `buffer.write(at, value)` writes one into a `ByteBuffer`. The canonical layout puts each field, in order, at the next multiple of its alignment (a number's size, a value's largest field's) and rounds the whole up to its alignment, as C does, little-endian; fields are integers of every width, `f32`, `f64`, `Bool` and such values, others rejected at compile time with the field named; offsets are checked against the alignment and the length once, when the view is made (`run/bytes_views.dovy`). `Bytes.allocate(size, hugePages = true)` asks Linux for transparent huge pages under the whole 2 MiB pages of the buffer before it is touched, and is an ordinary buffer elsewhere. `budget.stats()` gives a `BudgetStats` tree (limit, use, peak and refusals, with the children still alive), and `memory.stats().budgets` the trees of the budgets without a parent that have reserved or have children; budgets are listed weakly, so listing keeps none alive; `memory.stats().fiber` gives the calling fiber's share, the bytes the allocator took while it ran (pages for small blocks and whole large blocks, counted where the allocator leaves its fast path, so the paths that allocate and free stay as they were) and its stack (`run/memory_budget.dovy`). Not yet: arenas charged to a budget, budgets as metrics, huge pages on macOS and Windows, which need them at allocation and a privilege, and `Bytes.aligned`, which direct I/O does not need since its transfers go through an aligned buffer of the runtime; slices copy ([25.10](https://dovy.cc/spec/25-semantics.md#2510-conformance-suite)).
+
+**The standard streams.** `fs.stdin()`, `fs.stdout()` and `fs.stderr()` are the program's standard input, output and error as files, the same on every system (a program does not open `/dev/stdin`, which only Unix has). They carry bytes as they are, with no translation of line endings, so a program can speak a framed protocol over them, as a language server does:
+
+```kotlin dovy
+import fs
+
+fun main() {
+    let input = fs.stdin()
+    let out = fs.stdout()
+    var length = 0
+    while true {
+        let line = (input.readLine().ok() ?? "") ?? ""
+        if line == "" {
+            break
+        }
+        if line.startsWith("Content-Length:") {
+            length = line.drop(15).trim().toInt() ?? 0
+        }
+    }
+    var body = ""
+    while body.byteCount < length {
+        let more = input.read(length - body.byteCount).ok() ?? ""
+        if more == "" {
+            break
+        }
+        body = body + more
+    }
+    out.write("Content-Length: ${body.byteCount}\r\n\r\n$body").ok()
+}
+```
+
+On the standard input `read(max)` and `readBytes(max)` give what has arrived, at most `max` bytes, without waiting for more, and nothing at the end of the input; text is never cut inside a character. `readLine`, `readAll`, `lines()` and `chunks()` work as on any file. A file keeps what its `readLine` read ahead and gives it to its next `read` or `readBytes`, so a program reads its input through one file, or through the prelude's `readLine()`, not through several. What is written to `fs.stdout()` appears at once, after everything `print` wrote. Closing one of the three files, by `use`, `finish()` or the end of its owner, leaves the stream open.
+
+**Status (standard streams):** compiled, on Unix and Windows (the runtime maps the files to the process's standard handles), and in the reference interpreter. Tested by `run/fs_stdin.dovy`; the language server of the compiler written in Dovy reads its messages through `fs.stdin()`.
 
 **Walking a tree.** `fs.walk(root, maxDepth = null, followLinks = false, sameDevice = false)` is a lazy `Seq` over everything under `root`, parents before their contents and names in sorted order, so two runs give the same sequence. Each element is `Entry(path, kind, depth)` or `Failed(path, error)`: a directory that cannot be read, or an entry that vanished, is reported in place and the walk goes on. Symbolic links are reported and not followed; with `followLinks = true` a directory already on the current path, known by its device and file number, is reported as `Failed` with `LinkLoop` instead of being entered again. `skip = { entry -> ... }` prunes a directory before it is read. Memory is proportional to the depth, not to the size of the tree.
 

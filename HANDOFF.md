@@ -110,9 +110,19 @@ that compares their dumps.
    Left: DWARF and compact unwind for the Arm64 generator; Arm64 Linux
    (ELF writer for a64); per-part cache keys for native objects; the bench
    gates' timings on dovyc builds on the reference machine; Windows outside
-   a VS prompt; LLVM through its C API; profiles and `--explain` in `dovyc build`.
-   The Dovy checker lacks `T.construct` on a type parameter
-   (`run/reflection_construct` fails in dovyc builds: lane 2).
+   a VS prompt; LLVM through its C API; profiles and `--explain` in `dovyc build`; C libraries (`[lib] type = "c"`).
+   Python extension modules (`[lib] type = "python"`) are built on macOS and Linux
+   (`compiler/src/driver/pyext.dovy`, test `selfhost_python`: same C code,
+   the module imported from Python answers the same; checked on macOS only,
+   and a dev build on x86-64 Linux, whose native objects may not be
+   position-independent, is untested); not on Windows (MSVC) or cross; an
+   extension module is not relinked from the build cache's record.
+   Runtime bug seen there: an extension module, from either compiler,
+   segfaults in `dovy_runtime::fiber::park_locked` (a worker thread) in
+   about one Python run in ten on macOS; the test runs Python again then.
+   `T.construct` on a type parameter works in dovyc builds again
+   (`run/reflection_construct`, dev and release, 2026-12-15): the static-call
+   skip of 5.2 had taken `T.construct` for a static call in both checkers.
 2. **Type checking** (`compiler/src/check`, plus the language additions).
    The checker is ported; `selfhost` compares `bodies`, `evaluated` and
    problems. The language additions done on 2026-12-14 include labelled loops,
@@ -140,10 +150,18 @@ that compares their dumps.
    Then conditional compilation `@When` (12.7, `run/conditional_compilation`;
    `crates/dovy_hir/src/when.rs`, `compiler/src/hir/when.dovy`: excluded
    declarations are blanked before the first pass).
-   In progress: any trait implemented for a built-in type in an `extend`
-   block (`extend Int : Describe`, 4.7), same thread, since 2026-12-15 10:05Z.
-   Left, in that order: traits with fields (5.3),
-   `show()` naming the dynamic class (MIR/runtime), wrapping `mut fun`s (13).
+   Then any trait implemented for a built-in type (`extend Int : Describe`,
+   4.7, `run/builtin_traits`: `Hir::builtin_impls`, resolved in MIR
+   `resolve`; Dovy `Program.builtinImpls`, `lower/program.dovy resolve`).
+   Then `show()` naming the instance's class (5.6, `run/dynamic_show`:
+   `inherit::open_shows` after `derive::shows`, Dovy `openShows`).
+   Then wrapping `mut fun`s of values (13.6, `run/wrapping_methods`: the
+   wrapper copies `self`, the lambda calls the body on the copy, written
+   back after the wrap).
+   Then `static const` and `static lazy let` in a trait (5.2,
+   `run/trait_constants`: `Cx::trait_statics`, Dovy `traitStatics`).
+   Left: traits with fields (5.3, other session), `static get` (claimed by
+   the lane 2 agent session on 2026-12-15) and nested types in a trait (5.2).
    Each addition: both checkers (Rust `crates/dovy_hir/src/check.rs`, Dovy
    `compiler/src/check/`), `dovy bodies|evaluated F` equal to `dovyc bodies|evaluated
    crates/dovy_hir/src F`, a `tests/conformance/run/` program agreeing in `run`,
@@ -156,7 +174,7 @@ that compares their dumps.
    `selfhost_fmt`). `dovyc lsp` is done (`compiler/src/lsp*.dovy`, test
    `selfhost_lsp`: both servers over the sessions of `tests/lsp.rs`, same
    answers; known differences are listed in the test with their reason).
-   It reads its input through `/dev/stdin`, so not on Windows yet. `dovyc test` is done (`compiler/src/test.dovy`, test
+   It reads its input through `fs.stdin()`. `dovyc test` is done (`compiler/src/test.dovy`, test
    `selfhost_test`): the generated runner, filters, tags, `--fail-fast`,
    `--jobs`, `--race`, `--schedule`, `--coverage`, JUnit and TeamCity
    reports, the same as `dovy test` on a project made for it and on
@@ -196,11 +214,15 @@ that compares their dumps.
    (`compiler/src/driver/pyenv.dovy`, test `selfhost_python`: same lock,
    `target/python`, unpacked interpreter, generated `python` package and
    messages as `dovy unit`; `dovyc build` links the interpreter and a
-   release ships `lib/python` and `lib/cpython`). Differences: downloads go
-   through `curl` and archives through `tar`; dovyc has no
-   `fetch --target` (a `build --target` makes that target's
-   environment); the Dovy checker does
-   not bind untyped `import py "m"` modules yet (use `python.module`).
+   release ships `lib/python` and `lib/cpython`). Downloads go through
+   std's `http.Client` (`download.dovy`: redirects, 4 GiB, reqwest's
+   status message; test in `selfhost_cbuild`, skipped offline); archives
+   are still unpacked by `tar`, since std has no tar reader and `fs`
+   cannot make symbolic links or set a file's mode (interpreter archives
+   need both). `dovyc fetch [--target T]... [--offline]` is done
+   (`fetchProject` in update.dovy; `selfhost_python`), and `--offline`
+   may come before the command as with `dovy`. Claimed 12-15 by the cloud thread "Port MIR and ownership (Fable)": symbolic links and file modes in std `fs`, then a tar reader, so that dovyc unpacks archives without `tar`. Untyped `import py "m"` modules are bound as in Rust
+   (`python.__module`, or the stub's typed binding).
    Both share one `Foreign` with `parseForeign`/`writeForeign` (lock.dovy)
    and `fetchArchive`/`unpackArchive` (pyenv.dovy); each reads the lock
    file again before writing, so neither drops the other's entries.
@@ -239,7 +261,32 @@ that compares their dumps.
    so `--format teamcity` fills an IDE's tree live and the tests' standard
    error shows at once, as with `dovy test`. A `Process` handle with pipes
    is still not in the standard library.
-   Left for Phase 3 step 5: `dovyc lsp` on Windows.
+   The standard streams are files in the standard library: `fs.stdin()`,
+   `fs.stdout()`, `fs.stderr()` (spec 17.10, test `run/fs_stdin.dovy`;
+   `File.read` and `readBytes` now give what `readLine` read ahead first).
+   `dovyc lsp` uses it, and `selfhost_lsp` no longer skips Windows: the
+   Windows build of the test program passes under wine, but `selfhost_lsp`
+   itself has not run on Windows yet, so watch that job on main.
+   `dovy test --release`, `--changed` and `--doc` exist in both compilers
+   (they were refused by both): `--release` builds the runner with the
+   release backend in `target/test/release`; `--changed`
+   (`crates/dovy_cli/src/changed.rs`, `compiler/src/driver/changed.dovy`)
+   asks Git for the uncommitted changes and keeps the tests whose package
+   reaches a changed file through imports; documentation examples
+   (` ```dovy ` in `///`, spec 18.6; `docexamples.rs`,
+   `driver/docexamples.dovy`) are tests named `doc: NAME`, in a generated
+   file with its source's path and lines. `selfhost_test` compares all
+   three. Also fixed: release traces named generated files of a project
+   as the first file (`dwarf.rs`, `dwarf.dovy`), and `dovyc build
+   --release` did not set the release profile for `@When`.
+   An import that only a file's examples use is not reported as unused
+   by builds and tests (the language servers still report it).
+   Seen, not fixed (type checker): `import time.{Duration}` is an error in
+   `dovy` ("package `std.time` has no `Duration`") but only an unused
+   import warning in `dovyc`.
+   Phase 3 step 5 is at 100%. Ideas beyond it: `dovyc test --target`,
+   `dovyc build` through the query session, `import c` for a Windows target
+   from another system (`long` is read with the host's width).
 4. **CI and Windows** (this file's author). Done: CI is split. Pushes to lane
    branches run only linux-x64; main and manual runs run all 12 jobs. A manual run
    can take a `probe` input that runs one command on one runner (see

@@ -197,6 +197,11 @@ pub(crate) struct Cx {
     /// Each nested type's outer type, and whether it is `pub` (seen where
     /// the outer type is) rather than private to the outer type.
     pub nested_in: HashMap<AdtId, (AdtId, bool)>,
+    /// The `static const`s and `static lazy let`s of a trait (chapter
+    /// 5.2), by the trait and the short name: the getter, and whether it
+    /// is seen outside the trait (read as `Trait.NAME`) rather than
+    /// private to the trait's own members.
+    pub trait_statics: HashMap<(TraitId, String), (FuncId, bool)>,
     /// Bounds written on type parameters, resolved once every trait and
     /// type is known: the parameter, its file, the `BOUND` node and the
     /// type parameters in scope there.
@@ -273,6 +278,9 @@ pub(crate) struct Cx {
     /// `extend f64 : Mul<V, V>` (4.9): the receiver, the trait, the method,
     /// and the block's type parameters.
     pub primitive_impls: Vec<(Ty, crate::TraitRef, FuncId, Vec<ParamId>)>,
+    /// The methods of `extend` blocks of built-in types that implement a
+    /// member of one of their traits, by file and range.
+    pub builtin_written: std::collections::HashSet<(usize, TextRange)>,
     /// Their blocks, read once the traits' members are known.
     pub builtin_extends: Vec<(usize, SyntaxNode, Ty, Vec<ParamId>)>,
     /// Annotations whose `apply` wraps a function or registers it (13.6).
@@ -1561,9 +1569,11 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         reflect: Default::default(),
         trait_extends: Vec::new(),
         primitive_impls: Vec::new(),
+        builtin_written: Default::default(),
         builtin_extends: Vec::new(),
         aliases: Vec::new(),
         nested: HashMap::new(),
+        trait_statics: HashMap::new(),
         nested_in: HashMap::new(),
         inherited,
         applies: Vec::new(),
@@ -1954,6 +1964,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     crate::derive::defaults(&mut cx, &shown);
     crate::derive::builders(&mut cx);
     crate::derive::shows(&mut cx, &shown);
+    crate::inherit::open_shows(&mut cx, &adts);
     crate::derive::enum_members(&mut cx, &shown);
     // Only a program that writes `dyn` somewhere reaches methods by name.
     if files.iter().any(|p| p.syntax().descendants().any(|n| n.kind() == DYN_TYPE)) {
@@ -2772,7 +2783,7 @@ fn extend_builtin(cx: &mut Cx, file: usize, decl: &SyntaxNode, recv: Ty, own: Ve
     let shown = cx.show(recv);
     let methods: Vec<SyntaxNode> =
         child(decl, BODY).map(|b| b.children().filter(|m| m.kind() == FUN_DECL).collect()).unwrap_or_default();
-    let mut reported = false;
+    let mut traits = false;
     for parent in parents.children().filter(|n| n.kind() == PARENT) {
         let Some(tnode) = parent.children().find(|n| is_type_node(n.kind())) else { continue };
         let Some(tr) = cx.resolve_trait_ref(file, &tnode, None) else { continue };
@@ -2782,8 +2793,8 @@ fn extend_builtin(cx: &mut Cx, file: usize, decl: &SyntaxNode, recv: Ty, own: Ve
             && OPERATOR_METHODS.contains(&def.members[0].name.as_str())
             && cx.prelude_item(&tname) == Some(Item::Trait(tr.trait_));
         if !operator {
-            cx.not_yet(file, tnode.text_range(), &format!("`{tname}` implemented for a built-in type"));
-            reported = true;
+            builtin_trait(cx, file, &tnode, recv, &own, tr, &methods);
+            traits = true;
             continue;
         }
         let mname = def.members[0].name.clone();
@@ -2803,13 +2814,128 @@ fn extend_builtin(cx: &mut Cx, file: usize, decl: &SyntaxNode, recv: Ty, own: Ve
         }
         cx.scope = own.clone();
     }
-    for m in methods.iter().filter(|_| !reported) {
-        let used = name_of(m).is_some_and(|(n, _)| OPERATOR_METHODS.contains(&n.as_str()));
+    for m in &methods {
+        let used = name_of(m).is_some_and(|(n, _)| {
+            OPERATOR_METHODS.contains(&n.as_str()) || (traits && cx.builtin_written.contains(&(file, m.text_range())))
+        });
         if !used {
-            cx.not_yet(file, m.text_range(), "a method beside the operator in an `extend` block of a built-in type");
+            // A method of no trait: an extension of the type, as in a
+            // block without traits.
+            let Some((name, range)) = name_of(m) else { continue };
+            let kind = FuncKind::Extension { recv, getter: false };
+            if let Some(id) = fun_signature(cx, file, m, format!("{shown}.{name}"), kind, None, false) {
+                annotations::note(cx, file, m, Annotated::Func(id), Target::Function);
+                add_extension(cx, file, m, name, range, id);
+            }
+            cx.scope = own.clone();
         }
     }
     cx.scope = outer;
+}
+
+/// `extend Int : Describe { fun describe(): String = ... }`: a trait of
+/// any kind for a built-in type (4.7). Each member the block writes is a
+/// function of the type, reached through the trait (a call on an `Int`, a
+/// `T: Describe` bound, an `any Describe`), and the trait's defaults fill
+/// the rest.
+fn builtin_trait(
+    cx: &mut Cx,
+    file: usize,
+    tnode: &SyntaxNode,
+    recv: Ty,
+    own: &[ParamId],
+    tr: crate::TraitRef,
+    methods: &[SyntaxNode],
+) {
+    let shown = cx.show(recv);
+    let tname = cx.hir.traits[tr.trait_.0 as usize].name.clone();
+    // The block's methods named by the trait belong to it, even when it
+    // cannot be implemented here.
+    for m in methods {
+        if name_of(m).is_some_and(|(n, _)| cx.hir.traits[tr.trait_.0 as usize].members.iter().any(|x| x.name == n)) {
+            cx.builtin_written.insert((file, m.text_range()));
+        }
+    }
+    if !own.is_empty() {
+        cx.not_yet(
+            file,
+            tnode.text_range(),
+            &format!("`{tname}` implemented for a built-in type with type parameters"),
+        );
+        return;
+    }
+    if language_trait(cx, tr.trait_) {
+        cx.error(
+            file,
+            tnode.text_range(),
+            format!("`{tname}` of a built-in type comes with the language"),
+            Some("wrap the value in a `value` type to give it another".into()),
+        );
+        return;
+    }
+    if cx.hir.builtin_impl(recv, tr.trait_).is_some() {
+        cx.error(file, tnode.text_range(), format!("`{shown}` implements `{tname}` already"), None);
+        return;
+    }
+    let members: Vec<(String, FuncId, bool, bool, bool)> = cx.hir.traits[tr.trait_.0 as usize]
+        .members
+        .iter()
+        .map(|m| (m.name.clone(), m.func, m.required, m.getter, m.is_static))
+        .collect();
+    let mut funcs = Vec::new();
+    let mut missing = Vec::new();
+    for (mname, mfunc, required, getter, is_static) in members {
+        let written = methods.iter().find(|m| name_of(m).is_some_and(|(n, _)| n == mname));
+        match written {
+            Some(m) if getter || is_static => {
+                let what = if getter { "a property" } else { "a `static fun`" };
+                cx.not_yet(file, m.text_range(), &format!("{what} of a trait implemented for a built-in type"));
+                funcs.push(mfunc);
+            }
+            Some(m) => {
+                let kind = FuncKind::Extension { recv, getter: false };
+                match fun_signature(cx, file, m, format!("{shown}.{mname}"), kind, None, false) {
+                    Some(f) => {
+                        annotations::note(cx, file, m, Annotated::Func(f), Target::Function);
+                        if cx.ret_state[f.0 as usize] == RetState::Infer
+                            && cx.ret_state[mfunc.0 as usize] == RetState::Known
+                        {
+                            let s = cx.hir.impl_subst(recv, &tr, mfunc, f);
+                            let ret = cx.hir.funcs[mfunc.0 as usize].ret;
+                            cx.hir.funcs[f.0 as usize].ret = cx.hir.subst(ret, &s);
+                            cx.ret_state[f.0 as usize] = RetState::Known;
+                        }
+                        funcs.push(f);
+                    }
+                    None => funcs.push(mfunc),
+                }
+                cx.scope = own.to_vec();
+            }
+            None if required => {
+                missing.push(mname);
+                funcs.push(mfunc);
+            }
+            None => funcs.push(mfunc),
+        }
+    }
+    if !missing.is_empty() {
+        let list = missing.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join(", ");
+        let s = if missing.len() == 1 { "" } else { "s" };
+        cx.error(
+            file,
+            tnode.text_range(),
+            format!("`{shown}` does not implement the member{s} {list} that `{tname}` requires"),
+            None,
+        );
+    }
+    cx.hir.builtin_impls.push((recv, Impl { trait_ref: tr, funcs }));
+}
+
+/// `Show`, `Hash`, `Eq` and `Ord`, which the language gives the built-in
+/// types that have them.
+fn language_trait(cx: &Cx, trait_: crate::TraitId) -> bool {
+    let name = &cx.hir.traits[trait_.0 as usize].name;
+    ["Show", "Hash", "Eq", "Ord"].contains(&name.as_str()) && cx.prelude_item(name) == Some(Item::Trait(trait_))
 }
 
 /// `extend Type : Trait { ... }` on a declared type: its methods become
@@ -3731,6 +3857,50 @@ fn static_value(cx: &mut Cx, adt: AdtId, file: usize, m: &SyntaxNode, adt_name: 
     getter
 }
 
+/// A `static const` or `static lazy let` of a trait: a value of its own,
+/// named `Trait.NAME`, whose type cannot name the trait's parameters or
+/// `Self`, since it is the same for every type implementing the trait.
+fn trait_static(cx: &mut Cx, file: usize, m: &SyntaxNode, tname: &str, lazy: bool) -> FuncId {
+    let (name, range) = name_of(m).expect("checked by the caller");
+    let scope = std::mem::take(&mut cx.scope);
+    let (ret, state) = match written_type(m) {
+        Some(t) => (cx.resolve_type(file, &t, None), RetState::Known),
+        None => {
+            if matches!(vis_of(m), Vis::Pub | Vis::PubRead) {
+                let how = if lazy { "static lazy let" } else { "static const" };
+                cx.error(
+                    file,
+                    range,
+                    format!("`{name}` is `pub`, so it spells out its type"),
+                    Some(format!("write it: `pub {how} {name}: Type = ...`")),
+                );
+            }
+            (Ty::Error, RetState::Infer)
+        }
+    };
+    cx.scope = scope;
+    let span = Span { file, range };
+    let def = |name: String| FuncDef {
+        name,
+        kind: FuncKind::Free,
+        params: Vec::new(),
+        ret,
+        body: None,
+        span,
+        generics: Vec::new(),
+    };
+    let full = format!("{tname}.{name}");
+    if !lazy {
+        let id = cx.add_func(def(full), Source::Const { file, node: m.clone() }, state);
+        annotations::note(cx, file, m, Annotated::Func(id), Target::Constant);
+        return id;
+    }
+    let init = cx.add_func(def(format!("{full}.init")), Source::Lazy { file, node: m.clone() }, state);
+    let getter = cx.add_func(def(full), Source::LazyGetter { file, node: m.clone(), init }, state);
+    cx.hir.lazy_lets.insert(getter, init);
+    getter
+}
+
 /// The modifiers of a `get`: `override` and `static`. Whether it is
 /// static, or none when a modifier is not compiled.
 fn getter_modifiers(
@@ -3920,6 +4090,37 @@ fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
                         cx.error(file, mrange, "a static function has no `self` to change; remove `mut`", None);
                     }
                     members.push(TraitMember { name: mname, func, required, getter, mutates, is_static });
+                }
+                // `static const NAME = ...` and `static lazy let name = ...`
+                // (5.2): one value for the trait, whatever implements it.
+                CONST_DECL | BODY_FIELD if modifiers(&m).iter().any(|t| t.kind() == STATIC_KW) => {
+                    let Some((sname, srange)) = name_of(&m) else { continue };
+                    let lazy = m.kind() == BODY_FIELD;
+                    let mods = modifiers(&m);
+                    if lazy && (!mods.iter().any(|t| t.kind() == LAZY_KW) || token(&m, LET_KW).is_none()) {
+                        cx.error(
+                            file,
+                            srange,
+                            "a trait has no `static` variables: its state is computed once with `static lazy let`",
+                            None,
+                        );
+                        continue;
+                    }
+                    if let Some(t) = mods.iter().find(|t| !matches!(t.kind(), STATIC_KW | LAZY_KW)) {
+                        cx.not_yet(file, t.text_range(), &format!("`{}` on a static value of a trait", t.text()));
+                        continue;
+                    }
+                    if lazy && initializer(&m).is_none() {
+                        cx.error(file, srange, format!("`static lazy let {sname}` needs its value"), None);
+                        continue;
+                    }
+                    if members.iter().any(|x| x.name == sname) || cx.trait_statics.contains_key(&(id, sname.clone())) {
+                        cx.error(file, srange, format!("`{sname}` is declared twice in `{tname}`"), None);
+                        continue;
+                    }
+                    let f = trait_static(cx, file, &m, &tname, lazy);
+                    let public = vis_of(&m) != Vis::Private;
+                    cx.trait_statics.insert((id, sname), (f, public));
                 }
                 BODY_FIELD | INIT_BLOCK => cx.not_yet(file, m.text_range(), "a trait with fields"),
                 ERROR => {}

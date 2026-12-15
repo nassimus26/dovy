@@ -1009,7 +1009,7 @@ fun fileIndex(program: Program, path: String): Int {
         }
         k += 1
     }
-    return 0
+    return -1
 }
 
 // A section of debug information, with its relocations, or null.
@@ -1068,8 +1068,15 @@ pub fun readDebugInfo(program: Program, obj: ObjFile): Result<DebugInfo, String>
                     let name = d.string(u, f.path) ?? ""
                     let dirAttr = lp.directory(f.dir)
                     let dir = if dirAttr != null then (d.string(u, dirAttr) ?? "") else ""
-                    let path = if name.startsWith("/") or name.startsWith("<") or dir == "" then name else "$dir/$name"
-                    files.add(fileIndex(program, path))
+                    // A generated file of a project has a path of its own
+                    // (`<test runner>` in the project's directory); the
+                    // prelude and other generated code have a name only.
+                    let whole = if name.startsWith("/") or dir == "" then name else "$dir/$name"
+                    var index = fileIndex(program, whole)
+                    if index < 0 {
+                        index = fileIndex(program, name)
+                    }
+                    files.add(if index < 0 then 0 else index)
                 }
                 k += 1
             }

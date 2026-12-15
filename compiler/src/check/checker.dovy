@@ -120,12 +120,20 @@ pub class Checker(pub cx: Collected) {
 
     // Ready the state every body shares.
     pub fun start() {
+        // The functions of traits implemented for built-in types are
+        // reached through their trait, not as extensions.
+        var implementing: Set<Int> = Set()
+        for b in program.builtinImpls {
+            for f in b.imp.funcs {
+                implementing.add(f)
+            }
+        }
         var i = 0
         while i < program.funcs.count {
             checked.add(NOT_STARTED)
             retState.add(if program.funcs[i].known then RET_KNOWN else RET_INFER)
             let f = program.funcs[i]
-            if f.kind == FuncKind.Extension or f.kind == FuncKind.Getter {
+            if (f.kind == FuncKind.Extension or f.kind == FuncKind.Getter) and not implementing.contains(i) {
                 let src = cx.source(i)
                 if src.kind == SOURCE_FUN {
                     let vis = visOf(src.tree, src.node)
@@ -2459,6 +2467,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if e.kind == E_CALL and e.a >= 0 {
             let fd = program.funcs[e.a]
+            if fd.kind == FuncKind.Free and ck.cx.isTraitStatic(e.a) {
+                whyHelp = "for state that changes, keep a `shared class` or an `Atomic` in a `static lazy let`"
+                return "a `static const` or `static lazy let` of a trait is computed once and cannot be assigned"
+            }
             if fd.owner >= 0 and (fd.kind == FuncKind.Method or fd.kind == FuncKind.Static) {
                 let pieces = fd.name.split(".")
                 let m = ck.cx.member(fd.owner, pieces[pieces.count - 1])
@@ -3126,7 +3138,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     }
                 }
             }
-            return null
+            let f = ck.cx.traitStatic(selfTrait, name, true)
+            return if f >= 0 then MemberRef(MEMBER_STATIC_GETTER, f) else null
         }
         if selfAdt < 0 {
             return null
@@ -3203,6 +3216,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     return variantValue(adt, mv.id, start, end, expect)
                 }
             }
+        }
+        let py = self.pythonModule(name, start, end)
+        if py >= 0 {
+            return py
         }
         if name == "Unit" and ck.cx.lookup(file, name) == null {
             let e = alloc(E_LIT, UNIT, start, end)
@@ -5999,6 +6016,20 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     // `base` names an imported package, as in `pg.connect()`: a local, a
     // member or a declaration of that name wins. -1 otherwise.
+    // `Trait` as the base of `Trait.NAME`: a name of a trait that no
+    // local or member hides, or -1.
+    internal fun traitBase(base: Int): Int {
+        if tree.kinds[base] != Kind.PATH_EXPR {
+            return -1
+        }
+        let name = tree.textOf(base)
+        if lookupLocal(name) >= 0 or member(name) != null {
+            return -1
+        }
+        let found = ck.cx.lookup(file, name) ?? return -1
+        return if found.kind == ITEM_TRAIT then found.id else -1
+    }
+
     internal fun packageBase(base: Int): Int {
         if tree.kinds[base] != Kind.PATH_EXPR {
             return -1
@@ -6657,6 +6688,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             maybeNull(recv, rt, nameAt)
             return errorExpr(start, end)
         }
+        // A member of a trait some built-in type implements.
+        for b in program.builtinImpls {
+            let tr = program.traits[b.imp.traitRef.id]
+            for m in tr.members {
+                if m.name == name and not m.getter and not m.isStatic {
+                    error(nameAt, "`${show(rt)}` does not implement `${tr.name}`, which has `$name`", help = "implement it: `extend ${show(rt)} : ${tr.name} { ... }`")
+                    return errorExpr(start, end)
+                }
+            }
+        }
         return notPorted("the method `$name` of `${show(rt)}`")
     }
 
@@ -6759,6 +6800,26 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if pkg >= 0 {
             let found = qualified(pkg, name, nameAt) ?? return errorExpr(start, end)
             return itemValue(found, name, start, end, expect)
+        }
+        // `Trait.NAME`, a static value of a trait (5.2).
+        let tb = traitBase(base)
+        if tb >= 0 {
+            let f = ck.cx.traitStatic(tb, name, true)
+            if f >= 0 {
+                if not ck.cx.traitStaticPublic(f) and selfTrait != tb {
+                    let tname = program.traits[tb].name
+                    error(nameAt, "`$name` is private to `$tname`", help = "mark it `pub` or `internal` to use it outside `$tname`")
+                }
+                return finishCall(f, -1, [], start, end, expect)
+            }
+            var isMember = false
+            for m in program.traits[tb].members {
+                isMember = isMember or m.name == name
+            }
+            if not isMember {
+                error(nameAt, "`${program.traits[tb].name}` has no static value `$name`")
+                return errorExpr(start, end)
+            }
         }
         let adt = staticBase(base)
         if adt >= 0 {

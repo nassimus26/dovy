@@ -1694,6 +1694,33 @@ impl<'p> Machine<'p> {
                 let std_stream = op == 13
                     && (fd == "1" || fd == "2")
                     && OPEN_FILES.with(|t| !t.borrow().0.contains_key(&(if fd == "1" { 1 } else { 2 })));
+                // The standard input as a file (`fs.stdin()`): what has
+                // arrived, up to the most asked for.
+                if op % 1000 == 12 && fd == "0" {
+                    let max = String::from_utf8_lossy(&b).trim().parse::<usize>().unwrap_or(0).min(16 << 20);
+                    if self.stdin_at >= self.stdin.len() && self.stdin_process {
+                        use std::io::Read;
+                        let mut buf = vec![0; max.max(1)];
+                        let n = std::io::stdin().lock().read(&mut buf).unwrap_or(0);
+                        if n == 0 {
+                            self.stdin_process = false;
+                        }
+                        self.stdin.extend_from_slice(&buf[..n]);
+                    }
+                    let rest = &self.stdin[self.stdin_at..];
+                    let mut n = rest.len().min(max);
+                    if (op / 1000) & 1 == 0 {
+                        // Text is not cut inside a character.
+                        while n < rest.len() && rest[n] & 0xC0 == 0x80 {
+                            n += 1;
+                        }
+                    }
+                    let got = rest[..n].to_vec();
+                    self.stdin_at += n;
+                    self.fs_status = 0;
+                    self.new_str(arg(0)?, &got)?;
+                    return Ok(None);
+                }
                 let (status, text) = if std_stream {
                     if fd == "1" {
                         self.out.stdout.extend_from_slice(&b);
@@ -2721,7 +2748,7 @@ fn run_process(a: &str, b: &[u8]) -> (i64, Vec<u8>) {
         };
         (kind * 10000 + i64::from(e.raw_os_error().unwrap_or(0)), Vec::new())
     };
-    let mut to = |mode: i64, path: &str| -> Result<Stdio, (i64, Vec<u8>)> {
+    let to = |mode: i64, path: &str| -> Result<Stdio, (i64, Vec<u8>)> {
         Ok(match mode {
             0 => Stdio::piped(),
             1 => Stdio::inherit(),

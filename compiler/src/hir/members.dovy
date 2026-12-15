@@ -8,7 +8,7 @@
 // follows crates/dovy_hir/src/derive.rs of the compiler written in Rust.
 
 import syntax.{Tree, Kind, parse}
-import types.{Type, TypeKind, TraitRef, Bind, ERROR, intBits, intSigned}
+import types.{Type, TypeKind, TraitRef, Bind, ERROR, STR, intBits, intSigned}
 
 // The backing type of an enum and the value of each variant, as written
 // in a program: `1`, `"low"`.
@@ -1023,6 +1023,41 @@ extend Collector {
         defaults(all)
         builderMembers()
         shows(all)
+        openShows()
         enumMembers(all)
+    }
+
+    // A class's `show()`, written or generated, when it takes nothing and
+    // gives a `String`, or -1.
+    fun showOf(adt: Int): Int {
+        let m = members[adt]["show"] ?? return -1
+        if m.kind != METHOD {
+            return -1
+        }
+        let def = program.funcs[m.id]
+        return if def.params.count == 0 and def.ret == STR then m.id else -1
+    }
+
+    // The `show()` of a class in a line names its own class (5.6): each
+    // subclass's `show()`, generated or written, replaces its
+    // superclass's, so the generated one of an open class is open.
+    fun openShows() {
+        var id = 0
+        while id < program.adts.count {
+            let def = program.adts[id]
+            let p = if def.parent != null then program.types.adtOf(def.parent ?? ERROR) else -1
+            if def.kind == AdtKind.Class and p >= 0 {
+                let g = showOf(p)
+                let f = showOf(id)
+                if g >= 0 and f >= 0 and f != g and not program.overrides.containsKey(f) {
+                    program.virtuals[g] = true
+                    program.overrides[f] = g
+                    if def.open {
+                        program.virtuals[f] = true
+                    }
+                }
+            }
+            id += 1
+        }
     }
 }

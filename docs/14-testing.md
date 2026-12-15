@@ -219,6 +219,7 @@ test result: ok. 1 passed, 0 failed, 4 filtered out
 | `dovy test --jobs 2` | Runs at most two tests at once |
 | `dovy test --tag slow` / `--skip-tag slow` | Only, or all but, the tests with a tag |
 | `dovy test --changed` | Only the tests affected by uncommitted changes |
+| `dovy test --doc` | Only the examples in documentation comments |
 | `dovy test --release` | Runs the tests against the optimized build |
 | `dovy test --coverage` | Measures line coverage and writes `target/test/lcov.info` |
 | `dovy test --coverage-min 80` | Fails when coverage is below 80% |
@@ -243,6 +244,29 @@ test "VAT on books" {
     assert false
 }
 ```
+
+`--changed` asks Git which files have uncommitted changes, new files included, and runs the tests of the packages that can see them: a test runs when a changed file is in its package, or in a package its package imports, directly or through others. A change to anything else in the project, such as `dovy.toml` or a data file, runs every test; Markdown files and `target/` are left out. It needs the project to be in a Git repository.
+
+## Examples in documentation
+
+A code block marked `dovy` in a `///` comment is a test. `dovy test` compiles and runs it with the others, so the example a reader copies is one that works:
+
+```kotlin dovy preview
+/// The price with tax, in cents.
+///
+/// ```dovy
+/// assert withTax(1000, percent = 20) == 1200
+/// assert withTax(0, percent = 20) == 0
+/// ```
+pub fun withTax(cents: Int, percent: Int): Int = cents + cents * percent / 100
+```
+
+```text
+$ dovy test --doc
+test result: ok. 1 passed, 0 failed, 5 filtered out
+```
+
+The example is named after what it documents (`doc: withTax`, then `doc: withTax #2` for a second one), so `dovy test "doc: withTax"` runs it alone. It is written as the body of a test in the file's package: it uses the package's names and the file's imports, `assert` and `?` work as in any test, and a failure or a compile error names the line of the comment. A block marked `dovy no-run` is compiled but not run, for an example that would call a real service; blocks in other languages, and unmarked ones, are left alone.
 
 ## Coverage
 
