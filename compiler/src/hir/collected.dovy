@@ -1449,6 +1449,38 @@ pub class Collected(c: Collector) {
         return f
     }
 
+    // Makes the function `f` reachable by `name` in the package of `file`,
+    // as a function the compiler wrote there (`__autoShard_f`).
+    pub fun nameGenerated(file: Int, name: String, f: Int) {
+        c.namesOf(file).items[name] = Item(FUNC, f)
+    }
+
+    // Replaces the code of `f` with the function written in `text`, as code
+    // the compiler wrote for `file` at `at` to `end`; false when `text`
+    // holds no function.
+    pub fun rewriteSource(f: Int, file: Int, text: String, at: Int, end: Int): Bool {
+        let written = parse(text)
+        var node = -1
+        for d in written.nodes(0) {
+            if written.kinds[d] == Kind.FUN_DECL {
+                node = d
+                break
+            }
+        }
+        if node < 0 {
+            return false
+        }
+        c.program.generated.add(written)
+        source(0)
+        while sources.count <= f {
+            sources.add(FuncSource(SOURCE_NONE, -1, c.files[0], -1))
+        }
+        sources[f] = FuncSource(SOURCE_GENERATED, file, written, node)
+        wrapAts[f] = at
+        wrapEnds[f] = end
+        return true
+    }
+
     // The package `file` imports under `name`, or -1.
     pub fun alias(file: Int, name: String): Int = c.pkgs.alias(file, name)
 

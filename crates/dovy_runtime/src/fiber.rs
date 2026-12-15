@@ -453,6 +453,26 @@ pub static mut dovy_debug_fibers: DebugFibers = DebugFibers {
 /// The number the next listed fiber gets.
 static mut NEXT_FIBER_ID: u64 = 1;
 
+/// `f.off_cpu`, which carriers read under `LOCK` and the carrier that
+/// switched away from `f` sets without it.
+///
+/// # Safety
+/// `f` must be a live fiber.
+unsafe fn off_cpu(f: *mut Fiber) -> &'static AtomicBool {
+    // SAFETY: guaranteed by the caller; a `bool` in place.
+    unsafe { AtomicBool::from_ptr(&raw mut (*f).off_cpu) }
+}
+
+/// `f.done`, set once under `LOCK` and read without it by a fiber that
+/// awaits `f`.
+///
+/// # Safety
+/// `f` must be a live fiber.
+unsafe fn done(f: *mut Fiber) -> &'static AtomicBool {
+    // SAFETY: guaranteed by the caller; a `bool` in place.
+    unsafe { AtomicBool::from_ptr(&raw mut (*f).done) }
+}
+
 /// Put `f` in the debuggers' list. `LOCK` is held.
 unsafe fn list_fiber(f: *mut Fiber) {
     // SAFETY: `f` is a fresh fiber, and `LOCK` guards the list.
@@ -472,6 +492,13 @@ unsafe fn list_fiber(f: *mut Fiber) {
 /// Take `f` out of the debuggers' list, before it is freed.
 unsafe fn unlist_fiber(f: *mut Fiber) {
     lock();
+    // SAFETY: guaranteed by the caller; `LOCK` is held.
+    unsafe { unlist_locked(f) };
+    unlock();
+}
+
+/// [`unlist_fiber`] with `LOCK` held.
+unsafe fn unlist_locked(f: *mut Fiber) {
     // SAFETY: `f` is listed, and `LOCK` guards the list.
     unsafe {
         let (prev, next) = ((*f).listed_prev, (*f).listed_next);
@@ -484,7 +511,6 @@ unsafe fn unlist_fiber(f: *mut Fiber) {
             (*next).listed_prev = prev;
         }
     }
-    unlock();
 }
 
 /// Where a fiber is parked, as far as cancelling it is concerned.
@@ -1542,7 +1568,7 @@ fn make_ready_here(f: *mut Fiber) {
             && !(*w).pinned
             && !(*(*f).worker).pinned
             && (*f).worker != w
-            && (*f).off_cpu
+            && off_cpu(f).load(Ordering::SeqCst)
             && (!(*f).stack.is_null() || (*f).fresh)
             && (*f).pins == 0
         {
@@ -1654,7 +1680,7 @@ fn steal(w: *mut Worker) -> bool {
             let f = *link;
             // A thread's own fiber runs on its own thread's stack, and a
             // fiber inside a callback from C stays where C called it.
-            if (*f).off_cpu && (!(*f).stack.is_null() || (*f).fresh) && (*f).pins == 0 {
+            if off_cpu(f).load(Ordering::SeqCst) && (!(*f).stack.is_null() || (*f).fresh) && (*f).pins == 0 {
                 *link = (*f).next;
                 (*victim).ready_len -= 1;
                 (*f).next = null_mut();
@@ -1956,8 +1982,8 @@ fn park_locked() {
                 (*w).current = next;
                 if next != me {
                     // `me` may be stolen only once this switch is done.
-                    (*me).off_cpu = false;
-                    (*next).off_cpu = false;
+                    off_cpu(me).store(false, Ordering::SeqCst);
+                    off_cpu(next).store(false, Ordering::SeqCst);
                     (*w).previous = me;
                     if (*next).handed {
                         (*next).handed = false;
@@ -2093,21 +2119,27 @@ fn park() {
 /// What runs on a worker right after a switch: the fiber switched away
 /// from, if it finished, is now off its stack.
 fn after_switch(w: *mut Worker) {
-    // SAFETY: only this worker's thread touches `zombie` and `previous`;
-    // `off_cpu` changes under `LOCK`.
+    // SAFETY: only this worker's thread touches `zombie` and `previous`,
+    // and only the fiber itself, which ran here last, sets `moving`.
     unsafe {
         let p = (*w).previous;
         if !p.is_null() {
             (*w).previous = null_mut();
-            lock();
-            (*p).off_cpu = true;
             let to = (*p).moving;
-            if !to.is_null() {
+            if to.is_null() {
+                // Without `LOCK`, which every switch of every carrier took
+                // for this alone: a carrier that reads it under `LOCK` a
+                // moment too early leaves the fiber where it is, and no
+                // other carrier clears it before it has seen it set.
+                off_cpu(p).store(true, Ordering::SeqCst);
+            } else {
+                lock();
+                off_cpu(p).store(true, Ordering::SeqCst);
                 (*p).moving = null_mut();
                 (*p).worker = to;
                 make_ready(p);
+                unlock();
             }
-            unlock();
         }
         let z = (*w).zombie;
         if !z.is_null() {
@@ -2311,7 +2343,7 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
         // Its candidates stay with it until the fiber that awaits it takes
         // them over, with its result (`adopt`).
         lock();
-        (*f).done = true;
+        done(f).store(true, Ordering::SeqCst);
         let sim = (*(*f).worker).sim;
         if !sim.is_null() {
             (*sim).fibers -= 1;
@@ -2371,9 +2403,18 @@ pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u
 /// the finished one left (chapter 10.12).
 fn wait(f: *mut Fiber, cancellable: bool) {
     let me = current();
+    // SAFETY: `f` came from `dovy_rt_fiber_start` and is not freed yet.
+    unsafe {
+        if done(f).load(Ordering::SeqCst) {
+            // Finished already, which never changes back: no `LOCK`, which
+            // each `await` of a finished task took twice. The fiber wrote
+            // its last to what it leaves before it said so.
+            crate::cycles::adopt(&raw mut (*f).cycles);
+            return;
+        }
+    }
     lock();
-    // SAFETY: `f` came from `dovy_rt_fiber_start` and is not freed yet;
-    // `LOCK` is held.
+    // SAFETY: as above; `LOCK` is held.
     unsafe {
         if !(*f).done {
             (*f).waiter = me;
@@ -2465,8 +2506,8 @@ pub extern "C" fn dovy_rt_fiber_join(f: *mut Fiber) {
             }
             (*f).owner = null_mut();
         }
+        unlist_locked(f);
         unlock();
-        unlist_fiber(f);
         if !(*f).stack.is_null() {
             stack_give((*f).stack);
         }
@@ -2789,6 +2830,15 @@ pub fn drop_task_failure() {
     let me = current();
     if me.is_null() {
         return;
+    }
+    // SAFETY: the running fiber. Only it starts its tasks, and only a
+    // task of its own writes its `task_failure`: with no task left there
+    // is no writer, and no need of `LOCK`, which every fiber took here as
+    // it ended.
+    unsafe {
+        if core::ptr::read_volatile(&raw const (*me).tasks).is_null() && (*me).task_failure.is_null() {
+            return;
+        }
     }
     lock();
     // SAFETY: `LOCK` is held; the running fiber.
@@ -3141,6 +3191,13 @@ unsafe fn acquire_locked(m: *mut Monitor, me: *mut Fiber, depth: usize) {
                 break;
             }
             park_locked();
+            // Woken as the first of the queue: a fiber that came meanwhile
+            // may hold the lock for a moment, which is no reason to go to
+            // the back of the queue and park a second time.
+            if try_take(m, me) || spin_take(m, me) {
+                (*m).depth = depth;
+                return;
+            }
             lock();
         }
         (*m).depth = depth;
