@@ -567,8 +567,12 @@ that compares their dumps.
    `dovy fix [--compiles] [--dry-run]` and `dovy check --json` (fix.rs,
    through `lsp::analyze`), mirrored in `compiler/src/fix.dovy` (dovyc
    has `check --json` only, not plain `check`).
-   Left, in order: `Simd` search in `String`/`Bytes`; the
-   rest of build speed (largest-first jobs, reused command lines). Mk
+   `Simd` search: crates/dovy_runtime/src/search.rs (SSE2/NEON first+last
+   byte filter) behind `__find` and `split`; `Bytes.indexOf/indexOfAny`
+   and `String.indexOfAny` in the prelude (`run/string_search`). Build
+   speed: mixed dev builds compile the LLVM part on a thread beside
+   Cranelift; clang's version is asked once a process.
+   Left: in-place patching of dev binaries (roadmap build-speed row). Mk
    benchmark programs exist on main; the cloud thread runs the comparisons.
 
 7. **Phase 2, services** (cloud thread, 14 Dec). Done: Kafka admin checked
