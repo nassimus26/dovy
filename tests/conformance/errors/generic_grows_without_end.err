@@ -1,0 +1,8 @@
+error: `pong` is called with types that grow without end: `List<Wrap<List<Wrap<...`
+  --> generic_grows_without_end.dovy:12:5
+   |
+12 | fun pong<T>(x: T, n: Int): Int = ping(Wrap(x), n)
+   |     ^^^^
+   |
+help: a generic function is compiled once for each type it is called with, so one that calls itself with a larger type each time has no last copy; give it the growing value as a `dyn` trait value or a class
+error: could not compile `generic_grows_without_end`: 1 error

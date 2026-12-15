@@ -1,0 +1,7 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The result of `main` becomes the exit status, so `main` writes its
+// result type instead of leaving it to be inferred (3.9).
+
+fun main() = 3

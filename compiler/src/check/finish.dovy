@@ -74,7 +74,7 @@ fun mustUse(ck: Checker): List<BodyError> {
                     let byType = adt >= 0 and cx.adtHas(adt, "MustUse")
                     if cx.funcHas(x.a, "MustUse") or byType {
                         let what = if byType then "its result, a `${program.types.show(x.ty, ck.names)}`, is marked `@MustUse`" else "`${program.funcs[x.a].name}` is marked `@MustUse`"
-                        out.add(BodyError(file, x.start, "the result of this call is dropped, but $what", help = "use it, or drop it on purpose with `let _ = ...`"))
+                        out.add(BodyError(file, x.start, "the result of this call is dropped, but $what", end = x.end, help = "use it, or drop it on purpose with `let _ = ...`"))
                     }
                 }
             }

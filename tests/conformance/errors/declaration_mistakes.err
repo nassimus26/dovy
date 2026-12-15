@@ -1,0 +1,111 @@
+error: the fields of a value are not declared `var`
+  --> declaration_mistakes.dovy:12:13
+   |
+12 | value Point(var x: Int)
+   |             ^^^
+   |
+help: they are mutable exactly when the binding holding the value is `var`
+error: an enum keeps its data in its variants
+  --> declaration_mistakes.dovy:17:5
+   |
+17 |     var count: Int = 0
+   |     ^^^^^^^^^^^^^^^^^^
+   |
+help: give the variants fields: `Circle(radius: f64)`
+error: a value declares all its fields in its header
+  --> declaration_mistakes.dovy:21:5
+   |
+21 |     var y: Int = 0
+   |     ^^^^^^^^^^^^^^
+   |
+help: so its layout, `copy` and equality are visible in one place
+error: the field `n` needs an initial value
+  --> declaration_mistakes.dovy:25:9
+   |
+25 |     let n: Int
+   |         ^
+error: a `open` field is not compiled yet
+  --> declaration_mistakes.dovy:26:5
+   |
+26 |     open let k: Int = 1
+   |     ^^^^
+   |
+help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
+error: only methods of a value are declared `mut fun`
+  --> declaration_mistakes.dovy:27:5
+   |
+27 |     mut fun bump() {}
+   |     ^^^
+   |
+help: methods of a class may change its `var` fields freely
+error: the property `size` needs a type: `get size: Type { ... }`
+  --> declaration_mistakes.dovy:28:9
+   |
+28 |     get size { return 1 }
+   |         ^^^^
+error: the property `width` has no body
+  --> declaration_mistakes.dovy:29:9
+   |
+29 |     get width: Int
+   |         ^^^^^
+error: a trait has nothing to override; remove `override`
+  --> declaration_mistakes.dovy:33:5
+   |
+33 |     override fun name(): String = ""
+   |     ^^^^^^^^
+error: `open` in a trait is not compiled yet
+  --> declaration_mistakes.dovy:35:5
+   |
+35 |     open get size: Int
+   |     ^^^^
+   |
+help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
+error: a trait extends a trait, which takes no arguments
+  --> declaration_mistakes.dovy:38:21
+   |
+38 | trait Titled : Named(1) {}
+   |                     ^^^
+error: a `weak` field is a `var` holding a class reference that may be null
+  --> declaration_mistakes.dovy:41:14
+   |
+41 |     weak let parent: Node? = null
+   |              ^^^^^^
+   |
+help: declare it `weak var parent: Type?`, with a class for `Type`
+error: a `weak` field is a `var` holding a class reference that may be null
+  --> declaration_mistakes.dovy:42:14
+   |
+42 |     weak var n: Int = 0
+   |              ^
+   |
+help: declare it `weak var n: Type?`, with a class for `Type`
+error: `name` is a field of the superclass, so here it is only passed on
+  --> declaration_mistakes.dovy:47:11
+   |
+47 | class Dog(var name: String, pub k: Int) : Animal(name)
+   |           ^^^
+   |
+help: remove `var`: the superclass decides whether it can change
+error: `Int` already names a type; give the type parameter another name
+  --> declaration_mistakes.dovy:49:11
+   |
+49 | value Box<Int>(pub v: Int)
+   |           ^^^
+error: `Self` means the enclosing type, and there is none here
+  --> declaration_mistakes.dovy:51:13
+   |
+51 | fun same(): Self = 1
+   |             ^^^^
+error: the parameters of an annotation are plain names, without `var`
+  --> declaration_mistakes.dovy:53:44
+   |
+53 | annotation Marker(pub names: List<String>, var n: Int = 1)
+   |                                            ^^^
+error: an annotation on an annotation declaration is not compiled yet
+  --> declaration_mistakes.dovy:55:1
+   |
+55 | @Marker(["a"])
+   | ^^^^^^^^^^^^^^
+   |
+help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
+error: could not compile `declaration_mistakes`: 18 errors

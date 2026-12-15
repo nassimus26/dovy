@@ -154,8 +154,17 @@ that compares their dumps.
      `libclang-rt-18-dev` in the container).
    - Windows: `driver/msvc.dovy` finds link.exe, MSVC's and the SDK's
      libraries through vswhere and the usual folders when `VCINSTALLDIR` is
-     unset (test in `driver_test.dovy` on a fake tree). Not yet run on
-     Windows: watch a windows job.
+     unset (test in `driver_test.dovy` on a fake tree). Runs on the
+     windows-x64 and windows-arm64 CI runners.
+   - Windows native code (2026-12-15): both native generators write COFF
+     (`codegen/coffout.dovy`) with .pdata/.xdata unwind tables and the
+     Win64 / Arm64 Windows conventions; `selfhost_llvm`'s
+     `the_dovy_compiler_builds_programs_that_run` passes on both Windows
+     runners (probe: workflow_dispatch with `inputs[probe]`). Cached
+     objects end in `.o` (link.exe reads an extensionless path as
+     `.obj`). The runtime's x64 Windows trace walk reads native frames
+     (frame register set first in the prologue) as plain frame records.
+     C structs by value and variadic C calls still go to clang there.
    - LLVM's C API: `codegen/llvmc.dovy` loads libLLVM of clang's major
      version (DOVY_LIBLLVM, else llvm-config's libdir and usual dirs) and
      runs parse, default<O3> (+ loop/SLP vectorization, as clang), and
@@ -166,7 +175,7 @@ that compares their dumps.
      clang still runs for --explain, profiles, --cpu. DOVY_LLVM=clang
      turns it off. Calling a C-function-pointer field `f(x)` now works in
      both compilers.
-   Left: the native generator for Windows; the
+   Left: the
    bench gates' timings on dovyc builds on the reference machine; C
    libraries (`[lib] type = "c"`); a cheaper key for native parts.
    Python extension modules (`[lib] type = "python"`) are built on macOS and Linux
@@ -374,17 +383,36 @@ that compares their dumps.
    what its project does not export (`Packages.relaxed`, 19.2). They
    were only "imported but never used" warnings before. Compared in
    `selfhost_test` (projects `imports` and `imported`).
-   CLAIMED (thread "Port MIR and ownership (Fable)", 15 Dec 18:40Z):
-   the declaration and member mistakes `dovy` reports and `dovyc`
-   accepts or reports otherwise (found with
-   `compiler/tools/missing_diagnostics.py`, which lists the messages of
-   `crates/dovy_hir` whose words are not in `compiler/src`): `var`
-   fields of a value, fields in an enum or a value's body, `mut fun` in
-   a class, `override` in a trait, `weak` fields, a type parameter
+   Declaration and member mistakes `dovy` reported and `dovyc` accepted,
+   or answered with "internal compiler error: this was rejected without
+   a reason", are reported the same now (15 Dec): `var` fields of a
+   value, fields in an enum or a value's body, `mut fun` in a class,
+   `override` and modifiers in a trait, `weak` fields, a type parameter
    named as a type, `Self` outside a type, a superclass field passed
-   with `var`, a property without a type, a number too large, a variant
-   or a static member read on an instance, `main` without a result
-   type, a `show` of another signature, annotations on annotations.
+   with `var`, a property without a type or a body, integer literals
+   past 64 bits, a variant or a static member used on an instance,
+   `main` without a result type, a `show` of another signature, a field
+   whose type depends on itself, annotations on annotation declarations,
+   and the checker's "is not compiled yet" messages (`notYetSaid` in
+   `compiler/src/check/checker.dovy`). Programs:
+   `tests/conformance/errors/declaration_mistakes`, `member_mistakes`,
+   `integer_literals_too_large`, `main_result_unwritten`. How they were
+   found: `compiler/tools/missing_diagnostics.py` lists the messages of
+   `crates/dovy_hir` whose words are not in `compiler/src`; each
+   candidate is then a small program both compilers build. Still
+   `notPorted` (no message of its own) in the Dovy checker: calling a
+   tuple's element, type arguments on a trait member, and the
+   reflection forms listed by `grep notPorted compiler/src/check`.
+   A generic function called with types that grow without end
+   (`fun grow<T>(x: T, n: Int) = ... grow(Wrap(x), n - 1)`) made both
+   compilers run without end; it is an error now (spec 2.13): lowering
+   stops at type arguments nested 64 deep (`MAX_TYPE_DEPTH`, `func_id`
+   of `crates/dovy_mir/src/lower.rs`, `Program.endless`, reported in
+   `check_and_lower`; `funcId` and `Lower.endless` in
+   `compiler/src/lower`). Program
+   `tests/conformance/errors/generic_grows_without_end`. `shareable` of
+   `compiler/src/lower/lists.dovy` took exponential time on deep types:
+   it is a search with one `seen` list now.
    Phase 4 step 5 is at 100%. Ideas beyond it: `dovyc test --target`
    (`dovy` has none either), `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
@@ -618,9 +646,14 @@ that compares their dumps.
    `@AsWritten` opts out, and the `levenshtein` benchmark carries it.
    Fix classes: `FixClass` on the editor's quick fixes (lsp/actions.rs),
    `dovy fix [--compiles] [--dry-run]` and `dovy check --json` (fix.rs,
-   through `lsp::analyze`); not yet in the compiler written in Dovy.
-   Left, in order: `Simd` search in `String`/`Bytes`; the
-   rest of build speed (largest-first jobs, reused command lines). Mk
+   through `lsp::analyze`), mirrored in `compiler/src/fix.dovy` (dovyc
+   has `check --json` only, not plain `check`).
+   `Simd` search: crates/dovy_runtime/src/search.rs (SSE2/NEON first+last
+   byte filter) behind `__find` and `split`; `Bytes.indexOf/indexOfAny`
+   and `String.indexOfAny` in the prelude (`run/string_search`). Build
+   speed: mixed dev builds compile the LLVM part on a thread beside
+   Cranelift; clang's version is asked once a process.
+   Left: in-place patching of dev binaries (roadmap build-speed row). Mk
    benchmark programs exist on main; the cloud thread runs the comparisons.
    Cloud run of 15 Dec afternoon (`bench/results/2026-12-15-languages-linux-x64.*`,
    about 70 minutes; `bench/toolchains/setup.sh /opt` installs every toolchain
@@ -641,9 +674,15 @@ that compares their dumps.
    (graphql-transport-ws and server-sent events). A subscription of a
    class with a `var` field counts as `@ParksLocked`, as do the generated
    members that serve it, because the parking proof sees `seq { }` start a
-   task. Left in Phase 3, in order: GraphQL interfaces and typed clients
-   (step 10); the JSON, runtime and collections benchmark suites and FFT
-   checks (step 2); `mir(instance)` (step 1, deferred by measurement).
+   task. Phase 3 finished on 15 Dec (decision row of that day): GraphQL
+   interfaces (`T.implementations`) and typed clients (`@GraphQLClient`),
+   the runtime and collections suites, `Seq` chains fused into one loop in
+   both compilers. Moved to Phase 7's "Performance in depth" row: the
+   suites' misses (JSON 3.5x, `Set` 1.96x, `List` 1.20x, `ConcurrentMap`
+   16x, its writes dominated by path copying of `PersistentMap` and reads
+   by retain/release per node), `mir(instance)` (lowering now 11 to 23%
+   of a dovyc build; a per-function cache needs the lowering state's ids
+   replayed or remapped), the gate machines and per-merge runs.
 
 ## Deploying dovy.cc
 

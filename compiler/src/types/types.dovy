@@ -298,6 +298,31 @@ pub class TypeTable {
         return out
     }
 
+    // How deep `ty` nests types in types: 0 for `Int`, 1 for
+    // `List<Int>`, 2 for `List<List<Int>>`.
+    pub fun depth(ty: Type): Int {
+        if not ty.isBuilt {
+            return 0
+        }
+        if ty.kind == TypeKind.Nullable {
+            return depth(inners[ty.id])
+        }
+        var most = 0
+        for item in lists[ty.id] {
+            let d = depth(item)
+            if d > most {
+                most = d
+            }
+        }
+        if ty.kind == TypeKind.Fn {
+            let d = depth(inners[ty.id])
+            if d > most {
+                most = d
+            }
+        }
+        return most + 1
+    }
+
     // Whether `ty` mentions a type parameter.
     pub fun hasParams(ty: Type): Bool {
         if ty.kind == TypeKind.Param {

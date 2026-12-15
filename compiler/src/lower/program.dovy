@@ -953,7 +953,7 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
     lap("lower start", t)
     t = __monotonicNanos()
     l.exportAll()
-    while l.nextWork < l.queue.count {
+    while l.nextWork < l.queue.count and l.endless == null {
         let work = l.queue[l.nextWork]
         l.nextWork += 1
         if work.kind == WORK_HIR {
@@ -1027,6 +1027,21 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
             }
         }
     }
+    // Nothing of a program whose instances have no end is kept: what was
+    // lowered calls functions that never were (chapter 2.13).
+    let grown = l.endless
+    if grown != null {
+        let file = l.funcFile(grown.func)
+        let text = if file < texts.count then texts[file] else ""
+        let start = if l.cx.wrapName(grown.func) >= 0 then l.cx.wrapName(grown.func) else l.funcStart(grown.func)
+        let short = lastName(l.hir.funcs[grown.func].name)
+        let end = if start + short.byteCount <= text.byteCount and text.__slice(start, start + short.byteCount) == short then start + short.byteCount else start
+        report.errors.add(Problem(file, start, end, "`$short` is called with types that grow without end: `${grown.ty}`", ENDLESS_HELP))
+        l.program.functions = []
+        l.program.exports = []
+        report.program = l.program
+        return report
+    }
     // Classes named only in debug information get their layouts now.
     while l.pendingClasses.count > 0 {
         let ty = l.pendingClasses.removeLast() ?? break
@@ -1052,6 +1067,9 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
     report.program = l.program
     return report
 }
+
+// The help under a generic function whose instances have no end.
+const ENDLESS_HELP: String = "a generic function is compiled once for each type it is called with, so one that calls itself with a larger type each time has no last copy; give it the growing value as a `dyn` trait value or a class"
 
 // The byte offset of a line and column (both from 1, the column in
 // characters) of `text`.

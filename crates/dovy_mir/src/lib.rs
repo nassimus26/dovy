@@ -181,7 +181,26 @@ pub struct Program {
     pub c_struct_decls: Vec<CStructDecl>,
     /// The number of cells of writable static memory ([`Const::Global`]).
     pub globals: u32,
+    /// Set when the program cannot be lowered: a generic function is
+    /// called with types that grow without end. The program is then
+    /// empty, and the build reports this.
+    pub endless: Option<Endless>,
 }
+
+/// A generic function whose instances have no end (chapter 2.13): its
+/// name, where it is declared, and the start of the type that grew past
+/// [`MAX_TYPE_DEPTH`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Endless {
+    pub name: String,
+    pub loc: Loc,
+    pub ty: String,
+}
+
+/// How deep the type arguments of a generic function's instance may nest
+/// types in types. A program reaches this only when a function calls
+/// itself with a larger type each time.
+pub const MAX_TYPE_DEPTH: u32 = 64;
 
 /// A function C calls by its symbol, and how a narrow integer result is
 /// extended: `Some(true)` as signed.
@@ -248,6 +267,7 @@ impl Program {
         Program {
             files: Vec::new(),
             functions: Vec::new(),
+            endless: None,
             exports: Vec::new(),
             prototypes: Vec::new(),
             c_struct_decls: Vec::new(),
