@@ -141,6 +141,9 @@ extend Collector {
             return pathType(file, tree, node, selfAdt)
         }
         if kind == Kind.SELF_TYPE {
+            if selfAdt < 0 and scoped("Self") < 0 {
+                problem(file, tree, node, "`Self` means the enclosing type, and there is none here")
+            }
             return selfType(selfAdt)
         }
         if kind == Kind.DYN_TYPE {
@@ -350,6 +353,9 @@ extend Collector {
             return plain(file, tree, node, given, paramType(p))
         }
         if name == "Self" {
+            if selfAdt < 0 {
+                problem(file, tree, node, "`Self` means the enclosing type, and there is none here")
+            }
             return plain(file, tree, node, given, selfType(selfAdt))
         }
         let simple = primitive(name)
