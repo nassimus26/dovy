@@ -236,11 +236,16 @@ internal class Server(internal std: String, internal prelude: String) {
     internal var loose: Map<String, String> = [:]
     internal var looseDirty: Map<String, Bool> = [:]
     internal var shutDown: Bool = false
+    // Nothing is sent: the server checks for `dovy fix` and `--json`.
+    internal var quiet: Bool = false
     internal var initialized: Bool = false
     // The editor watches files for the server.
     internal var watch: Bool = false
 
     internal fun send(message: JsonValue) {
+        if quiet {
+            return
+        }
         let body = message.show()
         // `print` ends the body with a line break, which the length
         // counts: JSON allows it after the value.

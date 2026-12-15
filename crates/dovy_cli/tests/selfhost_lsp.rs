@@ -845,3 +845,34 @@ fn migrated_code_shows_its_original() {
     c.request("hover in migrated code", "textDocument/hover", at(7, 11));
     c.finish();
 }
+
+/// `dovy fix` and `dovy check --json` (18.2) of the compiler written in
+/// Dovy give what this one gives: the same problems, fixes, classes and
+/// causes, the same fixes applied and listed, the same file after.
+#[test]
+fn fix_and_check_json_as_the_rust_compiler_gives_them() {
+    const PROGRAM: &str = "import time.Instant\n\n@MustUse\nfun next(n: Int): Int = n + 1\n\nfun total(xs: List<Int>): Int {\n    var sum = 0\n    let unused = 3\n    for x in xs {\n        sum += x\n    }\n    next(sum)\n    return sum\n}\n\nfun main() {\n    let counts = [1, 2, 3]\n    print(totl(counts))\n    print(totl([4]))\n}\n";
+    let run = |rust: bool, dir: &Path, args: &[&str]| {
+        let mut command = if rust { Command::new(env!("CARGO_BIN_EXE_dovy")) } else { Command::new(dovyc()) };
+        command.env("DOVY_STD", root().join("std")).env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"));
+        command.current_dir(dir).args(args).output().expect("runs the compiler")
+    };
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    for d in &dirs {
+        std::fs::write(d.path().join("main.dovy"), PROGRAM).unwrap();
+    }
+    let json = |rust: bool| {
+        let out = run(rust, dirs[0].path(), &["check", "--json", "main.dovy"]);
+        assert_eq!(out.status.code(), Some(1));
+        serde_json::from_slice::<Value>(&out.stdout).expect("JSON")
+    };
+    assert_eq!(json(false), json(true));
+    for args in [&["fix", "--dry-run", "main.dovy"][..], &["fix", "main.dovy"], &["fix", "--compiles", "main.dovy"]] {
+        let rust = run(true, dirs[0].path(), args);
+        let dovy = run(false, dirs[1].path(), args);
+        assert_eq!(String::from_utf8_lossy(&dovy.stdout), String::from_utf8_lossy(&rust.stdout), "{args:?}");
+        assert_eq!(String::from_utf8_lossy(&dovy.stderr), String::from_utf8_lossy(&rust.stderr), "{args:?}");
+        let text = |d: &tempfile::TempDir| std::fs::read_to_string(d.path().join("main.dovy")).unwrap();
+        assert_eq!(text(&dirs[1]), text(&dirs[0]), "{args:?}");
+    }
+}

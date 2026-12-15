@@ -565,7 +565,8 @@ that compares their dumps.
    `@AsWritten` opts out, and the `levenshtein` benchmark carries it.
    Fix classes: `FixClass` on the editor's quick fixes (lsp/actions.rs),
    `dovy fix [--compiles] [--dry-run]` and `dovy check --json` (fix.rs,
-   through `lsp::analyze`); not yet in the compiler written in Dovy.
+   through `lsp::analyze`), mirrored in `compiler/src/fix.dovy` (dovyc
+   has `check --json` only, not plain `check`).
    Left, in order: `Simd` search in `String`/`Bytes`; the
    rest of build speed (largest-first jobs, reused command lines). Mk
    benchmark programs exist on main; the cloud thread runs the comparisons.
