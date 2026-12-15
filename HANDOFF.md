@@ -448,8 +448,10 @@ that compares their dumps.
    `selfhost_unit`. `dovyc targets` says what each target's toolchain
    needs and nothing about carried runtimes (it is given the runtime's
    directory). Still only in `dovy`: `doc`, `add`, `remove`, `outdated`,
-   `vendor`, `sbom`, `publish` and the rest of chapter 18. Idea beyond
-   them: `dovyc build` through the query session.
+   `vendor`, `sbom`, `publish` and the rest of chapter 18 (CLAIMED
+   15 Dec 19:25Z by the thread on branch `claude/project-thread-sv90ll`:
+   `add`, `remove`, `outdated`, `vendor`, `clean`, `cache clean`). Idea
+   beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
    the program's `@Derive(Config)` types and `dovyc lsp` publishes their
