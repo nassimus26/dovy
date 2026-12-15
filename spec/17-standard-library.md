@@ -21,7 +21,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `math` | Functions, constants, `BigInt`, `Decimal`, `Rational`, `Complex`, `random`, `simd` (portable vectors, stable from the first release), `diff` (automatic differentiation) |
 | `time` | `Instant`, `Duration`, `Date`, `Time`, `DateTime`, `ZonedDateTime`, `TimeZone`, formatting |
 | `io` | `Reader`, `Writer`, buffering, `stdin`, `stdout`, `stderr` |
-| `fs` | `Path`, `File`, the standard streams as files (`fs.stdin()`, `fs.stdout()`, `fs.stderr()`), directories, `walk` over a tree, watching, temporary files, positional and direct I/O, durability (17.10) |
+| `fs` | `Path`, `File`, symbolic links and permission bits, the standard streams as files (`fs.stdin()`, `fs.stdout()`, `fs.stderr()`), directories, `walk` over a tree, watching, temporary files, positional and direct I/O, durability (17.10) |
 | `net` | TCP, UDP, Unix sockets; DNS with record queries (`net.dns`); TLS 1.3 and 1.2 with session inspection and X.509 validation (`net.tls`); QUIC (`net.quic`) (17.11). Each is a package of its own, compiled only when imported |
 | `http` | Client, server, routing, middleware, HTTP/1.1, HTTP/2 and HTTP/3, WebSocket, server-sent events |
 | `json`, `toml`, `yaml`, `csv`, `xml` | Parsing and writing; `@Derive` support |
@@ -31,6 +31,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `crypto` | Hashes, HMAC, key derivation, AEAD ciphers, signatures, key exchange, post-quantum ML-KEM and ML-DSA, secure random, password hashing, X.509 parsing and validation as separate steps, the algorithm registry `crypto.algorithms`, key stores (17.11) |
 | `encoding` | Base64, hex, URL, Dovy's binary format (`encoding.binary`, 29.3), ASN.1 DER (`encoding.der`) |
 | `compress` | gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; `xxh64`), Brotli read and written (`compress.brotli`, `decode` and `encode`) |
+| `archive` | tar archives read, written and unpacked in memory and onto disk, with no external program ([17.13](#1713-archives)) |
 | `log` | Structured logging with levels and context |
 | `metrics`, `trace`, `otel` | Counters, histograms, spans; `otel` sends them, with `log`'s records, to an OpenTelemetry collector |
 | `os` | Environment, the directory for temporary files (`os.tempDir()`: `TMPDIR`, or `TEMP` on Windows), the working directory (`os.currentDir()`), arguments, the target the program was built for (`os.target()`), the number of processors (`os.cpuCount()`), running programs ([17.12](#1712-running-programs)), signals |
@@ -292,6 +293,18 @@ On Linux these go through `io_uring` and park only the fiber ([11.1](11-concurre
 
 **Status (bytes):** `Bytes` and `ByteBuffer` are in the prelude: `Bytes` from a list, hexadecimal text or a string (`s.bytes()`), with indexing, `slice`, `take`, `drop`, `+`, `indexOf`, `startsWith`, `decodeUtf8`, `hex`, and integers read at an offset in either byte order (`readU16(at, bigEndian = true)` and the 8-, 32- and 64-bit forms), with `readI64s(at, count)` reading many little-endian 64-bit integers at once into a `List<Int>` (one copy by the runtime, `run/bytes_read_i64s.dovy`); `ByteBuffer` appends bytes, text and integers and writes integers in place, and `toBytes()` shares its bytes until either side changes. The `fs` package reads and writes whole files as bytes (`fs.readBytes`, `fs.writeBytes`) and `File` reads and writes them at the cursor or at an offset (`readBytes`, `writeBytes`, `readBytesAt`, `writeBytesAt`); the `net` package's sockets read and write `Bytes`. `File.open(path, direct = true)` and `File.update(path, direct = true)` bypass the page cache (`O_DIRECT` on Linux and FreeBSD, `F_NOCACHE` on macOS), with offsets and counts checked against `fs.DIRECT_ALIGNMENT` (4096) and the transfer done through an aligned buffer of the runtime, so any `Bytes` serves; `file.allocate(offset, length)` reserves space (`posix_fallocate`, `F_PREALLOCATE` on macOS) and grows the file to the end of it; `sync` uses `F_FULLFSYNC` on macOS. The `memory` package has `Budget(limit, name, parent)` with nested children, `reserve` giving a `Lease` that returns its bytes on `close()`, at the end of `use` or when its last reference goes away, `resize`, `buffer(size)` for a zeroed buffer paid for by the budget, and its use, peak and refusals; `Bytes.zeros(n)` makes a buffer. Tested by `run/bytes.dovy` and `run/memory_budget.dovy` in every build and the reference interpreter. `file.readInto(buffer, offset = at)` appends to the caller's `ByteBuffer`, from `at` or from the cursor without one, and returns the count read, so one buffer serves a loop of reads; `memory.stats()` gives the bytes of the allocator's chunks and of the pages given to each size class, counted per page and never per block, so allocating costs nothing more (the reference interpreter has no pool and reports none) (`run/systems_core.dovy`). `fs.walk` is as described below, a lazy iterator of `WalkEntry` whose links are told apart with `lstat`, loops found by device and file number, on macOS, Linux on x86-64 and AArch64 (`run/fs_walk.dovy`); it holds the sorted names of each directory on the current path, so its memory is the depth times the widest directory. `bytes.view<T>(at)` reads a value in place and `bytes.viewList<T>(at, count)` gives a `ViewList` that shares the bytes and reads each element when asked; `buffer.write(at, value)` writes one into a `ByteBuffer`. The canonical layout puts each field, in order, at the next multiple of its alignment (a number's size, a value's largest field's) and rounds the whole up to its alignment, as C does, little-endian; fields are integers of every width, `f32`, `f64`, `Bool` and such values, others rejected at compile time with the field named; offsets are checked against the alignment and the length once, when the view is made (`run/bytes_views.dovy`). `Bytes.allocate(size, hugePages = true)` asks Linux for transparent huge pages under the whole 2 MiB pages of the buffer before it is touched, and is an ordinary buffer elsewhere. `budget.stats()` gives a `BudgetStats` tree (limit, use, peak and refusals, with the children still alive), and `memory.stats().budgets` the trees of the budgets without a parent that have reserved or have children; budgets are listed weakly, so listing keeps none alive; `memory.stats().fiber` gives the calling fiber's share, the bytes the allocator took while it ran (pages for small blocks and whole large blocks, counted where the allocator leaves its fast path, so the paths that allocate and free stay as they were) and its stack (`run/memory_budget.dovy`). Not yet: arenas charged to a budget, budgets as metrics, huge pages on macOS and Windows, which need them at allocation and a privilege, and `Bytes.aligned`, which direct I/O does not need since its transfers go through an aligned buffer of the runtime; slices copy ([25.10](25-semantics.md#2510-conformance-suite)).
 
+**Links and permissions.** `fs.symlink(target, path)` makes a symbolic link at `path` that leads to `target`, kept as written (a relative target is read from the link's directory), and fails with `AlreadyExists` when something is at `path`. `fs.readLink(path)` gives the target as it was written, also of a link that leads nowhere; `fs.isLink(path)` tells a link from what it leads to, which `fs.exists`, `fs.info` and the reading functions follow. `fs.remove` removes the link and leaves its target. `fs.mode(path)` gives the permission bits as Unix writes them and `fs.setMode(path, 0o755)` sets them:
+
+| | Unix | Windows |
+|---|---|---|
+| `fs.symlink` | Any user | Administrators, and every user in developer mode; otherwise `PermissionDenied` |
+| `fs.mode` | The twelve permission bits | `0o666` for a file and `0o777` for a directory, `0o444` and `0o555` when read-only |
+| `fs.setMode` | Sets the bits | Only the owner's write bit (`0o200`) counts: without it the file is read-only |
+
+`fs.walk` reports links as `EntryKind.Link` and follows them only when asked.
+
+**Status (links and permissions):** compiled on Unix and Windows and in the reference interpreter; tested by `run/fs_links_modes.dovy`.
+
 **The standard streams.** `fs.stdin()`, `fs.stdout()` and `fs.stderr()` are the program's standard input, output and error as files, the same on every system (a program does not open `/dev/stdin`, which only Unix has). They carry bytes as they are, with no translation of line endings, so a program can speak a framed protocol over them, as a language server does:
 
 ```kotlin dovy
@@ -473,3 +486,55 @@ fun build(log: String): Result<Bool, IoError> {
 ---
 
 This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.
+
+## 17.13 Archives
+
+`archive` reads and writes tar archives itself: no `tar` program is needed, so the same code works on every target. With `compress.gunzip` it covers `.tar.gz`.
+
+```kotlin dovy
+import archive
+import archive.{TarEntry, TarKind}
+import compress
+import fs
+
+fun unpack(file: String, dest: String): Result<Int, Error> {
+    let bytes = compress.gunzip(fs.readBytes(file)?)?
+    Ok(archive.unpackTar(bytes, dest, strip = 1)?)
+}
+
+fun pack(): Bytes = archive.writeTar([
+    TarEntry("app/", TarKind.Directory, mode = 0o755),
+    TarEntry("app/run.sh", data = "#!/bin/sh\n".bytes(), mode = 0o755),
+    TarEntry("app/current", TarKind.Link, linkTarget = "run.sh"),
+])
+```
+
+| Function | What it does |
+|---|---|
+| `archive.readTar(bytes)` | The entries of an archive, in order: `Result<List<TarEntry>, ArchiveError>` |
+| `archive.writeTar(entries)` | The archive holding these entries, as `Bytes` |
+| `archive.unpackTar(bytes, dest, strip = 0)` | Writes the entries under the directory `dest`, which it creates, and gives the number written. `strip` drops that many leading components of every path, and the entries with no more than that |
+| `archive.unpack(entries, dest, strip = 0)` | The same for entries already read, for a caller that leaves some out first |
+
+A `TarEntry` has a `path`, a `kind` (`File`, `Directory`, `Link` for a symbolic link, `HardLink`, `Other` for devices and pipes), its `data`, its permission bits in `mode`, the `linkTarget` of a link, and `modified` in seconds since 1970.
+
+**What is read.** The ustar format with its name prefix, the long names and long link targets of GNU tar, and the `path`, `linkpath`, `size` and `mtime` records of pax headers, numbers in octal or in GNU's binary form. The checksum of every header is checked. An archive that stops inside a header or inside an entry is an error, never a shorter list. An empty input is an archive with no entry.
+
+**What is written.** ustar, with a pax header before an entry whose path or link target does not fit, so every tar program reads the result. Owners are written as 0, and the bytes written depend only on the entries.
+
+**Unpacking does not trust the archive.** `unpackTar` writes nothing outside `dest`:
+
+- an absolute path, or one with a `..` component, is an error
+- a symbolic link whose target leads out of `dest`, or is absolute, is an error
+- an entry whose path passes through a link the archive made is an error
+- a hard link is written as a copy of an entry already unpacked from the same archive, and is an error when there is none
+- devices and pipes are skipped
+- the set-user and set-group bits are dropped, and the owner always keeps the right to read and write what was unpacked
+
+`linksOutside = true`, on both functions, lifts the second rule alone, for an archive trusted to name files of the machine (a toolchain made of links to the installed one): its links are made as written, and still nothing is written through them.
+
+The entries before the refused one stay on disk: unpack into a directory of its own and remove it on an error. Where the system refuses symbolic links (Windows without the right to create them), a link to a file of the archive becomes a copy of it and any other link is skipped.
+
+The whole archive is in memory, twice with its unpacked files while they are written: `archive` is for packages, toolchains and bundles, not for backups of many gigabytes.
+
+*Status (17.13): implemented in Dovy (`std/archive/tar.dovy`) over `fs`. Tested by `run/archive_tar.dovy` in every build and the interpreter (round trip with long names, unpacking with `strip`, hard links, each refusal, archives that are cut or are not tar), and against archives made by GNU tar and bsdtar in the three formats by the tests of the Dovy-written compiler, which unpacks its downloads with it. Not yet: entries read one at a time from a file without holding the archive in memory, sparse files, extended attributes and owners restored, zip archives.*

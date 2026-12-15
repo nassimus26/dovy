@@ -25,7 +25,8 @@ import collections.{Deque, SortedMap}
 | Package | What it gives |
 |---|---|
 | `sync` | Atomics and lock-free collections: concurrent maps, queues, sets, skip lists, work-stealing deques ([thread-safe collections](22-thread-safe-collections.md)) |
-| `fs` | Files and directories |
+| `fs` | Files and directories, symbolic links and permission bits, the standard streams |
+| `compress`, `archive` | gzip, Zstandard and Brotli in memory; tar archives read, written and unpacked safely, with no external program |
 | `memory` | Memory budgets |
 | `schedule` | Cron expressions and scheduled jobs |
 | `resilience` | Retries, circuit breakers, rate limits, bulkheads |
