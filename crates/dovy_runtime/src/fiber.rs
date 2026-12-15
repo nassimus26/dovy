@@ -3191,6 +3191,13 @@ unsafe fn acquire_locked(m: *mut Monitor, me: *mut Fiber, depth: usize) {
                 break;
             }
             park_locked();
+            // Woken as the first of the queue: a fiber that came meanwhile
+            // may hold the lock for a moment, which is no reason to go to
+            // the back of the queue and park a second time.
+            if try_take(m, me) || spin_take(m, me) {
+                (*m).depth = depth;
+                return;
+            }
             lock();
         }
         (*m).depth = depth;
