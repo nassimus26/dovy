@@ -860,6 +860,9 @@ fun link(objects: List<String>, runtime: String, output: String, triple: String,
             "msvcrt.lib",
             "ucrt.lib",
             "vcruntime.lib",
+            // `printf` and the rest of stdio as functions, for C headers
+            // read without the CRT's inline definitions.
+            "legacy_stdio_definitions.lib",
         ])
     } else {
         program = linker ?? "cc"
