@@ -160,6 +160,69 @@ test "a failure in a test" {
     ),
 ];
 
+/// A project whose documentation has examples (chapter 18.6): one that
+/// passes, one that fails, one that is compiled only, and blocks that are
+/// not Dovy.
+const DOCS: &[(&str, &str)] = &[
+    ("dovy.toml", "[package]\nname = \"docs\"\n"),
+    (
+        "src/main.dovy",
+        r#"import util.{double, Counter}
+
+fun main() {
+    print(double(Counter().bump()))
+}
+
+test "an ordinary test" {
+    assert(double(1) == 2)
+}
+"#,
+    ),
+    (
+        "src/util/util.dovy",
+        r#"import math.{PI}
+
+/// Twice `x`.
+///
+/// ```dovy
+/// assert double(2) == 4
+/// let three = if PI > 3.0 { 3 } else { 0 }
+/// assert double(three) == 6
+/// ```
+///
+/// ```text
+/// ```dovy is not read in here
+/// ```
+///
+/// A wrong example:
+///
+/// ```dovy
+/// print("shown with the failure")
+/// assert double(2) == 5
+/// ```
+@Inline
+pub fun double(x: Int): Int = x * 2
+
+pub class Counter(var n: Int = 0) {
+    /// Adds one, and gives the count.
+    ///
+    /// ```dovy
+    /// let c = Counter()
+    /// assert c.bump() == 1
+    /// ```
+    ///
+    /// ```dovy no-run
+    /// Counter().bump()
+    /// ```
+    pub fun bump(): Int {
+        n += 1
+        return n
+    }
+}
+"#,
+    ),
+];
+
 /// A workspace without a package of its own (chapter 12.6): two members
 /// under `libs/`, one of them with a failing test, an application, and
 /// groups that name them.
@@ -301,6 +364,11 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
             std::fs::write(at, text).unwrap();
         }
+        for (name, text) in DOCS {
+            let at = side.join("docs").join(name);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
         for (name, text) in WORKSPACE {
             let at = side.join("ws").join(name);
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -338,11 +406,96 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
         &["--format", "teamcity", "--jobs", "1"],
         &["--race", "3"],
         &["--schedule", "2", "double"],
-        &["--release"],
+        &["--release", "--coverage"],
     ];
     for args in options {
         sides.same("proj", args);
     }
+    // The optimized build runs the same tests, and a failure names the
+    // same place, without the runner's own frames.
+    let release = sides.same("proj", &["--release"]);
+    for expected in
+        ["    at test \"a failing assertion\"  src/main.dovy:23", "test result: FAILED. 4 passed, 4 failed, 1 ignored;"]
+    {
+        assert!(release.contains(expected), "`{expected}` is not in the report:\n{release}");
+    }
+    assert!(!release.contains("__outcome"), "the runner's frames show:\n{release}");
+    // Examples in documentation are tests, at their lines in the comment.
+    let docs = sides.same("docs", &[]);
+    for expected in [
+        "FAIL test \"doc: double #2\" (src/util/util.dovy,",
+        "    at test \"doc: double #2\"  src/util/util.dovy:19",
+        "output of the tests:\nshown with the failure",
+        "test result: FAILED. 3 passed, 1 failed, 1 ignored;",
+    ] {
+        assert!(docs.contains(expected), "`{expected}` is not in the report:\n{docs}");
+    }
+    let only = sides.same("docs", &["--doc"]);
+    assert!(only.contains("test result: FAILED. 2 passed, 1 failed, 1 ignored, 1 filtered out;"), "{only}");
+    let one = sides.same("docs", &["doc: bump"]);
+    assert!(one.contains("test result: ok. 1 passed, 0 failed, 4 filtered out;"), "{one}");
+    for args in [&["--doc", "--release"][..], &["--coverage"], &["--doc", "--format", "teamcity", "--jobs", "1"]] {
+        sides.same("docs", args);
+    }
+    // An example that does not compile is an error at its place.
+    for side in [&sides.rust, &sides.dovy] {
+        let at = side.join("docs/src/util/util.dovy");
+        std::fs::write(&at, std::fs::read_to_string(&at).unwrap().replace("c.bump() == 1", "c.bunp() == 1")).unwrap();
+    }
+    let broken = sides.same("docs", &["--doc"]);
+    assert!(broken.contains("--> src/util/util.dovy:29:18"), "{broken}");
+    // `--changed`: the tests the uncommitted changes of the Git repository
+    // can affect, through the packages their package imports.
+    let outside = sides.same("proj", &["--changed"]);
+    assert!(outside.contains("is not in a Git repository"), "{outside}");
+    let both = |change: &dyn Fn(&Path)| {
+        for side in [&sides.rust, &sides.dovy] {
+            change(&side.join("proj"));
+        }
+    };
+    let git = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .expect("runs git");
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    let append = |dir: &Path, file: &str, text: &str| {
+        let at = dir.join(file);
+        std::fs::write(&at, std::fs::read_to_string(&at).unwrap() + text).unwrap();
+    };
+    both(&|dir| {
+        std::fs::write(dir.join(".gitignore"), "target/\n").unwrap();
+        git(dir, &["init", "-q"]);
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", "start"]);
+    });
+    let clean = sides.same("proj", &["--changed"]);
+    assert!(clean.contains("--changed: no uncommitted change in the files of the build"), "{clean}");
+    assert!(clean.contains("test result: ok. 0 passed, 0 failed, 9 filtered out;"), "{clean}");
+    // Every package imports `util`.
+    both(&|dir| append(dir, "src/util/util.dovy", "\n// A change.\n"));
+    let util = sides.same("proj", &["--changed"]);
+    assert!(util.contains("--changed: 1 changed file in the build"), "{util}");
+    assert!(util.contains("test result: FAILED. 4 passed, 4 failed, 1 ignored;"), "{util}");
+    // Nothing imports the root package.
+    both(&|dir| {
+        git(dir, &["checkout", "-q", "."]);
+        append(dir, "src/main.dovy", "\n// A change.\n");
+        std::fs::write(dir.join("NOTES.md"), "notes\n").unwrap();
+    });
+    let main = sides.same("proj", &["--changed"]);
+    assert!(main.contains("--changed: 1 changed file in the build"), "{main}");
+    assert!(main.contains("filtered out;"), "{main}");
+    sides.same("proj", &["--changed", "--tag", "slow"]);
+    // The manifest may change anything.
+    both(&|dir| append(dir, "dovy.toml", "\n# A change.\n"));
+    let manifest = sides.same("proj", &["--changed"]);
+    assert!(manifest.contains("--changed: dovy.toml changed, which may affect every test"), "{manifest}");
+    assert!(manifest.contains("test result: FAILED. 4 passed, 4 failed, 1 ignored;"), "{manifest}");
     let coverage = sides.same("proj", &["--coverage"]);
     assert!(coverage.contains("coverage: 30.0% of lines (3 of 10)"), "{coverage}");
     assert!(sides.same("shop", &[]).contains("test result: ok. 2 passed, 0 failed;"));
