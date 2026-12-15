@@ -209,7 +209,7 @@ Dovy-UI is the `ui` package of [chapter 30](30-user-interfaces.md). Its desktop 
 | ⬜ | The renderer: display lists, the GPU rasterizer on Metal, Direct3D 12, Vulkan and WebGPU (WebGL 2 fallback), the CPU rasterizer, text shaping and glyph atlases, layers and frame pacing | 0% | 20% |
 | ⬜ | Desktop shells: macOS, Windows and Linux windows, input methods, menus, clipboard, drag and drop, dialogs; accessibility through NSAccessibility, UI Automation and AT-SPI; embedding both ways | 0% | 14% |
 | ⬜ | The web: `wasm32-web` rendering into a canvas, the semantic DOM layer for accessibility, find and text input, prerendering, and the 1.5 MB budget | 0% | 12% |
-| ⬜ | Themes, the standard design system and its components, animation; live reload, `@Preview`, `ui.test` with golden images and accessibility checks, the inspector; the frame-rate, start-up and size targets met | 0% | 14% |
+| ⬜ | Themes, the standard design system and its components, animation; live reload, `@Preview`, `ui.test` with golden images and accessibility checks, application tests that launch the real application on every platform and drive it like a person (30.12), the inspector; the frame-rate, start-up and size targets met | 0% | 14% |
 | ⬜ | Second stage, mobile: the iOS and Android application targets and shells, the Gradle plugin for Android Studio (18.5), touch, safe areas and the keyboard | 0% | 14% |
 
 ### Phase 6. Migration demo: 0%

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Testing and tools · Dovy-UI documentation</title>
-<meta name="description" content="A fast loop while building an interface, and tests that check the same pixels on every platform.">
+<meta name="description" content="A fast loop while building an interface, and two kinds of tests: component tests that need no running application, and application tests that launch the real application and use it as a person would.">
 <link rel="canonical" href="https://dovy.cc/dovy-ui/testing-and-tools.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-ui/testing-and-tools.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Testing and tools · Dovy-UI documentation">
-<meta property="og:description" content="A fast loop while building an interface, and tests that check the same pixels on every platform.">
+<meta property="og:description" content="A fast loop while building an interface, and two kinds of tests: component tests that need no running application, and application tests that launch the real application and use it as a person would.">
 <meta property="og:url" content="https://dovy.cc/dovy-ui/testing-and-tools.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta name="twitter:card" content="summary">
@@ -22,7 +22,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Testing and tools",
-  "description": "A fast loop while building an interface, and tests that check the same pixels on every platform.",
+  "description": "A fast loop while building an interface, and two kinds of tests: component tests that need no running application, and application tests that launch the real application and use it as a person would.",
   "url": "https://dovy.cc/dovy-ui/testing-and-tools.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -105,20 +105,55 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-UI documentation</a></p>
 <h1>Testing and tools</h1>
-<p class="hero-lead">A fast loop while building an interface, and tests that check the same pixels on every platform.</p>
+<p class="hero-lead">A fast loop while building an interface, and two kinds of tests: component tests that need no running application, and application tests that launch the real application and use it as a person would.</p>
 </header>
-<div class="note"><strong>Planned.</strong> Dovy-UI is specified (<a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md">chapter 30 of the specification</a>) and not built yet. The examples on this page show the toolkit as it is designed; they do not compile yet.</div>
-<h2 id="tests">Tests</h2>
+<div class="note"><strong>Planned.</strong> Dovy-UI is specified (<a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md">chapter 30 of the specification</a>) and ## Two kinds of tests</div>
+<div class="table"><table>
+<tr><th></th><th>Component tests</th><th>Application tests</th></tr>
+<tr><td>Runs the application</td><td>No: components rendered in the test's process</td><td>Yes: the real build, in its own process, on each platform</td></tr>
+<tr><td>Speed</td><td>Milliseconds</td><td>Seconds; the application is built once per run</td></tr>
+<tr><td>Input</td><td>Events given to the components</td><td>The platform's real input path: window system, simulator, device, browser</td></tr>
+<tr><td>Reaches</td><td>Your components</td><td>The whole device: system dialogs, permissions, notifications, back gesture, background, rotation</td></tr>
+<tr><td>Command</td><td><code>dovy test</code></td><td><code>dovy test --app</code>, with <code>--platform</code>, <code>--browser</code>, <code>--device</code></td></tr>
+</table></div>
+<p>Both use the same finders, actions and expectations, the same as the application uses at run time (<a href="coming-from-flutter.html#acting-on-any-element">direct manipulation</a>). Both wait by themselves: there are no sleeps and nothing like Flutter's <code>pumpAndSettle</code>.</p>
+<h2 id="component-tests">Component tests</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ui.test.*
 
+@Variants(theme = [Theme.Light, Theme.Dark], textScale = [1.0, 2.0])
 test "the counter cannot go below zero" {
     let screen = render { Counter(start = 1) }
-    screen.byLabel("−").click()
-    assert screen.byRole(Role.Text).text == "0"
-    assert not screen.byLabel("−").enabled
-    screen.matchesGolden("counter-zero.png")       // same pixels on every platform
+    screen("−").click()
+    expect(screen.find(byRole(Role.Text))).toHaveText("0")
+    expect(screen("−")).toBeDisabled()
+    expect(screen).toMatchGolden("counter-zero.png")      // same pixels on every machine
+    expect(screen).toMeet(Guideline.tapTargets, Guideline.labels, Guideline.contrast)
 }</code></pre></div>
-<p><code>ui.test</code> drives components headlessly on the CPU rasterizer: find by semantics (<code>byRole</code>, <code>byLabel</code>), click, type, scroll and wait on the virtual clock. Golden images are compared per pixel with a tolerance, rendered identically on every platform. Accessibility checks (labels, contrast, target sizes) and layouts at every size class and at 200% text size run with <code>dovy test</code>.</p>
+<p>Component tests render headlessly on the CPU rasterizer with bundled fonts and a fake clock. <code>@Variants</code> runs one test per platform, size class, theme, text size or locale, like Flutter's <code>TargetPlatformVariant</code>. For an exact animation test, <code>screen.advance(300.ms)</code> steps the clock frame by frame.</p>
+<h2 id="application-tests">Application tests</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ui.test.*
+
+test "a new user signs up and sees the welcome screen" {
+    let app = launch(fakes = [test.http])
+    test.http.on(Post, "https://api.example.com/users").returns(201, json)
+
+    app("Sign up").click()
+    app("Email").type("ada@example.com")
+    app("Password").type("correct horse battery")
+    app.keyboard.press(Key.Enter)
+
+    app.device.allowPermission(Permission.Notifications)   // the system's own dialog
+    expect(app.find(byRole(Role.Heading))).toHaveText("Welcome, Ada")
+    expect(app).toBeAccessible()
+}</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy test --app --platform all            # macOS, Windows, Linux, web, iOS simulator, Android emulator
+dovy test --app --device "Pixel 9"        # a connected phone
+dovy test --app --browser all --shard 1/4 # Chromium, Firefox and WebKit, a quarter of the tests
+dovy test --app --watch                   # keep the application running, rerun after each change
+dovy test --record                        # use the application and get the test written for you</code></pre></div>
+<p>A failing application test leaves a video, a screenshot and element tree at each step, the application's logs and a trace that <code>dovy dap</code> replays. A test that passes only on a retry is reported as flaky.</p>
+<p>What Dovy-UI takes from Flutter's test APIs (<code>WidgetTester</code>, finders, matchers, <code>integration_test</code>, golden files, the accessibility guidelines and Patrol) is listed in <a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md#3012-testing-component-tests-and-application-tests">30.12 of the specification</a>.</p>
+<p>, contrast, target sizes) and layouts at every size class and at 200% text size run with <code>dovy test</code>.</p>
 <h2 id="live-reload">Live reload</h2>
 <p>A development build reloads changed component functions into the running application and keeps its state, through the compiler's per-function machine-code reuse.</p>
 <h2 id="previews">Previews</h2>
@@ -133,7 +168,8 @@ test "the counter cannot go below zero" {
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
 <ul>
-<li><a href="#tests">Tests</a></li>
+<li><a href="#component-tests">Component tests</a></li>
+<li><a href="#application-tests">Application tests</a></li>
 <li><a href="#live-reload">Live reload</a></li>
 <li><a href="#previews">Previews</a></li>
 <li><a href="#inspector">Inspector</a></li>
