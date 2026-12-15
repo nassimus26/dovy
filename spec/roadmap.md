@@ -51,7 +51,7 @@ Status of `main` on 2026-12-10, read from the compiler's code, its conformance t
 
 **Keeping the summaries short.** The phase summaries in the README table and on dovy.cc's "Where it stands" stay one or two short sentences: the goal, and at most a brief note of what is left. When progress moves, change only their percentages; the detail of what is done goes in the item rows of the status tables below.
 
-**Overall: about 49%** (56.5 of 115.7 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 33% (37.8 of 115.7).
+**Overall: about 49%** (56.9 of 115.7 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 33% (37.8 of 115.7).
 
 ### Phase 0. Foundation: 100%
 
@@ -144,7 +144,7 @@ Two more servers written in Dovy, after the database whose cluster runtime, cons
 | ⬜ | Dovy-Stream guarantees: idempotent and transactional producers, exactly-once reads with transactions, tiered storage to object storage, and the `kafka` package of Phase 2 tested against it | 0% | 15% |
 | ⬜ | Simulated cluster tests with lost nodes, partitions and disk faults, replayable from a seed; existing Redis and Kafka clients' suites run against both; benchmarks against Redis and Kafka published with the cases Dovy loses; documentation | 0% | 15% |
 
-### Phase 7. AI proof of concept: Dovy-AI: 27%
+### Phase 7. AI proof of concept: Dovy-AI: 29%
 
 Dovy-AI is the second proof of concept, for the AI half as the database is for the systems half: a deep-learning stack written in Dovy, not a binding to PyTorch. It can be built alongside Phase 5, since neither needs the other.
 
