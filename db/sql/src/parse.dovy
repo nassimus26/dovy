@@ -264,6 +264,25 @@ pub enum Statement {
     // exists name`: the statement `text`, without the guard, runs only
     // when `name` is missing, or there.
     Guarded(name: String, create: Bool, text: String)
+    // `drop table [if exists] a, b, ...`: tables dropped in one statement,
+    // those missing skipped when `ifExists`.
+    DropTables(names: List<String>, ifExists: Bool)
+    // `truncate [table] a, b, ...`: every row of each table removed in the
+    // statement's transaction.
+    Truncate(names: List<String>)
+    // `vacuum` and `analyze`, which the engine does not need (compaction
+    // and statistics run by themselves): accepted, and answered with
+    // their tag, so tools that send them work.
+    Maintenance(tag: String)
+    // `copy t [(c, ...)] from stdin [with (...)]`: rows sent by the client
+    // after the statement, in PostgreSQL's text or CSV format.
+    CopyFrom(table: String, columns: List<String>, csv: Bool, delimiter: String, nullText: String, header: Bool)
+    // `set name = value`, `set transaction isolation level ...`, `set
+    // session characteristics as transaction ...`, `reset name` (value
+    // `default`): a run-time parameter of the session.
+    SetParameter(name: String, value: String)
+    // `show name`: a run-time parameter's value.
+    Show(name: String)
 }
 
 internal class Parser(internal toks: List<Tok>, internal var at: Int = 0, internal starts: List<Int> = [], internal source: String = "") {
@@ -540,10 +559,17 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
                     } else {
                         p.expectWord("false")?
                     }
-                } else {
-                    p.expectWord("storage")?
+                } else if p.eatWord("storage") {
                     p.expectSym("=")?
                     storage = storageKind(p)?
+                } else {
+                    // PostgreSQL's storage parameters (`fillfactor`,
+                    // `autovacuum_enabled`, ...) tune its heap, which this
+                    // engine does not have: accepted and ignored.
+                    _ = p.name()?
+                    if p.eatSym("=") {
+                        _ = p.next()
+                    }
                 }
                 if not p.eatSym(",") {
                     break
@@ -566,7 +592,150 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
             return Ok(Statement.DropView(p.name()?, materialized))
         }
         p.expectWord("table")?
-        return Ok(Statement.DropTable(p.name()?))
+        var ifExists = false
+        if p.eatWord("if") {
+            p.expectWord("exists")?
+            ifExists = true
+        }
+        var names = List<String>()
+        names.add(p.name()?)
+        while p.eatSym(",") {
+            names.add(p.name()?)
+        }
+        _ = p.eatWord("cascade") or p.eatWord("restrict")
+        if names.count == 1 and not ifExists {
+            return Ok(Statement.DropTable(names[0]))
+        }
+        return Ok(Statement.DropTables(names, ifExists))
+    }
+    if p.eatWord("truncate") {
+        _ = p.eatWord("table")
+        _ = p.eatWord("only")
+        var names = List<String>()
+        names.add(p.name()?)
+        while p.eatSym(",") {
+            names.add(p.name()?)
+        }
+        while p.eatWord("restart") or p.eatWord("continue") or p.eatWord("identity") or p.eatWord("cascade") or p.eatWord("restrict") {
+        }
+        return Ok(Statement.Truncate(names))
+    }
+    if p.isWord("vacuum") or p.isWord("analyze") or p.isWord("analyse") or p.isWord("checkpoint") {
+        let verb = match p.next() {
+            Tok.Word(w) -> if w == "analyse" { "analyze" } else { w }
+            else -> ""
+        }
+        // The rest (options, tables) is read and ignored.
+        while not p.ended() {
+            _ = p.next()
+        }
+        return Ok(Statement.Maintenance(verb.upper()))
+    }
+    if p.eatWord("copy") {
+        let table = p.name()?
+        var columns = List<String>()
+        if p.eatSym("(") {
+            columns = nameList(p)?
+        }
+        p.expectWord("from")?
+        p.expectWord("stdin")?
+        var csv = false
+        var delimiter = "\t"
+        var nullText = "\\N"
+        var header = false
+        let parens = p.eatWord("with") and p.eatSym("(") or p.eatSym("(")
+        while not p.ended() {
+            if parens and p.eatSym(")") {
+                break
+            }
+            if p.eatSym(",") {
+                continue
+            }
+            let option = p.name()?
+            if option == "format" {
+                let f = p.name()?
+                csv = f == "csv"
+                if f != "csv" and f != "text" {
+                    return Err(SqlError("COPY format \"$f\" is not supported", "0A000"))
+                }
+                if csv {
+                    delimiter = ","
+                    nullText = ""
+                }
+            } else if option == "csv" {
+                csv = true
+                delimiter = ","
+                nullText = ""
+            } else if option == "delimiter" {
+                delimiter = match p.next() {
+                    Tok.Str(d) -> d
+                    else -> return Err(SqlError("COPY delimiter must be a string", "42601"))
+                }
+            } else if option == "null" {
+                nullText = match p.next() {
+                    Tok.Str(d) -> d
+                    else -> return Err(SqlError("COPY null must be a string", "42601"))
+                }
+            } else if option == "header" {
+                header = true
+                _ = p.eatWord("true") or p.eatWord("on")
+            } else if option == "freeze" {
+                // Rows frozen at load, a PostgreSQL vacuum concern.
+                _ = p.eatWord("true") or p.eatWord("on") or p.eatWord("false") or p.eatWord("off")
+            } else if option == "encoding" {
+                _ = p.next()
+            } else {
+                return Err(SqlError("COPY option \"$option\" is not supported", "0A000"))
+            }
+        }
+        return Ok(Statement.CopyFrom(table, columns, csv, delimiter, nullText, header))
+    }
+    if p.isWord("set") and (match p.peekAt(1) { Tok.Word(w) -> w != "constraints"
+        else -> false }) {
+        _ = p.next()
+        if p.eatWord("transaction") {
+            p.expectWord("isolation")?
+            p.expectWord("level")?
+            return Ok(Statement.SetParameter("transaction_isolation", isolationName(isolationLevel(p)?)))
+        }
+        if p.eatWord("session") {
+            if p.eatWord("characteristics") {
+                p.expectWord("as")?
+                p.expectWord("transaction")?
+                p.expectWord("isolation")?
+                p.expectWord("level")?
+                return Ok(Statement.SetParameter("default_transaction_isolation", isolationName(isolationLevel(p)?)))
+            }
+        } else {
+            _ = p.eatWord("local")
+        }
+        if p.eatWord("time") {
+            p.expectWord("zone")?
+            return Ok(Statement.SetParameter("timezone", parameterValue(p)))
+        }
+        let name = p.name()?
+        if not p.eatSym("=") {
+            p.expectWord("to")?
+        }
+        return Ok(Statement.SetParameter(name, parameterValue(p)))
+    }
+    if p.eatWord("reset") {
+        if p.eatWord("all") {
+            return Ok(Statement.SetParameter("all", "default"))
+        }
+        return Ok(Statement.SetParameter(p.name()?, "default"))
+    }
+    if p.eatWord("show") {
+        if p.eatWord("transaction") {
+            p.expectWord("isolation")?
+            p.expectWord("level")?
+            return Ok(Statement.Show("transaction_isolation"))
+        }
+        if p.eatWord("time") {
+            p.expectWord("zone")?
+            return Ok(Statement.Show("timezone"))
+        }
+        return Ok(Statement.Show(p.name()?))
     }
     if p.isWord("set") and (match p.peekAt(1) { Tok.Word(w) -> w == "constraints"
         else -> false }) {
@@ -662,6 +831,20 @@ internal fun columnType(p: Parser): Result<ColumnType, SqlError> {
     if t == "boolean" or t == "bool" {
         return Ok(ColumnType.Boolean)
     }
+    // Times and dates are kept as their ISO text, which sorts in time
+    // order; `timestamp (p) with time zone` and the like are read whole.
+    if t == "timestamp" or t == "timestamptz" or t == "date" or t == "time" or t == "timetz" or t == "interval" {
+        if p.eatSym("(") {
+            _ = p.next()
+            p.expectSym(")")?
+        }
+        if p.isWord("with") or p.isWord("without") {
+            _ = p.next()
+            p.expectWord("time")?
+            p.expectWord("zone")?
+        }
+        return Ok(ColumnType.Text)
+    }
     return Err(SqlError("type \"$t\" does not exist", "42704"))
 }
 
@@ -674,6 +857,45 @@ internal fun storageKind(p: Parser): Result<Storage, SqlError> {
         return Ok(Storage.Columns)
     }
     return Err(SqlError("unknown storage \"$s\": use rows or columns", "22023"))
+}
+
+// A parameter's value as text: the rest of the statement, strings
+// without their quotes, words and numbers as written.
+internal fun parameterValue(p: Parser): String {
+    var parts = List<String>()
+    while not p.ended() {
+        match p.next() {
+            Tok.Word(w) -> parts.add(w)
+            Tok.Str(t) -> parts.add(t)
+            Tok.Num(n) -> parts.add(n)
+            Tok.Quoted(q) -> parts.add(q)
+            Tok.Sym(c) -> parts.add(c)
+            else -> {}
+        }
+    }
+    return parts.join(" ").replace(" , ", ", ")
+}
+
+// PostgreSQL's name of an isolation level, as `show` gives it.
+pub fun isolationName(level: Isolation): String = match level {
+    Isolation.Serializable -> "serializable"
+    Isolation.RepeatableRead -> "repeatable read"
+    Isolation.ReadCommitted -> "read committed"
+}
+
+// The isolation level PostgreSQL names `text`, or null.
+pub fun isolationNamed(text: String): Isolation? {
+    let t = text.lower().replace("-", " ").replace("_", " ").trim()
+    if t == "serializable" {
+        return Isolation.Serializable
+    }
+    if t == "repeatable read" {
+        return Isolation.RepeatableRead
+    }
+    if t == "read committed" or t == "read uncommitted" {
+        return Isolation.ReadCommitted
+    }
+    return null
 }
 
 internal fun isolationLevel(p: Parser): Result<Isolation, SqlError> {
@@ -1063,6 +1285,9 @@ internal fun primary(p: Parser): Result<Expr, SqlError> {
             if w == "true" or w == "false" {
                 return Ok(Expr.Lit(Datum.B(w == "true")))
             }
+            if (w == "current_timestamp" or w == "localtimestamp" or w == "current_date" or w == "current_time" or w == "localtime" or w == "current_user" or w == "session_user" or w == "current_catalog" or w == "current_schema") and not p.isSym("(") {
+                return Ok(Expr.Call(w, [], false))
+            }
             if p.eatSym("(") {
                 if p.eatSym("*") {
                     p.expectSym(")")?
@@ -1439,6 +1664,10 @@ internal fun guardOf(sql: String, toks: List<Tok>, starts: List<Int>): Statement
             Tok.Word(w) -> w
             Tok.Quoted(w) -> w
             else -> return null
+        }
+        if not create and nameAt + 1 < toks.count and (match toks[nameAt + 1] { Tok.Sym(c) -> c == ","
+            else -> false }) {
+            return null
         }
         let b = sql.bytes()
         let text = (b.slice(0, starts[i]).decodeUtf8() ?? "") + (b.slice(starts[nameAt], b.count).decodeUtf8() ?? "")
