@@ -1937,8 +1937,12 @@ pub unsafe extern "C" fn dovy_rt_str_find(s: *const Str, needle: *const Str, fro
             return -1;
         }
         // The last word of the text, without the bytes before `i`: those
-        // were searched, or come before `from`.
-        let found = marks(n - 8) >> ((i - (n - 8)) * 8);
+        // were searched, or come before `from`. Marked exactly: a match
+        // among the bytes shifted out would make the quick marks above it
+        // unreliable.
+        // SAFETY: the eight bytes from `n - 8` are within `hay`.
+        let w = u64::from_le(unsafe { hay.as_ptr().add(n - 8).cast::<u64>().read_unaligned() });
+        let found = equal_bytes(w, pattern) >> ((i - (n - 8)) * 8);
         return if found != 0 { (i + found.trailing_zeros() as usize / 8) as i64 } else { -1 };
     }
     let last = hay.len().saturating_sub(needle.len());
