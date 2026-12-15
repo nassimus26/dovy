@@ -17,10 +17,10 @@ The database is the flagship: it is the more convincing showcase, and it is the 
 
 | Project stage | Starts after | Because it needs |
 |---|---|---|
-| Database D1: one node | Phase 2 (it is Phase 5) | LLVM release builds, `Simd`, `io_uring`, the standard library for services, the PostgreSQL driver to test against |
+| Database D1: one node | Phase 3 (it is Phase 5) | LLVM release builds, `Simd`, `io_uring`, the standard library for services, the PostgreSQL driver to test against |
 | Database D2: sharded and replicated | Phase 5's cluster runtime and consensus (it is Phase 5) | The cluster runtime: membership, `Remote<T>`, cluster channels, `test.cluster`; Raft per range and transactions across ranges |
 | Database D3: complete | Phase 8 | Distributed pipelines for analytics; GPU index builds after Phase 5 |
-| genta Stage 1: Dovy around PyTorch | Phase 2 | Python interop and DLPack |
+| genta Stage 1: Dovy around PyTorch | Phase 3 | Python interop and DLPack |
 | genta Stage 2: native inference and kernels | Phase 5 (Dovy-AI is a step of it) | The MLIR backend, native tensors, `@Kernel`, migration from Python |
 | genta Stage 3: native training | Phase 5 (Dovy-AI is a step of it); training across machines after Phase 8 | Automatic differentiation, the `ml` package, training across machines |
 
@@ -29,7 +29,7 @@ The database is the flagship: it is the more convincing showcase, and it is the 
 Phase 5, the Ecosystem, holds both the database and the AI stack as steps; the rest:
 
 - **Phase 1** stays as it is. Every remaining step (packages, `dovy test`, `dovy fmt`, annotations and compile-time evaluation, C interop, the rest of the core language) is needed by both projects from their first day.
-- **Phase 2** is where both projects first start, so its standard library includes gaps G1 to G5 below: half-precision numbers, durable file I/O, zero-copy views, optimistic reads and memory budgets. Each is small next to the phase and is listed in the step it belongs to (G1 with `Simd` in step 2, G2 to G5 with the library core in step 3).
+- **Phase 3** is where both projects first start, so its standard library includes gaps G1 to G5 below: half-precision numbers, durable file I/O, zero-copy views, optimistic reads and memory budgets. Each is small next to the phase and is listed in the step it belongs to (G1 with `Simd` in step 2, G2 to G5 with the library core in step 3).
 - **Phase 5** builds the cluster runtime and replicated state with consensus (G6 to G9, G11) together with the database, which is their acceptance workload.
 - **Phase 5** builds differentiation with per-task gradients (G10), with the rest of Dovy-AI.
 

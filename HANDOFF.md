@@ -623,7 +623,7 @@ that compares their dumps.
    rest of build speed (largest-first jobs, reused command lines). Mk
    benchmark programs exist on main; the cloud thread runs the comparisons.
 
-7. **Phase 2, services** (cloud thread, 14 Dec). Done: Kafka admin checked
+7. **Phase 3, services** (cloud thread, 14 Dec). Done: Kafka admin checked
    against a real broker (Apache Kafka 4.4 in KRaft mode with librdkafka 2.3
    installed in the cloud container; `packages/kafka` tests run against it
    when `KAFKA_BOOTSTRAP` is set); streamed HTTP/2 bodies (`Router.stream`,
@@ -634,7 +634,7 @@ that compares their dumps.
    (graphql-transport-ws and server-sent events). A subscription of a
    class with a `var` field counts as `@ParksLocked`, as do the generated
    members that serve it, because the parking proof sees `seq { }` start a
-   task. Left in Phase 2, in order: GraphQL interfaces and typed clients
+   task. Left in Phase 3, in order: GraphQL interfaces and typed clients
    (step 10); the JSON, runtime and collections benchmark suites and FFT
    checks (step 2); `mir(instance)` (step 1, deferred by measurement).
 
