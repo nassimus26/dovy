@@ -191,7 +191,12 @@ pub class Collected(c: Collector) {
                             if (boundName(src.tree, node) ?? "") == p.name {
                                 let value = initializer(src.tree, node)
                                 if value >= 0 {
-                                    sources[p.fallback] = FuncSource(SOURCE_DEFAULT, src.file, src.tree, value)
+                                    sources[p.fallback] = FuncSource(
+                                        SOURCE_DEFAULT,
+                                        src.file,
+                                        src.tree,
+                                        value,
+                                    )
                                 }
                                 break
                             }
@@ -207,7 +212,9 @@ pub class Collected(c: Collector) {
             var decl = -1
             var at = 0
             while at < g.count {
-                if not g.isToken(at) and (g.kinds[at] == Kind.FUN_DECL or g.kinds[at] == Kind.PROPERTY) {
+                if not g.isToken(at) and (
+                    g.kinds[at] == Kind.FUN_DECL or g.kinds[at] == Kind.PROPERTY
+                ) {
                     decl = at
                     break
                 }
@@ -632,6 +639,23 @@ pub class Collected(c: Collector) {
         return if adt == c.program.result then 0 else -1
     }
 
+    // Where the name of the type `adt` ends in its declaration: the end
+    // of its name as written, which for a nested type is its short name
+    // (`Token` of `Parser.Token`); -1 when unknown.
+    fun adtNameEnd(adt: Int): Int {
+        for s in c.syntax {
+            if s.id == adt {
+                let n = s.tree.child(s.node, Kind.NAME)
+                if n >= 0 {
+                    return s.tree.ends[n]
+                }
+                return s.tree.starts[s.node] + c.program.adts[adt].name.byteCount
+            }
+        }
+        let at = adtStart(adt)
+        return if at < 0 then at else at + c.program.adts[adt].name.byteCount
+    }
+
     // Where what asked for the type `adt` is written: its own name, or
     // for a `@Builder` type the name of the type it builds (where that
     // name ends, with `end`); -1 when unknown.
@@ -646,7 +670,7 @@ pub class Collected(c: Collector) {
         if at < 0 or not end {
             return at
         }
-        return at + c.program.adts[of].name.byteCount
+        return adtNameEnd(of)
     }
 
     // Where the name of the type `adt` is written in the text that
@@ -660,7 +684,7 @@ pub class Collected(c: Collector) {
         }
         for s in c.syntax {
             if s.id == adt {
-                return at + c.program.adts[adt].name.byteCount
+                return adtNameEnd(adt)
             }
         }
         return at
@@ -868,6 +892,22 @@ pub class Collected(c: Collector) {
         let item = found ?? return null
         return ItemRef(item.kind, item.id)
     }
+
+    // The type named `name` declared inside `selfAdt` or a type around
+    // it (chapter 4.6), or -1.
+    pub fun nestedHere(selfAdt: Int, name: String): Int = c.nestedHere(selfAdt, name)
+
+    // `name` as seen inside `selfAdt`: a nested type, else an item.
+    pub fun lookupScoped(file: Int, name: String, selfAdt: Int): ItemRef? {
+        let n = c.nestedHere(selfAdt, name)
+        return if n >= 0 then ItemRef(ITEM_ADT, n) else self.lookup(file, name)
+    }
+
+    // The type `name` declared inside `outer`, or -1.
+    pub fun nestedOf(outer: Int, name: String): Int = c.nested["$outer.$name"] ?? -1
+
+    // Whether code of `file` inside `selfAdt` may name the nested `inner`.
+    pub fun nestedVisible(inner: Int, selfAdt: Int, file: Int): Bool = c.nestedVisible(inner, selfAdt, self.testAccess(file))
 
     // Why the top-level `name`, as `file` sees it, cannot be used there:
     // "" when it can.
@@ -1319,7 +1359,7 @@ pub class Collected(c: Collector) {
                 }
                 // Calls of these name a `@Differentiable` function and were
                 // replaced by its generated derivatives.
-                if i.pkg >= 0 and c.pkgs.names[i.pkg].endsWith("math.diff") and ["grad", "valueAndGrad", "vjp", "jacobian", "jvp"].contains(i.bind) {
+                if i.pkg >= 0 and c.pkgs.names[i.pkg].endsWith("math.diff") and ["grad", "valueAndGrad", "vjp", "jacobian", "jvp", "valueAndStep"].contains(i.bind) {
                     continue
                 }
                 let what = if i.kind == IMPORT_STAR then "nothing from `${c.pkgs.names[i.pkg]}` is used" else "`${i.bind}` is imported but never used"
@@ -1465,6 +1505,7 @@ pub class Collected(c: Collector) {
         let how = c.pkgs.declared[pkg].declared[name]
         if how == null {
             qualifiedWhy = "$shown has no `$name`"
+            qualifiedHelp = c.unboundHelp(pkg, name)
         } else if how.vis == Vis.Internal {
             qualifiedWhy = "`$name` is `internal` to $shown"
             qualifiedHelp = "mark it `pub` to use it from another package"

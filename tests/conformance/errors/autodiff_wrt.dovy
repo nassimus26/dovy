@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `wrt` lists positions of parameters that have a gradient, and is taken
+// by `grad`, `valueAndGrad` and `vjp` (27.8).
+
+import math.diff.{grad, jacobian}
+
+@Differentiable
+fun f(a: f64, b: f64, n: Int): f64 = a * b + a
+
+@Differentiable
+fun g(a: f64): f64 = a * a
+
+fun main() {
+    print(grad(f, wrt = 3)(1.0, 2.0, 1))
+    print(grad(f, wrt = 2)(1.0, 2.0, 1))
+    print(grad(f, wrt = (0, b))(1.0, 2.0, 1))
+    print(jacobian(g, wrt = 0)(1.0))
+}

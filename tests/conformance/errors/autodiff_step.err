@@ -1,0 +1,11 @@
+error: `valueAndStep` updates `Tensor` parameters; parameter 1 of `scaled` is not one: leave it out with `wrt`
+  --> autodiff_step.dovy:20:11
+   |
+20 |     print(valueAndStep(scaled, opt)(p.value, f32(2)))
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^
+error: `valueAndStep` needs a scalar result; `doubled` returns a tensor
+  --> autodiff_step.dovy:21:11
+   |
+21 |     print(valueAndStep(doubled, opt)(p.value))
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+error: could not compile `autodiff_step`: 2 errors

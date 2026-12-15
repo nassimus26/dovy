@@ -1,0 +1,98 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Types declared inside a type (4.6): named `Outer.Inner` outside it and
+// by their short name inside it, in types, constructors, variants and
+// patterns; an enum may hold one too, and a nested type may be generic
+// or carry `@Data`, whose `show()` names it `Outer.Inner`.
+
+class Parser(source: String) {
+    pub enum Token { Number(Int), Plus, Minus, End }
+    value Position(pub line: Int, pub column: Int)
+    var at = Position(1, 1)
+
+    pub fun tokens(): List<Token> {
+        var out: List<Token> = []
+        for c in source.chars() {
+            if c == '+' {
+                out.add(Token.Plus)
+            } else if c == '-' {
+                out.add(Minus)
+            } else if c >= '0' and c <= '9' {
+                out.add(Token.Number(out.count))
+            }
+            at = Position(at.line, at.column + 1)
+        }
+        out.add(Parser.Token.End)
+        return out
+    }
+
+    pub fun column(): Int = at.column
+}
+
+fun describe(t: Parser.Token): String = match t {
+    Parser.Token.Number(n) -> "number $n"
+    Plus -> "plus"
+    Minus -> "minus"
+    End -> "end"
+}
+
+class Graph {
+    pub value Edge(pub from: Int, pub to: Int)
+    @Data
+    pub class Node(pub id: Int) {
+        pub var edges: List<Edge> = []
+        pub fun link(to: Int) {
+            edges.add(Edge(id, to))
+        }
+    }
+    pub class Bag<T>(pub var items: List<T>) {
+        pub fun first(): T? = if items.isEmpty { null } else { items[0] }
+    }
+    var nodes: List<Node> = []
+
+    pub fun add(id: Int): Node {
+        let n = Node(id)
+        nodes.add(n)
+        return n
+    }
+    pub fun edges(): List<Edge> {
+        var out: List<Edge> = []
+        for n in nodes {
+            out.addAll(n.edges)
+        }
+        return out
+    }
+}
+
+enum Shape {
+    Circle(r: f64)
+    Square(side: f64)
+    pub enum Kind { Round, Angular }
+}
+
+fun kindOf(s: Shape): Shape.Kind = match s {
+    Circle(_) -> Shape.Kind.Round
+    Square(_) -> Shape.Kind.Angular
+}
+
+fun main() {
+    let p = Parser("1+2-")
+    for t in p.tokens() {
+        print(describe(t))
+    }
+    print(p.column())
+    let t: Parser.Token = Plus
+    print(t == Parser.Token.Plus)
+    let g = Graph()
+    let a = g.add(1)
+    a.link(2)
+    a.link(3)
+    print(g.edges())
+    print(a)
+    let b = Graph.Bag([4, 5])
+    print(b.first() ?? 0)
+    let e: Graph.Edge = Graph.Edge(7, 8)
+    print(e.to)
+    print(kindOf(Shape.Circle(1.0)))
+}

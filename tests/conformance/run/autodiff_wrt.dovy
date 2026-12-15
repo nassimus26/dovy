@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Gradients with respect to some parameters only (27.8): `wrt` names
+// their positions, and the pullback computes no other gradient, so
+// frozen parameters and inputs cost nothing in the backward pass. The
+// gradients equal those of the whole gradient.
+
+import math.diff.{grad, valueAndGrad, vjp}
+import tensor.{Tensor, tensor}
+
+@Differentiable
+fun layer(w: Tensor<f64>, b: Tensor<f64>, x: Tensor<f64>, y: Tensor<f64>): f64 {
+    let h = (x @ w + b).relu()
+    let p = h.tanh()
+    let d = p - y
+    return (d * d).mean().item()
+}
+
+@Differentiable
+fun recurrent(w: Tensor<f64>, u: Tensor<f64>, x: Tensor<f64>, steps: Int): f64 {
+    var h = x
+    for i in 0..<steps {
+        h = (h @ w + x @ u).tanh()
+    }
+    return h.sum().item()
+}
+
+@Differentiable
+fun branched(a: f64, b: f64, c: f64): f64 {
+    let s = a * b
+    let t = if s > 1.0 { s * c } else { s + c }
+    return t * a
+}
+
+@Differentiable
+fun scores(w: Tensor<f64>, x: Tensor<f64>): Tensor<f64> = (x @ w).tanh()
+
+fun same(a: Tensor<f64>, b: Tensor<f64>): Bool = a.toList() == b.toList()
+
+fun main() {
+    let w = tensor([0.1, -0.2, 0.3, 0.4], [2, 2])
+    let b = tensor([0.1, 0.2], [2])
+    let x = tensor([1.0, 2.0, -3.0, 4.0], [2, 2])
+    let y = tensor([0.5, 0.25, 0.5, 0.75], [2, 2])
+    let (l, all) = valueAndGrad(layer)(w, b, x, y)
+    let (l01, (dw, db)) = valueAndGrad(layer, wrt = (0, 1))(w, b, x, y)
+    print(l01 == l and same(dw, all.0) and same(db, all.1))
+    print(same(grad(layer, wrt = 2)(w, b, x, y), all.2))
+    let (dw3, dy3) = grad(layer, wrt = (3, 0))(w, b, x, y)
+    print(same(dw3, all.0) and same(dy3, all.3))
+
+    let u = tensor([0.2, 0.1, -0.1, 0.3], [2, 2])
+    let whole = grad(recurrent)(w, u, x, 3)
+    print(same(grad(recurrent, wrt = 1)(w, u, x, 3), whole.1))
+    print(same(grad(recurrent, wrt = 0)(w, u, x, 3), whole.0))
+
+    let (da, db2, dc) = grad(branched)(2.0, 0.75, 3.0)
+    print(grad(branched, wrt = 2)(2.0, 0.75, 3.0) == dc)
+    let (da2, db3) = grad(branched, wrt = (0, 1))(0.5, 0.75, 3.0)
+    let low = grad(branched)(0.5, 0.75, 3.0)
+    print(da2 == low.0 and db3 == low.1 and da == 2.0 * 0.75 * 3.0 * 2.0 and db2 == 2.0 * 3.0 * 2.0)
+
+    let (s, pull) = vjp(scores, wrt = 0)(w, x)
+    let (s2, pullAll) = vjp(scores)(w, x)
+    let seed = tensor([1.0, 0.5, -1.0, 2.0], [2, 2])
+    print(same(s, s2) and same(pull(seed), pullAll(seed).0))
+}
