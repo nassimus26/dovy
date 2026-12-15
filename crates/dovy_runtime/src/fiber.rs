@@ -333,6 +333,9 @@ pub struct Fiber {
     /// region (chapter 11.3).
     task_failure: *mut u8,
     task_failure_region: u64,
+    /// For the first fiber waiting for a lock: the last one waiting for
+    /// it, so that a fiber joins the queue without walking it.
+    queue_last: *mut Fiber,
 }
 
 /// What a debugger reads to show parked fibers as threads (chapter 20.3):
@@ -748,6 +751,7 @@ const fn thread_fiber() -> Fiber {
         regions: 0,
         task_failure: null_mut(),
         task_failure_region: 0,
+        queue_last: null_mut(),
     }
 }
 
@@ -1771,7 +1775,7 @@ fn cancel_locked(f: *mut Fiber, reason: u64) {
                 // Back to waiting for the lock: the fiber fails once it
                 // holds it again, so the method's cleanups run under it.
                 wait_remove(m, f);
-                append(&raw mut (*m).queue, f);
+                queue_push(m, f);
                 if owner(m).load(Ordering::SeqCst).is_null() {
                     wake_next(m);
                 }
@@ -2759,6 +2763,49 @@ unsafe fn append(head: *mut *mut Fiber, f: *mut Fiber) {
     }
 }
 
+/// Put `f` last of the fibers waiting for the lock `m`; the fiber that
+/// was last before, or null. The first fiber of the queue keeps the last
+/// one (`queue_last`), so this takes the same time however many wait: a
+/// lock that a hundred thousand fibers wait for was walked to its end by
+/// each of them, under `LOCK`.
+///
+/// # Safety
+/// `f` must be a live fiber in no list and `m` a live lock; `LOCK` held.
+unsafe fn queue_push(m: *mut Monitor, f: *mut Fiber) -> *mut Fiber {
+    // SAFETY: guaranteed by the caller; the queue holds live fibers.
+    unsafe {
+        (*f).next = null_mut();
+        let first = (*m).queue;
+        if first.is_null() {
+            (*f).queue_last = f;
+            AtomicPtr::from_ptr(&raw mut (*m).queue).store(f, Ordering::SeqCst);
+            return null_mut();
+        }
+        let last = (*first).queue_last;
+        AtomicPtr::from_ptr(&raw mut (*last).next).store(f, Ordering::SeqCst);
+        (*first).queue_last = f;
+        last
+    }
+}
+
+/// Take back the fiber `f` that [`queue_push`] just put last of the queue
+/// of `m`, `before` being what it returned.
+///
+/// # Safety
+/// `LOCK` held since that `queue_push`.
+unsafe fn queue_unpush(m: *mut Monitor, f: *mut Fiber, before: *mut Fiber) {
+    // SAFETY: guaranteed by the caller; nothing changed the queue since.
+    unsafe {
+        if before.is_null() {
+            AtomicPtr::from_ptr(&raw mut (*m).queue).store(null_mut(), Ordering::SeqCst);
+        } else {
+            AtomicPtr::from_ptr(&raw mut (*before).next).store(null_mut(), Ordering::SeqCst);
+            (*(*m).queue).queue_last = before;
+        }
+        (*f).queue_last = null_mut();
+    }
+}
+
 /// Add `f` to the fibers waiting on a condition of `m`.
 ///
 /// Fibers whose condition reads only the object wait with the same `key`
@@ -2848,10 +2895,6 @@ unsafe fn requeue_waiting(m: *mut Monitor) {
         if f.is_null() {
             return;
         }
-        let mut woken = &raw mut (*m).queue;
-        while !(*woken).is_null() {
-            woken = &raw mut (**woken).next;
-        }
         // The fibers that stay, the first of each ring left.
         let mut stay: *mut Fiber = null_mut();
         let mut stay_last = &raw mut stay;
@@ -2868,30 +2911,10 @@ unsafe fn requeue_waiting(m: *mut Monitor) {
             (*f).same_next = null_mut();
             (*f).same_prev = null_mut();
             (*f).parked = Park::None;
-            (*f).next = null_mut();
-            AtomicPtr::from_ptr(woken).store(f, Ordering::SeqCst);
-            woken = &raw mut (*f).next;
+            queue_push(m, f);
             f = after;
         }
         AtomicPtr::from_ptr(&raw mut (*m).waiting).store(stay, Ordering::SeqCst);
-    }
-}
-
-/// Take `f` out of the list starting at `*head`, if it is there.
-///
-/// # Safety
-/// `LOCK` held; the list holds live fibers.
-unsafe fn unlink(head: *mut *mut Fiber, f: *mut Fiber) {
-    // SAFETY: guaranteed by the caller.
-    unsafe {
-        let mut link = head;
-        while !(*link).is_null() && *link != f {
-            link = &raw mut (**link).next;
-        }
-        if *link == f {
-            AtomicPtr::from_ptr(link).store((*f).next, Ordering::SeqCst);
-            (*f).next = null_mut();
-        }
     }
 }
 
@@ -2910,8 +2933,13 @@ unsafe fn wake_next(m: *mut Monitor) {
     unsafe {
         let f = (*m).queue;
         if !f.is_null() {
-            AtomicPtr::from_ptr(&raw mut (*m).queue).store((*f).next, Ordering::SeqCst);
+            let next = (*f).next;
+            if !next.is_null() {
+                (*next).queue_last = (*f).queue_last;
+            }
+            AtomicPtr::from_ptr(&raw mut (*m).queue).store(next, Ordering::SeqCst);
             (*f).next = null_mut();
+            (*f).queue_last = null_mut();
             make_ready_here(f);
         }
     }
@@ -2955,11 +2983,11 @@ unsafe fn acquire_locked(m: *mut Monitor, me: *mut Fiber, depth: usize) {
                     continue;
                 }
             }
-            append(&raw mut (*m).queue, me);
+            let before = queue_push(m, me);
             // Freed between the two looks: the fiber that freed it may
             // have seen no queue.
             if try_take(m, me) {
-                unlink(&raw mut (*m).queue, me);
+                queue_unpush(m, me, before);
                 break;
             }
             park_locked();
