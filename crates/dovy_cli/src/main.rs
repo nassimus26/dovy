@@ -7,6 +7,7 @@ mod api;
 mod bench;
 mod cbom;
 mod cbuild;
+mod changed;
 mod cimport;
 mod clib;
 mod coverage;
@@ -15,6 +16,7 @@ mod db;
 mod deps;
 mod diag;
 mod doc;
+mod docexamples;
 mod fmt;
 mod jupyter;
 mod link;
@@ -994,6 +996,13 @@ fn check_and_lower(
     if diags.is_empty() {
         MANIFEST.with(|m| *m.borrow_mut() = dovy_hir::manifest::cluster_manifest(&hir));
         for d in hir.warnings.iter().filter(|d| !unit.files.get(d.file).is_some_and(|f| f.generated)) {
+            // An import that only the file's documentation examples use
+            // is used (18.6).
+            let for_examples =
+                unit.files.get(d.file).is_some_and(|f| docexamples::import_for_examples(&f.text, &d.message));
+            if for_examples {
+                continue;
+            }
             eprint!(
                 "{}",
                 diag::render_warning(&diag::Diagnostic {

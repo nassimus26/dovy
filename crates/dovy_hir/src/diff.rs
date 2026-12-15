@@ -110,6 +110,21 @@ fn signatures(files: &[dovy_syntax::Parse]) -> HashMap<String, Signature> {
     out
 }
 
+/// `@MemoryBudget(bytes = n)` or `@MemoryBudget(n)`: the expression `n`.
+fn memory_budget(f: &SyntaxNode) -> Option<String> {
+    let a = f.children().filter(|a| a.kind() == SyntaxKind::ANNOTATION).find(|a| {
+        let text = a.text().to_string();
+        let text = text.trim();
+        text == "@MemoryBudget" || text.starts_with("@MemoryBudget(")
+    })?;
+    let text = a.text().to_string();
+    let inner =
+        text.trim().strip_prefix("@MemoryBudget")?.trim().strip_prefix('(')?.strip_suffix(')')?.trim().to_string();
+    let inner = inner.strip_prefix("bytes").map(|r| r.trim_start()).and_then(|r| r.strip_prefix('=')).unwrap_or(&inner);
+    let inner = inner.trim();
+    (!inner.is_empty()).then(|| inner.to_string())
+}
+
 /// Marked `@Checkpoint`.
 fn checkpointed(f: &SyntaxNode) -> bool {
     f.children().filter(|a| a.kind() == SyntaxKind::ANNOTATION).any(|a| a.text().to_string().trim() == "@Checkpoint")
@@ -214,6 +229,9 @@ struct Writer<'a> {
     meshes: std::collections::HashSet<String>,
     /// The `Mesh` parameters.
     mesh_params: std::collections::HashSet<String>,
+    /// `@MemoryBudget(bytes)`: the bytes the forward pass may keep for
+    /// the backward pass in the pullbacks of the calls it makes.
+    budget: Option<String>,
 }
 
 /// What the body of a loop computed, iteration by iteration.
@@ -1369,8 +1387,28 @@ impl Writer<'_> {
             // and the backward pass runs it again for its pullback, so what
             // it computed inside is not held between the two (27.8).
             let recompute = sig.checkpoint && self.frame.is_none() && self.depth == 0;
+            // Under `@MemoryBudget`: the pullback is kept while the results
+            // of the calls kept so far fit the budget, and otherwise the
+            // backward pass runs the call again for it (27.8).
+            let budgeted = !recompute && self.frame.is_none() && self.depth == 0 && self.budget.is_some();
+            let kept = format!("__kept{}", self.next);
             if recompute {
                 self.forward.push(format!("let {t} = {path}({list})"));
+            } else if budgeted {
+                let budget = self.budget.clone().unwrap_or_default();
+                if !self.hoisted.iter().any(|l| l == "var __kept = 0") {
+                    self.hoisted.push("var __kept = 0".into());
+                }
+                let grads = grads_type(&sig.params);
+                let ret = sig.ret.text();
+                let size =
+                    if sig.ret.tensor { format!("{t}.count * {}", elem_bytes(&sig.ret.elem)) } else { "8".into() };
+                let fresh = format!("__p{}", self.next);
+                self.forward.push(format!("let ({t}, {fresh}) = {path}__vjp({list})"));
+                self.forward.push(format!("var {kept}: List<({ret}) -> {grads}> = []"));
+                self.forward.push(format!(
+                    "if __kept + {size} <= {budget} {{\n        __kept += {size}\n        {kept}.add({fresh})\n    }}"
+                ));
             } else if self.frame.is_some() && self.depth == 0 {
                 let grads = grads_type(&sig.params);
                 let ret = sig.ret.text();
@@ -1405,6 +1443,9 @@ impl Writer<'_> {
             self.backward.push(format!("let {g} = {pb}({})", Self::adj(&t)));
             if recompute {
                 self.backward.push(format!("let (_, {pb}) = {path}__vjp({list})"));
+            } else if budgeted {
+                self.backward
+                    .push(format!("let {pb} = if {kept}.count == 1 {{ {kept}[0] }} else {{ {path}__vjp({list}).1 }}"));
             }
             return Ok(Operand::var(t, sig.ret.tensor));
         }
@@ -1523,6 +1564,7 @@ fn derivatives(
         frame: None,
         meshes: params.iter().filter(|(_, t)| t.mesh.is_some()).map(|(p, _)| p.clone()).collect(),
         mesh_params: params.iter().filter(|(_, t)| t.elem == "Mesh").map(|(p, _)| p.clone()).collect(),
+        budget: memory_budget(f),
     };
     let body = f.children().find(|c| c.kind() == FUN_BODY).ok_or((range, format!("`{name}` has no body")))?;
     let result = match body.children().next() {
@@ -1657,6 +1699,15 @@ impl Writer<'_> {
         let shapes = self.shapes_kept(&mut steps, &started);
         let zeros = adjoints.iter().filter(|(v, _)| !started.contains(v)).map(|(v, t)| self.zero(v, *t)).collect();
         (shapes, zeros, steps)
+    }
+}
+
+/// The bytes of one element of a tensor of `elem`.
+fn elem_bytes(elem: &str) -> usize {
+    match elem {
+        "f64" | "Int" => 8,
+        "f16" | "bf16" => 2,
+        _ => 4,
     }
 }
 

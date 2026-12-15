@@ -92,6 +92,9 @@ fun prefixOf(path: String): String {
 // Whether `f` is test code of `unit`: a `*_test.dovy` file, or one under
 // the project's `tests/` (chapter 19.2), as `is_test_file` of test.rs.
 internal fun isTestFile(unit: BuildUnit, f: SourceFile): Bool {
+    if f.testCode {
+        return true
+    }
     if fileStem(f.path).endsWith("_test") {
         return true
     }

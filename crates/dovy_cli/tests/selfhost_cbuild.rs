@@ -445,3 +445,67 @@ fn the_dovy_compiler_takes_c_libraries_from_vcpkg_as_the_rust_one_does() {
         "source   = \"vcpkg\"\nversion  = \"1.2.0\"\nbaseline = \"",
     );
 }
+
+/// Archives over `https://` are downloaded by `dovyc` with the standard
+/// library's HTTP client, as `dovy` downloads them: the same bytes (a
+/// release file reached through a redirect, refused for its checksum with
+/// the same message) and the same refusal of a missing file. Skipped
+/// without the network.
+#[test]
+fn archives_download_over_https_as_dovy_does() {
+    let reachable = Command::new("curl")
+        .args(["-sfI", "--max-time", "10", "https://github.com"])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !reachable {
+        eprintln!("skipped: github.com cannot be reached");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    let release = "https://github.com/astral-sh/python-build-standalone/releases/download/20241016";
+    for (case, url) in
+        [("redirected", format!("{release}/SHA256SUMS")), ("missing", format!("{release}/no-such-file.tar.gz"))]
+    {
+        let manifest = format!(
+            "[package]\nname = \"app\"\n\n[c-dependencies]\nlib = {{ url = \"{url}\", header = \"lib.h\", sha256 = \"{}\" }}\n",
+            "0".repeat(64)
+        );
+        for side in ["rust", "dovy"] {
+            write_tree(
+                &base.join(case).join(side),
+                &[("dovy.toml", &manifest), ("src/main.dovy", "fun main() {\n}\n")],
+            );
+        }
+        let want = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(["build", "-o"])
+            .arg(base.join("app-rust"))
+            .current_dir(base.join(case).join("rust"))
+            .env("NO_COLOR", "1")
+            .env("DOVY_HOME", base.join("home-rust"))
+            .output()
+            .unwrap();
+        let got = Command::new(&dovyc)
+            .args(["build", ".", "-o"])
+            .arg(base.join("app-dovy"))
+            .arg("--std")
+            .arg(root().join("std"))
+            .arg("--prelude")
+            .arg(root().join("crates/dovy_hir/src"))
+            .arg("--runtime")
+            .arg(&runtime)
+            .current_dir(base.join(case).join("dovy"))
+            .env("NO_COLOR", "1")
+            .env("DOVY_HOME", base.join("home-dovy"))
+            .output()
+            .unwrap();
+        assert!(!got.status.success(), "{case}");
+        assert_eq!(stderr(&want), stderr(&got), "{case}");
+        let expected = if case == "missing" { "the server answered 404 Not Found" } else { "the archive changed" };
+        assert!(stderr(&got).contains(expected), "{case}: {}", stderr(&got));
+    }
+    // The same bytes in the same place of each cache.
+    assert_eq!(tree(&base.join("home-rust/cache/archives")), tree(&base.join("home-dovy/cache/archives")));
+}
