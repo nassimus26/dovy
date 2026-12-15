@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `x.p ??= v` (7.6) on a property with a setter, or on a guarded field,
+// calls the setter only when the property is null, reading the receiver
+// once.
+
+class Box(pub var label: String?, pub var count: Int) {
+    pub var sets = 0
+    pub get name: String? = label
+    set name(n) {
+        sets += 1
+        label = n
+    }
+    set label(v) {
+        field = v
+    }
+    set count(c) {
+        field = c
+    }
+}
+
+fun main() {
+    let b = Box(null, 1)
+    b.name ??= "first"
+    b.name ??= "second"
+    print("${b.label ?? "none"} ${b.sets}")
+    b.label = null
+    b.label ??= "third"
+    b.label ??= "fourth"
+    print(b.label ?? "none")
+}
