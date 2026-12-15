@@ -288,7 +288,7 @@ fun index<K, V>(items: List<V>, key: (V) -> K): Map<K, V>
 - `Array<T, N>` shows the one kind of non-type parameter: a compile-time integer, declared `N: Int` (2.8).
 - There are no associated types. A trait that needs a related type takes it as a parameter: `Iterator<T>`.
 
-**Status:** defaults are implemented on the type parameters of types and traits. A default may name the parameters before it and, in a trait, `Self`: the implementing type where the trait is implemented, and the bounded parameter in a bound, so `T: Add` means `Add<T, T>`. A parameter after one with a default needs one too. Where `Self` means nothing, as in `any Add`, the arguments are written out. Defaults on a function's type parameters come with the operator traits, in Phase 2.
+**Status:** defaults are implemented on the type parameters of types and traits. A default may name the parameters before it and, in a trait, `Self`: the implementing type where the trait is implemented, and the bounded parameter in a bound, so `T: Add` means `Add<T, T>`. A parameter after one with a default needs one too. Where `Self` means nothing, as in `any Add`, the arguments are written out. Defaults on a function's type parameters come with the operator traits, in Phase 3.
 
 Variance:
 

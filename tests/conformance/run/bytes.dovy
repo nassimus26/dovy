@@ -7,6 +7,7 @@
 
 import fs
 import fs.{File, IoError}
+import os
 
 fun main(): Result<Unit, IoError> {
     let b = "añ".bytes()
@@ -45,7 +46,7 @@ fun main(): Result<Unit, IoError> {
     print(long.toBytes())
 
     // Bytes that are not UTF-8 go through files unchanged.
-    let path = "/tmp/dovy-bytes-${__wallNanos()}.bin"
+    let path = fs.join(os.tempDir(), "dovy-bytes-${__wallNanos()}.bin")
     let data = Bytes.of([0, 0xC3, 0xFF, 10, 0x80, 13])
     fs.writeBytes(path, data)?
     print(fs.readBytes(path)? == data)
@@ -59,7 +60,7 @@ fun main(): Result<Unit, IoError> {
     fs.remove(path)?
 
     // Space reserved ahead, and direct I/O in aligned blocks.
-    let big = "/tmp/dovy-direct-${__wallNanos()}.bin"
+    let big = fs.join(os.tempDir(), "dovy-direct-${__wallNanos()}.bin")
     let g = File.update(big)?
     g.allocate(0, 3 * fs.DIRECT_ALIGNMENT)?
     print(g.size()?)

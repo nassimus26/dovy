@@ -4,7 +4,7 @@
 //! The development backend: MIR to a native object file through Cranelift.
 //!
 //! Cranelift compiles quickly, which is what dev builds, `dovy run` and the
-//! REPL need (chapter 21.1). Release builds go through LLVM (Phase 2) from
+//! REPL need (chapter 21.1). Release builds go through LLVM (Phase 3) from
 //! the same MIR.
 //!
 //! Calling convention between Dovy functions: scalars are passed as

@@ -164,7 +164,7 @@ extend Collector {
 internal const META_CALLS: List<String> = ["annotation", "implements", "construct"]
 
 // What reflection reads on a type, `T.name` (13.4).
-internal const META_PROPS: List<String> = ["name", "qualifiedName", "kind", "inner", "constructor", "fields", "variants", "typeArgs"]
+internal const META_PROPS: List<String> = ["name", "qualifiedName", "kind", "inner", "constructor", "fields", "variants", "typeArgs", "implementations"]
 
 // `comptime for`, `comptime if`, or a type parameter used as a value
 // (`T.fields`, `T.name`).

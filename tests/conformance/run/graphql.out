@@ -9,6 +9,9 @@
 {"data":{"todos":[{"id":1,"owner":{"name":"ana (owner)"},"shout":"TEATEA"},{"id":2,"owner":{"name":"bo (owner)"},"shout":"MILKMILK"},{"id":3,"owner":{"name":"ana (owner)"},"shout":"BREADBREAD"}]}}
 {"errors":[{"message":"times is never negative","path":["todo","shout"]}],"data":{"batchCount":1,"todo":{"shout":null}}}
 {"data":{"search":[{"__typename":"Todo","title":"tea"},{"__typename":"User","name":"ana"}]}}
+{"data":{"entries":[{"id":1,"__typename":"Todo","title":"tea"},{"id":8,"__typename":"User","name":"bo"}]}}
+{"data":{"entries":[{"id":1},{"id":8}]}}
+{"errors":[{"message":"`Entry` has no field `title`","path":["entries","title"]}]}
 {"errors":[{"message":"a selection that does not end"}]}
 {"errors":[{"message":"`Query.todos` has no argument `color`","path":["todos"]}]}
 {"errors":[{"message":"`Query.todo` needs the argument `id`","path":["todo"]}]}
@@ -23,6 +26,7 @@ type Query {
   broken: Int!
   search(text: String!): [Hit!]!
   batchCount: Int!
+  entries: [Entry!]!
 }
 
 type Mutation {
@@ -34,7 +38,7 @@ type Subscription {
   failing: Int!
 }
 
-type User {
+type User implements Entry {
   id: Int!
   name: String!
 }
@@ -44,7 +48,7 @@ enum State {
   Done
 }
 
-type Todo {
+type Todo implements Entry {
   id: Int!
   title: String!
   state: State!
@@ -56,12 +60,16 @@ type Todo {
 
 union Hit = Todo | User
 
+interface Entry {
+  id: Int!
+}
+
 input NewTodoInput {
   title: String!
   tags: [String!]!
 }
 
-{"data":{"__schema":{"queryType":{"name":"Query"},"types":[{"name":"Int","kind":"SCALAR"},{"name":"Float","kind":"SCALAR"},{"name":"String","kind":"SCALAR"},{"name":"Boolean","kind":"SCALAR"},{"name":"ID","kind":"SCALAR"},{"name":"Query","kind":"OBJECT"},{"name":"Mutation","kind":"OBJECT"},{"name":"Subscription","kind":"OBJECT"},{"name":"User","kind":"OBJECT"},{"name":"State","kind":"ENUM"},{"name":"Todo","kind":"OBJECT"},{"name":"Hit","kind":"UNION"},{"name":"NewTodoInput","kind":"INPUT_OBJECT"}]}}}
+{"data":{"__schema":{"queryType":{"name":"Query"},"types":[{"name":"Int","kind":"SCALAR"},{"name":"Float","kind":"SCALAR"},{"name":"String","kind":"SCALAR"},{"name":"Boolean","kind":"SCALAR"},{"name":"ID","kind":"SCALAR"},{"name":"Query","kind":"OBJECT"},{"name":"Mutation","kind":"OBJECT"},{"name":"Subscription","kind":"OBJECT"},{"name":"User","kind":"OBJECT"},{"name":"State","kind":"ENUM"},{"name":"Todo","kind":"OBJECT"},{"name":"Hit","kind":"UNION"},{"name":"Entry","kind":"INTERFACE"},{"name":"NewTodoInput","kind":"INPUT_OBJECT"}]}}}
 {"data":{"__type":{"name":"Todo","fields":[{"name":"id","args":[],"type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"SCALAR","name":"Int"}}},{"name":"title","args":[],"type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"SCALAR","name":"String"}}},{"name":"state","args":[],"type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"ENUM","name":"State"}}},{"name":"author","args":[],"type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"OBJECT","name":"User"}}},{"name":"tags","args":[],"type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"LIST","name":null}}},{"name":"owner","args":[],"type":{"kind":"OBJECT","name":"User","ofType":null}},{"name":"shout","args":[{"name":"times","defaultValue":"1"}],"type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"SCALAR","name":"String"}}}]}}}
 {"data":{"ticks":{"id":101,"title":"tick 1","shout":"TICK 1TICK 1"}}}
 {"data":{"ticks":{"id":102,"title":"tick 2","shout":"TICK 2TICK 2"}}}

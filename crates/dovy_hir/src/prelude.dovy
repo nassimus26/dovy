@@ -5497,6 +5497,15 @@ pub annotation Body on Parameter
 /// (24.5).
 pub annotation HttpClient on Type
 
+/// A trait whose methods run GraphQL operations, each written with
+/// `@Operation`, against the schema in the file `schema`: a generated class
+/// `<Trait>Client(url)` implements it, and every operation is checked
+/// against the schema while the program is compiled (24.5).
+pub annotation GraphQLClient(schema: String) on Type
+
+/// The GraphQL operation a method of a `@GraphQLClient` trait runs.
+pub annotation Operation(text: String) on Function
+
 /// GraphQL (24.5): a `shared class` whose `@Query` and `@Mutation` methods
 /// are the root fields of a schema the `graphql` package serves.
 pub annotation GraphQL on Type

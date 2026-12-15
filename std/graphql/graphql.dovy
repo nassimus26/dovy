@@ -568,6 +568,18 @@ pub fun select<T>(x: T, sel: List<GField>, path: String, pending: Pending? = nul
         }
         let inner: T.inner = x
         return select(inner, sel, path, pending)
+    } else if T.kind == Trait {
+        // An interface: the value is written as the type it is, the
+        // fragments on the interface applying to it.
+        let iface = traitName(T.name)
+        let own = sel.map { s -> if s.on == iface { GField(s.alias, s.name, s.args, s.fields) } else { s } }
+        comptime for i in T.implementations {
+            let y = x as? i
+            if y != null {
+                return select(y, own, path, pending)
+            }
+        }
+        return Err(GraphQLFailure("a `$iface` of no type the schema knows", path))
     } else if T.kind == Enum {
         // A sum type is a union: each variant holds one object, written as
         // that object.
@@ -739,6 +751,18 @@ pub class SchemaBuilder() {
     internal var roots = List<String>()
     internal var extraOn = List<String>()
     internal var extraFields = List<String>()
+    // The declared fields of each object type, as written, and the
+    // interfaces each implements.
+    internal var objectFields = Map<String, List<String>>()
+    internal var interfacesOf = Map<String, List<String>>()
+
+    internal fun implementing(name: String, iface: String) {
+        var all = interfacesOf.get(name) ?? List<String>()
+        if not all.contains(iface) {
+            all.add(iface)
+        }
+        interfacesOf.set(name, all)
+    }
 
     // A computed field of the type `on`, as written.
     pub fun computed(on: String, field: String) {
@@ -774,10 +798,23 @@ pub class SchemaBuilder() {
 
     pub fun text(): String {
         var all = roots
-        all.addAll(types)
+        for t in types {
+            var written = t
+            if t.startsWith("type ") {
+                let name = t.__slice(5, t.__find(" ", 5))
+                let ifaces = interfacesOf.get(name)
+                if ifaces != null {
+                    written = "type $name implements ${ifaces.join(" & ")}${t.__slice(5 + name.byteCount, t.byteCount)}"
+                }
+            }
+            all.add(written)
+        }
         return all.join("\n")
     }
 }
+
+// The name of a trait type, `Entry` for `any Entry`.
+internal fun traitName(name: String): String = if name.startsWith("any ") { name.__slice(4, name.byteCount) } else { name }
 
 // The GraphQL type of `T` as a result: `[Todo!]!`; object and enum types
 // are added to the schema once.
@@ -805,6 +842,21 @@ internal fun refOf<T>(b: SchemaBuilder, input: Bool): String {
             b.types.add("scalar JSON\n")
         }
         return "JSON!"
+    } else if T.kind == Trait {
+        // An interface: the fields every implementation has alike.
+        let iface = traitName(T.name)
+        if b.claim(iface) {
+            var common: List<String>? = null
+            comptime for i in T.implementations {
+                refOf<i>(b, false)
+                b.implementing(i.name, iface)
+                let own = b.objectFields.get(i.name) ?? List<String>()
+                let before = common
+                common = if before == null { own } else { before.filter { f -> own.contains(f) } }
+            }
+            b.types.add("interface $iface {\n${(common ?? List<String>()).join("\n")}\n}\n")
+        }
+        return "$iface!"
     } else if T.kind == Enum {
         if b.claim(T.name) {
             var names = List<String>()
@@ -835,6 +887,7 @@ internal fun refOf<T>(b: SchemaBuilder, input: Bool): String {
                 }
             }
             if not input {
+                b.objectFields.set(name, fields)
                 fields.addAll(b.extrasOf(T.name))
             }
             b.types.add("${if input { "input" } else { "type" }} $name {\n${fields.join("\n")}\n}\n")
@@ -946,11 +999,29 @@ internal fun argumentsOf(text: String, kinds: Map<String, String>): List<IInputV
 pub fun schemaOf(sdl: String): ISchema {
     // Kinds first, so references know what they name.
     var namedKinds = Map<String, String>()
+    // The object types implementing each interface, and the interfaces of
+    // each object type.
+    var implementers = Map<String, List<String>>()
+    var interfacesOf = Map<String, List<String>>()
     for line in sdl.split("\n") {
         let words = line.split(" ")
         if words.count >= 2 {
-            if words[0] == "type" {
+            if words[0] == "interface" {
+                namedKinds.set(words[1], "INTERFACE")
+            } else if words[0] == "type" {
                 namedKinds.set(words[1], "OBJECT")
+                if words.count > 3 and words[2] == "implements" {
+                    var mine = List<String>()
+                    for w in words.drop(3) {
+                        if w != "&" and w != "{" {
+                            mine.add(w)
+                            var all = implementers.get(w) ?? List<String>()
+                            all.add(words[1])
+                            implementers.set(w, all)
+                        }
+                    }
+                    interfacesOf.set(words[1], mine)
+                }
             } else if words[0] == "input" {
                 namedKinds.set(words[1], "INPUT_OBJECT")
             } else if words[0] == "enum" {
@@ -999,7 +1070,13 @@ pub fun schemaOf(sdl: String): ISchema {
                         fields.add(IField(text.__slice(0, colon), type = refType(text.__slice(colon + 2, text.byteCount), namedKinds)))
                     }
                 }
-                t = IType("OBJECT", name = name, fields = fields, interfaces = [])
+                if head[0] == "interface" {
+                    let members = (implementers.get(name) ?? List<String>()).map { m -> IType("OBJECT", name = m) }
+                    t = IType("INTERFACE", name = name, fields = fields, interfaces = [], possibleTypes = members)
+                } else {
+                    let mine = (interfacesOf.get(name) ?? List<String>()).map { m -> IType("INTERFACE", name = m) }
+                    t = IType("OBJECT", name = name, fields = fields, interfaces = mine)
+                }
             }
             let made = t ?? IType("SCALAR")
             types.add(made)
@@ -1051,7 +1128,9 @@ internal fun validateOn(types: Map<String, IType>, on: String, sel: List<GField>
         if not s.on.isEmpty and s.on != on {
             let cond = types.get(s.on) ?? return Err(GraphQLFailure("unknown type `${s.on}`", path))
             let members = t.possibleTypes ?? []
-            if not (members.any { m -> (m.name ?? "") == s.on }) {
+            let ifaces = t.interfaces ?? []
+            let within = cond.possibleTypes ?? []
+            if not (members.any { m -> (m.name ?? "") == s.on }) and not (ifaces.any { m -> (m.name ?? "") == s.on }) and not (within.any { m -> members.any { n -> n.name == m.name } }) {
                 return Err(GraphQLFailure("`${s.on}` can never be a `$on`", path))
             }
             here = cond
@@ -1081,7 +1160,7 @@ internal fun validateOn(types: Map<String, IType>, on: String, sel: List<GField>
         }
         let named = namedOf(f.type)
         let kind = named.kind
-        if kind == "OBJECT" or kind == "UNION" {
+        if kind == "OBJECT" or kind == "UNION" or kind == "INTERFACE" {
             if s.fields.isEmpty {
                 return Err(GraphQLFailure("`$hereName.${s.name}` needs a selection of its fields", at))
             }
@@ -1315,4 +1394,375 @@ pub fun serveEvents(sink: EventSink, subscribe: (GRequest) -> Seq<JsonValue>) {
         }
     }
     _ = sink.send("", "complete")
+}
+
+// ---------------------------------------------------------------- typed clients
+
+// A type of a schema as written in SDL, before references are resolved.
+internal class SdlType(internal let kind: String, internal let name: String) {
+    internal var fields = List<SdlField>()
+    internal var inputs = List<SdlArg>()
+    internal var interfaces = List<String>()
+    internal var members = List<String>()
+    internal var values = List<String>()
+}
+
+internal value SdlArg(name: String, type: String, default: String?)
+
+internal value SdlField(name: String, args: List<SdlArg>, type: String)
+
+// The type reference at the parser, as written: `[Todo!]!`.
+internal fun typeText(p: Parser): Result<String, GraphQLFailure> {
+    var text = ""
+    if p.eat("[") {
+        text = "[${typeText(p)?}]"
+        p.expect("]")?
+    } else {
+        text = p.name()?
+    }
+    if p.eat("!") {
+        text = "$text!"
+    }
+    return Ok(text)
+}
+
+// Descriptions, which the checks have no use for.
+internal fun skipDescription(p: Parser) {
+    while p.peek().kind == STRING {
+        p.at += 1
+    }
+}
+
+// Argument or input field definitions, up to `close`.
+internal fun argumentDefs(p: Parser, close: String): Result<List<SdlArg>, GraphQLFailure> {
+    var out = List<SdlArg>()
+    while not p.eat(close) {
+        if p.peek().kind == END {
+            return Err(GraphQLFailure("a list of arguments that does not end"))
+        }
+        skipDescription(p)
+        let n = p.name()?
+        p.expect(":")?
+        let ty = typeText(p)?
+        var d: String? = null
+        if p.eat("=") {
+            _ = p.value(true)?
+            d = "given"
+        }
+        _ = p.directives()?
+        out.add(SdlArg(n, ty, d))
+    }
+    return Ok(out)
+}
+
+// A schema written in SDL, by anyone: descriptions, directives, `schema`
+// blocks, interfaces, unions, enums and input types are read; `extend`
+// is not yet. For the checks of typed clients, which run while the
+// program is compiled.
+pub fun parseSchema(text: String): Result<ISchema, GraphQLFailure> {
+    let p = Parser(lex(text)?)
+    var defs = List<SdlType>()
+    var rootQuery = "Query"
+    var rootMutation = "Mutation"
+    var rootSubscription = "Subscription"
+    while p.peek().kind != END {
+        skipDescription(p)
+        let word = p.name()?
+        if word == "schema" {
+            _ = p.directives()?
+            p.expect("{")?
+            while not p.eat("}") {
+                let op = p.name()?
+                p.expect(":")?
+                let named = p.name()?
+                if op == "query" {
+                    rootQuery = named
+                } else if op == "mutation" {
+                    rootMutation = named
+                } else if op == "subscription" {
+                    rootSubscription = named
+                }
+            }
+        } else if word == "scalar" {
+            defs.add(SdlType("SCALAR", p.name()?))
+            _ = p.directives()?
+        } else if word == "type" or word == "interface" {
+            let t = SdlType(if word == "type" { "OBJECT" } else { "INTERFACE" }, p.name()?)
+            if p.eat("implements") {
+                _ = p.eat("&")
+                t.interfaces.add(p.name()?)
+                while p.eat("&") {
+                    t.interfaces.add(p.name()?)
+                }
+            }
+            _ = p.directives()?
+            if p.eat("{") {
+                while not p.eat("}") {
+                    if p.peek().kind == END {
+                        return Err(GraphQLFailure("the type `${t.name}` does not end"))
+                    }
+                    skipDescription(p)
+                    let n = p.name()?
+                    var args = List<SdlArg>()
+                    if p.eat("(") {
+                        args = argumentDefs(p, ")")?
+                    }
+                    p.expect(":")?
+                    let ty = typeText(p)?
+                    _ = p.directives()?
+                    t.fields.add(SdlField(n, args, ty))
+                }
+            }
+            defs.add(t)
+        } else if word == "union" {
+            let t = SdlType("UNION", p.name()?)
+            _ = p.directives()?
+            if p.eat("=") {
+                _ = p.eat("|")
+                t.members.add(p.name()?)
+                while p.eat("|") {
+                    t.members.add(p.name()?)
+                }
+            }
+            defs.add(t)
+        } else if word == "enum" {
+            let t = SdlType("ENUM", p.name()?)
+            _ = p.directives()?
+            if p.eat("{") {
+                while not p.eat("}") {
+                    if p.peek().kind == END {
+                        return Err(GraphQLFailure("the enum `${t.name}` does not end"))
+                    }
+                    skipDescription(p)
+                    t.values.add(p.name()?)
+                    _ = p.directives()?
+                }
+            }
+            defs.add(t)
+        } else if word == "input" {
+            let t = SdlType("INPUT_OBJECT", p.name()?)
+            _ = p.directives()?
+            if p.eat("{") {
+                t.inputs = argumentDefs(p, "}")?
+            }
+            defs.add(t)
+        } else if word == "directive" {
+            p.expect("@")?
+            _ = p.name()?
+            if p.eat("(") {
+                _ = argumentDefs(p, ")")?
+            }
+            _ = p.eat("repeatable")
+            p.expect("on")?
+            _ = p.eat("|")
+            _ = p.name()?
+            while p.eat("|") {
+                _ = p.name()?
+            }
+        } else {
+            return Err(GraphQLFailure("`$word` is not a definition the schema reader knows"))
+        }
+    }
+    var kinds = Map<String, String>()
+    for d in defs {
+        kinds.set(d.name, d.kind)
+    }
+    var types = List<IType>()
+    for s in ["Int", "Float", "String", "Boolean", "ID"] {
+        if kinds.get(s) == null {
+            types.add(IType("SCALAR", name = s))
+        }
+    }
+    for d in defs {
+        let args = { list: List<SdlArg> -> list.map { a -> IInputValue(a.name, type = refType(a.type, kinds), defaultValue = a.default) } }
+        if d.kind == "OBJECT" or d.kind == "INTERFACE" {
+            let fields = d.fields.map { f -> IField(f.name, args = args(f.args), type = refType(f.type, kinds)) }
+            let ifaces = d.interfaces.map { i -> IType("INTERFACE", name = i) }
+            var possible: List<IType>? = null
+            if d.kind == "INTERFACE" {
+                possible = defs.filter { o -> o.interfaces.contains(d.name) }.map { o -> IType("OBJECT", name = o.name) }
+            }
+            types.add(IType(d.kind, name = d.name, fields = fields, interfaces = ifaces, possibleTypes = possible))
+        } else if d.kind == "UNION" {
+            types.add(IType("UNION", name = d.name, possibleTypes = d.members.map { m -> IType("OBJECT", name = m) }))
+        } else if d.kind == "ENUM" {
+            types.add(IType("ENUM", name = d.name, enumValues = d.values.map { v -> IEnumValue(v) }))
+        } else if d.kind == "INPUT_OBJECT" {
+            types.add(IType("INPUT_OBJECT", name = d.name, inputFields = args(d.inputs)))
+        } else {
+            types.add(IType("SCALAR", name = d.name))
+        }
+    }
+    let find = { name: String -> types.find { t -> (t.name ?? "") == name } }
+    let query = find(rootQuery) ?? return Err(GraphQLFailure("the schema has no `$rootQuery` type"))
+    return Ok(ISchema(types = types, queryType = query, mutationType = find(rootMutation), subscriptionType = find(rootSubscription)))
+}
+
+// Whether the selection `sel` of the GraphQL type `ty` fills a `T`, as a
+// typed client reads it: "" when it does, else what is wrong.
+internal fun shapeProblem<T>(sel: List<GField>, ty: IType, types: Map<String, IType>, path: String): String {
+    comptime if T.kind == Nullable {
+        let inner = if ty.kind == "NON_NULL" { ty } else { IType("NON_NULL", ofType = ty) }
+        return shapeProblem<T.inner>(sel, inner, types, path)
+    } else {
+        if ty.kind != "NON_NULL" {
+            return "`$path` may be null, so its type is `${T.name}?`"
+        }
+        let t = ty.ofType ?? ty
+        comptime if T.name == "List" or T.name == "Set" {
+            if t.kind != "LIST" {
+                return "`$path` is not a list, but the method reads a `${T.name}`"
+            }
+            return shapeProblem<T.inner>(sel, t.ofType ?? t, types, path)
+        } else if T.name == "Map" or T.name == "JsonValue" {
+            return ""
+        } else if T.kind == Value or T.kind == Class {
+            if t.kind == "LIST" {
+                return "`$path` is a list, but the method reads one `${T.name}`"
+            }
+            let named = types.get(t.name ?? "") ?? return "`$path` is a `${t.name ?? t.kind}`, not an object"
+            if named.kind != "OBJECT" and named.kind != "INTERFACE" {
+                return "`$path` is a `${t.name ?? ""}`, not an object to read a `${T.name}` from"
+            }
+            comptime for f in T.fields {
+                comptime if f.annotation<Skip>() == null {
+                    var found = false
+                    for s in sel {
+                        if s.alias == f.name {
+                            found = true
+                            let on = if s.on.isEmpty { named } else { types.get(s.on) ?? named }
+                            let def = (on.fields ?? []).find { d -> d.name == s.name } ?? return "`$path` has no field `${s.name}`"
+                            let wrong = shapeProblem<f.type>(s.fields, def.type, types, "$path.${s.alias}")
+                            if wrong != "" {
+                                return wrong
+                            }
+                        }
+                    }
+                    comptime if f.type.kind != Nullable {
+                        if not found and not f.hasDefault {
+                            return "`$path` does not select `${f.name}`, which `${T.name}` needs"
+                        }
+                    }
+                }
+            }
+            return ""
+        } else {
+            if t.kind == "LIST" {
+                return "`$path` is a list, but the method reads a `${T.name}`"
+            }
+            if not sel.isEmpty {
+                return "`$path` selects fields, but the method reads a `${T.name}`"
+            }
+            return ""
+        }
+    }
+}
+
+// What is wrong with the operation of a typed client's method, whose
+// parameters are `params` and whose result is a `T`: "" when nothing is.
+pub fun operationProblem<T>(schemaText: String, query: String, params: List<String>): String {
+    let schema = match parseSchema(schemaText) {
+        Ok(s) -> s
+        Err(e) -> return "the schema: ${e.message}"
+    }
+    let doc = match parseDocument(query) {
+        Ok(d) -> d
+        Err(e) -> return e.message
+    }
+    if doc.ops.count != 1 {
+        return "a typed client's method runs one operation, not ${doc.ops.count}"
+    }
+    let op = doc.ops[0]
+    for v in op.vars {
+        if not params.contains(v.name) {
+            return "the variable `\$${v.name}` is not a parameter of the method"
+        }
+    }
+    for p in params {
+        if not (op.vars.any { v -> v.name == p }) {
+            return "the parameter `$p` is not a variable of the operation"
+        }
+    }
+    let prepared = match prepare(query) {
+        Ok(o) -> o
+        Err(e) -> return e.message
+    }
+    var types = Map<String, IType>()
+    for t in schema.types {
+        types.set(t.name ?? "", t)
+    }
+    let root = if prepared.kind == "mutation" { schema.mutationType } else if prepared.kind == "subscription" { schema.subscriptionType } else { schema.queryType }
+    let rootType = root ?? return "the schema has no `${prepared.kind}` operations"
+    let rootName = rootType.name ?? ""
+    match validateOn(types, rootName, prepared.fields, "", true) {
+        Ok(_) -> {}
+        Err(e) -> return if e.path.isEmpty { e.message } else { "${e.message} at `${e.path}`" }
+    }
+    let fields = prepared.fields.filter { f -> f.name != "__typename" }
+    if fields.count != 1 {
+        return "a typed client's operation selects one root field, not ${fields.count}"
+    }
+    let f = fields[0]
+    let def = (rootType.fields ?? []).find { d -> d.name == f.name } ?? return "`$rootName` has no field `${f.name}`"
+    return shapeProblem<T>(f.fields, def.type, types, f.alias)
+}
+
+// Checks a typed client's operation while the program is compiled: its
+// generated constant fails the build with what is wrong (24.5).
+pub fun checkOperation<T>(schemaText: String, query: String, params: List<String>): Bool {
+    let wrong = operationProblem<T>(schemaText, query, params)
+    if wrong != "" {
+        fail("this GraphQL operation does not fit the schema: $wrong")
+    }
+    return true
+}
+
+// A variable of a typed client's request.
+pub fun variable<T>(name: String, x: T): JsonMember = JsonMember(name, json.toJson(x))
+
+// Runs `query` at `url` and reads its one root field as a `T`.
+pub fun call<T>(url: String, query: String, variables: List<JsonMember>, headers: Map<String, String> = [:]): Result<T, GraphQLFailure> {
+    var hs = Headers().with("content-type", "application/json")
+    for k in headers.keys {
+        hs = hs.with(k, headers[k] ?? "")
+    }
+    let body = JsonValue.Object([JsonMember("query", JsonValue.Str(query)), JsonMember("variables", JsonValue.Object(variables))])
+    let r = match http.send("POST", url, json.encode(body).bytes(), hs) {
+        Ok(r) -> r
+        Err(e) -> return Err(GraphQLFailure("$url: ${e.message}"))
+    }
+    let text = r.bodyText().ok() ?? ""
+    let reply = match json.parse(text) {
+        Ok(v) -> v
+        Err(_) -> return Err(GraphQLFailure("$url answered ${r.status} without a GraphQL response"))
+    }
+    match member(reply, "errors") ?? JsonValue.Null {
+        JsonValue.Array(errs) -> {
+            if not errs.isEmpty {
+                let first = errs[0]
+                let path = match member(first, "path") ?? JsonValue.Null {
+                    JsonValue.Array(parts) -> parts.map { p -> match p {
+                        JsonValue.Str(s) -> s
+                        JsonValue.Integer(i) -> "$i"
+                        else -> "?"
+                    } }.join(".")
+                    else -> ""
+                }
+                return Err(GraphQLFailure(memberText(first, "message") ?? "an error", path))
+            }
+        }
+        else -> {}
+    }
+    if r.status >= 400 {
+        return Err(GraphQLFailure("$url answered ${r.status}"))
+    }
+    let data = match member(reply, "data") ?? JsonValue.Null {
+        JsonValue.Object(ms) -> ms
+        else -> return Err(GraphQLFailure("$url answered without data"))
+    }
+    let value = data.find { m -> m.key != "__typename" } ?? return Err(GraphQLFailure("$url answered without data"))
+    return match json.fromJson<T>(value.value) {
+        Ok(v) -> Ok(v)
+        Err(e) -> Err(GraphQLFailure(e.message, value.key))
+    }
 }

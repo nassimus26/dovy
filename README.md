@@ -113,7 +113,7 @@ The bet is that **automatic, verified migration** is what lets a new language re
 
 ## A complete service
 
-> 🔄 The built-in conveniences of [chapter 24](spec/24-conveniences.md) compile today: validation, JSON, configuration, controllers, repositories with SQL checked at build time, injection, events, schedules, logs and metrics, each tested in [`tests/conformance/run`](tests/conformance/run). This exact file also needs the last pieces of Phase 2, such as row mapping with `@Derive(Row)` and a database that controllers share across threads. The [tutorials](tutorials/README.md) and the [website](https://dovy.cc/) show services that run today.
+> 🔄 The built-in conveniences of [chapter 24](spec/24-conveniences.md) compile today: validation, JSON, configuration, controllers, repositories with SQL checked at build time, injection, events, schedules, logs and metrics, each tested in [`tests/conformance/run`](tests/conformance/run). This exact file also needs the last pieces of Phase 3, such as row mapping with `@Derive(Row)` and a database that controllers share across threads. The [tutorials](tutorials/README.md) and the [website](https://dovy.cc/) show services that run today.
 
 A complete web service: configuration, storage, an HTTP API, events, a scheduled job, logging and metrics, in one file. Words starting with `@` are annotations: the compiler reads them and generates the code they describe at build time, so nothing is looked up by reflection at run time.
 
@@ -190,7 +190,7 @@ The result is one executable that starts in milliseconds, or, with one line in `
 
 ## Architecture
 
-- **Compiler** ✅, in Rust, under [`crates/`](crates/): a lossless parser (`dovy_syntax`), name resolution and a bidirectional type checker with exhaustiveness and shareability checks (`dovy_hir`), a mid-level IR where reference counting is inserted and then optimized away (`dovy_mir`), and native code through Cranelift (`dovy_codegen_cranelift`). 🎯 LLVM for release builds and WebAssembly from Phase 2, and MLIR for tensors and GPU kernels from Phase 5, all three behind one backend interface ([21.8](spec/21-implementation.md#218-three-backends-one-behaviour)).
+- **Compiler** ✅, in Rust, under [`crates/`](crates/): a lossless parser (`dovy_syntax`), name resolution and a bidirectional type checker with exhaustiveness and shareability checks (`dovy_hir`), a mid-level IR where reference counting is inserted and then optimized away (`dovy_mir`), and native code through Cranelift (`dovy_codegen_cranelift`). 🎯 LLVM for release builds and WebAssembly from Phase 3, and MLIR for tensors and GPU kernels from Phase 5, all three behind one backend interface ([21.8](spec/21-implementation.md#218-three-backends-one-behaviour)).
 - **Runtime** ✅, a small library linked into each binary, not a virtual machine (`dovy_runtime`): the allocator, reference counts, a per-fiber cycle collector, fibers on a multi-threaded scheduler, channels, timers and blocking I/O on I/O threads. 🎯 Work stealing, time slices and `io_uring`, `kqueue` and IOCP networking ([11.1](spec/11-concurrency.md#111-fibers)).
 - **Memory model** ✅: values are copied (copy-on-write for collections), objects are reference counted, and the compiler removes most count updates through borrowing, moves and reuse. Cycles are collected per fiber with no global pause, and shared objects must be acyclic or use `weak`. Why this is memory safe without a borrow checker, case by case: [10.11](spec/10-memory.md#1011-why-safe-code-is-memory-safe-without-a-borrow-checker); compared with ownership and borrowing: [Memory without a garbage collector](docs/02-memory-model.md).
 - **Tests**: a [conformance suite](tests/conformance/) of programs with their exact expected output, and every example in the specification is parsed on every change.
@@ -255,11 +255,11 @@ A service is declared in a few lines ([a complete service](#a-complete-service))
 
 ## Measured: the same programs in eleven languages
 
-Thirty programs written the same way in Dovy, C, Rust, Go, Zig, Mk, Java, C#, JavaScript, PHP and Python, on the latest release of each (14 December 2026), eight of them whole programs that use many parts of a language at once (JSON, graph search, half a million lightweight tasks, a map-reduce over four threads, an order book over maps, lists and sets, an interpreter, a ray tracer, a log report). On the twenty-two kernels Dovy is level with Mk and ahead of Zig, C and Rust (1.10x, 1.18x and 1.19x its time); on the whole programs it is behind C, Zig, Mk, Rust and Go, mostly because its lightweight tasks are slow to start and its string-keyed maps cost more; over all thirty, Mk, Zig, C and Rust are 2% to 14% ahead of it, and Go, C#, Java, JavaScript, PHP and Python behind. The charts, every number and how they are measured: [bench/README.md](bench/README.md) and [dovy.cc](https://dovy.cc/#benchmarks).
+Thirty programs written the same way in Dovy, C, Rust, Go, Zig, Mk, Java, C#, JavaScript, PHP and Python, on the latest release of each (15 December 2026), eight of them whole programs that use many parts of a language at once (JSON, graph search, half a million lightweight tasks, a map-reduce over four threads, an order book over maps, lists and sets, an interpreter, a ray tracer, a log report). Over all thirty, Dovy is ahead of Zig, C and Rust (they take 1.04x, 1.09x and 1.15x its time) and level with Mk (1.00x), and ahead of Go, C#, Java, JavaScript, PHP and Python. On the kernels it leads every language (Mk 1.02x, Zig 1.13x, C 1.19x, Rust 1.20x); on the whole programs it is ahead of Rust and Go and still behind C, Zig and Mk (0.80x, 0.87x, 0.95x), mostly on string formatting, JSON and maps. The charts, every number and how they are measured: [bench/README.md](bench/README.md) and [dovy.cc](https://dovy.cc/#benchmarks).
 
 ## Performance targets
 
-> 🎯 These are the gates every release must pass from Phase 2, when the benchmark suite runs on every change and its results are published with the losses ([chapter 27](spec/27-performance.md)).
+> 🎯 These are the gates every release must pass from Phase 3, when the benchmark suite runs on every change and its results are published with the losses ([chapter 27](spec/27-performance.md)).
 
 | Metric | Target |
 |---|---|
@@ -299,9 +299,9 @@ Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hour
 |---|---|---|---|
 | 0. Foundation | Done | ✅ 100% | Native "hello world" on macOS, Linux and Windows |
 | 1. Core language | Done | ✅ 100% | The whole language compiles and runs natively, with a debugger |
-| 2. Services | 3 to 5 days | 🔄 95% | A real web service in one binary at its performance targets, with release builds, SIMD and conveniences |
-| 3. Tools and plugins | 1 to 2 days | ✅ 100% | The language server and the IDE plugins for Android Studio, IntelliJ IDEA and VS Code |
-| 4. A Dovy compiler written in Dovy | 3 to 5 weeks | 🔄 98% | The compiler rewritten in Dovy in place of today's Rust one: it compiles itself, passes the whole conformance suite and builds programs faster than the Rust-written compiler |
+| 2. Tools and plugins | Done | ✅ 100% | The language server and the IDE plugins for Android Studio, IntelliJ IDEA and VS Code |
+| 3. Services | 3 to 5 days | 🔄 95% | A real web service in one binary at its performance targets, with release builds, SIMD and conveniences |
+| 4. A Dovy compiler written in Dovy | 3 to 5 weeks | 🔄 99% | The compiler rewritten in Dovy in place of today's Rust one: it compiles itself, passes the whole conformance suite and builds programs faster than the Rust-written compiler |
 | 5. Ecosystem | the sum of its steps | 🔄 36% | Five products written in Dovy that prove it on real workloads, each a step of this phase |
 | 5.1 Database: Dovy-DB | 2 to 3 weeks | 🔄 98% | A multi-model transactional database written in Dovy, with row and column tables, isolation levels, row and table locks and deadlock detection, on one node and on a cluster |
 | 5.2 Distributed cache: Dovy-Cache | 2 to 3 weeks, after Phase 4 | ⬜ 0% | A distributed cache compatible with Redis clients, written in Dovy on the database's cluster runtime, rebalancing when a node joins or is lost, benchmarked against Redis |
@@ -309,7 +309,7 @@ Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hour
 | 5.4 Deep learning: Dovy-AI | 2 to 4 weeks | 🔄 35% | Dovy's own deep-learning stack, with native tensors, CUDA and Metal kernels and compiled autodiff, benchmarked against PyTorch |
 | 5.5 User interfaces: Dovy-UI | 3 to 5 weeks | ⬜ 0% | One UI toolkit drawing the same responsive interface on macOS, Windows, Linux, iOS, Android and the web ([chapter 30](spec/30-user-interfaces.md)) |
 | 6. Migration demo | 4 to 7 days | ⬜ 0% | A real Java service migrated, tests passing, benchmarks published |
-| 7. Usable 0.x | 2 to 4 weeks | 🔄 11% | WebAssembly, embedded targets, Rust crates and Python packages added in one step, native Dovy libraries first, JavaScript interop, stable APIs, outside users. Done: the package registry, serverless on Git (the package manager itself came with Phase 1) |
+| 7. Usable 0.x | 2 to 4 weeks | 🔄 12% | WebAssembly, embedded targets, Rust crates and Python packages added in one step, native Dovy libraries first, JavaScript interop, stable APIs, outside users. Done: the package registry, serverless on Git (the package manager itself came with Phase 1); most of configuration in depth (find usages and rename into config files, quick fixes, values per profile, background reload) |
 | 8. Stable release: every platform | 2 to 4 weeks | 🔄 8% | Every GPU backend, distributed pipelines and training, migration from PHP and Rust, full conformance suite, long-term support |
 | **Total to 1.0, code complete** | **about 6 to 7 months** | **about 47%** | Outside users and an outside security review set the final date |
 
