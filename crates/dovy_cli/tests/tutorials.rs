@@ -769,8 +769,8 @@ const PRODUCTS: &[Product] = &[
         tagline: "The event-streaming broker that Kafka clients connect to, with consensus built in and tiered storage.",
         intro: "Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: \
                 partitioned logs replicated by Raft, rebalanced when nodes come and go, and tiered to object storage. The broker runs today as \
-                one node, tested with librdkafka, kafka-python and Kafka's Java client and tools; clusters, transactions and tiered storage \
-                are next. Each page says which is which.",
+                one node or as a Raft-replicated cluster, tested with librdkafka, kafka-python and Kafka's Java client and tools; \
+                transactions and tiered storage are next. Each page says which is which.",
         groups: &[
             ("Start here", &["overview", "getting-started"]),
             ("Concepts", &["topics-and-partitions", "consumer-groups", "delivery-guarantees"]),

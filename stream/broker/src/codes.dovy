@@ -8,9 +8,12 @@ internal const ERR_NONE: Int = 0
 internal const ERR_OFFSET_OUT_OF_RANGE: Int = 1
 internal const ERR_CORRUPT_MESSAGE: Int = 2
 internal const ERR_UNKNOWN_TOPIC_OR_PARTITION: Int = 3
+internal const ERR_LEADER_NOT_AVAILABLE: Int = 5
+internal const ERR_NOT_LEADER_OR_FOLLOWER: Int = 6
 internal const ERR_REQUEST_TIMED_OUT: Int = 7
 internal const ERR_MESSAGE_TOO_LARGE: Int = 10
 internal const ERR_COORDINATOR_NOT_AVAILABLE: Int = 15
+internal const ERR_NOT_COORDINATOR: Int = 16
 internal const ERR_INVALID_TOPIC_EXCEPTION: Int = 17
 internal const ERR_RECORD_LIST_TOO_LARGE: Int = 18
 internal const ERR_INVALID_REQUIRED_ACKS: Int = 21
@@ -53,6 +56,7 @@ internal const API_CREATE_TOPICS: Int = 19
 internal const API_DELETE_TOPICS: Int = 20
 internal const API_DELETE_RECORDS: Int = 21
 internal const API_INIT_PRODUCER_ID: Int = 22
+internal const API_DESCRIBE_CONFIGS: Int = 32
 
 // An API the broker serves, with the versions it accepts. Every version
 // listed is one whose request and response the broker reads and writes in
@@ -79,6 +83,7 @@ internal fun apis(): List<Api> = [
     Api(API_DELETE_TOPICS, 0, 3, 4),
     Api(API_DELETE_RECORDS, 0, 1, 2),
     Api(API_INIT_PRODUCER_ID, 0, 1, 2),
+    Api(API_DESCRIBE_CONFIGS, 0, 3, 4),
 ]
 
 internal fun apiOf(key: Int): Api? {

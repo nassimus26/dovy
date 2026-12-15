@@ -19,8 +19,9 @@ The broker answers these APIs, in the versions listed (`ApiVersions` tells clien
 | `ApiVersions` | 0 to 3 | |
 | `CreateTopics`, `DeleteTopics`, `DeleteRecords` | 0 to 4, 0 to 3, 0 to 1 | One replica per partition for now |
 | `InitProducerId` | 0 to 1 | Idempotent producers; a transactional id is refused until transactions land |
+| `DescribeConfigs` | 0 to 3 | A topic's settings and Kafka's defaults for the rest; a broker's main settings |
 
-The flexible versions of KIP-482 (compact encodings and tagged fields) are read and written for `ApiVersions`; the other APIs stop at their last version before them, which every current client accepts. Fetch sessions (KIP-227), the transactional APIs, `DescribeConfigs` and the consumer protocol of KIP-848 are next.
+The flexible versions of KIP-482 (compact encodings and tagged fields) are read and written for `ApiVersions`; the other APIs stop at their last version before them, which every current client accepts. In a cluster, a produce, fetch or list-offsets sent to a node that does not lead the partition gets `NOT_LEADER_OR_FOLLOWER`, and a group request sent to a node that does not coordinate gets `NOT_COORDINATOR`, so clients find the right node as they do with Kafka. Fetch sessions (KIP-227), the transactional APIs and the consumer protocol of KIP-848 are next.
 
 ## Clients checked
 
@@ -29,7 +30,7 @@ The flexible versions of KIP-482 (compact encodings and tagged fields) are read 
 | librdkafka 2.3 through Dovy's `kafka` package | `stream/broker/src/server_test.dovy`: topics, idempotent producers, keyed records over partitions, two consumers of a group sharing partitions and one taking all when the other leaves, offsets and the log across a restart, retention | Passes |
 | kafka-python 3.0 (written from the protocol in Python, sharing no code with librdkafka) | `stream/tests/clients.py`: admin, keyed produce, a group reading 300 records, commits, end and beginning offsets, groups listed and described, topics deleted | Passes |
 | confluent-kafka 2.16 (librdkafka from Python) | `stream/tests/clients.py`: 1,000 idempotent lz4-compressed records produced and read back | Passes |
-| Kafka 4.4's Java client and tools | `kafka-topics.sh`, `kafka-console-producer.sh`, `kafka-console-consumer.sh` in a group, `kafka-consumer-groups.sh --describe`, `kafka-producer-perf-test.sh`, `kafka-consumer-perf-test.sh` | Passes |
+| Kafka 4.4's Java client and tools | `kafka-topics.sh` (create, list, describe), `kafka-console-producer.sh`, `kafka-console-consumer.sh` in a group, `kafka-consumer-groups.sh --describe`, `kafka-get-offsets.sh`, `kafka-producer-perf-test.sh`, `kafka-consumer-perf-test.sh`, against one node and against three with one killed | Passes |
 
 ## The full surface
 
