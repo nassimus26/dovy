@@ -144,8 +144,8 @@
   <section class="ix-sec" id="export">
     <div class="wrap">
       <span class="kicker">The other way round</span>
-      <h2>Dovy as a library for C, Rust and Python <span class="tag done">Works</span></h2>
-      <p class="pitch">Write the fast part in Dovy and keep the rest of your system. <code>[lib] type = "c"</code> builds a static and a shared library with a generated C header, callable from C, C++, Rust, Go, Java or anything with a C FFI. <code>[lib] type = "python"</code> builds a Python extension module. A typed jar for Java and Kotlin is planned: see <a href="interop/java.html">Java, both ways</a>.</p>
+      <h2>Dovy as a library for C, Rust, Python and Java</h2>
+      <p class="pitch">Write the fast part in Dovy and keep the rest of your system. <code>[lib] type = "c"</code> builds a static and a shared library with a generated C header, callable from C, C++, Rust, Go, Java or anything with a C FFI. <code>[lib] type = "python"</code> builds a Python extension module. <code>[lib] type = "java"</code> will build a jar for Java and Kotlin (planned).</p>
       <div class="split">
         <div>
           <div class="code-card">
@@ -183,9 +183,17 @@ pub value Span(start: Int, end: Int)
 @Export
 pub fun widen(s: Span, by: Int): Span = Span(s.start - by, s.end + by)</code></pre>
           </div>
+          <div class="code-card" style="margin-top:14px">
+            <div class="code-head"><span></span><span></span><span></span><em>App.java, for [lib] type = "java" (planned)</em></div>
+<pre><code>import com.acme.textkit.Textkit;
+
+List&lt;String&gt; words = Textkit.tokenize("one import away");
+Span wider = Textkit.widen(new Span(4, 9), 2);</code></pre>
+          </div>
           <ul class="caps" style="grid-template-columns:1fr;margin-top:14px">
             <li class="done"><strong>C libraries</strong><span><code>lib&lt;name&gt;.a</code>, a <code>.so</code>, <code>.dylib</code> or DLL, and the header. The runtime starts at the first call and runs on threads of its own.</span></li>
             <li class="done"><strong>Python extension modules</strong><span>Keyword and default arguments, values as Python classes, errors raised as exceptions, and the interpreter lock released while Dovy runs, on macOS, Linux and Windows.</span></li>
+            <li class="plan"><strong>Java and Kotlin jars</strong><span>A generated jar over Java's Foreign Function and Memory API (JNI below Java 22 and on Android), with records, exceptions and lambdas, and each target's native library inside. Phase 7. <a href="interop/java.html">Learn more →</a></span></li>
           </ul>
         </div>
       </div>
