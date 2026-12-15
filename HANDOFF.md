@@ -504,6 +504,18 @@ that compares their dumps.
    with the task count; Go 0.37 s) and `graph`/`inventory` take about 2x C
    (string-keyed maps, priority queue of values, lists inside maps). These
    are the next performance targets.
+   Worked on 15 Dec (see `bench/results/HISTORY.md`, sections of that day,
+   and `bench/results/2026-12-15-pm-gate-linux-x64.md`): `tasks` went from
+   about 65 times C to 2.7 times (1.2 to 2 s for a million tasks, every
+   run; Go 0.9 to 1.3 s on the same machine; the C reference starts no
+   task), `graph` meets its gate when C's time does not move (1.3 to 1.6x),
+   `levenshtein` meets it (1.47x), `inventory` is at 1.68x (what is left
+   is memory reads per lookup, not instructions). The scheduler
+   (`crates/dovy_runtime/src/fiber.rs`) no longer takes its one lock for
+   queues, task start, end or join, and wakes the fibers waiting on one
+   condition a few at a time. Left for `tasks`: the cost of each task
+   (a record of about 450 bytes, a stack for each parked sender) and the
+   receiver's path under contention.
    Left, in order: `@NoAlloc`
    and `@NoFail` (need allocation and failure inference); error return
    traces (designed, see spec/decisions.md 2026-12-14: always on, a fiber-local
