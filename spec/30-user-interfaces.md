@@ -222,6 +222,7 @@ Dovy-UI is designed against the failures that make Flutter hard to use. Each rul
 | Accessibility | Semantics added by hand; off by default on the web | Every component carries its semantics; the web's semantic layer is always on (30.7) | Lint, `ui.test` |
 | The web | A canvas without find, selection, indexing or links | The semantic DOM layer and prerendering (30.7) | `ui.test`, size budget |
 | Size | Several megabytes for an empty application; slow first load on the web | The size and start-up targets of 30.3, gated | Performance gates |
+| Memory | Widget, element, render and semantics trees as objects on a collected heap, with headroom for the collector; images decoded at full size | One flat tree per window with semantics in it, reference counting, handles of 16 bytes that cost nothing until used, images at their shown size, caches with budgets trimmed under pressure, memory targets gated and leaks found by tests ([30.13](#3013-memory)) | Performance gates, `app.checkLeaks` |
 | Desktop | Several windows, menus and the tray came late or through plugins | Several windows, menus, the tray and drag and drop are part of the desktop shells from the first stage | Platform shells |
 | Gestures and scrolling | Gesture-arena conflicts; nested scrolling through slivers and `NestedScrollView` | One scroll model in which nested scrolls hand over to each other by default; collapsing headers are a parameter of `Scroll`; gesture priority is declared (`Modifier.gesturePriority`) | Runtime, `ui.test` |
 | Animation | `AnimationController`, `Tween`, `Ticker` and mixins for anything not implicit | `animate(value, spec)` on state, and `Timeline` for sequences; nothing to dispose | Runtime |
@@ -305,7 +306,19 @@ Flutter's testing is the part of it worth keeping. Its APIs were studied (`flutt
 
 `dovy test` runs component tests by default, `dovy test --app` the application tests, and `dovy test --all` both; reports are the same JUnit XML and TeamCity formats as the other tests (19.12).
 
-## 30.13 What it builds on
+## 30.13 Memory
+
+Direct access to every element (30.10), semantics that are always on (30.1) and application tests (30.12) must not make applications heavy. Flutter applications are: a widget tree, an element tree, a render tree and, when accessibility is on, a semantics tree, all objects on a traced heap, rebuilt and collected by a garbage collector that needs headroom above what is live. Dovy-UI holds one compact tree and pays for a feature only where it is used:
+
+- **One tree, stored flat.** A window's elements live in an arena owned by the window, one record per element in structure-of-arrays form (kind, parent, first child, next sibling, layout box, flags, a slot for state), addressed by index, with no object and no pointer per element. Layout results, semantics (role, label, value, the row and column of a cell) and the display list live beside it in the same arena, so there is no second or third tree. The target is 64 bytes on average per element on screen, besides its text, images and the program's own state.
+- **No garbage collector.** Memory is managed by reference counting ([10](10-memory.md)): an element, its state and what it owns are freed the moment it leaves the tree, so memory goes down when a screen closes, with no collector's headroom, pauses or peaks.
+- **Handles cost nothing until used.** A handle is a value of 16 bytes (the window, the element's index and a generation number that makes a handle to a reused slot `null`), not an object kept for each element; nothing is allocated for elements that no code asks about. `Modifier.id` adds an entry to the window's table of names only for the elements that have one; `ui.find` by role, label, text or type walks the arena when it is called and keeps no index; overrides are a side table holding only the elements that have one.
+- **Only what is seen is built.** Lazy lists, grids and scrolls keep the elements on screen and a margin of one screen; items that leave are recycled. A list of a million rows holds as many elements as one of fifty, plus its data. Acting on an item that is not built (30.10) builds it for that frame only.
+- **Images at the size they are shown.** Images are decoded at their displayed size and density, not their file's, shared between the elements that show the same one, and kept in a cache with a budget in bytes. Glyph atlases, text layouts and the GPU's resources have budgets too.
+- **Pressure from the system is obeyed.** When the platform reports memory pressure (iOS and Android warnings, Windows and macOS low-memory notifications, the browser's limits), caches are trimmed in a fixed order: off-screen layers and recycled items, then decoded images not on screen, then text layouts and glyphs, before the system has to kill the application.
+- **Measured and gated.** The targets are gated like those of 30.3: an empty application under 20 MB resident on the desktop and on Android; opening and closing a screen 1,000 times ends within 1% of the memory it started with; a lazy list of 1,000,000 rows within 2 MB of one of 100 rows, besides its data. Application tests check memory like anything else: `expect(app.memory).toStayBelow(80.mb)`, and `app.checkLeaks { open and close a screen }` fails with the elements and objects still alive and what holds them. The inspector shows the arena, the caches and their budgets, live.
+
+## 30.14 What it builds on
 
 | Needs | From |
 |---|---|
