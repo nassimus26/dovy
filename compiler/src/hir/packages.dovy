@@ -71,6 +71,9 @@ pub class Layout {
     // The features the build enables (chapter 12.7), which compile-time
     // code reads with `Feature.enabled(name)`.
     pub var features: List<String> = []
+    // Whether the build is optimized (`--release`): `@When(profile =
+    // "release")` (chapter 12.7).
+    pub var release: Bool = false
     // What the build is for (chapter 13.4): `Target.os()` and
     // `Target.arch()`, this machine's unless `--target` names another.
     pub var targetOs: String = HOST_OS

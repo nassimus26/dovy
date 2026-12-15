@@ -299,11 +299,24 @@ fun pollEvents(): List<Event> = epollWait()
 fun pollEvents(): List<Event> = kqueueWait()
 ```
 
-`@When` includes a declaration only if its condition holds. Conditions test `os`, `arch`, `feature`, `profile` (`dev` or `release`) and `test`. They combine with `all(...)`, `any(...)` and `not(...)`. Code excluded by `@When` is still parsed, so it cannot rot unnoticed.
+`@When` includes a declaration, an import or a member of a type only if its condition holds. A condition is one or more arguments, all of which must hold. A named argument tests one fact: `os = "linux"` (`linux`, `macos`, `windows`, `wasi`, `web`), `arch = "arm64"` (`x64`, `arm64`, `wasm32`), `profile = "release"` (`dev`, or `release` with `--release`) and `feature = "tracing"`. Any other condition is an expression over `os`, `arch`, `profile`, `test` (tests are being compiled, as by `dovy test`) and `feature("name")`, combined with `==`, `!=`, `and`, `or`, `not` and parentheses:
+
+```kotlin dovy
+@When(os == "linux" or os == "macos")
+fun pollEvents(): List<Event> = unixPoll()
+
+@When(test)
+fun resetForTests() { ... }
+
+@When(not feature("tracing"))
+fun trace(event: String) {}
+```
+
+A name or a value `@When` does not know, such as `os = "linx"`, is a compile error rather than code that is silently never compiled. Code excluded by `@When` is still parsed, and its syntax errors are reported, so it cannot rot unnoticed; it is not type-checked, since it may call what exists only on its own target. Excluded code is left out before anything else reads the file, so two declarations of one name for different targets do not clash.
 
 A feature is enabled by `--features a,b` on the command line or by the `default` list of `[features]`, which `--no-default-features` leaves out; each feature enables the features it lists, and `dep/feature` names a feature of a dependency. Naming a feature that `[features]` does not declare is an error listing the declared ones. Compile-time code reads the build through the prelude: `Feature.enabled("search")`, `Target.os()` (`linux`, `macos`, `windows`, `wasi`, `web`) and `Target.arch()` (`x64`, `arm64`, `wasm32`), in a constant, an annotation's argument such as `@Component(when = ...)` (24.4), a `comptime` block, or the condition of a `comptime if` (13.4), which compiles only the branch the build takes: `comptime if Target.os() == "windows" { ... } else { ... }`; they describe the build, so calling them from run-time code is a compile error.
 
-Status: `[features]`, `--features`, `--no-default-features`, `Feature.enabled`, `Target.os()` and `Target.arch()` are implemented, and used by `@Component(when = ...)`. Not yet: `@When` itself, and features of dependencies.
+Status: `[features]`, `--features`, `--no-default-features`, `Feature.enabled`, `Target.os()` and `Target.arch()` are implemented, and used by `@Component(when = ...)`. `@When` is implemented on declarations, imports and members, with every condition above (`run/conditional_compilation.dovy`, `errors/conditional_compilation.dovy`). Not yet: features of dependencies, and an import left out by `@When` still counts when `dovy` resolves the project's dependencies.
 
 ## 12.8 Editions
 
