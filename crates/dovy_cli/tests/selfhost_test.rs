@@ -330,6 +330,34 @@ impl Sides {
         (want, got)
     }
 
+    /// `config ARGS` of both compilers in `project`: the same output and
+    /// status. What the Rust one printed.
+    fn config(&self, project: &str, args: &[&str]) -> String {
+        let want = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .arg("config")
+            .args(args)
+            .current_dir(self.rust.join(project))
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("runs dovy");
+        let got = Command::new(&self.dovyc)
+            .arg("config")
+            .args(args)
+            .arg("--std")
+            .arg(root().join("std"))
+            .arg("--prelude")
+            .arg(root().join("crates/dovy_hir/src"))
+            .current_dir(self.dovy.join(project))
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("runs dovyc");
+        let what = format!("`config {}` in {project}", args.join(" "));
+        assert_eq!(plain(&want.stderr, &self.rust), plain(&got.stderr, &self.dovy), "{what}: the report");
+        assert_eq!(plain(&want.stdout, &self.rust), plain(&got.stdout, &self.dovy), "{what}: what is printed");
+        assert_eq!(want.status.code(), got.status.code(), "{what}: the status");
+        String::from_utf8_lossy(&want.stdout).into_owned()
+    }
+
     /// Both commands on `project` with `args`: the same output, status
     /// and reports, the compiler's warnings and errors included.
     fn same(&self, project: &str, args: &[&str]) -> String {
@@ -640,6 +668,8 @@ fn the_dovy_compiler_reports_errors_and_warnings_as_the_rust_one_does() {
     }
     let report = sides.same("broken", &[]);
     assert!(report.contains("error: expected `Int`, found `String`"), "{report}");
+    // `config` on a program with errors.
+    sides.config("broken", &["metadata"]);
 
     // Configuration files (24.3): every kind of problem, then warnings
     // alone, which do not stop the tests.
@@ -673,5 +703,19 @@ fn the_dovy_compiler_reports_errors_and_warnings_as_the_rust_one_does() {
             assert!(report.contains("warning: `mail.legacy_key` is deprecated: use token"), "{report}");
             assert!(!report.contains("error"), "{report}");
         }
+
+        // `config metadata` and `config schema`: the same JSON, printed
+        // and written.
+        let settings = sides.config(kind, &["metadata"]);
+        for expected in ["\"renamedFrom\": [", "\"deprecation\": {", "\"values\": [", "\"option\": \"--"] {
+            assert!(settings.contains(expected), "{expected} is missing:\n{settings}");
+        }
+        let schema = sides.config(kind, &["schema", "--print"]);
+        assert!(schema.contains("\"$schema\": \"https://json-schema.org/draft/2020-12/schema\""), "{schema}");
+        assert!(schema.contains("\"deprecated\": true"), "{schema}");
+        assert_eq!(sides.config(kind, &["schema"]), "wrote target/config/app.schema.json\n");
+        let written = |side: &Path| std::fs::read_to_string(side.join(kind).join("target/config/app.schema.json"));
+        assert_eq!(written(&sides.rust).unwrap(), written(&sides.dovy).unwrap());
+        assert_eq!(written(&sides.dovy).unwrap(), schema);
     }
 }

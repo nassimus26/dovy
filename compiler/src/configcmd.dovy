@@ -1,0 +1,103 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc config metadata [PATH]` and `dovyc config schema [PATH]
+// [--print]` (chapter 24.3), as `run` of crates/dovy_cli/src/config/mod.rs
+// does them: every setting of the program's configuration types as JSON,
+// and a JSON Schema of its configuration files for the editors that have
+// no plugin.
+
+import configfiles.{Meta, metadata, schema}
+import driver.{loadUnit, unitLayout}
+import fs
+import lower.{checkUnitProgram}
+
+// The settings of the project at or above `request.path`, its root, and
+// how its files are named.
+class ProjectMeta(internal meta: Meta, internal root: String, internal names: List<String>)
+
+fun projectMeta(request: BuildRequest): Result<ProjectMeta, String> {
+    let unit =
+        loadUnit(request.path, request.std, false, fetching(request.offline, request.target))?
+    if unit.root == "" {
+        return Err("`dovy config` works on a project: no `dovy.toml` was found")
+    }
+    var texts: List<String> = []
+    for f in unit.files {
+        texts.add(f.text)
+    }
+    let saved = savedUnit(request.prelude, unitLayout(unit), texts)
+    let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name, false)
+    if not checked.errors.isEmpty {
+        return Err("the program has ${checked.errors.count} error(s): `dovy check` shows them")
+    }
+    let checker = checked.checker ?? return Err("the program was not checked")
+    return Ok(ProjectMeta(checker.cx.configMeta(), unit.root, saved.displays))
+}
+
+fun configRun(args: List<String>): Result<Unit, String> {
+    let usage = "usage: dovyc config metadata [PATH] | dovyc config schema [PATH] [--print]"
+    if args.count < 2 or (args[1] != "metadata" and args[1] != "schema") {
+        return Err(usage)
+    }
+    var printed = false
+    var given: List<String> = ["build"]
+    var hasPath = false
+    var i = 2
+    while i < args.count {
+        let a = args[i]
+        if a == "--print" and args[1] == "schema" {
+            printed = true
+        } else {
+            let valued = a == "--std" or a == "--prelude" or a == "--runtime"
+            if not a.startsWith("-") {
+                hasPath = true
+            } else if not valued and a != "--offline" {
+                return Err("unknown option `$a`")
+            }
+            given.add(a)
+            if valued and i + 1 < args.count {
+                i += 1
+                given.add(args[i])
+            }
+        }
+        i += 1
+    }
+    if not hasPath {
+        given.add(".")
+    }
+    let found = projectMeta(buildRequest(given)?)?
+    if args[1] == "metadata" {
+        print(metadata(found.meta, found.names).pretty())
+        return Ok(Unit)
+    }
+    let text = schema(found.meta).pretty()
+    if printed {
+        print(text)
+        return Ok(Unit)
+    }
+    let dir = fs.join(fs.join(found.root, "target"), "config")
+    match fs.createDir(dir, parents = true) {
+        Ok(_)  -> {}
+        Err(e) -> return Err("cannot create $dir: $e")
+    }
+    let file = fs.join(dir, "app.schema.json")
+    match fs.writeText(file, text + "\n") {
+        Ok(_)  -> {}
+        Err(e) -> return Err("cannot write $file: $e")
+    }
+    print("wrote target/config/app.schema.json")
+    return Ok(Unit)
+}
+
+internal fun configCommand(args: List<String>): Int {
+    match configRun(args) {
+        Ok(_)  -> return 0
+        Err(e) -> {
+            if e != "" {
+                printError("error: $e")
+            }
+            return 1
+        }
+    }
+}
