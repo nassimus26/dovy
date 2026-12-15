@@ -1839,7 +1839,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         var slot = program.adts[adt].fields[index].ty
         let m = ck.cx.member(adt, name)
         if slot.kind == TypeKind.Error and m != null and m.kind == MEMBER_GETTER {
-            let t = self.retOf(m.id, start) ?? ERROR
+            let t = self.retOf(m.id, start, end) ?? ERROR
             let list = preludeAdt("List")
             if t.kind != TypeKind.Error and list >= 0 {
                 slot = types.app(list, [t])
@@ -3405,7 +3405,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return errorExpr(start, end)
         }
         if item.kind == ITEM_CONST {
-            let t = retOf(item.id, start) ?? return errorExpr(start, end)
+            let t = retOf(item.id, start, end) ?? return errorExpr(start, end)
             let e = alloc(E_CALL, t, start, end)
             e.a = item.id
             return body.exprs.count - 1
@@ -3448,7 +3448,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     // The result of `f`, inferred from its body if need be; null after
     // reporting that it depends on itself.
-    internal fun retOf(f: Int, at: Int): Type? {
+    internal fun retOf(f: Int, at: Int, end: Int = -1): Type? {
         ck.noteRead(f)
         let t = ck.retOf(f)
         // Only a result inferred from the body depends on it.
@@ -3458,7 +3458,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if t == null {
             let name = program.funcs[f].name
-            error(at, "the result type of `$name` depends on itself", help = "write it: `fun $name(...): Type = ...`")
+            error(at, "the result type of `$name` depends on itself", end, "write it: `fun $name(...): Type = ...`")
             return ERROR
         }
         return t
@@ -4518,7 +4518,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return errorExpr(start, end)
         }
         let inf = enumInfer(adt, expect)
-        let t = enumType(adt, v, inf, start) ?? return errorExpr(start, end)
+        let t = enumType(adt, v, inf, start, end) ?? return errorExpr(start, end)
         let e = alloc(E_VARIANT, t, start, end)
         e.a = adt
         e.b = v
@@ -4547,7 +4547,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     // The type of a variant once its parameters are solved, or null.
-    internal fun enumType(adt: Int, v: Int, inf: Infer, at: Int): Type? {
+    internal fun enumType(adt: Int, v: Int, inf: Infer, at: Int, end: Int = -1): Type? {
         let p = inf.unsolved()
         if p >= 0 {
             let def = program.adts[adt]
@@ -4556,7 +4556,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 holes.add("Type")
             }
             let vname = if def.variants[v].fields.count > 0 then "${def.variants[v].name}(...)" else def.variants[v].name
-            error(at, "cannot tell which type `${program.params[p].name}` is in this `${def.name}`", help = "write the type, as in `let x: ${def.name}<${holes.join(", ")}> = $vname`")
+            error(at, "cannot tell which type `${program.params[p].name}` is in this `${def.name}`", end, "write the type, as in `let x: ${def.name}<${holes.join(", ")}> = $vname`")
             return null
         }
         let args = inf.solution()
@@ -4589,7 +4589,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let inf = enumInfer(adt, expect)
         let written = matchArgs(variant.name, params, args, start, end, inf) ?? return errorExpr(start, end)
-        let t = enumType(adt, v, inf, start) ?? return errorExpr(start, end)
+        let t = enumType(adt, v, inf, start, end) ?? return errorExpr(start, end)
         let e = alloc(E_VARIANT, t, start, end)
         e.a = adt
         e.b = v
@@ -5216,7 +5216,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             ptys.add(p.ty)
         }
         self.checkUnsafeCall(f, start, end)
-        let r = retOf(f, start) ?? ERROR
+        let r = retOf(f, start, end) ?? ERROR
         if r.kind == TypeKind.Error {
             return errorExpr(start, end)
         }
@@ -5264,13 +5264,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     // Whether the built-in `name` has between `lo` and `hi` arguments;
     // reports it, checking each, when not.
-    internal fun builtinArity(name: String, exprs: List<Int>, lo: Int, hi: Int, start: Int): Bool {
+    internal fun builtinArity(name: String, exprs: List<Int>, lo: Int, hi: Int, start: Int, end: Int = -1): Bool {
         if exprs.count >= lo and exprs.count <= hi {
             return true
         }
         let wanted = if lo == hi then "$lo" else "$lo or $hi"
         let s = if hi == 1 then "" else "s"
-        error(start, "`$name` takes $wanted argument$s")
+        error(start, "`$name` takes $wanted argument$s", end)
         for e in exprs {
             expr(e, INFER)
         }
@@ -5344,7 +5344,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if exprs.count != params.count {
             let n = params.count
-            error(start, "this function takes $n argument${if n == 1 then "" else "s"}, and ${exprs.count} ${if exprs.count == 1 then "is" else "are"} given")
+            error(start, "this function takes $n argument${if n == 1 then "" else "s"}, and ${exprs.count} ${if exprs.count == 1 then "is" else "are"} given", end)
             for e in exprs {
                 expr(e, INFER)
             }
@@ -5848,7 +5848,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let wanted = if name == "ok" or name == "isOk" or name == "isErr" then 0 else 1
         if exprs.count != wanted or odd {
-            error(start, "`$name` takes $wanted argument${if wanted == 1 then "" else "s"}")
+            error(start, "`$name` takes $wanted argument${if wanted == 1 then "" else "s"}", end)
             for e in exprs {
                 expr(e, INFER)
             }
@@ -5961,7 +5961,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         if name == "print" {
-            if not builtinArity(name, exprs, 1, 1, start) {
+            if not builtinArity(name, exprs, 1, 1, start, end) {
                 return errorExpr(start, end)
             }
             let e = expr(exprs[0], INFER)
@@ -5972,7 +5972,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return body.exprs.count - 1
         }
         if name == "fail" {
-            if not builtinArity(name, exprs, 1, 1, start) {
+            if not builtinArity(name, exprs, 1, 1, start, end) {
                 return errorExpr(start, end)
             }
             let e = expr(exprs[0], want(STR))
@@ -5982,7 +5982,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return body.exprs.count - 1
         }
         if name == "require" {
-            if not builtinArity(name, exprs, 1, 2, start) {
+            if not builtinArity(name, exprs, 1, 2, start, end) {
                 return errorExpr(start, end)
             }
             var v = [expr(exprs[0], want(BOOL))]
@@ -5996,7 +5996,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if CONVERSIONS.contains(name) {
             let target = if name == "Char" then CHAR else primitive(name) ?? FLOAT
-            if not builtinArity(name, exprs, 1, 1, start) {
+            if not builtinArity(name, exprs, 1, 1, start, end) {
                 return errorExpr(start, end)
             }
             var e = -1
@@ -6071,7 +6071,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return body.exprs.count - 1
         }
         if name == "intrinsic" and (inPrelude or generated) {
-            if not builtinArity(name, exprs, 0, 0, start) {
+            if not builtinArity(name, exprs, 0, 0, start, end) {
                 return errorExpr(start, end)
             }
             alloc(E_BUILTIN, NEVER, start, end).a = BI_INTRINSIC
@@ -6104,7 +6104,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         // (chapter 13.4): an error where the code is checked, which an
         // expansion reports at its call.
         if name == "compileError" {
-            if not builtinArity(name, exprs, 1, 1, start) {
+            if not builtinArity(name, exprs, 1, 1, start, end) {
                 return errorExpr(start, end)
             }
             let e = expr(exprs[0], want(STR))
@@ -7363,7 +7363,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 i += 1
             }
         }
-        let r = retOf(f, start) ?? ERROR
+        let r = retOf(f, start, end) ?? ERROR
         let h = expect.hint
         if h != null and inf.open(types, r) {
             if h.kind == TypeKind.Error {
@@ -7876,7 +7876,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if variadic >= 0 {
             if given[variadic] >= 0 and spreadItems.count > 0 {
-                error(at, "`${params[variadic].name}` is given both by name and by position")
+                error(at, "`${params[variadic].name}` is given both by name and by position", atEnd)
                 ok = false
             } else if given[variadic] < 0 {
                 let v = variadicList(params[variadic].ty, spreadItems, spreadFlags, inf, at, atEnd)
@@ -7896,7 +7896,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 i += 1
             }
             if missing.count > 0 {
-                error(at, "missing argument${if missing.count == 1 then "" else "s"} ${missing.join(", ")} for `$fname`")
+                error(at, "missing argument${if missing.count == 1 then "" else "s"} ${missing.join(", ")} for `$fname`", atEnd)
                 ok = false
             }
         }

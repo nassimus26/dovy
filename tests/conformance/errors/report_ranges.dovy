@@ -5,7 +5,9 @@
 // larger expression or statement starts there: a name used as what it
 // is not (4.3, 4.4), a pattern that cannot match (8.2), an `unsafe`
 // call (15.2), a duration too long (17.6) and a destructuring of the
-// wrong size (2.7).
+// wrong size (2.7), a call with the wrong number of arguments (3.4), a
+// result type that depends on itself (2.17) and an enum whose type
+// nothing tells (2.6).
 const LIMIT: Int = 1
 
 value Counter(pub n: Int, pub step: (Int) -> Int) {
@@ -47,6 +49,13 @@ fun pick(light: Light, n: Int, items: List<Int>): Int = match light {
 
 unsafe fun danger(): Int = 1
 
+fun deeper(n: Int) = if n == 0 then 0 else deeper(n - 1) + 1
+
+enum Slot<T> {
+    Empty
+    Full(item: T)
+}
+
 fun main() {
     let c = Counter(1, { a -> a })
     let a = c.twice() + 1
@@ -59,5 +68,10 @@ fun main() {
     (p, q) = 5
     for i in c {
     }
+    let twice = { x: Int -> x * 2 }
+    let f = twice(1, 2) + 1
+    let g = print(1, 2) == 1
+    let h = sleep() == 1
+    let k = Slot.Empty == Slot.Empty
     print(a + b + e + p + q)
 }
