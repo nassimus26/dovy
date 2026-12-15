@@ -46,11 +46,55 @@ pub enum Activation {
 }
 
 /// What `Pipeline.train` minimizes: the mean squared error over every
-/// element, or the cross-entropy of the softmax of the last layer's
-/// output against target rows of probabilities (one-hot for classes),
-/// averaged over rows.
+/// element; the cross-entropy of the softmax of the last layer's output
+/// against target rows of probabilities (one-hot for classes), averaged
+/// over rows; the mean absolute error; the Huber loss (squared within 1 of
+/// the target, absolute beyond), averaged over elements; or the binary
+/// cross-entropy of the sigmoid of each output against targets between 0
+/// and 1, averaged over elements. Both cross-entropies take the last
+/// layer's output as logits.
 pub enum Loss {
-    MeanSquared, CrossEntropy
+    MeanSquared, CrossEntropy, MeanAbsolute, Huber, BinaryCrossEntropy
+}
+
+fun lossCode(l: Loss): Int = match l {
+    Loss.MeanSquared -> 0
+    Loss.CrossEntropy -> 1
+    Loss.MeanAbsolute -> 2
+    Loss.Huber -> 3
+    Loss.BinaryCrossEntropy -> 4
+}
+
+// Loss `code`'s sum over the elements of `y` against `t`, and its
+// gradient with respect to `y` before scaling (for the mean squared error
+// and the cross-entropy, computed by the caller).
+fun elementLoss(code: Int, y: Tensor<f32>, t: Tensor<f32>): (f64, Tensor<f32>) {
+    let ys = y.toList()
+    let ts = t.toList()
+    var total = f64(0)
+    var grad: List<f32> = []
+    for k in 0..<ys.count {
+        let v = f64(ys[k]) - f64(ts[k])
+        if code == 2 {
+            total += v.abs()
+            grad.add(if v > 0.0 { f32(1) } else if v < 0.0 { f32(-1) } else { f32(0) })
+        } else if code == 3 {
+            if v.abs() <= 1.0 {
+                total += 0.5 * v * v
+                grad.add(f32(v))
+            } else {
+                total += v.abs() - 0.5
+                grad.add(if v > 0.0 { f32(1) } else { f32(-1) })
+            }
+        } else {
+            let z = f64(ys[k])
+            let positive = if z > 0.0 { z } else { 0.0 }
+            total += positive - z * f64(ts[k]) + (1.0 + (0.0 - z.abs()).exp()).log()
+            let sig = if z >= 0.0 { 1.0 / (1.0 + (0.0 - z).exp()) } else { z.exp() / (1.0 + z.exp()) }
+            grad.add(f32(sig - f64(ts[k])))
+        }
+    }
+    return (total, tensor(grad, y.shape))
 }
 
 /// A layer of a pipeline: `activation(x @ weight + bias)`, with no bias
@@ -1012,9 +1056,13 @@ pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, i
         if not fits(x) or micro < 1 or target.rank < 2 or target.shape[0] != x.shape[0] {
             return Err(MeshError(MeshErrorKind.Shape, "a batch of ${x.shape} with targets ${target.shape} for layers taking $inputs"))
         }
-        let entropy = loss == Loss.CrossEntropy
-        if entropy and (specs[stages - 1][1] != 2 or target.rank != 2) {
+        let code = lossCode(loss)
+        let entropy = code == 1
+        if (entropy or code == 4) and specs[stages - 1][1] != 2 {
             return Err(MeshError(MeshErrorKind.Shape, "cross-entropy takes the last layer's output as logits: its activation must be Identity"))
+        }
+        if entropy and target.rank != 2 {
+            return Err(MeshError(MeshErrorKind.Shape, "cross-entropy takes target rows, not ${target.shape}"))
         }
         if x.shape[0] < replicas {
             return Err(MeshError(MeshErrorKind.Shape, "a batch of ${x.shape[0]} rows for $replicas replicas"))
@@ -1047,7 +1095,7 @@ pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, i
         // The mean squared error is over every element of the batch, the
         // cross-entropy over its rows.
         let per = if entropy { target.shape[0] } else { target.count }
-        let scale = if entropy { f32(1) / f32(per) } else { f32(2) / f32(per) }
+        let scale = if code == 0 { f32(2) / f32(per) } else { f32(1) / f32(per) }
         let at = slotsAt(mesh, key)
         var args: List<List<Bytes>> = []
         for d in 0..<stages * replicas {
@@ -1060,7 +1108,7 @@ pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, i
             for k in 0..<replicas {
                 peers.add(at[k * stages + i].node)
             }
-            args.add([encodeArg("train"), encodeArg(slot(key, d)), encodeArg("$run/r$j"), encodeArg(i), encodeArg(counts[j]), encodeArg(last), encodeArg(next.node), encodeArg(prev.node), encodeArg(scale), encodeArg(rate), encodeArg(specs[i]), encodeArg(biasKey(d)), encodeArg(entropy), encodeArg(stages - i), encodeArg(optimizer.kind), encodeArg(optimizer.momentum), encodeArg(optimizer.beta1), encodeArg(optimizer.beta2), encodeArg(optimizer.epsilon), encodeArg(steps), encodeArg("$run/sum$i"), encodeArg(j), encodeArg(peers)])
+            args.add([encodeArg("train"), encodeArg(slot(key, d)), encodeArg("$run/r$j"), encodeArg(i), encodeArg(counts[j]), encodeArg(last), encodeArg(next.node), encodeArg(prev.node), encodeArg(scale), encodeArg(rate), encodeArg(specs[i]), encodeArg(biasKey(d)), encodeArg(code), encodeArg(stages - i), encodeArg(optimizer.kind), encodeArg(optimizer.momentum), encodeArg(optimizer.beta1), encodeArg(optimizer.beta2), encodeArg(optimizer.epsilon), encodeArg(steps), encodeArg("$run/sum$i"), encodeArg(j), encodeArg(peers)])
         }
         let done = meshAll(mesh, args)
         _ = meshAll(mesh, eachSlot(mesh, run) { s -> [encodeArg("drop"), encodeArg("$run/")] })
@@ -1574,7 +1622,7 @@ fun trainReplica(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
     let rate = decodeArg<f32>(args[9])?
     let spec = decodeArg<List<Int>>(args[10])?
     let biasKey = decodeArg<String>(args[11])?
-    let entropy = decodeArg<Bool>(args[12])?
+    let code = decodeArg<Int>(args[12])?
     let room = decodeArg<Int>(args[13])?
     let opt = Optimizer(decodeArg<Int>(args[14])?, decodeArg<f32>(args[15])?, decodeArg<f32>(args[16])?, decodeArg<f32>(args[17])?, decodeArg<f32>(args[18])?)
     let steps = decodeArg<Int>(args[19])?
@@ -1616,7 +1664,11 @@ fun trainReplica(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
                 }
                 let t = unpiece(local(me, "$run/target/$m")?)
                 var dy = y - t
-                if entropy {
+                if code >= 2 {
+                    let got = elementLoss(code, y, t)
+                    squared += got.0
+                    dy = got.1
+                } else if code == 1 {
                     let p = y.softmax()
                     let logs = p.log().toList()
                     let ts = t.toList()
