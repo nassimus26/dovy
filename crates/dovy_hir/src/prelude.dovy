@@ -1992,6 +1992,16 @@ pub(read) value Simd<T, N: Int>() : Add, Add<T, Simd<T, N>>, Sub, Sub<T, Simd<T,
 
     pub fun div(other: T): Simd<T, N> = intrinsic()
 
+    /// `+`, `-` and `*` lane by lane, wrapping around on integer lanes
+    /// instead of failing, as `Int.wrappingAdd` does (17.1): no lane is
+    /// checked, so the loop stays short. Float lanes compute as `+`, `-`
+    /// and `*`.
+    pub fun wrappingAdd(other: Simd<T, N>): Simd<T, N> = intrinsic()
+
+    pub fun wrappingSub(other: Simd<T, N>): Simd<T, N> = intrinsic()
+
+    pub fun wrappingMul(other: Simd<T, N>): Simd<T, N> = intrinsic()
+
     /// `&`, `|`, `^`, `~`, `<<` and `>>`, lane by lane, on integer lanes
     /// only. A shift moves every lane by `bits`, which must be below the
     /// lane's width.
