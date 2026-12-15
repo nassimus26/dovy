@@ -1,0 +1,56 @@
+import config
+
+enum Mode {
+    Normal
+    ReadOnly
+}
+
+value Port(pub number: Int)
+
+/// The connection pool.
+@Derive(Config)
+value PoolConfig(
+    /// Connections kept open at most.
+    @Range(1..500) pub maxSize: Int = 20,
+    @Range(min = 2, max = 10) pub minIdle: Int = 2,
+    @Range(0..99) pub percent: Int = 5,
+    pub idleTimeout: Duration = 5min,
+    pub ratio: f64 = 0.5,
+    pub verbose: Bool = false,
+)
+
+@Derive(Config)
+@Naming(Snake)
+value Mail(
+    @Name("smtpHost") pub host: String = "localhost",
+    @Hidden pub password: String = "",
+    @Skip pub cache: Int = 0,
+    @Renamed("mail.oldToken") pub token: String? = null,
+    @Deprecated("use token") pub legacyKey: String = "",
+    @Deprecated pub older: Int = 1,
+    @Fixed pub region: String,
+)
+
+@Derive(Config)
+@Prefix("SHOP")
+value AppConfig(
+    /// The port the server
+    /// listens on.
+    pub port: Int = 8080,
+    pub mode: Mode = Mode.Normal,
+    pub pool: PoolConfig = PoolConfig(),
+    pub mail: Mail,
+    pub hosts: List<String> = [],
+    pub limits: Map<String, Int> = [:],
+    pub listen: Port = Port(80),
+    pub name: String?,
+    pub weights: List<f64> = [],
+)
+
+@Derive(Config)
+@ConfigRoot("audit.log")
+value Audit(pub enabled: Bool = false, pub level: Mode = Mode.Normal)
+
+fun main() {
+    print(config.load<AppConfig>())
+}
