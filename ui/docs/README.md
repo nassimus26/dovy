@@ -9,11 +9,13 @@ Dovy-UI is specified and planned: 0% of it is built today. These pages describe 
 | [Overview](overview.md) | What Dovy-UI is and the principles behind it | Written |
 | [Getting started](getting-started.md) | A first window, built for the desktop and the web | Written (planned feature) |
 | [Components and state](components-and-state.md) | `@View`, `state`, `derived`, effects, lists, models shared with fibers | Written (planned feature) |
+| [Focus and the keyboard](focus-and-keyboard.md) | Tab order from the source, groups, arrow keys by structure, commands, focus from code | Written (planned feature) |
 | [Layout](layout.md) | Constraints, rows, columns, grids, size classes, adaptive components | Written (planned feature) |
 | [Styling and animation](styling-and-animation.md) | Themes, tokens, platform-flavored themes, animation | Written (planned feature) |
 | [Rendering](rendering.md) | Layout, display lists, the GPU renderer, text, composition | Written (planned feature) |
 | [Platforms](platforms.md) | macOS, Windows, Linux, iOS, Android; embedding | Written (planned feature) |
 | [The web](the-web.md) | WebAssembly, the semantic DOM layer, prerendering | Written (planned feature) |
+| [Coming from Flutter](coming-from-flutter.md) | What a Flutter developer no longer needs, handles and queries, layout errors at compile time | Written (planned feature) |
 | [Testing and tools](testing-and-tools.md) | `ui.test`, golden images, live reload, previews, the inspector | Written (planned feature) |
 | [API reference](api-reference.md) | The `ui` package as specified | Written (planned feature) |
 | [Status](status.md) | What it needs and the order of work | Written |

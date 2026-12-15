@@ -204,7 +204,7 @@ Dovy-UI is the `ui` package of [chapter 30](30-user-interfaces.md). Its desktop 
 
 | | Item | Done | Weight |
 |---|---|---|---|
-| ⬜ | Components, reactive state and effects, lazy lists; the layout engine with constraints, `Row`, `Column`, `Stack`, `Grid`, `Flow`, `Scroll` and `Split` | 0% | 16% |
+| ⬜ | Components, reactive state and effects, lazy lists; the layout engine with constraints, `Row`, `Column`, `Stack`, `Grid`, `Flow`, `Scroll` and `Split`; focus and the keyboard (30.9) and direct access through handles, queries and overrides (30.10); the rules of 30.11 that the compiler keeps | 0% | 16% |
 | ⬜ | Responsive layout: size classes, `Adaptive` by the space a component is given, `dp` and `sp`, device facts as state, adaptive standard components, right-to-left | 0% | 10% |
 | ⬜ | The renderer: display lists, the GPU rasterizer on Metal, Direct3D 12, Vulkan and WebGPU (WebGL 2 fallback), the CPU rasterizer, text shaping and glyph atlases, layers and frame pacing | 0% | 20% |
 | ⬜ | Desktop shells: macOS, Windows and Linux windows, input methods, menus, clipboard, drag and drop, dialogs; accessibility through NSAccessibility, UI Automation and AT-SPI; embedding both ways | 0% | 14% |

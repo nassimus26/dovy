@@ -23,6 +23,18 @@ The `ui` package as it is specified in [chapter 30 of the specification](../../s
 | `task { }` | A fiber tied to the component |
 | `navigate(route)` | Moves to another screen |
 
+## Focus and direct access
+
+| Declaration | What it does |
+|---|---|
+| `FocusGroup { }`, `Modifier.focusOrder(n)`, `Modifier.autofocus()`, `Modifier.focusable()` | Focus order and groups |
+| `focused()` | Whether this component has focus, as state |
+| `commands { }`, `Command(name, keys, enabled) { }`, `Key`, `Mod` | Keyboard shortcuts and menu commands |
+| `ref<T>()`, `.current` | A typed handle to a component on screen |
+| `ui.find(byId, byRole, byLabel, byType<T>())`, `Modifier.id(name)` | Handles found at run time |
+| `handle.focus()`, `scrollTo(key)`, `cell(row, column)`, `item(index)`, `item(key)`, `bounds`, `override { }`, `clearOverrides()` | Acting on a component directly |
+| `Modifier.onLayout { bounds -> }`, `measure`, `place` | Sizes after layout and custom layouts |
+
 ## Components
 
 | Group | Components |
@@ -43,7 +55,7 @@ The `ui` package as it is specified in [chapter 30 of the specification](../../s
 
 ## Testing
 
-`ui.test`: `render { }`, `byRole`, `byLabel`, `click`, `type`, `scroll`, `matchesGolden`, `Role`.
+`ui.test`: `render { }`, `byRole`, `byLabel`, `click`, `type`, `scroll`, `tabOrder()`, `pressTab()`, `pressArrow(dir)`, `focused()`, `matchesGolden`, `Role`.
 
 
 ---

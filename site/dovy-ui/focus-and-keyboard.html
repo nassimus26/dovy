@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Focus and the keyboard · Dovy-UI documentation</title>
+<meta name="description" content="Keyboard focus in Dovy-UI follows rules you can apply by reading the code: the Tab order is the order of the source, arrow keys move by the structure of the layout, and focus belongs to a component's identity, so nothing has to be created, kept or disposed to make a component focusable. This page…">
+<link rel="canonical" href="https://dovy.cc/dovy-ui/focus-and-keyboard.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-ui/focus-and-keyboard.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-UI documentation, Focus and the keyboard">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Focus and the keyboard · Dovy-UI documentation">
+<meta property="og:description" content="Keyboard focus in Dovy-UI follows rules you can apply by reading the code: the Tab order is the order of the source, arrow keys move by the structure of the layout, and focus belongs to a component's identity, so nothing has to be created, kept or disposed to make a component focusable. This page…">
+<meta property="og:url" content="https://dovy.cc/dovy-ui/focus-and-keyboard.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Focus and the keyboard",
+  "description": "Keyboard focus in Dovy-UI follows rules you can apply by reading the code: the Tab order is the order of the source, arrow keys move by the structure of the layout, and focus belongs to a component's identity, so nothing has to be created, kept or disposed to make a component focusable. This page…",
+  "url": "https://dovy.cc/dovy-ui/focus-and-keyboard.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-UI", "url": "https://dovy.cc/dovy-ui/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-UI documentation", "item": "https://dovy.cc/dovy-ui/index.html"}, {"@type": "ListItem", "position": 3, "name": "Focus and the keyboard", "item": "https://dovy.cc/dovy-ui/focus-and-keyboard.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-UI documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-UI</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="components-and-state.html">Components and state</a></li>
+<li><a href="focus-and-keyboard.html" aria-current="page">Focus and the keyboard</a></li>
+<li><a href="layout.html">Layout</a></li>
+<li><a href="styling-and-animation.html">Styling and animation</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="coming-from-flutter.html">Coming from Flutter</a></li>
+<li><a href="rendering.html">Rendering</a></li>
+<li><a href="platforms.html">Platforms</a></li>
+<li><a href="the-web.html">The web</a></li>
+<li><a href="testing-and-tools.html">Testing and tools</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-UI documentation</a></p>
+<h1>Focus and the keyboard</h1>
+<p class="hero-lead">Keyboard focus in Dovy-UI follows rules you can apply by reading the code: the Tab order is the order of the source, arrow keys move by the structure of the layout, and focus belongs to a component's identity, so nothing has to be created, kept or disposed to make a component focusable. This page follows <a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md#309-focus-and-the-keyboard">30.9 of the specification</a>.</p>
+</header>
+<div class="note"><strong>Planned.</strong> Dovy-UI is specified (<a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md">chapter 30 of the specification</a>) and not built yet. The examples on this page show the toolkit as it is designed; they do not compile yet.</div>
+<h2 id="the-rules">The rules</h2>
+<div class="table"><table>
+<tr><th>Rule</th><th>What it means</th></tr>
+<tr><td>Source order is Tab order</td><td>Focusable components are visited in the order they appear in the tree. Layout, right-to-left, scrolling and animation never change it</td></tr>
+<tr><td>Groups are one stop</td><td><code>FocusGroup { }</code> is entered by Tab, walked through, then left. <code>Modifier.focusOrder(n)</code> reorders members inside one group only</td></tr>
+<tr><td>Arrow keys follow structure</td><td>Left and right in a row, up and down in a column, by row and column in a grid; geometry only where you ask for it with <code>Directional.Spatial</code></td></tr>
+<tr><td>Focus belongs to identity</td><td>Focus survives a redraw, a reorder of a list and a move of a keyed component. There is no <code>FocusNode</code></td></tr>
+<tr><td>Focus always lands somewhere</td><td>When the focused component goes away, focus moves to its neighbour in the group, then to the group itself</td></tr>
+<tr><td>Dialogs trap and give back</td><td>Tab cycles inside a dialog, sheet, menu or popover; closing it returns focus to what opened it</td></tr>
+<tr><td>Autofocus after layout</td><td><code>Modifier.autofocus()</code> acts in the first frame, after layout; two in one window is a warning</td></tr>
+<tr><td>One order for everyone</td><td>The screen reader reads in the same order as Tab</td></tr>
+<tr><td>Shortcuts are commands</td><td><code>commands { Command(...) }</code>, resolved from the focused component up to the window, with <code>Mod</code> meaning <code>Cmd</code> or <code>Ctrl</code></td></tr>
+</table></div>
+<h2 id="focus-from-code">Focus from code</h2>
+<p>Any component can be focused through a handle or a query. A grid gives its cells by row and column, and a cell that is off screen in a lazy grid is built and scrolled into view first:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ui.*
+
+@View
+fun Sheet(model: Table) {
+    let grid = ref&lt;LazyGrid&gt;()
+    Column {
+        Button("Go to row 3, column 2") { grid.current?.cell(row = 2, column = 1)?.focus() }
+        LazyGrid(model.rows, columns = model.columns.count, ref = grid) { row, column -&gt;
+            Cell(model.at(row, column))
+        }
+    }
+}</code></pre></div>
+<p>Indices count from 0, so row 2 is the third row. In Flutter the same button needs a <code>FocusNode</code> for each cell, created and disposed in a <code>State</code>, handed to each cell as it is built, and a scroll computed by hand so that the cell exists before <code>requestFocus</code> is called.</p>
+<h2 id="a-grid-from-another-package">A grid from another package</h2>
+<p>Most grids in an application come from a package, not from your own code. Dovy-UI finds them by what they are, not by how they are written: every component that shows rows and columns declares them for accessibility, so any grid on screen answers to <code>cell(row, column)</code>, without its author's help and without changing its code:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">Button("Go to row 3, column 2") {
+    ui.find(byRole(Role.Grid)).first()?.cell(row = 2, column = 1)?.focus()
+}</code></pre></div>
+<p>A grid that does not declare its rows and columns fails the accessibility check of <code>ui.test</code>, so the packages that pass it all work this way.</p>
+<h2 id="ordering-a-form">Ordering a form</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@View
+fun Login(model: LoginForm) = Column(gap = 12.dp) {
+    TextField(model.user, label = "User", modifier = Modifier.autofocus())
+    SecureField(model.password, label = "Password")
+    FocusGroup {
+        Row(gap = 8.dp) {
+            Button("Cancel", modifier = Modifier.focusOrder(2)) { model.cancel() }
+            Button("Sign in", modifier = Modifier.focusOrder(1)) { model.submit() }
+        }
+    }
+    commands {
+        Command("Sign in", keys = [Key.Enter], enabled = model.valid) { model.submit() }
+    }
+}</code></pre></div>
+<h2 id="testing-the-order">Testing the order</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">test "login tab order" {
+    let ui = render { Login(LoginForm()) }
+    assert(ui.tabOrder().labels() == ["User", "Password", "Sign in", "Cancel"])
+    ui.pressTab()
+    assert(ui.focused()?.label == "Password")
+}</code></pre></div>
+<p>The inspector draws the Tab order as numbers over the window, and reports two commands bound to the same keys.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="components-and-state.html"><small>Previous</small>Components and state</a><a class="next" href="layout.html"><small>Next</small>Layout</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#the-rules">The rules</a></li>
+<li><a href="#focus-from-code">Focus from code</a></li>
+<li><a href="#a-grid-from-another-package">A grid from another package</a></li>
+<li><a href="#ordering-a-form">Ordering a form</a></li>
+<li><a href="#testing-the-order">Testing the order</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>
