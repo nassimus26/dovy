@@ -11,12 +11,18 @@ import driver.{findRoot, notFound}
 import fs
 import syntax.format
 
-fun under(dir: String, name: String): String = if dir.endsWith("/") then dir + name else "$dir/$name"
+// `dir/name`, with the system's separator, as Rust's `Path::join` makes it.
+fun under(dir: String, name: String): String {
+    if dir.endsWith("/") or (WINDOWS and dir.endsWith("\\")) {
+        return dir + name
+    }
+    return if WINDOWS then "$dir\\$name" else "$dir/$name"
+}
 
 // Whether the path `a` comes before `b`, part by part.
 fun pathBefore(a: String, b: String): Bool {
-    let x = a.split("/")
-    let y = b.split("/")
+    let x = (if WINDOWS then a.replace("\\", "/") else a).split("/")
+    let y = (if WINDOWS then b.replace("\\", "/") else b).split("/")
     var i = 0
     while i < x.count and i < y.count {
         if x[i] != y[i] {

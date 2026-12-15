@@ -2482,6 +2482,15 @@ fn remove_file(path: &str) -> std::io::Result<()> {
         {
             return Ok(());
         }
+        // A link to a directory is a directory entry to Windows:
+        // `RemoveDirectoryW` removes the link, never what it leads to.
+        use std::os::windows::fs::MetadataExt;
+        const ATTRIBUTE_DIRECTORY: u32 = 0x10;
+        if std::fs::symlink_metadata(path)
+            .is_ok_and(|m| m.file_type().is_symlink() && m.file_attributes() & ATTRIBUTE_DIRECTORY != 0)
+        {
+            return std::fs::remove_dir(path);
+        }
     }
     std::fs::remove_file(path)
 }
