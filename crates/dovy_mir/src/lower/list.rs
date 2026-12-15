@@ -422,9 +422,22 @@ impl FnLower<'_, '_> {
             }
             // `bytes.__appendString(s)` on a `List<u8>`: the string's bytes,
             // with one reservation and one copy (`StringBuilder`, 17.4).
-            "__appendString" => {
+            // `bytes.__appendStringPart(s, from, until)`: the bytes
+            // `from..<until` of the string alone, which the caller checked
+            // (`StringBuilder.append(s.slice(...))`, 17.4).
+            "__appendString" | "__appendStringPart" => {
                 let s = param(self, 0);
-                let (sptr, slen) = self.str_parts(s);
+                let (mut sptr, mut slen) = self.str_parts(s);
+                if name.ends_with("Part") {
+                    let from = Operand::Copy(param(self, 1));
+                    let until = Operand::Copy(param(self, 2));
+                    sptr = self.compute(MTy::Ptr, Rvalue::Offset(sptr, from.clone(), 1));
+                    let site = self.l.program.add_data(Vec::new());
+                    slen = self.compute(
+                        MTy::I64,
+                        Rvalue::Bin(BinOp::Sub, Num::Int { bits: 64, signed: false }, until, from, site),
+                    );
+                }
                 // One more than needed, so that an empty list gets storage
                 // even for an empty string, which it then dereferences.
                 let one = self.int(1, MTy::I64);

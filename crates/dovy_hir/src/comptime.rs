@@ -365,6 +365,7 @@ impl<'h> Interp<'h> {
             let index = |v: &V| if let V::Int(i, _) = v { *i } else { -1 };
             let arg1 = args.get(1).cloned();
             let arg2 = args.get(2).cloned();
+            let arg3 = args.get(3).cloned();
             let V::List(list) = &mut args[0] else { return self.fail(at, "a list method on something else") };
             let result = match short {
                 "count" => V::Int(list.len() as i128, IntTy::I64),
@@ -546,6 +547,14 @@ impl<'h> Interp<'h> {
                 "__appendString" => {
                     let Some(V::Str(s)) = arg1 else { return self.fail(at, "appending something else than text") };
                     Rc::make_mut(list).extend(s.bytes().map(|b| V::Int(i128::from(b), IntTy::U8)));
+                    V::Unit
+                }
+                "__appendStringPart" => {
+                    let Some(V::Str(s)) = arg1 else { return self.fail(at, "appending something else than text") };
+                    let from = arg2.as_ref().map_or(0, index).max(0) as usize;
+                    let until = arg3.as_ref().map_or(0, index).max(0) as usize;
+                    let part = s.as_bytes().get(from..until).unwrap_or(&[]);
+                    Rc::make_mut(list).extend(part.iter().map(|&b| V::Int(i128::from(b), IntTy::U8)));
                     V::Unit
                 }
                 "clear" => {

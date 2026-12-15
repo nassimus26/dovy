@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Searching for one byte from a position near the end of a text of eight
+// bytes or more: a match just before the position must not make the byte
+// after it look like a match, and a split loop must see every piece.
+
+fun main() {
+    let t = "../../out"
+    print("${t.indexOf("/", StrIndex(3))?.byte ?? -1} ${t.indexOf("/", StrIndex(6))?.byte ?? -1}")
+    var pieces: List<String> = []
+    for p in t.split("/") {
+        pieces.add("[$p]")
+    }
+    print(pieces.join(" "))
+    var seen = 0
+    for p in "a,b,,cdefgh,".split(",") {
+        seen += p.byteCount + 1
+    }
+    print(seen)
+}
