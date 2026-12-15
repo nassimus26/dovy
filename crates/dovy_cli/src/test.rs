@@ -52,6 +52,14 @@ pub struct TestArgs {
     /// Only the documentation examples.
     #[arg(long)]
     pub doc: bool,
+    /// Build the tests for this target, such as `linux-arm64`, and run
+    /// them through the target's runner (`[target.NAME] runner` in
+    /// dovy.toml, or qemu or wine when installed).
+    #[arg(long, value_name = "NAME")]
+    pub target: Option<String>,
+    /// Build the test runner and stop: its path is printed.
+    #[arg(long)]
+    pub no_run: bool,
     /// In a workspace, test the members of these groups (`kafka`,
     /// `drivers,kafka`, or `all`), chapter 12.6.
     #[arg(long, value_name = "GROUP[,GROUP]")]
@@ -85,6 +93,10 @@ pub enum Format {
 const MARK: char = '\u{1}';
 
 pub fn run(args: &TestArgs, offline: bool) -> Result<ExitCode, Failure> {
+    if let Some(name) = &args.target {
+        let (triple, _) = crate::targets::resolve(name)?;
+        crate::select_target(&triple)?;
+    }
     let Some(members) = crate::workspace_members(None, args.group.as_deref(), args.package.as_deref())? else {
         return run_in(args, offline, None);
     };
@@ -104,6 +116,79 @@ pub fn run(args: &TestArgs, offline: bool) -> Result<ExitCode, Failure> {
     Ok(code)
 }
 
+/// The program, with its arguments, that runs what is built for the
+/// target of this run (19.12), or nothing when this machine runs it
+/// itself: `DOVY_TEST_RUNNER`, then `[target.NAME] runner` of the
+/// manifest, then an emulator known for the pair of machines and found
+/// on the `PATH`.
+fn runner_program(runners: &[(String, Vec<String>)]) -> Result<Vec<String>, String> {
+    use crate::targets;
+    if !targets::cross() {
+        return Ok(Vec::new());
+    }
+    let name = targets::name_of(targets::current());
+    if let Some(words) = std::env::var("DOVY_TEST_RUNNER").ok().filter(|w| !w.trim().is_empty()) {
+        return Ok(words.split_whitespace().map(str::to_string).collect());
+    }
+    if let Some((_, words)) = runners.iter().find(|(n, _)| n == name) {
+        return Ok(words.clone());
+    }
+    let on_path = |program: &str| {
+        std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|d| d.join(program).is_file()))
+    };
+    let known = known_runners(targets::host_name(), name, &|dir| Path::new(dir).is_dir());
+    let Some(known) = known else { return Ok(Vec::new()) };
+    if let Some(found) = known.iter().find(|words| on_path(&words[0])) {
+        return Ok(found.clone());
+    }
+    let mut tried: Vec<&str> = known.iter().map(|w| w[0].as_str()).collect();
+    tried.dedup();
+    let tried = match tried.as_slice() {
+        [] => String::new(),
+        names => format!(" ({} is not installed)", names.join(" or ")),
+    };
+    Err(format!(
+        "the tests built for {name} do not run on this machine ({}), and no program that runs them was found{tried}; \
+         name one in dovy.toml, `[target.{name}]` then `runner = \"...\"`, or build them without running: `--no-run`",
+        targets::host_name()
+    ))
+}
+
+/// The emulators that run programs of `target` on `host`, best first, each
+/// with its arguments: `None` when `host` runs them itself (the same
+/// system and processor), an empty list when nothing known does.
+/// `is_dir` says whether a directory is there: the C library of another
+/// processor, which qemu is pointed at.
+fn known_runners(host: &str, target: &str, is_dir: &dyn Fn(&str) -> bool) -> Option<Vec<Vec<String>>> {
+    let part = |name: &str, i: usize| name.split('-').nth(i).unwrap_or("").to_string();
+    let (host_os, host_arch) = (part(host, 0), part(host, 1));
+    let (os, arch) = (part(target, 0), part(target, 1));
+    if os == host_os && arch == host_arch {
+        return None;
+    }
+    // Rosetta runs Intel programs on Apple silicon.
+    if os == "macos" && host_os == "macos" && host_arch == "arm64" {
+        return None;
+    }
+    let one = |program: &str| vec![program.to_string()];
+    if os == "windows" && host_os != "windows" && arch == host_arch {
+        return Some(vec![one("wine64"), one("wine")]);
+    }
+    if os == "linux" && host_os == "linux" {
+        let (cpu, root) = match arch.as_str() {
+            "arm64" => ("aarch64", "/usr/aarch64-linux-gnu"),
+            _ => ("x86_64", "/usr/x86_64-linux-gnu"),
+        };
+        return Some(
+            [format!("qemu-{cpu}"), format!("qemu-{cpu}-static")]
+                .into_iter()
+                .map(|q| if is_dir(root) { vec![q, "-L".to_string(), root.to_string()] } else { vec![q] })
+                .collect(),
+        );
+    }
+    Some(Vec::new())
+}
+
 /// Whether `f` is test code of `unit`: a `*_test.dovy` file, or one under
 /// the project's `tests/` (chapter 19.2).
 pub(crate) fn is_test_file(unit: &project::Unit, f: &project::File) -> bool {
@@ -118,8 +203,11 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     dovy_hir::facts::set_release(args.release);
     let deps = project::DepOptions { offline, dev: true, ..Default::default() };
     let tmp = std::env::temp_dir().join("dovy-test");
-    let mut unit = project::load(dir, crate::targets::host_triple(), &tmp, &deps)?;
+    let target = crate::targets::current();
+    let mut unit = project::load(dir, target, &tmp, &deps)?;
     let Some(root) = unit.root.clone() else { return Err("`dovy test` runs in a project".to_string().into()) };
+    // What runs the tests of another target, found before anything is built.
+    let through = if args.no_run { Vec::new() } else { runner_program(&unit.runners)? };
     let mut test_files: Vec<bool> = unit.files.iter().map(|f| is_test_file(&unit, f)).collect();
     // The examples in the documentation of the project's own files are
     // tests too (18.6): one generated file for each file that has some,
@@ -200,19 +288,35 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
         dovy_mir::opt::cover(&mut mir, &|file| measured.get(file as usize).is_some_and(|m| m.is_some()));
     }
 
-    let out_dir = root.join("target").join("test");
+    // Another target's runner, objects and reports have a directory of
+    // their own, `target/test/NAME`.
+    let mut out_dir = root.join("target").join("test");
+    if crate::targets::cross() {
+        out_dir = out_dir.join(crate::targets::name_of(target));
+    }
     // The optimized runner and its objects go beside the dev ones; the
     // reports stay in `target/test`.
     let build_dir = if args.release { out_dir.join("release") } else { out_dir.clone() };
     view_unit.out_dir = build_dir.clone();
-    let exe = build_dir.join(project::exe_name(&format!("{}_test", unit.name), crate::targets::host_triple()));
+    let exe = build_dir.join(project::exe_name(&format!("{}_test", unit.name), target));
     crate::emit(&view_unit, &mir, &exe, args.release, &crate::Extra::default())?;
+    if args.no_run {
+        eprintln!("Built {}", exe.display());
+        return Ok(ExitCode::SUCCESS);
+    }
 
     let tree = (args.format == Format::Teamcity).then(|| Tree::start(&unit, &tests, &to_run, &ignored));
     let started = std::time::Instant::now();
     let keys_file = out_dir.join("coverage.keys");
     let _ = std::fs::remove_file(&keys_file);
-    let mut command = std::process::Command::new(&exe);
+    let mut command = match through.split_first() {
+        Some((program, arguments)) => {
+            let mut c = std::process::Command::new(program);
+            c.args(arguments).arg(&exe);
+            c
+        }
+        None => std::process::Command::new(&exe),
+    };
     if coverage {
         command.env("DOVY_COVERAGE_OUT", &keys_file);
     }
@@ -221,7 +325,10 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::inherit())
         .spawn()
-        .map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
+        .map_err(|e| match through.first() {
+            Some(program) => format!("cannot run {program}, which runs the tests built for another target: {e}"),
+            None => format!("cannot run {}: {e}", exe.display()),
+        })?;
     // Read the results as the tests end, so a test tree fills in live.
     let mut stdout = String::new();
     {
@@ -269,7 +376,11 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     }
     let ran: Vec<usize> = results.iter().map(|r| r.k).collect();
     let not_run: Vec<usize> = to_run.iter().copied().filter(|k| !ran.contains(k)).collect();
-    let crashed = !output.status.success() && !args.fail_fast || (!output.status.success() && failed.is_empty());
+    // A runner that ends well without running every test did not run
+    // them: another target's runner program that is not one, for example.
+    let unfinished = !not_run.is_empty() && (failed.is_empty() || !args.fail_fast);
+    let crashed =
+        !output.status.success() && !args.fail_fast || (!output.status.success() && failed.is_empty()) || unfinished;
 
     let other = test_output(&stdout);
     for r in &failed {
@@ -705,4 +816,32 @@ fn tc(s: &str) -> String {
 
 fn package_or_root(package: &str, name: &str) -> String {
     if package.is_empty() { name.to_string() } else { package.to_string() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::known_runners;
+
+    #[test]
+    fn runners_known_for_a_pair_of_machines() {
+        let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let none = |_: &str| false;
+        // The same system and processor runs directly, whatever the C library.
+        assert_eq!(known_runners("linux-x64", "linux-x64-musl", &none), None);
+        assert_eq!(known_runners("windows-x64", "windows-x64-gnu", &none), None);
+        assert_eq!(known_runners("macos-arm64", "macos-x64", &none), None);
+        assert_eq!(
+            known_runners("linux-x64", "linux-arm64", &none),
+            Some(vec![words(&["qemu-aarch64"]), words(&["qemu-aarch64-static"])])
+        );
+        assert_eq!(
+            known_runners("linux-arm64", "linux-x64-musl", &|d| d == "/usr/x86_64-linux-gnu").unwrap()[0],
+            words(&["qemu-x86_64", "-L", "/usr/x86_64-linux-gnu"])
+        );
+        assert_eq!(known_runners("linux-x64", "windows-x64", &none), Some(vec![words(&["wine64"]), words(&["wine"])]));
+        // Nothing known runs these.
+        assert_eq!(known_runners("linux-x64", "windows-arm64", &none), Some(Vec::new()));
+        assert_eq!(known_runners("linux-x64", "macos-arm64", &none), Some(Vec::new()));
+        assert_eq!(known_runners("macos-x64", "macos-arm64", &none), Some(Vec::new()));
+    }
 }

@@ -758,7 +758,7 @@ impl From<String> for Failure {
 /// Build for `triple` from now on (`--target`, chapter 23.4): check that
 /// this `dovy` carries its runtime and that its toolchain is there, before
 /// any work.
-fn select_target(triple: &str) -> Result<(), Failure> {
+pub(crate) fn select_target(triple: &str) -> Result<(), Failure> {
     targets::select(triple);
     targets::runtime(triple)?;
     toolchain::current()?;

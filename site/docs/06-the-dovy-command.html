@@ -150,6 +150,7 @@
 <tr><td><code>dovy test --doc</code></td><td>Only the examples in <code>///</code> comments, which every <code>dovy test</code> also runs</td></tr>
 <tr><td><code>dovy test --coverage</code></td><td>Also writes <code>target/test/lcov.info</code>; <code>--coverage-min 80</code> fails below 80%</td></tr>
 <tr><td><code>dovy test --format teamcity</code></td><td>Output that editors read to build their test tree</td></tr>
+<tr><td><code>dovy test --target linux-arm64</code></td><td>The tests built for another target, run through qemu, wine or the target's <code>runner</code> in <code>dovy.toml</code>; <code>--no-run</code> only builds them</td></tr>
 <tr><td><code>dovy fmt</code></td><td>Formats every file in the one style; <code>--check</code> only reports</td></tr>
 <tr><td><code>dovy doc</code></td><td>Writes the documentation of the project; <code>--openapi</code> writes its HTTP API</td></tr>
 </table></div>

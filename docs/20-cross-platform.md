@@ -154,7 +154,14 @@ jobs:
       - run: dovy build --release
 ```
 
-Cross-compiled Linux arm64 binaries can be tested on an x64 machine under `qemu-user`, which is how Dovy's own cross-target tests run.
+One machine can also run the tests of another target. `dovy test --target linux-arm64` builds the tests for it and runs them under `qemu-aarch64` when it is installed, and `--target windows-x64` runs them under `wine64`; this is how Dovy's own cross-target tests run. Any other program is named in `dovy.toml`, and gets the path of the tests as its last argument:
+
+```toml
+[target.linux-arm64]
+runner = ["qemu-aarch64", "-L", "/usr/aarch64-linux-gnu"]
+```
+
+`dovy test --target linux-arm64 --no-run` only builds the tests and prints their path (`target/test/linux-arm64/<name>_test`), to copy them to a device and run them there.
 
 ---
 

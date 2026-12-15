@@ -422,11 +422,20 @@ that compares their dumps.
    `tests/conformance/errors/generic_grows_without_end`. `shareable` of
    `compiler/src/lower/lists.dovy` took exponential time on deep types:
    it is a search with one `seen` list now.
-   Phase 4 step 5 is at 100%. CLAIMED 15 Dec 17:50Z by the thread on
-   branch `claude/project-thread-sv90ll`: `dovy test --target NAME` in
-   both compilers (the runner built for the target and run through the
-   target's runner program, such as qemu or wine). Idea beyond it:
-   `dovyc build` through the query session.
+   Phase 4 step 5 is at 100%. `dovy test --target NAME` and `--no-run`
+   are in both compilers (15 Dec, spec 19.12): the tests are built for
+   the target into `target/test/NAME` and run through a runner program,
+   which is `DOVY_TEST_RUNNER`, then `[target.NAME] runner` of dovy.toml
+   (`Manifest.runners` in `crates/dovy_pkg` and
+   `compiler/src/driver/manifest.dovy`), then qemu or wine found on the
+   `PATH` (`known_runners` in `crates/dovy_cli/src/test.rs`,
+   `knownRunners` in `compiler/src/test.dovy`). A run whose runner ends
+   without running every test fails. Test: the third of
+   `selfhost_cross` (needs a `dovy` built with
+   `DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu`, and qemu-aarch64
+   for the part that runs). Windows tests were run by hand under wine
+   in a container, through a runner script. Idea beyond it: `dovyc
+   build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
    the program's `@Derive(Config)` types and `dovyc lsp` publishes their
