@@ -33,10 +33,14 @@ pub fn moves(func: &mut Function) {
         while i < func.blocks[bi].stmts.len() {
             if let Some((place, release)) = retained(&func.blocks[bi].stmts[i].kind)
                 && let Base::Local(l) = place.base
-                && let Some((j, raising)) = if addressed.contains(&l) {
-                    next_release(&func.blocks[bi].stmts[i + 1..], place, release)
-                } else {
-                    matching_release(&func.blocks[bi].stmts[i + 1..], place, l, release, &addressed)
+                && let Some((j, raising)) = {
+                    let rest = &func.blocks[bi].stmts[i + 1..];
+                    if addressed.contains(&l) {
+                        next_release(rest, place, release)
+                    } else {
+                        matching_release(rest, place, l, release, &addressed)
+                    }
+                    .or_else(|| among_moves(rest, place, release))
                 }
             {
                 let mut retarget = Vec::new();
@@ -177,6 +181,52 @@ fn next_release(rest: &[Statement], place: Place, release: RuntimeFn) -> Option<
     let released = matches!(&second.kind, Stmt::Call { dest: None, callee: Callee::Runtime(f), args }
         if *f == release && args.as_slice() == [Operand::Copy(place)]);
     (moved && released).then(|| (1, Vec::new()))
+}
+
+/// The release of the value `place` held when it was retained, when only
+/// moves between locals and other retains come between the two, as in a
+/// swap (`t = a; a = b; b = t`, which retains `a` and `b` and releases
+/// the values they held, each through a temporary). The value is followed
+/// through the locals it is copied to and overwritten in. No code runs
+/// between the retain and the release that could read a count or reach a
+/// local through its address, so the pair cancels whether or not the
+/// address of a local was taken, and nothing in between can raise.
+fn among_moves(rest: &[Statement], place: Place, release: RuntimeFn) -> Option<(usize, Vec<usize>)> {
+    let local = |p: &Place| match p.base {
+        Base::Local(l) if p.offset == 0 && p.ty == place.ty => Some(l),
+        _ => None,
+    };
+    let mut holders = vec![local(&place)?];
+    for (j, s) in rest.iter().enumerate() {
+        match &s.kind {
+            Stmt::Call { dest: None, callee: Callee::Runtime(f), args } if *f == release => match args.as_slice() {
+                [Operand::Copy(p)] if local(p).is_some_and(|l| holders.contains(&l)) => return Some((j, Vec::new())),
+                _ => return None,
+            },
+            Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Retain | RuntimeFn::RetainStr), args }
+                if matches!(args.as_slice(), [Operand::Copy(_)]) => {}
+            Stmt::Assign(dst, Rvalue::Use(Operand::Copy(src))) => {
+                let (d, from) = (local(dst)?, local(src)?);
+                let holds = holders.contains(&from);
+                holders.retain(|l| *l != d);
+                if holds {
+                    holders.push(d);
+                }
+                if holders.is_empty() {
+                    return None;
+                }
+            }
+            Stmt::Assign(dst, Rvalue::Use(Operand::Const(_))) => {
+                let d = local(dst)?;
+                holders.retain(|l| *l != d);
+                if holders.is_empty() {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// Whether the aggregate copied from `src` includes `place`.

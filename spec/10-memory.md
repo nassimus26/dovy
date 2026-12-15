@@ -41,7 +41,7 @@ The compiler inserts count updates in its mid-level IR and then removes most of 
 - **Borrow inference.** A parameter that is only read is passed without touching the count.
 - **Reuse.** When a count is one, an update writes in place instead of allocating.
 - **Drop specialization.** Freeing code is generated per type, with no generic walk.
-- **Moves.** A store that is a variable's last use moves the reference instead of retaining it and releasing it later, so passing a freshly built object along costs no count update at all.
+- **Moves.** A store that is a variable's last use moves the reference instead of retaining it and releasing it later, so passing a freshly built object along costs no count update at all. A swap is moves too: `let t = a`, `a = b`, `b = t` updates no count, also for lists and strings changed in place around it (`run/swap_moves`).
 - **Non-atomic counts.** An object confined to one fiber uses plain increments. Only instances of a `shared class` and buffers of shareable types pay for atomic counts; the choice is recorded in the object's header when it is allocated, so the same code handles both.
 - **Adding to a list.** `xs.add(v)` on a list variable moves a value just made into the list; only a value that stays somewhere else is counted.
 - **One thread.** A program made only of Dovy code (no foreign function, nothing exported to C) starts on one thread, and the runtime knows when it starts a second one: a worker for the first task, or a thread for blocking input and output. Until then even the atomic counts, such as those of strings, are changed as plain words. From the first other thread on they are atomic for the rest of the run.

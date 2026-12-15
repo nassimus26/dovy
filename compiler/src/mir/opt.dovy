@@ -305,6 +305,77 @@ fun nextRelease(stmts: List<Statement>, from: Int, place: Place, release: String
     return Found(1)
 }
 
+// The place a constant is assigned to, if `s` is such an assignment.
+fun constStore(s: Stmt): Place? {
+    match s {
+        Stmt.Assign(dst, rv) -> match rv {
+            Rvalue.Use(o) -> match o {
+                Operand.Const(_) -> return dst
+                else -> return null
+            }
+            else -> return null
+        }
+        else -> return null
+    }
+}
+
+// The release of the value `place` held when it was retained, when only
+// moves between locals and other retains come between the two, as in a
+// swap (`t = a; a = b; b = t`, which retains `a` and `b` and releases
+// the values they held, each through a temporary). The value is followed
+// through the locals it is copied to and overwritten in. No code runs
+// between the retain and the release that could read a count or reach a
+// local through its address, so the pair cancels whether or not the
+// address of a local was taken, and nothing in between can raise.
+fun amongMoves(stmts: List<Statement>, from: Int, place: Place, release: String): Found? {
+    if place.deref or place.offset != 0 {
+        return null
+    }
+    let ty = showTy(place.ty)
+    var holders: List<Int> = [place.local]
+    var j = 0
+    while from + j < stmts.count {
+        let s = stmts[from + j].kind
+        let released = runtimeCallOn(s, release)
+        if released != null {
+            if not released.deref and released.offset == 0 and showTy(released.ty) == ty and holders.contains(released.local) {
+                return Found(j)
+            }
+            return null
+        }
+        if runtimeCallOn(s, RETAIN) != null or runtimeCallOn(s, RETAIN_STR) != null {
+            j += 1
+            continue
+        }
+        let move = plainCopy(s)
+        let stored = constStore(s)
+        if move != null {
+            let d = move.dst
+            let src = move.src
+            if d.deref or d.offset != 0 or showTy(d.ty) != ty or src.deref or src.offset != 0 or showTy(src.ty) != ty {
+                return null
+            }
+            let holds = holders.contains(src.local)
+            holders = holders.filter { l -> l != d.local }
+            if holds {
+                holders.add(d.local)
+            }
+        } else if stored != null {
+            if stored.deref or stored.offset != 0 or showTy(stored.ty) != ty {
+                return null
+            }
+            holders = holders.filter { l -> l != stored.local }
+        } else {
+            return null
+        }
+        if holders.isEmpty {
+            return null
+        }
+        j += 1
+    }
+    return null
+}
+
 // A copy of the handler `h` without its release of `place`, made once;
 // null when the handler does not release it.
 fun lighterHandler(f: Function, h: Int, place: Place, release: String, made: inout Map<String, Int>): Int? {
@@ -370,7 +441,8 @@ pub fun moves(f: Function) {
                 i += 1
                 continue
             }
-            let found = if addressed.contains(place.local) then nextRelease(block.stmts, i + 1, place, release) else matchingRelease(block.stmts, i + 1, place, release, addressed)
+            let first = if addressed.contains(place.local) then nextRelease(block.stmts, i + 1, place, release) else matchingRelease(block.stmts, i + 1, place, release, addressed)
+            let found = first ?? amongMoves(block.stmts, i + 1, place, release)
             if found == null {
                 i += 1
                 continue
