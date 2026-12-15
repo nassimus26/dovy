@@ -33,7 +33,7 @@
 // prompt.
 
 import codegen.{buildObject, buildParts, buildQuick, bytesKey, cacheKey, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
-import driver.{loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, updateProject, targetTriple, targetName, toolchainFor, BuildUnit, Fetching, Toolchain}
+import driver.{loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, updateProject, fetchProject, targetTriple, targetName, toolchainFor, BuildUnit, Fetching, Toolchain}
 import fs
 import lower.{checkUnitProgram, Checked}
 import driver.{render, renderWarning, colored, Diagnostic}
@@ -192,6 +192,38 @@ internal fun updateCommand(args: List<String>): Int {
         }
     }
     match updateProject(".", names, offline) {
+        Ok(_)  -> return 0
+        Err(e) -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+}
+
+// `dovyc fetch [--target T]... [--offline]`: the exit status.
+internal fun fetchCommand(args: List<String>): Int {
+    var targets: List<String> = []
+    var offline = false
+    var i = 1
+    while i < args.count {
+        let a = args[i]
+        if a == "--offline" {
+            offline = true
+        } else if a == "--target" and i + 1 < args.count {
+            targets.add(args[i + 1])
+            i += 1
+        } else if a.startsWith("--target=") {
+            targets.add(a.drop(9))
+        } else if a.startsWith("-") {
+            printError("error: unknown option `$a`")
+            return 2
+        } else {
+            printError("error: `dovyc fetch` takes no path; run it in the project")
+            return 2
+        }
+        i += 1
+    }
+    match fetchProject(".", targets, offline) {
         Ok(_)  -> return 0
         Err(e) -> {
             printError("error: $e")
