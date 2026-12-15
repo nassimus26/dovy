@@ -1,0 +1,15 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A call of a name that is declared nowhere is reported as unknown,
+// whatever its arguments look like (named, spread or positional).
+
+value User(id: Int, name: String)
+
+fun main() {
+    let u = Usr(id = 1, name = "Ada")
+    connect("db", timeout = 2)
+    let xs = [1, 2]
+    total(...xs)
+    pritn(User(1, "Ada"))
+}
