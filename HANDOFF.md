@@ -464,8 +464,9 @@ that compares their dumps.
    `driver/api.dovy`, the public surface a release may not break): same
    commits, tags, manifest, registry entry and words as `dovy`, compared
    by `dovyc_releases_and_publishes_as_dovy_does`. Still only in `dovy`:
-   `sbom`, `sign`,
-   `verify`, `release`, `publish` and the rest of chapter 18. Idea
+   `sbom`, `sign`, `verify` (CLAIMED 15 Dec 20:10Z by the thread on
+   branch `claude/project-thread-sv90ll`) and `cluster`, `db`,
+   `migrate`, `jupyter`, `dap`. Idea
    beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
