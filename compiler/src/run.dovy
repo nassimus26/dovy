@@ -1,0 +1,187 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc run` and `dovyc new`, as `dovy run` and `dovy new` (chapter
+// 18.1): build a project or a single file and run it, the arguments
+// after `--` going to the program; and a new project that prints a
+// greeting.
+
+import driver.{dependencyPaths, dependencyTree, packageName, removeAll, targetName, targetsReport}
+import fs
+import os
+
+// The options of a build that take a value.
+const VALUED: List<String> = ["-o", "--std", "--prelude", "--runtime", "--target", "--pgo"]
+
+// `dovyc run [PATH] [OPTIONS] [-- ARGS]`: the program's exit status, or
+// 1 when it does not build or does not start.
+internal fun runCommand(args: List<String>): Int {
+    var build = ["build"]
+    var program: List<String> = []
+    var named = false
+    var i = 1
+    while i < args.count {
+        let a = args[i]
+        if a == "--" {
+            program = args.drop(i + 1)
+            break
+        }
+        build.add(a)
+        if VALUED.contains(a) and i + 1 < args.count {
+            i += 1
+            build.add(args[i])
+        } else if not a.startsWith("-") {
+            named = true
+        }
+        i += 1
+    }
+    if not named {
+        // The project around the current directory.
+        build.insert(1, ".")
+    }
+    let request = match buildRequest(build) {
+        Ok(r)  -> r
+        Err(e) -> {
+            printError(
+                "error: ${e.replace("usage: dovyc build PATH -o OUT", "usage: dovyc run [PATH] [-o OUT]")}",
+            )
+            return 2
+        }
+    }
+    if request.target != "" and request.target != os.target() {
+        let name = targetName(request.target)
+        printError("error: `dovy run` runs programs for this machine (${targetName(os.target())}); build for $name with `dovy build --target $name`, then run the program there")
+        return 1
+    }
+    // A single file builds in a directory of this run, so that runs side
+    // by side never write each other's objects; it is removed at the end.
+    let scratch = fs.join(fs.join(os.tempDir(), "dovy-run"), "${__monotonicNanos()}")
+    let status = built(request, scratch, program)
+    removeAll(scratch)
+    return status
+}
+
+fun built(request: BuildRequest, scratch: String, program: List<String>): Int {
+    let exe = match buildProgram(request, scratch) {
+        Ok(path) -> path
+        Err(e)   -> {
+            // "" for errors already reported.
+            if e != "" {
+                printError("error: $e")
+            }
+            return 1
+        }
+    }
+    // `dovy run` runs in the `dev` profile unless one is chosen (24.3).
+    var env: Map<String, String?> = [:]
+    if os.env("DOVY_PROFILE") == null {
+        env["DOVY_PROFILE"] = "dev"
+    }
+    let started = match os.start(exe, program, env = env, stdin = os.Stdio.Inherit, stdout = os.Stdio.Inherit, stderr = os.Stdio.Inherit) {
+        Ok(p)  -> p
+        Err(e) -> {
+            printError("error: cannot run $exe: ${e.message}")
+            return 1
+        }
+    }
+    let status = started.wait().ok() ?? -1
+    // A program a signal ended has no exit status.
+    return if status < 0 then 1 else status
+}
+
+// `dovyc new NAME`: the exit status.
+internal fun newCommand(args: List<String>): Int {
+    if args.count != 2 or args[1].startsWith("-") {
+        printError("error: usage: dovyc new NAME")
+        return 2
+    }
+    let dir = args[1]
+    match createProject(dir) {
+        Ok(_)  -> {
+            printError("Created $dir. Run it with: cd $dir && dovy run")
+            return 0
+        }
+        Err(e) -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+}
+
+// A project in `dir` that prints a greeting. An existing directory is
+// fine while it holds no project and no sources: an IDE's new-project
+// wizard makes the directory first.
+internal fun createProject(dir: String): Result<Unit, String> {
+    if fs.exists(dir) and (not fs.isDirectory(dir) or fs.exists(fs.join(dir, "dovy.toml")) or fs.exists(fs.join(dir, "src"))) {
+        return Err("$dir already exists")
+    }
+    var raw = dir
+    while raw.endsWith("/") or raw.endsWith("\\") {
+        raw = raw.__slice(0, raw.byteCount - 1)
+    }
+    var cut = raw.byteCount
+    while cut > 0 and raw.__byte(cut - 1) != 47 and raw.__byte(cut - 1) != 92 {
+        cut -= 1
+    }
+    raw = raw.__slice(cut, raw.byteCount)
+    if raw == "" or raw == "." or raw == ".." {
+        return Err("give the project a name")
+    }
+    let name = packageName(raw)
+    let written = { path: String, text: String -> fs.writeText(fs.join(dir, path), text) }
+    match fs.createDir(fs.join(dir, "src"), parents = true) {
+        Ok(_)  -> {}
+        Err(e) -> return Err(e.message)
+    }
+    let files = [
+        ("dovy.toml", "[package]\nname = \"$name\"\nversion = \"0.1.0\"\nedition = \"2027\"\n"),
+        ("src/main.dovy", "fun main() {\n    print(\"Hello, Dovy\")\n}\n"),
+        (".gitignore", "/target/\n"),
+    ]
+    for f in files {
+        match written(f.0, f.1) {
+            Ok(_)  -> {}
+            Err(e) -> return Err(e.message)
+        }
+    }
+    return Ok(Unit)
+}
+
+// `dovyc tree [--json] [--offline]`, `dovyc why NAME [--offline]` and
+// `dovyc targets`: the exit status.
+internal fun graphCommand(args: List<String>): Int {
+    let what = args[0]
+    var json = false
+    var offline = false
+    var names: List<String> = []
+    for a in args.drop(1) {
+        if a == "--offline" {
+            offline = true
+        } else if a == "--json" and what == "tree" {
+            json = true
+        } else if a.startsWith("-") {
+            printError("error: unknown option `$a`")
+            return 2
+        } else {
+            names.add(a)
+        }
+    }
+    if names.count != (if what == "why" then 1 else 0) {
+        printError("error: usage: dovyc ${if what == "why" then "why NAME" else if what == "tree" then "tree [--json]" else "targets"}")
+        return 2
+    }
+    let text =
+        if what == "tree" then dependencyTree(".", json, offline)
+    else if what == "why" then dependencyPaths(".", names[0], offline)
+    else Ok(targetsReport())
+    match text {
+        Ok(t)  -> {
+            let _ = fs.stdout().write(t)
+            return 0
+        }
+        Err(e) -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+}

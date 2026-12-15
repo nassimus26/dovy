@@ -78,7 +78,7 @@ fun pythonOutput(python: String, args: List<String>): Result<String, String> {
 }
 
 // Remove a file or a directory with what it holds, links left as links.
-internal fun removeAll(path: String) {
+pub fun removeAll(path: String) {
     if WINDOWS {
         removeTree(path)
     } else {

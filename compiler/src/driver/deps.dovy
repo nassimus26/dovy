@@ -1,0 +1,152 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovy tree`, `dovy why NAME` and `dovy targets` (chapters 12.4 and
+// 23.4), as crates/dovy_cli/src/deps.rs and toolchain.rs `report` write
+// them: the dependency graph of the project as a tree or as JSON, every
+// path from the project to one package, and what building for each
+// target needs.
+
+import os
+
+// How the tree names package `i`: its key, what the lock file pins and
+// where it comes from.
+fun treeLabel(g: Graph, i: Int): String {
+    let p = g.packages[i]
+    let l = p.locked ?? return p.manifest.name
+    let version = l.version
+    let branch = l.branch
+    let commit = l.commit
+    let what =
+        if version != null then "v$version"
+    else if branch != null then "branch $branch"
+    else if commit != null then "commit ${if commit.byteCount > 12 then commit.__slice(0, 12) else commit}"
+    else ""
+    var source = l.source
+    if source.startsWith("git+") {
+        source = source.__slice(4, source.byteCount)
+    } else if source.startsWith("path+") {
+        source = source.__slice(5, source.byteCount)
+    }
+    return "${p.name} $what ($source)".replace("  ", " ")
+}
+
+class TreeWalk(g: Graph) {
+    var seen: List<Int> = [0]
+    pub var out: String = ""
+
+    pub fun walk(i: Int, prefix: String) {
+        let deps = g.packages[i].deps
+        var n = 0
+        for dep in deps {
+            let d = dep.1
+            let last = n + 1 == deps.count
+            let again = seen.contains(d)
+            out += "$prefix${if last then "└── " else "├── "}${treeLabel(g, d)}${if again then " (*)" else ""}\n"
+            if not again {
+                seen.add(d)
+                walk(d, prefix + (if last then "    " else "│   "))
+            }
+            n += 1
+        }
+    }
+}
+
+fun projectGraph(start: String, offline: Bool): Result<Graph, String> {
+    let root = findRoot(start)?
+    let how = Fetching()
+    how.offline = offline
+    return resolveGraph(root, false, how)
+}
+
+// The dependencies of the project around `start`, as a tree, a package
+// met again marked `(*)`; or, with `json`, one object a package with its
+// name, version and directory.
+pub fun dependencyTree(start: String, json: Bool, offline: Bool): Result<String, String> {
+    let g = projectGraph(start, offline)?
+    if json {
+        var items: List<String> = []
+        for p in g.packages.drop(1) {
+            let version = p.locked?.version
+            items.add("{\"name\":${jsonQuoted(p.name)},\"root\":${jsonQuoted(p.root)},\"version\":${if version != null then jsonQuoted(version) else "null"}}")
+        }
+        return Ok("[${items.join(",")}]\n")
+    }
+    let w = TreeWalk(g)
+    w.out = "${treeLabel(g, 0)}\n"
+    w.walk(0, "")
+    return Ok(w.out)
+}
+
+class PathSearch(g: Graph, target: Int) {
+    var path: List<Int> = [0]
+    pub var out: String = ""
+
+    pub fun search(i: Int) {
+        if i == target {
+            var names: List<String> = []
+            for j in path {
+                names.add(if j == 0 then g.packages[0].manifest.name else g.packages[j].name)
+            }
+            out += names.join(" -> ") + "\n"
+            return
+        }
+        for dep in g.packages[i].deps {
+            if not path.contains(dep.1) {
+                path.add(dep.1)
+                search(dep.1)
+                let _ = path.removeLast()
+            }
+        }
+    }
+}
+
+// Every path from the project around `start` to the package `name`, a
+// line each.
+pub fun dependencyPaths(start: String, name: String, offline: Bool): Result<String, String> {
+    let g = projectGraph(start, offline)?
+    var target = -1
+    var i = 0
+    for p in g.packages {
+        if target < 0 and p.name == name {
+            target = i
+        }
+        i += 1
+    }
+    if target < 0 {
+        return Err("`$name` is not in the dependency graph")
+    }
+    let s = PathSearch(g, target)
+    s.search(0)
+    return Ok(s.out)
+}
+
+// What building for each target needs, a line each: this machine's is
+// ready, another's is when LLVM's tools and its sysroot are found, and
+// says what is missing when they are not. (`dovy targets` also says which
+// runtimes it carries; this compiler is given the runtime's directory.)
+pub fun targetsReport(): String {
+    var out = "target              status\n"
+    for t in TARGET_NAMES {
+        var status = ""
+        if t.1 == os.target() {
+            status = "ready (this machine)"
+        } else {
+            match toolchainFor(t.1) {
+                Ok(tc) -> {
+                    let s = tc.sysroot
+                    status = if s != null then "ready (sysroot $s)" else "ready (the system's cross packages)"
+                }
+                Err(e) -> {
+                    status = e
+                }
+            }
+        }
+        var name = t.0
+        while name.byteCount < 19 {
+            name += " "
+        }
+        out += "$name $status\n"
+    }
+    return out
+}
