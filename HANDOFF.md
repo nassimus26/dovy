@@ -111,8 +111,9 @@ that compares their dumps.
    (ELF writer for a64); per-part cache keys for native objects; the bench
    gates' timings on dovyc builds on the reference machine; Windows outside
    a VS prompt; LLVM through its C API; profiles and `--explain` in `dovyc build`.
-   The Dovy checker lacks `T.construct` on a type parameter
-   (`run/reflection_construct` fails in dovyc builds: lane 2).
+   `T.construct` on a type parameter works in dovyc builds again
+   (`run/reflection_construct`, dev and release, 2026-12-15): the static-call
+   skip of 5.2 had taken `T.construct` for a static call in both checkers.
 2. **Type checking** (`compiler/src/check`, plus the language additions).
    The checker is ported; `selfhost` compares `bodies`, `evaluated` and
    problems. The language additions done on 2026-12-14 include labelled loops,
