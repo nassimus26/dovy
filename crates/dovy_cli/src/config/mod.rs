@@ -30,6 +30,15 @@ pub struct Problem {
     pub message: String,
     pub help: Option<String>,
     pub severity: Severity,
+    /// A quick fix: its title, and the text that replaces a range.
+    pub fix: Option<Fix>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Fix {
+    pub title: String,
+    pub range: TextRange,
+    pub text: String,
 }
 
 /// The configuration files of a project: `config/*.toml`, `.yaml`,
@@ -256,7 +265,38 @@ fn check_value(kind: &Kind, v: &Value, p: Option<&Prop>, out: &mut Vec<Problem>)
 }
 
 fn problem(range: TextRange, message: String, help: Option<String>, severity: Severity) -> Problem {
-    Problem { range, message, help, severity }
+    Problem { range, message, help, severity, fix: None }
+}
+
+fn with_fix(mut p: Problem, title: String, range: TextRange, text: String) -> Problem {
+    p.fix = Some(Fix { title, range, text });
+    p
+}
+
+/// `name` written in the style of `written`: kebab, snake, screaming snake
+/// or as it is.
+fn styled(name: &str, written: &str) -> String {
+    if written.contains('-') {
+        meta::rename(name, "Kebab")
+    } else if written.contains('_') && written.chars().any(|c| c.is_ascii_lowercase()) {
+        meta::rename(name, "Snake")
+    } else if written.contains('_') || written.len() > 1 && written.chars().all(|c| !c.is_ascii_lowercase()) {
+        meta::rename(name, "ScreamingSnake")
+    } else if written.chars().any(|c| c.is_ascii_uppercase()) {
+        name.to_string()
+    } else {
+        // One lowercase word: the recommended kebab case.
+        meta::rename(name, "Kebab")
+    }
+}
+
+/// A string value in a file: quoted unless it was written bare.
+fn quoted_like(v: &Value, text: &str) -> String {
+    if v.kind == VKind::Plain && u32::from(v.range.len()) as usize == v.text.len() {
+        text.to_string()
+    } else {
+        format!("\"{text}\"")
+    }
 }
 
 /// The keys every file of a project sets, to resolve placeholders that
@@ -372,7 +412,7 @@ fn check_entry(meta: &Meta, e: &Entry, ignored: &dyn Fn(&[String]) -> bool, out:
             && !e.value.text.is_empty()
             && !e.value.text.contains("${")
         {
-            out.push(problem(
+            let pr = problem(
                 e.value.range,
                 format!("`{}` is a secret (`@Hidden`), written here in plain text", p.kebab()),
                 Some(format!(
@@ -381,17 +421,29 @@ fn check_entry(meta: &Meta, e: &Entry, ignored: &dyn Fn(&[String]) -> bool, out:
                     p.kebab()
                 )),
                 Severity::Warning,
-            ));
+            );
+            let text = quoted_like(&e.value, &format!("${{env:{}}}", p.env));
+            out.push(with_fix(pr, format!("Read it from `{}`", p.env), e.value.range, text));
         }
         return;
     }
     if let Some(p) = meta.renamed(&e.path) {
-        out.push(problem(
+        let pr = problem(
             e.key_range,
             format!("`{}` was renamed `{}`", e.path.join("."), p.kebab()),
             Some(format!("write `{}`; the old key is still read", p.kebab())),
             Severity::Warning,
-        ));
+        );
+        // The same table: only the last key changes.
+        let same_table = e.path.len() == p.path.len()
+            && norm_path(&e.path[..e.path.len() - 1]) == norm_path(&p.path[..p.path.len() - 1]);
+        let last = e.path.last().cloned().unwrap_or_default();
+        out.push(if same_table {
+            let new = styled(p.path.last().unwrap(), &last);
+            with_fix(pr, format!("Write `{new}`"), e.key_range, new)
+        } else {
+            pr
+        });
         check_value(&p.kind, &e.value, Some(p), out);
         return;
     }
@@ -448,13 +500,21 @@ fn check_entry(meta: &Meta, e: &Entry, ignored: &dyn Fn(&[String]) -> bool, out:
             return;
         }
     }
-    let help = suggest(meta, &e.path).map(|s| format!("did you mean `{s}`?"));
-    out.push(problem(
+    let suggestion = suggest(meta, &e.path);
+    let help = suggestion.as_ref().map(|s| format!("did you mean `{s}`?"));
+    let pr = problem(
         e.key_range,
         format!("no setting `{}` in the program's configuration types", e.path.join(".")),
         help,
         Severity::Error,
-    ));
+    );
+    out.push(match suggestion {
+        Some(sug) => {
+            let new = styled(&meta::rename_back(&sug), e.path.last().map_or("", String::as_str));
+            with_fix(pr, format!("Change to `{new}`"), e.key_range, new)
+        }
+        None => pr,
+    });
 }
 
 fn check_placeholders(meta: &Meta, v: &Value, entries: &[Entry], other_keys: &Known, out: &mut Vec<Problem>) {
@@ -838,6 +898,102 @@ pub fn hover(meta: &Meta, text: &str, offset: usize, format: Format) -> Option<(
     Some((s, e.key_range))
 }
 
+/// Where each file of a project sets `path`, in read order, with the
+/// value as written: the lines hover shows under a setting.
+pub fn set_in(meta: &Meta, files: &[(PathBuf, String)], path: &[String]) -> String {
+    let n = norm_path(path);
+    let mut lines = Vec::new();
+    for (p, text) in files {
+        let Some(f) = Format::of(p) else { continue };
+        for e in files::read(text, f).entries {
+            if norm_path(&e.path) == n && !matches!(e.value.kind, VKind::Table) {
+                let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let profile = name.split('.').nth(1).filter(|_| name.matches('.').count() > 1);
+                let shown = if e.value.text.len() > 60 { format!("{}…", &e.value.text[..57]) } else { e.value.text.clone() };
+                let shown = match meta.prop(path) {
+                    Some(p) if p.hidden => "(hidden)".to_string(),
+                    _ => shown,
+                };
+                lines.push(match profile {
+                    Some(pr) => format!("- profile `{pr}` (`{name}`): `{shown}`"),
+                    None => format!("- `{name}`: `{shown}`"),
+                });
+            }
+        }
+    }
+    let mut out = String::new();
+    if lines.is_empty() {
+        out.push_str("Not set in any configuration file.");
+    } else {
+        out.push_str("Set in:\n");
+        out.push_str(&lines.join("\n"));
+    }
+    if let Some(p) = meta.prop(path) {
+        out.push_str(&format!("\n\nThe environment variable `{}` wins over every file.", p.env));
+    }
+    out
+}
+
+/// Hover on a key, with the value each profile gives it.
+pub fn hover_in(
+    meta: &Meta,
+    files: &[(PathBuf, String)],
+    text: &str,
+    offset: usize,
+    format: Format,
+) -> Option<(String, TextRange)> {
+    let (mut s, r) = hover(meta, text, offset, format)?;
+    let e = entry_at(text, offset, format)?;
+    if meta.prop(&e.path).is_some() {
+        s.push_str("\n\n");
+        s.push_str(&set_in(meta, files, &e.path));
+    }
+    Some((s, r))
+}
+
+/// The setting or group the key at `offset` names: its path.
+pub fn path_at(meta: &Meta, text: &str, offset: usize, format: Format) -> Option<Vec<String>> {
+    let e = entry_at(text, offset, format)?;
+    let p = meta.prop(&e.path).or_else(|| meta.renamed(&e.path));
+    match p {
+        Some(p) => Some(p.path.clone()),
+        None => meta.group(&e.path).map(|g| g.path.clone()),
+    }
+}
+
+/// The key at `offset` when renaming it renames a field: its range, the
+/// text written there and the field.
+pub fn renamable_at(
+    meta: &Meta,
+    text: &str,
+    offset: usize,
+    format: Format,
+) -> Option<(TextRange, String, (dovy_hir::AdtId, usize))> {
+    let e = entry_at(text, offset, format)?;
+    let (field, follows) = match meta.prop(&e.path) {
+        Some(p) => (p.field?, p.follows_name),
+        None => {
+            let g = meta.group(&e.path)?;
+            (g.field?, g.follows_name)
+        }
+    };
+    if !follows {
+        return None;
+    }
+    let written = text[std::ops::Range::<usize>::from(e.key_range)].to_string();
+    Some((e.key_range, written, field))
+}
+
+/// The problems of a file that carry a fix, as code actions: those whose
+/// range meets `range`.
+pub fn fixes_in(problems: &[Problem], range: TextRange) -> Vec<(&Problem, &Fix)> {
+    problems
+        .iter()
+        .filter(|p| p.range.start() <= range.end() && range.start() <= p.range.end())
+        .filter_map(|p| p.fix.as_ref().map(|f| (p, f)))
+        .collect()
+}
+
 /// Where the field of the key at `offset` is declared.
 pub fn definition(meta: &Meta, text: &str, offset: usize, format: Format) -> Option<(usize, TextRange)> {
     let e = entry_at(text, offset, format)?;
@@ -858,12 +1014,118 @@ pub fn keys_of(files: &[(PathBuf, String)]) -> Known {
     out
 }
 
+/// The configuration files of a project ordered as they are read: each
+/// base file (`app.toml`) before its profiles' files (`app.prod.toml`).
+pub fn read_order(files: &mut [(PathBuf, String)]) {
+    files.sort_by_key(|(p, _)| {
+        let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        (stem.split('.').next().unwrap_or("").to_string(), stem.matches('.').count(), stem)
+    });
+}
+
+fn sets(text: &str, format: Format) -> Vec<Vec<String>> {
+    files::read(text, format).entries.into_iter().map(|e| norm_path(&e.path)).collect()
+}
+
+/// A line that sets `p` from its environment variable, in `format`.
+fn setting_line(p: &Prop, format: Format) -> Option<String> {
+    let key = p.kebab();
+    let v = format!("${{env:{}}}", p.env);
+    Some(match format {
+        Format::Toml => format!("{key} = \"{v}\"\n"),
+        Format::Yaml => format!("{key}: \"{v}\"\n"),
+        Format::Properties => format!("{key}={v}\n"),
+        Format::Json => return None,
+    })
+}
+
+/// The problems of each file of a project, in the order given: those of
+/// the file itself, and the required settings that neither the file nor
+/// its base file set (a warning, since an environment variable may give
+/// them).
+pub fn project_problems(meta: &Meta, files: &[(PathBuf, String)]) -> Vec<Vec<Problem>> {
+    let known = keys_of(files);
+    let mut out = Vec::new();
+    for (path, text) in files {
+        let Some(format) = Format::of(path) else {
+            out.push(Vec::new());
+            continue;
+        };
+        let mut problems = if meta.is_empty() { Vec::new() } else { check(meta, text, format, &known) };
+        let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let base_name = stem.split('.').next().unwrap_or("").to_string();
+        let is_base = !stem.contains('.');
+        let profiles: Vec<&(PathBuf, String)> = files
+            .iter()
+            .filter(|(q, _)| q.file_stem().is_some_and(|s| s.to_string_lossy().starts_with(&format!("{base_name}."))))
+            .collect();
+        // A base file with profiles is checked through each profile's file.
+        if !(is_base && !profiles.is_empty()) {
+            let mut have = sets(text, format);
+            if !is_base
+                && let Some((bp, bt)) = files.iter().find(|(q, _)| q.file_stem().is_some_and(|s| *s == *base_name))
+                && let Some(bf) = Format::of(bp)
+            {
+                have.extend(sets(bt, bf));
+            }
+            for p in meta.props.iter().filter(|p| p.required) {
+                let n = norm_path(&p.path);
+                if have.iter().any(|h| *h == n) {
+                    continue;
+                }
+                let at = TextRange::empty(0.into());
+                let pr = problem(
+                    at,
+                    format!("`{}` is required, and no configuration file of this profile sets it", p.kebab()),
+                    Some(format!("it must then come from the environment variable `{}`", p.env)),
+                    Severity::Warning,
+                );
+                problems.push(match setting_line(p, format) {
+                    Some(line) => with_fix(pr, format!("Add `{}`", p.kebab()), at, line),
+                    None => pr,
+                });
+            }
+        }
+        out.push(problems);
+    }
+    out
+}
+
+/// Where each configuration file sets the key `path`: file, text and the
+/// range of the key, for every file given.
+pub fn key_uses(files: &[(PathBuf, String)], path: &[String]) -> Vec<(PathBuf, String, TextRange)> {
+    let n = norm_path(path);
+    let mut out = Vec::new();
+    for (p, text) in files {
+        let Some(f) = Format::of(p) else { continue };
+        for e in files::read(text, f).entries {
+            if norm_path(&e.path) == n {
+                out.push((p.clone(), text.clone(), e.key_range));
+            }
+        }
+    }
+    out
+}
+
+/// The edits that rename the last key of `path` to follow a field renamed
+/// `new`, in the style each file writes it.
+pub fn rename_edits(files: &[(PathBuf, String)], path: &[String], new: &str) -> Vec<(PathBuf, String, TextRange, String)> {
+    key_uses(files, path)
+        .into_iter()
+        .map(|(p, text, r)| {
+            let written = text[std::ops::Range::<usize>::from(r)].trim_matches('"').to_string();
+            let replaced = styled(new, &written);
+            (p, text, r, replaced)
+        })
+        .collect()
+}
+
 /// The problems of every configuration file of the project at `root`,
 /// for `dovy check` and builds: each file with its text and problems.
 pub fn check_project(meta: &Meta, root: &Path) -> Vec<(PathBuf, String, Vec<Problem>)> {
-    let texts: Vec<(PathBuf, String)> =
+    let mut texts: Vec<(PathBuf, String)> =
         project_files(root).into_iter().filter_map(|p| std::fs::read_to_string(&p).ok().map(|t| (p, t))).collect();
-    let known = keys_of(&texts);
+    read_order(&mut texts);
     let mut out = Vec::new();
     // One name in two formats.
     for (i, (p, _)) in texts.iter().enumerate() {
@@ -884,9 +1146,7 @@ pub fn check_project(meta: &Meta, root: &Path) -> Vec<(PathBuf, String, Vec<Prob
     if meta.is_empty() {
         return out;
     }
-    for (p, t) in &texts {
-        let Some(f) = Format::of(p) else { continue };
-        let probs = check(meta, t, f, &known);
+    for ((p, t), probs) in texts.iter().zip(project_problems(meta, &texts)) {
         if !probs.is_empty() {
             out.push((p.clone(), t.clone(), probs));
         }
@@ -984,6 +1244,8 @@ mod tests {
             env: "APP_X".into(),
             owner: "AppConfig".into(),
             def: None,
+            field: None,
+            follows_name: true,
         }
     }
 
@@ -994,7 +1256,14 @@ mod tests {
         m.props.push(prop("pool.minIdle", Kind::Int));
         m.props.push(prop("mode", Kind::Enum(vec!["Normal".into(), "ReadOnly".into()])));
         m.props.push(prop("labels", Kind::Map(Box::new(Kind::Str))));
-        m.groups.push(Group { path: vec!["pool".into()], ty: "PoolConfig".into(), doc: None, def: None });
+        m.groups.push(Group {
+            path: vec!["pool".into()],
+            ty: "PoolConfig".into(),
+            doc: None,
+            def: None,
+            field: None,
+            follows_name: true,
+        });
         m
     }
 
@@ -1034,5 +1303,37 @@ mod tests {
         assert_eq!(labels, ["\"Normal\"", "\"ReadOnly\""]);
         let items = complete(&meta(), "pool.m", 6, Format::Properties);
         assert_eq!(items.len(), 2);
+    }
+
+    #[test]
+    fn required_settings_per_profile() {
+        let mut m = meta();
+        let mut key = prop("apiKey", Kind::Str);
+        key.required = true;
+        key.env = "APP_API_KEY".into();
+        m.props.push(key);
+        let mut files = vec![
+            (PathBuf::from("config/app.prod.yaml"), "port: 1\n".to_string()),
+            (PathBuf::from("config/app.toml"), "port = 1\n".to_string()),
+            (PathBuf::from("config/app.dev.properties"), "api-key=dev\n".to_string()),
+        ];
+        read_order(&mut files);
+        assert_eq!(files[0].0, PathBuf::from("config/app.toml"));
+        let all = project_problems(&m, &files);
+        // The base file is checked through its profiles.
+        assert!(all[0].is_empty(), "{:?}", all[0]);
+        let dev = files.iter().position(|(p, _)| p.ends_with("app.dev.properties")).unwrap();
+        assert!(all[dev].is_empty(), "{:?}", all[dev]);
+        let prod = files.iter().position(|(p, _)| p.ends_with("app.prod.yaml")).unwrap();
+        assert_eq!(all[prod].len(), 1);
+        let fix = all[prod][0].fix.as_ref().unwrap();
+        assert_eq!(fix.text, "api-key: \"${env:APP_API_KEY}\"\n");
+        // A key used in two files, and the edits that rename it.
+        let edits = rename_edits(&files, &["port".to_string()], "listenPort");
+        let new: Vec<&str> = edits.iter().map(|e| e.3.as_str()).collect();
+        assert_eq!(new, ["listen-port", "listen-port"]);
+        let dotted = vec![(PathBuf::from("a.properties"), "pool.max-size=3\n".to_string())];
+        let e = rename_edits(&dotted, &["pool".into(), "maxSize".into()], "largest");
+        assert_eq!((u32::from(e[0].2.start()), e[0].3.as_str()), (5, "largest"));
     }
 }
