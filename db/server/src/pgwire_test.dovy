@@ -454,3 +454,64 @@ test "SUBSCRIBE streams a live query over the wire: its rows, then each change a
     server.close()
     db.close()
 }
+
+// Send one message of type `kind`.
+fun sendMessage(tcp: TcpStream, kind: Int, body: Bytes) {
+    let m = ByteBuffer()
+    m.add(u8(kind)).addU32(body.count + 4, true).addBytes(body)
+    _ = tcp.write(m.toBytes())
+}
+
+fun query(tcp: TcpStream, text: String) {
+    sendMessage(tcp, 81, ByteBuffer().addBytes(text.bytes()).add(u8(0)).toBytes())
+}
+
+test "COPY FROM STDIN loads rows in the text and CSV formats, and a failed copy loads nothing" {
+    let (db, server) = serverFor("copy")
+    let tcp = match TcpStream.connect("127.0.0.1", server.port) {
+        Ok(t) -> t
+        Err(e) -> fail(e.message)
+    }
+    let start = ByteBuffer()
+    start.addU32(196608, true)
+    start.addBytes("user".bytes()).add(u8(0)).addBytes("me".bytes()).add(u8(0)).add(u8(0))
+    let packet = ByteBuffer().addU32(start.count + 4, true)
+    packet.addBytes(start.toBytes())
+    _ = tcp.write(packet.toBytes())
+    assert readKinds(tcp, 90) == "RSSSSSSSKZ"
+    query(tcp, "create table t (id int primary key, name text, score float)")
+    assert readKinds(tcp, 90) == "CZ"
+    query(tcp, "copy t from stdin")
+    assert readKinds(tcp, 71) == "G"
+    sendMessage(tcp, 100, "1\tAda\t1.5\n2\tline\\nbreak\t\\N\n".bytes())
+    sendMessage(tcp, 100, "3\ttab\\there\t3\n\\.\n".bytes())
+    sendMessage(tcp, 99, Bytes.empty())
+    assert readKinds(tcp, 90) == "CZ"
+    query(tcp, "copy t (id, name) from stdin with (format csv, header true)")
+    assert readKinds(tcp, 71) == "G"
+    sendMessage(tcp, 100, "id,name\n4,\"quoted, \"\"name\"\"\"\n5,\n".bytes())
+    sendMessage(tcp, 99, Bytes.empty())
+    assert readKinds(tcp, 90) == "CZ"
+    query(tcp, "copy t from stdin")
+    assert readKinds(tcp, 71) == "G"
+    sendMessage(tcp, 100, "6\tlost\t0\n".bytes())
+    sendMessage(tcp, 102, "client gave up".bytes().add(Bytes.of([u8(0)])))
+    assert readKinds(tcp, 90) == "EZ"
+    // A duplicate key fails the whole copy.
+    query(tcp, "copy t from stdin")
+    assert readKinds(tcp, 71) == "G"
+    sendMessage(tcp, 100, "7\tnew\t0\n1\tdup\t0\n".bytes())
+    sendMessage(tcp, 99, Bytes.empty())
+    assert readKinds(tcp, 90) == "EZ"
+    tcp.close()
+    let c = client(server)
+    assert rowsOf(c, "select id, name, score from t order by id") == [
+        "i1|sAda|r1.5",
+        "i2|sline\nbreak|null",
+        "i3|stab\there|r3",
+        "i4|squoted, \"name\"|null",
+        "i5|null|null"
+    ]
+    server.close()
+    db.close()
+}

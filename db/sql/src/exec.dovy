@@ -20,6 +20,7 @@ import dovydb_documents
 import dovydb_documents.{Documents, Collection}
 import json
 import json.{JsonValue}
+import time.{Instant}
 
 pub value ResultSet(pub columns: List<String>, pub types: List<ColumnType>, pub rows: List<List<Datum>>, pub tag: String)
 
@@ -416,7 +417,40 @@ internal fun castTo(v: Datum, type: String): Result<Datum, SqlError> {
     }
 }
 
+// The time functions, which read the clock: PostgreSQL's text for them,
+// in UTC.
+internal fun clockCall(name: String): Datum? {
+    if name != "now" and name != "current_timestamp" and name != "localtimestamp" and name != "current_date" and name != "current_time" and name != "localtime" and name != "clock_timestamp" and name != "statement_timestamp" and name != "transaction_timestamp" {
+        return null
+    }
+    let iso = Instant.now().toDateTime().iso()
+    let parts = iso.split("T")
+    let day = parts[0]
+    let clock = if parts.count > 1 { parts[1] } else { "00:00:00" }
+    return Datum.S(match name {
+        "current_date" -> day
+        "current_time" -> "$clock+00"
+        "localtime" -> clock
+        "localtimestamp" -> "$day $clock"
+        else -> "$day $clock+00"
+    })
+}
+
 internal fun call(name: String, v: List<Datum>): Result<Datum, SqlError> {
+    if v.isEmpty {
+        let c = clockCall(name)
+        if c != null {
+            return Ok(c)
+        }
+        // What tools ask a server they connect to.
+        match name {
+            "version" -> return Ok(Datum.S("PostgreSQL 16.0 (Dovy-DB)"))
+            "current_database" | "current_catalog" -> return Ok(Datum.S("dovy"))
+            "current_schema" -> return Ok(Datum.S("public"))
+            "current_user" | "session_user" | "user" -> return Ok(Datum.S("dovy"))
+            else -> {}
+        }
+    }
     if name == "coalesce" {
         for x in v {
             if not x.isNull {
@@ -638,7 +672,7 @@ internal fun typeOf(d: Datum): ColumnType = match d {
 }
 
 // One connection's session.
-pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolation: Isolation = Isolation.ReadCommitted, pub functions: List<any TableFunction> = []) {
+pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub var isolation: Isolation = Isolation.ReadCommitted, pub functions: List<any TableFunction> = []) {
     internal var txn: (any StoreTxn)? = null
     internal var failed = false
     internal var savepoints = List<(String, Mark)>()
@@ -652,6 +686,45 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
     internal var deferNames = Map<String, Bool>()
     // Foreign key checks waiting for the end of the transaction.
     internal var pending = List<DeferredCheck>()
+    // The run-time parameters `set` changed, by lower-case name.
+    internal var parameters = Map<String, String>()
+    // Whether the open block has run no statement yet, so `set
+    // transaction` may still choose its isolation level.
+    internal var fresh = false
+    // The open block's isolation level.
+    internal var level = Isolation.ReadCommitted
+
+    // A run-time parameter's value, as `show` gives it.
+    pub fun parameter(name: String): String? {
+        let n = name.lower()
+        let set = parameters[n]
+        if set != null {
+            return set
+        }
+        return match n {
+            "transaction_isolation" -> isolationName(if txn != null { level } else { isolation })
+            "default_transaction_isolation" -> isolationName(isolation)
+            "server_version" -> "16.0"
+            "server_version_num" -> "160000"
+            "server_encoding" -> "UTF8"
+            "client_encoding" -> "UTF8"
+            "standard_conforming_strings" -> "on"
+            "integer_datetimes" -> "on"
+            "datestyle" -> "ISO, MDY"
+            "timezone" -> "UTC"
+            "intervalstyle" -> "postgres"
+            "max_identifier_length" -> "63"
+            "search_path" -> "\"\$user\", public"
+            "application_name" -> ""
+            "extra_float_digits" -> "1"
+            "transaction_read_only" -> "off"
+            "default_transaction_read_only" -> "off"
+            "is_superuser" -> "on"
+            "lock_timeout" -> "0"
+            "statement_timeout" -> "0"
+            else -> null
+        }
+    }
 
     // Whether a transaction block is open: PostgreSQL's `T`, or `E` when
     // it has failed.
@@ -819,11 +892,57 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
 
     pub fun run(statement: Statement, params: List<Datum> = []): Result<ResultSet, SqlError> {
         match statement {
-            Statement.Begin(level) -> {
+            Statement.SetParameter(name, value) -> {
+                let n = name.lower()
+                if n == "all" {
+                    parameters = Map()
+                    return Ok(ResultSet([], [], [], "RESET"))
+                }
+                if n == "transaction_isolation" {
+                    let chosen = isolationNamed(value) ?? return Err(SqlError("invalid value for parameter \"transaction_isolation\": \"$value\"", "22023"))
+                    let t = txn ?? return Ok(ResultSet([], [], [], "SET"))
+                    if not fresh {
+                        return Err(SqlError("SET TRANSACTION ISOLATION LEVEL must be called before any query", "25001"))
+                    }
+                    t.txnRollback()
+                    txn = db.beginTxn(chosen)
+                    level = chosen
+                    return Ok(ResultSet([], [], [], "SET"))
+                }
+                if n == "default_transaction_isolation" {
+                    if value == "default" {
+                        isolation = Isolation.ReadCommitted
+                    } else {
+                        isolation = isolationNamed(value) ?? return Err(SqlError("invalid value for parameter \"default_transaction_isolation\": \"$value\"", "22023"))
+                    }
+                    return Ok(ResultSet([], [], [], "SET"))
+                }
+                if value == "default" {
+                    parameters.remove(n)
+                } else {
+                    parameters[n] = value
+                }
+                return Ok(ResultSet([], [], [], if value == "default" { "RESET" } else { "SET" }))
+            }
+            Statement.Show(name) -> {
+                let n = name.lower()
+                if n == "all" {
+                    var rows = List<List<Datum>>()
+                    for p in ["application_name", "client_encoding", "datestyle", "default_transaction_isolation", "integer_datetimes", "server_encoding", "server_version", "standard_conforming_strings", "timezone", "transaction_isolation"] {
+                        rows.add([Datum.S(p), Datum.S(parameter(p) ?? "")])
+                    }
+                    return Ok(ResultSet(["name", "setting"], [ColumnType.Text, ColumnType.Text], rows, "SHOW"))
+                }
+                let v = parameter(n) ?? return Err(SqlError("unrecognized configuration parameter \"$name\"", "42704"))
+                return Ok(ResultSet([n], [ColumnType.Text], [[Datum.S(v)]], "SHOW"))
+            }
+            Statement.Begin(requested) -> {
                 if txn != null {
                     return Ok(ResultSet([], [], [], "BEGIN"))
                 }
-                txn = db.beginTxn(level ?? isolation)
+                level = requested ?? isolation
+                fresh = true
+                txn = db.beginTxn(level)
                 failed = false
                 savepoints = []
                 endDeferred()
@@ -897,6 +1016,7 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
             if failed {
                 return Err(SqlError("current transaction is aborted, commands ignored until end of transaction block", "25P02"))
             }
+            fresh = false
             let r = inTxn(open, statement, params)
             if r.ok() == null {
                 failed = true
@@ -1095,6 +1215,26 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
         match statement {
             Statement.CreateTable(name, columns, storage, encrypted, meta) -> return createTable(t, name, columns, storage, encrypted, meta)
             Statement.DropTable(name) -> return dropTable(t, name)
+            Statement.DropTables(names, ifExists) -> {
+                for name in names {
+                    if ifExists and lift(catalog.find(t, name))? == null {
+                        continue
+                    }
+                    _ = dropTable(t, name)?
+                }
+                return Ok(ResultSet([], [], [], "DROP TABLE"))
+            }
+            Statement.Truncate(names) -> {
+                for name in names {
+                    _ = tableNamed(t, name)?
+                }
+                for name in names {
+                    _ = delete(t, name, null, params)?
+                }
+                return Ok(ResultSet([], [], [], "TRUNCATE TABLE"))
+            }
+            Statement.Maintenance(tag) -> return Ok(ResultSet([], [], [], tag))
+            Statement.CopyFrom(_, _, _, _, _, _) -> return Err(SqlError("COPY FROM STDIN needs a client on the wire protocol", "0A000"))
             Statement.CreateSequence(name, start, step) -> {
                 createSequence(t, name, start, step)?
                 return Ok(ResultSet([], [], [], "CREATE SEQUENCE"))
@@ -1410,6 +1550,37 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
         var conjuncts = List<Expr>()
         if filter != null {
             flatten(filter, &conjuncts)
+        }
+        // `column = value` on every column of a primary key or unique
+        // constraint: the one row the key names, read through the key's
+        // entry rather than by a scan.
+        if tbl.storage == Storage.Rows and not conjuncts.isEmpty {
+            let checked = checkedFor(t, tableName, tbl)?
+            if checked != null and not checked.keys.isEmpty {
+                var equal = Map<Int, Datum>()
+                for c in conjuncts {
+                    let (col, value) = equality(c, tbl, alias, params) ?? continue
+                    let typed = coerce(tbl.columns[col], value).ok() ?? continue
+                    if not typed.isNull {
+                        equal[col] = typed
+                    }
+                }
+                for (k, cols) in checked.keys {
+                    var values = List<Datum>()
+                    for c in cols {
+                        let v = equal[c] ?? break
+                        values.add(v)
+                    }
+                    if values.count != cols.count {
+                        continue
+                    }
+                    let key = checked.keyOf(k.name, values) ?? continue
+                    let at = lift(t.kvGet(key))? ?? return Ok([])
+                    let id = rowIdOf(at)
+                    let row = lift(tbl.get(t, id))? ?? return Ok([])
+                    return Ok([Row(id, row)])
+                }
+            }
         }
         // `column = value` on an indexed column.
         if tbl.storage == Storage.Rows {
