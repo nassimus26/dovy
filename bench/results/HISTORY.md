@@ -245,3 +245,5 @@ Three more costs of `tasks`, found with the runtime's counters (`DOVY_RUNTIME_ST
 
 The same day, four takes of that lock went from each task: the one every switch made to say that the fiber it left is off its stack, the two of an `await` on a task already finished, the one at a fiber's end for failures of tasks it never had, and one of the two when it is joined. Four carriers: 1.6 to 1.8 s in the good runs (2.3 s), no change in the slow ones.
 
+In the slow runs, fibers woken from the queue of the channel's lock found it taken again by a fiber that had just come, went to the back of the queue and parked a second time, 1.9 million times for a million tasks. A woken fiber now looks again a moment, as a fiber that comes does, before it queues again: over sixteen runs on four carriers the median is 2.0 s, thirteen are under 2.3 s and the slowest takes 7 s; the gate reads 6.3 times C (3.6 s against 0.57 s). What is left is the scheduler's single lock: in a slow run the receiver parks after nearly every item, and each park and wake holds that lock half a microsecond while four carriers ask for it.
+
