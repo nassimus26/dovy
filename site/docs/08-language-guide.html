@@ -322,6 +322,29 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 2
 Graph.Edge(from=3, to=4)</div></div>
+<p>A trait can be declared there too, and goes by the same rules: <code>Visitor</code> inside, <code>Parser.Visitor</code> outside, as a parent, a bound or <code>any Parser.Visitor</code>.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Parser(source: String) {
+    pub trait Visitor {
+        fun visit(c: Char): String
+    }
+
+    pub fun walk(v: any Visitor): List&lt;String&gt; {
+        var out: List&lt;String&gt; = []
+        for c in source.chars() {
+            out.add(v.visit(c))
+        }
+        return out
+    }
+}
+
+class Upper : Parser.Visitor {
+    fun visit(c: Char): String = "$c".upper()
+}
+
+fun main() {
+    print(Parser("ab").walk(Upper()))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[A, B]</div></div>
 <p><code>static</code> members belong to the type, not to each value. A <code>static const</code> is computed by the compiler; a <code>static lazy let</code> is computed the first time it is read, once. A type has no <code>static var</code>: state that changes lives in a <code>shared class</code> or an <code>Atomic</code> held by a <code>static lazy let</code>.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Color(pub r: Int, pub g: Int, pub b: Int) {
     pub static const BLACK: Color = Color(0, 0, 0)
@@ -440,6 +463,41 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 7
 0</div></div>
+<p>A <code>static get</code> works the same way, read without parentheses: <code>Celsius.symbol</code>, or <code>T.symbol</code> on a type parameter.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Temperature {
+    static get symbol: String
+    get degrees: Float
+}
+
+value Celsius(degrees: Float) : Temperature {
+    pub static get symbol: String = "C"
+}
+
+fun show&lt;T: Temperature&gt;(t: T): String = "${t.degrees} ${T.symbol}"
+
+fun main() {
+    print(Celsius.symbol)
+    print(show(Celsius(21.5)))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+C
+21.5 C</div></div>
+<p>A trait can declare types too. Its own members name them by their short name; everywhere else, implementing types included, they are <code>Trait.Name</code>, and one without <code>pub</code> is private to the trait.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Shape {
+    pub enum Kind { Round, Angular }
+    fun kind(): Kind
+    fun describe(): String = if kind() == Kind.Round { "round" } else { "angular" }
+}
+
+class Circle(r: Float) : Shape {
+    fun kind(): Shape.Kind = Shape.Kind.Round
+}
+
+fun main() {
+    print(Circle(1.0).describe())
+    print(Circle(1.0).kind())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+round
+Round</div></div>
 <p>A trait may hold constants too, one value for the trait whatever implements it: <code>static const</code> computed by the compiler, <code>static lazy let</code> on first read. Its members name them by their short name; elsewhere they are read through the trait, and only the <code>pub</code> ones.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Shape {
     pub static const MAX_SIDES: Int = 12

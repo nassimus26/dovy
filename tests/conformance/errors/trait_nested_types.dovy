@@ -1,0 +1,24 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A type nested in a trait is private to the trait unless `pub`, is
+// declared once, is named `Trait.Name` outside the trait, and an
+// implementing type does not inherit its short name.
+
+trait Shape {
+    pub enum Kind { Round, Angular }
+    value Scale(pub factor: f64)
+    value Scale(pub x: Int)
+    fun kind(): Kind
+}
+
+class Circle(r: f64) : Shape {
+    fun kind(): Kind = Shape.Kind.Round
+}
+
+fun f(s: Shape.Scale): f64 = s.factor
+
+fun main() {
+    let q = Shape.Scale(1.0)
+    let x: Shape.Missing = Shape.Kind.Round
+}

@@ -1,0 +1,25 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A trait declared in a type is private to the type unless `pub`, is
+// declared once there, and `Outer.Name` must name what the type declares.
+
+class Parser {
+    trait Visitor {
+        fun visit(c: Char): String
+    }
+    pub value Token(pub text: String)
+    trait Token {
+        fun text(): String
+    }
+}
+
+class Printer : Parser.Visitor {
+    fun visit(c: Char): String = "$c"
+}
+
+fun show(v: any Parser.Missing): String = ""
+
+fun main() {
+    let v: any Visitor = Printer()
+}

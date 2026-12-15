@@ -47,6 +47,7 @@ function siteMail(string $email,string $subject,string $body,bool $notification=
 
 // One pending email per topic and recipient. Recheck consent at delivery.
 function deliverForumMail(PDO $db): bool {
+    require_once __DIR__.'/community-url.php';
     $db->exec('BEGIN IMMEDIATE');
     try {
         $row=$db->query('SELECT q.rowid AS job,q.topic,q.reply,m.email,t.title,a.handle,
@@ -56,10 +57,10 @@ function deliverForumMail(PDO $db): bool {
             JOIN post r ON r.id=q.reply JOIN member a ON a.id=r.author
             WHERE s.enabled=1 AND r.author<>q.member ORDER BY q.rowid LIMIT 1')->fetch(PDO::FETCH_ASSOC);
         if (!$row) return false;
-        $link='https://dovy.cc/community.php?topic='.$row['topic'].'&page='.(1+intdiv($row['position'],30)).'#p'.$row['reply'];
+        $link='https://dovy.cc'.topicUrl($row['topic'],$row['title'],1+intdiv($row['position'],30)).'#p'.$row['reply'];
         $body="@{$row['handle']} replied to {$row['title']} on Dovy.\n\nRead the reply:\n$link"
             ."\n\nTo stop these emails, sign in and choose Unsubscribe on the discussion."
-            ."\nManage subscriptions: https://dovy.cc/community.php?settings";
+            ."\nManage subscriptions: https://dovy.cc/community/?settings";
         if (!siteMail($row['email'],'New reply in a Dovy discussion',$body,true)) return false;
         $db->prepare('DELETE FROM pending_mail WHERE rowid=?')->execute([$row['job']]);
         return true;
