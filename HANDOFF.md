@@ -66,7 +66,7 @@ that compares their dumps.
 
 1. **Self-hosting and code generation** (`compiler/src/codegen`, `compiler/src/build.dovy`).
    Done: `dovyc build` compiles itself to a fixed point (gen1 = gen2 = gen3,
-   in dev and release; 7.4 s for a dev build of the compiler by a
+   in dev and release; 5.1 s for a dev build of the compiler by a
    release-built dovyc, against 9 s for the Rust compiler cold, 3.3 s warm).
    Dev builds on x86-64 Linux use the native generator only
    (`native.dovy`, `x64.dovy`, `elfout.dovy`, `debugout.dovy`: DWARF +
@@ -79,9 +79,9 @@ that compares their dumps.
    `dovyc build PATH -o OUT` with `DOVY_STD`, `DOVY_PRELUDE` and
    `DOVY_RUNTIME_DIR` set (that is a `.dovy-build` dir from `dovy build` of a
    plain program and of a crypto one). `DOVY_TIMINGS=1` prints the steps.
-   Left: a build cache to beat the Rust compiler's warm builds (checking the
-   bodies takes 2.1 s of the 7.4, lowering 1.3 s, native code 1.1 s, all on
-   one thread); the whole suite in release builds, and the benchmark gates
+   Left: a build cache to beat the Rust compiler's warm builds (of the 5.1 s,
+   lowering takes 2.2 s, optimizing 0.5 s, native code 1.0 s, all on one
+   thread; `DOVY_TIMINGS=1` shows the split); the whole suite in release builds, and the benchmark gates
    on dovyc builds; native Arm64 and Windows; LLVM through its C API.
    `dovyc build` still lacks type-check diagnostics: it stops with the names
    of unported functions instead. It also lacks Python, profiles,

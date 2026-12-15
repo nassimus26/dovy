@@ -6171,7 +6171,8 @@ pub value Bytes(internal data: List<u8>) : Add, Ord {
             return other
         }
         var out = data
-        out.addAll(other.data)
+        out.reserve(other.data.count)
+        out.__appendBytes(other.data, 0, other.data.count)
         return Bytes(out)
     }
 
@@ -6511,20 +6512,24 @@ pub class ByteBuffer(capacity: Int = 0) {
     }
 
     pub fun add(byte: u8): ByteBuffer {
-        ready(1)
+        // Adding grows the list in amortized constant time: only the first
+        // byte asks for the capacity given.
+        if data.count == 0 and capacity > 0 {
+            data.reserve(capacity)
+        }
         data.add(byte)
         return self
     }
 
     pub fun addBytes(bytes: Bytes): ByteBuffer {
         ready(bytes.count)
-        data.addAll(bytes.data)
+        data.__appendBytes(bytes.data, 0, bytes.data.count)
         return self
     }
 
     pub fun addList(bytes: List<u8>): ByteBuffer {
         ready(bytes.count)
-        data.addAll(bytes)
+        data.__appendBytes(bytes, 0, bytes.count)
         return self
     }
 
@@ -6536,7 +6541,9 @@ pub class ByteBuffer(capacity: Int = 0) {
     }
 
     fun addInt(v: Int, size: Int, bigEndian: Bool): ByteBuffer {
-        ready(size)
+        if data.count == 0 and capacity > 0 {
+            data.reserve(capacity)
+        }
         var k = 0
         while k < size {
             let shift = if bigEndian { 8 * (size - 1 - k) } else { 8 * k }

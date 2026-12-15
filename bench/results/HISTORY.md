@@ -214,3 +214,5 @@ Also: a `for` in a function generic over `Iterable`, made for a list, is the lis
 ## 2026-12-14, build times of the Dovy-written compiler
 
 `2026-12-14-build-times-linux-x64.md`: the compiler written in Dovy (`dovyc`, built by itself) builds itself in 7.4 s against 9 s for the Rust compiler from cold (3.3 s with the Rust compiler's build cache), and the 31 benchmark programs in 3.45 s against 4.16 s in dev builds and 10.6 s against 10.7 s in release builds.
+
+2026-12-15: `dovyc` builds the compiler in 5.0 to 5.2 s (was 7.4 s): import lookups go through a per-file index instead of scanning every import of the unit, and `ByteBuffer`/`Bytes` copy byte runs with `memcpy` instead of one byte at a time. The 31 benchmark programs: 3.7 s dev against 4.4 s for `dovy` on the same (noisier) run.
