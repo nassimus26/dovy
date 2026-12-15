@@ -797,6 +797,15 @@ fun scaledLayer(x: ShardedTensor, w: ShardedTensor, rate: f32, squash: Bool): Re
     return if squash { y.tanh() } else { y.relu() }
 }
 
+// Tensors made in the body: one sharded there, one plain.
+@AutoShard
+fun projected(x: ShardedTensor, w: ShardedTensor, mesh: Mesh, bias: Tensor<f32>): Result<ShardedTensor, MeshError> {
+    let shift = mesh.shard(bias).ok() ?? fail("shard")
+    let h = ((x @ w) + shift) * f32(0.5)
+    let projection = tensor(wavy(36, 3), [12, 3])
+    return h.relu() @ projection
+}
+
 fun autoSharded(mesh: Mesh) {
     let xs = tensor(wavy(72, 5), [6, 12])
     let w1s = tensor(wavy(144, 7), [12, 12])
@@ -816,7 +825,11 @@ fun autoSharded(mesh: Mesh) {
     let s2 = scaledLayer(x, w1, f32(0.25), false).ok() ?? fail("planned")
     let h = xs.matmul(w1s) * f32(0.5)
     print(farthest((s1.gather().ok() ?? fail("gather")).toList(), h.tanh().toList()) < f32(1e-5) and farthest((s2.gather().ok() ?? fail("gather")).toList(), h.relu().toList()) < f32(1e-5))
-    for t in [x, w1, w2, y, a, b, z, s1, s2] {
+    let bias = tensor(wavy(72, 2), [6, 12])
+    let pr = projected(x, w1, mesh, bias).ok() ?? fail("planned")
+    let wantPr = ((xs.matmul(w1s) + bias) * f32(0.5)).relu().matmul(tensor(wavy(36, 3), [12, 3]))
+    print(farthest((pr.gather().ok() ?? fail("gather")).toList(), wantPr.toList()) < f32(1e-4))
+    for t in [x, w1, w2, y, a, b, z, s1, s2, pr] {
         t.free()
     }
 }
