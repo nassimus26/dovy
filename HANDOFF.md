@@ -143,8 +143,9 @@ that compares their dumps.
    Then any trait implemented for a built-in type (`extend Int : Describe`,
    4.7, `run/builtin_traits`: `Hir::builtin_impls`, resolved in MIR
    `resolve`; Dovy `Program.builtinImpls`, `lower/program.dovy resolve`).
-   Left, in that order: traits with fields (5.3),
-   `show()` naming the dynamic class (MIR/runtime), wrapping `mut fun`s (13).
+   Then `show()` naming the instance's class (5.6, `run/dynamic_show`:
+   `inherit::open_shows` after `derive::shows`, Dovy `openShows`).
+   Left: traits with fields (5.3), wrapping `mut fun`s (13).
    Each addition: both checkers (Rust `crates/dovy_hir/src/check.rs`, Dovy
    `compiler/src/check/`), `dovy bodies|evaluated F` equal to `dovyc bodies|evaluated
    crates/dovy_hir/src F`, a `tests/conformance/run/` program agreeing in `run`,

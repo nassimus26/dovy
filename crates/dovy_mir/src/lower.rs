@@ -2540,8 +2540,27 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 // generated or written (chapter 4.8).
                 let (adt, args) = self.l.tys.adt_of(ty).map(|(a, x)| (a, x.to_vec())).expect("checked: showable");
                 let f = *self.l.hir.show_methods.get(&adt).expect("checked: the type has `show()`");
-                let callee = Callee::Func(self.l.func_id(f, args));
                 let mty = self.l.mty(ty);
+                // A class in a line names its own class: its `show()`
+                // through the instance's method table (5.6).
+                if let Some(slot) = self.l.hir.dispatch.get(&(adt, f)).copied() {
+                    let obj = self.op(v, MTy::Ptr);
+                    let objp = self.temp(MTy::Ptr);
+                    self.assign(objp, Rvalue::Use(obj));
+                    let Base::Local(o) = objp.base else { unreachable!() };
+                    let info = self.temp(MTy::Ptr);
+                    let header = Place { base: Base::Deref(o), offset: 8, ty: MTy::Ptr };
+                    self.assign(info, Rvalue::Use(Operand::Copy(header)));
+                    let Base::Local(t) = info.base else { unreachable!() };
+                    let p = self.l.program.ptr_bytes;
+                    let at = p * (crate::TYPE_INFO_WORDS + slot as u32);
+                    let out = self.temp(MTy::Agg(STRING));
+                    let callee = Callee::Indirect(Place { base: Base::Deref(t), offset: at, ty: MTy::Ptr });
+                    self.push(Stmt::Call { dest: Some(out), callee, args: vec![Operand::Copy(objp)] });
+                    self.own(Val::Mem(out), Ty::Str);
+                    return out;
+                }
+                let callee = Callee::Func(self.l.func_id(f, args));
                 let recv = match mty {
                     Some(m) => vec![self.arg(v, m)],
                     None => Vec::new(),
