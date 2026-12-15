@@ -440,7 +440,7 @@ fun __scheduled(seeds: List<Int>, body: () -> String): String {
         let f = test_fn_name(*k);
         writeln!(
             s,
-            "\nfun __outcome_{k}(): String {{\n    match {f}() {{\n        Ok(_) -> return \"\"\n        Err(e) -> return __describe(e)\n    }}\n}}"
+            "\nfun __outcome_{k}(): String {{\n    match {f}() {{\n        Ok(_) -> return \"\"\n        Err(e) -> return __describe(e) + __errorTrace()\n    }}\n}}"
         )
         .unwrap();
     }

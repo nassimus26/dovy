@@ -1129,7 +1129,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return whileLoop(x)
         }
         if k == E_VARIANT {
-            return self.variant(x, t)
+            return self.variant(e, x, t)
         }
         if k == E_LAMBDA {
             return self.makeClosure(e, x.places, t)

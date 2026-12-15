@@ -1,0 +1,119 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Alignment scores of two texts, by their bytes (chapter 27.5): the best
+// local alignment (Smith-Waterman) and the best global alignment
+// (Needleman-Wunsch), with a score for a match, a mismatch and a gap.
+//
+// Both fill the dynamic-programming table one anti-diagonal at a time:
+// the cells of one anti-diagonal depend only on the two before it, so
+// eight of them are computed at once with `Simd<i32, 8>`, every operand
+// a contiguous load (the second text is kept reversed so that its bytes
+// run the same way as the first's along a diagonal). Only three
+// diagonals are kept, so memory grows with the shorter side, not with
+// the table.
+
+/// The scores of an alignment: a pair of equal bytes, a pair of
+/// different bytes, and a byte against a gap.
+pub value AlignScores(pub matched: Int = 2, pub mismatched: Int = -1, pub gap: Int = -1)
+
+/// The best score of a local alignment of a part of `a` with a part of
+/// `b` (Smith-Waterman, linear gaps): 0 when no part scores above 0.
+pub fun localAlignmentScore(a: String, b: String, scores: AlignScores = AlignScores()): Int =
+    wavefront(a, b, scores, true)
+
+/// The score of the best global alignment of all of `a` with all of `b`
+/// (Needleman-Wunsch, linear gaps).
+pub fun globalAlignmentScore(a: String, b: String, scores: AlignScores = AlignScores()): Int =
+    wavefront(a, b, scores, false)
+
+// The table `h[i][j]`, the best score of `a`'s first `i` bytes against
+// `b`'s first `j`, one anti-diagonal `d = i + j` at a time; each diagonal
+// is a list indexed by `i`. `local`: Smith-Waterman, whose cells are at
+// least 0 and whose result is the best cell; otherwise the last cell.
+fun wavefront(a: String, b: String, scores: AlignScores, local: Bool): Int {
+    let n = a.byteCount
+    let m = b.byteCount
+    let gap = scores.gap
+    if n == 0 or m == 0 {
+        return if local { 0 } else { (n + m) * gap }
+    }
+    var codes = List<i32>()
+    for i in 0..<n {
+        codes.add(i32(a.byteAt(i)))
+    }
+    // `b` reversed: along a diagonal, `b`'s byte for row `i` is
+    // `reversed[m - d + i]`, which grows with `i` as `a`'s does.
+    var reversed = List<i32>()
+    for k in 0..<m {
+        reversed.add(i32(b.byteAt(m - 1 - k)))
+    }
+    // The edge of the table: row 0 and column 0.
+    let edge = { k: Int -> if local { 0 } else { k * gap } }
+    var older = List<i32>()
+    var last = List<i32>()
+    var now = List<i32>()
+    for _ in 0..n {
+        older.add(0)
+        last.add(0)
+        now.add(0)
+    }
+    // Diagonals 0 and 1.
+    older[0] = i32(edge(0))
+    last[0] = i32(edge(1))
+    last[1] = i32(edge(1))
+    let matched: Simd<i32, 8> = Simd.splat(i32(scores.matched))
+    let mismatched: Simd<i32, 8> = Simd.splat(i32(scores.mismatched))
+    let gaps: Simd<i32, 8> = Simd.splat(i32(gap))
+    let zero: Simd<i32, 8> = Simd.splat(i32(0))
+    var best: Simd<i32, 8> = zero
+    var bestCell = 0
+    for d in 2..(n + m) {
+        let lo = max(1, d - m)
+        let hi = min(n, d - 1)
+        var i = lo
+        while i + 8 <= hi + 1 {
+            let x: Simd<i32, 8> = Simd.load(codes, i - 1)
+            let y: Simd<i32, 8> = Simd.load(reversed, m - d + i)
+            let sub = x.eq(y).select(matched, mismatched)
+            let diagonal: Simd<i32, 8> = Simd.load(older, i - 1)
+            let up: Simd<i32, 8> = Simd.load(last, i - 1)
+            let left: Simd<i32, 8> = Simd.load(last, i)
+            // The scores fit in 32 bits for texts of up to 2^30 bytes at
+            // the default scores; wrapping lanes keep the loop unchecked.
+            var cell = diagonal.wrappingAdd(sub).max(up.wrappingAdd(gaps)).max(left.wrappingAdd(gaps))
+            if local {
+                cell = cell.max(zero)
+                best = best.max(cell)
+            }
+            now.store(i, cell)
+            i += 8
+        }
+        while i <= hi {
+            let sub = if codes[i - 1] == reversed[m - d + i] { scores.matched } else { scores.mismatched }
+            var cell = max(max(Int(older[i - 1]) + sub, Int(last[i - 1]) + gap), Int(last[i]) + gap)
+            if local {
+                cell = max(cell, 0)
+                bestCell = max(bestCell, cell)
+            }
+            now[i] = i32(cell)
+            i += 1
+        }
+        // The edge cells of this diagonal: row 0 and column 0.
+        if d <= m {
+            now[0] = i32(edge(d))
+        }
+        if d <= n {
+            now[d] = i32(edge(d))
+        }
+        let swap = older
+        older = last
+        last = now
+        now = swap
+    }
+    if local {
+        return max(Int(best.reduceMax()), bestCell)
+    }
+    // The last diagonal holds the one cell `h[n][m]`.
+    return Int(last[n])
+}

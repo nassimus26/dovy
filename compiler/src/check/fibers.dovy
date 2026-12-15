@@ -36,7 +36,9 @@ extend BodyCk {
         if id == self.preludeAdt("Task") {
             return false
         }
-        if id == self.preludeAdt("Provider") {
+        // A C function pointer is the address of code: copying it
+        // between fibers shares nothing (chapter 15.2).
+        if id == self.preludeAdt("Provider") or id == self.preludeAdt("CFunction") {
             return true
         }
         if def.kind == AdtKind.Class {

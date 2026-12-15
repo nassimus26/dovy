@@ -673,6 +673,15 @@ error: `bad` is `@NoSuspend`, but may park: bad → middle → slow → `sleep`
 
 `dovy check --effects NAME` prints what the functions called `NAME` may do, each effect with the call that brings it: whether it parks, the lock it holds, and the locks of other classes it may take.
 
+`@NoAlloc` and `@NoFail` make the same promise for memory and failure: the function never allocates on Dovy's heap, or never fails, through every call it makes. They are for interrupt handlers, audio callbacks and real-time loops. The compiler proves them on the lowered program, so what it proved away does not count (a loop's counter, an index it proved in range), and the error names the path and the line:
+
+```text
+error: `describe` is `@NoAlloc`, but may allocate: describe → label → a new string (main.dovy:22)
+error: `mix` is `@NoFail`, but may fail: mix → an integer overflow (main.dovy:32)
+```
+
+Arithmetic that may overflow is a failure; `wrappingAdd`, `wrappingMul` and the like are not.
+
 **No lock-order cycles.** While one object's lock is held, calling a method that takes another object's lock adds an edge between their classes. A cycle in that graph is a compile error, with both call paths:
 
 ```text

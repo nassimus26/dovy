@@ -1,1 +1,3 @@
 error: not a number: x
+  at number  script.dovy:31
+  at main    script.dovy:26

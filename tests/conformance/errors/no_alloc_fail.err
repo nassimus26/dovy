@@ -1,0 +1,43 @@
+error: `describe` is `@NoAlloc`, but may allocate: describe → label → a new string (no_alloc_fail.dovy:32)
+  --> no_alloc_fail.dovy:35:5
+   |
+35 | fun describe(n: Int): Int = label(n).byteCount
+   |     ^^^^^^^^
+   |
+help: move what allocates out of it, or remove `@NoAlloc`
+error: `mix` is `@NoFail`, but may fail: mix → an integer overflow (no_alloc_fail.dovy:40)
+  --> no_alloc_fail.dovy:40:5
+   |
+40 | fun mix(n: Int): Int = n / 2 + 1
+   |     ^^^
+   |
+help: handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or remove `@NoFail`
+error: `triple` is `@NoFail`, but may fail: triple → scaled → an integer overflow (no_alloc_fail.dovy:37)
+  --> no_alloc_fail.dovy:43:5
+   |
+43 | fun triple(n: Int): Int = scaled(n).wrappingAdd(1)
+   |     ^^^^^^
+   |
+help: handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or remove `@NoFail`
+error: `pick` is `@NoFail`, but may fail: pick → an index out of range (no_alloc_fail.dovy:46)
+  --> no_alloc_fail.dovy:46:5
+   |
+46 | fun pick(xs: List<Int>, i: Int): Int = xs[i]
+   |     ^^^^
+   |
+help: handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or remove `@NoFail`
+error: `apply` is `@NoAlloc`, but may allocate: apply → a call through a function value or method table (no_alloc_fail.dovy:50)
+  --> no_alloc_fail.dovy:50:5
+   |
+50 | fun apply(f: (Int) -> Int, n: Int): Int = f(n)
+   |     ^^^^^
+   |
+help: move what allocates out of it, or remove `@NoAlloc`
+error: `apply` is `@NoFail`, but may fail: apply → a call through a function value or method table (no_alloc_fail.dovy:50)
+  --> no_alloc_fail.dovy:50:5
+   |
+50 | fun apply(f: (Int) -> Int, n: Int): Int = f(n)
+   |     ^^^^^
+   |
+help: handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or remove `@NoFail`
+error: could not compile `no_alloc_fail`: 6 errors
