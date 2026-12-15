@@ -789,7 +789,8 @@ pub unsafe extern "C" fn dovy_rt_weak_load(block: *mut u8) -> *mut u8 {
 
 /// The header of a string's bytes, or null for an empty string.
 fn str_block(bytes: *const u8) -> *mut u8 {
-    if bytes.is_null() { core::ptr::null_mut() } else { bytes.wrapping_sub(16).cast_mut() }
+    // An inline string (its low bit set) has no block either.
+    if bytes.is_null() || bytes as usize & 1 != 0 { core::ptr::null_mut() } else { bytes.wrapping_sub(16).cast_mut() }
 }
 
 /// # Safety
@@ -1073,21 +1074,56 @@ pub extern "C" fn dovy_rt_hash_f64(x: f64) -> u64 {
 
 /// A Dovy `String` as compiled code lays it out: UTF-8 bytes and their
 /// length. Compiled code passes strings by address.
+///
+/// A text of at most `INLINE` bytes (7 on a 64-bit target) may be held in
+/// the first word itself, with no block (chapter 2.3): its low bit is set,
+/// which no block's address has, and its bytes follow that first byte,
+/// the unused ones zero. `len` is the length either way, and the bytes
+/// are at `data()`: the block's for a string with one, the word's own for
+/// an inline one. Retaining and releasing an inline string do nothing.
 #[repr(C)]
 pub struct Str {
     ptr: *const u8,
     len: usize,
 }
 
+/// The most bytes an inline string holds.
+const INLINE: usize = core::mem::size_of::<usize>() - 1;
+
 impl Str {
+    /// Whether the bytes are in the first word.
+    #[inline(always)]
+    fn inline(&self) -> bool {
+        self.ptr as usize & 1 != 0
+    }
+
+    /// Where the bytes are.
+    #[inline(always)]
+    fn data(&self) -> *const u8 {
+        if self.inline() { (&raw const self.ptr).cast::<u8>().wrapping_add(1) } else { self.ptr }
+    }
+
     /// # Safety
-    /// `self.ptr` must point to `self.len` readable bytes, or `len` be 0.
+    /// `self.ptr` must point to `self.len` readable bytes, or `len` be 0,
+    /// or the string be inline.
+    #[inline(always)]
     unsafe fn bytes(&self) -> &[u8] {
         if self.len == 0 {
             return &[];
         }
-        // SAFETY: guaranteed by the caller.
-        unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
+        // SAFETY: guaranteed by the caller; an inline string's bytes are
+        // within `self`.
+        unsafe { core::slice::from_raw_parts(self.data(), self.len) }
+    }
+
+    /// An inline string of `len` bytes, 1 to `INLINE`, that `fill` writes.
+    #[inline(always)]
+    fn inline_with(len: usize, fill: impl FnOnce(&mut [u8])) -> Str {
+        debug_assert!(len > 0 && len <= INLINE);
+        let mut word = [0u8; core::mem::size_of::<usize>()];
+        word[0] = 1;
+        fill(&mut word[1..=len]);
+        Str { ptr: usize::from_ne_bytes(word) as *const u8, len }
     }
 }
 
@@ -1154,6 +1190,9 @@ fn new_str(len: usize, fill: impl FnOnce(&mut [u8])) -> Str {
     if len == 0 {
         return Str { ptr: core::ptr::null(), len: 0 };
     }
+    if len <= INLINE {
+        return Str::inline_with(len, fill);
+    }
     let block = dovy_rt_alloc(16 + len, 8);
     // SAFETY: `block` is a fresh allocation of 16 + `len` bytes.
     unsafe {
@@ -1196,9 +1235,9 @@ pub unsafe extern "C" fn dovy_rt_concat_grow(out: *mut Str, a: *const Str, b: *c
     // SAFETY: guaranteed by the caller.
     let (text, more) = unsafe { ((*a).bytes(), (*b).bytes()) };
     let len = text.len() + more.len();
-    if !text.is_empty() && !more.is_empty() {
-        // SAFETY: a string that is not empty has its header 16 bytes
-        // before its bytes.
+    if !text.is_empty() && !more.is_empty() && len > INLINE && unsafe { !(*a).inline() } {
+        // SAFETY: a string that is not empty and not inline has its
+        // header 16 bytes before its bytes.
         unsafe {
             let block = (*a).ptr.sub(16).cast_mut();
             let head = block.cast::<Header>();
@@ -1214,6 +1253,18 @@ pub unsafe extern "C" fn dovy_rt_concat_grow(out: *mut Str, a: *const Str, b: *c
     if len == 0 {
         // SAFETY: guaranteed by the caller.
         unsafe { out.write(Str { ptr: core::ptr::null(), len: 0 }) };
+        return;
+    }
+    if len <= INLINE {
+        let s = Str::inline_with(len, |buf| {
+            // SAFETY: `buf` holds both texts.
+            unsafe {
+                copy_short(buf.as_mut_ptr(), text.as_ptr(), text.len());
+                copy_short(buf.as_mut_ptr().add(text.len()), more.as_ptr(), more.len());
+            }
+        });
+        // SAFETY: guaranteed by the caller.
+        unsafe { out.write(s) };
         return;
     }
     let block = dovy_rt_alloc(16 + len + len.max(16), 8);
@@ -1450,10 +1501,10 @@ pub unsafe extern "C" fn dovy_rt_str_eq(a: *const Str, b: *const Str) -> u8 {
         if n != b.len {
             return 0;
         }
-        let (p, q) = (a.ptr, b.ptr);
-        if n == 0 || p == q {
+        if n == 0 || a.ptr == b.ptr {
             return 1;
         }
+        let (p, q) = (a.data(), b.data());
         // Short texts, a map's keys mostly, by their two ends, which
         // overlap: no call.
         if n > 16 {

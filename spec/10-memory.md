@@ -12,6 +12,7 @@ The principle is **Locked**: flat, inline value types, and memory managed by opt
 |---|---|---|
 | Value, enum, tuple, `Array<T, N>` | Inline, no header | Scope exit, or the owner being freed |
 | Class instance | Heap, 16-byte header (count and type) | Reference counting |
+| A `String` of at most 7 bytes | Inline, in the string's own two words (2.3) | Nothing to reclaim |
 | Buffers of `String`, `List`, `Map`, `Set` | Heap, shared copy-on-write | Reference counting |
 | `Box<T>` | Heap | Reference counting |
 
