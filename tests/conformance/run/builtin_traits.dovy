@@ -39,6 +39,14 @@ extend f64 : Area {
     fun area(): f64 = self * self
 }
 
+value V(pub a: f64, pub b: f64)
+
+// An operator trait with another method beside it.
+extend f64 : Mul<V, V> {
+    fun mul(v: V): V = V(self * v.a, self * v.b)
+    fun half(): f64 = self / 2.0
+}
+
 fun show<T: Describe>(x: T): String = x.describe()
 
 fun conv<T: Convert<String>>(x: T): String = x.convert()
@@ -70,4 +78,6 @@ fun main() {
     for s in shapes {
         print(s.area())
     }
+    print(2.0 * V(1.0, 2.0))
+    print(3.0.half())
 }

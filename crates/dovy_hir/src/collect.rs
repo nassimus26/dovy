@@ -2811,7 +2811,7 @@ fn extend_builtin(cx: &mut Cx, file: usize, decl: &SyntaxNode, recv: Ty, own: Ve
         let used = name_of(m).is_some_and(|(n, _)| {
             OPERATOR_METHODS.contains(&n.as_str()) || (traits && cx.builtin_written.contains(&(file, m.text_range())))
         });
-        if !used && traits {
+        if !used {
             // A method of no trait: an extension of the type, as in a
             // block without traits.
             let Some((name, range)) = name_of(m) else { continue };
@@ -2821,8 +2821,6 @@ fn extend_builtin(cx: &mut Cx, file: usize, decl: &SyntaxNode, recv: Ty, own: Ve
                 add_extension(cx, file, m, name, range, id);
             }
             cx.scope = own.clone();
-        } else if !used {
-            cx.not_yet(file, m.text_range(), "a method beside the operator in an `extend` block of a built-in type");
         }
     }
     cx.scope = outer;
