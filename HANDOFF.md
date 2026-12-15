@@ -110,9 +110,19 @@ that compares their dumps.
    Left: DWARF and compact unwind for the Arm64 generator; Arm64 Linux
    (ELF writer for a64); per-part cache keys for native objects; the bench
    gates' timings on dovyc builds on the reference machine; Windows outside
-   a VS prompt; LLVM through its C API; profiles and `--explain` in `dovyc build`.
-   The Dovy checker lacks `T.construct` on a type parameter
-   (`run/reflection_construct` fails in dovyc builds: lane 2).
+   a VS prompt; LLVM through its C API; profiles and `--explain` in `dovyc build`; C libraries (`[lib] type = "c"`).
+   Python extension modules (`[lib] type = "python"`) are built on macOS and Linux
+   (`compiler/src/driver/pyext.dovy`, test `selfhost_python`: same C code,
+   the module imported from Python answers the same; checked on macOS only,
+   and a dev build on x86-64 Linux, whose native objects may not be
+   position-independent, is untested); not on Windows (MSVC) or cross; an
+   extension module is not relinked from the build cache's record.
+   Runtime bug seen there: an extension module, from either compiler,
+   segfaults in `dovy_runtime::fiber::park_locked` (a worker thread) in
+   about one Python run in ten on macOS; the test runs Python again then.
+   `T.construct` on a type parameter works in dovyc builds again
+   (`run/reflection_construct`, dev and release, 2026-12-15): the static-call
+   skip of 5.2 had taken `T.construct` for a static call in both checkers.
 2. **Type checking** (`compiler/src/check`, plus the language additions).
    The checker is ported; `selfhost` compares `bodies`, `evaluated` and
    problems. The language additions done on 2026-12-14 include labelled loops,
@@ -145,8 +155,13 @@ that compares their dumps.
    `resolve`; Dovy `Program.builtinImpls`, `lower/program.dovy resolve`).
    Then `show()` naming the instance's class (5.6, `run/dynamic_show`:
    `inherit::open_shows` after `derive::shows`, Dovy `openShows`).
-   Left: traits with fields (5.3, other session). In progress here (lane 2
-   thread, claimed 12-15): wrapping `mut fun`s (13).
+   Then wrapping `mut fun`s of values (13.6, `run/wrapping_methods`: the
+   wrapper copies `self`, the lambda calls the body on the copy, written
+   back after the wrap).
+   Then `static const` and `static lazy let` in a trait (5.2,
+   `run/trait_constants`: `Cx::trait_statics`, Dovy `traitStatics`).
+   Left: traits with fields (5.3, other session), `static get` (claimed by
+   the lane 2 agent session on 2026-12-15) and nested types in a trait (5.2).
    Each addition: both checkers (Rust `crates/dovy_hir/src/check.rs`, Dovy
    `compiler/src/check/`), `dovy bodies|evaluated F` equal to `dovyc bodies|evaluated
    crates/dovy_hir/src F`, a `tests/conformance/run/` program agreeing in `run`,
@@ -202,8 +217,8 @@ that compares their dumps.
    release ships `lib/python` and `lib/cpython`). Differences: downloads go
    through `curl` and archives through `tar`; dovyc has no
    `fetch --target` (a `build --target` makes that target's
-   environment); the Dovy checker does
-   not bind untyped `import py "m"` modules yet (use `python.module`).
+   environment). Untyped `import py "m"` modules are bound as in Rust
+   (`python.__module`, or the stub's typed binding).
    Both share one `Foreign` with `parseForeign`/`writeForeign` (lock.dovy)
    and `fetchArchive`/`unpackArchive` (pyenv.dovy); each reads the lock
    file again before writing, so neither drops the other's entries.

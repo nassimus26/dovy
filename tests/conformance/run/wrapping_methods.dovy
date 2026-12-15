@@ -3,7 +3,9 @@
 
 // Annotations that wrap methods (chapter 13.6): `@Cached`, `@Retry`,
 // `@Traced` and `@Timed` on the methods of a class, each reading the
-// instance's fields through `call.proceed()`.
+// instance's fields through `call.proceed()`. On a `mut fun` of a value
+// the changes the body makes reach the caller's variable, each time
+// `@Retry` calls it again.
 
 import cache.{Cached}
 import resilience.{Retry}
@@ -37,7 +39,31 @@ class Pricing(rate: Int) {
     pub fun callCount(): Int = calls
 }
 
+value Account(balance: Int, attempts: Int) {
+    @Retry(times = 5, delay = 1ms)
+    pub mut fun withdraw(amount: Int): Result<Int, Transient> {
+        attempts += 1
+        if attempts < 3 {
+            return Err(Transient("busy"))
+        }
+        balance -= amount
+        return Ok(balance)
+    }
+
+    @Traced(fields = ["amount"])
+    @Timed
+    pub mut fun deposit(amount: Int): Int {
+        balance += amount
+        return balance
+    }
+}
+
 fun main() {
+    var a = Account(100, 0)
+    print(a.withdraw(30))
+    print(a)
+    print(a.deposit(5))
+    print(a)
     let p = Pricing(3)
     print(p.price(2))
     print(p.price(2))

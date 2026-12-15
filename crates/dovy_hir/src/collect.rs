@@ -197,6 +197,11 @@ pub(crate) struct Cx {
     /// Each nested type's outer type, and whether it is `pub` (seen where
     /// the outer type is) rather than private to the outer type.
     pub nested_in: HashMap<AdtId, (AdtId, bool)>,
+    /// The `static const`s and `static lazy let`s of a trait (chapter
+    /// 5.2), by the trait and the short name: the getter, and whether it
+    /// is seen outside the trait (read as `Trait.NAME`) rather than
+    /// private to the trait's own members.
+    pub trait_statics: HashMap<(TraitId, String), (FuncId, bool)>,
     /// Bounds written on type parameters, resolved once every trait and
     /// type is known: the parameter, its file, the `BOUND` node and the
     /// type parameters in scope there.
@@ -1568,6 +1573,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         builtin_extends: Vec::new(),
         aliases: Vec::new(),
         nested: HashMap::new(),
+        trait_statics: HashMap::new(),
         nested_in: HashMap::new(),
         inherited,
         applies: Vec::new(),
@@ -3851,6 +3857,50 @@ fn static_value(cx: &mut Cx, adt: AdtId, file: usize, m: &SyntaxNode, adt_name: 
     getter
 }
 
+/// A `static const` or `static lazy let` of a trait: a value of its own,
+/// named `Trait.NAME`, whose type cannot name the trait's parameters or
+/// `Self`, since it is the same for every type implementing the trait.
+fn trait_static(cx: &mut Cx, file: usize, m: &SyntaxNode, tname: &str, lazy: bool) -> FuncId {
+    let (name, range) = name_of(m).expect("checked by the caller");
+    let scope = std::mem::take(&mut cx.scope);
+    let (ret, state) = match written_type(m) {
+        Some(t) => (cx.resolve_type(file, &t, None), RetState::Known),
+        None => {
+            if matches!(vis_of(m), Vis::Pub | Vis::PubRead) {
+                let how = if lazy { "static lazy let" } else { "static const" };
+                cx.error(
+                    file,
+                    range,
+                    format!("`{name}` is `pub`, so it spells out its type"),
+                    Some(format!("write it: `pub {how} {name}: Type = ...`")),
+                );
+            }
+            (Ty::Error, RetState::Infer)
+        }
+    };
+    cx.scope = scope;
+    let span = Span { file, range };
+    let def = |name: String| FuncDef {
+        name,
+        kind: FuncKind::Free,
+        params: Vec::new(),
+        ret,
+        body: None,
+        span,
+        generics: Vec::new(),
+    };
+    let full = format!("{tname}.{name}");
+    if !lazy {
+        let id = cx.add_func(def(full), Source::Const { file, node: m.clone() }, state);
+        annotations::note(cx, file, m, Annotated::Func(id), Target::Constant);
+        return id;
+    }
+    let init = cx.add_func(def(format!("{full}.init")), Source::Lazy { file, node: m.clone() }, state);
+    let getter = cx.add_func(def(full), Source::LazyGetter { file, node: m.clone(), init }, state);
+    cx.hir.lazy_lets.insert(getter, init);
+    getter
+}
+
 /// The modifiers of a `get`: `override` and `static`. Whether it is
 /// static, or none when a modifier is not compiled.
 fn getter_modifiers(
@@ -4040,6 +4090,37 @@ fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
                         cx.error(file, mrange, "a static function has no `self` to change; remove `mut`", None);
                     }
                     members.push(TraitMember { name: mname, func, required, getter, mutates, is_static });
+                }
+                // `static const NAME = ...` and `static lazy let name = ...`
+                // (5.2): one value for the trait, whatever implements it.
+                CONST_DECL | BODY_FIELD if modifiers(&m).iter().any(|t| t.kind() == STATIC_KW) => {
+                    let Some((sname, srange)) = name_of(&m) else { continue };
+                    let lazy = m.kind() == BODY_FIELD;
+                    let mods = modifiers(&m);
+                    if lazy && (!mods.iter().any(|t| t.kind() == LAZY_KW) || token(&m, LET_KW).is_none()) {
+                        cx.error(
+                            file,
+                            srange,
+                            "a trait has no `static` variables: its state is computed once with `static lazy let`",
+                            None,
+                        );
+                        continue;
+                    }
+                    if let Some(t) = mods.iter().find(|t| !matches!(t.kind(), STATIC_KW | LAZY_KW)) {
+                        cx.not_yet(file, t.text_range(), &format!("`{}` on a static value of a trait", t.text()));
+                        continue;
+                    }
+                    if lazy && initializer(&m).is_none() {
+                        cx.error(file, srange, format!("`static lazy let {sname}` needs its value"), None);
+                        continue;
+                    }
+                    if members.iter().any(|x| x.name == sname) || cx.trait_statics.contains_key(&(id, sname.clone())) {
+                        cx.error(file, srange, format!("`{sname}` is declared twice in `{tname}`"), None);
+                        continue;
+                    }
+                    let f = trait_static(cx, file, &m, &tname, lazy);
+                    let public = vis_of(&m) != Vis::Private;
+                    cx.trait_statics.insert((id, sname), (f, public));
                 }
                 BODY_FIELD | INIT_BLOCK => cx.not_yet(file, m.text_range(), "a trait with fields"),
                 ERROR => {}

@@ -340,6 +340,9 @@ struct Shape {
     node: SyntaxNode,
     /// The class or value whose method it is.
     method: Option<crate::AdtId>,
+    /// A `mut fun` of a value: the wrapper works on a copy of `self`
+    /// and writes it back once the wrap returns.
+    mutates: bool,
     /// As written: a method's own name, without its type's.
     name: String,
     qualified: String,
@@ -359,11 +362,7 @@ fn shape(cx: &mut Cx, f: FuncId, at: (usize, TextRange), wrap: bool) -> Option<S
             return None;
         }
         FuncKind::Free => None,
-        FuncKind::Method { adt, mutates: false } if wrap => Some(adt),
-        FuncKind::Method { mutates: true, .. } => {
-            cx.not_yet(at.0, at.1, "an annotation that acts on a `mut fun`");
-            return None;
-        }
+        FuncKind::Method { adt, .. } if wrap => Some(adt),
         FuncKind::Method { .. } => {
             cx.not_yet(at.0, at.1, "an annotation that registers a method");
             return None;
@@ -406,7 +405,8 @@ fn shape(cx: &mut Cx, f: FuncId, at: (usize, TextRange), wrap: bool) -> Option<S
     let pkg = cx.pkgs.names[cx.pkgs.pkg_of(file)].clone();
     let qualified = if pkg.is_empty() { def.name.clone() } else { format!("{pkg}.{}", def.name) };
     let name = def.name.rsplit('.').next().unwrap_or(&def.name).to_string();
-    Some(Shape { file, node, method, name, qualified, params, ret })
+    let mutates = matches!(def.kind, FuncKind::Method { mutates: true, .. });
+    Some(Shape { file, node, method, mutates, name, qualified, params, ret })
 }
 
 fn target_text(s: &Shape) -> String {
@@ -492,7 +492,7 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
                 let name = format!("__dovy_next{}_{level}", f.0);
                 cx.members[adt.0 as usize].insert(name.clone(), crate::collect::Member::Method(next));
                 cx.member_vis[adt.0 as usize].insert(name.clone(), crate::collect::Vis::Private);
-                format!("self.{name}")
+                if s.mutates { format!("__dovy_self.{name}") } else { format!("self.{name}") }
             }
             None => bind(cx, uf, format!("__dovy_next{}_{level}", f.0), next),
         };
@@ -528,13 +528,22 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
         } else {
             String::new()
         };
-        let text = format!(
-            "fun {}({}): {} = {template}({target}, WrappedCall({args}{shown}) {{ {inner}({}) }}{states}{annargs})\n",
-            s.name,
-            header.join(", "),
-            s.ret,
+        let call = format!(
+            "{template}({target}, WrappedCall({args}{shown}) {{ {inner}({}) }}{states}{annargs})",
             names.join(", ")
         );
+        // A `mut fun` hands the wrap a lambda changing a copy of `self`,
+        // which is written back once the wrap returns.
+        let text = if s.mutates {
+            format!(
+                "fun {}({}): {} {{\n    var __dovy_self = self\n    let __dovy_result = {call}\n    self = __dovy_self\n    return __dovy_result\n}}\n",
+                s.name,
+                header.join(", "),
+                s.ret
+            )
+        } else {
+            format!("fun {}({}): {} = {call}\n", s.name, header.join(", "), s.ret)
+        };
         let parse = dovy_syntax::parse(&text);
         if !parse.errors().is_empty() {
             cx.not_yet(uf, at, &format!("the code generated for this annotation, which is\n{text}"));

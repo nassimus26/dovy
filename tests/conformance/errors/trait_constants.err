@@ -1,0 +1,42 @@
+error: `SCALE` is `pub`, so it spells out its type
+ --> trait_constants.dovy:5:22
+  |
+5 |     pub static const SCALE = 2
+  |                      ^^^^^
+  |
+help: write it: `pub static const SCALE: Type = ...`
+error: a trait has no `static` variables: its state is computed once with `static lazy let`
+ --> trait_constants.dovy:6:16
+  |
+6 |     static let count = 0
+  |                ^^^^^
+error: `static lazy let pending` needs its value
+ --> trait_constants.dovy:7:21
+  |
+7 |     static lazy let pending: Int
+  |                     ^^^^^^^
+error: `LIMIT` is declared twice in `Shape`
+ --> trait_constants.dovy:8:18
+  |
+8 |     static const LIMIT: Int = 4
+  |                  ^^^^^
+error: `LIMIT` is private to `Shape`
+  --> trait_constants.dovy:17:17
+   |
+17 |     print(Shape.LIMIT)
+   |                 ^^^^^
+   |
+help: mark it `pub` or `internal` to use it outside `Shape`
+error: a `static const` or `static lazy let` of a trait is computed once and cannot be assigned
+  --> trait_constants.dovy:18:5
+   |
+18 |     Shape.SCALE = 3
+   |     ^^^^^^^^^^^
+   |
+help: for state that changes, keep a `shared class` or an `Atomic` in a `static lazy let`
+error: `Named` has no static value `missing`
+  --> trait_constants.dovy:19:17
+   |
+19 |     print(Named.missing)
+   |                 ^^^^^^^
+error: could not compile `trait_constants`: 7 errors
