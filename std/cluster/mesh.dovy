@@ -71,6 +71,27 @@ pub value Optimizer(internal kind: Int, internal momentum: f32, internal beta1: 
     pub static fun adam(beta1: f32 = f32(0.9), beta2: f32 = f32(0.999), epsilon: f32 = f32(1e-8)): Optimizer = Optimizer(1, f32(0), beta1, beta2, epsilon)
 }
 
+/// What `Pipeline.checkpoint` gives: the layers, the optimizer's state
+/// for each layer and bias (null where there is none yet), and the number
+/// of training steps taken, on which Adam's bias correction depends.
+pub value Checkpoint(pub layers: List<Layer>, internal state: List<List<Tensor<f32>?>>, pub steps: Int)
+
+// Where the optimizer keeps its state for a layer kept under `wKey` and
+// its bias under `bKey` ("" for none): the same keys `stepped` uses.
+fun optimizerKeys(wKey: String, bKey: String): List<String> {
+    var out = ["$wKey/opt/v", "$wKey/opt/m", "$wKey/opt/s"]
+    for k in ["v", "m", "s"] {
+        out.add(if bKey == "" { "" } else { "$bKey/opt/$k" })
+    }
+    return out
+}
+
+fun activationOf(code: Int): Activation = match code {
+    0 -> Activation.Relu
+    1 -> Activation.Tanh
+    else -> Activation.Identity
+}
+
 fun activationCode(a: Activation): Int = match a {
     Activation.Relu -> 0
     Activation.Tanh -> 1
@@ -236,6 +257,29 @@ pub class Mesh(internal on: Cluster, pub devices: List<Device>, internal id: Str
             }
         }
         return Ok(Pipeline(self, key, layers.count, layers[0].weight.shape[0], acts, biased))
+    }
+
+    /// A pipeline that goes on from `checkpoint`: its layers, biases and
+    /// optimizer state laid on this mesh's devices, which may be on other
+    /// nodes, or fewer, than the pipeline it was taken from. Training it
+    /// gives what training the original would have.
+    pub fun resume(checkpoint: Checkpoint): Result<Pipeline, MeshError> {
+        let pipe = layered(checkpoint.layers)?
+        for i in 0..<pipe.stages {
+            let keys = optimizerKeys(slot(pipe.key, i), pipe.biasKey(i))
+            let held = checkpoint.state[i]
+            for k in 0..<keys.count {
+                let t = held[k]
+                if t != null {
+                    match sendTask(on, devices[i].node, "__mesh", [encodeArg("put"), encodeArg(keys[k]), encodeArg(pieceOf(t))]) {
+                        Ok(_) -> {}
+                        Err(e) -> return Err(MeshError(MeshErrorKind.Lost, "layer $i: ${e.detail}"))
+                    }
+                }
+            }
+        }
+        pipe.steps = checkpoint.steps
+        return Ok(pipe)
     }
 
     /// Frees every tensor of the mesh on every node.
@@ -513,7 +557,7 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
 /// pipeline (`mesh.pipeline(weights)`).
 pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, internal inputs: Int, internal acts: List<Int>, internal biased: List<Bool>) {
     var runs = 0
-    var steps = 0
+    internal var steps = 0
     var held: List<Int> = []
 
     /// The most micro-batches each stage held at once in the last
@@ -660,6 +704,37 @@ pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, i
             out.add(unpiece(decodePiece(got)?))
         }
         return Ok(out)
+    }
+
+    /// The layers, biases and optimizer state, fetched here, with the
+    /// number of training steps taken: `mesh.resume(checkpoint)` goes on
+    /// from them.
+    pub fun checkpoint(): Result<Checkpoint, MeshError> {
+        let weights = weights()?
+        let biases = biases()?
+        var layers: List<Layer> = []
+        var state: List<List<Tensor<f32>?>> = []
+        for i in 0..<stages {
+            layers.add(Layer(weights[i], biases[i], activationOf(acts[i])))
+            var held: List<Tensor<f32>?> = []
+            for k in optimizerKeys(slot(key, i), biasKey(i)) {
+                if k == "" {
+                    held.add(null)
+                    continue
+                }
+                let got = match sendTask(mesh.on, mesh.devices[i].node, "__mesh", [encodeArg("find"), encodeArg(k)]) {
+                    Ok(b) -> b
+                    Err(e) -> return Err(MeshError(MeshErrorKind.Lost, "layer $i: ${e.detail}"))
+                }
+                if got.isEmpty {
+                    held.add(null)
+                } else {
+                    held.add(unpiece(decodePiece(got)?))
+                }
+            }
+            state.add(held)
+        }
+        return Ok(Checkpoint(layers, state, steps))
     }
 
     /// Frees the layers, their biases and the optimizer's state.
@@ -1309,6 +1384,10 @@ internal fun runMesh(args: List<Bytes>): Result<Bytes, String> {
     if op == "put" {
         meshStore.put("${me.node.id}|${decodeArg<String>(args[1])?}", args[2])
         return Ok(Bytes.empty())
+    }
+    if op == "find" {
+        let key = decodeArg<String>(args[1])?
+        return Ok(meshStore.get("${me.node.id}|$key") ?? Bytes.empty())
     }
     if op == "get" {
         let key = decodeArg<String>(args[1])?

@@ -5,7 +5,7 @@
 // across nodes, operations that run where the shards are, and the
 // collectives between devices.
 import cluster
-import cluster.{Mesh, MeshErrorKind, Simulation, shard, Layer, Activation, Loss, Optimizer}
+import cluster.{Cluster, Node, Mesh, MeshErrorKind, Simulation, shard, Layer, Activation, Loss, Optimizer}
 import tensor.{Tensor, tensor, matrix}
 
 // 0, k, 2k ... as `f32`s, `n` of them.
@@ -43,6 +43,7 @@ fun main() {
     pipelineTraining(mesh)
     classifier(mesh)
     optimizers(mesh)
+    checkpoints(a, mesh, nodes)
     mesh.close()
     sim.close()
 }
@@ -441,4 +442,37 @@ fun optimizers(mesh: Mesh) {
     }
     print(closeAdam)
     adam.free()
+}
+
+// A pipeline trained with Adam, checkpointed and resumed on a mesh of two
+// nodes instead of three: its next step is the original's.
+fun checkpoints(a: Cluster, mesh: Mesh, nodes: List<Node>) {
+    let x = tensor(small(32), [8, 4])
+    let t = tensor(small(16), [8, 2])
+    let rate = f32(1) / f32(256)
+    let layers = [Layer(tensor(small(24), [4, 6]), tensor(small(6), [6]), Activation.Tanh), Layer(tensor(small(30), [6, 5])), Layer(tensor(small(10), [5, 2]), tensor(small(2), [2]), Activation.Identity)]
+    let pipe = mesh.layered(layers).ok() ?? fail("pipeline")
+    for _ in 0..<2 {
+        _ = pipe.train(x, t, micro = 2, rate = rate, optimizer = Optimizer.adam()).ok() ?? fail("train")
+    }
+    let saved = pipe.checkpoint().ok() ?? fail("checkpoint")
+    print(saved.steps)
+    _ = pipe.train(x, t, micro = 2, rate = rate, optimizer = Optimizer.adam()).ok() ?? fail("train")
+    let smaller = a.mesh([nodes[1], nodes[2]], perNode = 2)
+    let resumed = smaller.resume(saved).ok() ?? fail("resume")
+    _ = resumed.train(x, t, micro = 2, rate = rate, optimizer = Optimizer.adam()).ok() ?? fail("train")
+    let want = pipe.weights().ok() ?? fail("weights")
+    let got = resumed.weights().ok() ?? fail("weights")
+    let wantB = pipe.biases().ok() ?? fail("biases")
+    let gotB = resumed.biases().ok() ?? fail("biases")
+    var same: List<Bool> = []
+    for k in 0..<3 {
+        same.add(got[k].toList() == want[k].toList())
+    }
+    same.add((gotB[0] ?? fail("b0")).toList() == (wantB[0] ?? fail("b0")).toList())
+    same.add(gotB[1] == null)
+    print(same)
+    pipe.free()
+    resumed.free()
+    smaller.close()
 }
