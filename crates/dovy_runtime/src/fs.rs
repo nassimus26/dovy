@@ -975,6 +975,12 @@ mod imp {
                         if offset >= 0 {
                             offset += n as i64;
                         }
+                        if job.binary && fd == 0 {
+                            // The standard input gives what has arrived:
+                            // waiting to fill `max` would hold a reader
+                            // of a pipe or a terminal.
+                            break;
+                        }
                         if !job.binary && (got == want || job.op == READ_FD) {
                             // Finish a UTF-8 sequence cut at the end.
                             let more = missing_tail(core::slice::from_raw_parts(job.out, got));
@@ -1665,6 +1671,7 @@ mod imp {
             job.status = OTHER * 10000 + 6;
             return;
         }
+        let stdin = h == 0;
         let h = handle(h);
         // SAFETY: `h` is a handle the package opened, `b` holds `b_len`
         // bytes, and buffers are sized.
@@ -1703,6 +1710,10 @@ mod imp {
                         got += n;
                         if offset >= 0 {
                             offset += n as i64;
+                        }
+                        if job.binary && stdin {
+                            // As on Unix: what has arrived is the answer.
+                            break;
                         }
                         if !job.binary && (got == want || job.op == READ_FD) {
                             // Finish a UTF-8 sequence cut at the end.

@@ -917,7 +917,7 @@ internal fun resolveGraph(root: String, dev: Bool, how: Fetching = Fetching()): 
     let assign = r.solve(Assign([:]), 0)?
     let g = r.graph(assign)?
     for w in g.warnings {
-        let _ = fs.appendText("/dev/stderr", "warning: $w\n")
+        let _ = fs.stderr().writeLine("warning: $w")
     }
     // The lock pins the whole graph, for builds and for tests (12.4). A
     // build leaves the dev-dependencies out of what it compiles, and
