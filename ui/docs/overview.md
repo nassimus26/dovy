@@ -13,6 +13,7 @@ Dovy-UI is the `ui` package: one declarative toolkit that lays out and draws the
 | Responsive by construction | Layout works from the space a component is given, not from the screen it runs on |
 | Fine-grained reactivity | A change redraws only what reads the changed state; there is no virtual tree diffed on every change |
 | Compiled ahead of time | Components are ordinary Dovy functions, compiled like any other code; development builds reload changed functions into the running program |
+| Simple to master | Three ideas carry an application: `@View` functions, state and modifiers. Focus follows the source order, any component can be reached and changed through a handle, and nothing needs disposing ([Coming from Flutter](coming-from-flutter.md)) |
 | Accessible by default | Every component carries a role, label, value, state and actions, exposed to each platform's accessibility interface; a component without a label is a lint warning |
 
 ## A first look

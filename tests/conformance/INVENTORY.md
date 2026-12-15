@@ -31,9 +31,9 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.16 Type tests and casts | run/cast_failure.dovy, run/type_tests.dovy, errors/type_tests.dovy |
 | 2.17 Type inference | errors/report_ranges.dovy |
 | 3.1 Local bindings | run/deferred_let.dovy, run/function_values.dovy, run/lazy_let.dovy, run/lazy_let_released_in_order.dovy, run/tuples.dovy, errors/deferred_let.dovy, errors/lazy_let.dovy, errors/tuples.dovy |
-| 3.2 Constants and top-level bindings | errors/report_ranges.dovy |
+| 3.2 Constants and top-level bindings | none |
 | 3.3 Functions | none |
-| 3.4 Parameters and arguments | run/params.dovy, run/value_semantics.dovy, errors/inout.dovy, errors/params.dovy |
+| 3.4 Parameters and arguments | run/params.dovy, run/value_semantics.dovy, errors/inout.dovy, errors/params.dovy, errors/report_ranges.dovy |
 | 3.5 Overloading | none |
 | 3.6 Lambdas | run/function_values.dovy |
 | 3.7 Closures | run/local_functions.dovy, errors/local_functions.dovy |
@@ -79,7 +79,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.14 String interpolation | run/format_specs.dovy, errors/format_specs.dovy |
 | 7.15 Evaluation order | none |
 | 8.1 `if` | run/empty_branch_literals.dovy |
-| 8.2 `match` | run/class_patterns.dovy, run/const_patterns.dovy, run/empty_branch_literals.dovy, run/type_tests.dovy, errors/class_patterns.dovy, errors/const_patterns.dovy, errors/report_ranges.dovy |
+| 8.2 `match` | run/class_patterns.dovy, run/const_patterns.dovy, run/empty_branch_literals.dovy, run/match_u64.dovy, run/type_tests.dovy, errors/class_patterns.dovy, errors/const_patterns.dovy, errors/match_u64.dovy, errors/report_ranges.dovy |
 | 8.3 Loops | run/labelled_loops.dovy, run/tuples.dovy, errors/labelled_loops.dovy |
 | 8.4 `return` | none |
 | 8.5 Scoped cleanup with `use` | none |
@@ -134,7 +134,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 13.2 Built-in annotations | none |
 | 13.3 Declaring an annotation | errors/declaration_mistakes.dovy |
 | 13.4 Compile-time evaluation | run/comptime.dovy, run/inject_conditions.dovy, errors/comptime.dovy |
-| 13.5 Reflection | run/reflection.dovy, run/reflection_construct.dovy, errors/reflection.dovy, errors/reflection_construct.dovy |
+| 13.5 Reflection | run/reflection.dovy, run/reflection_construct.dovy, errors/reflection.dovy, errors/reflection_construct.dovy, errors/reflection_not_yet.dovy |
 | 13.6 Annotations that act | run/wrapping.dovy, run/wrapping_methods.dovy, errors/wrapping.dovy |
 | 13.7 `@Derive` | none |
 | 13.8 Migration mapping | none |
@@ -317,11 +317,14 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.6 Platforms | none |
 | 30.7 The web | none |
 | 30.8 Tooling | none |
-| 30.9 What it builds on | none |
+| 30.9 Focus and the keyboard | none |
+| 30.10 Reaching components directly | none |
+| 30.11 What Dovy-UI rules out | none |
+| 30.12 What it builds on | none |
 | 5.1 Database: Dovy-DB: 98% | none |
 | 5.2 Distributed cache: Dovy-Cache: 0% | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/collection_traits.dovy, errors/declaration_mistakes.dovy, errors/trait_constants.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
 | 5.3 Message broker: Dovy-Stream: 0% | none |
 | 5.4 Deep learning: Dovy-AI: 35% | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 User interfaces: Dovy-UI: 0% | run/delegation.dovy, errors/delegation.dovy |
 
-135 of 317 sections named; 95 programs name no section.
+134 of 320 sections named; 95 programs name no section.

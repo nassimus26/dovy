@@ -802,8 +802,8 @@ const PRODUCTS: &[Product] = &[
                 these pages describe the design it is being built to, and say so on each page.",
         groups: &[
             ("Start here", &["overview", "getting-started"]),
-            ("Concepts", &["components-and-state", "layout", "styling-and-animation"]),
-            ("Guides", &["rendering", "platforms", "the-web", "testing-and-tools"]),
+            ("Concepts", &["components-and-state", "focus-and-keyboard", "layout", "styling-and-animation"]),
+            ("Guides", &["coming-from-flutter", "rendering", "platforms", "the-web", "testing-and-tools"]),
             ("Reference", &["api-reference", "status"]),
         ],
     },
