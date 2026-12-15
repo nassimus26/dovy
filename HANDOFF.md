@@ -524,7 +524,8 @@ that compares their dumps.
    texts), so a repository naming a column or a table no migration
    makes was accepted; it is reported as by `dovy` now. Test:
    `dovyc_manages_migrations_as_dovy_does` in selfhost_unit.
-   Still only in `dovy`: `migrate`, `jupyter`, `dap`.
+   Still only in `dovy`: `migrate`, `dap`, and `jupyter` (CLAIMED
+   15 Dec by the thread on branch `claude/project-thread-sv90ll`).
    Idea beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
