@@ -66,6 +66,9 @@ struct Bench {
     relative: f64,
     tolerance: f64,
     exception: Option<String>,
+    /// Libraries the C reference links besides the defaults', such as
+    /// OpenSSL's for the TLS handshakes.
+    libs: Vec<String>,
 }
 
 struct Measured {
@@ -100,6 +103,12 @@ pub fn run(args: &GateArgs) -> Result<ExitCode, String> {
             // Windows has no POSIX headers such as `regex.h` to build the
             // reference with.
             eprintln!("{}: skipped, its C reference needs POSIX headers", b.name);
+            continue;
+        }
+        if !b.libs.is_empty() && !links(&defaults.cc, &b.libs, &scratch) {
+            // A library the reference links, such as OpenSSL, is not
+            // installed here.
+            eprintln!("{}: skipped, its C reference needs {}", b.name, b.libs.join(" "));
             continue;
         }
         eprintln!("{}: building", b.name);
@@ -204,6 +213,7 @@ fn parse(table: &toml::Table, quick: bool) -> Result<(Defaults, BTreeMap<String,
             size: size.ok_or_else(|| format!("`{name}` has no `size`"))?,
             tolerance: float(t, "tolerance").unwrap_or(SINGLE_REGRESSION),
             exception: s("exception"),
+            libs: strings(t, "libs"),
             name,
             suite,
             relative,
@@ -215,7 +225,25 @@ fn parse(table: &toml::Table, quick: bool) -> Result<(Defaults, BTreeMap<String,
 /// Whether a C reference includes headers only POSIX systems have.
 fn posix_only(reference: &Path) -> bool {
     let text = std::fs::read_to_string(reference).unwrap_or_default();
-    ["<regex.h>", "<unistd.h>", "<pthread.h>", "<sys/time.h>"].iter().any(|h| text.contains(&format!("#include {h}")))
+    ["<regex.h>", "<unistd.h>", "<pthread.h>", "<sys/time.h>", "<ucontext.h>"]
+        .iter()
+        .any(|h| text.contains(&format!("#include {h}")))
+}
+
+/// Whether a program linking `libs` builds here.
+fn links(cc: &str, libs: &[String], scratch: &Path) -> bool {
+    let _ = std::fs::create_dir_all(scratch);
+    let src = scratch.join("links.c");
+    if std::fs::write(&src, "int main(void) { return 0; }\n").is_err() {
+        return false;
+    }
+    Command::new(cc)
+        .arg(&src)
+        .arg("-o")
+        .arg(scratch.join("links"))
+        .args(libs)
+        .output()
+        .is_ok_and(|o| o.status.success())
 }
 
 /// Build the Dovy program with its size written in, and the reference.
@@ -263,6 +291,7 @@ fn build(
         .arg(&reference)
         // Windows has the math functions in its C runtime and no `libm`.
         .args(d.libs.iter().filter(|l| !(cfg!(windows) && l.as_str() == "-lm")))
+        .args(&b.libs)
         .output()
         .map_err(|e| format!("cannot run {}: {e}", d.cc))?;
     if !out.status.success() {

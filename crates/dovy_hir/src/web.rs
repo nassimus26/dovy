@@ -328,6 +328,64 @@ fn client_classes(parse: &dovy_syntax::Parse) -> String {
     out
 }
 
+/// The literal string argument of an annotation node, as written, quotes
+/// and raw marker included.
+fn annotation_literal(a: &dovy_syntax::SyntaxNode) -> Option<String> {
+    use dovy_syntax::SyntaxKind::*;
+    let list = a.children().find(|n| n.kind() == ARG_LIST)?;
+    let lit = list.descendants().find(|n| n.kind() == STRING_LIT)?;
+    Some(lit.text().to_string())
+}
+
+/// The class implementing each `@GraphQLClient` trait of `parse`, and the
+/// constants that check its operations against the schema while the
+/// program is compiled (24.5), as text.
+fn graphql_client_classes(parse: &dovy_syntax::Parse) -> String {
+    use dovy_syntax::SyntaxKind::*;
+    let mut out = String::new();
+    for decl in parse.tree().decls().filter(|d| d.kind() == TRAIT_DECL) {
+        let Some(client) = annotation_named(&decl, "GraphQLClient") else { continue };
+        let schema = annotation_string(&client).unwrap_or_default();
+        let Some(name) = decl.children().find(|n| n.kind() == NAME).map(|n| n.text().to_string()) else { continue };
+        let mut methods = Vec::new();
+        let mut checks = String::new();
+        let body = decl.children().find(|n| n.kind() == BODY);
+        for fun in body.iter().flat_map(|b| b.children()).filter(|n| n.kind() == FUN_DECL) {
+            let Some(query) = annotation_named(&fun, "Operation").and_then(|a| annotation_literal(&a)) else { continue };
+            let Some(fname) = fun.children().find(|n| n.kind() == NAME).map(|n| n.text().to_string()) else { continue };
+            let ret = fun.children().find(|n| n.kind() == RET_TYPE).map(|r| r.text().to_string()).unwrap_or_default();
+            let ret = ret.trim().trim_start_matches(':').trim().to_string();
+            let Some(ok) = result_ok(&ret) else { continue };
+            let mut params = Vec::new();
+            let mut names = Vec::new();
+            let mut vars = Vec::new();
+            let list = fun.children().filter(|n| n.kind() == PARAM_LIST).flat_map(|l| l.children());
+            for p in list.filter(|n| n.kind() == PARAM) {
+                let Some(pname) = p.children().find(|n| n.kind() == NAME) else { continue };
+                let start = usize::from(pname.text_range().start() - p.text_range().start());
+                params.push(p.text().to_string()[start..].to_string());
+                let pname = pname.text().to_string();
+                vars.push(format!("graphql.variable(\"{pname}\", {pname})"));
+                names.push(format!("\"{pname}\""));
+            }
+            methods.push(format!(
+                "    pub fun {fname}({}): {ret} {{\n        return Ok(graphql.call<{ok}>(url, {query}, [{}], headers)?)\n    }}\n",
+                params.join(", "),
+                vars.join(", ")
+            ));
+            checks.push_str(&format!(
+                "\nconst __gql_{name}_{fname}: Bool = graphql.checkOperation<{ok}>(embed(\"{schema}\"), {query}, [{}])\n",
+                names.join(", ")
+            ));
+        }
+        out.push_str(&format!(
+            "\n// Generated for `@GraphQLClient` on `{name}` (chapter 24.5).\npub class {name}Client(pub url: String, pub headers: Map<String, String> = [:]) : {name} {{\n{}}}\n{checks}",
+            methods.join("\n")
+        ));
+    }
+    out
+}
+
 /// The errors found while generating classes: the file, where, and what.
 pub(crate) type GenErrors = Vec<(usize, TextRange, String)>;
 
@@ -343,7 +401,7 @@ pub(crate) fn with_generated(files: &[dovy_syntax::Parse]) -> (Option<Vec<dovy_s
     let mut inherited = Inherited::new();
     let wanted = |p: &dovy_syntax::Parse| {
         let t = p.syntax().text().to_string();
-        t.contains("@HttpClient") || t.contains("@Repository")
+        t.contains("@HttpClient") || t.contains("@Repository") || t.contains("@GraphQLClient")
     };
     if !files.iter().any(wanted) {
         return (None, errors, inherited);
@@ -363,7 +421,7 @@ pub(crate) fn with_generated(files: &[dovy_syntax::Parse]) -> (Option<Vec<dovy_s
             for (name, text) in repos.inherited {
                 inherited.insert((file, name), dovy_syntax::parse(&text));
             }
-            let extra = client_classes(p) + &repos.classes;
+            let extra = client_classes(p) + &graphql_client_classes(p) + &repos.classes;
             errors.extend(found.into_iter().map(|(r, m)| (file, r, m)));
             if extra.is_empty() {
                 return p.clone();
