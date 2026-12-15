@@ -24,11 +24,30 @@
 //   warnings, as `dovy unit` writes `warnings.txt`.
 // - `diagnostics:PATH` reads `bodies` and `warnings`: the errors and
 //   warnings of one file, what an editor shows beside it.
+// - `target`, an input: the target's triple.
+// - `program` reads `layout` and every `parse:PATH`: the unit checked
+//   and, when nothing is wrong with it, lowered to MIR, as `dovyc build`
+//   lowers it. Its value is a digest of the MIR's text.
+// - `skeleton` reads `program`: what the code of any function may depend
+//   on besides its own MIR (layouts, method tables, type information, C
+//   declarations), as the build cache keys it.
+// - `mir:SYMBOL` reads `program`: one function's MIR (`mir(instance)`),
+//   written as the build cache keys it, with the functions it names by
+//   symbol and its constants by contents, so that it is the same text
+//   whatever was edited elsewhere.
+// - `code:SYMBOL` reads `mir:SYMBOL`, `skeleton` and `target`: the
+//   function's LLVM IR (`object(instance)`), written again only when
+//   one of those changed. A body edit lowers the unit again and writes
+//   code again for the functions whose MIR it changed, and no other.
 
-import driver.{BuildUnit, SourceFile, loadUnit, layoutOf, unitLayout}
-import hir.{collectProject}
 import check
 import check.unitWarnings
+import codegen.{emitPart, SplitPart, DotFeatures, cacheKey}
+import driver.{BuildUnit, SourceFile, loadUnit, layoutOf, unitLayout}
+import hir.{collectProject}
+import lower.{checkUnitProgram}
+import mir.{Program, writeMir, keyFunctionNames, functionKeyText, programSkeleton, textOfHex}
+import os
 import syntax.{parse, parseSnippet, Tree}
 
 pub class Session(pub std: String, pub prelude: Tree) {
@@ -44,6 +63,14 @@ pub class Session(pub std: String, pub prelude: Tree) {
     var warningText: String = ""
     let checker: check.Session = check.Session()
     var defined: Bool = false
+    // The unit's MIR, when it was lowered, with what the build cache
+    // names its functions and constants by.
+    var lowered: Program? = null
+    var functionNames: List<String> = []
+    var constantNames: List<String> = []
+    var bySymbol: Map<String, Int> = [:]
+    var symbolList: List<String> = []
+    var problemCount: Int = 0
 
     // The trees of the unit's files in order, the prelude last, read
     // through `parse:PATH`.
@@ -107,6 +134,85 @@ pub class Session(pub std: String, pub prelude: Tree) {
             warningText = unitWarnings(files, layoutOf(current))
             warningText
         }
+        engine.define("program") { key ->
+            engine.get("layout")
+            let files = parsedFiles()
+            let current = unit ?? fail("no unit is loaded")
+            var displays: List<String> = []
+            for f in current.files {
+                displays.add(if f.display != "" then f.display else f.path)
+            }
+            let checked = checkUnitProgram(files, layoutOf(current), displays, current.name)
+            let p = checked.program
+            lowered = p
+            problemCount = checked.errors.count
+            bySymbol = [:]
+            symbolList = []
+            functionNames = []
+            constantNames = []
+            if p == null {
+                "errors $problemCount"
+            } else {
+                functionNames = keyFunctionNames(p)
+                var i = 0
+                while i < p.functions.count {
+                    let symbol = textOfHex(p.functions[i].symbol)
+                    bySymbol[symbol] = i
+                    symbolList.add(symbol)
+                    i += 1
+                }
+                for d in p.data {
+                    constantNames.add(cacheKey([d]).__slice(0, 32))
+                }
+                cacheKey([writeMir(p)])
+            }
+        }
+        engine.define("skeleton") { key ->
+            engine.get("program")
+            let p = lowered
+            if p == null then "" else cacheKey([programSkeleton(p, functionNames)])
+        }
+        engine.define("mir") { key ->
+            engine.get("program")
+            let p = lowered
+            let at = bySymbol[key.__slice(4, key.byteCount)]
+            if p == null or at == null then "" else functionKeyText(
+                p,
+                p.functions[at],
+                functionNames,
+            )
+        }
+        engine.define("code") { key ->
+            let symbol = key.__slice(5, key.byteCount)
+            let text = engine.get("mir:$symbol")
+            engine.get("skeleton")
+            let triple = engine.get("target")
+            let p = lowered
+            let at = bySymbol[symbol]
+            if p == null or at == null or text == "" {
+                ""
+            } else {
+                var only: List<Bool> = []
+                var i = 0
+                while i < p.functions.count {
+                    only.add(i == at)
+                    i += 1
+                }
+                // A part that is not the first holds no shared data and
+                // no entry point: the function alone.
+                match emitPart(
+                    p,
+                    triple,
+                    DotFeatures(false, false, false),
+                    SplitPart(1, only, false),
+                    quick = true,
+                    dataNames = constantNames,
+                ) {
+                    Ok(ir) -> ir
+                    Err(e) -> "error: $e"
+                }
+            }
+        }
         engine.define("diagnostics") { key ->
             let path = key.__slice(12, key.byteCount)
             var file = -1
@@ -161,6 +267,9 @@ pub class Session(pub std: String, pub prelude: Tree) {
         }
         paths = order
         unit = next
+        if not engine.has("target") {
+            engine.set("target", os.target())
+        }
         engine.set("layout", "${unitLayout(next)}${order.join("\n")}")
     }
 
@@ -169,6 +278,55 @@ pub class Session(pub std: String, pub prelude: Tree) {
     pub fun load(path: String): Result<Unit, String> {
         use(loadUnit(path, std, true)?)
         return Ok(Unit)
+    }
+
+    // Load the unit of the project at `path` as `dovyc build` compiles
+    // it, without its dev-dependencies and tests: what `program`, `mir`
+    // and `code` are asked of.
+    pub fun loadBuild(path: String): Result<Unit, String> {
+        use(loadUnit(path, std, false)?)
+        return Ok(Unit)
+    }
+
+    // Generate code for `triple` from now on.
+    pub fun target(triple: String) {
+        engine.set("target", triple)
+    }
+
+    // The unit's MIR, lowered again only when a file or the layout
+    // changed, or null when the unit has errors (`problems` says how many).
+    pub fun program(): Program? {
+        define()
+        engine.get("program")
+        return lowered
+    }
+
+    // How many errors kept the unit from being lowered.
+    pub fun problems(): Int {
+        define()
+        engine.get("program")
+        return problemCount
+    }
+
+    // The symbols of the unit's functions, in the MIR's order.
+    pub fun symbols(): List<String> {
+        define()
+        engine.get("program")
+        return symbolList
+    }
+
+    // The MIR of the function `symbol`, as the build cache keys it, or ""
+    // when the unit has no such function or was not lowered.
+    pub fun mir(symbol: String): String {
+        define()
+        return engine.get("mir:$symbol")
+    }
+
+    // The LLVM IR of the function `symbol` for the target, written again
+    // only when its MIR, the program's skeleton or the target changed.
+    pub fun code(symbol: String): String {
+        define()
+        return engine.get("code:$symbol")
     }
 
     // A file's new text, as an editor sends it; the unit keeps its shape.
