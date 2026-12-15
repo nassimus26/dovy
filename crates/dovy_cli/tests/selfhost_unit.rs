@@ -1234,6 +1234,117 @@ fn dovyc_runs_creates_and_describes_projects_as_dovy_does() {
     assert_eq!(rust, dovy);
 }
 
+/// `add`, `remove`, `outdated`, `vendor` and `cache clean` leave the
+/// same manifest, lock file and `vendor/` and say the same in both
+/// compilers.
+#[test]
+fn dovyc_edits_the_dependencies_as_dovy_does() {
+    if cfg!(windows) || Command::new("git").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    let url = |name: &str| format!("file://{}", base.join(name).display());
+    tagged_repo(
+        &base.join("lib"),
+        "lib",
+        "",
+        &[("0.2.0", "v0.2.0"), ("0.3.1", "v0.3.1"), ("1.0.0-rc.1", "v1.0.0-rc.1")],
+    );
+    tagged_repo(&base.join("tip"), "tip", "", &[("1.0.0", "v1.0.0")]);
+    // The manifest both start from: comments and blank lines that an
+    // edit must leave where they are.
+    let manifest = "# The application.\n[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n# What it needs.\n[dependencies]\n# Beside it.\nnear = { path = \"../near\" } # local\n\n[features]\nfast = []\n\n# The end.\n";
+    for who in ["rust", "dovy"] {
+        let side = base.join(who);
+        write(&side.join("app"), "dovy.toml", manifest);
+        write(&side.join("app"), "src/main.dovy", "fun main() {\n    print(\"x\")\n}\n");
+        write(&side.join("near"), "dovy.toml", "[package]\nname = \"near\"\nversion = \"0.1.0\"\n");
+        write(&side.join("near"), "src/near.dovy", "pub fun near(): Int = 1\n");
+    }
+    // One command by both: its status and what it said, then the files
+    // it left, each side's own directory written `SIDE`.
+    let step = |args: &[&str]| -> (Option<i32>, String, String) {
+        let mut results = Vec::new();
+        for who in ["rust", "dovy"] {
+            let side = base.join(who);
+            let app = side.join("app");
+            let mut cmd = if who == "rust" {
+                Command::new(env!("CARGO_BIN_EXE_dovy"))
+            } else {
+                let mut c = Command::new(&exe);
+                c.env("DOVY_STD", root().join("std")).env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"));
+                c
+            };
+            let run = cmd
+                .args(args)
+                .current_dir(&app)
+                .env("PWD", &app)
+                .env("DOVY_HOME", side.join("home"))
+                .env("NO_COLOR", "1")
+                .output()
+                .expect("runs");
+            let here = side.to_string_lossy().to_string();
+            let said = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr))
+                .replace(&here, "SIDE");
+            let mut left = format!(
+                "{}\n--- lock\n{}",
+                std::fs::read_to_string(app.join("dovy.toml")).unwrap_or_default(),
+                std::fs::read_to_string(app.join("dovy.lock")).unwrap_or_default()
+            );
+            if app.join("vendor").is_dir() {
+                for (path, text) in tree_of(&app.join("vendor")) {
+                    left.push_str(&format!("--- vendor/{path}\n{text}"));
+                }
+            }
+            results.push((run.status.code(), said, left.replace(&here, "SIDE")));
+        }
+        assert_eq!(results[0], results[1], "{args:?}: `dovy` (left) and `dovyc` (right) differ");
+        results.pop().unwrap()
+    };
+    let lib = url("lib");
+    let tip = url("tip");
+    // The newest version that is not a pre-release, written as its line.
+    let added = step(&["add", &lib]);
+    assert_eq!((added.0, added.1.as_str()), (Some(0), "Added lib 0.3.1\n"), "{added:?}");
+    assert!(
+        added.2.contains(&format!("near = {{ path = \"../near\" }} # local\nlib = \"{lib}@0.3\"\n\n[features]")),
+        "{added:?}"
+    );
+    assert_eq!(step(&["add", &lib]).0, Some(1));
+    // A requirement, a name, a branch, features, tests only.
+    assert_eq!(step(&["remove", "lib"]).1, "Removed lib\n");
+    let old = step(&["add", &format!("{lib}@0.2"), "--name", "old", "--features", "a,b"]);
+    assert!(old.1 == "Added old 0.2.0\n" && old.2.contains("features = [\"a\", \"b\"] }"), "{old:?}");
+    let dev = step(&["add", &tip, "--branch", "main", "--dev"]);
+    assert!(dev.0 == Some(0) && dev.2.contains("\n[dev-dependencies]\ntip = { git = "), "{dev:?}");
+    assert_eq!(step(&["add", &format!("{tip}@1"), "--tag", "v1.0.0", "--name", "twice"]).0, Some(1));
+    assert_eq!(step(&["add", &format!("{lib}@7"), "--name", "none"]).0, Some(1));
+    assert_eq!(step(&["add", "--path", "../nowhere"]).0, Some(1));
+    assert_eq!(step(&["add", "--path", "../near", "--name", "Near"]).0, Some(1));
+    assert_eq!(step(&["add", "--path", "../near", "--name", "again"]).0, Some(0));
+    // What could move, the sources in the project, and the cache.
+    let outdated = step(&["outdated"]);
+    assert!(outdated.1.contains("old              0.2.0      0.2.0      0.3.1"), "{outdated:?}");
+    let vendored = step(&["vendor"]);
+    assert!(
+        vendored.1.contains("Vendored 2 packages into vendor/")
+            && vendored.2.contains("--- vendor/old-0.2.0/.dovy-checksum"),
+        "{vendored:?}"
+    );
+    assert!(step(&["cache", "clean"]).1.starts_with("Emptied SIDE"));
+    assert!(!base.join("dovy/home/cache").exists());
+    // Vendored sources build without the cache or the network.
+    assert_eq!(step(&["--offline", "tree"]).0, Some(0), "offline");
+    assert_eq!(step(&["remove", "near"]).1, "Removed near\n");
+    assert_eq!(step(&["remove", "again"]).0, Some(0));
+    assert_eq!(step(&["remove", "tip"]).0, Some(0));
+    assert_eq!(step(&["remove", "nothing"]).0, Some(1));
+    let last = step(&["remove", "old"]);
+    assert!(last.2.starts_with("# The application.\n[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n# What it needs.\n[dependencies]\n\n[features]\nfast = []\n\n[dev-dependencies]\n\n# The end.\n"), "{last:?}");
+}
+
 /// The files under `dir` with their texts, sorted.
 fn tree_of(dir: &Path) -> Vec<(String, String)> {
     fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, String)>) {

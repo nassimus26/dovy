@@ -1,0 +1,144 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc add`, `remove`, `outdated`, `vendor` and `cache clean`, as the
+// commands of `dovy` (chapter 12.4): the work is in driver/deps.dovy.
+
+import driver.{addDependency, cacheClean, outdatedReport, removeDependency, vendorProject, AddRequest}
+import fs
+
+const ADD_USAGE = "usage: dovyc add [NAME[@REQ] | REPOSITORY[@REQ] | --path DIR] [--name KEY] [--branch B | --rev R | --tag T] [--dir D] [--registry R] [--dev] [--features A,B] [--offline]"
+
+// Say what a command did on standard error, or why it failed: the exit
+// status.
+fun said(result: Result<String, String>): Int {
+    match result {
+        Ok(text) -> {
+            printError(text)
+            return 0
+        }
+        Err(e)   -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+}
+
+fun misused(why: String, usage: String): Int {
+    printError("error: $why")
+    printError(usage)
+    return 2
+}
+
+// `dovyc add ...`: the exit status.
+internal fun addCommand(args: List<String>): Int {
+    let a = AddRequest()
+    var offline = false
+    var i = 1
+    while i < args.count {
+        var name = args[i]
+        var value: String? = null
+        if name.startsWith("--") and name.contains("=") {
+            let cut = name.__find("=", 0)
+            value = name.__slice(cut + 1, name.byteCount)
+            name = name.__slice(0, cut)
+        }
+        if name == "--dev" {
+            a.dev = true
+        } else if name == "--offline" {
+            offline = true
+        } else if ["--name", "--branch", "--rev", "--tag", "--dir", "--registry", "--path", "--features"].contains(name) {
+            if value == null {
+                i += 1
+                if i >= args.count {
+                    return misused("`$name` needs a value", ADD_USAGE)
+                }
+                value = args[i]
+            }
+            let v = value ?? ""
+            if name == "--name" {
+                a.name = v
+            } else if name == "--branch" {
+                a.branch = v
+            } else if name == "--rev" {
+                a.rev = v
+            } else if name == "--tag" {
+                a.tag = v
+            } else if name == "--dir" {
+                a.dir = v
+            } else if name == "--registry" {
+                a.registry = v
+            } else if name == "--path" {
+                a.path = v
+            } else {
+                for f in v.split(",") {
+                    a.features.add(f)
+                }
+            }
+        } else if name.startsWith("-") {
+            return misused("unknown option `$name`", ADD_USAGE)
+        } else if a.repo == null {
+            a.repo = name
+        } else {
+            return misused("one package at a time", ADD_USAGE)
+        }
+        i += 1
+    }
+    let picks = (if a.branch != null then 1 else 0) + (if a.rev != null then 1 else 0) + (if a.tag != null then 1 else 0)
+    if picks > 1 {
+        return misused("give one of --branch, --rev and --tag", ADD_USAGE)
+    }
+    if a.registry != null and (picks > 0 or a.dir != null or a.path != null) {
+        return misused("--registry names where a package of a registry comes from; it goes with no --branch, --rev, --tag, --dir or --path", ADD_USAGE)
+    }
+    if a.path != null and (a.repo != null or picks > 0 or a.dir != null) {
+        return misused("--path names a local package; it goes with no repository, --branch, --rev, --tag or --dir", ADD_USAGE)
+    }
+    return said(addDependency(".", a, offline))
+}
+
+// `dovyc remove NAME`, `dovyc outdated`, `dovyc vendor` and `dovyc cache
+// clean`: the exit status.
+internal fun dependencyCommand(args: List<String>): Int {
+    let what = args[0]
+    var offline = false
+    var names: List<String> = []
+    for a in args.drop(1) {
+        if a == "--offline" {
+            offline = true
+        } else if a.startsWith("-") {
+            printError("error: unknown option `$a`")
+            return 2
+        } else {
+            names.add(a)
+        }
+    }
+    if what == "remove" {
+        if names.count != 1 {
+            return misused("name the dependency to remove", "usage: dovyc remove NAME [--offline]")
+        }
+        return said(removeDependency(".", names[0], offline))
+    }
+    if what == "cache" {
+        if names.count != 1 or names[0] != "clean" {
+            return misused("`dovyc cache` has one action", "usage: dovyc cache clean")
+        }
+        return said(cacheClean())
+    }
+    if names.count != 0 {
+        return misused("`dovyc $what` takes no path; run it in the project", "usage: dovyc $what")
+    }
+    if what == "vendor" {
+        return said(vendorProject(".", offline))
+    }
+    match outdatedReport(".") {
+        Ok(text) -> {
+            let _ = fs.stdout().write(text)
+            return 0
+        }
+        Err(e)   -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+}

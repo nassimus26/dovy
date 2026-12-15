@@ -318,3 +318,20 @@ test "the runners of targets are read as manifest.rs reads them" {
         }
     }
 }
+
+test "an edit of dovy.toml keeps the lines around it" {
+    let text = "[package]\nname = \"app\"\n\n# needs\n[dependencies]\n# first\na = \"1\" # one\nb = { path = \"../b\", features = [\n  \"x\",\n] }\n\n[features]\nfast = []\n\n# end"
+    assert(manifestHas(text, "dependencies", "b") == Ok(true))
+    assert(manifestHas(text, "dev-dependencies", "b") == Ok(false))
+    let added = manifestWith(text, "dependencies", "c", tomlString("2")).ok() ?? ""
+    assert(added.contains("] }\nc = \"2\"\n\n[features]"))
+    let dev = manifestWith(text, "dev-dependencies", "c", "\"2\"").ok() ?? ""
+    assert(dev.endsWith("fast = []\n\n[dev-dependencies]\nc = \"2\"\n\n# end"))
+    let without = manifestWithout(text, ["dependencies", "dev-dependencies"], "b").ok() ?? ""
+    assert(without == "[package]\nname = \"app\"\n\n# needs\n[dependencies]\n# first\na = \"1\" # one\n\n[features]\nfast = []\n\n# end")
+    let first = manifestWithout(text, ["dependencies"], "a").ok() ?? ""
+    assert((first ?? "").contains("[dependencies]\nb = {"))
+    assert(manifestWithout(text, ["dependencies"], "z") == Ok(null))
+    assert(tomlString("a\\b") == "'a\\b'")
+    assert(tomlString("it's \"x\"") == "\"it's \\\"x\\\"\"")
+}

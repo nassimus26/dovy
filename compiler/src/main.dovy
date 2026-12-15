@@ -225,6 +225,12 @@ fun main(given: List<String>): Int {
     if args.count >= 1 and (args[0] == "tree" or args[0] == "why" or args[0] == "targets") {
         return graphCommand(args)
     }
+    if args.count >= 1 and args[0] == "add" {
+        return addCommand(args)
+    }
+    if args.count >= 1 and (args[0] == "remove" or args[0] == "outdated" or args[0] == "vendor" or args[0] == "cache") {
+        return dependencyCommand(args)
+    }
     if args.count >= 1 and args[0] == "new" {
         return newCommand(args)
     }
@@ -567,6 +573,9 @@ fun main(given: List<String>): Int {
     print("       dovyc tree [--json] [--offline]")
     print("       dovyc why NAME [--offline]")
     print("       dovyc targets")
+    print("       dovyc add [NAME[@REQ] | REPOSITORY[@REQ] | --path DIR] [--dev] ...")
+    print("       dovyc remove NAME")
+    print("       dovyc outdated | vendor | cache clean")
     print("       dovyc update [NAME...] [--offline]")
     print("       dovyc fetch [--target T]... [--offline]")
     print("       dovyc fmt [--check] [PATH...]")
