@@ -362,6 +362,24 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
         return Ok(ShardedTensor(mesh, to, [shape[0], right.shape[1]], 0, rows.sizes, wide))
     }
 
+    /// Each device's shard times `right`'s shard on the same device, with
+    /// no communication: for this tensor sharded by columns and `right` by
+    /// rows the same way, each device holds a partial product, and their
+    /// sum (`allReduce`, or `reduceScatter`) is the whole product. The
+    /// second half of a tensor-parallel layer.
+    pub fun matmulLocal(right: ShardedTensor): Result<PerDevice, MeshError> {
+        if right.mesh.id != mesh.id or shape.count != 2 or right.shape.count != 2 or axis != 1 or right.axis != 0 or sizes != right.sizes or shape[1] != right.shape[0] or wide != right.wide {
+            return Err(MeshError(MeshErrorKind.Shape, "matmulLocal of $shape on axis $axis by ${right.shape} on axis ${right.axis}"))
+        }
+        let to = mesh.fresh("partial")
+        var args: List<List<Bytes>> = []
+        for i in 0..<mesh.count {
+            args.add([encodeArg("matmulAt"), encodeArg(slot(key, i)), encodeArg(slot(right.key, i)), encodeArg(slot(to, i))])
+        }
+        meshAll(mesh, args)?
+        return Ok(PerDevice(mesh, to, wide))
+    }
+
     // An element-wise operation with `other`, of the same shape: when it
     // is sharded along another axis, it is resharded to this one first.
     internal fun binary(op: String, other: ShardedTensor): Result<ShardedTensor, MeshError> {
@@ -459,6 +477,25 @@ pub class PerDevice(internal mesh: Mesh, internal key: String, pub wide: Bool = 
         }
         meshAll(mesh, args)?
         return Ok(PerDevice(mesh, to, wide))
+    }
+
+    /// This tensor, the same on every device, times `right` sharded by
+    /// columns: each device multiplies by its column shard, with no
+    /// communication, and the product is sharded by columns the same way.
+    /// The first half of a tensor-parallel layer.
+    pub fun matmulSharded(right: ShardedTensor): Result<ShardedTensor, MeshError> {
+        let first = meshAll(mesh, [[encodeArg("shape"), encodeArg(slot(key, 0))]])?
+        let shape = decodeMesh<List<Int>>(first[0])?
+        if right.mesh.id != mesh.id or shape.count != 2 or right.shape.count != 2 or right.axis != 1 or shape[1] != right.shape[0] or wide != right.wide {
+            return Err(MeshError(MeshErrorKind.Shape, "matmul of $shape by ${right.shape} on axis ${right.axis}"))
+        }
+        let to = mesh.fresh("matmul")
+        var args: List<List<Bytes>> = []
+        for i in 0..<mesh.count {
+            args.add([encodeArg("matmulAt"), encodeArg(slot(key, i)), encodeArg(slot(right.key, i)), encodeArg(slot(to, i))])
+        }
+        meshAll(mesh, args)?
+        return Ok(ShardedTensor(mesh, to, [shape[0], right.shape[1]], 1, right.sizes, wide))
     }
 
     /// Each device's tensor plus `other`'s on the same device, there.

@@ -38,6 +38,7 @@ fun main() {
     collectives(mesh)
     communication(mesh)
     wide(mesh)
+    tensorParallel(mesh)
     mesh.close()
     sim.close()
 }
@@ -171,6 +172,28 @@ fun wide(mesh: Mesh) {
     }
     match s.gather() {
         Ok(_) -> print("gathered?")
+        Err(e) -> print(e.kind == MeshErrorKind.Shape)
+    }
+}
+
+// A tensor-parallel layer, `relu(x @ w1) @ w2`: `w1` sharded by columns
+// and `w2` by rows, so the only communication is one `allReduce`.
+fun tensorParallel(mesh: Mesh) {
+    let x = tensor(counting(16), [4, 4])
+    let w1 = tensor(counting(48), [4, 12])
+    let w2 = tensor(counting(36), [12, 3])
+    let xs = mesh.replicate(x).ok() ?? fail("x")
+    let w1s = w1.shard(mesh, axis = 1).ok() ?? fail("w1")
+    let w2s = w2.shard(mesh, axis = 0).ok() ?? fail("w2")
+    let hidden = (xs.matmulSharded(w1s).ok() ?? fail("matmul")).relu().ok() ?? fail("relu")
+    print(hidden.axis)
+    print(hidden.sizes)
+    let partial = hidden.matmulLocal(w2s).ok() ?? fail("matmulLocal")
+    let out = partial.allReduce().ok() ?? fail("allReduce")
+    let expected = x.matmul(w1).relu().matmul(w2)
+    print((out.tensors().ok() ?? fail("tensors")).all { it.toList() == expected.toList() })
+    match hidden.matmulLocal(w1s) {
+        Ok(_) -> print("multiplied?")
         Err(e) -> print(e.kind == MeshErrorKind.Shape)
     }
 }
