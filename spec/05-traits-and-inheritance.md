@@ -45,7 +45,8 @@ A trait may contain:
 | Default property | `get label = name.upper()` | May replace it |
 | Required static function | `static fun parse(s: String): Self?` | Must provide it |
 | Fields | In the trait's header | Inherits them; see below |
-| Constants and nested types | `const`, nested declarations | |
+| Constants | `static const MAX: Int = 12`, `static lazy let` | Shares the trait's one value |
+| Nested types | nested declarations | |
 
 Rules:
 
@@ -57,7 +58,8 @@ Rules:
 - A trait may have type parameters: `trait Repository<T, Id>`.
 - A member that must not be replaced is written as an extension function on the types that implement the trait, `fun T.id<T: Shape>() = name.lower()`, which is dispatched statically ([3.8](03-bindings-and-functions.md#38-extension-functions)).
 - A static function of a trait is called on a type: on the implementing type, `Celsius.parse(s)`; on a type parameter bound by the trait, `T.parse(s)`, which a generic function calls once per type it is expanded for; and on `Self` in the trait's own default members, `Self.parse(s)`, or by its bare name. It has no `self`, so it is never `mut`, and a value of the trait does not reach it: `x.parse(s)` on a `T` is refused, and a trait with a static function cannot be used with `any`. A static function with a body is a default, which an implementing type may replace with `override static fun`.
-- Status: implemented: required members, defaults, properties, `mut fun`s, traits extending traits, type parameters, and static functions (`run/trait_static_functions.dovy`, `errors/trait_static_functions.dovy`). Not yet: static properties and constants in a trait, nested types in a trait, traits with fields (5.3).
+- A trait's `static const` and `static lazy let` are values of the trait itself, the same whatever implements it, so their type cannot name the trait's type parameters or `Self`. As in a type (4.5), the trait's own members name them by their short name and code elsewhere through the trait, `Shape.MAX_SIDES`; one without `pub` or `internal` is private to the trait. A trait extending it reads its visible ones by their short name too. An implementing type does not inherit them: `Square.MAX_SIDES` is not a member. They are computed once and never assigned, and there is no `static var` or `static let`.
+- Status: implemented: required members, defaults, properties, `mut fun`s, traits extending traits, type parameters, static functions (`run/trait_static_functions.dovy`, `errors/trait_static_functions.dovy`), and constants (`run/trait_constants.dovy`, `errors/trait_constants.dovy`). Not yet: static properties (`static get`) in a trait, nested types in a trait, traits with fields (5.3).
 
 ## 5.3 Traits with state
 

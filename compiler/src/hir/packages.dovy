@@ -84,6 +84,9 @@ pub class Layout {
     pub var embeds: Map<String, String> = [:]
 }
 
+// A Python module a file imports: its name, and the `python` package.
+internal value PyModule(target: String, pkg: Int)
+
 internal class Packages {
     // Dotted names; the root package is "".
     internal var names: List<String> = []
@@ -104,6 +107,9 @@ internal class Packages {
     var indexed = 0
     // The files that import a Python module.
     internal var pythonFiles: List<Int> = []
+    // `import py "module" as name` (chapter 15.3), by `file:name`: the
+    // module, and the `python` package that imports it when used.
+    internal var pythonModules: Map<String, PyModule> = [:]
     // The packages whose use of `dyn` was warned about.
     internal var dynWarned: List<Int> = []
     internal var foreignShown: List<String> = []
@@ -613,9 +619,12 @@ extend Collector {
             problem(file, tree, lit, "`$target` does not give a name to import it as", "name it: `import py \"...\" as name`")
             return
         }
-        if pkgs.findFrom(file, "python") < 0 {
+        let python = pkgs.findFrom(file, "python")
+        if python < 0 {
             problem(file, tree, decl, "Python modules are imported through the standard library's `python` package, which is not available", "`import py` is compiled by the `dovy` command, which adds the package")
+            return
         }
+        pkgs.pythonModules["$file:$bind"] = PyModule(target, python)
     }
 
     // Why a package of C bindings does not bind `name`, which its header

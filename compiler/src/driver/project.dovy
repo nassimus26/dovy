@@ -68,6 +68,8 @@ pub class BuildUnit(pub name: String) {
     // `[python] version` pins (chapter 12.11).
     pub var pythonEnv: String? = null
     pub var pythonHome: Pinned? = null
+    // A Python extension module's C code (chapter 15.3).
+    pub var pythonC: String = ""
 }
 
 // A package name from a file or directory name: `hello-world` is

@@ -214,7 +214,9 @@ with zipfile.ZipFile(os.path.join(root, "greet", "greet-1.0-py3-none-any.whl"), 
     z.writestr("greet-1.0.dist-info/RECORD", "\n".join(rec) + "\n")
 "#;
 
-const PROGRAM: &str = "import python\n\nfun main(): Result<Unit> {\n    let greet = python.module(\"greet\")?\n    let hello = greet.attr(\"hello\")?\n    print(python.fromPython(hello.call(\"dovy\")?))\n    return Ok(())\n}\n";
+/// The module reached both ways: through the `python` package, and
+/// imported untyped with `import py`, as `dyn` (chapter 15.3).
+const PROGRAM: &str = "import py \"greet\"\nimport python\n\nfun main(): Result<Unit> {\n    let module = python.module(\"greet\")?\n    let hello = module.attr(\"hello\")?\n    print(python.fromPython(hello.call(\"dovy\")?))\n    print(greet.hello(\"again\"))\n    return Ok(())\n}\n";
 
 #[test]
 fn python_dependencies_make_the_same_environment() {
@@ -260,8 +262,9 @@ fn python_dependencies_make_the_same_environment() {
         Command::new(env!("CARGO_BIN_EXE_dovy")).arg("build").arg("hello.dovy").current_dir(&runtime).output().unwrap();
     assert!(built.status.success(), "{}", text(&built));
     for release in [false, true] {
+        // `-o` into a directory that is not there: dovyc makes it, as `dovy build` does.
         let out = dir.join(if release { "release/app" } else { "dev/app" });
-        std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+        assert!(!out.parent().unwrap().exists());
         let mut build = Command::new(&exe);
         build.arg("build").arg(".").arg("-o").arg(&out).current_dir(&project).env("DOVY_HOME", &home);
         build.arg("--std").arg(root().join("std")).arg("--prelude").arg(root().join("crates/dovy_hir/src"));
@@ -278,7 +281,7 @@ fn python_dependencies_make_the_same_environment() {
         }
         let ran = Command::new(&out).output().unwrap();
         assert!(ran.status.success(), "{}", text(&ran));
-        assert_eq!(String::from_utf8_lossy(&ran.stdout), "hello dovy\n");
+        assert_eq!(String::from_utf8_lossy(&ran.stdout), "hello dovy\nhello again\n");
     }
     // The same failures: a package the index does not have, a target that
     // does not exist, and bad entries.
@@ -397,5 +400,135 @@ fn a_pinned_interpreter_is_fetched_and_locked_the_same() {
         let failed = compare(&exe, &project, &home, env, &scratch, &clean);
         assert!(!failed.ok, "{python}");
         eprintln!("{}", failed.message);
+    }
+}
+
+/// A Python extension module (`[lib] type = "python"`, chapter 15.3):
+/// `dovyc build` writes the same C code as `dovy build` and links a module
+/// that Python imports and that answers as the one `dovy build` makes, in
+/// dev and release builds; `-o` names a directory that is made.
+#[test]
+fn a_python_extension_module_builds_the_same() {
+    if !python() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let exe = dovyc(&dir);
+    let project = dir.join("fasttext");
+    write(&project.join("dovy.toml"), "[package]\nname = \"fasttext\"\n\n[lib]\ntype = \"python\"\n");
+    write(
+        &project.join("src/lib.dovy"),
+        r#"@Export
+pub fun tokenize(text: String): List<String> = text.split(" ")
+
+@Export
+pub fun add(a: Int, b: Int): Int = a + b
+
+@Export
+pub value Span(start: Int, end: Int)
+
+@Export
+pub fun widen(s: Span, by: Int): Span = Span(s.start - by, s.end + by)
+
+@Export("first")
+pub fun firstOf(items: List<Int>): Int = items[0]
+
+@Export
+pub fun halve(x: f64): Result<f64> {
+    if x < 0.0 {
+        return Err(Invalid("negative"))
+    }
+    return Ok(x / 2.0)
+}
+
+value Invalid(pub message: String) : Error
+
+@Export
+pub fun greet(name: String, greeting: String = "Hello", times: Int = 1, end: String? = "!"): String {
+    var s = ""
+    for i in 0..<times {
+        s = s + "$greeting, $name${end ?? ""} "
+    }
+    return s.trim()
+}
+"#,
+    );
+    let script = r#"
+import fasttext as f
+print(f.tokenize("a b c"))
+print(f.add(2, b=3))
+s = f.Span(1, 4)
+print(f.widen(s, 2), f.widen(s, 2) == f.Span(-1, 6), hash(s) == hash(f.Span(1, 4)), repr(s))
+print(f.first([7, 8]), f.halve(3))
+print(f.greet("Ada"), "|", f.greet("Ada", "Hi"), "|", f.greet("Ada", times=2), "|", f.greet(name="Bo", end=None))
+for call in [lambda: f.halve(-1.0), lambda: f.add("x", 1), lambda: f.add(1), lambda: f.first([]), lambda: f.greet()]:
+    try:
+        call()
+    except Exception as e:
+        print(type(e).__name__, str(e).splitlines()[0])
+try:
+    s.start = 2
+except AttributeError:
+    print("immutable")
+"#;
+    let runtime = dir.join("runtime");
+    write(&runtime.join("hello.dovy"), "fun main() {\n    print(\"hello\")\n}\n");
+    let built =
+        Command::new(env!("CARGO_BIN_EXE_dovy")).arg("build").arg("hello.dovy").current_dir(&runtime).output().unwrap();
+    assert!(built.status.success(), "{}", text(&built));
+    // A run killed by a signal is run again: the runtime's fiber workers
+    // sometimes crash in `park_locked` inside an extension module, built
+    // by either compiler (a runtime bug, not the compilers' difference).
+    let imported = |at: &Path| {
+        let mut tries = 0;
+        loop {
+            let run = Command::new(interpreter()).args(["-c", script]).env("PYTHONPATH", at).output().unwrap();
+            tries += 1;
+            if run.status.code().is_none() && tries < 5 {
+                continue;
+            }
+            assert!(run.status.success(), "python with {}: {:?}\n{}", at.display(), run.status, text(&run));
+            return String::from_utf8_lossy(&run.stdout).into_owned();
+        }
+    };
+    for release in [false, true] {
+        let mut rust = Command::new(env!("CARGO_BIN_EXE_dovy"));
+        rust.arg("build").current_dir(&project).env("NO_COLOR", "1");
+        let mut mine = Command::new(&exe);
+        // A directory that is not there yet.
+        let out = dir.join(if release { "module/release" } else { "module/dev" });
+        mine.arg("build").arg(".").arg("-o").arg(&out).current_dir(&project).env("NO_COLOR", "1");
+        mine.arg("--std").arg(root().join("std")).arg("--prelude").arg(root().join("crates/dovy_hir/src"));
+        mine.arg("--runtime").arg(runtime.join(".dovy-build"));
+        if release {
+            rust.arg("--release");
+            mine.arg("--release");
+        }
+        let r = rust.output().unwrap();
+        assert!(r.status.success(), "{}", text(&r));
+        let m = mine.output().unwrap();
+        assert!(m.status.success(), "{}", text(&m));
+        let theirs = project.join(if release { "target/release" } else { "target/dev" });
+        let c = "fasttext-python.c";
+        assert_eq!(
+            std::fs::read_to_string(theirs.join(c)).unwrap(),
+            std::fs::read_to_string(out.join(c)).unwrap(),
+            "the C code differs"
+        );
+        let modules = |d: &Path| -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(d)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with("fasttext.") && !n.ends_with(".exports") && !n.ends_with(".o"))
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(modules(&theirs), modules(&out));
+        let want = imported(&theirs);
+        assert!(want.contains("Span(start=-1, end=6) True True"), "{want}");
+        assert_eq!(want, imported(&out));
     }
 }
