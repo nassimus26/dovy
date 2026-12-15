@@ -5594,6 +5594,17 @@ pub annotation Consumes on Function
 /// over the whole call graph, the error naming the path (chapter 11.6).
 pub annotation NoSuspend on Function
 
+/// A function that never allocates on Dovy's heap, through any call it
+/// may make: proved on the lowered program, the error naming the path
+/// (chapter 11.6).
+pub annotation NoAlloc on Function
+
+/// A function that never fails, through any call it may make: no `fail`,
+/// no check that can fail (overflow, division by zero, an index not
+/// proven in range, a lossy conversion, `require`, `assert`), proved on
+/// the lowered program (chapter 11.6).
+pub annotation NoFail on Function
+
 // `dyn` (chapter 2.15): a value of any type, with its fields and elements
 // reached by name at run time. Every type implements `Anything`, so any
 // value can be held; `is` and `as` test the value held.

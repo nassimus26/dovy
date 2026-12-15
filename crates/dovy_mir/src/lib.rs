@@ -14,6 +14,7 @@
 //! place is a local, or memory reached through a pointer held in a local,
 //! plus a byte offset.
 
+pub mod effects;
 pub mod lower;
 pub mod opt;
 pub mod reach;
@@ -581,6 +582,10 @@ pub struct Function {
     /// `@Hot`: what the optimizer leaves in its loops is a `perf-hot-loop`
     /// warning (chapter 27.4).
     pub hot: bool,
+    /// `@NoAlloc` and `@NoFail` (chapter 11.6): proved by
+    /// [`effects::check`] once the program is lowered.
+    pub no_alloc: bool,
+    pub no_fail: bool,
     /// Pointer temporaries that address one class field, with whether the
     /// field is `let`: such a field is written only while its instance is
     /// built, so no write to a `var` field reaches it. The release backend
