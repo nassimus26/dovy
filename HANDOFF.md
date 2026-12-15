@@ -489,7 +489,18 @@ that compares their dumps.
    `collections.Pool` with generational `Handle` (`run/collections_pool`);
    `@NoSuspend` in both checkers and `dovy check --effects NAME`
    (`errors/no_suspend`); `@MustConsume`/`@Consumes` in both checkers
-   (10.14, `errors/must_consume`); `editDistance` of ASCII strings above 64 bytes
+   (10.14, `errors/must_consume`); error return traces (9.4, both compilers,
+   runtime `dovy_rt_err_start`/`_pass`/`_trace`, interpreter,
+   `run/error_traces`, `main_args.stderr` and `script.stderr` now show them;
+   `dovy test` prints them under a failing test's error);
+   `errors/reflection_construct` fixed (de721e9d left `construct` out of
+   the reflection calls); `@Soa` value types in both compilers (4.8,
+   `PSoa` companion, `run/soa`, `errors/soa`); the whole-build fingerprint
+   (21.3, `crates/dovy_cli/src/fingerprint.rs`: an unchanged `dovy build`
+   or `dovy run` is skipped; `DOVY_FINGERPRINT=0` turns it off, as
+   `tests/cache.rs` does for the object-cache test); a SwissTable index
+   for `Map` tried and set aside (slower on `hashmap`, numbers in the
+   roadmap row); `editDistance` of ASCII strings above 64 bytes
    bit-parallel a word per 64 bytes (`run/edit_distance_blocks`, 23x fewer
    cycles at 1000 bytes). A Mk column in `compare.py` with `main.mk` for
    Levenshtein, n-body and spectral norm (outputs checked, not timed);
@@ -530,16 +541,21 @@ that compares their dumps.
    condition a few at a time. Left for `tasks`: the cost of each task
    (a record of about 450 bytes, a stack for each parked sender) and the
    receiver's path under contention.
-   Left, in order: `@NoAlloc`
-   and `@NoFail` (need allocation and failure inference); error return
-   traces (designed, see spec/decisions.md 2026-12-14: always on, a fiber-local
-   trace started by `Err` construction and appended by each propagating `?`;
-   needs a runtime function in dovy_runtime, both backends, the
-   interpreter and the Dovy compiler's MIR, and the generated `main`
-   wrapper in collect.rs and collect.dovy to print it); wavefront SIMD kernels; SwissTable maps; `@Soa`;
-   fix classes (diagnostics have no structured fixes or JSON output yet, so
-   this is larger than the survey's S); build fingerprint (must cover
-   embedded files and C sources, not only `.dovy` files).
+   15 Dec (cloud thread): the lane branch `claude/language-survey-b` was
+   merged into main (branch kept). Also done then: `@NoAlloc` and `@NoFail`
+   (11.6), proved on the MIR in both compilers (`crates/dovy_mir/src/effects.rs`,
+   `compiler/src/mir/effects.dovy`; loop counters stepped after their test
+   are proven not to overflow; `errors/no_alloc_fail`); wavefront kernels
+   `text.localAlignmentScore`, `text.globalAlignmentScore`, `math.dtw` and
+   lane-wise `Simd.wrappingAdd/Sub/Mul` (`run/wavefront`, 27.5); a build
+   that printed a warning records no fingerprint, so warnings print again.
+   `selfhost_lower`'s projects test fails on main too (`π`/`τ` columns in
+   `std/math/constants.dovy`, type-checking lane).
+   Left, in order: the recognised two-row edit-distance loop; fix classes
+   (diagnostics have no structured fixes or JSON output yet, so this is
+   larger than the survey's S); `Simd` search in `String`/`Bytes`; the
+   rest of build speed (largest-first jobs, reused command lines). Mk
+   benchmark programs exist on main; the cloud thread runs the comparisons.
 
 7. **Phase 2, services** (cloud thread, 14 Dec). Done: Kafka admin checked
    against a real broker (Apache Kafka 4.4 in KRaft mode with librdkafka 2.3

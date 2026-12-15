@@ -1,0 +1,12 @@
+3 particles, empty: false
+Particle(x=0.5, y=1, vx=1, vy=2, mass=1)
+mass 13
+[0.5, 9.5, 7]
+Particle(x=0.5, y=1, vx=1, vy=2, mass=1)
+Particle(x=7, y=7, vx=0, vy=0, mass=9)
+[Particle(x=0.5, y=1, vx=1, vy=2, mass=1), Particle(x=9.5, y=5.25, vx=-1, vy=0.5, mass=3)]
+2
+null
+[a, b, c]
+6
+null
