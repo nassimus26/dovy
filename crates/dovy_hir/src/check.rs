@@ -450,6 +450,22 @@ fn edit_distance(a: &str, b: &str) -> usize {
 }
 
 const BUILTINS: [&str; 4] = ["print", "require", "fail", "waitUntil"];
+/// The functions [`Checker::builtin_call`] knows besides the conversions:
+/// any other name it is given is unknown.
+const BUILTIN_CALLS: [&str; 11] = [
+    "compileError",
+    "print",
+    "__identity",
+    "__tag",
+    "embed",
+    "embedBytes",
+    "__compare",
+    "__address",
+    "waitUntil",
+    "fail",
+    "require",
+];
+
 const CONVERSIONS: [&str; 15] =
     ["Int", "Float", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "f16", "bf16", "Char"];
 
@@ -7095,14 +7111,23 @@ impl<'a> BodyCk<'a> {
     }
 
     fn static_base(&mut self, base: &SyntaxNode) -> Option<AdtId> {
+        self.static_base_within(base, 0)
+    }
+
+    /// Types nested deeper than this are not looked for, so that a long
+    /// member chain `a.b.b...` is not walked again at each of its links.
+    const NESTED_TYPE_DEPTH: u32 = 16;
+
+    fn static_base_within(&mut self, base: &SyntaxNode, depth: u32) -> Option<AdtId> {
         if base.kind() == FIELD_EXPR {
             let first = base.children().next()?;
             let name_node = child(base, NAME_REF)?;
             let name = name_node.text().to_string();
             // `Outer.Inner`, a type declared inside a type (4.6).
             if matches!(first.kind(), PATH_EXPR | FIELD_EXPR)
+                && depth < Self::NESTED_TYPE_DEPTH
                 && self.package_base(&first).is_none()
-                && let Some(outer) = self.static_base(&first)
+                && let Some(outer) = self.static_base_within(&first, depth + 1)
                 && self.cx.nested.contains_key(&(outer, name.clone()))
             {
                 return self.cx.nested_path(self.file, outer, &name, name_node.text_range(), self.self_adt);
@@ -8136,6 +8161,13 @@ impl<'a> BodyCk<'a> {
             );
         }
         if args.iter().any(|a| a.name().is_some() || a.is_spread()) {
+            if !BUILTIN_CALLS.contains(&name) && !CONVERSIONS.contains(&name) {
+                self.unknown(name, name_range);
+                for e in &exprs {
+                    self.expr(e, Expect::Infer);
+                }
+                return self.error_expr(range);
+            }
             self.not_yet(range, &format!("named or spread arguments to `{name}`"));
             return self.error_expr(range);
         }

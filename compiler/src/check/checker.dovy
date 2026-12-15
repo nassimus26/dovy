@@ -53,6 +53,9 @@ internal fun fits(t: Type, w: Type): Bool =
 // The built-in functions that a name alone can stand for (3.6).
 const VALUE_BUILTINS: List<String> = ["print", "require", "fail", "waitUntil"]
 
+// The functions `builtinCall` knows besides the conversions: any other
+// name it is given is unknown.
+const BUILTIN_CALLS: List<String> = ["compileError", "print", "__identity", "__tag", "embed", "embedBytes", "__compare", "__address", "waitUntil", "fail", "require"]
 const CONVERSIONS: List<String> = ["Int", "Float", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "f16", "bf16", "Char"]
 
 // Something wrong in a body: its file, where it starts, and the message;
@@ -5766,7 +5769,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         var exprs: List<Int> = []
         for a in args {
-            if tree.child(a, Kind.NAME) >= 0 or tree.token(a, Kind.DOT3) >= 0 {
+            if (tree.child(a, Kind.NAME) >= 0 or tree.token(a, Kind.DOT3) >= 0) and (BUILTIN_CALLS.contains(name) or CONVERSIONS.contains(name)) {
                 self.notYet(start, "named or spread arguments to `$name`")
                 return errorExpr(start, end)
             }

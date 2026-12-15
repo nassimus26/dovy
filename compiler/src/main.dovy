@@ -109,6 +109,12 @@ internal fun savedUnit(preludeDir: String, text: String, texts: List<String>): S
             }
         } else if line.startsWith("features ") {
             layout.features = line.drop(9).split(",")
+        } else if line.startsWith("target ") {
+            let parts = line.drop(7).split(" ")
+            if parts.count == 2 {
+                layout.targetOs = parts[0]
+                layout.targetArch = parts[1]
+            }
         } else if line.startsWith("file ") {
             let parts = line.drop(5).split("\t")
             layout.fileScope.add(parts[0].toInt(10) ?? 0)

@@ -12,11 +12,6 @@
 import syntax.{Tree, Kind, parse}
 import types.{Type, TypeKind}
 
-// The system and processor this compiler was built for, which a build
-// is for until targets other than the host are chosen.
-const HOST_OS: String = Target.os()
-const HOST_ARCH: String = Target.arch()
-
 // How long a component lives.
 internal const LIFE_SHARED: Int = 0
 internal const LIFE_EACH: Int = 1
@@ -38,7 +33,8 @@ fun lifeName(life: Int): String {
 
 // Whether a component living as `holder` may hold one living as `held`
 // directly: only what lives at least as long.
-fun mayHold(holder: Int, held: Int): Bool = held == LIFE_SHARED or held == LIFE_EACH or holder == held
+fun mayHold(holder: Int, held: Int): Bool =
+    held == LIFE_SHARED or held == LIFE_EACH or holder == held
 
 // Where an expression is written: an annotation's argument, its default,
 // or a constant's value.
@@ -209,7 +205,9 @@ internal class Plan(internal c: Collector, internal graph: Graph, internal file:
         var f = 0
         while f < c.program.funcs.count {
             let def = c.program.funcs[f]
-            if (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and def.owner == adt and c.hasBuiltin(ON_FUNC, f, 0, name) {
+            if (
+                def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod
+            ) and def.owner == adt and c.hasBuiltin(ON_FUNC, f, 0, name) {
                 out.add(f)
             }
             f += 1
@@ -349,7 +347,9 @@ internal class Plan(internal c: Collector, internal graph: Graph, internal file:
             return ""
         }
         if wasFallible {
-            return fail("`Lazy<${show(inner)}>` needs a provider that can fail, and a lazy value cannot fail yet${chain()}")
+            return fail(
+                "`Lazy<${show(inner)}>` needs a provider that can fail, and a lazy value cannot fail yet${chain()}",
+            )
         }
         var body: List<String> = []
         for l in built {
@@ -884,10 +884,10 @@ extend Collector {
                 return condBool(false)
             }
             if callee == "Target.os" and args.count == 0 {
-                return condStr(HOST_OS)
+                return condStr(self.layout.targetOs)
             }
             if callee == "Target.arch" and args.count == 0 {
-                return condStr(HOST_ARCH)
+                return condStr(self.layout.targetArch)
             }
             return condError(unsupported)
         }
