@@ -1,0 +1,240 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What `dovyc config metadata` and `dovyc config schema` write (chapter
+// 24.3): every setting of the program as JSON, and a JSON Schema of its
+// configuration files. A port of `to_json` and `schema` of
+// crates/dovy_cli/src/config/meta.rs; the keys of every object are in
+// alphabetical order, as that compiler writes them.
+
+import json.{JsonMember, JsonValue}
+
+// An object being written, whose keys end sorted by their bytes.
+class Fields {
+    internal var keys: List<String> = []
+    internal var values: List<JsonValue> = []
+    // The tables under this one, by key: a schema is built in place.
+    internal var tables: List<Fields?> = []
+
+    internal fun set(key: String, value: JsonValue) {
+        for i in 0..<keys.count {
+            if keys[i] == key {
+                values[i] = value
+                tables[i] = null
+                return
+            }
+        }
+        keys.add(key)
+        values.add(value)
+        tables.add(null)
+    }
+
+    internal fun has(key: String): Bool = keys.contains(key)
+
+    // Put the table `made` at `key`.
+    internal fun put(key: String, made: Fields) {
+        set(key, JsonValue.Null)
+        for i in 0..<keys.count {
+            if keys[i] == key {
+                tables[i] = made
+            }
+        }
+    }
+
+    // The table at `key`, made empty when there is none.
+    internal fun table(key: String): Fields {
+        for i in 0..<keys.count {
+            if keys[i] == key {
+                let t = tables[i]
+                if t != null {
+                    return t
+                }
+            }
+        }
+        let made = Fields()
+        put(key, made)
+        return made
+    }
+
+    internal fun build(): JsonValue {
+        var order: List<Int> = []
+        for i in 0..<keys.count {
+            order.add(i)
+        }
+        order.sortBy { i -> keys[i] }
+        var members: List<JsonMember> = []
+        for i in order {
+            let t = tables[i]
+            members.add(JsonMember(keys[i], if t != null then t.build() else values[i]))
+        }
+        return JsonValue.Object(members)
+    }
+}
+
+fun textOrNull(text: String?): JsonValue =
+    if text != null then JsonValue.Str(text) else JsonValue.Null
+
+fun intOrNull(n: Int?): JsonValue = if n != null then JsonValue.Integer(n) else JsonValue.Null
+
+fun texts(items: List<String>): JsonValue {
+    var out: List<JsonValue> = []
+    for s in items {
+        out.add(JsonValue.Str(s))
+    }
+    return JsonValue.Array(out)
+}
+
+// Where a declaration is: its file, as `names` has it, and its offset.
+fun placeOf(file: Int, start: Int, names: List<String>): JsonValue {
+    if file < 0 {
+        return JsonValue.Null
+    }
+    let at = Fields()
+    at.set("file", JsonValue.Str(if file < names.count then names[file] else ""))
+    at.set("offset", JsonValue.Integer(start))
+    return at.build()
+}
+
+// The JSON `dovyc config metadata` writes; `names` are the files' names.
+pub fun metadata(meta: Meta, names: List<String>): JsonValue {
+    var groups: List<JsonValue> = []
+    for g in meta.groups {
+        let v = Fields()
+        v.set("name", JsonValue.Str(g.path.join(".")))
+        v.set("type", JsonValue.Str(g.ty))
+        v.set("description", textOrNull(g.doc))
+        v.set("source", placeOf(g.defFile, g.defStart, names))
+        groups.add(v.build())
+    }
+    var props: List<JsonValue> = []
+    for p in meta.props {
+        let v = Fields()
+        v.set("name", JsonValue.Str(p.path.join(".")))
+        v.set("key", JsonValue.Str(p.kebab()))
+        v.set("type", JsonValue.Str(p.ty))
+        v.set("description", textOrNull(p.doc))
+        v.set("defaultValue", textOrNull(p.default))
+        v.set("required", JsonValue.Bool(p.required))
+        v.set("hidden", JsonValue.Bool(p.hidden))
+        v.set("env", JsonValue.Str(p.env))
+        v.set("option", JsonValue.Str("--" + p.kebab()))
+        v.set("sourceType", JsonValue.Str(p.owner))
+        v.set("source", placeOf(p.defFile, p.defStart, names))
+        if p.kind.tag == KindTag.Enum {
+            v.set("values", texts(p.kind.names))
+        }
+        if p.min != null or p.max != null {
+            v.set("min", intOrNull(p.min))
+            v.set("max", intOrNull(p.max))
+        }
+        if not p.renamed.isEmpty {
+            var from: List<String> = []
+            for r in p.renamed {
+                from.add(r.join("."))
+            }
+            v.set("renamedFrom", texts(from))
+        }
+        let why = p.deprecated
+        if why != null {
+            let d = Fields()
+            d.set("reason", JsonValue.Str(why))
+            v.set("deprecation", d.build())
+        }
+        if p.fixed {
+            v.set("fixed", JsonValue.Bool(true))
+        }
+        props.add(v.build())
+    }
+    let root = Fields()
+    root.set("groups", JsonValue.Array(groups))
+    root.set("properties", JsonValue.Array(props))
+    return root.build()
+}
+
+// The schema of a value of kind `k`.
+fun kindSchema(k: SettingKind): Fields {
+    let s = Fields()
+    match k.tag {
+        KindTag.Bool     -> s.set("type", JsonValue.Str("boolean"))
+        KindTag.Int      -> s.set("type", JsonValue.Str("integer"))
+        KindTag.Float    -> s.set("type", JsonValue.Str("number"))
+        KindTag.Duration -> {
+            s.set("type", texts(["string", "integer"]))
+            s.set(
+                "pattern",
+                JsonValue.Str("^\\s*(\\d+(\\.\\d+)?\\s*(ns|us|µs|ms|s|min|h|d))+\\s*\$"),
+            )
+        }
+        KindTag.Enum     -> s.set("enum", texts(k.names))
+        KindTag.List     -> {
+            s.set("type", JsonValue.Str("array"))
+            let e = k.elem
+            s.set("items", if e != null then kindSchema(e).build() else JsonValue.Null)
+        }
+        KindTag.Map      -> {
+            s.set("type", JsonValue.Str("object"))
+            let e = k.elem
+            s.set(
+                "additionalProperties",
+                if e != null then kindSchema(e).build() else JsonValue.Null,
+            )
+        }
+        else             -> s.set("type", JsonValue.Str("string"))
+    }
+    return s
+}
+
+// A JSON Schema (draft 2020-12) for one configuration file.
+pub fun schema(meta: Meta): JsonValue {
+    let root = Fields()
+    root.set("\$schema", JsonValue.Str("https://json-schema.org/draft/2020-12/schema"))
+    root.set("type", JsonValue.Str("object"))
+    let reserved = Fields()
+    reserved.set("type", JsonValue.Str("object"))
+    root.table("properties").set("dovy", reserved.build())
+    root.set("additionalProperties", JsonValue.Bool(false))
+    for p in meta.props {
+        var at = root
+        for i in 0..<p.path.count {
+            let key = rename(p.path[i], "Kebab")
+            // A setting that became a table: its schema gives way.
+            if not at.has("properties") {
+                at.set("type", JsonValue.Str("object"))
+                at.set("additionalProperties", JsonValue.Bool(false))
+            }
+            let inside = at.table("properties")
+            if i + 1 == p.path.count {
+                let s = kindSchema(p.kind)
+                let doc = p.doc
+                if doc != null {
+                    s.set("description", JsonValue.Str(doc))
+                }
+                let min = p.min
+                if min != null {
+                    s.set("minimum", JsonValue.Integer(min))
+                }
+                let max = p.max
+                if max != null {
+                    s.set("maximum", JsonValue.Integer(max))
+                }
+                if p.deprecated != null {
+                    s.set("deprecated", JsonValue.Bool(true))
+                }
+                inside.put(key, s)
+            } else {
+                if not inside.has(key) {
+                    let g = inside.table(key)
+                    g.set("type", JsonValue.Str("object"))
+                    g.table("properties")
+                    g.set("additionalProperties", JsonValue.Bool(false))
+                    let doc = meta.group(p.path.take(i + 1))?.doc
+                    if doc != null {
+                        g.set("description", JsonValue.Str(doc))
+                    }
+                }
+                at = inside.table(key)
+            }
+        }
+    }
+    return root.build()
+}

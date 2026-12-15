@@ -45,3 +45,27 @@ a.lang:hover { text-decoration: none; border-color: color-mix(in srgb, var(--p) 
   background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; font-size: .92rem; }
 .swap li .arrow { color: var(--p); font-weight: 800; }
 .swap li b { color: var(--p); }
+
+/* Java: how a library reaches the program */
+.flows { display: grid; gap: 12px; margin-top: 24px; }
+.flow { display: flex; align-items: stretch; gap: 10px; flex-wrap: wrap; padding: 14px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); }
+.flow-label { flex: 0 0 100%; font-size: .72rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--p); }
+.fbox { flex: 1 1 160px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--page); }
+.fbox b { display: block; font-size: .95rem; }
+.fbox small { display: block; color: var(--ink-2); font-size: .82rem; margin-top: 2px; }
+.fbox.hl { border-color: color-mix(in srgb, var(--p) 55%, var(--line)); background: color-mix(in srgb, var(--p) 10%, var(--page)); }
+.farrow { align-self: center; color: var(--p); font-weight: 800; font-size: 1.2rem; }
+@media (max-width: 760px) { .farrow { transform: rotate(90deg); flex: 0 0 100%; text-align: center; } }
+
+/* Language cards: a plain "Learn more" link; language pages: breadcrumbs */
+.lang .more { margin-top: auto; padding-top: 4px; font-size: .9rem; font-weight: 600; color: var(--p); }
+.crumbs { padding-top: 22px; font-size: .88rem; color: var(--ink-2); }
+.crumbs + .ix-sec { border-top: 0; padding-top: 24px; }
+.lang-nav { justify-content: flex-start; }
+.lang-nav .poc-chip.on { background: color-mix(in srgb, var(--p) 25%, transparent); }
+.split.even { align-items: stretch; }
+.split.even > div:not(.code-card) { display: flex; flex-direction: column; gap: 14px; }
+.split.even > div:not(.code-card) > .code-card { margin-top: 0; }
+.split.even > div:not(.code-card) > .code-card:last-child { flex: 1; }
+.split + .split { margin-top: 14px; }
+.split.even > .code-card + .code-card { margin-top: 0; }

@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// spawn: SIZE tasks, started a thousand at a time and each awaited; a
+// task computes almost nothing, so the time is starting and finishing
+// them. The runtime suite of 27.9: fiber spawn.
+
+const SIZE: Int = 1000
+
+fun main() {
+    var sum = 0
+    var done = 0
+    while done < SIZE {
+        let n = min(1000, SIZE - done)
+        var tasks = List<Task<Int>>()
+        for i in 0..<n {
+            let k = done + i
+            tasks.add(async { k % 7 })
+        }
+        for t in tasks {
+            sum += await t
+        }
+        done += n
+    }
+    print(sum)
+}

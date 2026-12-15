@@ -270,6 +270,21 @@ impl BodyCk<'_> {
                 }
                 Some((0..def.variants.len()).map(|index| Meta::Variant { owner: t, adt, index }).collect())
             }
+            // The types without parameters of their own that implement
+            // the trait of `any Trait`, in the order they are declared
+            // (13.5): `x as? impl` finds which one a value is.
+            "implementations" => {
+                let Some(tr) = self.cx.hir.dyn_of(t).map(|r| r.trait_) else { return Some(Vec::new()) };
+                let hir = &self.cx.hir;
+                let found: Vec<Meta> = (0..hir.adts.len())
+                    .filter(|&i| {
+                        let def = &hir.adts[i];
+                        def.generics.is_empty() && def.impls.iter().any(|m| m.trait_ref.trait_ == tr)
+                    })
+                    .map(|i| Meta::Type(Ty::Adt(crate::AdtId(i as u32))))
+                    .collect();
+                Some(found)
+            }
             "typeArgs" => Some(
                 self.cx
                     .hir

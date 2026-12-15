@@ -431,7 +431,7 @@ impl FnLower<'_, '_> {
                 if name.ends_with("Part") {
                     let from = Operand::Copy(param(self, 1));
                     let until = Operand::Copy(param(self, 2));
-                    sptr = self.compute(MTy::Ptr, Rvalue::Offset(sptr, from.clone(), 1));
+                    sptr = self.compute(MTy::Ptr, Rvalue::Offset(sptr, from, 1));
                     let site = self.l.program.add_data(Vec::new());
                     slen = self.compute(
                         MTy::I64,

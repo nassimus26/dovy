@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calling C++ from Dovy</title>
+<meta name="description" content="C++ classes, explicit templates, strings, vectors and smart pointers bound from headers. Planned for 1.0.">
+<meta property="og:title" content="Calling C++ from Dovy">
+<meta property="og:description" content="C++ classes, explicit templates, strings, vectors and smart pointers bound from headers. Planned for 1.0.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:url" content="https://dovy.cc/interop/cpp.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<link rel="canonical" href="https://dovy.cc/interop/cpp.html">
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  // Dark by default; the reader's choice is remembered.
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css?v=20261215ix">
+<link rel="stylesheet" href="../ecosystem.css?v=20261215k">
+<link rel="stylesheet" href="../interop.css?v=20261215e">
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
+</head>
+<body class="ix">
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html" aria-current="page">Interop</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+
+<main id="top">
+  <div class="wrap crumbs"><a href="../interop.html">Interoperability</a> / C++</div>
+  <section class="ix-sec" id="cpp">
+    <div class="wrap">
+      <span class="kicker">Calling C++</span>
+      <h2>C++ classes, bound for you <span class="tag plan">Planned</span></h2>
+      <p class="pitch">C++ is planned for 1.0. <code>import cpp</code> reads a header with clang, as <code>import c</code> does, and binds a practical subset of C++: classes with their constructors, methods and destructors, explicitly instantiated templates, <code>std::string</code>, <code>std::vector</code>, <code>std::unique_ptr</code> and <code>std::shared_ptr</code>. A C++ object held by Dovy is destroyed when its last Dovy reference goes.</p>
+      <div class="split">
+        <div class="code-card">
+          <div class="code-head"><span></span><span></span><span></span><em>shapes.hpp</em></div>
+<pre><code>#include &lt;string&gt;
+#include &lt;vector&gt;
+
+class Polygon {
+public:
+    Polygon(std::vector&lt;double&gt; xs, std::vector&lt;double&gt; ys);
+    double area() const;
+    std::string name() const;
+};</code></pre>
+        </div>
+        <div class="code-card">
+          <div class="code-head"><span></span><span></span><span></span><em>main.dovy (planned)</em></div>
+<pre><code class="dovy">import cpp "shapes.hpp" as shapes
+
+fun main() {
+    // Lists become std::vector, std::string becomes String.
+    let p = unsafe { shapes.Polygon([0.0, 4.0, 4.0], [0.0, 0.0, 3.0]) }
+    print(unsafe { "${p.name()}: ${p.area()}" })
+}</code></pre>
+        </div>
+      </div>
+      <ul class="caps">
+        <li class="plan"><strong>The common subset</strong><span>Classes, constructors and destructors, methods, explicit template instantiations, strings, vectors and smart pointers.</span></li>
+        <li class="plan"><strong>Outside the subset</strong><span>Templates in general, exceptions crossing the boundary and multiple inheritance. For those, a thin C wrapper is the supported route.</span></li>
+        <li class="plan"><strong>Libraries from anywhere</strong><span>C++ libraries come from vcpkg, Conan, Git or the system, exactly like C libraries, pinned in <code>dovy.lock</code>.</span></li>
+      </ul>
+      <p class="note"><strong>Works today:</strong> any C++ library with a C API (<code>extern "C"</code>), and the libraries you build from source with CMake, vcpkg or Conan, through <a href="c.html"><code>import c</code></a>.</p>
+    </div>
+  </section>
+
+  <section class="foundation band">
+    <div class="wrap">
+      <h2>Other languages</h2>
+      <p class="poc-chips lang-nav"><a class="poc-chip" href="c.html">C</a><a class="poc-chip" href="python.html">Python</a><a class="poc-chip" href="rust.html">Rust</a><a class="poc-chip" href="java.html">Java</a><a class="poc-chip on" href="cpp.html" aria-current="page">C++</a><a class="poc-chip" href="javascript.html">JavaScript</a></p>
+      <div class="cta">
+        <a class="btn primary" href="../interop.html">All of interoperability</a>
+        <a class="btn" href="../docs/15-interoperability.html">Interoperability guide</a>
+        <a class="btn ghost" href="https://github.com/nassimus26/dovy/blob/main/spec/15-interop.md">Specification, chapter 15</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <img class="foot-icon" src="../img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html">Home</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interoperability</a>
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js?v=20261215poc" defer></script>
+</body>
+</html>

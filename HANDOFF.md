@@ -51,7 +51,7 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
 
 - `spec/roadmap.md`, "Implementation status": the source of truth. It has
   one row per step, with a percentage and what is left. Overall on
-  2026-12-15: about 47% (58.2 of 123.9 units). Phase 4 is at about 96%.
+  2026-12-15: about 47% (58.5 of 124.4 units). Phase 4 is at about 99%.
   Since 2026-12-15, Phase 5 "Ecosystem" (named "Proofs of concept"
   until the rename that day) holds every product as a step (5.1 Dovy-DB, 5.2 Dovy-Cache, 5.3 Dovy-Stream,
   5.4 Dovy-AI, 5.5 Dovy-UI); the migration demo is Phase 6, Usable 0.x
@@ -367,9 +367,24 @@ that compares their dumps.
    --release` did not set the release profile for `@When`.
    An import that only a file's examples use is not reported as unused
    by builds and tests (the language servers still report it).
-   Seen, not fixed (type checker): `import time.{Duration}` is an error in
-   `dovy` ("package `std.time` has no `Duration`") but only an unused
-   import warning in `dovyc`.
+   The checks of imports (12.2) are in `dovyc` (15 Dec; `checkImports`
+   of `compiler/src/hir/packages.dovy`, the port of `check_imports`): a
+   name its package does not have or keeps to itself, the file's own
+   package, a name imported twice or declared too; test code imports
+   what its project does not export (`Packages.relaxed`, 19.2). They
+   were only "imported but never used" warnings before. Compared in
+   `selfhost_test` (projects `imports` and `imported`).
+   CLAIMED (thread "Port MIR and ownership (Fable)", 15 Dec 18:40Z):
+   the declaration and member mistakes `dovy` reports and `dovyc`
+   accepts or reports otherwise (found with
+   `compiler/tools/missing_diagnostics.py`, which lists the messages of
+   `crates/dovy_hir` whose words are not in `compiler/src`): `var`
+   fields of a value, fields in an enum or a value's body, `mut fun` in
+   a class, `override` in a trait, `weak` fields, a type parameter
+   named as a type, `Self` outside a type, a superclass field passed
+   with `var`, a property without a type, a number too large, a variant
+   or a static member read on an instance, `main` without a result
+   type, a `show` of another signature, annotations on annotations.
    Phase 4 step 5 is at 100%. Ideas beyond it: `dovyc test --target`
    (`dovy` has none either), `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
@@ -383,12 +398,16 @@ that compares their dumps.
    pass (`Collected.configMeta()`). Fixtures in
    `crates/dovy_cli/tests/settings`; the last test of `selfhost_test` and
    `configuration_files_are_checked_and_completed` of `selfhost_lsp`
-   compare with `dovy`. The build cache's key holds the files' texts, and
+   compare with `dovy`; they also cover, since 15 Dec, find references
+   and rename between fields and keys, quick fixes (`Problem.fix`), hover
+   with the value per profile and required settings per profile
+   (`projectProblems`, files in `readOrder`). The build cache's key holds the files' texts, and
    their warnings are shown again with a cached build. Known difference:
    a TOML or JSON file that does not parse is reported in the words of
    the standard library's parser, not the Rust crates' (`toml`,
-   `serde_json`). Not ported: `dovy config metadata` and `dovy config
-   schema`. Fixed in `dovy` with it: the place of a problem on a line
+   `serde_json`). `dovyc config metadata` and `dovyc config schema`
+   (`compiler/src/configcmd.dovy`, `configfiles/describe.dovy`) write
+   the same JSON, compared at the end of the same `selfhost_test`. Fixed in `dovy` with it: the place of a problem on a line
    longer than 160 characters named the column in the shortened line.
 4. **CI and Windows** (this file's author). Done: CI is split. Pushes to lane
    branches run only linux-x64; main and manual runs run all 12 jobs. A manual run
@@ -480,11 +499,31 @@ that compares their dumps.
      landed beside this lane's own fix of the same hang. Checked in the
      cloud: the S3 test takes 0.02 s, and the whole `dovy test --group db`
      and the HTTP conformance programs pass.
+   - Full run by hand on 36cf7f0 (49547168598), the first whose platform
+     jobs got through `Test`; fixed from its failures (15 Dec):
+     the interpreter kept a task's failure that its owner held past the
+     end (`catch_failure` leak; `drop_task_failure` as in the runtime);
+     the interpreter removed a link to a directory as a directory on
+     Windows (`fs_links_modes`); the Windows runtime refused paths past
+     260 characters (`archive_tar`; `Wide` now makes such a path whole
+     and absolute behind `\\?\`, but a link's target stays as written);
+     `bytes` and `fs_open_files` wrote to `/tmp`; `os_run_redirect` used
+     one directory for the builds the suite runs at once; the busy loop
+     of `cluster_clock_drift` stayed under Windows' 16 ms processor
+     clock in release; `structured_concurrency` (outer task 40 ms against
+     a 50 ms region) and the timers example of docs/09 were too tight
+     for a loaded macOS runner; the IntelliJ grammar table was stale.
+     `run/fs_rename_open` passes on windows-x64 (probe 49547228251).
    Left:
-   - `run/fs_rename_open` was checked on macOS and type-checked for
-     Windows, not yet run there: watch it in a windows job on main (or
-     probe it).
-   - macos-x64: check the next main run after the Cranelift change. Before
+   - The Windows fixes above were checked by cross-compiling only
+     (`cargo check --target x86_64-pc-windows-gnu`): watch archive_tar
+     and the interpreter suite in the next windows jobs.
+   - macos-arm64, release builds: `dev_and_release_builds_agree` seed 11
+     fails because the trace of a list index out of range shows only
+     `at List.get<Int> <prelude>:133` (dev and Linux show `at main`): the
+     stack walk does not reach `main` from an inlined prelude frame there.
+   - macos-x64 after the Cranelift change: in run 49547168598 its `Test`
+     step was still going after 2 h 35 min (macos-arm64: 1 h 54 min). Before
      it, `selfhost_lower` ran over 34 min there (1m46s on macos-arm64), and
      conformance shard 0/6 took 39 min dev, 56 min release, 99 min mixed.
      If still slow, give macos-x64 its own conformance job or skip `mixed`.
@@ -591,7 +630,7 @@ that compares their dumps.
    `words` 0.70x; against C on the whole programs `tasks` 0.31x and
    `inventory` 0.57x.
 
-7. **Phase 2, services** (cloud thread, 14 Dec). Done: Kafka admin checked
+7. **Phase 3, services** (cloud thread, 14 Dec). Done: Kafka admin checked
    against a real broker (Apache Kafka 4.4 in KRaft mode with librdkafka 2.3
    installed in the cloud container; `packages/kafka` tests run against it
    when `KAFKA_BOOTSTRAP` is set); streamed HTTP/2 bodies (`Router.stream`,
@@ -602,7 +641,7 @@ that compares their dumps.
    (graphql-transport-ws and server-sent events). A subscription of a
    class with a `var` field counts as `@ParksLocked`, as do the generated
    members that serve it, because the parking proof sees `seq { }` start a
-   task. Left in Phase 2, in order: GraphQL interfaces and typed clients
+   task. Left in Phase 3, in order: GraphQL interfaces and typed clients
    (step 10); the JSON, runtime and collections benchmark suites and FFT
    checks (step 2); `mir(instance)` (step 1, deferred by measurement).
 

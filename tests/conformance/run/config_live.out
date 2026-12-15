@@ -1,0 +1,17 @@
+36 true 32 true true
+Err(slot: `${random.dice}`: random values are `uuid`, `value`, `int`, `long`, `int(max)` and `int(min,max)` (from <dir>/bad.toml)
+port: `${random.int(5,5)}`: the upper bound must be greater than the lower one (from <dir>/bad.toml))
+Ok(false)
+Ok(true) 22
+Ok(false)
+Ok(false)
+followed: 22 -> 4444
+4444
+id = ""  (default)
+token = ""  (default)
+slot = 0  (default)
+port = 0  (default)
+seed = 0  (default)
+size = 5  (override size)
+
+the configuration was printed (--config-explain), so the program does not start

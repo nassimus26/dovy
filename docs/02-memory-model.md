@@ -103,7 +103,7 @@ The lock-free collections of `sync` ([28.4](../spec/28-collections-and-streams.m
 
 Rust puts everything on the stack unless it is boxed. Dovy stores values inline, in locals, fields and arrays, guaranteed, so a `List<Point>` is one flat buffer. Class instances go on the heap by default, and the compiler moves one to the stack when it proves the object never leaves its function ([10.2](../spec/10-memory.md#102-layout)). `Box<T>` exists for the rare case where a value must be shared by reference.
 
-*Today:* values are inline; stack allocation of classes comes with the optimizations of Phase 2.
+*Today:* values are inline; stack allocation of classes comes with the optimizations of Phase 3.
 
 ### Arenas
 
