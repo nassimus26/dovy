@@ -189,8 +189,15 @@ that compares their dumps.
    Both share one `Foreign` with `parseForeign`/`writeForeign` (lock.dovy)
    and `fetchArchive`/`unpackArchive` (pyenv.dovy); each reads the lock
    file again before writing, so neither drops the other's entries.
-   Left for Phase 3 step 5: queries after checking (MIR and codegen per
-   function).
+   Queries after checking are done (`compiler/src/query/session.dovy`):
+   `program` lowers the checked unit, `skeleton` is what every function's
+   code reads of the rest, `mir:SYMBOL` and `code:SYMBOL` give one
+   function's MIR text and LLVM IR (`Session.loadBuild`, `mir`, `code`,
+   `target`); the test is in `query_test.dovy`. `dovyc build` does not go
+   through the session yet: it keeps its own cache of parts.
+   Left for Phase 3 step 5: environments and C libraries for other
+   targets, `--offline` and `dovy update` in dovyc, a streaming process
+   API for TeamCity, `dovyc lsp` on Windows.
 4. **CI and Windows** (this file's author). Done: CI is split. Pushes to lane
    branches run only linux-x64; main and manual runs run all 12 jobs. A manual run
    can take a `probe` input that runs one command on one runner (see
