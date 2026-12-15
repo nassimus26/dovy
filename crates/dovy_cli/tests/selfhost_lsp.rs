@@ -896,8 +896,28 @@ fn configuration_files_are_checked_and_completed() {
                     let params = json!({ "textDocument": { "uri": doc }, "position": pos(line as u32, column) });
                     c.request("completion in a configuration file", "textDocument/completion", params.clone());
                     c.request("hover in a configuration file", "textDocument/hover", params.clone());
-                    c.request("declaration of a setting", "textDocument/definition", params);
-                    requests += 3;
+                    c.request("declaration of a setting", "textDocument/definition", params.clone());
+                    c.request("usages of a setting", "textDocument/references", {
+                        let mut p = params.clone();
+                        p["context"] = json!({ "includeDeclaration": true });
+                        p
+                    });
+                    c.request("renaming a key", "textDocument/prepareRename", params.clone());
+                    c.request("renaming a key", "textDocument/rename", {
+                        let mut p = params.clone();
+                        p["newName"] = json!("renamed-key");
+                        p
+                    });
+                    c.request(
+                        "quick fixes in a configuration file",
+                        "textDocument/codeAction",
+                        json!({
+                            "textDocument": { "uri": doc },
+                            "range": { "start": pos(line as u32, 0), "end": pos(line as u32, length) },
+                            "context": { "diagnostics": [] },
+                        }),
+                    );
+                    requests += 7;
                 }
             }
         }
@@ -916,6 +936,25 @@ fn configuration_files_are_checked_and_completed() {
         let main_doc = uri(&root.join("src/main.dovy"));
         c.open(&main_doc, &main);
         c.diagnostics("diagnostics of the program", &main_doc);
+        // Fields of the configuration types: hover, usages and renaming
+        // reach the configuration files.
+        for (line, written) in main.lines().enumerate() {
+            for (column, _) in written.match_indices("pub ") {
+                let params =
+                    json!({ "textDocument": { "uri": main_doc }, "position": pos(line as u32, column as u32 + 5) });
+                c.request("hover on a field", "textDocument/hover", params.clone());
+                c.request("usages of a field", "textDocument/references", {
+                    let mut p = params.clone();
+                    p["context"] = json!({ "includeDeclaration": true });
+                    p
+                });
+                c.request("renaming a field", "textDocument/rename", {
+                    let mut p = params;
+                    p["newName"] = json!("renamedField");
+                    p
+                });
+            }
+        }
         c.diagnostics("problems of a file created on disk", &uri(&other));
         c.finish();
     }

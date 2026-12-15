@@ -248,7 +248,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 23.10 Clusters | none |
 | 24.1 Validation | run/validation.dovy, errors/validation.dovy |
 | 24.2 Serialization | run/csv.dovy, run/json.dovy, run/json_patch.dovy, run/patch_routes.dovy, run/toml.dovy, run/xml.dovy, run/yaml.dovy |
-| 24.3 Configuration | run/config.dovy, run/config_sources.dovy |
+| 24.3 Configuration | run/config.dovy, run/config_live.dovy, run/config_sources.dovy |
 | 24.4 Dependency injection | run/inject.dovy, run/inject_conditions.dovy, run/inject_profiles.dovy, run/inject_scopes.dovy, errors/inject.dovy, errors/inject_conditions.dovy, errors/inject_profiles.dovy, errors/inject_scopes.dovy |
 | 24.5 HTTP endpoints and clients | run/controllers.dovy, run/controllers_wire.dovy, run/graphql.dovy, run/grpc_unary.dovy, run/http_clients.dovy, run/openapi.dovy, run/patch_routes.dovy, run/proto_messages.dovy, errors/controllers.dovy |
 | 24.6 Databases | run/object_mapping.dovy, run/owned_aggregates.dovy, run/paging.dovy, run/patch_routes.dovy, run/relations.dovy, run/repositories.dovy, run/sql.dovy, run/transactional.dovy, run/typed_queries.dovy, errors/loaded_relations.dovy, errors/object_mapping.dovy, errors/owned_relations.dovy, errors/paging.dovy, errors/relations.dovy, errors/repositories.dovy, errors/transactional.dovy, errors/typed_queries.dovy |

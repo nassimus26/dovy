@@ -41,8 +41,8 @@ test "YAML nesting and lists" {
 
 test "properties and JSON" {
     let p = read("server.port=8080\nhosts[0] = a\n", Format.Properties)
-    assert paths(p) == ["server.port", "hosts"]
-    assert p.entries[1].value.kind == VKind.Array
+    assert paths(p) == ["server", "server.port", "hosts"]
+    assert p.entries[2].value.kind == VKind.Array
     let j = read("{\"a\": {\"b\": [1, 2], \"c\": true}}", Format.Json)
     assert paths(j) == ["a.b", "a.c", "a"]
     assert not read("{\"a\": }", Format.Json).errors.isEmpty
