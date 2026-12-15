@@ -1,0 +1,629 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Configuration files checked against the program (chapter 24.3): the
+// problems `dovyc build`, `dovyc test` and the language server report in
+// `config/` files. A port of crates/dovy_cli/src/config/mod.rs: the same
+// problems, word for word and at the same places.
+
+import fs
+
+pub enum Severity {
+    Error
+    Warning
+}
+
+// A problem of a configuration file; `help` is empty when there is none.
+pub value Problem(
+    pub start: Int,
+    pub end: Int,
+    pub message: String,
+    pub help: String,
+    pub severity: Severity,
+)
+
+// A configuration file with its text and its problems.
+pub value Checked(pub path: String, pub text: String, pub problems: List<Problem>)
+
+fun nameOf(path: String): String {
+    let slash = path.lastIndexOf("/") ?? return path
+    return path.__slice(slash.byte + 1, path.byteCount)
+}
+
+fun stemOf(path: String): String {
+    let name = nameOf(path)
+    let dot = name.lastIndexOf(".") ?? return name
+    return if dot.byte == 0 then name else name.__slice(0, dot.byte)
+}
+
+// The configuration files of a project: `config/*.toml`, `.yaml`,
+// `.yml`, `.json` and `.properties`, sorted.
+pub fun projectFiles(root: String): List<String> {
+    let dir = fs.join(root, "config")
+    var names: List<String> = []
+    for name in fs.list(dir).ok() ?? [] {
+        if formatOf(name) != null and not fs.isDirectory(fs.join(dir, name)) {
+            names.add(name)
+        }
+    }
+    var out: List<String> = []
+    for name in names.sorted() {
+        out.add(fs.join(dir, name))
+    }
+    return out
+}
+
+// Whether `path` is a configuration file of a project.
+pub fun isConfigFile(path: String): Bool {
+    if formatOf(path) == null {
+        return false
+    }
+    let slash = path.lastIndexOf("/") ?? return false
+    return nameOf(path.__slice(0, slash.byte)) == "config"
+}
+
+fun charsOf(s: String): List<Char> {
+    var out: List<Char> = []
+    for c in s.chars() {
+        out.add(c)
+    }
+    return out
+}
+
+fun editDistance(x: String, y: String): Int {
+    let a = charsOf(x)
+    let b = charsOf(y)
+    var prev: List<Int> = []
+    var k = 0
+    while k <= b.count {
+        prev.add(k)
+        k += 1
+    }
+    var i = 1
+    while i <= a.count {
+        var cur: List<Int> = []
+        k = 0
+        while k <= b.count {
+            cur.add(i)
+            k += 1
+        }
+        var j = 1
+        while j <= b.count {
+            let cost = if a[i - 1] != b[j - 1] then 1 else 0
+            var best = prev[j] + 1
+            if cur[j - 1] + 1 < best {
+                best = cur[j - 1] + 1
+            }
+            if prev[j - 1] + cost < best {
+                best = prev[j - 1] + cost
+            }
+            cur[j] = best
+            j += 1
+        }
+        prev = cur
+        i += 1
+    }
+    return prev[b.count]
+}
+
+// The known key nearest to the last key of `path` under the same table.
+fun suggest(meta: Meta, path: List<String>): String? {
+    let table = firstKeys(path, path.count - 1)
+    let last = norm(path[path.count - 1])
+    var best = -1
+    var found: String? = null
+    for c in meta.children(table) {
+        let d = editDistance(norm(c.name), last)
+        let most = if c.name.byteCount / 3 > 2 then c.name.byteCount / 3 else 2
+        if d <= most and (best < 0 or d < best) {
+            best = d
+            found = rename(c.name, "Kebab")
+        }
+    }
+    return found
+}
+
+// A placeholder of a string: its text inside `${ }` and its range in the
+// file.
+value Placeholder(inner: String, start: Int, end: Int)
+
+fun placeholders(v: Value): List<Placeholder> {
+    var out: List<Placeholder> = []
+    let s = v.text
+    var i = 0
+    while true {
+        let st = findFrom(s, "\${", i)
+        if st < 0 {
+            break
+        }
+        if st > 0 and s.__byte(st - 1) == 0x24 {
+            i = st + 2
+            continue
+        }
+        let close = findFrom(s, "}", st)
+        if close < 0 {
+            break
+        }
+        let len = close - st
+        let inner = s.__slice(st + 2, st + len)
+        // Strings without escapes keep their offsets; others point at the
+        // whole value.
+        let vlen = v.end - v.start
+        var base = -1
+        if vlen == s.byteCount + 2 {
+            base = v.start + 1
+        } else if vlen == s.byteCount {
+            base = v.start
+        }
+        if base < 0 {
+            out.add(Placeholder(inner, v.start, v.end))
+        } else {
+            out.add(Placeholder(inner, base + st, base + st + len + 1))
+        }
+        i = st + len + 1
+    }
+    return out
+}
+
+const UNITS: List<String> = ["ns", "us", "µs", "ms", "min", "s", "h", "d"]
+
+fun parseDuration(text: String): Bool {
+    let t = text.trim()
+    if isI64(t) {
+        return true
+    }
+    var rest = t
+    var any = false
+    while rest != "" {
+        var digits = 0
+        while digits < rest.byteCount and (
+            (
+                rest.__byte(digits) >= 0x30 and rest.__byte(digits) <= 0x39
+            ) or rest.__byte(digits) == 0x2E
+        ) {
+            digits += 1
+        }
+        if digits == 0 {
+            return false
+        }
+        rest = rest.__slice(digits, rest.byteCount).trimStart()
+        var unit = ""
+        for u in UNITS {
+            if unit == "" and rest.startsWith(u) {
+                unit = u
+            }
+        }
+        if unit == "" {
+            return false
+        }
+        rest = rest.__slice(unit.byteCount, rest.byteCount).trimStart()
+        any = true
+    }
+    return any
+}
+
+// A whole number as a file writes it, however long: its sign and whether
+// it fits 64 bits, clamped when it does not; null when it is no number.
+fun wholeNumber(text: String): Int? {
+    var i = 0
+    var negative = false
+    if text.byteCount > 0 and (text.__byte(0) == 0x2B or text.__byte(0) == 0x2D) {
+        negative = text.__byte(0) == 0x2D
+        i = 1
+    }
+    if i >= text.byteCount or text.byteCount - i > 39 {
+        return null
+    }
+    var k = i
+    while k < text.byteCount {
+        if text.__byte(k) < 0x30 or text.__byte(k) > 0x39 {
+            return null
+        }
+        k += 1
+    }
+    if isI64(text) {
+        return text.__slice(if text.__byte(0) == 0x2B then 1 else 0, text.byteCount).toInt(10)
+    }
+    return if negative then -9223372036854775807 - 1 else 9223372036854775807
+}
+
+fun found(v: Value): String = match v.kind {
+    VKind.Str   -> "a string"
+    VKind.Int   -> "a whole number"
+    VKind.Float -> "a number"
+    VKind.Bool  -> "a Bool"
+    VKind.Array -> "a list"
+    VKind.Table -> "a table"
+    else        -> ""
+}
+
+fun isText(v: Value): Bool = v.kind == VKind.Str or v.kind == VKind.Plain
+
+// The problems found, in the order they are found.
+class Found {
+    var list: List<Problem> = []
+
+    internal fun error(start: Int, end: Int, message: String, help: String = "") {
+        list.add(Problem(start, end, message, help, Severity.Error))
+    }
+
+    internal fun warning(start: Int, end: Int, message: String, help: String = "") {
+        list.add(Problem(start, end, message, help, Severity.Warning))
+    }
+
+    internal fun wrong(kind: SettingKind, v: Value) {
+        let what = if v.kind == VKind.Plain then "`${v.text}`" else found(v)
+        error(v.start, v.end, "expected ${kind.describe()}, found $what")
+    }
+
+    // By where they start, those at the same place in the order found.
+    internal fun sorted(): List<Problem> {
+        var out: List<Problem> = []
+        for p in list {
+            var at = out.count
+            while at > 0 and out[at - 1].start > p.start {
+                at -= 1
+            }
+            out.insert(at, p)
+        }
+        return out
+    }
+}
+
+// Whether value `v` can be read as `kind`, or why not.
+fun checkValue(kind: SettingKind, v: Value, p: Prop?, out: Found) {
+    if v.kind == VKind.Null {
+        if p != null and p.required {
+            out.error(v.start, v.end, "`${p.kebab()}` cannot be null")
+        }
+        return
+    }
+    if isText(v) and v.text.contains("\${") {
+        // Read once the placeholders are resolved.
+        return
+    }
+    let plain = v.kind == VKind.Plain
+    match kind.tag {
+        KindTag.Bool     -> {
+            if not (v.kind == VKind.Bool or (plain and (v.text == "true" or v.text == "false"))) {
+                out.wrong(kind, v)
+            }
+        }
+        KindTag.Int      -> {
+            let n =
+                if v.kind == VKind.Int or plain then wholeNumber(v.text.replace("_", "")) else null
+            if n == null {
+                // A number in another base is read when the program starts.
+                if v.kind != VKind.Int {
+                    out.wrong(kind, v)
+                }
+            } else if p != null {
+                let min = p.min
+                if min != null and n < min {
+                    out.error(v.start, v.end, "must be at least $min")
+                }
+                let max = p.max
+                if max != null and n > max {
+                    out.error(v.start, v.end, "must be at most $max")
+                }
+            }
+        }
+        KindTag.Float    -> {
+            if not (v.kind == VKind.Int or v.kind == VKind.Float or (plain and isF64(v.text))) {
+                out.wrong(kind, v)
+            }
+        }
+        KindTag.Str      -> {
+            if v.kind == VKind.Array or v.kind == VKind.Table {
+                out.wrong(kind, v)
+            }
+        }
+        KindTag.Duration -> {
+            if not ((isText(v) or v.kind == VKind.Int) and parseDuration(v.text)) {
+                let what = if found(v) == "" then "`${v.text}`" else found(v)
+                out.error(v.start, v.end, "expected ${kind.describe()}, found $what")
+            }
+        }
+        KindTag.Enum     -> {
+            var ok = false
+            if isText(v) {
+                for n in kind.names {
+                    if norm(n) == norm(v.text) {
+                        ok = true
+                    }
+                }
+            }
+            if not ok {
+                let what = if isText(v) then "`${v.text}`" else found(v)
+                out.error(v.start, v.end, "expected ${kind.describe()}, found $what")
+            }
+        }
+        KindTag.List     -> {
+            if v.kind == VKind.Array {
+                let elem = kind.elem
+                if elem != null {
+                    for it in v.items {
+                        checkValue(elem, it, null, out)
+                    }
+                }
+            } else if not isText(v) {
+                // Text is a comma-separated list, as in a variable.
+                out.wrong(kind, v)
+            }
+        }
+        KindTag.Map      -> {
+            if v.kind != VKind.Table {
+                out.wrong(kind, v)
+            }
+        }
+        KindTag.Other    -> {}
+    }
+}
+
+// The keys of the reserved table `dovy`, normalized.
+const RESERVED: List<String> = [
+    "dovy",
+    "dovy.import",
+    "dovy.ignore",
+    "dovy.profiles",
+    "dovy.profiles.include",
+    "dovy.profiles.groups",
+]
+
+fun checkReserved(e: Entry, out: Found) {
+    let n = normPath(e.path)
+    let key = n.join(".")
+    let ok = RESERVED.contains(key) or (
+        n.count == 4 and n[0] == "dovy" and n[1] == "profiles" and n[2] == "groups"
+    )
+    if not ok {
+        out.error(
+            e.keyStart,
+            e.keyEnd,
+            "`${e.path.join(".")}` is not a key of the reserved table `dovy`",
+            "it holds `import`, `ignore`, `profiles.include` and `profiles.groups`",
+        )
+    }
+}
+
+// Whether the file asks not to check `path` (`dovy.ignore`).
+fun ignored(ignore: List<String>, path: List<String>): Bool {
+    let key = norm(path.join("."))
+    for pat in ignore {
+        if pat.endsWith(".*") {
+            if key.startsWith(norm(pat.__slice(0, pat.byteCount - 2))) {
+                return true
+            }
+        } else if pat.endsWith("*") {
+            if key.startsWith(norm(pat.__slice(0, pat.byteCount - 1))) {
+                return true
+            }
+        } else if key == norm(pat) {
+            return true
+        }
+    }
+    return false
+}
+
+fun keysFrom(path: List<String>, from: Int): String {
+    var out: List<String> = []
+    var i = from
+    while i < path.count {
+        out.add(path[i])
+        i += 1
+    }
+    return out.join(".")
+}
+
+fun checkEntry(meta: Meta, e: Entry, ignore: List<String>, out: Found) {
+    if ignored(ignore, e.path) {
+        return
+    }
+    let written = e.path.join(".")
+    let p = meta.prop(e.path)
+    if p != null {
+        if e.value.kind == VKind.Table and p.kind.tag != KindTag.Map and p.kind.tag != KindTag.Other {
+            // A list may be written on the lines that follow.
+            if p.kind.tag != KindTag.List {
+                out.error(e.keyStart, e.keyEnd, "`${p.kebab()}` is ${p.kind.describe()}, not a table")
+            }
+            return
+        }
+        checkValue(p.kind, e.value, p, out)
+        let reason = p.deprecated
+        if reason != null {
+            out.warning(e.keyStart, e.keyEnd, if reason == "" then "`${p.kebab()}` is deprecated" else "`${p.kebab()}` is deprecated: $reason")
+        }
+        if p.hidden and isText(e.value) and e.value.text != "" and not e.value.text.contains("\${") {
+            out.warning(
+                e.value.start,
+                e.value.end,
+                "`${p.kebab()}` is a secret (`@Hidden`), written here in plain text",
+                "read it from the environment or a file: \"\${env:${p.env}}\" or \"\${file:/run/secrets/${p.kebab()}}\"",
+            )
+        }
+        return
+    }
+    let old = meta.renamed(e.path)
+    if old != null {
+        out.warning(e.keyStart, e.keyEnd, "`$written` was renamed `${old.kebab()}`", "write `${old.kebab()}`; the old key is still read")
+        checkValue(old.kind, e.value, old, out)
+        return
+    }
+    if meta.group(e.path) != null {
+        if e.value.kind != VKind.Table {
+            out.error(e.keyStart, e.keyEnd, "`$written` is a table of settings, not a value")
+        }
+        return
+    }
+    let m = meta.mapHolding(e.path)
+    if m != null {
+        let elem = m.kind.elem
+        if e.path.count == m.path.count + 1 and elem != null and e.value.kind != VKind.Table {
+            checkValue(elem, e.value, null, out)
+        }
+        return
+    }
+    let above = meta.scalarAbove(e.path)
+    if above != null {
+        out.error(e.keyStart, e.keyEnd, "`${above.kebab()}` is ${above.kind.describe()}, so it has no key `${keysFrom(e.path, above.path.count)}`")
+        return
+    }
+    // A table on the way to known keys (`a` of `a.b.c`).
+    if e.value.kind == VKind.Table and meta.leadsToSettings(e.path) {
+        return
+    }
+    // Only the first unknown key of a path is reported.
+    if e.path.count > 1 {
+        let parent = firstKeys(e.path, e.path.count - 1)
+        if meta.prop(parent) == null and meta.group(parent) == null and not meta.leadsToSettings(parent) {
+            return
+        }
+    }
+    let near = suggest(meta, e.path)
+    out.error(e.keyStart, e.keyEnd, "no setting `$written` in the program's configuration types", if near == null then "" else "did you mean `$near`?")
+}
+
+fun knownKey(n: List<String>, keys: List<List<String>>): Bool {
+    for k in keys {
+        if normPath(k) == n {
+            return true
+        }
+    }
+    return false
+}
+
+fun checkPlaceholders(meta: Meta, v: Value, entries: List<Entry>, otherKeys: List<List<String>>, out: Found) {
+    for ph in placeholders(v) {
+        let colon = findFrom(ph.inner, ":", 0)
+        let name = (if colon < 0 then ph.inner else ph.inner.__slice(0, colon)).trim()
+        let hasDefault = colon >= 0
+        let default = if colon < 0 then "" else ph.inner.__slice(colon + 1, ph.inner.byteCount)
+        if name == "env" or name == "file" {
+            if not hasDefault or default.trim() == "" {
+                out.error(ph.start, ph.end, "`\${$name:...}` names a ${if name == "env" then "variable" else "file"}")
+            }
+            continue
+        }
+        if name.startsWith("random.") {
+            let known = name == "random.uuid" or name == "random.int" or name == "random.long" or name == "random.value" or name.startsWith("random.int(")
+            if not known {
+                out.error(ph.start, ph.end, "`$name` is not a random value: `random.uuid`, `random.int`, `random.int(a,b)`")
+            }
+            continue
+        }
+        if hasDefault {
+            continue
+        }
+        let path = name.split(".")
+        let n = normPath(path)
+        var known = meta.prop(path) != null or knownKey(n, otherKeys)
+        for e in entries {
+            if normPath(e.path) == n {
+                known = true
+            }
+        }
+        if not known {
+            out.error(ph.start, ph.end, "`\${$name}` names no setting", "give a default: `\${$name:value}`")
+        }
+    }
+}
+
+// The problems of one configuration file. `otherKeys` are the keys every
+// file of the project sets, to resolve placeholders that name a key no
+// type reads.
+pub fun check(meta: Meta, text: String, format: Format, otherKeys: List<List<String>>): List<Problem> {
+    let read = read(text, format)
+    let out = Found()
+    for e in read.errors {
+        out.error(e.start, e.end, e.message)
+    }
+    var ignore: List<String> = []
+    for e in read.entries {
+        let n = normPath(e.path)
+        if n.count == 2 and n[0] == "dovy" and n[1] == "ignore" {
+            if e.value.kind == VKind.Array {
+                for it in e.value.items {
+                    ignore.add(it.text)
+                }
+            } else {
+                ignore.add(e.value.text)
+            }
+        }
+    }
+    var seen: List<String> = []
+    for e in read.entries {
+        if e.path.count > 0 and norm(e.path[0]) == "dovy" {
+            checkReserved(e, out)
+            continue
+        }
+        if e.value.kind != VKind.Table {
+            // No key holds a NUL character, so it separates the keys.
+            let n = normPath(e.path).join("\u{0}")
+            if seen.contains(n) and format != Format.Toml {
+                out.warning(e.keyStart, e.keyEnd, "`${e.path.join(".")}` is set twice in this file")
+            }
+            seen.add(n)
+        }
+        checkEntry(meta, e, ignore, out)
+        // Placeholders that name a key.
+        if isText(e.value) {
+            checkPlaceholders(meta, e.value, read.entries, otherKeys, out)
+        }
+        if e.value.kind == VKind.Array {
+            for it in e.value.items {
+                checkPlaceholders(meta, it, read.entries, otherKeys, out)
+            }
+        }
+    }
+    return out.sorted()
+}
+
+// The keys the files set, each a path and its text.
+pub fun keysOf(files: List<(String, String)>): List<List<String>> {
+    var out: List<List<String>> = []
+    for f in files {
+        let format = formatOf(f.0) ?? continue
+        for e in read(f.1, format).entries {
+            out.add(e.path)
+        }
+    }
+    return out
+}
+
+// The problems of every configuration file of the project at `root`, for
+// builds: each file with its text and problems.
+pub fun checkProject(meta: Meta, root: String): List<Checked> {
+    var texts: List<(String, String)> = []
+    for p in projectFiles(root) {
+        let t = fs.readText(p).ok() ?? continue
+        texts.add((p, t))
+    }
+    let known = keysOf(texts)
+    var out: List<Checked> = []
+    // One name in two formats.
+    var i = 0
+    while i < texts.count {
+        var j = 0
+        while j < i {
+            if stemOf(texts[j].0) == stemOf(texts[i].0) {
+                let message = "${nameOf(texts[j].0)} and ${nameOf(texts[i].0)} are the same configuration in two formats"
+                out.add(Checked(texts[i].0, texts[i].1, [Problem(0, 0, message, "keep one of them", Severity.Error)]))
+                break
+            }
+            j += 1
+        }
+        i += 1
+    }
+    if meta.isEmpty {
+        return out
+    }
+    for f in texts {
+        let format = formatOf(f.0) ?? continue
+        let problems = check(meta, f.1, format, known)
+        if not problems.isEmpty {
+            out.add(Checked(f.0, f.1, problems))
+        }
+    }
+    return out
+}
