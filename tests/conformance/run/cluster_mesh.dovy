@@ -790,6 +790,13 @@ fun blended(a: ShardedTensor, b: ShardedTensor): Result<ShardedTensor, MeshError
     return product.scaled(f32(0.5)).tanh()
 }
 
+// Sharded tensors mixed with other values: a scale and a choice.
+@AutoShard
+fun scaledLayer(x: ShardedTensor, w: ShardedTensor, rate: f32, squash: Bool): Result<ShardedTensor, MeshError> {
+    let y = (x @ w).scaled(rate * f32(2))
+    return if squash { y.tanh() } else { y.relu() }
+}
+
 fun autoSharded(mesh: Mesh) {
     let xs = tensor(wavy(72, 5), [6, 12])
     let w1s = tensor(wavy(144, 7), [12, 12])
@@ -805,7 +812,11 @@ fun autoSharded(mesh: Mesh) {
     let z = blended(a, b).ok() ?? fail("planned")
     let local = ((xs + xs * f32(2)) * xs * f32(0.5)).tanh()
     print(farthest((z.gather().ok() ?? fail("gather")).toList(), local.toList()) < f32(1e-5))
-    for t in [x, w1, w2, y, a, b, z] {
+    let s1 = scaledLayer(x, w1, f32(0.25), true).ok() ?? fail("planned")
+    let s2 = scaledLayer(x, w1, f32(0.25), false).ok() ?? fail("planned")
+    let h = xs.matmul(w1s) * f32(0.5)
+    print(farthest((s1.gather().ok() ?? fail("gather")).toList(), h.tanh().toList()) < f32(1e-5) and farthest((s2.gather().ok() ?? fail("gather")).toList(), h.relu().toList()) < f32(1e-5))
+    for t in [x, w1, w2, y, a, b, z, s1, s2] {
         t.free()
     }
 }
