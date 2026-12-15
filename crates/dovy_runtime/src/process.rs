@@ -391,6 +391,8 @@ mod imp {
     const F_SETFL: c_int = 4;
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     const FD_CLOEXEC: c_int = 1;
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    const F_SETNOSIGPIPE: c_int = 73;
     const EINTR: i32 = 4;
     const SIGKILL: c_int = 9;
     const SIGPIPE: c_int = 13;
@@ -650,6 +652,15 @@ mod imp {
             if fd >= 0 {
                 nonblocking(fd);
             }
+        }
+        // Apple systems send the SIGPIPE of a write to a pipe whose reader
+        // is gone to the whole process, where a thread that has it unblocked
+        // takes it and the program ends: the pipe itself is told to give
+        // EPIPE alone. A child that stops reading its input is no failure.
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if stdin >= 0 {
+            // SAFETY: `stdin` is our open descriptor.
+            unsafe { fcntl(stdin, F_SETNOSIGPIPE, 1 as c_int) };
         }
         if input.is_empty() {
             close_all(&[stdin]);
