@@ -1547,7 +1547,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             let at = tree.child(m, Kind.NAME)
             let name = if at >= 0 then tree.textOf(at) else ""
             let used = at >= 0 and (OPERATOR_METHODS.contains(name) or (traits and builtinWritten.contains("$file:${tree.starts[m]}")))
-            if not used and traits {
+            if not used {
                 // A method of no trait: an extension of the type, as in a
                 // block without traits.
                 if at < 0 {
@@ -1560,8 +1560,6 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     extensionsAt.add(ExtensionAt(name, id, file, tree, at))
                 }
                 scope = written.own
-            } else if not used {
-                problem(file, tree, m, "a method beside the operator in an `extend` block of a built-in type is not compiled yet")
             }
         }
         scope = outer
