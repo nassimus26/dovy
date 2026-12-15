@@ -6,13 +6,16 @@ Dovy-DB speaks a subset of PostgreSQL's SQL, through `Session(db).execute(sql, p
 
 ```sql
 create table t (c type [column constraint ...], ... [, table constraint ...])
-  [with (storage = rows | columns)]
+  [with (storage = rows | columns [, fillfactor = n, ...])]
 alter table t set storage = rows | columns
 alter table t add table-constraint | drop constraint c
   | alter [column] c set not null | drop not null | set default e | drop default, ...
 create [unique] index [if not exists] i on t (c, ...)
 create table if not exists t (...)
 drop table | view | sequence | index [if exists] name
+drop table [if exists] t, u, ... [cascade | restrict]
+truncate [table] t, u, ...
+vacuum ... | analyze ... | checkpoint
 drop index i
 create sequence s [start [with] n] [increment [by] n]
 drop sequence s
@@ -40,11 +43,26 @@ rollback to [savepoint] s
 release [savepoint] s
 lock table t in <mode> mode [nowait]
 set constraints all | c, ... deferred | immediate
+set [session | local] name = | to value
+set transaction isolation level <level>
+set session characteristics as transaction isolation level <level>
+reset name | all
+show name | all | transaction isolation level
+
+copy t [(c, ...)] from stdin [with (format text | csv, delimiter 'c', null 's', header)]
 ```
 
 `from` and `join` also take a table function: `from vector_search('v', '[1, 0]', 5) v`. The functions are listed in [Data models](data-models.md#mixing-models-in-sql).
 
 Outside `begin ... commit`, each statement (over the wire, each `Sync`) runs in its own transaction.
+
+A filter that sets every column of a primary key or unique constraint equal to a value reads that one row through the key, whatever else the filter holds; a filter on a column with an index reads through the index; any other filter scans the table.
+
+`truncate` removes every row of its tables in the statement's transaction (it is a `delete` without a filter, so it rolls back with the transaction). `vacuum`, `analyze` and `checkpoint` are accepted and do nothing: compaction and statistics run by themselves. Storage parameters PostgreSQL tunes its heap with (`fillfactor`, `autovacuum_enabled`, ...) are accepted and ignored.
+
+`set default_transaction_isolation` (or `set session characteristics`) sets the level of the session's later transactions; `set transaction isolation level` changes the open block's level until its first query (25001 after). Other parameters (`application_name`, `extra_float_digits`, `search_path`, ...) are kept for `show` and change nothing else. `show` also answers `server_version`, `server_encoding`, `client_encoding`, `standard_conforming_strings`, `datestyle`, `timezone` and `integer_datetimes`, as PostgreSQL 16 does; an unknown name is 42704.
+
+`copy ... from stdin` takes the rows the client sends after it (the wire protocol's CopyData), in PostgreSQL's text format (tab-separated, `\N` for null, backslash escapes) or CSV (`"` quoting, an empty unquoted field is null), and inserts them in the statement's transaction: a bad row or a duplicate key loads none of them. `copy ... to` and binary copies are not supported yet. `pgbench -i` loads its tables this way.
 
 ## Constraints, sequences and views
 
@@ -77,6 +95,8 @@ Not yet: deferrable unique constraints, `alter table ... add/drop column` and co
 | `float`, `real`, `double precision` | 64-bit float |
 | `text`, `varchar` | text (UTF-8) |
 | `boolean` | boolean |
+| `char(n)` | text |
+| `timestamp`, `timestamptz`, `date`, `time`, `interval` | text: the ISO form, which sorts in time order |
 
 ## Expressions
 
@@ -85,6 +105,8 @@ Not yet: deferrable unique constraints, `alter table ... add/drop column` and co
 - `= <> != < <= > >=`, `and`, `or`, `not`.
 - `is [not] null`, `[not] in (...)`, `between`, `like`.
 - Functions: `count`, `sum`, `avg`, `min`, `max`, `lower`, `upper`, `length`, `coalesce`, `abs`, `nextval`, `currval`, `setval`.
+- The clock, in UTC: `now()`, `current_timestamp`, `localtimestamp`, `current_date`, `current_time` (`2026-12-15 21:04:05.123+00`).
+- What tools ask a server: `version()`, `current_database()`, `current_schema`, `current_user`.
 - On collections: `doc->'member'` (JSON), `doc->>'member'` (text), `->>n` (array element), and casts `::int`, `::float`, `::text`, `::boolean`.
 
 ## Collections

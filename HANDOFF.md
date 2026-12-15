@@ -489,10 +489,15 @@ that compares their dumps.
    `--sbom` format is refused before the build. `dovyc build` now takes
    the working directory's project when no path is given and puts a
    project's program in `target/dev` (or `release`) without `-o`, as
-   `dovy build`. Still only in `dovy`: `cluster`, `db`, `migrate`,
-   `jupyter`, `dap`, and of `build` the options `--size-report` (with
-   `[profile.release] size-budget`), `--cpu` and `--timings` (CLAIMED
-   15 Dec 21:10Z by the thread on branch `claude/project-thread-sv90ll`),
+   `dovy build`. `dovyc build --size-report`,
+   `[profile.release] size-budget` and `--timings` are done (15 Dec;
+   `compiler/src/size.dovy` is size.rs over the symbols
+   `driver/objfile.dovy` reads, `Timings.report` in build.dovy): the
+   same parts, reasons, phases and messages, compared by the same test.
+   Checking and lowering are one step in `dovyc`, counted as `check`.
+   Still only in `dovy`: `cluster`, `db`, `migrate`, `jupyter`, `dap`,
+   and of `build` the options `--cpu` (CLAIMED 15 Dec 21:10Z by the
+   thread on branch `claude/project-thread-sv90ll`),
    `--cluster-manifest`, `--group` and `-p`. Idea
    beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and

@@ -589,3 +589,68 @@ test "a live SQL aggregate gives its groups, then again at each change of the ro
     assert s.liveAggregate("select count(*) + 1 from jobs").isErr()
     db.close()
 }
+
+test "what PostgreSQL tools send: timestamps, storage parameters, truncate, several drops, vacuum, set and show" {
+    let db = open("tools")
+    let s = Session(db)
+    ok(s, "create table h (id int primary key, at timestamp, day date, note char(22)) with (fillfactor = 100)")
+    ok(s, "insert into h values (1, current_timestamp, current_date, 'x')")
+    let row = q(s, "select at, day from h")[0].split("|")
+    assert row[0].byteCount >= 19 and row[0].startsWith(row[1])
+    ok(s, "create table g (n int)")
+    ok(s, "insert into g values (1), (2)")
+    assert q(s, "truncate table h, g") == []
+    assert q(s, "select count(*) from h") == ["0"] and q(s, "select count(*) from g") == ["0"]
+    assert code(s, "truncate missing") == "42P01"
+    assert code(s, "vacuum analyze h") == "ok" and code(s, "analyze") == "ok"
+    assert code(s, "drop table if exists nothing, h, g") == "ok"
+    assert code(s, "select * from h") == "42P01" and code(s, "select * from g") == "42P01"
+    assert q(s, "show transaction isolation level") == ["read committed"]
+    ok(s, "set session characteristics as transaction isolation level serializable")
+    assert q(s, "show default_transaction_isolation") == ["serializable"]
+    ok(s, "set default_transaction_isolation = 'repeatable read'")
+    ok(s, "begin")
+    assert q(s, "show transaction_isolation") == ["repeatable read"]
+    ok(s, "set transaction isolation level serializable")
+    assert q(s, "show transaction_isolation") == ["serializable"]
+    assert q(s, "select 1") == ["1"]
+    assert code(s, "set transaction isolation level read committed") == "25001"
+    ok(s, "rollback")
+    ok(s, "set application_name to 'pgbench'")
+    ok(s, "set extra_float_digits = 3")
+    assert q(s, "show application_name") == ["pgbench"]
+    ok(s, "reset application_name")
+    assert q(s, "show application_name") == [""]
+    assert code(s, "show no_such_thing") == "42704"
+    assert q(s, "select version()")[0].startsWith("PostgreSQL")
+    db.close()
+}
+
+test "a filter naming every column of a primary key or unique constraint reads that row alone, typed as the column" {
+    let db = open("keyed")
+    let s = Session(db)
+    ok(s, "create table a (id int primary key, region text, code text, v int, unique (region, code))")
+    for i in 0..<300 {
+        ok(s, "insert into a values ($i, 'r${i % 3}', 'c$i', $i)")
+    }
+    assert q(s, "select v from a where id = 42") == ["42"]
+    assert q(s, "select v from a where id = \$1", [Datum.S("43")]) == ["43"]
+    assert q(s, "select v from a where 44 = id and v > 0") == ["44"]
+    assert q(s, "select v from a where id = 44 and v > 100") == []
+    assert q(s, "select v from a where id = 1000") == []
+    assert q(s, "select v from a where code = 'c7' and region = 'r1'") == ["7"]
+    assert q(s, "select v from a where code = 'c7' and region = 'r2'") == []
+    ok(s, "update a set v = v + 1 where id = 5")
+    assert q(s, "select v from a where id = 5") == ["6"]
+    ok(s, "update a set id = 1005 where id = 5")
+    assert q(s, "select v from a where id = 5") == [] and q(s, "select v from a where id = 1005") == ["6"]
+    ok(s, "delete from a where id = 1005")
+    assert q(s, "select count(*) from a") == ["299"]
+    // A pending insert in the same transaction is found through its key.
+    ok(s, "begin")
+    ok(s, "insert into a values (2000, 'r0', 'z', 1)")
+    assert q(s, "select v from a where id = 2000") == ["1"]
+    ok(s, "rollback")
+    assert q(s, "select v from a where id = 2000") == []
+    db.close()
+}

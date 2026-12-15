@@ -148,16 +148,23 @@ pub shared class Locks() {
             return Ok(false)
         }
         waiting[txn] = Request(resource, kind, mode)
-        let cycle = cycleThrough(txn)
-        if cycle.count > 0 {
+        // The wait may close several cycles at once (through different
+        // holders of the resource): each is broken in turn, until none
+        // passes through this transaction. A victim's waits lead nowhere,
+        // so the cycles through it are gone on the next search.
+        while true {
+            let cycle = cycleThrough(txn)
+            if cycle.isEmpty {
+                break
+            }
             var victim = txn
             for t in cycle {
                 if t > victim {
                     victim = t
                 }
             }
-            deadlocks += 1
             if victim == txn {
+                deadlocks += 1
                 waiting.remove(txn)
                 return Err(LockError(LockErrorKind.Deadlock, "transaction $txn waits for $resource in a cycle of ${cycle.count}"))
             }
@@ -172,6 +179,9 @@ pub shared class Locks() {
         waiting.remove(txn)
         if victims.contains(txn) {
             victims.remove(txn)
+            // Counted when the victim fails: one whose lock timeout ends
+            // its wait first fails with the timeout instead.
+            deadlocks += 1
             return Err(LockError(LockErrorKind.Deadlock, "transaction $txn was chosen to break a cycle"))
         }
         grant(Grant(txn, r.resource, r.kind, r.mode))
@@ -308,6 +318,19 @@ pub shared class Locks() {
             }
         }
         return out
+    }
+
+    // The waits and grants as text, one per line: what a hang is
+    // diagnosed from (`pg_locks` in PostgreSQL).
+    pub fun describe(): String {
+        var lines = List<String>()
+        for (txn, r) in waiting {
+            lines.add("T$txn waits for ${r.resource} mode ${r.mode}${if victims.contains(txn) { " (victim)" } else { "" }}, blocked by ${blockers(txn)}")
+        }
+        for (resource, grants) in byResource {
+            lines.add("$resource: ${grants.map { "T${it.txn}/${it.mode}" }.join(" ")}")
+        }
+        return lines.join("\n")
     }
 
     // How many deadlocks were broken.

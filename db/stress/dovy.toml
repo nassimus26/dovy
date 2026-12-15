@@ -1,0 +1,18 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-DB's stress and torture tests: many clients, long histories checked
+# for isolation anomalies, lock and deadlock storms, crashes under load,
+# and real PostgreSQL tools against the server. `dovy test` runs every
+# workload small; the program runs them at any size (db/docs/testing.md).
+[package]
+name = "dovydb_stress"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+dovydb = { path = "../core" }
+dovydb_sql = { path = "../sql" }
+dovydb_documents = { path = "../documents" }
+dovydb_server = { path = "../server" }
+postgres = { path = "../../db-drivers/postgres" }
