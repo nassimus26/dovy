@@ -199,15 +199,17 @@ fn sign_with_command(command: &str, message: &str) -> Result<(Vec<u8>, Vec<u8>),
         .stdout(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot run the key command: {e}"))?;
-    child
-        .stdin
-        .take()
-        .ok_or("cannot write to the key command")?
-        .write_all(message.as_bytes())
-        .map_err(|e| format!("cannot write to the key command: {e}"))?;
+    // A command that ends before it has read the text leaves a broken
+    // pipe: its status says what went wrong, so it is waited for first.
+    let written = child.stdin.take().ok_or("cannot write to the key command")?.write_all(message.as_bytes());
     let out = child.wait_with_output().map_err(|e| format!("the key command failed: {e}"))?;
     if !out.status.success() {
         return Err(format!("the key command failed with {}", out.status));
+    }
+    if let Err(e) = written
+        && e.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        return Err(format!("cannot write to the key command: {e}"));
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let get = |alg: &str| -> Result<Vec<u8>, String> {

@@ -1,0 +1,294 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc build --size-report` (chapter 23.7), as crates/dovy_cli/src/size.rs
+// writes it: what the program contains, by package, by runtime component
+// and by function, with what made each one reachable.
+//
+// Sizes come from the linked program's symbols (driver/objfile.dovy), so
+// they are what ships: a function the linker dropped is not counted.
+// Reachability comes from the program's MIR: the calls, function
+// addresses, method tables and type information reachable from the entry
+// points, and the runtime functions the code calls.
+
+import driver.{runtimeParts, rustModule, sizedSymbols}
+import fs
+import mir.{reach, textOf, Program, Reach}
+
+// What a component of the runtime is for, as the report names it.
+fun componentName(c: String): String = match c {
+    "fiber"  -> "runtime: scheduler and fibers"
+    "cycles" -> "runtime: cycle collector"
+    "io"     -> "runtime: I/O"
+    "ffi"    -> "runtime: C calls"
+    "unwind" -> "runtime: failures and stack traces"
+    "sys"    -> "runtime: system interface"
+    else     -> "runtime: core (memory, strings, lists)"
+}
+
+// `main` → `load` → `parse`: how `f` was reached, at most a few steps.
+fun chain(program: Program, reached: Reach, f: Int): String {
+    var path = [f]
+    var at = f
+    while true {
+        let p = reached.parent[at] ?? -1
+        if p < 0 or path.contains(p) or path.count > 64 {
+            break
+        }
+        path.add(p)
+        at = p
+    }
+    var names: List<String> = []
+    for g in path.reversed() {
+        names.add("`${textOf(program.functions[g].name)}`")
+    }
+    if names.count > 4 {
+        return "${names.take(2).join(" → ")} → … → ${names.drop(names.count - 2).join(" → ")}"
+    }
+    return names.join(" → ")
+}
+
+fun kb(bytes: Int): String {
+    if bytes >= 1024 * 1024 {
+        return "${f64(bytes) / (1024.0 * 1024.0):.1} MB"
+    }
+    return "${f64(bytes) / 1024.0:.1} KB"
+}
+
+// Where a symbol belongs, and why it is there.
+value SizePart(name: String, why: String?)
+
+// The parts of a program, and how each of its symbols is placed.
+class Placing(program: Program, programName: String, packages: List<String>) {
+    internal var reached: Reach = reach(program)
+    internal var funcs: Map<String, Int> = [:]
+    internal var components: Map<String, String> = [:]
+
+    internal fun start() {
+        var i = 0
+        for f in program.functions {
+            funcs[textOf(f.symbol)] = i
+            i += 1
+        }
+        for p in runtimeParts() {
+            components[p.0] = p.1
+        }
+    }
+
+    // `raw` without the `_` Mach-O puts before a name known here.
+    fun known(raw: String, runtime: Bool): String {
+        if raw.startsWith("_") {
+            let rest = raw.__slice(1, raw.byteCount)
+            if funcs.containsKey(rest) or (runtime and components.containsKey(rest)) {
+                return rest
+            }
+        }
+        return raw
+    }
+
+    internal fun partOf(raw: String): SizePart {
+        let name = known(raw, true)
+        let f = funcs[name]
+        if f != null {
+            let file = program.functions[f].loc.file
+            let part =
+                if file < 0 or file >= packages.count then "standard library" else if packages[file] == "" then "program `$programName`" else "package `${packages[file]}`"
+            return SizePart(part, if reached.parent.containsKey(f) then chain(program, reached, f) else null)
+        }
+        let c = components[name]
+        if c != null {
+            return SizePart(componentName(c), null)
+        }
+        let module = rustModule(name)
+        if module != null {
+            return SizePart(componentName(if ["fiber", "cycles", "io", "ffi", "unwind", "sys"].contains(module) then module else "lib"), null)
+        }
+        if name.contains("4core") or name.contains("5alloc") or name.startsWith("_ZN4core") {
+            return SizePart("runtime: Rust core library", null)
+        }
+        if name.startsWith("dovy_trace_table") or name.startsWith("dovy\$") or name.startsWith("_dovy\$") {
+            return SizePart("program data (method tables, stack trace tables)", null)
+        }
+        if name.startsWith("dovy_") or name.startsWith("_dovy_") {
+            return SizePart("program entry", null)
+        }
+        return SizePart("C library and startup", null)
+    }
+
+    // A symbol as a reader knows it: a Dovy function's name, a runtime
+    // function's own name, or a Rust path made readable.
+    internal fun displayName(raw: String): String {
+        let f = funcs[known(raw, false)]
+        if f != null {
+            return "`${textOf(program.functions[f].name)}`"
+        }
+        if raw.startsWith("_R") or raw.startsWith("__R") or raw.startsWith("_ZN") or raw.startsWith("__ZN") {
+            return demangle(raw)
+        }
+        var at = 0
+        while at < raw.byteCount and raw.__byte(at) == 95 {
+            at += 1
+        }
+        return raw.__slice(at, raw.byteCount)
+    }
+}
+
+fun isDigit(b: Int): Bool = b >= 48 and b <= 57
+
+// The identifiers of a Rust v0 or legacy symbol, joined with `::`:
+// enough to read `dovy_runtime::fiber::hand_over`. Crate hashes
+// (`Cs<hash>_`) and disambiguators (`s<n>_`) are skipped.
+fun demangle(raw: String): String {
+    let n = raw.byteCount
+    var parts: List<String> = []
+    var i = 0
+    while i < n and not isDigit(raw.__byte(i)) {
+        i += 1
+    }
+    // Before the first crate name, only hashes.
+    let cs = raw.__find("Cs", 0)
+    if cs >= 0 {
+        let u = raw.__find("_", cs)
+        if u >= 0 {
+            i = u + 1
+        }
+    }
+    while i < n {
+        let c = raw.__byte(i)
+        if raw.__slice(i, n).startsWith("Cs") or (c == 115 and i > 0 and raw.__byte(i - 1) >= 65 and raw.__byte(i - 1) <= 90) {
+            let u = raw.__find("_", i)
+            i = if u >= 0 then u + 1 else n
+            continue
+        }
+        if isDigit(c) {
+            var length = 0
+            var digits = 0
+            while i < n and isDigit(raw.__byte(i)) {
+                // A length no name has: read as none, as a number too large is.
+                length = if digits < 9 then length * 10 + raw.__byte(i) - 48 else 0
+                digits += 1
+                i += 1
+            }
+            if digits > 9 {
+                length = 0
+            }
+            // `_` separates a length from an identifier that starts with a digit.
+            if i < n and raw.__byte(i) == 95 and length > 0 {
+                i += 1
+            }
+            if length > 0 and i + length <= n {
+                parts.add(raw.__slice(i, i + length))
+                i += length
+            }
+            continue
+        }
+        i += 1
+    }
+    return if parts.isEmpty then raw else parts.join("::")
+}
+
+// A part's bytes and its functions.
+class PartSize(internal name: String) {
+    internal var bytes = 0
+    internal var functions = 0
+}
+
+// A symbol of the report: its size, its name as shown and its part.
+value Sized(size: Int, shown: String, part: SizePart)
+
+fun rightAligned(text: String, width: Int): String = text.padStart(width)
+
+// The report for the program at `exe`, built from `program`; `packages`
+// gives the package of each of the program's files (the standard
+// library's files come after them). Also the program's size on disk.
+internal fun sizeReport(exe: String, program: Program, programName: String, packages: List<String>): Result<(String, Int), String> {
+    let bytes = match fs.readBytes(exe) {
+        Ok(b)  -> b
+        Err(e) -> return Err("cannot read $exe: ${e.message}")
+    }
+    let placing = Placing(program, programName, packages)
+    placing.start()
+    // The first runtime function reached in each component, and from where.
+    var calls: List<(Int, String)> = []
+    for entry in placing.reached.runtime {
+        calls.add((entry.1, entry.0))
+    }
+    let ordered = calls.sortedWith { a, b -> if a.0 != b.0 then a.0 - b.0 else if a.1 < b.1 then -1 else if a.1 > b.1 then 1 else 0 }
+    var componentWhy: Map<String, String> = [:]
+    for call in ordered {
+        let c = placing.components[call.1] ?? "lib"
+        if not componentWhy.containsKey(c) {
+            componentWhy[c] = "${chain(program, placing.reached, call.0)} calls `${call.1}`"
+        }
+    }
+    // By part: bytes, functions.
+    var parts: List<PartSize> = []
+    var index: Map<String, Int> = [:]
+    var largest: List<Sized> = []
+    var code = 0
+    var data = 0
+    for s in sizedSymbols(bytes) {
+        let p = placing.partOf(s.name)
+        var at = index[p.name] ?? -1
+        if at < 0 {
+            at = parts.count
+            index[p.name] = at
+            parts.add(PartSize(p.name))
+        }
+        parts[at].bytes += s.size
+        if s.code {
+            parts[at].functions += 1
+            code += s.size
+        } else {
+            data += s.size
+        }
+        largest.add(Sized(s.size, placing.displayName(s.name), p))
+    }
+    let bySize = largest.sortedWith { a, b -> if a.size != b.size then b.size - a.size else if a.shown < b.shown then -1 else if a.shown > b.shown then 1 else 0 }
+    let out = StringBuilder()
+    out.append("Size of `$programName`: ${kb(bytes.count)} on disk, ${kb(code)} of code and ${kb(data)} of data (chapter 23.7)\n")
+    out.append("\nBy part:\n")
+    // The largest first, and by name among those of one size.
+    let sorted = parts.sortedWith { a, b -> if a.bytes != b.bytes then b.bytes - a.bytes else if a.name < b.name then -1 else if a.name > b.name then 1 else 0 }
+    var width = 0
+    for p in sorted {
+        if p.name.charCount() > width {
+            width = p.name.charCount()
+        }
+    }
+    var modules: List<String> = []
+    for p in runtimeParts() {
+        modules.add(p.1)
+    }
+    modules.add("lib")
+    for p in sorted {
+        out.append("  ${p.name.padEnd(width)}  ${rightAligned(kb(p.bytes), 9)}  ${rightAligned("${p.functions}", 4)} functions")
+        // Several source modules can make one part (`lib`, `half`): the
+        // first of them reached says why.
+        var runtime = false
+        var why: String? = null
+        for m in modules {
+            if componentName(m) == p.name {
+                runtime = true
+                if why == null {
+                    why = componentWhy[m]
+                }
+            }
+        }
+        if runtime {
+            let reason = why
+            out.append(if reason != null then "  (reached: $reason)" else "  (reached through other parts of the runtime)")
+        }
+        out.append("\n")
+    }
+    out.append("\nLargest symbols:\n")
+    for s in bySize.take(20) {
+        out.append("  ${rightAligned(kb(s.size), 9)}  ${s.shown}  [${s.part.name}]")
+        let why = s.part.why
+        if why != null {
+            out.append("  reached: $why")
+        }
+        out.append("\n")
+    }
+    return Ok((out.build(), bytes.count))
+}

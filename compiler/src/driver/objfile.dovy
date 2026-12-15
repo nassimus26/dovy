@@ -59,25 +59,41 @@ fun peHeader(b: Bytes): Int {
     return at + 4
 }
 
-// The symbols kept: the first of each address of a section.
-class ObjNames {
-    var seen: Set<String> = Set()
-    internal var names: List<String> = []
+// A symbol of a program: its name, the bytes it takes in the file and
+// whether it is code.
+pub value ProgramSymbol(pub name: String, pub size: Int, pub code: Bool)
 
-    internal fun add(section: Int, address: Int, name: String) {
+// A symbol as read: its section, its address, its size when the format
+// gives one (else 0) and whether its section holds code.
+value RawSymbol(section: Int, address: Int, size: Int, name: String, code: Bool)
+
+// The symbols kept: the first of each address of a section. `ends` is
+// where each section named by a symbol ends, in the addresses of its
+// symbols.
+class ObjNames {
+    internal var seen: Set<String> = Set()
+    internal var found: List<RawSymbol> = []
+    internal var ends: Map<Int, Int> = [:]
+
+    internal fun add(
+        section: Int,
+        address: Int,
+        name: String,
+        size: Int = 0,
+        code: Bool = false,
+        end: Int = 0,
+    ) {
         let key = "$section:$address"
         if name == "" or seen.contains(key) {
             return
         }
         seen.add(key)
-        names.add(name)
+        found.add(RawSymbol(section, address, size, name, code))
+        ends[section] = end
     }
 }
 
-// The names of the functions and data of the program `b`: the symbols of
-// its symbol table that are defined in a section the file holds bytes
-// of. Zeroed memory takes no room in the file and is left out.
-pub fun programSymbols(b: Bytes): List<String> {
+fun readSymbols(b: Bytes): ObjNames {
     let out = ObjNames()
     if isElf(b) {
         elfSymbols(b, out)
@@ -86,7 +102,38 @@ pub fun programSymbols(b: Bytes): List<String> {
     } else if peHeader(b) >= 0 {
         peSymbols(b, out)
     }
-    return out.names
+    return out
+}
+
+// The names of the functions and data of the program `b`: the symbols of
+// its symbol table that are defined in a section the file holds bytes
+// of. Zeroed memory takes no room in the file and is left out.
+pub fun programSymbols(b: Bytes): List<String> {
+    var names: List<String> = []
+    for s in readSymbols(b).found {
+        names.add(s.name)
+    }
+    return names
+}
+
+// The same symbols with their sizes (`table_symbols` of size.rs): where
+// the format gives a symbol no size, it runs to the next one of its
+// section, or to the section's end.
+pub fun sizedSymbols(b: Bytes): List<ProgramSymbol> {
+    let read = readSymbols(b)
+    // By section, then by address.
+    let symbols =
+        read.found.sortedWith { x, y -> if x.section != y.section then x.section - y.section else x.address - y.address }
+    var out: List<ProgramSymbol> = []
+    var i = 0
+    while i < symbols.count {
+        let s = symbols[i]
+        let next = if i + 1 < symbols.count and symbols[i + 1].section == s.section then symbols[i + 1].address else read.ends[s.section] ?? 0
+        let size = if s.size > 0 then s.size else if next > s.address then next - s.address else 0
+        out.add(ProgramSymbol(s.name, size, s.code))
+        i += 1
+    }
+    return out
 }
 
 fun elfSymbols(b: Bytes, out: ObjNames) {
@@ -118,17 +165,22 @@ fun elfSymbols(b: Bytes, out: ObjNames) {
                 continue
             }
             // SHT_NOBITS: zeroed memory.
-            if objRead(b, headers + section * size + 4, 4) == 8 {
+            let sh = headers + section * size
+            if objRead(b, sh + 4, 4) == 8 {
                 continue
             }
-            out.add(section, objRead(b, e + 8, 8), objText(b, strings + objRead(b, e, 4)))
+            // A section of a program's memory that holds instructions.
+            let flags = objRead(b, sh + 8, 8)
+            let code = objRead(b, sh + 4, 4) == 1 and flags / 2 % 2 == 1 and flags / 4 % 2 == 1
+            let end = objRead(b, sh + 16, 8) + objRead(b, sh + 32, 8)
+            out.add(section, objRead(b, e + 8, 8), objText(b, strings + objRead(b, e, 4)), objRead(b, e + 16, 8), code, end)
         }
     }
 }
 
 // A section of a Mach-O file: whether symbols in it count, its address
 // and where its bytes are.
-value MachSection(name: String, counted: Bool, address: Int, offset: Int, size: Int)
+value MachSection(name: String, counted: Bool, address: Int, offset: Int, size: Int, code: Bool)
 
 fun machSections(b: Bytes): List<MachSection> {
     var out: List<MachSection> = []
@@ -159,6 +211,8 @@ fun machSections(b: Bytes): List<MachSection> {
                         objRead(b, s + 32, 8),
                         objRead(b, s + 48, 4),
                         objRead(b, s + 40, 8),
+                        // Stubs, and sections marked as holding instructions.
+                        counted and (kind == 8 or flags / 0x80000000 % 2 == 1 or flags / 0x400 % 2 == 1),
                     ),
                 )
             }
@@ -205,7 +259,8 @@ fun machSymbols(b: Bytes, out: ObjNames) {
                 ].address and isSectionLabel(name) {
                     continue
                 }
-                out.add(section, address, name)
+                let held = sections[section - 1]
+                out.add(section, address, name, 0, held.code, held.address + held.size)
             }
         }
         if size == 0 {
@@ -270,7 +325,10 @@ fun peSymbols(b: Bytes, out: ObjNames) {
             b,
             strings + objRead(b, e + 4, 4),
         ) else objText(b, e, 8)
-        out.add(section, objRead(b, e + 8, 4), name)
+        // A function may carry its size in the record after it.
+        let function = objRead(b, e + 14, 2) / 16 % 4 == 2
+        let given = if storage == 2 and aux > 0 and function then objRead(b, e + 18 + 4, 4) else 0
+        out.add(section, objRead(b, e + 8, 4), name, given, code, objRead(b, sections + (section - 1) * 40 + 8, 4))
     }
 }
 
@@ -316,7 +374,7 @@ pub fun isProgram(b: Bytes): Bool = isElf(b) or isMachO(b) or peHeader(b) >= 0
 
 // The Rust module of a mangled runtime symbol: `fiber` in
 // `_RNvNtCs.._12dovy_runtime5fiber9hand_over`.
-fun rustModule(name: String): String? {
+pub fun rustModule(name: String): String? {
     let mark = "12dovy_runtime"
     let found = name.__find(mark, 0)
     if found < 0 {
@@ -337,6 +395,17 @@ fun rustModule(name: String): String? {
         return null
     }
     return name.__slice(at, at + n)
+}
+
+// The runtime's exported functions with the component of each, in the
+// order of the table (driver/rtparts.dovy).
+pub fun runtimeParts(): List<(String, String)> {
+    var out: List<(String, String)> = []
+    for entry in RUNTIME_PARTS {
+        let at = entry.__find(" ", 0)
+        out.add((entry.__slice(0, at), entry.__slice(at + 1, entry.byteCount)))
+    }
+    return out
 }
 
 // The components of the runtime linked into the program `b`, sorted, as

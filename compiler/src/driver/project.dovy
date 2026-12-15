@@ -86,6 +86,12 @@ pub class BuildUnit(pub name: String) {
     // `[build] embed-sbom`: the bill of materials goes inside the program
     // (chapter 18.12).
     pub var embedSbom: Bool = false
+    // `[profile.release] size-budget`, in bytes (chapter 23.7).
+    pub var sizeBudget: Int? = null
+
+    // Whether the unit is built into a program, not a C library or a
+    // Python module.
+    pub fun outputIsProgram(): Bool = not library and not pythonModule
 }
 
 // A package name from a file or directory name: `hello-world` is
@@ -303,6 +309,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     unit.releaseDeps = top.releaseDeps
     unit.runners = top.runners
     unit.embedSbom = top.embedSbom
+    unit.sizeBudget = top.sizeBudget
     loadMigrations(unit)?
     unit.features = enabledFeatures(top.features, [], false)?
     let src = joinPath(root, "src")
