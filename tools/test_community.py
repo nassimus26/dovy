@@ -1,5 +1,6 @@
 """Exercise the Dovy forum on loopback with isolated SQLite and captured mail."""
 import http.cookiejar
+import http.client
 import re
 import shutil
 import socket
@@ -13,6 +14,11 @@ from urllib.parse import urlencode
 from pathlib import Path
 
 site = Path(__file__).resolve().parents[1] / 'site'
+
+
+homepage = (site / 'index.html').read_text()
+assert 'href="/community/">Explore discussions</a>' in homepage
+assert 'community.php' not in homepage
 
 
 def client():
@@ -53,7 +59,7 @@ def advance_slot():
 def login(browser, email, handle):
     advance_slot()
     assert 'Check your inbox' in post(browser, 'email', '?join', email=email)
-    key = re.findall(r'community.php(\?key=[a-f0-9]+)', mail.read_text())[-1]
+    key = re.findall(r'community/(\?key=[a-f0-9]+)', mail.read_text())[-1]
     assert email in visit(browser, key)
     assert 'Sign out @' + handle in post(browser, 'confirm', '?confirm', handle=handle)
     assert 'expired' in visit(client(), key)
@@ -63,6 +69,7 @@ with tempfile.TemporaryDirectory() as work:
     root = Path(work)
     www = root / 'www'
     www.mkdir()
+    shutil.copy(site / 'community-url.php', www)
     (root / '.dovy-owner-email').write_text('owner@example.org\n')
     shutil.copy(site / 'site-mail.php', www)
     shutil.copy(site / 'community.php', www)
@@ -72,8 +79,8 @@ with tempfile.TemporaryDirectory() as work:
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         host = '127.0.0.1:' + str(sock.getsockname()[1])
-    base = 'http://' + host + '/community.php'
-    server = subprocess.Popen(['php','-d',f'sendmail_path=/bin/sh "{capture}"','-S',host,'-t',str(www)],
+    base = 'http://' + host + '/community/'
+    server = subprocess.Popen(['php','-d',f'sendmail_path=/bin/sh "{capture}"','-S',host,'-t',str(www),str(www / 'community.php')],
                               stderr=subprocess.DEVNULL)
     try:
         author, reader, mod = client(), client(), client()
@@ -92,6 +99,28 @@ with tempfile.TemporaryDirectory() as work:
         login(author, 'one@example.org', 'Reader_one')
         thread = post(author, 'topic', '?new', title='Dovy <script>', body='print("<test>")', category='perf')
         assert '&lt;test&gt;' in thread
+        assert 'rel="canonical" href="https://dovy.cc/community/1-dovy-script/"' in thread
+        assert 'href="/community/1-dovy-script/"' in visit(reader)
+        def check_route(path, status, target=None):
+            conn = http.client.HTTPConnection(host, timeout=5)
+            conn.request('GET', path)
+            response = conn.getresponse()
+            assert response.status == status, (path, response.status)
+            assert response.getheader('Location') == target
+            conn.close()
+
+        for page in (visit(reader), thread):
+            assert 'href="/style.css"' in page and 'href="/community.css"' in page
+            assert 'src="/community-theme.js"' in page and 'src="/common.js"' in page
+        assert 'community.php' not in thread
+        assert 'action="/community/"' in thread
+        check_route('/community.php', 301, '/community/')
+        check_route('/community.php?join', 302, '/community/?join')
+        check_route('/community.php?topic=1&page=1', 301, '/community/1-dovy-script/')
+        check_route('/community/1-old-name/', 301, '/community/1-dovy-script/')
+        check_route('/community/1-dovy-script/', 200)
+        check_route('/community/1-dovy-script/?page=2', 404)
+        check_route('/community/99-missing/', 404)
         assert 'Dovy &lt;script&gt;' in visit(reader, '?category=perf')
         assert 'Dovy &lt;script&gt;' not in visit(reader, '?category=db')
         assert 'one@example.org' not in visit(reader, '?topic=1')
@@ -149,7 +178,7 @@ with tempfile.TemporaryDirectory() as work:
             messages = mail.read_text()
             assert sorted(re.findall(r'^To: (.+)$', messages, re.M)) == sorted(recipients), messages
             if recipients:
-                assert path + '&page=1#p' in messages and '?settings' in messages
+                assert '/community/' + topic + '-collections/#p' in messages and '?settings' in messages
             return page
 
         assert 'Unsubscribe from emails' in reply(reader, ['one@example.org'])
@@ -194,6 +223,13 @@ with tempfile.TemporaryDirectory() as work:
         visit(reader)
         assert 'To: one@example.org' in mail.read_text()
         assert 'To: owner@example.org' not in mail.read_text()
+        with forum:
+            forum.executemany('INSERT INTO post(author,parent,body,created) VALUES (1,?,?,?)',
+                              [(topic, 'Test pagination', int(time.time()))] * 31)
+        page_two = '/community/' + topic + '-collections/?page=2'
+        check_route('/community.php' + path + '&page=2', 301, page_two)
+        check_route(page_two, 200)
+        assert page_two in visit(reader, path)
         assert not (root / '.dovy-newsletter').exists()
         print('Community checks passed')
     finally:

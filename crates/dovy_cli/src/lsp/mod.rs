@@ -70,6 +70,11 @@ pub(crate) mod semantic {
     pub const MODIFIERS: &[&str] = &["declaration"];
 }
 
+/// The part of a type's name after its package: `Date` of `time.Date`.
+pub fn short_type_name(name: &str) -> &str {
+    analysis::short(name)
+}
+
 /// JSON-RPC error codes.
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
@@ -127,6 +132,10 @@ struct Project {
     dirty: bool,
     /// The documents given diagnostics last time.
     published: HashSet<String>,
+    /// The settings of the program's configuration types (24.3).
+    meta: crate::config::Meta,
+    /// The configuration files to check again.
+    config_dirty: bool,
 }
 
 pub struct Server {
@@ -276,7 +285,11 @@ impl Server {
                 // Hear of `.dovy` files and manifests that come, go or
                 // change on disk, when the editor can say so.
                 if self.watch {
-                    let watchers = json!([{ "globPattern": "**/*.dovy" }, { "globPattern": "**/dovy.toml" }]);
+                    let watchers = json!([
+                        { "globPattern": "**/*.dovy" },
+                        { "globPattern": "**/dovy.toml" },
+                        { "globPattern": "**/config/*.{toml,yaml,yml,json,properties}" },
+                    ]);
                     let registration = json!({
                         "id": "dovy-files",
                         "method": "workspace/didChangeWatchedFiles",
@@ -295,6 +308,14 @@ impl Server {
                 for change in params["changes"].as_array().into_iter().flatten() {
                     let Some(path) = change["uri"].as_str().and_then(uri_to_path) else { continue };
                     let key = canonical(&path);
+                    if crate::config::is_config_file(&key) {
+                        for p in &mut self.projects {
+                            if key.starts_with(&p.key) {
+                                p.config_dirty = true;
+                            }
+                        }
+                        continue;
+                    }
                     let created_or_deleted = change["type"] != 2;
                     let manifest = path.file_name().is_some_and(|n| n == "dovy.toml");
                     for p in &mut self.projects {
@@ -335,6 +356,11 @@ impl Server {
     }
 
     fn request(&mut self, method: &str, params: &Value) -> Result<Value, (i64, String)> {
+        if matches!(method, "textDocument/completion" | "textDocument/hover" | "textDocument/definition")
+            && doc_key(params).is_some_and(|k| crate::config::is_config_file(&k))
+        {
+            return Ok(self.config_request(method, params).unwrap_or(Value::Null));
+        }
         match method {
             "initialize" => {
                 self.initialized = true;
@@ -416,6 +442,20 @@ impl Server {
 
     /// Find or load the project of an opened document.
     fn attach(&mut self, key: &Path) {
+        // A configuration file: checked against its project's types.
+        if crate::config::is_config_file(key)
+            && let Some(root) = key.parent().and_then(|d| d.parent()).and_then(|d| crate::project::find_root(d).ok())
+        {
+            let root = canonical(&root);
+            if let Some(p) = self.projects.iter_mut().find(|p| p.key == root) {
+                p.config_dirty = true;
+                return;
+            }
+            if let Ok(p) = load(&root, false) {
+                self.projects.push(p);
+                return;
+            }
+        }
         if let Some(p) = self.projects.iter_mut().find(|p| p.paths.iter().any(|x| x.as_deref() == Some(key))) {
             p.dirty = true;
             return;
@@ -457,6 +497,13 @@ impl Server {
 
     /// A document changed.
     fn touch(&mut self, key: &Path) {
+        if crate::config::is_config_file(key) {
+            for p in &mut self.projects {
+                if key.starts_with(&p.key) {
+                    p.config_dirty = true;
+                }
+            }
+        }
         for p in &mut self.projects {
             if p.paths.iter().any(|x| x.as_deref() == Some(key)) {
                 p.dirty = true;
@@ -473,6 +520,9 @@ impl Server {
         for i in 0..self.projects.len() {
             if self.projects[i].dirty || self.projects[i].analysis.is_none() {
                 self.check(i);
+            }
+            if self.projects[i].config_dirty {
+                self.check_configs(i);
             }
         }
         let loose: Vec<PathBuf> = self.loose_dirty.drain().collect();
@@ -563,6 +613,16 @@ impl Server {
         });
         let analysis = Analysis::new(files, hir, diags);
         p.dirty = false;
+        if !p.single {
+            let srcs: Vec<crate::config::meta::Source> =
+                analysis.files.iter().map(|f| crate::config::meta::Source { root: f.parse.syntax() }).collect();
+            let meta = crate::config::meta::collect(&analysis.hir, &srcs);
+            // A program with errors keeps the settings it had.
+            if !meta.is_empty() || analysis.diags.is_empty() {
+                p.meta = meta;
+            }
+            p.config_dirty = true;
+        }
 
         // Diagnostics, by document: every file of the program, open or not.
         let problems = actions::problems(&analysis);
@@ -595,6 +655,113 @@ impl Server {
         for m in messages {
             self.notify("textDocument/publishDiagnostics", m);
         }
+    }
+
+    /// Check the configuration files of project `i` and publish their
+    /// problems: the open ones as the editor has them, the others as saved.
+    fn check_configs(&mut self, i: usize) {
+        self.projects[i].config_dirty = false;
+        let p = &self.projects[i];
+        if p.single {
+            return;
+        }
+        let mut paths: Vec<PathBuf> = crate::config::project_files(&p.key).iter().map(|x| canonical(x)).collect();
+        for k in self.docs.keys() {
+            if crate::config::is_config_file(k) && k.starts_with(&p.key) && !paths.contains(k) {
+                paths.push(k.clone());
+            }
+        }
+        let texts: Vec<(PathBuf, String)> = paths
+            .iter()
+            .filter_map(|k| match self.docs.get(k) {
+                Some(d) => Some((k.clone(), d.text.clone())),
+                None => std::fs::read_to_string(k).ok().map(|t| (k.clone(), t)),
+            })
+            .collect();
+        let known = crate::config::keys_of(&texts);
+        let mut messages = Vec::new();
+        for (k, text) in &texts {
+            let Some(format) = crate::config::Format::of(k) else { continue };
+            let problems =
+                if p.meta.is_empty() { Vec::new() } else { crate::config::check(&p.meta, text, format, &known) };
+            let ix = LineIndex::new(text);
+            let diags: Vec<Value> = problems
+                .iter()
+                .map(|pr| {
+                    let severity = if pr.severity == crate::config::Severity::Error { 1 } else { 2 };
+                    diagnostic(&ix, text, pr.range, &pr.message, pr.help.as_deref(), severity, self.enc)
+                })
+                .collect();
+            let uri = self.uris.get(k).cloned().unwrap_or_else(|| path_to_uri(k));
+            if diags.is_empty() && !self.docs.contains_key(k) {
+                continue;
+            }
+            let version = self.docs.get(k).map(|d| d.version);
+            messages.push(json!({ "uri": uri, "version": version, "diagnostics": diags }));
+        }
+        for m in messages {
+            self.notify("textDocument/publishDiagnostics", m);
+        }
+    }
+
+    /// An open configuration file at a request's position: its project,
+    /// text, format and byte offset.
+    fn config_doc(&mut self, params: &Value) -> Option<(usize, String, crate::config::Format, usize)> {
+        let key = doc_key(params)?;
+        if !crate::config::is_config_file(&key) {
+            return None;
+        }
+        self.refresh();
+        let pi = self.projects.iter().position(|p| !p.single && key.starts_with(&p.key))?;
+        let text = self.docs.get(&key).map(|d| d.text.clone()).or_else(|| std::fs::read_to_string(&key).ok())?;
+        let format = crate::config::Format::of(&key)?;
+        let ix = LineIndex::new(&text);
+        let pos = &params["position"];
+        let offset = if pos.is_null() { 0 } else { offset_of(&ix, &text, pos, self.enc) };
+        Some((pi, text, format, offset))
+    }
+
+    fn config_request(&mut self, method: &str, params: &Value) -> Option<Value> {
+        let (pi, text, format, offset) = self.config_doc(params)?;
+        let meta = &self.projects[pi].meta;
+        let ix = LineIndex::new(&text);
+        let enc = self.enc;
+        let range = |r: TextRange| {
+            let (sl, sc) = ix.position(&text, r.start().into(), enc);
+            let (el, ec) = ix.position(&text, r.end().into(), enc);
+            json!({ "start": { "line": sl, "character": sc }, "end": { "line": el, "character": ec } })
+        };
+        Some(match method {
+            "textDocument/completion" => {
+                let items: Vec<Value> = crate::config::complete(meta, &text, offset, format)
+                    .into_iter()
+                    .map(|i| {
+                        let mut v =
+                            json!({ "label": i.label, "kind": i.kind, "detail": i.detail, "insertText": i.insert });
+                        if let Some(d) = i.doc {
+                            v["documentation"] = json!({ "kind": "markdown", "value": d });
+                        }
+                        v
+                    })
+                    .collect();
+                json!({ "isIncomplete": false, "items": items })
+            }
+            "textDocument/hover" => match crate::config::hover(meta, &text, offset, format) {
+                Some((value, r)) => json!({ "contents": { "kind": "markdown", "value": value }, "range": range(r) }),
+                None => Value::Null,
+            },
+            "textDocument/definition" => {
+                let Some((file, r)) = crate::config::definition(meta, &text, offset, format) else {
+                    return Some(Value::Null);
+                };
+                let a = self.projects[pi].analysis.as_ref()?;
+                match self.location(a, file, r) {
+                    Some(l) => l,
+                    None => Value::Null,
+                }
+            }
+            _ => Value::Null,
+        })
     }
 
     // ------------------------------------------------------------ requests
@@ -1248,6 +1415,8 @@ fn load(key: &Path, single: bool) -> Result<Project, String> {
         problems: Vec::new(),
         dirty: true,
         published: HashSet::new(),
+        meta: crate::config::Meta::default(),
+        config_dirty: true,
     })
 }
 

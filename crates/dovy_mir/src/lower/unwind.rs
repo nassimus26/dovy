@@ -204,6 +204,15 @@ impl FnLower<'_, '_> {
         self.term(Terminator::Return);
     }
 
+    /// The prelude's `__errorTrace(): String`, the fiber's error return
+    /// trace (chapter 9.3).
+    pub(super) fn err_trace_intrinsic(&mut self) {
+        let r = self.func.ret_local.expect("`__errorTrace` gives a string");
+        let out = Place::local(r, self.func.locals[r.0 as usize]);
+        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::ErrTrace), args: vec![Operand::Addr(out)] });
+        self.term(Terminator::Return);
+    }
+
     /// The prelude's `__fs(op, a, b): String`: the runtime reads both
     /// strings by address and writes the result.
     pub(super) fn fs_intrinsic(&mut self) {

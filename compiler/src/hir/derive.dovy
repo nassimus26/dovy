@@ -176,3 +176,112 @@ pub fun builderOf(tree: Tree, decl: Int): Builder? {
     text.append("        return Ok(${name}(${ctorArgs.join(", ")}))\n    }\n}\n")
     return Builder(marked, text.build(), "")
 }
+
+// What `@Soa` on a type comes to: the text of the columns' declaration,
+// or why there is none (`refused`, with `help`, said at the annotation
+// `at`).
+pub value Soa(pub at: Int, pub text: String, pub refused: String, pub help: String)
+
+// The columns of a value type marked `@Soa` (chapter 4.8): `NameSoa`, a
+// growable list of `Name` kept as one list per field, each a public
+// column, read and written as a list of `Name` is.
+pub fun soaOf(tree: Tree, decl: Int, isValue: Bool): Soa? {
+    var marked = -1
+    for a in tree.nodes(decl) {
+        if marked < 0 and tree.kinds[a] == Kind.ANNOTATION {
+            let path = tree.child(a, Kind.PATH)
+            if path >= 0 and tree.textOf(path) == "Soa" {
+                marked = a
+            }
+        }
+    }
+    if marked < 0 {
+        return null
+    }
+    if not isValue {
+        return Soa(marked, "", "`@Soa` is for value types", "a class is shared by reference and an enum's variants differ, so neither splits into columns")
+    }
+    let nameAt = tree.child(decl, Kind.NAME)
+    if nameAt < 0 {
+        return null
+    }
+    let name = tree.textOf(nameAt)
+    let soa = "${name}Soa"
+    let params = tree.child(decl, Kind.TYPE_PARAMS)
+    var args = ""
+    var paramsText = ""
+    if params >= 0 {
+        paramsText = tree.textOf(params)
+        var generics: List<String> = []
+        for tp in tree.nodes(params) {
+            if tree.kinds[tp] == Kind.TYPE_PARAM {
+                let n = tree.child(tp, Kind.NAME)
+                if n >= 0 {
+                    generics.add(tree.textOf(n))
+                }
+            }
+        }
+        if generics.count > 0 {
+            args = "<${generics.join(", ")}>"
+        }
+    }
+    let header = tree.child(decl, Kind.HEADER)
+    if header < 0 {
+        return null
+    }
+    var names: List<String> = []
+    var columns: List<String> = []
+    for f in tree.nodes(header) {
+        if tree.kinds[f] != Kind.FIELD {
+            continue
+        }
+        let fieldName = tree.child(f, Kind.NAME)
+        let typeAt = typeNode(tree, f)
+        if fieldName < 0 or typeAt < 0 {
+            return null
+        }
+        let fname = tree.textOf(fieldName)
+        columns.add("    pub ${fname}: List<${tree.textOf(typeAt)}> = [],")
+        names.add(fname)
+    }
+    if names.count == 0 {
+        return Soa(marked, "", "`@Soa` needs a type with fields", "declare the fields in the type's header")
+    }
+    let first = names[0]
+    let shown = match visOf(tree, decl) {
+        Vis.Pub -> "pub "
+        Vis.PubRead -> "pub "
+        Vis.Internal -> "internal "
+        _ -> ""
+    }
+    let me = "${name}${args}"
+    var make: List<String> = []
+    var set = StringBuilder()
+    var add = StringBuilder()
+    var drop = StringBuilder()
+    var clear = StringBuilder()
+    for n in names {
+        make.add("${n} = ${n}[index]")
+        set.append("        ${n}[index] = element.${n}\n")
+        add.append("        ${n}.add(element.${n})\n")
+        drop.append("        _ = ${n}.removeLast()\n")
+        clear.append("        ${n}.clear()\n")
+    }
+    var text = StringBuilder()
+    text.append("${shown}value ${soa}${paramsText}(\n${columns.join("\n")}\n) : Growable<${me}> {\n")
+    text.append("    pub get count: Int = ${first}.count\n")
+    text.append("    pub get isEmpty: Bool = ${first}.count == 0\n")
+    text.append("    pub get first: ${me}? = if ${first}.count == 0 { null } else { get(0) }\n")
+    text.append("    pub get last: ${me}? = if ${first}.count == 0 { null } else { get(${first}.count - 1) }\n")
+    text.append("    pub fun get(index: Int): ${me} = ${name}(${make.join(", ")})\n")
+    text.append("    pub mut fun set(index: Int, element: ${me}) {\n${set.build()}    }\n")
+    text.append("    pub mut fun add(element: ${me}) {\n${add.build()}    }\n")
+    text.append("    pub mut fun removeLast(): ${me}? {\n        if ${first}.count == 0 {\n            return null\n        }\n        let out = get(${first}.count - 1)\n${drop.build()}        return out\n    }\n")
+    text.append("    pub mut fun clear() {\n${clear.build()}    }\n")
+    text.append("    pub fun iterator(): IndexedIterator<${me}, ${soa}${args}> = IndexedIterator(self, 0)\n")
+    text.append("    pub fun toList(): List<${me}> {\n        var out: List<${me}> = []\n        out.reserve(${first}.count)\n        for i in 0..<${first}.count {\n            out.add(get(i))\n        }\n        return out\n    }\n")
+    text.append("    pub fun show(): String = toList().show()\n")
+    text.append("    pub static fun of(elements: List<${me}>): ${soa}${args} {\n        var out = ${soa}${args}()\n        for e in elements {\n            out.add(e)\n        }\n        return out\n    }\n")
+    text.append("}\n")
+    return Soa(marked, text.build(), "", "")
+}

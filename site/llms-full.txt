@@ -81,9 +81,10 @@ Point(x=1, y=5)
 - A `value` is copied on assignment and compared by its fields; its fields are as visible as the value itself. Change a field of a `var` copy, or make a changed copy with `copy(field = ...)`. Its fields are never declared `var`.
 - A `class` is shared by reference. Its members are private unless marked `pub` (or `internal`, `protected`): `class Counter(pub var count: Int = 0)`.
 - `List`, `Map`, `Set`, `String` and tuples are values too: copying one is cheap (copy-on-write), and a change never shows through another copy.
+- `@Soa value P(x: f64, ...)` declares `PSoa`, a list of `P` kept as one public `List` per field (`ps.x[i]`), with `ps[i]`, `ps[i] = p`, `add`, `for p in ps` as on a `List<P>`; only on value types with fields.
 - An empty `[]` or `[:]` takes its type from where it goes: a written type (`let xs: List<Int> = []`), a parameter or result, the other branch of an `if`, or the other arms of a `match`. With none of those it is an error.
 - Properties: `get area: f64 = w * h` is computed on each read; `set area(v) { ... }` makes it assignable. A `set age(v) { require(...); field = v }` named like a `var` field guards every write, the constructor's too (`field` is the storage). `lazy let index = build()` in a class is computed on first read. Setters and guards exist only in classes; write the type of a property or field that has one.
-- Nested types: a type may declare types in its body (`pub enum Token { ... }` inside `class Parser`). Inside it they are `Token`, outside `Parser.Token` (also `Parser.Token.Plus`, `Graph.Edge(1, 2)`); without `pub` they are private to the outer type.
+- Nested types: a type may declare types in its body (`pub enum Token { ... }` inside `class Parser`). Inside it they are `Token`, outside `Parser.Token` (also `Parser.Token.Plus`, `Graph.Edge(1, 2)`); without `pub` they are private to the outer type. A trait may be declared there too (`class Printer : Parser.Visitor`), and nesting goes to any depth (`Outer.Middle.Level.Low`).
 - Static members: `pub static const BLACK: Color = Color(0, 0, 0)`, `static lazy let cache: Cache = Cache()` (computed on first read), `static fun of(...)`; read as `Color.BLACK` outside the type, `BLACK` inside. No `static var`, `static let` or companion objects; a constant in a type must be `static const`.
 - Conditional compilation: `@When(os = "linux")`, `@When(feature = "tracing")`, `@When(test)`, `@When(os == "linux" or os == "macos")`, `@When(not feature("x"))` on a declaration, import or member; not `#[cfg]`, `#if` or `all(...)`/`any(...)`. Declaring one function per target under different `@When`s is the way to write platform code.
 - Parameters are immutable. A function that must change the caller's variable takes it `inout`, and the call says so with `&`.
@@ -128,7 +129,7 @@ A function that calls `add` on a plain `List` parameter does not compile ("chang
 - `if x != null` narrows a `let`, not a `var`: copy a `var` into a `let` first, or use `??`.
 - `map[key]` gives `V?`. `list[i]` out of range is a failure, not `null`: check `i < list.count` first.
 - An error type is a value implementing the `Error` trait, with a `message`. `Error` itself is a trait and cannot be constructed.
-- `Result<T>` is `Result<T, any Error>`. Postfix `?` returns the `Err` to the caller. `.ok()` turns a result into `T?`.
+- `Result<T>` is `Result<T, any Error>`. Postfix `?` returns the `Err` to the caller. `.ok()` turns a result into `T?`. An `Err` that ends `main` or a `test` prints its error return trace: where the `Err` was made, then each `?` that passed it on (only `?` adds a line, not `return r`).
 - A bug (index out of range, integer overflow, a failed conversion, division by zero) is a *failure*: it stops the program with a stack trace. `catchFailure { ... }` turns one into an `Err` at a boundary such as a request handler.
 - Integer `+`, `-` and `*` fail on overflow. For hashes and checksums write `h.wrappingMul(p)` / `wrappingAdd` / `wrappingSub`; `a.checkedAdd(b)` (also `Sub`, `Mul`) gives `T?`; `a.saturatingAdd(b)` holds at the type's end. They are methods of every integer type, not operators (`&+` does not exist).
 
@@ -249,6 +250,8 @@ language
 - Mutable state shared between fibers is a `shared class` (its methods take its lock) or a type from `sync` such as `Atomic`; channels connect producers and consumers.
 - `@MustConsume` on a class makes every instance reach one of its `@Consumes` methods (`commit`, `rollback`) on every normal path out of the local holding it, or be handed on; forgetting one is a compile error.
 - `@NoSuspend` on a function makes the compiler prove it never parks (sleep, I/O, `await`, channels), through every call; `dovy check --effects NAME` shows what a function may do and through which call.
+- `Simd` integer lanes fail on overflow like scalars; `a.wrappingAdd(b)`, `wrappingSub`, `wrappingMul` wrap and stay fast. `text.localAlignmentScore`/`globalAlignmentScore` and `math.dtw` are SIMD wavefront kernels: use them instead of hand-written DP loops.
+- `@NoAlloc` and `@NoFail` make the compiler prove a function never allocates, or never fails, through every call; in a `@NoFail` function use `wrappingAdd` and the like (plain `+` may overflow), loop with `for x in xs` or over a range, and avoid `xs[i]` with an `i` the compiler cannot prove in range.
 
 ## Where to read more
 
@@ -559,6 +562,36 @@ fun main() {
 ```text
 2
 Graph.Edge(from=3, to=4)
+```
+
+A trait can be declared there too, and goes by the same rules: `Visitor` inside, `Parser.Visitor` outside, as a parent, a bound or `any Parser.Visitor`.
+
+```kotlin dovy
+class Parser(source: String) {
+    pub trait Visitor {
+        fun visit(c: Char): String
+    }
+
+    pub fun walk(v: any Visitor): List<String> {
+        var out: List<String> = []
+        for c in source.chars() {
+            out.add(v.visit(c))
+        }
+        return out
+    }
+}
+
+class Upper : Parser.Visitor {
+    fun visit(c: Char): String = "$c".upper()
+}
+
+fun main() {
+    print(Parser("ab").walk(Upper()))
+}
+```
+
+```text
+[A, B]
 ```
 
 `static` members belong to the type, not to each value. A `static const` is computed by the compiler; a `static lazy let` is computed the first time it is read, once. A type has no `static var`: state that changes lives in a `shared class` or an `Atomic` held by a `static lazy let`.
@@ -2113,7 +2146,7 @@ fun main(args: List<String>): Result<Unit> {
 }
 ```
 
-A program starts at `fun main` in `src/main.dovy`. It may take the command-line arguments and may return `Result<Unit>` or `Int`. An `Err` prints the error and exits with status 1.
+A program starts at `fun main` in `src/main.dovy`. It may take the command-line arguments and may return `Result<Unit>` or `Int`. An `Err` prints the error with its error return trace ([9.4](https://dovy.cc/spec/09-errors.md#error-return-traces)) and exits with status 1.
 
 - The arguments are a `List<String>` without the program's name. An `Int` result is the exit status. An `Err` prints `error: ` and the error's `message` on the standard error.
 - `main` writes its result type when it returns a value, since that value becomes the exit status: `fun main() = 3` is an error.
@@ -2338,7 +2371,8 @@ A type declared inside another is namespaced by it. It has no hidden reference t
 - Inside the outer type (its members and the other types nested in it), a nested type is named by its short name: `Token.Plus`, `Position(1, 1)`. Elsewhere it is `Parser.Token`, in types, constructor calls (`Graph.Edge(7, 8)`), variants and patterns (`Parser.Token.Number(n)`). Nesting goes to any depth, and an enum or a value can hold types too.
 - A nested type without a modifier is private to its outer type: `Parser.Position` outside `Parser` is an error. A `pub` one is seen wherever the outer type is, and an import of the outer type brings it along.
 - Its name is `Outer.Inner` in messages and in generated `show()`: `Graph.Edge(from=1, to=2)`.
-- Status: implemented in both checkers (`run/nested_types.dovy`, `errors/nested_types.dovy`). A nested type does not see the outer type's type parameters; traits nested in a type are not compiled yet.
+- A trait may be declared inside a type the same way, and is named by the same rules: `Visitor` inside `Parser`, `Parser.Visitor` elsewhere, as a parent, a bound or `any Parser.Visitor`. Its own members see the types around it by their short names.
+- Status: implemented in both checkers (`run/nested_types.dovy`, `errors/nested_types.dovy`, `run/nested_traits.dovy`, `errors/nested_traits.dovy`). A nested type does not see the outer type's type parameters.
 
 ## 4.7 Extending a type
 
@@ -2455,6 +2489,35 @@ let request = b.build()?            // Err(MissingField("url")) if url was never
 - `@Builder` works on values and classes, and respects the constructor's visibility.
 - A `T?` field without a default must still be set, even to `null`: leaving it out is a `MissingField`, not a silent `null`.
 - Status: the current compiler names the builder `HttpRequestBuilder` until nested types can be named from outside; `@Builder` on a `pub(read)` type and on function-typed fields is not yet supported.
+
+### Columns: `@Soa`
+
+A list of values stores each value whole, one after another. A loop that reads one field of every element then loads the other fields too, and cannot use vector instructions on the field it wants. `@Soa` on a value type declares a companion list that keeps one list per field, a *structure of arrays*:
+
+```kotlin dovy
+@Soa
+value Particle(x: f64, y: f64, vx: f64, vy: f64)
+
+fun step(ps: inout ParticleSoa, dt: f64) {
+    for i in 0..<ps.count {
+        ps.x[i] += ps.vx[i] * dt        // two plain lists of f64
+    }
+}
+
+fun main() {
+    var ps = ParticleSoa()
+    ps.add(Particle(0.0, 0.0, 1.0, 2.0))
+    step(&ps, 0.5)
+    print(ps[0])                        // Particle(x=0.5, y=0, vx=1, vy=2)
+}
+```
+
+- `@Soa value P(...)` declares `PSoa`, a value type with one public `List` per header field, named as the field: `ps.x` is a `List<f64>`.
+- `PSoa` implements `Growable<P>`: `ps[i]` makes a `P` from the columns, `ps[i] = p` writes each field to its column, and `add`, `removeLast`, `insert`, `removeAt`, `clear`, `count`, `first`, `last` and `for p in ps` work as on a `List<P>`. `PSoa.of(list)` and `ps.toList()` convert, and `show()` prints the elements as a list does.
+- The columns always have the same length; change their lengths only through `PSoa`'s own members. Writing an element of a column, `ps.x[i] = v`, is the point.
+- Generic value types work: `@Soa value Tagged<T>(tag: T, weight: Int)` declares `TaggedSoa<T>`.
+- `@Soa` on a class or an enum is an error: a class is shared by reference and an enum's variants have different fields. A value type without fields has nothing to split.
+- Status: the companion is named `PSoa` until nested types can be named from outside (then `P.Soa`).
 
 ### Ordering: `@Derive(Ord)`
 
@@ -3445,6 +3508,22 @@ fun loadUser(id: Int): Result<User> {
 
 Nothing that was built is leaked, and nothing that was not built is released. The same order applies to `return`, `break`, a failure and cancellation.
 
+### Error return traces
+
+An error says what went wrong; its **error return trace** says which way it came. Making an `Err` starts the current fiber's trace with the site where it was made, and each `?` that passes an `Err` on adds its own site. When `main` ends with an `Err`, and when a `test` body does, the trace is printed under the message, innermost site first, each with its function:
+
+```text
+error: not a digit: x
+  at digit  parse.dovy:12
+  at total  parse.dovy:20
+  at main   parse.dovy:45
+```
+
+- The trace is recorded in every build mode, so dev and release builds print the same output. It costs nothing while no error happens: only the code that makes an `Err` and the branch of `?` that passes one on touch it.
+- It belongs to the fiber, beside its failure state, so concurrent fibers never mix their traces. An error handled without being passed on is forgotten: the next `Err` made starts a new trace.
+- An `Err` returned as a value (`return r`, `return other()`) adds no site: only `?` does. An `Err` made again from another (`mapErr`, a `match` that wraps it) starts a new trace where it is made.
+- Sites in the prelude are left out, as in failure traces ([20.4](https://dovy.cc/spec/20-debugging.md#204-stack-traces)). A trace keeps its first 16 sites and counts the rest: `... 7 more`.
+
 ## 9.5 Error types
 
 ```kotlin dovy
@@ -3494,7 +3573,7 @@ A failure is not a return value. It:
 2. marks the fiber's task as failed, with the message and stack trace;
 3. cancels the other tasks started by the same call, and fails the owning fiber at its next cancellation point, with any later sibling failure attached ([11.3](https://dovy.cc/spec/11-concurrency.md#113-structured-concurrency)).
 
-In `main`, an unhandled failure prints `failure: ` with the message, then the stack trace ([20.4](https://dovy.cc/spec/20-debugging.md#204-stack-traces)), and exits with status 70. An `Err` returned from `main` is not a failure: it prints `error: ` with the error's message and exits with status 1 ([3.9](https://dovy.cc/spec/03-bindings-and-functions.md#39-program-entry)). Failures that are always bugs include an index out of range, an integer overflow, a failed `as`, and division by zero.
+In `main`, an unhandled failure prints `failure: ` with the message, then the stack trace ([20.4](https://dovy.cc/spec/20-debugging.md#204-stack-traces)), and exits with status 70. An `Err` returned from `main` is not a failure: it prints `error: ` with the error's message and its error return trace ([9.4](#error-return-traces)) and exits with status 1 ([3.9](https://dovy.cc/spec/03-bindings-and-functions.md#39-program-entry)). Failures that are always bugs include an index out of range, an integer overflow, a failed `as`, and division by zero.
 
 A boundary that must survive a bug in the code it runs, such as a server handling one request, isolates it:
 
@@ -3599,7 +3678,7 @@ Every task runs on a fiber: a lightweight thread scheduled by the runtime over a
 - Blocking operations (I/O, `sleep`, waiting for a lock, a channel or a task) park the fiber and free the OS thread for another.
 - **There is no function colouring.** Any function may block. Ordinary calls never need `await`, and there are no `async fun` declarations.
 
-**Status (2026-12-15).** On Linux and macOS a fiber's stack is 8 MB of addresses, the depth the first thread has, of which only the pages the fiber touches take memory: a page of stack and a page of the system's tables, about 8 KB for a fiber that waits. Stacks are cut from mappings of 64 stacks each and have no guard page (the first 16,384 keep one, as a second defence); each function tests the bytes left under its frame as it starts ([9.6](https://dovy.cc/spec/09-errors.md)), so the system's limit on mappings (65,530 on Linux, which was about 32,000 fibers) no longer bounds the fibers alive at once: a million fibers asleep at the same time take 4.3 GB on the shared test machine. A fiber takes its stack when a carrier first runs it and gives it back as it ends, so a task that waits to start or to be awaited holds none, and tasks that run to their end one after another use the same stack (starting a fiber and awaiting it costs about 0.6 µs, against the 200 ns of [27.2](https://dovy.cc/spec/27-performance.md)). The stacks given back are kept as they are for the next fibers; those that none took for a second, beyond 256, give their memory back to the system, and their addresses are used again. A fiber woken by the fiber that frees a lock or changes the object it waits on runs before the fibers already queued on its carrier, within the waker's time slice, and a fiber that finds an object's lock held looks again a moment before it queues for it: a million tasks that each send one item on a bounded channel run in about a second on one carrier (in eight before), and in about a second and a half on four. The fibers queued for an object's lock or on a condition of it, and the ready fibers of a carrier, each have a short lock of their own: a carrier of the pool that frees an object's lock, waits on a condition or waits for a lock takes the scheduler's lock only when it has no other fiber to run or a sleeping carrier to wake, where it took it for every one of them before. On a busy machine a run in three still takes five seconds: once the channel is full every sender parks and is woken again, with a stack each meanwhile. Sleeping fibers and armed timeouts wait in a heap per carrier, the earliest first, so a scheduling pass looks at the one that is due and not at all of them: starting a million fibers that sleep and waking them takes 10 s on the shared test machine (it took 100 s with lists). Fibers that wait *on one object* at the same `waitUntil` are woken one at a time when its condition reads only the object ([11.8](#waiting-for-a-condition)), as those of a channel do: an item sent to a channel with 100,000 receivers waiting wakes one of them, and a program in which 50,000 fibers wait on one channel and are then served runs in a second (it did not finish in minutes when each item woke them all). On Windows a fiber's stack is still a mapping of 256 KB with a guard page.
+**Status (2026-12-15).** On Linux and macOS a fiber's stack is 8 MB of addresses, the depth the first thread has, of which only the pages the fiber touches take memory: a page of stack and a page of the system's tables, about 8 KB for a fiber that waits. Stacks are cut from mappings of 64 stacks each and have no guard page (the first 16,384 keep one, as a second defence); each function tests the bytes left under its frame as it starts ([9.6](https://dovy.cc/spec/09-errors.md)), so the system's limit on mappings (65,530 on Linux, which was about 32,000 fibers) no longer bounds the fibers alive at once: a million fibers asleep at the same time take 4.3 GB on the shared test machine. A fiber takes its stack when a carrier first runs it and gives it back as it ends, so a task that waits to start or to be awaited holds none, and tasks that run to their end one after another use the same stack (starting a fiber and awaiting it costs about 0.6 µs, against the 200 ns of [27.2](https://dovy.cc/spec/27-performance.md)). The stacks given back are kept as they are for the next fibers; those that none took for a second, beyond 256, give their memory back to the system, and their addresses are used again. A fiber woken by the fiber that frees a lock or changes the object it waits on runs before the fibers already queued on its carrier, within the waker's time slice, and a fiber that finds an object's lock held looks again a moment before it queues for it: a million tasks that each send one item on a bounded channel run in about a second on one carrier (in eight before), and in about a second and a half on four. The fibers queued for an object's lock or on a condition of it, and the ready fibers of a carrier, each have a short lock of their own: a carrier of the pool that frees an object's lock, waits on a condition or waits for a lock takes the scheduler's lock only when it has no other fiber to run or a sleeping carrier to wake, where it took it for every one of them before. A task starts, ends and is joined without the scheduler's lock too. Of the fibers waiting at one such `waitUntil`, no more than there are carriers are on their way to check the condition at once: when the channel is full and each `receive` wakes a sender that finds it full again, the senders woken do not pile up on the receiver's carrier, and the runs of five seconds that a third of the runs were are gone (1.2 to 2 s). Sleeping fibers and armed timeouts wait in a heap per carrier, the earliest first, so a scheduling pass looks at the one that is due and not at all of them: starting a million fibers that sleep and waking them takes 10 s on the shared test machine (it took 100 s with lists). Fibers that wait *on one object* at the same `waitUntil` are woken one at a time when its condition reads only the object ([11.8](#waiting-for-a-condition)), as those of a channel do: an item sent to a channel with 100,000 receivers waiting wakes one of them, and a program in which 50,000 fibers wait on one channel and are then served runs in a second (it did not finish in minutes when each item woke them all). On Windows a fiber's stack is still a mapping of 256 KB with a guard page.
 
 ```kotlin dovy
 fun handle(req: Request): Response {
@@ -3910,7 +3989,9 @@ Two instances of the same class form a cycle with themselves (`a.transferTo(b)` 
 
 An unknown call is an error under an object lock, with the same message as a call that parks, unless the method is `@ParksLocked`. `@ParksLocked` waives the first proof for that method, and the second still holds for the locks the compiler sees, but not for what unknown code may take: so the claim of [29.4](https://dovy.cc/spec/29-distributed-execution.md) that no remote call is made under an object lock holds for every method except a `@ParksLocked` one, where a remote call is allowed and its deadlocks are left to the runtime check below.
 
-**`@NoSuspend`.** The inference of the first proof also answers for any function: marked `@NoSuspend`, a function must not park, through any call it may make (trait implementations and lambdas included, unknown calls counting as parking, as above), and the error names the path, `` `pump` is `@NoSuspend`, but may park: pump → flush → `sleep` ``. It is for code that must keep its carrier: a loop that holds a spin lock or a thread-local resource, an audio or input callback, a hot path that must not be descheduled. `dovy check --effects NAME` prints what the functions called `NAME` may do and through which call: whether each parks, the lock it holds, and the other classes' locks it may take ([18.1](https://dovy.cc/spec/18-tooling.md#181-the-dovy-command)) (`errors/no_suspend.dovy`). `@NoAlloc` and `@NoFail`, the same claim for allocation and failure, wait on an inference of those effects.
+**`@NoSuspend`.** The inference of the first proof also answers for any function: marked `@NoSuspend`, a function must not park, through any call it may make (trait implementations and lambdas included, unknown calls counting as parking, as above), and the error names the path, `` `pump` is `@NoSuspend`, but may park: pump → flush → `sleep` ``. It is for code that must keep its carrier: a loop that holds a spin lock or a thread-local resource, an audio or input callback, a hot path that must not be descheduled. `dovy check --effects NAME` prints what the functions called `NAME` may do and through which call: whether each parks, the lock it holds, and the other classes' locks it may take ([18.1](https://dovy.cc/spec/18-tooling.md#181-the-dovy-command)) (`errors/no_suspend.dovy`). `@NoAlloc` and `@NoFail` make the same claim for allocation and failure (below).
+
+**`@NoAlloc` and `@NoFail`.** Marked `@NoAlloc`, a function must not allocate on Dovy's heap, through any call it may make; marked `@NoFail`, it must not fail. Both are proved on the lowered program, where what a function does is explicit and what the compiler proved away is gone: an allocation is a new string, a new instance, closure or block, a list's room growing or a new task; a failure is `fail`, a `require` or `assert`, a checked operation that can fail (an integer overflow, a division by zero or by `-1`, a shift of the width or more, a lossy conversion, an index the compiler did not prove in range) or a failure raised again by a call it makes. The step of a loop's counter after its test (`i < n`, then `i + 1`) cannot overflow and does not count, nor a division by a constant other than 0 and -1, nor wrapping arithmetic (`wrappingAdd`). A call through a function value or a method table may do anything and counts for both; a C function counts for neither, and giving up a reference allocates nothing. The error names the path and where the effect happens, `` `mix` is `@NoFail`, but may fail: mix → scale → an integer overflow (main.dovy:12) ``, once for each function however many instances a generic one has (`errors/no_alloc_fail.dovy`). Interrupt handlers and hard real-time loops ([23.8](https://dovy.cc/spec/23-targets-and-execution.md)) are the first users.
 
 **What remains dynamic.** The proof covers object locks, the locks most code uses. A program can still wait forever on its own logic: a channel nobody sends on, a task that waits for its own awaiter, or explicit `Lock` objects taken in conflicting orders across `any` boundaries the compiler cannot see through. For those, the runtime keeps the graph of which fiber waits for which; a fiber whose wait would close a cycle fails with a `deadlock` failure that lists the fibers, what each waits for and their stacks, and a program whose every fiber waits fails the same way. The check runs only on the slow path of a wait.
 
@@ -4809,6 +4890,7 @@ import collections.{Deque, SortedMap}
 |---|---|
 | `sync` | Atomics and lock-free collections: concurrent maps, queues, sets, skip lists, work-stealing deques ([thread-safe collections](https://dovy.cc/docs/22-thread-safe-collections.md)) |
 | `fs` | Files and directories, symbolic links and permission bits, the standard streams |
+| `os` | The environment, arguments and processors; other programs run to their end (`os.run`) or started and driven through pipes while they run (`os.start`) |
 | `compress`, `archive` | gzip, Zstandard and Brotli in memory; tar archives read, written and unpacked safely, with no external program |
 | `memory` | Memory budgets |
 | `schedule` | Cron expressions and scheduled jobs |
@@ -5026,7 +5108,7 @@ fun main(): Result<Unit> {
 - Query parameters are always bound, never interpolated. `db.query("... $id")` with an interpolated string is a compile error.
 - `req.json<T>()` parses and validates in one step, using the `Json` implementation derived at compile time.
 
-*Status (`http`): HTTP/1.1 is written in Dovy over the `net` sockets. `Router` matches methods and paths with `{name}` and `{name...}` segments, answers `HEAD` from `GET` routes, 404 and 405 with `Allow`; its handlers are `shared (Request) -> Response`, so routes are shared by every fiber that serves. `Server(host, port, workers).bind()` gives a `Listening` whose `serve(router, connections)` accepts on one fiber and serves each connection on one of `workers` fibers, with keep-alive, `Content-Length` and chunked bodies, a body limit and 400, 413 and 505 for bad requests. The client, `http.send`, `get`, `post` and `postText`, opens a connection per request and reads lengths, chunks or the rest of the stream. `Request` has `header`, `param`, `queryParam`, `bodyText` and `json<T>()`, which decodes and validates the body; `Response` has `text`, `html`, `json(value)` encoded by the value's derived `Json`, `jsonText`, `bytes`, `empty`, `notFound`, `badRequest` and `redirect`; `Url.parse`, `percentEncode` and `percentDecode`. `Server(tls = TlsServerConfig(chain, key))` serves HTTPS, and the client speaks `https` URLs, checking the server as its `tls` config says. `Router.websocket(pattern, handler)` upgrades a `GET` to a WebSocket (RFC 6455) and `WebSocket.connect(url)` opens one to a `ws` or `wss` URL: text and binary messages, fragments, ping and pong, and the closing handshake, with masking checked in both directions; `crypto.legacy.sha1` exists for its accept key. HTTP/2 (RFC 9113) is written in Dovy too, with HPACK (RFC 7541): the server speaks it over TLS when the client picks `h2`, which it offers by default, and in the clear to a client that opens with the connection preface; the client speaks it over TLS when the server picks it (`http2 = false` keeps HTTP/1.1). Frames, header blocks split into CONTINUATION frames, flow control in both directions, SETTINGS, PING, RST_STREAM and GOAWAY are handled; curl talks to the server over both, and the client fetches from public servers. Each stream's handler runs on a fiber of its own, and its response is sent as it finishes, so a slow request does not hold back the others on its connection. `http.Client` keeps a connection per origin, HTTP/1.1 with keep-alive or HTTP/2, and replaces a kept connection the server closed; `client.sendAll(requests)` sends requests to one origin together, on streams of one HTTP/2 connection. `Router.events(pattern, handler)` streams server-sent events (`EventSink.send`, `comment`, `retry`) over HTTP/1.1 or on an HTTP/2 stream, and `EventSource.open(url)` reads them, plain or chunked, keeping the last id. `Router.stream(method, pattern, handler)` serves a request whose body and response are streamed: over HTTP/2 the handler runs on a fiber of its own once the headers are in, reads the body as it arrives with `Exchange.receive()` (the stream's window given back only as it reads) and sends its response in pieces with `send` and `finish(trailers)`, and `isCancelled` tells it the client reset the stream; over HTTP/1.1 it gets the body whole and its response is gathered. `Client.stream(method, url)` gives a `ClientStream` (`send`, `finish`, `receive`, `receive(within)`, `response()`, `trailers()`) on one of its HTTP/2 connections (`run/http_streams.dovy`). `Router.use(m)` wraps every request in middleware `m`, a `shared (Request, next) -> Response` that may answer itself or call `next`; the last added is outermost. `send(..., timeout = 5s)` and `get(..., timeout = ...)` bound the whole exchange, from connecting to the last byte, and give `TimedOut` once it passes. Tested by `run/http_server.dovy`, `run/https.dovy`, `run/websocket.dovy`, `run/http2.dovy`, `run/server_events.dovy`, `run/http_middleware.dovy`, `run/http_timeout.dovy` and `run/http_client_pool.dovy` in every build. HTTP/3 (RFC 9114) runs over QUIC version 1 (RFC 9000 and 9001), both written in Dovy: package `net.quic` protects packets with the keys `tls.QuicHandshake` derives (a TLS 1.3 handshake without records, its bytes carried in CRYPTO frames), acknowledges and resends after a probe timeout with at most 32 packets in flight, and gives bidirectional and unidirectional streams with flow control; `QuicConnection.connect` is a client and `QuicServer` serves many connections on one socket. `http.serveHttp3(router, tls)` answers each request stream through the same `Router`, and `Http3Connection` sends requests on streams of one connection; QPACK uses its static table only, announcing a dynamic table of capacity 0. Tested by `run/quic_keys.dovy` (RFC 9001's vectors), `run/quic.dovy` (200 KB each way) and `run/http3.dovy`, and by hand with a fifth of the datagrams dropped. Not yet for QUIC: congestion control beyond the fixed window, migration, 0-RTT, Retry, ECN and the server's anti-amplification limit. Not yet: permessage-deflate and subprotocols for WebSocket, priorities, the HPACK dynamic table on the encoding side, WebSocket and server-sent events, handlers returning `Result`, connection pools in the client, and `sql`.*
+*Status (`http`): HTTP/1.1 is written in Dovy over the `net` sockets. `Router` matches methods and paths with `{name}` and `{name...}` segments, answers `HEAD` from `GET` routes, 404 and 405 with `Allow`; its handlers are `shared (Request) -> Response`, so routes are shared by every fiber that serves. `Server(host, port, workers).bind()` gives a `Listening` whose `serve(router, connections)` accepts on one fiber and serves each connection on one of `workers` fibers, with keep-alive, `Content-Length` and chunked bodies, a body limit and 400, 413 and 505 for bad requests. `Listening.close()` stops accepting and closes each kept-alive connection waiting for its next request, so `serve` returns `Ok` once the requests being answered are done, even while clients keep their connections (`run/server_close_idle.dovy`). The client, `http.send`, `get`, `post` and `postText`, opens a connection per request and reads lengths, chunks or the rest of the stream. `Request` has `header`, `param`, `queryParam`, `bodyText` and `json<T>()`, which decodes and validates the body; `Response` has `text`, `html`, `json(value)` encoded by the value's derived `Json`, `jsonText`, `bytes`, `empty`, `notFound`, `badRequest` and `redirect`; `Url.parse`, `percentEncode` and `percentDecode`. `Server(tls = TlsServerConfig(chain, key))` serves HTTPS, and the client speaks `https` URLs, checking the server as its `tls` config says. `Router.websocket(pattern, handler)` upgrades a `GET` to a WebSocket (RFC 6455) and `WebSocket.connect(url)` opens one to a `ws` or `wss` URL: text and binary messages, fragments, ping and pong, and the closing handshake, with masking checked in both directions; `crypto.legacy.sha1` exists for its accept key. HTTP/2 (RFC 9113) is written in Dovy too, with HPACK (RFC 7541): the server speaks it over TLS when the client picks `h2`, which it offers by default, and in the clear to a client that opens with the connection preface; the client speaks it over TLS when the server picks it (`http2 = false` keeps HTTP/1.1). Frames, header blocks split into CONTINUATION frames, flow control in both directions, SETTINGS, PING, RST_STREAM and GOAWAY are handled; curl talks to the server over both, and the client fetches from public servers. Each stream's handler runs on a fiber of its own, and its response is sent as it finishes, so a slow request does not hold back the others on its connection. `http.Client` keeps a connection per origin, HTTP/1.1 with keep-alive or HTTP/2, and replaces a kept connection the server closed; `client.sendAll(requests)` sends requests to one origin together, on streams of one HTTP/2 connection. `Router.events(pattern, handler)` streams server-sent events (`EventSink.send`, `comment`, `retry`) over HTTP/1.1 or on an HTTP/2 stream, and `EventSource.open(url)` reads them, plain or chunked, keeping the last id. `Router.stream(method, pattern, handler)` serves a request whose body and response are streamed: over HTTP/2 the handler runs on a fiber of its own once the headers are in, reads the body as it arrives with `Exchange.receive()` (the stream's window given back only as it reads) and sends its response in pieces with `send` and `finish(trailers)`, and `isCancelled` tells it the client reset the stream; over HTTP/1.1 it gets the body whole and its response is gathered. `Client.stream(method, url)` gives a `ClientStream` (`send`, `finish`, `receive`, `receive(within)`, `response()`, `trailers()`) on one of its HTTP/2 connections (`run/http_streams.dovy`). `Router.use(m)` wraps every request in middleware `m`, a `shared (Request, next) -> Response` that may answer itself or call `next`; the last added is outermost. `send(..., timeout = 5s)` and `get(..., timeout = ...)` bound the whole exchange, from connecting to the last byte, and give `TimedOut` once it passes. Tested by `run/http_server.dovy`, `run/https.dovy`, `run/websocket.dovy`, `run/http2.dovy`, `run/server_events.dovy`, `run/http_middleware.dovy`, `run/http_timeout.dovy` and `run/http_client_pool.dovy` in every build. HTTP/3 (RFC 9114) runs over QUIC version 1 (RFC 9000 and 9001), both written in Dovy: package `net.quic` protects packets with the keys `tls.QuicHandshake` derives (a TLS 1.3 handshake without records, its bytes carried in CRYPTO frames), acknowledges and resends after a probe timeout with at most 32 packets in flight, and gives bidirectional and unidirectional streams with flow control; `QuicConnection.connect` is a client and `QuicServer` serves many connections on one socket. `http.serveHttp3(router, tls)` answers each request stream through the same `Router`, and `Http3Connection` sends requests on streams of one connection; QPACK uses its static table only, announcing a dynamic table of capacity 0. Tested by `run/quic_keys.dovy` (RFC 9001's vectors), `run/quic.dovy` (200 KB each way) and `run/http3.dovy`, and by hand with a fifth of the datagrams dropped. Not yet for QUIC: congestion control beyond the fixed window, migration, 0-RTT, Retry, ECN and the server's anti-amplification limit. Not yet: permessage-deflate and subprotocols for WebSocket, priorities, the HPACK dynamic table on the encoding side, WebSocket and server-sent events, handlers returning `Result`, connection pools in the client, and `sql`.*
 
 The same service written with declarative routes, dependency injection, configuration and checked queries is in [chapter 24](https://dovy.cc/spec/24-conveniences.md#245-http-endpoints-and-clients).
 
@@ -5146,7 +5228,7 @@ On Linux these go through `io_uring` and park only the fiber ([11.1](https://dov
 
 **Views of bytes.** A `value` whose fields are all fixed-size numbers, arrays of them, or other such values has a canonical little-endian layout ([29.3](https://dovy.cc/spec/29-distributed-execution.md#293-what-may-cross-machines)). For exactly those types, `bytes.view<T>(at = offset)` reads a `T` in place and `bytes.viewList<T>(at = offset, count = n)` gives a read-only list over the bytes, without copying; length and alignment are checked once, when the view is made, and `bytes.write(at = offset, value)` writes one back into a mutable buffer. No pointer and no unsafe code is involved, and a type with any other field is rejected at compile time with the field named.
 
-**Status (bytes):** `Bytes` and `ByteBuffer` are in the prelude: `Bytes` from a list, hexadecimal text or a string (`s.bytes()`), with indexing, `slice`, `take`, `drop`, `+`, `indexOf`, `startsWith`, `decodeUtf8`, `hex`, and integers read at an offset in either byte order (`readU16(at, bigEndian = true)` and the 8-, 32- and 64-bit forms), with `readI64s(at, count)` reading many little-endian 64-bit integers at once into a `List<Int>` (one copy by the runtime, `run/bytes_read_i64s.dovy`); `ByteBuffer` appends bytes, text and integers and writes integers in place, and `toBytes()` shares its bytes until either side changes. The `fs` package reads and writes whole files as bytes (`fs.readBytes`, `fs.writeBytes`) and `File` reads and writes them at the cursor or at an offset (`readBytes`, `writeBytes`, `readBytesAt`, `writeBytesAt`); the `net` package's sockets read and write `Bytes`. `File.open(path, direct = true)` and `File.update(path, direct = true)` bypass the page cache (`O_DIRECT` on Linux and FreeBSD, `F_NOCACHE` on macOS), with offsets and counts checked against `fs.DIRECT_ALIGNMENT` (4096) and the transfer done through an aligned buffer of the runtime, so any `Bytes` serves; `file.allocate(offset, length)` reserves space (`posix_fallocate`, `F_PREALLOCATE` on macOS) and grows the file to the end of it; `sync` uses `F_FULLFSYNC` on macOS. The `memory` package has `Budget(limit, name, parent)` with nested children, `reserve` giving a `Lease` that returns its bytes on `close()`, at the end of `use` or when its last reference goes away, `resize`, `buffer(size)` for a zeroed buffer paid for by the budget, and its use, peak and refusals; `Bytes.zeros(n)` makes a buffer. Tested by `run/bytes.dovy` and `run/memory_budget.dovy` in every build and the reference interpreter. `file.readInto(buffer, offset = at)` appends to the caller's `ByteBuffer`, from `at` or from the cursor without one, and returns the count read, so one buffer serves a loop of reads; `memory.stats()` gives the bytes of the allocator's chunks and of the pages given to each size class, counted per page and never per block, so allocating costs nothing more (the reference interpreter has no pool and reports none) (`run/systems_core.dovy`). `fs.walk` is as described below, a lazy iterator of `WalkEntry` whose links are told apart with `lstat`, loops found by device and file number, on macOS, Linux on x86-64 and AArch64 (`run/fs_walk.dovy`); it holds the sorted names of each directory on the current path, so its memory is the depth times the widest directory. `bytes.view<T>(at)` reads a value in place and `bytes.viewList<T>(at, count)` gives a `ViewList` that shares the bytes and reads each element when asked; `buffer.write(at, value)` writes one into a `ByteBuffer`. The canonical layout puts each field, in order, at the next multiple of its alignment (a number's size, a value's largest field's) and rounds the whole up to its alignment, as C does, little-endian; fields are integers of every width, `f32`, `f64`, `Bool` and such values, others rejected at compile time with the field named; offsets are checked against the alignment and the length once, when the view is made (`run/bytes_views.dovy`). `Bytes.allocate(size, hugePages = true)` asks Linux for transparent huge pages under the whole 2 MiB pages of the buffer before it is touched, and is an ordinary buffer elsewhere. `budget.stats()` gives a `BudgetStats` tree (limit, use, peak and refusals, with the children still alive), and `memory.stats().budgets` the trees of the budgets without a parent that have reserved or have children; budgets are listed weakly, so listing keeps none alive; `memory.stats().fiber` gives the calling fiber's share, the bytes the allocator took while it ran (pages for small blocks and whole large blocks, counted where the allocator leaves its fast path, so the paths that allocate and free stay as they were) and its stack (`run/memory_budget.dovy`). Not yet: arenas charged to a budget, budgets as metrics, huge pages on macOS and Windows, which need them at allocation and a privilege, and `Bytes.aligned`, which direct I/O does not need since its transfers go through an aligned buffer of the runtime; slices copy ([25.10](https://dovy.cc/spec/25-semantics.md#2510-conformance-suite)).
+**Status (bytes):** `Bytes` and `ByteBuffer` are in the prelude: `Bytes` from a list, hexadecimal text or a string (`s.bytes()`), with indexing, `slice`, `take`, `drop`, `+`, `indexOf`, `startsWith`, `decodeUtf8`, `hex`, and integers read at an offset in either byte order (`readU16(at, bigEndian = true)` and the 8-, 32- and 64-bit forms), with `readI64s(at, count)` reading many little-endian 64-bit integers at once into a `List<Int>` (one copy by the runtime, `run/bytes_read_i64s.dovy`); `ByteBuffer` appends bytes, text and integers and writes integers in place, and `toBytes()` shares its bytes until either side changes. The `fs` package reads and writes whole files as bytes (`fs.readBytes`, `fs.writeBytes`) and `File` reads and writes them at the cursor or at an offset (`readBytes`, `writeBytes`, `readBytesAt`, `writeBytesAt`); the `net` package's sockets read and write `Bytes`. `File.open(path, direct = true)` and `File.update(path, direct = true)` bypass the page cache (`O_DIRECT` on Linux and FreeBSD, `F_NOCACHE` on macOS), with offsets and counts checked against `fs.DIRECT_ALIGNMENT` (4096) and the transfer done through an aligned buffer of the runtime, so any `Bytes` serves; `file.allocate(offset, length)` reserves space (`posix_fallocate`, `F_PREALLOCATE` on macOS) and grows the file to the end of it; `sync` uses `F_FULLFSYNC` on macOS. The `memory` package has `Budget(limit, name, parent)` with nested children, `reserve` giving a `Lease` that returns its bytes on `close()`, at the end of `use` or when its last reference goes away, `resize`, `buffer(size)` for a zeroed buffer paid for by the budget, and its use, peak and refusals; `Bytes.zeros(n)` makes a buffer. Tested by `run/bytes.dovy` and `run/memory_budget.dovy` in every build and the reference interpreter. `file.readInto(buffer, offset = at)` appends to the caller's `ByteBuffer`, from `at` or from the cursor without one, and returns the count read, so one buffer serves a loop of reads; `memory.stats()` gives the bytes of the allocator's chunks and of the pages given to each size class, counted per page and never per block, so allocating costs nothing more (the reference interpreter has no pool and reports none) (`run/systems_core.dovy`). `fs.walk` is as described below, a lazy iterator of `WalkEntry` whose links are told apart with `lstat`, loops found by device and file number, on macOS, Linux on x86-64 and AArch64 (`run/fs_walk.dovy`); it holds the sorted names of each directory on the current path, so its memory is the depth times the widest directory. `fs.modified(path)` gives when a file (or what a link leads to) last changed, in nanoseconds since 1970, from `stat` or the last write time on Windows (`run/fs_modified.dovy`). `bytes.view<T>(at)` reads a value in place and `bytes.viewList<T>(at, count)` gives a `ViewList` that shares the bytes and reads each element when asked; `buffer.write(at, value)` writes one into a `ByteBuffer`. The canonical layout puts each field, in order, at the next multiple of its alignment (a number's size, a value's largest field's) and rounds the whole up to its alignment, as C does, little-endian; fields are integers of every width, `f32`, `f64`, `Bool` and such values, others rejected at compile time with the field named; offsets are checked against the alignment and the length once, when the view is made (`run/bytes_views.dovy`). `Bytes.allocate(size, hugePages = true)` asks Linux for transparent huge pages under the whole 2 MiB pages of the buffer before it is touched, and is an ordinary buffer elsewhere. `budget.stats()` gives a `BudgetStats` tree (limit, use, peak and refusals, with the children still alive), and `memory.stats().budgets` the trees of the budgets without a parent that have reserved or have children; budgets are listed weakly, so listing keeps none alive; `memory.stats().fiber` gives the calling fiber's share, the bytes the allocator took while it ran (pages for small blocks and whole large blocks, counted where the allocator leaves its fast path, so the paths that allocate and free stay as they were) and its stack (`run/memory_budget.dovy`). Not yet: arenas charged to a budget, budgets as metrics, huge pages on macOS and Windows, which need them at allocation and a privilege, and `Bytes.aligned`, which direct I/O does not need since its transfers go through an aligned buffer of the runtime; slices copy ([25.10](https://dovy.cc/spec/25-semantics.md#2510-conformance-suite)).
 
 **Links and permissions.** `fs.symlink(target, path)` makes a symbolic link at `path` that leads to `target`, kept as written (a relative target is read from the link's directory), and fails with `AlreadyExists` when something is at `path`. `fs.readLink(path)` gives the target as it was written, also of a link that leads nowhere; `fs.isLink(path)` tells a link from what it leads to, which `fs.exists`, `fs.info` and the reading functions follow. `fs.remove` removes the link and leaves its target. `fs.mode(path)` gives the permission bits as Unix writes them and `fs.setMode(path, 0o755)` sets them:
 
@@ -5312,6 +5394,7 @@ fun compiles(source: String): Result<Bool, IoError> {
 | `stdin` | Written to the program's standard input, which then ends; the program reads end of input at once when it is empty |
 | `timeout` | Past it the program is killed (`SIGKILL` on Unix, `TerminateProcess` on Windows). Output written until then is kept, and read for at most two more seconds when a program it started still holds the pipes |
 | `inherit` | The program writes to the caller's standard output and error instead of having them collected |
+| `group` | The program starts a group of its own, and the deadline ends every program in it: those the program started as well. See below |
 | `out`, `err` | Where the standard output and the standard error go, each by itself and over `inherit`: `Redirect.Collect` (the default), `Redirect.Inherit`, the caller's own stream, or `Redirect.File(path)`, a file made or emptied when the program starts. What is not collected is empty in the result |
 
 - The result is an `Output`: `status`, `stdout`, `stderr`, `timedOut`, `success` (status 0 and not timed out) and `signal`, the signal that ended the program on Unix, whose `status` is then minus that signal. Output is text: bytes that are not UTF-8 are each replaced by U+FFFD.
@@ -5334,12 +5417,76 @@ fun build(log: String): Result<Bool, IoError> {
 - The program gets no descriptor or handle of the caller's besides its three standard streams: on Linux and FreeBSD the pipes are made close-on-exec atomically, Apple systems start it with `POSIX_SPAWN_CLOEXEC_DEFAULT`, and Windows makes the handles inheritable only while one program at a time is started. It starts with no signal blocked and `SIGPIPE` at its default.
 - On Unix it is started with `posix_spawnp`; on Windows with `CreateProcessW`, its command line quoted as the C runtime reads it back.
 
+### Programs that keep running
+
+`os.start` starts a program and gives back at once, with a `Process` to drive it: write to its input, read its outputs as they come, wait for it, end it.
+
+```kotlin dovy
+import os
+import os.{Stdio}
+import fs.{IoError}
+
+// Sorts lines with the system's `sort`, reading its errors meanwhile.
+fun sorted(lines: List<String>): Result<List<String>, IoError> {
+    let sort = os.start("sort", stderr = Stdio.Pipe)?
+    let complaints = async { sort.stderr.readAll() }
+    let feeding = async {
+        for line in lines {
+            let _ = sort.stdin.writeLine(line)
+        }
+        sort.stdin.close()
+    }
+    let out = sort.stdout.lines().toList()
+    await feeding
+    let status = sort.wait()
+    let said = await complaints
+    sort.close()
+    if status? != 0 {
+        print("sort failed: ${said?}")
+    }
+    return out
+}
+```
+
+`os.start(program, args, dir, env, clearEnv, stdin, stdout, stderr, group)` takes the program, arguments, directory and environment as `os.run` does, and fails with the same errors. Each of the three streams is a `Stdio`:
+
+| `Stdio` | The program's stream is |
+|---|---|
+| `Pipe` | A pipe to the caller, written or read through the `Process` (the default for `stdin` and `stdout`) |
+| `Inherit` | The caller's own stream (the default for `stderr`) |
+| `Null` | Nothing: an input at its end, an output that is dropped |
+| `File(path)` | A file: read as the input, made or emptied as an output |
+
+A `Process` is a value holding the program's `id` (its process number) and a handle the runtime checks: it is copied freely and **every fiber may use it**, which is the point. One fiber reads the output while another writes the input and a third waits or ends the program.
+
+| Member | What it does |
+|---|---|
+| `stdin.write(text)`, `writeLine(text)`, `writeBytes(bytes)` | Write all of it to the program's input, waiting while the program does not read. `BrokenPipe` once the program has closed its input or ended |
+| `stdin.close()` | End the program's input: many programs work only once they have read it all |
+| `stdout.read(max)`, `stderr.read(max)` | What the program has written, up to about `max` bytes of text, waiting until there is some; `""` once the program has closed the stream, at the latest when it ends. Bytes that are not UTF-8 are each replaced by U+FFFD and no character is cut |
+| `readBytes(max)` | The same as `Bytes`, unchanged |
+| `readAll()` | Everything until the stream ends |
+| `lines()` | A `Seq<String, IoError>` of lines without their endings (`\n` or `\r\n`), ending with the stream |
+| `stdout.close()`, `stderr.close()` | Stop reading: a program that writes on gets an error, or `SIGPIPE` |
+| `wait()` | Wait for the program to end and give its status: what it exited with, or on Unix minus the signal that ended it. Asked again, it answers the same |
+| `waitFor(timeout)` | The same for no longer than `timeout`: `null` if the program still runs |
+| `status()` | The status if the program has ended, `null` while it runs, without waiting |
+| `kill()` | End it at once (`SIGKILL`, `TerminateProcess`). No error for a program that has ended |
+| `signal(number)` | Send a signal by its number on Unix (15, `SIGTERM`, asks a program to end); `Unsupported` on Windows |
+| `close()` | Give the program up: it is killed if it still runs, its pipes are closed, and the system's record of it is released |
+| `detach()` | Give it up and let it run on: the pipes are closed and it is no longer waited for |
+
+- **Every started program is given up once**, with `close()` or `detach()`. Until then the runtime keeps its pipes and its exit status, and on Unix the system keeps a record of a program that has ended. After it every use of the `Process`, from any fiber or copy, is an `IoError` of kind `Closed`, and never touches another program that got the same process number: the handle counts the programs started. Closing again does nothing.
+- A stream that is not a pipe answers `Closed`.
+- **Read what you asked for.** A pipe holds some tens of kilobytes. A program that writes more to an output nobody reads waits, and never ends: read each piped output in a fiber of its own while another waits or writes, as above, or send the output to `Stdio.Null`, `Stdio.Inherit` or a file. `os.run` does this by itself and is the simpler call when the program only has to run to its end.
+- `kill()` and `close()` end the program that was started, not the programs it started itself: those keep running and keep the pipes open, so a read of the output ends only when they do. **`group = true` ends them together.** The program then starts a group of its own, which holds every program it starts and those they start: a process group on Unix, a job on Windows. `kill()`, `signal(n)` and `close()` reach the whole group, also after the first program has ended, and so does the deadline of `os.run(..., timeout = t, group = true)`, which then gives back at once instead of reading for two more seconds. `detach()` lets the whole group run on.
+- A group is not the default because a terminal sends Ctrl-C and its other signals to the programs of the caller's group only: a build tool that should stop with its caller stays in it. A program that makes a group or a session of its own (a daemon) leaves the group on Unix; on Windows a job holds it.
+- A wait or a read parks the calling fiber and holds one of the runtime's I/O threads (at most 1,024) for as long as it takes.
+- A wait, a read or a write is not interrupted when its fiber is cancelled or its `timeout` block ends ([11.4](https://dovy.cc/spec/11-concurrency.md)): the cancellation shows when the call returns. Use `waitFor`, or end the program from another fiber, which makes every call on it return.
+
 `os.target()` names the target the program was built for as LLVM and Rust spell it (`x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`), when it runs; `Target.os()` and `Target.arch()` give the system and architecture at compile time. A program run by the reference interpreter is on the interpreter's machine. `os.cpuCount()` is the number of processors the system has online, at least 1: how many tasks of computation can run at once (the Dovy compiler sizes its parallel builds with it). Tested by `run/os_target.dovy`.
 
-*Status (17.12): implemented in the runtime for Linux, macOS, FreeBSD and Windows, and in the reference interpreter. Tested by `run/os_run.dovy` (status, both outputs, arguments with spaces and quotes, input and output larger than a pipe at once, the environment set, removed, inherited and cleared, the working directory, the deadline and the kill, missing programs, bytes that are not UTF-8, a NUL in an argument) in every build and the interpreter, through `sh` on Unix and `cmd` on Windows, and by `run/os_run_redirect.dovy` (each output to a file, to the caller's stream or collected, a file that cannot be made, and a file read by another fiber while the program runs). Not yet: a `Process` handle to stream input and output through pipes while the program runs, wait for it later and send it a signal; killing what the program itself started (a process group, a Windows job object); reading bytes rather than text; resource limits.*
-
----
-
+*Status (17.12): implemented in the runtime for Linux, macOS, FreeBSD and Windows, and in the reference interpreter. Tested by `run/os_run.dovy` (status, both outputs, arguments with spaces and quotes, input and output larger than a pipe at once, the environment set, removed, inherited and cleared, the working directory, the deadline and the kill, missing programs, bytes that are not UTF-8, a NUL in an argument) in every build and the interpreter, through `sh` on Unix and `cmd` on Windows, and by `run/os_run_redirect.dovy` (each output to a file, to the caller's stream or collected, a file that cannot be made, and a file read by another fiber while the program runs). `os.start` is implemented the same way (the runtime's table of started programs, one spawn shared with `os.run`) and tested by `run/os_start.dovy` in every build and the interpreter, and on Windows under Wine: two fibers reading both outputs while a third waits, input written and ended, lines, files and nothing in place of the pipes, the environment, a limited wait, a kill from another fiber, a program closed while a fiber reads it, one let go, every use after `close()`, what cannot start, and on Unix a filter answering turn by turn, 300 KB each way at once, bytes that are not text, a signal, and a write to a program that has ended. Groups (`group = true`) are tested there too, on a shell that starts a program holding the pipe: killed while a fiber reads, and ended by the deadline of `os.run`; the interpreter makes the group on Unix and ends only the program itself on Windows. Not yet: `os.run` giving bytes rather than text; resource limits; pipes waited for through the poller instead of an I/O thread each; a pseudo-terminal.*
 
 ## 17.13 Archives
 

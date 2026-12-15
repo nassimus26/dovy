@@ -1515,6 +1515,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             optimize: l.hir.has_builtin(hir::Annotated::Func(id), "Optimize"),
             inline: l.inline_hint(id),
             hot: l.hir.has_builtin(hir::Annotated::Func(id), "Hot"),
+            no_alloc: l.hir.has_builtin(hir::Annotated::Func(id), "NoAlloc"),
+            no_fail: l.hir.has_builtin(hir::Annotated::Func(id), "NoFail"),
             fields: Default::default(),
             vcalls: Default::default(),
             field_at: Default::default(),
@@ -1609,6 +1611,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 FuncKind::Free if def.name == "raise" => f.raise_intrinsic(),
                 FuncKind::Free if def.name == "readLine" => f.read_line_intrinsic(),
                 FuncKind::Free if def.name == "__fs" => f.fs_intrinsic(),
+                FuncKind::Free if def.name == "__errorTrace" => f.err_trace_intrinsic(),
                 FuncKind::Free if matches!(def.name.as_str(), "__argAt" | "__printError") => {
                     f.string_intrinsic(&def.name)
                 }
@@ -2174,7 +2177,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.call_with(*func, targs, *receiver, args, defaults, ty, direct)
             }
             ExprKind::New { adt, fields } => self.new_instance(*adt, ty, fields),
-            ExprKind::Variant { adt, variant, fields } => self.variant(*adt, ty, *variant, fields),
+            ExprKind::Variant { adt, variant, fields } => self.variant(e, *adt, ty, *variant, fields),
             ExprKind::Match { scrutinee, arms } => self.match_expr(ty, *scrutinee, arms),
             ExprKind::Lift(x) => {
                 let v = self.expr(*x);
@@ -3125,6 +3128,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let ok = self.some_flag(v, vt);
         let (fail, cont) = (self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: ok, then: cont, els: fail }, fail);
+        if self.l.tys.inner(vt).is_none() {
+            self.err_trace(RuntimeFn::ErrPass, x);
+        }
         self.wait_tasks(0);
         if let Some(r) = self.func.ret_local {
             let rt = self.ret_ty;
@@ -3299,11 +3305,24 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.own(v, ty)
     }
 
-    fn variant(&mut self, adt: hir::AdtId, ty: Ty, variant: usize, fields: &[(usize, ExprId)]) -> Val {
+    fn variant(&mut self, e: ExprId, adt: hir::AdtId, ty: Ty, variant: usize, fields: &[(usize, ExprId)]) -> Val {
         let exprs: Vec<ExprId> = fields.iter().map(|(_, e)| *e).collect();
         let vals = self.eval_list(&exprs);
         let vals = fields.iter().map(|(i, _)| *i).zip(vals).collect();
-        self.make_variant(adt, ty, variant, vals)
+        let v = self.make_variant(adt, ty, variant, vals);
+        if variant == 1 && Some(adt) == self.l.hir.result {
+            self.err_trace(RuntimeFn::ErrStart, e);
+        }
+        v
+    }
+
+    /// Error return traces (chapter 9.3): an `Err` made, or passed on by
+    /// `?`, at `e`, as the name of the function, a tab and `file:line`.
+    fn err_trace(&mut self, rt: RuntimeFn, e: ExprId) {
+        let loc = self.l.loc(self.body.expr(e).span);
+        let text = format!("{}\t{}:{}\0", self.func.name, self.l.program.files[loc.file as usize].display, loc.line);
+        let site = Operand::Const(Const::Data(self.l.program.add_data(text.into_bytes())));
+        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(rt), args: vec![site] });
     }
 
     fn make_variant(&mut self, adt: hir::AdtId, ty: Ty, variant: usize, fields: Vec<(usize, Val)>) -> Val {

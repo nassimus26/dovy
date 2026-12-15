@@ -296,13 +296,15 @@ fn bindings(dir: &Path, package: &str, header: &str, flags: &[String]) -> Result
     let depfile = dir.join(format!("{package}.d"));
     std::fs::write(&source, format!("#include \"{header}\"\n"))
         .map_err(|e| format!("cannot write {}: {e}", source.display()))?;
+    // The system the bindings are for, whatever system builds them.
+    let windows = crate::targets::current().contains("windows");
     let base = |cmd: &mut Command| {
         cmd.args(["-x", "c"]).args(flags).arg(&source);
         // The Universal CRT defines `printf` and the rest of its stdio
         // family as variadic inline functions, which no shim can forward;
         // without them inline it declares them, and
         // `legacy_stdio_definitions.lib` (linked with every program) has them.
-        if cfg!(windows) {
+        if windows {
             cmd.arg("-D_NO_CRT_STDIO_INLINE");
         }
     };
@@ -325,12 +327,12 @@ fn bindings(dir: &Path, package: &str, header: &str, flags: &[String]) -> Result
         std::fs::write(&c, shims).map_err(|e| format!("cannot write {}: {e}", c.display()))?;
         let mut cc = Command::new(clang());
         cc.args(["-c", "-O2", "-w", "-x", "c"]).args(flags).arg(&c).arg("-o").arg(&shim_obj);
-        if cfg!(windows) {
+        if windows {
             cc.arg("-D_NO_CRT_STDIO_INLINE");
         }
         // Windows code is position-independent without it, and clang
         // refuses it for MSVC targets.
-        if !cfg!(windows) {
+        if !windows {
             cc.arg("-fPIC");
         }
         let done = cc.output().map_err(|e| no_clang(&e))?;

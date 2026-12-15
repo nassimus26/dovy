@@ -315,6 +315,19 @@ pub struct Fiber {
     /// key, itself when alone. Only the first of a ring is in the lock's
     /// `waiting` list.
     same_key: u64,
+    /// On the first fiber of a ring: how many fibers of the ring were
+    /// woken to check the condition and have not checked it yet
+    /// ([`requeue_waiting`]). It moves with the first place.
+    ring_out: u32,
+    /// On the first fiber of a ring: the last fiber woken from it found
+    /// the condition false, so one at a time is woken until one finds it
+    /// true. It moves with the first place.
+    ring_tight: bool,
+    /// The lock and the key of the ring this fiber was woken from, until
+    /// it has checked the condition (it waits again, or its method
+    /// returns): null when it owes no such count.
+    woke_m: *mut Monitor,
+    woke_key: u64,
     same_next: *mut Fiber,
     same_prev: *mut Fiber,
     wake_turn: u64,
@@ -431,7 +444,15 @@ pub struct Fiber {
     /// woke it (`make_ready_here`): it runs in what is left of that
     /// fiber's time slice.
     handed: bool,
+    /// Its error return trace (chapter 9.3): the site of the `Err` it
+    /// made last, then of each `?` that passed it on, the first
+    /// `ERR_SITES` of them; `err_count` counts them all.
+    err_sites: [*const u8; ERR_SITES],
+    err_count: u32,
 }
+
+/// How many sites an error return trace keeps.
+pub(crate) const ERR_SITES: usize = 16;
 
 /// What a debugger reads to show parked fibers as threads (chapter 20.3):
 /// the live fibers made by `dovy_rt_fiber_start` and calls from C, and
@@ -835,6 +856,10 @@ const fn thread_fiber() -> Fiber {
         wake_at: 0,
         wake_slot: 0,
         same_key: 0,
+        ring_out: 0,
+        ring_tight: false,
+        woke_m: null_mut(),
+        woke_key: 0,
         same_next: null_mut(),
         same_prev: null_mut(),
         wake_turn: 0,
@@ -878,6 +903,8 @@ const fn thread_fiber() -> Fiber {
         queue_last: null_mut(),
         fresh: false,
         handed: false,
+        err_sites: [core::ptr::null(); ERR_SITES],
+        err_count: 0,
     }
 }
 
@@ -907,6 +934,10 @@ static mut IO_TAIL: *mut Job = null_mut();
 /// I/O threads started, and those waiting for a call.
 static mut IO_THREADS: usize = 0;
 static mut IO_IDLE: usize = 0;
+/// The calls in the queue that no I/O thread has taken yet, and the I/O
+/// threads started that have not reached the queue yet.
+static mut IO_QUEUED: usize = 0;
+static mut IO_STARTING: usize = 0;
 static mut IO_COND: *mut u8 = null_mut();
 /// The preemption ticker: started with the pool, waiting on `TICK_COND`;
 /// `TICKER_IDLE` says it waits until a fiber is made ready.
@@ -924,8 +955,11 @@ pub static dovy_rt_preempt: AtomicU8 = AtomicU8::new(0);
 /// how often the ticker looks.
 const SLICE: u64 = 10_000_000;
 const TICK: u64 = 2_000_000;
-/// The most I/O threads: past it, calls wait in the queue.
-const IO_MAX: usize = 64;
+/// The most I/O threads: past it, calls wait in the queue. Calls on files
+/// are short and seldom need more than a few; a read of a started
+/// program's output or a wait for it holds its thread for as long as the
+/// program takes, and each of those needs one.
+const IO_MAX: usize = 1024;
 
 /// Set up the main thread as the first worker. Called before `main`.
 pub fn init() {
@@ -1754,11 +1788,11 @@ fn ready(f: *mut Fiber, locked: bool) {
         (*w).ready_tail = f;
         (*w).ready_len += 1;
         let idle = core::ptr::read_volatile(&raw const (*w).idle);
-        let piles =
-            (*w).ready_len > 1 && (*f).ready_at.saturating_sub((*(*w).ready_head).ready_at) > STEAL_AFTER_NANOS;
+        let piles = (*w).ready_len > 1 && (*f).ready_at.saturating_sub((*(*w).ready_head).ready_at) > STEAL_AFTER_NANOS;
         qunlock(w);
         if !locked {
-            let sleeper = piles && core::ptr::read_volatile(&raw const RUNNING) < core::ptr::read_volatile(&raw const STARTED);
+            let sleeper =
+                piles && core::ptr::read_volatile(&raw const RUNNING) < core::ptr::read_volatile(&raw const STARTED);
             if !(idle || sleeper || TICKER_IDLE.load(Ordering::SeqCst)) {
                 return;
             }
@@ -3401,6 +3435,8 @@ unsafe fn wait_add(m: *mut Monitor, f: *mut Fiber, key: u64, front: bool) {
                 (*last).same_next = f;
                 (*first).same_prev = f;
                 if front {
+                    (*f).ring_out = core::mem::replace(&mut (*first).ring_out, 0);
+                    (*f).ring_tight = core::mem::replace(&mut (*first).ring_tight, false);
                     (*f).next = (*first).next;
                     (*first).next = null_mut();
                     AtomicPtr::from_ptr(link).store(f, Ordering::SeqCst);
@@ -3411,6 +3447,8 @@ unsafe fn wait_add(m: *mut Monitor, f: *mut Fiber, key: u64, front: bool) {
         }
         (*f).same_next = f;
         (*f).same_prev = f;
+        (*f).ring_out = 0;
+        (*f).ring_tight = false;
         AtomicPtr::from_ptr(link).store(f, Ordering::SeqCst);
     }
 }
@@ -3438,6 +3476,8 @@ unsafe fn wait_remove(m: *mut Monitor, f: *mut Fiber) {
             if next == f {
                 AtomicPtr::from_ptr(link).store(after, Ordering::SeqCst);
             } else {
+                (*next).ring_out = (*f).ring_out;
+                (*next).ring_tight = (*f).ring_tight;
                 (*next).next = after;
                 AtomicPtr::from_ptr(link).store(next, Ordering::SeqCst);
             }
@@ -3456,7 +3496,7 @@ unsafe fn wait_remove(m: *mut Monitor, f: *mut Fiber) {
 ///
 /// # Safety
 /// The lock of the queues of `m` held; `m` is a live lock.
-unsafe fn requeue_waiting(m: *mut Monitor) {
+unsafe fn requeue_waiting(m: *mut Monitor, limit: bool) {
     // SAFETY: guaranteed by the caller; the lists hold live fibers.
     unsafe {
         let mut f = (*m).waiting;
@@ -3469,13 +3509,31 @@ unsafe fn requeue_waiting(m: *mut Monitor) {
         while !f.is_null() {
             let after = (*f).next;
             let (next, prev) = ((*f).same_next, (*f).same_prev);
+            let out = (*f).ring_out;
+            if limit && next != f && out >= (if (*f).ring_tight { 1 } else { ring_wakes() }) {
+                // Enough fibers of this ring are on their way to check
+                // the condition: what they find, this one would find.
+                (*f).next = null_mut();
+                *stay_last = f;
+                stay_last = &raw mut (*f).next;
+                f = after;
+                continue;
+            }
             if next != f {
                 (*prev).same_next = next;
                 (*next).same_prev = prev;
                 (*next).next = null_mut();
+                (*next).ring_out = if limit { out + 1 } else { out };
+                (*next).ring_tight = (*f).ring_tight;
                 *stay_last = next;
                 stay_last = &raw mut (*next).next;
+                if limit {
+                    (*f).woke_m = m;
+                    (*f).woke_key = (*f).same_key;
+                }
             }
+            (*f).ring_out = 0;
+            (*f).ring_tight = false;
             (*f).same_next = null_mut();
             (*f).same_prev = null_mut();
             (*f).parked = Park::None;
@@ -3484,6 +3542,39 @@ unsafe fn requeue_waiting(m: *mut Monitor) {
             f = after;
         }
         AtomicPtr::from_ptr(&raw mut (*m).waiting).store(stay, Ordering::SeqCst);
+    }
+}
+
+/// How many fibers of one ring may be on their way to check its
+/// condition at once: as many as there are carriers to run them. More
+/// would queue behind them and find what they found; fewer leaves
+/// carriers without work when each fiber woken has a long job to do.
+fn ring_wakes() -> u32 {
+    // SAFETY: a racy read of the carriers' count, as a hint.
+    (unsafe { core::ptr::read_volatile(&raw const STARTED) } as u32).max(1)
+}
+
+/// The fiber `me`, woken from a ring of `m`, has checked the condition
+/// (it waits again or its method returns): the ring may wake another.
+///
+/// # Safety
+/// The lock of the queues of `m` held; `me` is the running fiber.
+unsafe fn ring_checked(m: *mut Monitor, me: *mut Fiber, found: bool) {
+    // SAFETY: guaranteed by the caller; the list holds live fibers.
+    unsafe {
+        if (*me).woke_m != m {
+            return;
+        }
+        (*me).woke_m = null_mut();
+        let mut f = (*m).waiting;
+        while !f.is_null() {
+            if (*f).same_key == (*me).woke_key {
+                (*f).ring_out = (*f).ring_out.saturating_sub(1);
+                (*f).ring_tight = !found;
+                return;
+            }
+            f = (*f).next;
+        }
     }
 }
 
@@ -3723,7 +3814,8 @@ pub unsafe extern "C" fn dovy_rt_monitor_exit(obj: *mut u8) {
             // The object may have changed: the waiting conditions are
             // checked again, each under the lock in turn.
             let at = mlock(m);
-            requeue_waiting(m);
+            ring_checked(m, current(), true);
+            requeue_waiting(m, !locked);
             let woken = take_next(m);
             munlock(at);
             if !woken.is_null() {
@@ -3772,8 +3864,9 @@ pub unsafe extern "C" fn monitor_wait(obj: usize, key: u64, again: bool) -> *mut
         // thousand fibers that come to receive from an empty channel do
         // not each wake one of the others.
         let unchanged = again || (key & WAIT_FIRST != 0 && depth == 1);
+        ring_checked(m, me, !again);
         if !unchanged {
-            requeue_waiting(m);
+            requeue_waiting(m, !locked);
         }
         wait_add(m, me, key, again);
         owner(m).store(null_mut(), Ordering::SeqCst);
@@ -4141,6 +4234,44 @@ pub(crate) fn memory_of_current() -> (u64, u64) {
     unsafe { ((*f).taken, if (*f).stack.is_null() { 0 } else { STACK_SIZE as u64 }) }
 }
 
+/// Add `site` to the current fiber's error return trace, which an `Err`
+/// made (`start`) begins again (chapter 9.3).
+pub(crate) fn err_site(site: *const u8, start: bool) {
+    if worker().is_null() {
+        return;
+    }
+    let f = current();
+    if f.is_null() {
+        return;
+    }
+    // SAFETY: the running fiber; only it touches its trace.
+    unsafe {
+        if start {
+            (*f).err_count = 0;
+        }
+        let n = (*f).err_count as usize;
+        if n < ERR_SITES {
+            (*f).err_sites[n] = site;
+        }
+        (*f).err_count = (*f).err_count.saturating_add(1);
+    }
+}
+
+/// The current fiber's error return trace: its sites kept, and how many
+/// it had.
+pub(crate) fn err_sites() -> ([*const u8; ERR_SITES], usize) {
+    let none = ([core::ptr::null(); ERR_SITES], 0);
+    if worker().is_null() {
+        return none;
+    }
+    let f = current();
+    if f.is_null() {
+        return none;
+    }
+    // SAFETY: as in `err_site`.
+    unsafe { ((*f).err_sites, (*f).err_count as usize) }
+}
+
 /// The status of the current fiber's last file operation.
 pub fn fs_status() -> i64 {
     // SAFETY: as in `set_fs_status`.
@@ -4162,15 +4293,24 @@ pub fn offload(run: fn(*mut u8), arg: *mut u8) {
         }
         IO_TAIL = j;
         IO_PENDING += 1;
+        IO_QUEUED += 1;
+        // A thread for every call that waits: a call may only end once
+        // another one runs (a write to a program's input, while that
+        // program waits for its output to be read), so a call is never
+        // left behind one that blocks. An idle thread stays counted until
+        // it wakes, hence the comparison with the whole queue.
+        if IO_QUEUED > IO_IDLE + IO_STARTING && IO_THREADS < IO_MAX && sys::thread_spawn(io_main, null_mut()) {
+            IO_THREADS += 1;
+            IO_STARTING += 1;
+        }
         if IO_IDLE > 0 {
             signal_later(IO_COND);
-        } else if IO_THREADS < IO_MAX && sys::thread_spawn(io_main, null_mut()) {
-            IO_THREADS += 1;
         } else if IO_THREADS == 0 {
             // No thread at all: run it here, blocking the worker.
             IO_HEAD = null_mut();
             IO_TAIL = null_mut();
             IO_PENDING -= 1;
+            IO_QUEUED -= 1;
             unlock();
             run(arg);
             return;
@@ -4184,6 +4324,7 @@ fn io_main(_: *mut u8) {
     lock();
     // SAFETY: the queue and counts change only with `LOCK` held.
     unsafe {
+        IO_STARTING -= 1;
         loop {
             let j = IO_HEAD;
             if j.is_null() {
@@ -4199,6 +4340,7 @@ fn io_main(_: *mut u8) {
             if IO_HEAD.is_null() {
                 IO_TAIL = null_mut();
             }
+            IO_QUEUED -= 1;
             let (run, arg, fiber) = ((*j).run, (*j).arg, (*j).fiber);
             unlock();
             run(arg);

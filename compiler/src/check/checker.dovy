@@ -3264,9 +3264,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // A top-level declaration named here, reporting it when it is private
     // to another file.
     internal fun itemHere(name: String, at: Int): ItemRef? {
-        let nested = ck.cx.nestedHere(selfAdt, name)
-        if nested >= 0 {
-            return ItemRef(ITEM_ADT, nested)
+        let nested = ck.cx.nestedItemHere(selfAdt, name)
+        if nested != null {
+            return nested
         }
         let found = ck.cx.lookup(file, name) ?? return null
         let why = ck.cx.privateWhy(file, name)
@@ -5997,70 +5997,84 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     // A type named as the base of `Type.member`, or -1.
     internal fun staticBase(base: Int): Int {
+        let found = self.staticScope(base) ?? return -1
+        return if found.kind == ITEM_ADT then found.id else -1
+    }
+
+    // The type or trait named as the base of `X.member`: a type, or a
+    // type or trait declared inside one (4.6, 5.2), or null.
+    internal fun staticScope(base: Int): ItemRef? {
         if tree.kinds[base] == Kind.FIELD_EXPR {
             // `pkg.Type`, with `pkg` an imported package.
             let first = tree.firstNode(base)
             let nameN = tree.child(base, Kind.NAME_REF)
             if first < 0 or nameN < 0 {
-                return -1
+                return null
             }
-            // `Trait.Inner`, a type declared inside a trait (5.2).
-            let inTrait = self.traitNestedBase(first, nameN)
-            if inTrait >= 0 {
-                return inTrait
-            }
-            // `Outer.Inner`, a type declared inside a type (4.6).
+            // `Outer.Inner`, a type or trait declared inside a type or a
+            // trait (4.6, 5.2).
             let fk = tree.kinds[first]
             if (fk == Kind.PATH_EXPR or fk == Kind.FIELD_EXPR) and packageBase(first) < 0 {
-                let outer = staticBase(first)
-                if outer >= 0 and ck.cx.nestedOf(outer, tree.textOf(nameN)) >= 0 {
-                    return self.nestedPath(outer, nameN)
+                let outer = self.staticScope(first)
+                if outer != null and ck.cx.nestedItemOf(outer, tree.textOf(nameN)) != null {
+                    if outer.kind == ITEM_TRAIT {
+                        self.usedTrait(first, outer.id)
+                    }
+                    return self.nestedItemPath(outer, nameN)
                 }
             }
             let pkg = packageBase(first)
             if pkg < 0 {
-                return -1
+                return null
             }
-            let found = ck.cx.qualifiedItem(file, pkg, tree.textOf(nameN)) ?? return -1
-            return if found.kind == ITEM_ADT then found.id else -1
+            let found = ck.cx.qualifiedItem(file, pkg, tree.textOf(nameN)) ?? return null
+            return if found.kind == ITEM_ADT then found else null
         }
         if tree.kinds[base] != Kind.PATH_EXPR {
-            return -1
+            return null
         }
         let name = tree.textOf(base)
         if lookupLocal(name) >= 0 {
-            return -1
+            return null
         }
         if selfAdt >= 0 and ck.cx.member(selfAdt, name) != null {
-            return -1
+            return null
         }
-        let found = ck.cx.lookupScoped(file, name, selfAdt) ?? return -1
-        return if found.kind == ITEM_ADT then found.id else -1
+        let found = ck.cx.lookupScoped(file, name, selfAdt) ?? return null
+        return if found.kind == ITEM_ADT or found.kind == ITEM_TRAIT then found else null
+    }
+
+    // A trait declared at the top level, named at `base`, is used there.
+    internal fun usedTrait(base: Int, t: Int) {
+        if tree.kinds[base] == Kind.PATH_EXPR and not ck.cx.isNestedTrait(t) {
+            itemHere(tree.textOf(base), tree.starts[base])
+        }
     }
 
     // `Trait.name` with `base` naming a trait that declares a type `name`
     // at `node` (5.2): that type, or -1.
     internal fun traitNestedBase(base: Int, node: Int): Int {
-        let t = self.traitBase(base)
-        if t < 0 {
+        let bk = tree.kinds[base]
+        if (bk != Kind.PATH_EXPR and bk != Kind.FIELD_EXPR) or packageBase(base) >= 0 {
             return -1
         }
-        let name = tree.textOf(node)
-        let inner = ck.cx.traitNestedOf(t, name)
-        if inner < 0 {
+        let outer = self.staticScope(base) ?? return -1
+        if outer.kind != ITEM_TRAIT or ck.cx.traitNestedOf(outer.id, tree.textOf(node)) < 0 {
             return -1
         }
-        itemHere(tree.textOf(base), tree.starts[base])
-        return self.traitNestedPath(t, node)
+        self.usedTrait(base, outer.id)
+        let inner = self.nestedItemPath(outer, node) ?? return -1
+        return if inner.kind == ITEM_ADT then inner.id else -1
     }
 
-    // `Trait.name` at `node`: the type `name` declared in the trait `t`,
-    // reporting one private to `t` named outside it.
-    internal fun traitNestedPath(t: Int, node: Int): Int {
+    // `Outer.name` at `node`, with `outer` a type or a trait: the type or
+    // trait declared there, reporting one private to `outer` named
+    // outside it.
+    internal fun nestedItemPath(outer: ItemRef, node: Int): ItemRef? {
         let name = tree.textOf(node)
-        let inner = ck.cx.traitNestedOf(t, name)
-        if inner >= 0 and not ck.cx.nestedVisible(inner, selfAdt, file) {
-            let o = program.traits[t].name
+        let inner = ck.cx.nestedItemOf(outer, name) ?? return null
+        if not ck.cx.nestedItemVisible(inner, selfAdt, file) {
+            let o = ck.cx.itemName(outer)
             errorAt(node, "`$o.$name` is private to `$o`", "mark it `pub` to use it outside `$o`")
         }
         return inner
@@ -6093,7 +6107,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if lookupLocal(name) >= 0 or member(name) != null {
             return -1
         }
-        let found = ck.cx.lookup(file, name) ?? return -1
+        let found = ck.cx.lookupScoped(file, name, selfAdt) ?? return -1
         return if found.kind == ITEM_TRAIT then found.id else -1
     }
 

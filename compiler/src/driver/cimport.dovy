@@ -54,7 +54,14 @@ internal fun addCBindings(unit: BuildUnit): Result<Unit, String> {
             if parent != null {
                 flags.add("-I$parent")
             }
-            let made1 = match cBindings(dir, package, header, flags, cross) {
+            let made1 = match cBindings(
+                dir,
+                package,
+                header,
+                flags,
+                cross,
+                unit.target.contains("windows"),
+            ) {
                 Ok(m)  -> m
                 Err(e) -> return Err(
                     "${shownOf(first)}: `import c \"$header\"`: $e${unit.cLibs.hints(header)}",
@@ -101,7 +108,9 @@ fun shimOf(text: String, obj: String): String? = if text.contains("through a shi
 
 // The bindings of `header`, from the cache in `dir` when nothing they
 // were made from has changed (`bindings`).
-fun cBindings(dir: String, package: String, header: String, flags: List<String>, cross: Bool): Result<Made, String> {
+// `windows` says whether the bindings are for Windows, where `long` has
+// 32 bits, whatever system builds them.
+fun cBindings(dir: String, package: String, header: String, flags: List<String>, cross: Bool, windows: Bool = WINDOWS): Result<Made, String> {
     let out = joinPath(dir, "$package.dovy")
     let shimObj = joinPath(dir, "$package.shims.o")
     let stamp = joinPath(dir, "$package.stamp")
@@ -135,7 +144,7 @@ fun cBindings(dir: String, package: String, header: String, flags: List<String>,
     base.add(source)
     // The Universal CRT defines `printf` and the rest of its stdio family
     // as variadic inline functions, which no shim can forward.
-    if WINDOWS {
+    if windows {
         base.add("-D_NO_CRT_STDIO_INLINE")
     }
     var astArgs: List<String> = ["-fsyntax-only", "-Xclang", "-ast-dump=json", "-MD", "-MF", depfile]
@@ -161,7 +170,7 @@ fun cBindings(dir: String, package: String, header: String, flags: List<String>,
         Ok(t)  -> t
         Err(e) -> return Err("clang's description of the header could not be read: ${e.message}")
     }
-    let gen = cGenerate(header, package, tree, macros.stdout)
+    let gen = cGenerate(header, package, tree, macros.stdout, windows)
     if gen.1 != "" {
         let c = joinPath(dir, "$package.shims.c")
         match fs.writeText(c, gen.1) {
@@ -175,7 +184,7 @@ fun cBindings(dir: String, package: String, header: String, flags: List<String>,
         ccArgs.add(c)
         ccArgs.add("-o")
         ccArgs.add(shimObj)
-        if WINDOWS {
+        if windows {
             ccArgs.add("-D_NO_CRT_STDIO_INLINE")
         } else {
             // Windows code is position-independent without it, and clang
@@ -440,7 +449,7 @@ internal fun cintParse(s: String): CInt? {
 }
 
 // Whether `value` is in range of the integer type `ty`.
-internal fun fits(ty: String, value: CInt): Bool {
+internal fun fits(ty: String, value: CInt, windows: Bool = WINDOWS): Bool {
     var lo = "9223372036854775808"
     var loNeg = true
     var hi = "9223372036854775807"
@@ -458,10 +467,10 @@ internal fun fits(ty: String, value: CInt): Bool {
         lo = "0"
         loNeg = false
         hi = "65535"
-    } else if ty == "c.Int" or ty == "i32" or (ty == "c.Long" and WINDOWS) {
+    } else if ty == "c.Int" or ty == "i32" or (ty == "c.Long" and windows) {
         lo = "2147483648"
         hi = "2147483647"
-    } else if ty == "c.UInt" or ty == "u32" or (ty == "c.ULong" and WINDOWS) {
+    } else if ty == "c.UInt" or ty == "u32" or (ty == "c.ULong" and windows) {
         lo = "0"
         loNeg = false
         hi = "4294967295"
@@ -589,7 +598,7 @@ fun initOf(l: List<Bool>): List<Bool> {
     return out
 }
 
-internal class CGen(pub package: String) {
+internal class CGen(pub package: String, pub windows: Bool = WINDOWS) {
     pub var typedefs: Map<String, String> = [:]
     // The name each struct's opaque value gets: a typedef's name when
     // there is one, preferring one without a leading `_`.
@@ -914,9 +923,9 @@ fun stripTag(ty: String, prefix: String): String? = if ty.startsWith(prefix) the
 
 // Write the bindings of a header from clang's AST and its `-E -dD`
 // output, with the C source of the shims they call.
-internal fun cGenerate(header: String, package: String, tree: JsonValue, macros: String): (String, String) {
+internal fun cGenerate(header: String, package: String, tree: JsonValue, macros: String, windows: Bool = WINDOWS): (String, String) {
     let decls = jItems(tree.get("inner"))
-    let g = CGen(package)
+    let g = CGen(package, windows)
     for d in decls {
         if not isKind(d, "TypedefDecl") {
             continue
@@ -996,7 +1005,7 @@ internal fun cGenerate(header: String, package: String, tree: JsonValue, macros:
             tag = tdOf ?? ""
             name = tn
         }
-        let vals = enumValues(d) ?? continue
+        let vals = enumValues(d, g.windows) ?? continue
         let free = (not g.fieldsKnown.containsKey(name) and not g.typedefs.containsKey(name)) or (tdName != null and (tdName ?? "") == name)
         var base = CBase(B_NUM, vals.ty)
         if isCName(name) and free and distinct(vals.list) and g.take(name) {
@@ -1068,7 +1077,7 @@ fun explicitValue(c: JsonValue): CInt? {
 }
 
 // An enum's integer type and its constants' values, in order.
-fun enumValues(d: JsonValue): EnumVals? {
+fun enumValues(d: JsonValue, windows: Bool): EnumVals? {
     var next = cint(0)
     var out: List<(String, CInt)> = []
     for c in jItems(d.get("inner")) {
@@ -1094,23 +1103,23 @@ fun enumValues(d: JsonValue): EnumVals? {
         } else {
             return null
         }
-    } else if allFit(out, "c.Int") {
+    } else if allFit(out, "c.Int", windows) {
         // C's rule: `int` when every value fits, else `unsigned int`.
         ty = "c.Int"
-    } else if allFit(out, "c.UInt") {
+    } else if allFit(out, "c.UInt", windows) {
         ty = "c.UInt"
-    } else if WINDOWS {
+    } else if windows {
         // Beyond both, gcc and clang widen to 64 bits; MSVC does not.
         return null
     } else {
         ty = "c.LongLong"
     }
-    return if allFit(out, ty) then EnumVals(ty, out) else null
+    return if allFit(out, ty, windows) then EnumVals(ty, out) else null
 }
 
-fun allFit(list: List<(String, CInt)>, ty: String): Bool {
+fun allFit(list: List<(String, CInt)>, ty: String, windows: Bool): Bool {
     for v in list {
-        if not fits(ty, v.1) {
+        if not fits(ty, v.1, windows) {
             return false
         }
     }
@@ -1147,7 +1156,7 @@ fun enumConsts(g: CGen, d: JsonValue, out: inout StringBuilder) {
                 ty = b.name
             }
         }
-        if fits(ty, value) and g.claim(name) {
+        if fits(ty, value, g.windows) and g.claim(name) {
             out.append("pub const $name: $ty = ${value.show()}\n")
         }
     }
@@ -1301,7 +1310,7 @@ fun macroConsts(g: CGen, text: String): String {
         if name.startsWith("_") or g.names.containsKey(name) or not isCName(name) {
             continue
         }
-        let lit = if params then null else cLiteral(value)
+        let lit = if params then null else cLiteral(value, g.windows)
         if lit == null {
             // An include guard or a flag defined empty says nothing.
             if value.trim() != "" {
@@ -1329,7 +1338,7 @@ fun trimEndAny(s: String, chars: String): String {
 
 // A C constant expression that is a plain literal: its Dovy type and
 // text.
-internal fun cLiteral(value: String): (String, String)? {
+internal fun cLiteral(value: String, windows: Bool = WINDOWS): (String, String)? {
     var v = value.trim()
     while v.startsWith("(") and v.byteCount >= 2 and v.endsWith(")") {
         v = v.__slice(1, v.byteCount - 1).trim()
@@ -1378,14 +1387,14 @@ internal fun cLiteral(value: String): (String, String)? {
         let unsigned = suffix.contains("u")
         let long = suffix.contains("l")
         var ty = "c.LongLong"
-        if unsigned and not long and fits("c.UInt", n) {
+        if unsigned and not long and fits("c.UInt", n, windows) {
             ty = "c.UInt"
         } else if unsigned {
             ty = "c.ULongLong"
-        } else if not long and fits("c.Int", n) {
+        } else if not long and fits("c.Int", n, windows) {
             ty = "c.Int"
         }
-        return if fits(ty, n) then (ty, n.show()) else null
+        return if fits(ty, n, windows) then (ty, n.show()) else null
     }
     let float = trimEndAny(lower, "fl")
     if (float.contains(".") or float.contains("e")) and not float.startsWith("0x") {

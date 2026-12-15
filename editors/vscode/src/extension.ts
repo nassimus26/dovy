@@ -102,11 +102,14 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
     documentSelector: [
       { scheme: "file", language: "dovy" },
       { scheme: "untitled", language: "dovy" },
+      // Configuration files, checked against the program's types (24.3).
+      { scheme: "file", pattern: "**/config/*.{toml,yaml,yml,json,properties}" },
     ],
     synchronize: {
       fileEvents: [
         vscode.workspace.createFileSystemWatcher("**/*.dovy"),
         vscode.workspace.createFileSystemWatcher("**/dovy.toml"),
+        vscode.workspace.createFileSystemWatcher("**/config/*.{toml,yaml,yml,json,properties}"),
       ],
     },
     outputChannel: output,

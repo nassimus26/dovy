@@ -206,6 +206,12 @@ pub(crate) struct Cx {
     /// The trait whose members are being read or checked, whose nested
     /// types are named by their short name there (chapter 5.2).
     pub in_trait: Option<TraitId>,
+    /// The traits declared inside a type (chapter 4.6), by the outer type
+    /// and the short name.
+    pub nested_traits: HashMap<(AdtId, String), TraitId>,
+    /// Each trait declared inside a type: that type, and whether the
+    /// trait is `pub` rather than private to it.
+    pub trait_outer: HashMap<TraitId, (AdtId, bool)>,
     /// The `static const`s and `static lazy let`s of a trait (chapter
     /// 5.2), by the trait and the short name: the getter, and whether it
     /// is seen outside the trait (read as `Trait.NAME`) rather than
@@ -270,6 +276,8 @@ pub(crate) struct Cx {
     /// Each `@Builder` type: the builder, the type it builds, and the
     /// position of the latter's name.
     pub builders: Vec<(AdtId, AdtId, TextRange)>,
+    /// The columns declared for each `@Soa` type, as `builders`.
+    pub soas: Vec<(AdtId, AdtId, TextRange)>,
     /// Functions of generated declarations, with the position their code
     /// takes.
     pub synthetic: HashMap<FuncId, TextRange>,
@@ -347,24 +355,50 @@ impl Cx {
         None
     }
 
-    /// The type named `name` declared inside `self_adt` or a type around
-    /// it, the nearest first (chapter 4.6).
-    /// Then, the type of that name declared inside the trait around them,
-    /// or whose members are being checked (chapter 5.2).
-    pub fn nested_here(&self, self_adt: Option<AdtId>, name: &str) -> Option<AdtId> {
-        let mut at = self_adt;
-        let mut trait_ = self.in_trait;
-        while let Some(a) = at {
-            if let Some(&id) = self.nested.get(&(a, name.to_string())) {
-                return Some(id);
-            }
-            if let Some(&(t, _)) = self.trait_nested_in.get(&a) {
-                trait_ = Some(t);
-                break;
-            }
-            at = self.nested_in.get(&a).map(|n| n.0);
+    /// The type or trait whose code is checked: `self_adt`, else the
+    /// trait whose members are read or checked.
+    fn scope_start(&self, self_adt: Option<AdtId>) -> Option<Item> {
+        self_adt.map(Item::Adt).or(self.in_trait.map(Item::Trait))
+    }
+
+    /// The type or trait that declares `s`, a nested type or trait.
+    fn scope_parent(&self, s: Item) -> Option<(Item, bool)> {
+        match s {
+            Item::Adt(a) => self
+                .nested_in
+                .get(&a)
+                .map(|&(o, p)| (Item::Adt(o), p))
+                .or_else(|| self.trait_nested_in.get(&a).map(|&(o, p)| (Item::Trait(o), p))),
+            Item::Trait(t) => self.trait_outer.get(&t).map(|&(o, p)| (Item::Adt(o), p)),
+            _ => None,
         }
-        self.trait_nested.get(&(trait_?, name.to_string())).copied()
+    }
+
+    /// What `outer`, a type or a trait, declares under `name`: a type,
+    /// or a trait declared in a type (chapters 4.6 and 5.2).
+    pub fn nested_of(&self, outer: Item, name: &str) -> Option<Item> {
+        match outer {
+            Item::Adt(a) => self
+                .nested
+                .get(&(a, name.to_string()))
+                .map(|&i| Item::Adt(i))
+                .or_else(|| self.nested_traits.get(&(a, name.to_string())).map(|&t| Item::Trait(t))),
+            Item::Trait(t) => self.trait_nested.get(&(t, name.to_string())).map(|&i| Item::Adt(i)),
+            _ => None,
+        }
+    }
+
+    /// The type or trait named `name` declared inside `self_adt` (or the
+    /// trait being checked) or around it, the nearest first (chapter 4.6).
+    pub fn nested_item_here(&self, self_adt: Option<AdtId>, name: &str) -> Option<Item> {
+        let mut at = self.scope_start(self_adt);
+        while let Some(s) = at {
+            if let Some(found) = self.nested_of(s, name) {
+                return Some(found);
+            }
+            at = self.scope_parent(s).map(|p| p.0);
+        }
+        None
     }
 
     /// Whether `adt` is declared inside a type or a trait.
@@ -372,33 +406,30 @@ impl Cx {
         self.nested_in.contains_key(&adt) || self.trait_nested_in.contains_key(&adt)
     }
 
-    /// The type `name` declared inside `outer`, a type or a trait, if any.
-    pub fn nested_of(&self, outer: Item, name: &str) -> Option<AdtId> {
-        match outer {
-            Item::Adt(a) => self.nested.get(&(a, name.to_string())).copied(),
-            Item::Trait(t) => self.trait_nested.get(&(t, name.to_string())).copied(),
-            _ => None,
-        }
-    }
-
     /// Whether code in `self_adt`, or in the members of the trait being
-    /// checked, is inside the trait `t`.
-    pub fn inside_trait(&self, self_adt: Option<AdtId>, t: TraitId) -> bool {
-        if self.in_trait == Some(t) {
-            return true;
-        }
-        let mut at = self_adt;
-        while let Some(a) = at {
-            if let Some(&(o, _)) = self.trait_nested_in.get(&a) {
-                return o == t;
+    /// checked, is inside `outer`, a type or a trait.
+    pub fn inside_scope(&self, self_adt: Option<AdtId>, outer: Item) -> bool {
+        let mut at = self.scope_start(self_adt);
+        while let Some(s) = at {
+            if s == outer {
+                return true;
             }
-            at = self.nested_in.get(&a).map(|n| n.0);
+            at = self.scope_parent(s).map(|p| p.0);
         }
         false
     }
 
-    /// `Outer.name` where `outer` is a type or a trait, reporting a type
-    /// private to `outer` used outside it.
+    /// The name of a type or a trait.
+    pub fn item_name(&self, i: Item) -> String {
+        match i {
+            Item::Trait(t) => self.hir.traits[t.0 as usize].name.clone(),
+            Item::Adt(a) => self.hir.adts[a.0 as usize].name.clone(),
+            _ => String::new(),
+        }
+    }
+
+    /// `Outer.name`, the type or trait `name` declared in `outer`, a type
+    /// or a trait, reporting one private to `outer` used outside it.
     pub fn nested_item_path(
         &mut self,
         file: usize,
@@ -406,15 +437,11 @@ impl Cx {
         name: &str,
         range: TextRange,
         self_adt: Option<AdtId>,
-    ) -> Option<AdtId> {
-        let t = match outer {
-            Item::Adt(a) => return self.nested_path(file, a, name, range, self_adt),
-            Item::Trait(t) => t,
-            _ => return None,
-        };
-        let &inner = self.trait_nested.get(&(t, name.to_string()))?;
-        if !self.trait_nested_in[&inner].1 && !self.inside_trait(self_adt, t) && !self.test_access(file) {
-            let o = self.hir.traits[t.0 as usize].name.clone();
+    ) -> Option<Item> {
+        let inner = self.nested_of(outer, name)?;
+        let public = self.scope_parent(inner).is_some_and(|p| p.1);
+        if !public && !self.inside_scope(self_adt, outer) && !self.test_access(file) {
+            let o = self.item_name(outer);
             self.error(
                 file,
                 range,
@@ -425,28 +452,29 @@ impl Cx {
         Some(inner)
     }
 
-    /// `name` as seen inside `self_adt`: a nested type, else an item.
+    /// `name` as seen inside `self_adt`: a nested type or trait, else an
+    /// item.
     pub fn lookup_scoped(&self, file: usize, name: &str, self_adt: Option<AdtId>) -> Option<Item> {
-        self.nested_here(self_adt, name).map(Item::Adt).or_else(|| self.lookup(file, name))
+        self.nested_item_here(self_adt, name).or_else(|| self.lookup(file, name))
     }
 
-    /// `A.B.C` naming a type declared inside a type, or none.
-    fn nested_type_path(&mut self, file: usize, names: &[SyntaxNode], self_adt: Option<AdtId>) -> Option<AdtId> {
-        let first @ (Item::Adt(_) | Item::Trait(_)) =
+    /// `A.B.C` naming a type or trait declared inside a type or trait, or
+    /// none.
+    fn nested_type_path(&mut self, file: usize, names: &[SyntaxNode], self_adt: Option<AdtId>) -> Option<Item> {
+        let mut at @ (Item::Adt(_) | Item::Trait(_)) =
             self.lookup_scoped(file, &names[0].text().to_string(), self_adt)?
         else {
             return None;
         };
-        self.nested_of(first, &names[1].text().to_string())?;
-        let mut at =
-            self.nested_item_path(file, first, &names[1].text().to_string(), names[1].text_range(), self_adt)?;
-        for n in &names[2..] {
-            at = self.nested_path(file, at, &n.text().to_string(), n.text_range(), self_adt)?;
+        self.nested_of(at, &names[1].text().to_string())?;
+        for n in &names[1..] {
+            at = self.nested_item_path(file, at, &n.text().to_string(), n.text_range(), self_adt)?;
         }
         Some(at)
     }
 
-    /// `A.B` names no type: `A` is a type declaring no `B`, or unknown.
+    /// `A.B` names nothing: `A` is a type or trait declaring no `B`, or
+    /// unknown.
     fn no_nested_type(&mut self, file: usize, names: &[SyntaxNode], self_adt: Option<AdtId>) {
         let first = names[0].text().to_string();
         match self.lookup_scoped(file, &first, self_adt) {
@@ -454,13 +482,9 @@ impl Cx {
                 for n in &names[1..] {
                     let name = n.text().to_string();
                     match self.nested_of(at, &name) {
-                        Some(inner) => at = Item::Adt(inner),
+                        Some(inner) => at = inner,
                         None => {
-                            let o = match at {
-                                Item::Trait(t) => self.hir.traits[t.0 as usize].name.clone(),
-                                Item::Adt(a) => self.hir.adts[a.0 as usize].name.clone(),
-                                _ => unreachable!(),
-                            };
+                            let o = self.item_name(at);
                             self.error(file, n.text_range(), format!("`{o}` declares no type `{name}`"), None);
                             return;
                         }
@@ -469,18 +493,6 @@ impl Cx {
             }
             _ => self.error(file, names[0].text_range(), format!("unknown type `{first}`"), None),
         }
-    }
-
-    /// Whether `adt` is `outer` or declared inside it.
-    pub fn inside(&self, adt: Option<AdtId>, outer: AdtId) -> bool {
-        let mut at = adt;
-        while let Some(a) = at {
-            if a == outer {
-                return true;
-            }
-            at = self.nested_in.get(&a).map(|n| n.0);
-        }
-        false
     }
 
     /// `Outer.name`, the type `name` declared in `outer`, reporting one
@@ -493,17 +505,10 @@ impl Cx {
         range: TextRange,
         self_adt: Option<AdtId>,
     ) -> Option<AdtId> {
-        let &inner = self.nested.get(&(outer, name.to_string()))?;
-        if !self.nested_in[&inner].1 && !self.inside(self_adt, outer) && !self.test_access(file) {
-            let o = self.hir.adts[outer.0 as usize].name.clone();
-            self.error(
-                file,
-                range,
-                format!("`{o}.{name}` is private to `{o}`"),
-                Some(format!("mark it `pub` to use it outside `{o}`")),
-            );
+        match self.nested_item_path(file, Item::Adt(outer), name, range, self_adt)? {
+            Item::Adt(a) => Some(a),
+            _ => None,
         }
-        Some(inner)
     }
 
     /// Whether code in `file` is test code, which sees every declaration
@@ -810,7 +815,7 @@ impl Cx {
                     ty
                 };
                 let found = match qualifier {
-                    _ if let Some(inner) = nested => Some(Item::Adt(inner)),
+                    _ if let Some(inner) = nested => Some(inner),
                     Some(pkg) => self.qualified_item(file, pkg, &name, names[1].text_range()),
                     None => {
                         if let Some(p) = self.scope.iter().rev().find(|p| self.hir.params[p.0 as usize].name == name) {
@@ -833,8 +838,8 @@ impl Cx {
                         if let Some(ty) = Ty::primitive(&name) {
                             return plain(self, ty);
                         }
-                        match self.nested_here(self_adt, &name) {
-                            Some(inner) => Some(Item::Adt(inner)),
+                        match self.nested_item_here(self_adt, &name) {
+                            Some(inner) => Some(inner),
                             None => self.item(file, &name, node.text_range()),
                         }
                     }
@@ -1160,28 +1165,38 @@ impl Cx {
             _ => None,
         }
         .unwrap_or_default();
+        // `Outer.Trait` (4.6).
+        let nested = if names.len() >= 2 && self.pkgs.alias(file, &names[0].text().to_string()).is_none() {
+            self.nested_type_path(file, &names, self_adt)
+        } else {
+            None
+        };
         let qualifier = match names.len() {
+            _ if nested.is_some() => None,
             1 => None,
             2 => self.pkgs.alias(file, &names[0].text().to_string()),
             _ => None,
         };
-        if names.len() != 1 && qualifier.is_none() {
+        if names.len() != 1 && qualifier.is_none() && nested.is_none() {
             self.error(file, range, "expected the name of a trait", None);
             return None;
         }
         let name = names[names.len() - 1].text().to_string();
         let found = match qualifier {
+            _ if nested.is_some() => nested,
             Some(pkg) => match self.qualified_item(file, pkg, &name, names[1].text_range()) {
                 None => return None,
                 found => found,
             },
-            None => self.item(file, &name, range),
+            None => match self.nested_item_here(self_adt, &name) {
+                Some(inner) => Some(inner),
+                None => self.item(file, &name, range),
+            },
         };
         let id = match found {
             Some(Item::Trait(id)) => id,
-            Some(Item::Adt(_)) => {
-                let kind = self.hir.adts.iter().find(|a| a.name == name).map(|a| a.kind);
-                if kind == Some(AdtKind::Class) {
+            Some(Item::Adt(a)) => {
+                if self.hir.adts[a.0 as usize].kind == AdtKind::Class {
                     self.error(
                         file,
                         range,
@@ -1647,6 +1662,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         pending_annotations: Vec::new(),
         adt_spans: HashMap::new(),
         builders: Vec::new(),
+        soas: Vec::new(),
         synthetic: HashMap::new(),
         reflect: Default::default(),
         trait_extends: Vec::new(),
@@ -1660,6 +1676,8 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         trait_nested: HashMap::new(),
         trait_nested_in: HashMap::new(),
         in_trait: None,
+        nested_traits: HashMap::new(),
+        trait_outer: HashMap::new(),
         inherited,
         applies: Vec::new(),
         registries: Vec::new(),
@@ -1700,28 +1718,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
             if !declare(&mut cx, file, &name, range) {
                 continue;
             }
-            let id = TraitId(cx.hir.traits.len() as u32);
-            let generics = type_params(&mut cx, file, &decl);
-            let self_param = ParamId(cx.hir.params.len() as u32);
-            let args = generics.iter().map(|p| Ty::Param(*p)).collect();
-            cx.hir.params.push(GenericParam {
-                name: "Self".into(),
-                bounds: vec![TraitRef { trait_: id, args }],
-                default: None,
-                size: false,
-            });
-            for g in &generics {
-                if let Some(d) = cx.pending_defaults.get_mut(g) {
-                    d.2.push(self_param);
-                }
-            }
-            cx.hir.traits.push(TraitDef {
-                name: name.clone(),
-                generics,
-                self_param,
-                members: Vec::new(),
-                supers: Vec::new(),
-            });
+            let id = push_trait(&mut cx, file, &decl, name.clone());
             cx.insert_item(file, name, Item::Trait(id));
             traits.push((id, file, decl));
         }
@@ -1755,11 +1752,45 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                 adts.push(AdtSyntax { id: b, file, node });
             }
             declare_nested(&mut cx, file, &decl, id, &mut adts);
+            // `@Soa` (chapter 4.8): the columns of a value type, declared
+            // next to it.
+            match crate::derive::soa_decl(&decl, kind) {
+                Some(Ok(node)) => {
+                    if let Some(b) = declare_adt(&mut cx, file, &node, AdtKind::Value) {
+                        let at = name_of(&decl).map_or(decl.text_range(), |(_, r)| r);
+                        cx.soas.push((b, id, at));
+                        cx.hir.generated.push((id, node.text().to_string()));
+                        adts.push(AdtSyntax { id: b, file, node });
+                    }
+                }
+                Some(Err((range, why, help))) => cx.error(file, range, why, (!help.is_empty()).then_some(help)),
+                None => {}
+            }
         }
     }
     // The types declared inside a trait (5.2), after every other type.
     for (id, file, decl) in &traits {
         declare_trait_nested(&mut cx, *file, decl, *id, &mut adts);
+    }
+    // The traits declared inside a type (4.6), and the types inside them.
+    let mut i = 0;
+    while i < adts.len() {
+        let (outer, file, node) = (adts[i].id, adts[i].file, adts[i].node.clone());
+        i += 1;
+        let Some(body) = child(&node, BODY) else { continue };
+        for m in body.children().filter(|m| m.kind() == TRAIT_DECL) {
+            let Some((name, range)) = name_of(&m) else { continue };
+            let outer_name = cx.hir.adts[outer.0 as usize].name.clone();
+            if cx.nested.contains_key(&(outer, name.clone())) || cx.nested_traits.contains_key(&(outer, name.clone())) {
+                cx.error(file, range, format!("`{name}` is declared twice in `{outer_name}`"), None);
+                continue;
+            }
+            let id = push_trait(&mut cx, file, &m, format!("{outer_name}.{name}"));
+            cx.nested_traits.insert((outer, name), id);
+            cx.trait_outer.insert(id, (outer, !matches!(vis_of(&m), Vis::Private)));
+            declare_trait_nested(&mut cx, file, &m, id, &mut adts);
+            traits.push((id, file, m));
+        }
     }
     // Type aliases, once every type and trait has its name: each is
     // resolved when first named, so one may name another declared later.
@@ -1907,7 +1938,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         adt_members(&mut cx, adt);
         // The members of a generated type take the place of what asked
         // for it.
-        if let Some(&(_, _, at)) = cx.builders.iter().find(|b| b.0 == adt.id) {
+        if let Some(&(_, _, at)) = cx.builders.iter().chain(&cx.soas).find(|b| b.0 == adt.id) {
             for f in first..cx.hir.funcs.len() {
                 cx.synthetic.insert(FuncId(f as u32), at);
                 cx.hir.funcs[f].span.range = at;
@@ -2448,6 +2479,28 @@ fn declare_trait_nested(cx: &mut Cx, file: usize, decl: &SyntaxNode, outer: Trai
     }
 }
 
+/// A new trait named `name`, with its type parameters and `Self`, and
+/// without its members.
+fn push_trait(cx: &mut Cx, file: usize, decl: &SyntaxNode, name: String) -> TraitId {
+    let id = TraitId(cx.hir.traits.len() as u32);
+    let generics = type_params(cx, file, decl);
+    let self_param = ParamId(cx.hir.params.len() as u32);
+    let args = generics.iter().map(|p| Ty::Param(*p)).collect();
+    cx.hir.params.push(GenericParam {
+        name: "Self".into(),
+        bounds: vec![TraitRef { trait_: id, args }],
+        default: None,
+        size: false,
+    });
+    for g in &generics {
+        if let Some(d) = cx.pending_defaults.get_mut(g) {
+            d.2.push(self_param);
+        }
+    }
+    cx.hir.traits.push(TraitDef { name, generics, self_param, members: Vec::new(), supers: Vec::new() });
+    id
+}
+
 /// A new type named `name`, without its members.
 fn push_adt(cx: &mut Cx, file: usize, decl: &SyntaxNode, kind: AdtKind, name: String) -> AdtId {
     let id = AdtId(cx.hir.adts.len() as u32);
@@ -2773,7 +2826,7 @@ fn entry_of(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) -> FuncId {
         format!("__setExitStatus(main({args}))")
     } else if cx.hir.result_of(ret).is_some_and(|(ok, _)| ok == Ty::Unit) {
         format!(
-            "match main({args}) {{\n        Ok(_) -> {{}}\n        Err(e) -> {{\n            __printError(\"error: ${{e.message}}\")\n            __setExitStatus(1)\n        }}\n    }}"
+            "match main({args}) {{\n        Ok(_) -> {{}}\n        Err(e) -> {{\n            __printError(\"error: ${{e.message}}${{__errorTrace()}}\")\n            __setExitStatus(1)\n        }}\n    }}"
         )
     } else {
         let shown = cx.hir.show(ret);
@@ -3705,7 +3758,7 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                 }
                 INIT_BLOCK | SETTER => {}
                 // Declared with the types (4.6).
-                VALUE_DECL | CLASS_DECL | ENUM_DECL => {}
+                VALUE_DECL | CLASS_DECL | ENUM_DECL | TRAIT_DECL => {}
                 ERROR => {}
                 k => cx.not_yet(file, m.text_range(), describe(k)),
             }

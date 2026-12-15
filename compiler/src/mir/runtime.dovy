@@ -116,6 +116,9 @@ pub enum RuntimeFn {
     ArgAt
     SetExitStatus
     PrintError
+    ErrStart
+    ErrPass
+    ErrTrace
     Fs
     FsStatus
     ContextGet
@@ -263,6 +266,9 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.ArgAt -> "dovy_rt_arg_at"
     RuntimeFn.SetExitStatus -> "dovy_rt_set_exit_status"
     RuntimeFn.PrintError -> "dovy_rt_print_error"
+    RuntimeFn.ErrStart -> "dovy_rt_err_start"
+    RuntimeFn.ErrPass -> "dovy_rt_err_pass"
+    RuntimeFn.ErrTrace -> "dovy_rt_err_trace"
     RuntimeFn.Fs -> "dovy_rt_fs"
     RuntimeFn.FsStatus -> "dovy_rt_fs_status"
     RuntimeFn.ContextGet -> "dovy_rt_context_get"
@@ -408,6 +414,9 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_arg_at"] = RuntimeFn.ArgAt
     out["dovy_rt_set_exit_status"] = RuntimeFn.SetExitStatus
     out["dovy_rt_print_error"] = RuntimeFn.PrintError
+    out["dovy_rt_err_start"] = RuntimeFn.ErrStart
+    out["dovy_rt_err_pass"] = RuntimeFn.ErrPass
+    out["dovy_rt_err_trace"] = RuntimeFn.ErrTrace
     out["dovy_rt_fs"] = RuntimeFn.Fs
     out["dovy_rt_fs_status"] = RuntimeFn.FsStatus
     out["dovy_rt_context_get"] = RuntimeFn.ContextGet
@@ -562,6 +571,9 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_arg_at"] = signature([MTy.Ptr, MTy.I64], null)
     out["dovy_rt_set_exit_status"] = signature([MTy.I64], null)
     out["dovy_rt_print_error"] = signature([MTy.Ptr], null)
+    out["dovy_rt_err_start"] = signature([MTy.Ptr], null)
+    out["dovy_rt_err_pass"] = signature([MTy.Ptr], null)
+    out["dovy_rt_err_trace"] = signature([MTy.Ptr], null)
     out["dovy_rt_fs"] = signature([MTy.Ptr, MTy.I64, MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_fs_status"] = signature(none, MTy.I64)
     out["dovy_rt_context_get"] = signature(none, MTy.Ptr)

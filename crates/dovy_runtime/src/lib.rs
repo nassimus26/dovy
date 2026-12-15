@@ -126,6 +126,86 @@ pub unsafe extern "C" fn dovy_rt_print_error(s: *const Str) {
     sys::write_stderr(b"\n");
 }
 
+// ---------------------------------------------------- error return traces
+
+/// An `Err` was made at `site` (chapter 9.3): the function's name, a tab
+/// and `file:line`, ending in a zero byte, in constant data.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_err_start(site: *const u8) {
+    fiber::err_site(site, true);
+}
+
+/// A `?` at `site` passed an `Err` on.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_err_pass(site: *const u8) {
+    fiber::err_site(site, false);
+}
+
+/// The current fiber's error return trace, as `__errorTrace()` gives it:
+/// a line `\n  at name  file:line` for each site outside the prelude,
+/// innermost first, with the names padded to the same width, then how
+/// many sites were not kept.
+///
+/// # Safety
+/// `out` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_err_trace(out: *mut Str) {
+    let (sites, count) = fiber::err_sites();
+    let mut shown: [(&[u8], &[u8]); fiber::ERR_SITES] = [(&[], &[]); fiber::ERR_SITES];
+    let mut n = 0;
+    for &site in &sites[..count.min(fiber::ERR_SITES)] {
+        if site.is_null() {
+            continue;
+        }
+        // SAFETY: a site is a zero-terminated text in constant data.
+        let text = unsafe { core::ffi::CStr::from_ptr(site.cast()) }.to_bytes();
+        let tab = text.iter().position(|&b| b == b'\t').unwrap_or(0);
+        let (name, at) = (&text[..tab], &text[(tab + 1).min(text.len())..]);
+        if at.starts_with(b"<prelude>") {
+            continue;
+        }
+        shown[n] = (name, at);
+        n += 1;
+    }
+    let shown = &shown[..n];
+    let width = shown.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
+    let more = count.saturating_sub(fiber::ERR_SITES);
+    let mut digits = [0u8; 20];
+    let mut i = digits.len();
+    let mut m = more;
+    while m > 0 || i == digits.len() {
+        i -= 1;
+        digits[i] = b'0' + (m % 10) as u8;
+        m /= 10;
+    }
+    let digits = &digits[i..];
+    let tail: [&[u8]; 3] = [b"\n  ... ", digits, b" more"];
+    let len = shown.iter().map(|(_, at)| 8 + width + at.len()).sum::<usize>()
+        + if more > 0 { tail.iter().map(|t| t.len()).sum() } else { 0 };
+    let text = new_str(len, |b| {
+        let mut k = 0;
+        let mut put = |part: &[u8]| {
+            b[k..k + part.len()].copy_from_slice(part);
+            k += part.len();
+        };
+        for (name, at) in shown {
+            put(b"\n  at ");
+            put(name);
+            for _ in name.len()..width + 2 {
+                put(b" ");
+            }
+            put(at);
+        }
+        if more > 0 {
+            for t in tail {
+                put(t);
+            }
+        }
+    });
+    // SAFETY: guaranteed by the caller.
+    unsafe { out.write(text) };
+}
+
 // ------------------------------------------------------ reference counting
 //
 // Every heap block (a class instance, a boxed value, a string's bytes)
