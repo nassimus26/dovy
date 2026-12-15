@@ -112,10 +112,53 @@ that compares their dumps.
    DOVYC` builds the benchmarks with dovyc. The whole suite passes in
    release builds by dovyc (365/366 on the Mac; `os_run` gets SIGPIPE there
    with the Rust compiler too).
-   Left: DWARF and compact unwind for the Arm64 generator; Arm64 Linux
-   (ELF writer for a64); per-part cache keys for native objects; the bench
-   gates' timings on dovyc builds on the reference machine; Windows outside
-   a VS prompt; LLVM through its C API; profiles and `--explain` in `dovyc build`; C libraries (`[lib] type = "c"`).
+   Done 15 Dec (cloud thread "Finish self-hosting and Arm64 codegen"):
+   - Branch relaxation in `a64.dovy` `finish`: a conditional branch past
+     1 MiB becomes the inverted condition over a `b`; relocations, labels
+     and rows move with it (`A64.moved`). Checked on a 60,000-line
+     function (disassembly and a run under qemu). It was the macOS
+     `selfhost_test` failure under `--coverage` (case wal).
+   - Arm64 Linux dev builds are native: `writeElfA64` in `elfout.dovy`
+     (Mach-O relocation kinds mapped to R_AARCH64_*), AAPCS64 stack
+     arguments in 8-byte slots and no Darwin variadic rule (`apple` flag
+     on `A64Output`), `.eh_frame` (`ehFrameA64`) and DWARF
+     (`nativeDebugSections(arm = true)`). Test in the container:
+     `apt install qemu-user-static gcc-aarch64-linux-gnu gdb-multiarch`,
+     `rustup target add aarch64-unknown-linux-gnu`, a `dovy` built with
+     `DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu`, then `dovyc build
+     --target linux-arm64` with `DOVY_RUNTIME_DIR` = the `linux-arm64`
+     dir a `dovy build --target linux-arm64` leaves, and run with
+     `qemu-aarch64-static -L /usr/aarch64-linux-gnu`. The whole run/
+     suite passes but the 67 programs using `crypto`/`tls` (no cross
+     crypto runtime), `os_run` (qemu reports a missing program
+     differently; same with the Rust compiler) and two `dyn` programs
+     whose expected text includes the build's warning.
+   - macOS Arm64 objects carry DWARF (`machDebugSections`: `__DWARF`
+     sections, addresses relocated against `__text`) and
+     `__compact_unwind` (UNWIND_ARM64_MODE_FRAME per function). Checked
+     with `llvm-dwarfdump --verify`, and ld64.lld turns it into
+     `__unwind_info`; not yet run on a Mac. Links still pass `-Wl,-S`, so
+     lldb sees the DWARF only with `DOVY_KEEP_LLVM` (the debug map).
+   - Per-part native cache (`nativeParts` in `quick.dovy`): when every
+     function is native and the cache is on, native code goes in 64 parts
+     by symbol, keyed by `functionKeyText` + skeleton + exports, each part's
+     trace rows kept beside it (`KEY.info`); functions read their index
+     from `dovy_fi_<symbol>` (`indexBySymbol`), defined in the one tables
+     object. Fixed point holds; a build from cached parts is byte-identical
+     to a fresh one. Computing the keys costs about as much as half the
+     native code generation (the MIR text of every function): a cheaper
+     key is the next win.
+   - `dovyc build --explain` (report beside the executable; `dovy` puts it
+     in `release/` beside `-o`, same text) and `--pgo record|PATH`
+     (`profileOf`, `mergeProfiles`, `linkRecording`; needs
+     `libclang-rt-18-dev` in the container).
+   - Windows: `driver/msvc.dovy` finds link.exe, MSVC's and the SDK's
+     libraries through vswhere and the usual folders when `VCINSTALLDIR` is
+     unset (test in `driver_test.dovy` on a fake tree). Not yet run on
+     Windows: watch a windows job.
+   Left: LLVM through its C API; the native generator for Windows; the
+   bench gates' timings on dovyc builds on the reference machine; C
+   libraries (`[lib] type = "c"`); a cheaper key for native parts.
    Python extension modules (`[lib] type = "python"`) are built on macOS and Linux
    (`compiler/src/driver/pyext.dovy`, test `selfhost_python`: same C code,
    the module imported from Python answers the same; checked on macOS only,
