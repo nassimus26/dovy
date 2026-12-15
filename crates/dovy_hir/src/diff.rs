@@ -657,7 +657,8 @@ impl Writer<'_> {
             for d in &decls {
                 let Some((name, rest)) = d.trim_start_matches("var ").split_once(": ") else { continue };
                 let Some((ty, _)) = rest.split_once(" = ") else { continue };
-                let adjoint = (!name.starts_with("__pb") && !name.starts_with("__c")).then_some(false);
+                let adjoint = (!name.starts_with("__pb") && !name.starts_with("__c") && !name.starts_with("__kept"))
+                    .then_some(false);
                 self.record(name, ty.to_string(), adjoint);
             }
             self.forward.splice(marks.1..marks.1, decls);
@@ -948,11 +949,12 @@ impl Writer<'_> {
             "sum" => self.add(&a, format!("{dr}.spread({ta}.shape)")),
             "mean" => self.add(&a, format!("{dr}.spread({ta}.shape, true)")),
             "item" => self.add(&a, format!("{ta}.zerosLike() + {dr}")),
-            "relu" => self.add(&a, format!("{dr} * {ta}.step()")),
+            // Fused: one pass, no tensor in between (27.8).
+            "relu" => self.add(&a, format!("{dr}.reluBackward({ta})")),
             "exp" => self.add(&a, format!("{dr} * {tr}")),
             "log" => self.add(&a, format!("{dr} / {ta}")),
-            "tanh" => self.add(&a, format!("{dr} - {dr} * {tr} * {tr}")),
-            "sqrt" => self.add(&a, format!("{dr} / ({tr} + {tr})")),
+            "tanh" => self.add(&a, format!("{dr}.tanhBackward({tr})")),
+            "sqrt" => self.add(&a, format!("{dr}.sqrtBackward({tr})")),
             _ => self.sub(&a, dr),
         }
         Ok(r)
@@ -1394,26 +1396,40 @@ impl Writer<'_> {
             // it computed inside is not held between the two (27.8).
             // In a loop, the result of each iteration is kept, and the
             // pullback's loop runs that iteration's call again.
-            let recompute = sig.checkpoint && self.depth == 0;
+            // In a branch, the result is kept in a variable declared
+            // before the forward pass, and the branch's pullback runs the
+            // call again.
+            let recompute = sig.checkpoint;
             // Under `@MemoryBudget`: the pullback is kept while the results
             // of the calls kept so far fit the budget, and otherwise the
             // backward pass runs the call again for it (27.8).
             // In a loop, each iteration's pullback is kept while it fits.
-            let budgeted = !recompute && self.depth == 0 && self.budget.is_some();
+            // In a branch, likewise, the kept pullback in a list declared
+            // before the forward pass.
+            let budgeted = !recompute && self.budget.is_some();
             let kept = format!("__kept{}", self.next);
-            if recompute {
+            if recompute && self.depth > 0 {
+                let ret = sig.ret.text();
+                self.hoisted.push(format!("var {t}: {ret} = 0.0"));
+                self.forward.push(format!("{t} = {path}({list})"));
+            } else if recompute {
                 self.forward.push(format!("let {t} = {path}({list})"));
                 if self.frame.is_some() {
                     self.record(&t, sig.ret.text(), Some(sig.ret.tensor));
                 }
             } else if budgeted {
                 let budget = self.budget.clone().unwrap_or_default();
-                if !self.hoisted.iter().any(|l| l == "var __kept = 0") {
-                    self.hoisted.push("var __kept = 0".into());
-                }
                 let grads = grads_type(&sig.params);
                 let ret = sig.ret.text();
                 let fresh = format!("__p{}", self.next);
+                // In a branch, the result goes to a variable of the function.
+                let (value, in_branch) = if self.depth > 0 {
+                    self.hoisted.push(format!("var {t}: {ret} = 0.0"));
+                    self.hoisted.push(format!("var {kept}: List<({ret}) -> {grads}> = []"));
+                    (format!("__r{}", self.next), true)
+                } else {
+                    (t.clone(), false)
+                };
                 let (site, fname) = (self.sites, self.name.clone());
                 self.sites += 1;
                 let start = format!("__s{}", self.next);
@@ -1422,21 +1438,26 @@ impl Writer<'_> {
                 // this package, its result's size otherwise.
                 let size = if self.sizable.contains(&path) {
                     let sz = format!("__sz{}", self.next);
-                    self.forward.push(format!("let ({t}, {fresh}, {sz}) = {path}__vjpSized({list})"));
+                    self.forward.push(format!("let ({value}, {fresh}, {sz}) = {path}__vjpSized({list})"));
                     sz
                 } else {
-                    self.forward.push(format!("let ({t}, {fresh}) = {path}__vjp({list})"));
+                    self.forward.push(format!("let ({value}, {fresh}) = {path}__vjp({list})"));
                     if sig.ret.tensor { format!("{t}.count * {}", elem_bytes(&sig.ret.elem)) } else { "8".into() }
                 };
+                if in_branch {
+                    self.forward.push(format!("{t} = {value}"));
+                }
                 self.forward
                     .push(format!("__budgetPlans.record(\"{fname}\", {site}, {size}, __monotonicNanos() - {start})"));
-                self.forward.push(format!("var {kept}: List<({ret}) -> {grads}> = []"));
+                if !in_branch {
+                    self.forward.push(format!("var {kept}: List<({ret}) -> {grads}> = []"));
+                }
                 let choice = format!("__c{}", self.next);
                 self.forward.push(format!("let {choice} = __budgetPlans.choice(\"{fname}\", {site})"));
                 self.forward.push(format!(
                     "if {choice} != 0 and __kept + {size} <= {budget} {{\n        __kept += {size}\n        {kept}.add({fresh})\n    }}"
                 ));
-                if self.frame.is_some() {
+                if self.frame.is_some() && !in_branch {
                     self.record(&t, ret.clone(), Some(sig.ret.tensor));
                     self.record(&kept, format!("List<({ret}) -> {grads}>"), None);
                 }
@@ -1617,6 +1638,8 @@ fn derivatives(
         None => return Err((range, format!("`{name}` has no body"))),
     };
     if w.sites > 0 {
+        // What the kept pullbacks hold, counted from the start of each run.
+        w.hoisted.insert(0, "var __kept = 0".into());
         // The calls to keep in the next runs, from what this one measured.
         let budget = w.budget.clone().unwrap_or_default();
         w.forward.push(format!("__budgetPlans.learn(\"{name}\", {}, {budget})", w.sites));
@@ -1814,6 +1837,7 @@ impl Writer<'_> {
         let mut steps = needed_steps(&adjoints, wanted, steps);
         adjoints.retain(|(v, _)| wanted.contains(v) || steps.iter().any(|l| mentions(l, &Self::adj(v))));
         let started = self.first_writes(&adjoints, &mut steps);
+        self.in_place_sums(&adjoints, &mut steps);
         let shapes = self.shapes_kept(&mut steps, &started);
         let zeros = adjoints.iter().filter(|(v, _)| !started.contains(v)).map(|(v, t)| self.zero(v, *t)).collect();
         (shapes, zeros, steps)
@@ -1933,6 +1957,32 @@ impl Writer<'_> {
             started.insert(v.clone());
         }
         started
+    }
+
+    /// The sums into the adjoints of tensors written in place (27.8): `d
+    /// += amount` becomes `d.accumulate(amount)`, which adds into `d`'s
+    /// own elements when no one else holds them, so the backward pass
+    /// makes no new tensor for each contribution. Inside a loop's
+    /// pullback too, line by line.
+    fn in_place_sums(&self, adjoints: &[(String, bool)], steps: &mut [String]) {
+        let names: Vec<String> =
+            adjoints.iter().filter(|(v, t)| *t && !self.meshes.contains(v)).map(|(v, _)| Self::adj(v)).collect();
+        for step in steps.iter_mut() {
+            let lines: Vec<String> = step
+                .split('\n')
+                .map(|l| {
+                    let body = l.trim_start();
+                    let indent = &l[..l.len() - body.len()];
+                    match body.split_once(" += ") {
+                        Some((d, amount)) if names.iter().any(|n| n == d) && !mentions(amount, d) => {
+                            format!("{indent}{d}.accumulate({amount})")
+                        }
+                        _ => l.to_string(),
+                    }
+                })
+                .collect();
+            *step = lines.join("\n");
+        }
     }
 
     /// The forward values the pullback reads only for their shapes: each

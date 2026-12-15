@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Checkpoint` and `@MemoryBudget(bytes)` on calls made in a branch
+// (27.8), alone and in a loop: the branch's pullback runs the call again
+// when its pullback was not kept, and the gradients are the same.
+
+import math.diff.{grad}
+
+@Differentiable
+fun bump(x: f64, a: f64): f64 = x * x * a + x
+
+@Checkpoint
+@Differentiable
+fun bumpSaved(x: f64, a: f64): f64 = x * x * a + x
+
+@Differentiable
+fun plain(x: f64, a: f64): f64 {
+    var y = x
+    for _ in 0..<3 {
+        y = if y < 2.0 { bump(y, a) } else { y * 0.5 }
+    }
+    return if x > 0.0 { bump(y, a) } else { y }
+}
+
+@Differentiable
+fun saved(x: f64, a: f64): f64 {
+    var y = x
+    for _ in 0..<3 {
+        y = if y < 2.0 { bumpSaved(y, a) } else { y * 0.5 }
+    }
+    return if x > 0.0 { bumpSaved(y, a) } else { y }
+}
+
+// Room for nothing, not even pullbacks that hold no tensor: every call
+// is run again.
+@MemoryBudget(-1)
+@Differentiable
+fun budgeted(x: f64, a: f64): f64 {
+    var y = x
+    for _ in 0..<3 {
+        y = if y < 2.0 { bump(y, a) } else { y * 0.5 }
+    }
+    return if x > 0.0 { bump(y, a) } else { y }
+}
+
+fun main() {
+    for x in [0.3, -0.4, 1.5] {
+        let g = grad(plain)(x, 0.7)
+        print(g)
+        print(grad(saved)(x, 0.7) == g)
+        for _ in 0..<2 {
+            print(grad(budgeted)(x, 0.7) == g)
+        }
+    }
+}
