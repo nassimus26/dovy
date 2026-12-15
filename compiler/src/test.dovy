@@ -30,6 +30,7 @@ class TestRequest {
     internal var filter: String? = null
     internal var jobs = 0
     internal var failFast = false
+    internal var offline = false
     internal var tags: List<String> = []
     internal var skipTags: List<String> = []
     internal var coverage = false
@@ -55,6 +56,8 @@ fun testRequest(args: List<String>): Result<TestRequest, String> {
         let value = if i + 1 < args.count then args[i + 1] else ""
         if a == "--fail-fast" {
             r.failFast = true
+        } else if a == "--offline" {
+            r.offline = true
         } else if a == "--coverage" {
             r.coverage = true
         } else if a == "--release" {
@@ -132,7 +135,7 @@ fun testRequest(args: List<String>): Result<TestRequest, String> {
 
 internal fun testCommand(args: List<String>): Int {
     let request = match testRequest(args) {
-        Ok(r) -> r
+        Ok(r)  -> r
         Err(e) -> {
             printError("error: $e")
             return 2
@@ -140,7 +143,7 @@ internal fun testCommand(args: List<String>): Int {
     }
     match testSelected(request) {
         Ok(status) -> return status
-        Err(e) -> {
+        Err(e)     -> {
             // "" for errors already reported.
             if e != "" {
                 printError("error: $e")
@@ -182,7 +185,7 @@ fun testSelected(args: TestRequest): Result<Int, String> {
     for m in members {
         printError("Testing $m")
         match runTests(args, m) {
-            Ok(s) -> {
+            Ok(s)  -> {
                 if s != 0 {
                     status = s
                 }
@@ -213,7 +216,7 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
         return Err("no standard library in ${request.std}: give its directory with --std DIR or DOVY_STD")
     }
     let times = Timings()
-    let unit = loadUnit(dir, request.std, true)?
+    let unit = loadUnit(dir, request.std, true, fetching(request.offline))?
     times.mark("load")
     if unit.root == "" {
         return Err("`dovy test` runs in a project")
@@ -308,7 +311,7 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
         env["DOVY_COVERAGE_OUT"] = keysFile
     }
     let ran = match os.run(exe, [], dir = root, env = env) {
-        Ok(o) -> o
+        Ok(o)  -> o
         Err(e) -> return Err("cannot run $exe: ${e.message}")
     }
     let elapsed = f64(__monotonicNanos() - started) / 1000000000.0
@@ -429,14 +432,14 @@ fun statusOf(status: Int): String {
     }
     let signal = -status
     let name = match signal {
-        4 -> " (SIGILL)"
-        6 -> " (SIGABRT)"
-        7 -> " (SIGBUS)"
-        8 -> " (SIGFPE)"
-        9 -> " (SIGKILL)"
-        11 -> " (SIGSEGV)"
-        13 -> " (SIGPIPE)"
-        15 -> " (SIGTERM)"
+        4    -> " (SIGILL)"
+        6    -> " (SIGABRT)"
+        7    -> " (SIGBUS)"
+        8    -> " (SIGFPE)"
+        9    -> " (SIGKILL)"
+        11   -> " (SIGSEGV)"
+        13   -> " (SIGPIPE)"
+        15   -> " (SIGTERM)"
         else -> ""
     }
     return "signal: $signal$name"

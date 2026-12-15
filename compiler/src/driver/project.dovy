@@ -71,7 +71,8 @@ internal fun packageName(raw: String): String {
     for c in raw.chars() {
         let n = Int(c)
         // Letters and digits stay; outside ASCII, letters are assumed.
-        let keep = (n >= 48 and n <= 57) or (n >= 65 and n <= 90) or (n >= 97 and n <= 122) or n >= 128
+        let keep =
+            (n >= 48 and n <= 57) or (n >= 65 and n <= 90) or (n >= 97 and n <= 122) or n >= 128
         out.append(if keep then "$c" else "_")
     }
     let name = out.build()
@@ -116,7 +117,9 @@ pub fun findRoot(path: String): Result<String, String> {
     at = start
     while true {
         if isVirtual(at) {
-            return Err("$path is in the workspace $at, outside its members; build them with `dovy build`, `--group <name>` or `-p <member>` (chapter 12.6)")
+            return Err(
+                "$path is in the workspace $at, outside its members; build them with `dovy build`, `--group <name>` or `-p <member>` (chapter 12.6)",
+            )
         }
         at = parentOf(at) ?? break
     }
@@ -143,7 +146,7 @@ value Found(package: String, path: String)
 
 fun walkSources(dir: String, package: String, tests: Bool, out: inout List<Found>): Result<Unit, String> {
     let names = match fs.list(dir) {
-        Ok(n) -> n
+        Ok(n)  -> n
         Err(e) -> return Err("cannot read $dir: ${e.message}")
     }
     for name in names {
@@ -192,7 +195,7 @@ internal fun sourcesIn(src: String, prefix: String, tests: Bool): Result<List<So
     var files: List<SourceFile> = []
     for f in sorted {
         let text = match fs.readText(f.path) {
-            Ok(t) -> t
+            Ok(t)  -> t
             Err(e) -> return Err("cannot read ${f.path}: ${e.message}")
         }
         files.add(SourceFile(f.path, text, f.package))
@@ -221,13 +224,22 @@ internal fun foreignImport(text: String): String? {
     return null
 }
 
+// How dependencies are fetched (`DepOptions`): `offline` uses only the
+// cache and `vendor/` (`--offline`); `update` is `dovy update`'s list, the
+// packages to move to the newest version their requirements allow, all
+// of them when it is empty.
+pub class Fetching {
+    pub var offline: Bool = false
+    pub var update: List<String>? = null
+}
+
 // Find the project or file to build: a `.dovy` file, or a directory in a
 // project (`load`). `std` is the directory of the standard library's
 // sources; `dev` adds `[dev-dependencies]` and `tests/`, for tests.
-pub fun loadUnit(path: String, std: String, dev: Bool): Result<BuildUnit, String> {
+pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching()): Result<BuildUnit, String> {
     if extensionOf(path) == "dovy" {
         let text = match fs.readText(path) {
-            Ok(t) -> t
+            Ok(t)  -> t
             Err(e) -> return Err("cannot read $path: ${e.message}")
         }
         let unit = BuildUnit(packageName(fileStem(path)))
@@ -241,7 +253,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool): Result<BuildUnit, String
         return Ok(unit)
     }
     let root = findRoot(path)?
-    let graph = resolveGraph(root, dev)?
+    let graph = resolveGraph(root, dev, how)?
     let top = graph.packages[0].manifest
     let unit = BuildUnit(packageName(top.name))
     unit.root = root
@@ -296,12 +308,12 @@ pub fun loadUnit(path: String, std: String, dev: Bool): Result<BuildUnit, String
             cDeps.add(d)
         }
     }
-    unit.cLibs = cLibraries(root, cDeps)?
+    unit.cLibs = cLibraries(root, cDeps, how)?
     // The environment of `[python-dependencies]` and the pinned
     // interpreter, for the machine this compiler runs on.
     let host = hostTargetName()
-    let python = pyEnvironment(root, graph, false, null, host)?
-    unit.pythonHome = pinnedPython(root, graph, false, null, host)?
+    let python = pyEnvironment(root, graph, how.offline, how.update, host)?
+    unit.pythonHome = pinnedPython(root, graph, how.offline, null, host)?
     if unit.pythonModule {
         addPythonExtension(unit)?
     }
@@ -337,7 +349,7 @@ fun loadMigrations(unit: BuildUnit): Result<Unit, String> {
         return Ok(Unit)
     }
     let names = match fs.list(dir) {
-        Ok(n) -> n
+        Ok(n)  -> n
         Err(e) -> return Err("cannot read $dir: ${e.message}")
     }
     for name in names.sorted() {
@@ -346,7 +358,7 @@ fun loadMigrations(unit: BuildUnit): Result<Unit, String> {
             continue
         }
         let text = match fs.readText(p) {
-            Ok(t) -> t
+            Ok(t)  -> t
             Err(e) -> return Err("cannot read $p: ${e.message}")
         }
         unit.migrationNames.add("migrations/$name")
