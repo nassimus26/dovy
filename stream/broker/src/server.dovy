@@ -10,11 +10,16 @@
 // produce wakes it or its wait runs out; a join parks until the group's
 // rebalance completes.
 //
-// This broker is one node: every partition's leader, and the coordinator
-// of every group. Replication by Raft comes next (roadmap 5.3).
+// Alone (`StreamServer.start`), the broker leads every partition and
+// coordinates every group. In a cluster (`StreamServer.startCluster`),
+// each partition is a Raft group and the handlers ask `Replication`
+// where things are (cluster.dovy).
 
 import dovydb.{Database}
 import net.{TcpListener, TcpStream}
+import cluster.{Cluster}
+import cluster.consensus.{RaftPeer, RaftConfig}
+import encoding.binary
 
 // How the broker runs.
 pub value StreamOptions(
@@ -37,7 +42,21 @@ pub value StreamOptions(
     pub retentionCheck: Duration = 30s,
     // The largest request read, in bytes.
     pub maxRequestBytes: Int = 104857600,
+    // In a cluster: the replicas of a topic made with replication factor
+    // -1 (Kafka's `default.replication.factor`), at most the nodes there are.
+    pub defaultReplicas: Int = 3,
 )
+
+// Where the cluster's state is, once the node has joined it.
+internal shared class LinkCell() {
+    var link: Replication? = null
+
+    internal fun get(): Replication? = link
+
+    internal fun set(r: Replication) {
+        link = r
+    }
+}
 
 pub value StreamError(pub detail: String) : Error {
     pub get message: String = detail
@@ -53,7 +72,25 @@ internal shared class Broker(
     internal options: StreamOptions,
     internal host: String,
     internal port: Int,
-)
+    internal links: LinkCell = LinkCell(),
+) {
+    internal fun link(): Replication? = links.get()
+
+    internal fun nodeId(): Int = link()?.id ?? options.nodeId
+
+    // Whether this node is the group coordinator: always alone, the
+    // metadata group's leader in a cluster.
+    internal fun coordinates(): Bool {
+        let l = link() ?? return true
+        return l.leads(META_GROUP)
+    }
+
+    // Whether this node may serve `p`'s produce and fetch.
+    internal fun leads(p: Partition): Bool {
+        let l = link() ?? return true
+        return l.leads(p.group)
+    }
+}
 
 // A running broker.
 pub shared class StreamServer(internal listener: TcpListener, internal broker: Broker) : Closeable {
@@ -69,6 +106,69 @@ pub shared class StreamServer(internal listener: TcpListener, internal broker: B
 
     // Serve the topics of `db`, loading what it holds.
     pub static fun start(db: Database, options: StreamOptions = StreamOptions()): Result<StreamServer, StreamError> {
+        let server = prepare(db, options)?
+        server.run()
+        return Ok(server)
+    }
+
+    // Serve as node `id` of a cluster on `on`, with `peers` (this node
+    // among them) as the cluster's nodes: the metadata replicated on all,
+    // each partition by its own Raft group. `dir` keeps the Raft logs
+    // (the database is usually in it too).
+    pub static fun startCluster(db: Database, on: Cluster, id: Int, peers: List<RaftPeer>, dir: String, options: StreamOptions = StreamOptions(), config: RaftConfig = RaftConfig()): Result<StreamServer, StreamError> {
+        let server = prepare(db, options.copy(nodeId = id))?
+        let link = match startReplication(server.broker, server.scope, on, id, peers, dir, config, options.defaultReplicas) {
+            Ok(l) -> l
+            Err(e) -> {
+                server.listener.close()
+                return Err(e)
+            }
+        }
+        server.broker.links.set(link)
+        server.run()
+        let me = BrokerAddress(id, server.broker.host, server.broker.port)
+        // Tell the cluster where clients reach this node, once the metadata
+        // group has a leader.
+        let owner = server
+        server.scope.spawn {
+            while true {
+                match link.meta(MetaCommand.Broker(me.node, me.host, me.port)) {
+                    Ok(_) -> return
+                    Err(_) -> {
+                        if owner.stopped() {
+                            return
+                        }
+                        sleep(200ms)
+                    }
+                }
+            }
+        }
+        return Ok(server)
+    }
+
+    // Whether `close` was called.
+    internal fun stopped(): Bool = open.isClosed
+
+    // This node's id in the cluster, or the options' node id alone.
+    pub get nodeId: Int = broker.nodeId()
+
+    // Whether this node leads the Raft group of `topic`'s `partition`
+    // (always, alone).
+    pub fun leads(topic: String, partition: Int): Bool {
+        let p = broker.topics.get(topic)?.partitions?.getOrNull(partition) ?? return false
+        return broker.leads(p)
+    }
+
+    // Whether this node coordinates the consumer groups.
+    pub get coordinates: Bool = broker.coordinates()
+
+    internal fun run() {
+        let me = self
+        scope.spawn { me.acceptAll() }
+        scope.spawn { me.housekeeping() }
+    }
+
+    internal static fun prepare(db: Database, options: StreamOptions): Result<StreamServer, StreamError> {
         let listener = match TcpListener.bind(options.host, options.port) {
             Ok(l) -> l
             Err(e) -> return Err(StreamError("could not listen on ${options.host}:${options.port}: ${e.message}"))
@@ -92,10 +192,7 @@ pub shared class StreamServer(internal listener: TcpListener, internal broker: B
             return Err(StreamError("could not load the producer ids"))
         }
         let broker = Broker(db, topics, Groups(), offsets, ids, options, host, port)
-        let server = StreamServer(listener, broker)
-        server.scope.spawn { server.acceptAll() }
-        server.scope.spawn { server.housekeeping() }
-        return Ok(server)
+        return Ok(StreamServer(listener, broker))
     }
 
     internal fun acceptAll() {
@@ -124,6 +221,7 @@ pub shared class StreamServer(internal listener: TcpListener, internal broker: B
     // often as the options say.
     internal fun housekeeping() {
         var lastRetention = monotonicMs()
+        var lastAnnounce = 0
         while true {
             let quit = select {
                 _ from stop -> true
@@ -135,6 +233,19 @@ pub shared class StreamServer(internal listener: TcpListener, internal broker: B
             let now = monotonicMs()
             for g in broker.groups.list() {
                 g.tick(now)
+            }
+            let link = broker.link()
+            if link != null and now - lastAnnounce >= 500 {
+                lastAnnounce = now
+                var groups = [META_GROUP]
+                for t in broker.topics.list() {
+                    for p in t.partitions {
+                        if p.replicas.contains(link.id) {
+                            groups.add(p.group)
+                        }
+                    }
+                }
+                link.announce(groups, scope)
             }
             if now - lastRetention >= broker.options.retentionCheck.nanos / 1000000 {
                 lastRetention = now
@@ -168,6 +279,7 @@ pub shared class StreamServer(internal listener: TcpListener, internal broker: B
                 p.closeAll()
             }
         }
+        broker.link()?.service?.close()
         scope.close()
     }
 }
@@ -197,15 +309,26 @@ internal shared class Connections() {
         closed = true
         return true
     }
+
+    internal get isClosed: Bool = closed
 }
 
 internal fun applyRetention(b: Broker) {
     let now = __clockWallNanos() / 1000000
+    let link = b.link()
     for t in b.topics.list() {
         for p in t.partitions {
-            let writes = p.trim(t.retentionMs, t.retentionBytes, -1, now)
-            if not writes.isEmpty {
-                _ = b.db.applyWrites(writes)
+            if link == null {
+                let writes = p.trim(t.retentionMs, t.retentionBytes, -1, now)
+                if not writes.isEmpty {
+                    _ = b.db.applyWrites(writes)
+                }
+            } else if link.leads(p.group) {
+                // The leader decides the new start; every replica applies it.
+                let target = p.retentionTarget(t.retentionMs, t.retentionBytes, now)
+                if target > p.logStart {
+                    _ = link.proposeHere(p.group, binary.encode(PartCommand.Trim(target)), 10s)
+                }
             }
         }
     }
@@ -323,6 +446,7 @@ internal fun handle(b: Broker, h: Header, r: Reader, peer: String): Bytes? = mat
     API_DESCRIBE_GROUPS -> describeGroups(b, h, r)
     API_LIST_GROUPS -> listGroups(b, h, r)
     API_INIT_PRODUCER_ID -> initProducerId(b, h, r)
+    API_DESCRIBE_CONFIGS -> describeConfigs(b, h, r)
     else -> null
 }
 
@@ -359,8 +483,10 @@ internal fun apiVersionsBody(version: Int, error: Int): Bytes {
     return w.toBytes()
 }
 
-// Make a topic: stored, then added; an error code on failure.
-internal fun createTopic(b: Broker, name: String, partitions: Int, configs: Map<String, String>): Int {
+// Make a topic: stored, then added; an error code on failure. In a
+// cluster it is proposed to the metadata group, and this node waits until
+// it has applied it too.
+internal fun createTopic(b: Broker, name: String, partitions: Int, configs: Map<String, String>, replication: Int = -1): Int {
     if not validTopicName(name) {
         return ERR_INVALID_TOPIC_EXCEPTION
     }
@@ -369,6 +495,30 @@ internal fun createTopic(b: Broker, name: String, partitions: Int, configs: Map<
     }
     if b.topics.get(name) != null {
         return ERR_TOPIC_ALREADY_EXISTS
+    }
+    let link = b.link()
+    if link != null {
+        let nodes = link.nodeIds()
+        let factor = if replication == -1 { min(b.options.defaultReplicas, nodes.count) } else { replication }
+        if factor < 1 or factor > nodes.count {
+            return ERR_INVALID_REPLICATION_FACTOR
+        }
+        let answer = match link.meta(MetaCommand.CreateTopic(name, partitions, configs, assignReplicas(name, partitions, factor, nodes))) {
+            Ok(a) -> a
+            Err(_) -> return ERR_REQUEST_TIMED_OUT
+        }
+        let made = codeOf(answer)
+        if made == ERR_NONE or made == ERR_TOPIC_ALREADY_EXISTS {
+            var waited = 0
+            while b.topics.get(name) == null and waited < 200 {
+                sleep(10ms)
+                waited += 1
+            }
+        }
+        return made
+    }
+    if replication != -1 and replication != 1 {
+        return ERR_INVALID_REPLICATION_FACTOR
     }
     let t = match storeTopic(b.db, name, partitions, configs) {
         Ok(t) -> t
@@ -404,22 +554,31 @@ internal fun metadata(b: Broker, h: Header, r: Reader): Bytes {
         _ = r.bool()
         _ = r.bool()
     }
+    let link = b.link()
+    let me = BrokerAddress(b.nodeId(), b.host, b.port)
+    var brokers = link?.state?.brokerList() ?? [me]
+    if not brokers.any({ it.node == me.node }) {
+        brokers.add(me)
+    }
     let w = Writer()
     if v >= 3 {
         w.int32(0)
     }
-    w.int32(1)
-    w.int32(b.options.nodeId)
-    w.string(b.host)
-    w.int32(b.port)
-    if v >= 1 {
-        w.nullableString(null)
+    w.int32(brokers.count)
+    for br in brokers {
+        w.int32(br.node)
+        w.string(br.host)
+        w.int32(br.port)
+        if v >= 1 {
+            w.nullableString(null)
+        }
     }
     if v >= 2 {
         w.nullableString(b.options.clusterId)
     }
     if v >= 1 {
-        w.int32(b.options.nodeId)
+        let controller = if link != null { link.leaderOf(META_GROUP) } else { me.node }
+        w.int32(if controller == 0 and link != null { -1 } else { controller })
     }
     let names = asked ?? b.topics.names()
     w.int32(names.count)
@@ -434,7 +593,8 @@ internal fun metadata(b: Broker, h: Header, r: Reader): Bytes {
                 let made = createTopic(b, name, b.options.defaultPartitions, Map())
                 if made == ERR_NONE or made == ERR_TOPIC_ALREADY_EXISTS {
                     t = b.topics.get(name)
-                    error = ERR_NONE
+                    // Being made, but not applied on this node yet.
+                    error = if t == null { ERR_LEADER_NOT_AVAILABLE } else { ERR_NONE }
                 }
             }
         }
@@ -446,16 +606,28 @@ internal fun metadata(b: Broker, h: Header, r: Reader): Bytes {
         let parts = t?.partitions ?? []
         w.int32(parts.count)
         for p in parts {
-            w.int16(ERR_NONE)
+            var leader = me.node
+            let replicas = if p.replicas.isEmpty { [me.node] } else { p.replicas }
+            if link != null {
+                leader = link.leaderOf(p.group)
+                if leader == 0 {
+                    leader = -1
+                }
+            }
+            w.int16(if leader < 0 { ERR_LEADER_NOT_AVAILABLE } else { ERR_NONE })
             w.int32(p.index)
-            w.int32(b.options.nodeId)
+            w.int32(leader)
             if v >= 7 {
                 w.int32(0)
             }
-            w.int32(1)
-            w.int32(b.options.nodeId)
-            w.int32(1)
-            w.int32(b.options.nodeId)
+            w.int32(replicas.count)
+            for r in replicas {
+                w.int32(r)
+            }
+            w.int32(replicas.count)
+            for r in replicas {
+                w.int32(r)
+            }
             if v >= 5 {
                 w.int32(0)
             }
@@ -519,7 +691,21 @@ internal fun produce(b: Broker, h: Header, r: Reader): Bytes? {
                 parts.add(Produced(index, ERR_CORRUPT_MESSAGE, -1, -1))
                 continue
             }
-            let done = part.append(batches, now, b.options.syncWrites)
+            if not b.leads(part) {
+                parts.add(Produced(index, ERR_NOT_LEADER_OR_FOLLOWER, -1, -1))
+                continue
+            }
+            let link = b.link()
+            var done = List<Appended>()
+            if link == null {
+                done = part.append(batches, now, b.options.syncWrites)
+            } else {
+                let cmd = PartCommand.Append(batches.map { it.1 }, now)
+                done = match link.proposeHere(part.group, binary.encode(cmd), 10s) {
+                    Ok(answer) -> decodeAppended(answer) ?? [Appended(ERR_UNKNOWN_SERVER_ERROR)]
+                    Err(_) -> [Appended(ERR_NOT_LEADER_OR_FOLLOWER)]
+                }
+            }
             var error = ERR_NONE
             for a in done {
                 if a.error != ERR_NONE and error == ERR_NONE {
@@ -678,6 +864,11 @@ internal fun readParts(b: Broker, wanted: List<FetchPart>, maxBytes: Int, wake: 
             errors = true
             continue
         }
+        if not b.leads(part) {
+            out.add((f, ReadPlan(ERR_NOT_LEADER_OR_FOLLOWER, -1, -1), Bytes.empty()))
+            errors = true
+            continue
+        }
         part.watch(wake)
         let room = if total == 0 { f.maxBytes } else { min(f.maxBytes, maxBytes - total) }
         if room <= 0 {
@@ -725,6 +916,10 @@ internal fun listOffsets(b: Broker, h: Header, r: Reader): Bytes {
             let part = topic?.partitions?.getOrNull(index)
             if part == null {
                 w.int16(ERR_UNKNOWN_TOPIC_OR_PARTITION)
+                w.int64(-1)
+                w.int64(-1)
+            } else if not b.leads(part) {
+                w.int16(ERR_NOT_LEADER_OR_FOLLOWER)
                 w.int64(-1)
                 w.int64(-1)
             } else {
@@ -796,9 +991,10 @@ internal fun createTopics(b: Broker, h: Header, r: Reader): Bytes {
         let configs = nt.configs
         var error = ERR_NONE
         var detail: String? = null
-        if replication != -1 and replication != 1 {
+        let nodeCount = b.link()?.nodeIds()?.count ?? 1
+        if replication != -1 and (replication < 1 or replication > nodeCount) {
             error = ERR_INVALID_REPLICATION_FACTOR
-            detail = "Replication factor: $replication larger than available brokers: 1."
+            detail = "Replication factor: $replication larger than available brokers: $nodeCount."
         } else if not validTopicName(name) {
             error = ERR_INVALID_TOPIC_EXCEPTION
         } else if count < 1 {
@@ -807,7 +1003,7 @@ internal fun createTopics(b: Broker, h: Header, r: Reader): Bytes {
             error = ERR_TOPIC_ALREADY_EXISTS
             detail = "Topic '$name' already exists."
         } else if not validateOnly {
-            error = createTopic(b, name, count, configs)
+            error = createTopic(b, name, count, configs, replication)
         }
         w.string(name)
         w.int16(error)
@@ -834,6 +1030,21 @@ internal fun deleteTopics(b: Broker, h: Header, r: Reader): Bytes {
     w.int32(names.count)
     for name in names {
         var error = ERR_NONE
+        let link = b.link()
+        if link != null {
+            error = match link.meta(MetaCommand.DeleteTopic(name)) {
+                Ok(a) -> codeOf(a)
+                Err(_) -> ERR_REQUEST_TIMED_OUT
+            }
+            var waited = 0
+            while error == ERR_NONE and b.topics.get(name) != null and waited < 200 {
+                sleep(10ms)
+                waited += 1
+            }
+            w.string(name)
+            w.int16(error)
+            continue
+        }
         let t = b.topics.remove(name)
         if t == null {
             error = ERR_UNKNOWN_TOPIC_OR_PARTITION
@@ -881,6 +1092,18 @@ internal fun deleteRecords(b: Broker, h: Header, r: Reader): Bytes {
                 w.int16(ERR_OFFSET_OUT_OF_RANGE)
                 continue
             }
+            let link = b.link()
+            if link != null {
+                if not link.leads(part.group) {
+                    w.int64(-1)
+                    w.int16(ERR_NOT_LEADER_OR_FOLLOWER)
+                    continue
+                }
+                let ok = link.proposeHere(part.group, binary.encode(PartCommand.Trim(target)), 10s).ok() != null
+                w.int64(part.logStart)
+                w.int16(if ok { ERR_NONE } else { ERR_REQUEST_TIMED_OUT })
+                continue
+            }
             let writes = part.trim(-1, -1, target, now)
             if not writes.isEmpty {
                 _ = b.db.applyWrites(writes)
@@ -915,13 +1138,30 @@ internal fun findCoordinator(b: Broker, h: Header, r: Reader): Bytes {
         w.int32(-1)
         return w.toBytes()
     }
+    var coordinator = BrokerAddress(b.nodeId(), b.host, b.port)
+    let link = b.link()
+    if link != null {
+        let leader = link.leaderOf(META_GROUP)
+        let found = if leader == link.id { coordinator } else { link.state.broker(leader) }
+        if found == null {
+            w.int16(ERR_COORDINATOR_NOT_AVAILABLE)
+            if v >= 1 {
+                w.nullableString(null)
+            }
+            w.int32(-1)
+            w.string("")
+            w.int32(-1)
+            return w.toBytes()
+        }
+        coordinator = found
+    }
     w.int16(ERR_NONE)
     if v >= 1 {
         w.nullableString(null)
     }
-    w.int32(b.options.nodeId)
-    w.string(b.host)
-    w.int32(b.port)
+    w.int32(coordinator.node)
+    w.string(coordinator.host)
+    w.int32(coordinator.port)
     return w.toBytes()
 }
 
@@ -943,7 +1183,9 @@ internal fun joinGroup(b: Broker, h: Header, r: Reader, peer: String): Bytes {
         protocols.add((name, r.bytes()))
     }
     var answer = JoinAnswer(ERR_INVALID_GROUP_ID)
-    if not group.isEmpty and not r.bad {
+    if not b.coordinates() {
+        answer = JoinAnswer(ERR_NOT_COORDINATOR)
+    } else if not group.isEmpty and not r.bad {
         if sessionMs < 1000 or sessionMs > 1800000 {
             answer = JoinAnswer(ERR_INVALID_SESSION_TIMEOUT)
         } else {
@@ -989,8 +1231,8 @@ internal fun syncGroup(b: Broker, h: Header, r: Reader): Bytes {
         let id = r.string()
         assignments.add((id, r.bytes()))
     }
-    var answer = SyncAnswer(ERR_UNKNOWN_MEMBER_ID)
-    let g = b.groups.find(group)
+    var answer = SyncAnswer(if b.coordinates() { ERR_UNKNOWN_MEMBER_ID } else { ERR_NOT_COORDINATOR })
+    let g = if b.coordinates() { b.groups.find(group) } else { null }
     if g != null {
         let reply = g.sync(memberId, generation, assignments, monotonicMs())
         answer = select {
@@ -1016,7 +1258,7 @@ internal fun heartbeat(b: Broker, h: Header, r: Reader): Bytes {
         _ = r.nullableString()
     }
     let g = b.groups.find(group)
-    let error = if g == null { ERR_UNKNOWN_MEMBER_ID } else { g.heartbeat(memberId, generation, monotonicMs()) }
+    let error = if not b.coordinates() { ERR_NOT_COORDINATOR } else if g == null { ERR_UNKNOWN_MEMBER_ID } else { g.heartbeat(memberId, generation, monotonicMs()) }
     let w = Writer()
     if h.version >= 1 {
         w.int32(0)
@@ -1042,7 +1284,7 @@ internal fun leaveGroup(b: Broker, h: Header, r: Reader): Bytes {
     let g = b.groups.find(group)
     var errors = List<Int>()
     for id in ids {
-        errors.add(if g == null { ERR_UNKNOWN_MEMBER_ID } else { g.leave(id, monotonicMs()) })
+        errors.add(if not b.coordinates() { ERR_NOT_COORDINATOR } else if g == null { ERR_UNKNOWN_MEMBER_ID } else { g.leave(id, monotonicMs()) })
     }
     let w = Writer()
     if v >= 1 {
@@ -1093,6 +1335,8 @@ internal fun offsetCommit(b: Broker, h: Header, r: Reader): Bytes {
     var error = ERR_NONE
     if group.isEmpty {
         error = ERR_INVALID_GROUP_ID
+    } else if not b.coordinates() {
+        error = ERR_NOT_COORDINATOR
     } else {
         let g = b.groups.find(group)
         if g != null {
@@ -1101,7 +1345,7 @@ internal fun offsetCommit(b: Broker, h: Header, r: Reader): Bytes {
             error = ERR_ILLEGAL_GENERATION
         }
     }
-    var commits = List<(String, Int, Committed)>()
+    var commits = List<(String, Int, CommittedOffset)>()
     var codes: Map<String, Int> = Map()
     for (name, parts) in asked {
         let topic = b.topics.get(name)
@@ -1113,11 +1357,27 @@ internal fun offsetCommit(b: Broker, h: Header, r: Reader): Bytes {
                 codes[key] = ERR_UNKNOWN_TOPIC_OR_PARTITION
             } else {
                 codes[key] = ERR_NONE
-                commits.add((name, index, Committed(offset, meta)))
+                commits.add((name, index, CommittedOffset(offset, meta)))
             }
         }
     }
-    if not commits.isEmpty and commitOffsets(b.offsets, group, commits).ok() == null {
+    var stored = true
+    if not commits.isEmpty {
+        let link = b.link()
+        if link != null {
+            var entries = List<CommitEntry>()
+            for (t, p, c) in commits {
+                entries.add(CommitEntry(t, p, c.offset, c.metadata))
+            }
+            stored = match link.meta(MetaCommand.Commit(group, entries)) {
+                Ok(a) -> codeOf(a) == ERR_NONE
+                Err(_) -> false
+            }
+        } else {
+            stored = commitOffsets(b.offsets, group, commits).ok() != null
+        }
+    }
+    if not stored {
         for (name, index, _) in commits {
             codes["$name/$index"] = ERR_COORDINATOR_NOT_AVAILABLE
         }
@@ -1168,6 +1428,13 @@ internal fun offsetFetch(b: Broker, h: Header, r: Reader): Bytes {
     let w = Writer()
     if v >= 3 {
         w.int32(0)
+    }
+    if not b.coordinates() {
+        w.int32(0)
+        if v >= 2 {
+            w.int16(ERR_NOT_COORDINATOR)
+        }
+        return w.toBytes()
     }
     w.int32(asked.count)
     for (name, parts) in asked {
@@ -1271,6 +1538,17 @@ internal fun initProducerId(b: Broker, h: Header, r: Reader): Bytes {
         w.int16(-1)
         return w.toBytes()
     }
+    let link = b.link()
+    if link != null {
+        let id = match link.meta(MetaCommand.ProducerId) {
+            Ok(a) -> bytesInt(a)
+            Err(_) -> -1
+        }
+        w.int16(if id < 0 { ERR_COORDINATOR_NOT_AVAILABLE } else { ERR_NONE })
+        w.int64(id)
+        w.int16(if id < 0 { -1 } else { 0 })
+        return w.toBytes()
+    }
     match b.producerIds.take() {
         Ok(id) -> {
             w.int16(ERR_NONE)
@@ -1281,6 +1559,105 @@ internal fun initProducerId(b: Broker, h: Header, r: Reader): Bytes {
             w.int16(ERR_KAFKA_STORAGE_ERROR)
             w.int64(-1)
             w.int16(-1)
+        }
+    }
+    return w.toBytes()
+}
+
+// The settings a topic shows when it does not set them, as Kafka's
+// defaults.
+internal fun topicDefaults(): List<(String, String)> = [
+    ("cleanup.policy", "delete"),
+    ("retention.ms", "$DEFAULT_RETENTION_MS"),
+    ("retention.bytes", "-1"),
+    ("segment.bytes", "1073741824"),
+    ("segment.ms", "604800000"),
+    ("max.message.bytes", "1048588"),
+    ("min.insync.replicas", "1"),
+    ("message.timestamp.type", "CreateTime"),
+    ("compression.type", "producer"),
+]
+
+// DescribeConfigs (32): a topic's settings, or a broker's.
+internal fun describeConfigs(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    var asked = List<(Int, String, List<String>?)>()
+    let n = r.arrayCount()
+    for i in 0..<n {
+        let type = r.int8()
+        let name = r.string()
+        let kn = r.arrayCount()
+        var keys: List<String>? = null
+        if kn >= 0 {
+            var ks = List<String>()
+            for j in 0..<kn {
+                ks.add(r.string())
+            }
+            keys = ks
+        }
+        asked.add((type, name, keys))
+    }
+    if v >= 1 {
+        _ = r.bool()
+    }
+    if v >= 3 {
+        _ = r.bool()
+    }
+    let w = Writer()
+    w.int32(0)
+    w.int32(asked.count)
+    for (type, name, keys) in asked {
+        var error = ERR_NONE
+        var entries = List<(String, String, Bool)>()
+        if type == 2 {
+            let t = b.topics.get(name)
+            if t == null {
+                error = ERR_UNKNOWN_TOPIC_OR_PARTITION
+            } else {
+                for (k, value) in t.configs {
+                    entries.add((k, value, false))
+                }
+                for (k, value) in topicDefaults() {
+                    if t.configs[k] == null {
+                        entries.add((k, value, true))
+                    }
+                }
+            }
+        } else if type == 4 {
+            entries.add(("broker.id", "${b.nodeId()}", true))
+            entries.add(("auto.create.topics.enable", "${b.options.autoCreateTopics}", true))
+            entries.add(("num.partitions", "${b.options.defaultPartitions}", true))
+            entries.add(("default.replication.factor", "${b.options.defaultReplicas}", true))
+        } else {
+            error = ERR_INVALID_REQUEST
+        }
+        let wanted = keys
+        if wanted != null {
+            entries = entries.filter { wanted.contains(it.0) }
+        }
+        w.int16(error)
+        w.nullableString(null)
+        w.int8(type)
+        w.string(name)
+        w.int32(entries.count)
+        for (k, value, isDefault) in entries {
+            w.string(k)
+            w.nullableString(value)
+            w.bool(false)
+            if v == 0 {
+                w.bool(isDefault)
+            } else {
+                // DYNAMIC_TOPIC_CONFIG (1), DEFAULT_CONFIG (5), STATIC_BROKER_CONFIG (4)
+                w.int8(if isDefault { if type == 4 { 4 } else { 5 } } else { 1 })
+            }
+            w.bool(false)
+            if v >= 1 {
+                w.int32(0)
+            }
+            if v >= 3 {
+                w.int8(0)
+                w.nullableString(null)
+            }
         }
     }
     return w.toBytes()

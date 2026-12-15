@@ -30,7 +30,7 @@ kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic orders --gro
 kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group shop
 ```
 
-The broker is one node for now: `--replication-factor` above 1 is refused until replication by Raft lands ([Status](status.md)).
+Alone, the broker refuses `--replication-factor` above 1; a cluster of nodes replicates each partition by Raft ([Clusters](clusters.md)).
 
 A Dovy program can also run the broker inside itself, on a database it opened:
 
@@ -124,13 +124,18 @@ test "a producer's records reach a consumer group, keyed and in order" {
 }
 ```
 
-## A cluster (planned)
+## A cluster
 
-> **Planned.** Joining nodes into a cluster comes with replication by Raft; this command does not run yet.
+Three nodes, each with its own id and cluster port, joined through the first:
 
 ```sh
-dovy-stream --listen 0.0.0.0:9092 --data /var/lib/dovy-stream --join node1:7000,node2:7000,node3:7000
+dovy-stream --data /var/lib/ds1 --listen 0.0.0.0:9092 --node-id 1 --cluster 10.0.0.1:7000
+dovy-stream --data /var/lib/ds2 --listen 0.0.0.0:9092 --node-id 2 --cluster 10.0.0.2:7000 --seeds 10.0.0.1:7000
+dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0.0.3:7000 --seeds 10.0.0.1:7000
+kafka-topics.sh --bootstrap-server 10.0.0.1:9092 --create --topic orders --partitions 6 --replication-factor 3
 ```
+
+[Clusters](clusters.md) says what each node keeps and what happens when one is lost.
 
 ---
 
