@@ -211,7 +211,7 @@ Dovy-UI is the `ui` package of [chapter 30](30-user-interfaces.md). It follows W
 | ⬜ | Themes, the standard design system and its components, animation; live reload, `@Preview`, `ui.test` with golden images and accessibility checks, the inspector; the frame-rate, start-up and size targets met | 0% | 14% |
 | ⬜ | Second stage, mobile: the iOS and Android application targets and shells, the Gradle plugin for Android Studio (18.5), touch, safe areas and the keyboard | 0% | 14% |
 
-### Phase 11. Stable release: every platform: 7%
+### Phase 11. Stable release: every platform: 8%
 
 | | Item | Done | Weight |
 |---|---|---|---|
