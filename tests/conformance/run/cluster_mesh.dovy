@@ -5,7 +5,7 @@
 // across nodes, operations that run where the shards are, and the
 // collectives between devices.
 import cluster
-import cluster.{Mesh, MeshErrorKind, Simulation}
+import cluster.{Cluster, Node, Mesh, MeshErrorKind, Simulation, shard, Layer, Activation, Loss, Optimizer}
 import tensor.{Tensor, tensor, matrix}
 
 // 0, k, 2k ... as `f32`s, `n` of them.
@@ -36,6 +36,14 @@ fun main() {
     print(mesh.count)
     sharding(mesh)
     collectives(mesh)
+    communication(mesh)
+    wide(mesh)
+    tensorParallel(mesh)
+    pipelined(mesh)
+    pipelineTraining(mesh)
+    classifier(mesh)
+    optimizers(mesh)
+    checkpoints(a, mesh, nodes)
     mesh.close()
     sim.close()
 }
@@ -95,8 +103,376 @@ fun collectives(mesh: Mesh) {
     let copied = (each.broadcast(3).ok() ?? fail("broadcast")).tensors().ok() ?? []
     print(copied.all { it.toList() == own[3].toList() })
     // Every shard gathered on every device.
-    let rows = mesh.shard(tensor(counting(6), [6])).ok() ?? fail("rows")
+    let rows = tensor(counting(6), [6]).shard(mesh).ok() ?? fail("rows")
     let gathered = (rows.allGather().ok() ?? fail("allGather")).tensors().ok() ?? []
     let six = counting(6)
     print(gathered.map { it.toList() == six })
+}
+
+// Operands sharded differently: the communication comes from their
+// shardings.
+fun communication(mesh: Mesh) {
+    let x = tensor(counting(42), [7, 6])
+    let byRows = x.shard(mesh, axis = 0).ok() ?? fail("rows")
+    let byCols = x.shard(mesh, axis = 1).ok() ?? fail("cols")
+    // Resharded node to node.
+    let moved = byRows.resharded(1).ok() ?? fail("reshard")
+    print(moved.axis)
+    print(moved.sizes)
+    print((moved.gather().ok() ?? fail("gather")).toList() == x.toList())
+    // The right side moved to the left side's sharding first.
+    let sum = byRows.add(byCols).ok() ?? fail("add")
+    print(sum.axis)
+    print((sum.gather().ok() ?? fail("gather")).toList() == (x + x).toList())
+    // Both sides sharded: the left by columns, so it is resharded by rows,
+    // and the right gathered on every device.
+    let w = tensor(counting(12), [6, 2])
+    let right = w.shard(mesh, axis = 1).ok() ?? fail("w")
+    let product = byCols.matmulSharded(right).ok() ?? fail("matmul")
+    print(product.shape)
+    print((product.gather().ok() ?? fail("gather")).toList() == x.matmul(w).toList())
+    match byRows.matmulSharded(byRows) {
+        Ok(_) -> print("multiplied?")
+        Err(e) -> print(e.kind == MeshErrorKind.Shape)
+    }
+}
+
+// `f64` tensors: the same operations, in `f64` on the nodes.
+fun wide(mesh: Mesh) {
+    var values: List<f64> = []
+    for i in 0..<42 {
+        values.add(f64(i) * 0.1 + 1e-12)
+    }
+    let x = tensor(values, [7, 6])
+    let s = x.shard(mesh).ok() ?? fail("shard64")
+    print(s.wide)
+    print((s.gather64().ok() ?? fail("gather64")).toList() == x.toList())
+    let twice = s.add(s).ok() ?? fail("add")
+    print((twice.gather64().ok() ?? fail("gather64")).toList() == (x + x).toList())
+    let third = (s.scaled64(1.0 / 3.0).ok() ?? fail("scale")).gather64().ok() ?? fail("gather64")
+    print(third.toList() == (x * (1.0 / 3.0)).toList())
+    print(s.sum64().ok() ?? f64(-1))
+    var ws: List<f64> = []
+    for i in 0..<12 {
+        ws.add(f64(i) * 0.01)
+    }
+    let w = tensor(ws, [6, 2])
+    let p1 = (s.matmul64(w).ok() ?? fail("matmul64")).gather64().ok() ?? fail("gather64")
+    print(p1.toList() == x.matmul(w).toList())
+    let right = w.shard(mesh, axis = 1).ok() ?? fail("w")
+    let cols = s.resharded(1).ok() ?? fail("reshard")
+    let p2 = (cols.matmulSharded(right).ok() ?? fail("matmulSharded")).gather64().ok() ?? fail("gather64")
+    print(p2.toList() == x.matmul(w).toList())
+    // Collectives on f64 tensors.
+    let each = mesh.replicate64(x).ok() ?? fail("replicate64")
+    let all = each.allReduce().ok() ?? fail("allReduce")
+    let sums = all.tensors64().ok() ?? fail("tensors64")
+    let six = x + x + x + x + x + x
+    print(sums.all { it.toList() == six.toList() })
+    // Element types do not mix.
+    let narrow = mesh.shard(tensor(counting(42), [7, 6])).ok() ?? fail("shard")
+    match s.add(narrow) {
+        Ok(_) -> print("added?")
+        Err(e) -> print(e.kind == MeshErrorKind.Shape)
+    }
+    match s.gather() {
+        Ok(_) -> print("gathered?")
+        Err(e) -> print(e.kind == MeshErrorKind.Shape)
+    }
+}
+
+// A tensor-parallel layer, `relu(x @ w1) @ w2`: `w1` sharded by columns
+// and `w2` by rows, so the only communication is one `allReduce`.
+fun tensorParallel(mesh: Mesh) {
+    let x = tensor(counting(16), [4, 4])
+    let w1 = tensor(counting(48), [4, 12])
+    let w2 = tensor(counting(36), [12, 3])
+    let xs = mesh.replicate(x).ok() ?? fail("x")
+    let w1s = w1.shard(mesh, axis = 1).ok() ?? fail("w1")
+    let w2s = w2.shard(mesh, axis = 0).ok() ?? fail("w2")
+    let hidden = (xs.matmulSharded(w1s).ok() ?? fail("matmul")).relu().ok() ?? fail("relu")
+    print(hidden.axis)
+    print(hidden.sizes)
+    let partial = hidden.matmulLocal(w2s).ok() ?? fail("matmulLocal")
+    let out = partial.allReduce().ok() ?? fail("allReduce")
+    let expected = x.matmul(w1).relu().matmul(w2)
+    print((out.tensors().ok() ?? fail("tensors")).all { it.toList() == expected.toList() })
+    match hidden.matmulLocal(w1s) {
+        Ok(_) -> print("multiplied?")
+        Err(e) -> print(e.kind == MeshErrorKind.Shape)
+    }
+}
+
+// Three layers on three devices, run as a pipeline of micro-batches.
+fun pipelined(mesh: Mesh) {
+    let x = tensor(counting(40), [10, 4])
+    let w1 = tensor(counting(24), [4, 6])
+    let w2 = tensor(counting(30), [6, 5])
+    let w3 = tensor(counting(10), [5, 2])
+    let pipe = mesh.pipeline([w1, w2, w3]).ok() ?? fail("pipeline")
+    print(pipe.stages)
+    let expected = x.matmul(w1).relu().matmul(w2).relu().matmul(w3)
+    let out = pipe.forward(x, micro = 4).ok() ?? fail("forward")
+    print(out.shape)
+    print(out.toList() == expected.toList())
+    // Again, one micro-batch per row.
+    print((pipe.forward(x, micro = 10).ok() ?? fail("forward")).toList() == expected.toList())
+    match pipe.forward(tensor(counting(6), [2, 3])) {
+        Ok(_) -> print("ran?")
+        Err(e) -> print(e.kind == MeshErrorKind.Shape)
+    }
+    match mesh.pipeline([w1, w3]) {
+        Ok(_) -> print("built?")
+        Err(e) -> print(e.kind == MeshErrorKind.Shape)
+    }
+    pipe.free()
+}
+
+// Small whole numbers, so sums are exact in any order.
+fun small(n: Int): List<f32> {
+    var out: List<f32> = []
+    for i in 0..<n {
+        out.add(f32(i % 3))
+    }
+    return out
+}
+
+// One step of training through a pipeline of three layers, against the
+// same step on one machine.
+fun pipelineTraining(mesh: Mesh) {
+    let x = tensor(small(32), [8, 4])
+    let t = tensor(small(16), [8, 2])
+    let w1 = tensor(small(24), [4, 6])
+    let w2 = tensor(small(30), [6, 5])
+    let w3 = tensor(small(10), [5, 2])
+    let rate = f32(1) / f32(1024)
+    let pipe = mesh.pipeline([w1, w2, w3]).ok() ?? fail("pipeline")
+    let loss = pipe.train(x, t, micro = 4, rate = rate).ok() ?? fail("train")
+    // The same step here.
+    let z1 = x.matmul(w1)
+    let h1 = z1.relu()
+    let z2 = h1.matmul(w2)
+    let h2 = z2.relu()
+    let y = h2.matmul(w3)
+    let err = y - t
+    var squared = f64(0)
+    for v in err.toList() {
+        squared += f64(v) * f64(v)
+    }
+    print(loss == f32(squared / f64(16)))
+    let d3 = err * (f32(2) / f32(16))
+    let d2 = d3.matmul(w3.t) * z2.step()
+    let d1 = d2.matmul(w2.t) * z1.step()
+    let expected = [w1 - x.t.matmul(d1) * rate, w2 - h1.t.matmul(d2) * rate, w3 - h2.t.matmul(d3) * rate]
+    let got = pipe.weights().ok() ?? fail("weights")
+    var same: List<Bool> = []
+    for k in 0..<3 {
+        same.add(got[k].toList() == expected[k].toList())
+    }
+    print(same)
+    // One forward, one backward: with eight micro-batches through three
+    // stages, the first keeps at most three, the second two, the last one.
+    _ = pipe.train(x, t, micro = 8, rate = rate).ok() ?? fail("train")
+    print(pipe.peaks())
+    // Training lowers the loss.
+    var last = loss
+    for _ in 0..<5 {
+        last = pipe.train(x, t, micro = 2, rate = rate).ok() ?? fail("train")
+    }
+    print(last < loss)
+    pipe.free()
+}
+
+// The largest difference between two tensors' elements.
+fun farthest(a: List<f32>, b: List<f32>): f32 {
+    var most = f32(0)
+    for k in 0..<a.count {
+        let d = if a[k] > b[k] { a[k] - b[k] } else { b[k] - a[k] }
+        if d > most {
+            most = d
+        }
+    }
+    return most
+}
+
+// A classifier with biases and `tanh`, trained through a pipeline on the
+// cross-entropy, against the same step on one machine.
+fun classifier(mesh: Mesh) {
+    var xs: List<f32> = []
+    for i in 0..<24 {
+        xs.add(f32(i % 5) * f32(0.25) - f32(0.5))
+    }
+    let x = tensor(xs, [6, 4])
+    // One-hot classes.
+    var ts: List<f32> = []
+    for r in 0..<6 {
+        for c in 0..<3 {
+            ts.add(if c == r % 3 { f32(1) } else { f32(0) })
+        }
+    }
+    let t = tensor(ts, [6, 3])
+    var a: List<f32> = []
+    for i in 0..<20 {
+        a.add(f32(i % 7) * f32(0.1) - f32(0.3))
+    }
+    let w1 = tensor(a, [4, 5])
+    let b1 = tensor([f32(0.1), f32(-0.1), f32(0), f32(0.2), f32(-0.2)], [5])
+    let w2 = tensor(a.drop(5), [5, 3])
+    let b2 = tensor([f32(0), f32(0.1), f32(-0.1)], [3])
+    let layers = [Layer(w1, b1, Activation.Tanh), Layer(w2, b2, Activation.Identity)]
+    let rate = f32(0.5)
+    let pipe = mesh.layered(layers).ok() ?? fail("layered")
+    let loss = pipe.train(x, t, micro = 3, rate = rate, loss = Loss.CrossEntropy).ok() ?? fail("train")
+    // The same step here.
+    let z1 = x.matmul(w1) + b1
+    let h = z1.tanh()
+    let z2 = h.matmul(w2) + b2
+    let p = z2.softmax()
+    var total = f64(0)
+    let logs = p.log().toList()
+    for k in 0..<ts.count {
+        if ts[k] != f32(0) {
+            total -= f64(ts[k]) * f64(logs[k])
+        }
+    }
+    print(farthest([loss], [f32(total / f64(6))]) < f32(0.00001))
+    let d2 = (p - t) * (f32(1) / f32(6))
+    let d1 = d2.matmul(w2.t) * (h.zerosLike() + f32(1) - h * h)
+    let expected = [w1 - x.t.matmul(d1) * rate, w2 - h.t.matmul(d2) * rate]
+    let expectedBias = [b1 - d1.sum(axis = 0) * rate, b2 - d2.sum(axis = 0) * rate]
+    let got = pipe.weights().ok() ?? fail("weights")
+    let gotBias = pipe.biases().ok() ?? fail("biases")
+    var close: List<Bool> = []
+    for k in 0..<2 {
+        close.add(farthest(got[k].toList(), expected[k].toList()) < f32(0.00001))
+        let gb = gotBias[k] ?? fail("bias")
+        close.add(farthest(gb.toList(), expectedBias[k].toList()) < f32(0.00001))
+    }
+    print(close)
+    var last = loss
+    for _ in 0..<10 {
+        last = pipe.train(x, t, micro = 2, rate = rate, loss = Loss.CrossEntropy).ok() ?? fail("train")
+    }
+    print(last < loss)
+    // Cross-entropy needs logits from the last layer.
+    let squashed = mesh.layered([Layer(w1, b1, Activation.Tanh), Layer(w2, b2, Activation.Tanh)]).ok() ?? fail("layered")
+    match squashed.train(x, t, loss = Loss.CrossEntropy) {
+        Ok(_) -> print("trained?")
+        Err(e) -> print(e.kind == MeshErrorKind.Shape)
+    }
+    squashed.free()
+    pipe.free()
+}
+
+// The gradients of three layers (`relu`, `relu`, none) for the mean
+// squared error, computed here.
+fun gradsOf(x: Tensor<f32>, t: Tensor<f32>, ws: List<Tensor<f32>>): List<Tensor<f32>> {
+    let z1 = x.matmul(ws[0])
+    let h1 = z1.relu()
+    let z2 = h1.matmul(ws[1])
+    let h2 = z2.relu()
+    let d3 = (h2.matmul(ws[2]) - t) * (f32(2) / f32(t.shape[0] * t.shape[1]))
+    let d2 = d3.matmul(ws[2].t) * z2.step()
+    let d1 = d2.matmul(ws[1].t) * z1.step()
+    return [x.t.matmul(d1), h1.t.matmul(d2), h2.t.matmul(d3)]
+}
+
+// Momentum and Adam kept on each stage, against the same steps here.
+fun optimizers(mesh: Mesh) {
+    let x = tensor(small(32), [8, 4])
+    let t = tensor(small(16), [8, 2])
+    let start = [tensor(small(24), [4, 6]), tensor(small(30), [6, 5]), tensor(small(10), [5, 2])]
+    let rate = f32(1) / f32(256)
+    // Momentum.
+    let pipe = mesh.pipeline(start).ok() ?? fail("pipeline")
+    var ws = start
+    var vs = start.map { it.zerosLike() }
+    for _ in 0..<3 {
+        _ = pipe.train(x, t, micro = 2, rate = rate, optimizer = Optimizer.sgd(momentum = f32(0.5))).ok() ?? fail("train")
+        let gs = gradsOf(x, t, ws)
+        var next: List<Tensor<f32>> = []
+        var nv: List<Tensor<f32>> = []
+        for k in 0..<3 {
+            let v = vs[k] * f32(0.5) + gs[k]
+            nv.add(v)
+            next.add(ws[k] - v * rate)
+        }
+        ws = next
+        vs = nv
+    }
+    let got = pipe.weights().ok() ?? fail("weights")
+    var close: List<Bool> = []
+    for k in 0..<3 {
+        close.add(farthest(got[k].toList(), ws[k].toList()) < f32(1e-5))
+    }
+    print(close)
+    pipe.free()
+    // Adam.
+    let adam = mesh.pipeline(start).ok() ?? fail("pipeline")
+    var aw = start
+    var ms = start.map { it.zerosLike() }
+    var ss = start.map { it.zerosLike() }
+    var b1 = f32(1)
+    var b2 = f32(1)
+    for _ in 0..<3 {
+        _ = adam.train(x, t, micro = 4, rate = rate, optimizer = Optimizer.adam()).ok() ?? fail("train")
+        let gs = gradsOf(x, t, aw)
+        b1 = b1 * f32(0.9)
+        b2 = b2 * f32(0.999)
+        var next: List<Tensor<f32>> = []
+        var nm: List<Tensor<f32>> = []
+        var ns: List<Tensor<f32>> = []
+        for k in 0..<3 {
+            let m = ms[k] * f32(0.9) + gs[k] * f32(0.1)
+            let s = ss[k] * f32(0.999) + gs[k] * gs[k] * (f32(1) - f32(0.999))
+            nm.add(m)
+            ns.add(s)
+            let mh = m / (f32(1) - b1)
+            let sh = s / (f32(1) - b2)
+            next.add(aw[k] - mh.zip(sh, { a, b -> a / (b.sqrt() + f32(1e-8)) }) * rate)
+        }
+        aw = next
+        ms = nm
+        ss = ns
+    }
+    let gotAdam = adam.weights().ok() ?? fail("weights")
+    var closeAdam: List<Bool> = []
+    for k in 0..<3 {
+        closeAdam.add(farthest(gotAdam[k].toList(), aw[k].toList()) < f32(1e-4))
+    }
+    print(closeAdam)
+    adam.free()
+}
+
+// A pipeline trained with Adam, checkpointed and resumed on a mesh of two
+// nodes instead of three: its next step is the original's.
+fun checkpoints(a: Cluster, mesh: Mesh, nodes: List<Node>) {
+    let x = tensor(small(32), [8, 4])
+    let t = tensor(small(16), [8, 2])
+    let rate = f32(1) / f32(256)
+    let layers = [Layer(tensor(small(24), [4, 6]), tensor(small(6), [6]), Activation.Tanh), Layer(tensor(small(30), [6, 5])), Layer(tensor(small(10), [5, 2]), tensor(small(2), [2]), Activation.Identity)]
+    let pipe = mesh.layered(layers).ok() ?? fail("pipeline")
+    for _ in 0..<2 {
+        _ = pipe.train(x, t, micro = 2, rate = rate, optimizer = Optimizer.adam()).ok() ?? fail("train")
+    }
+    let saved = pipe.checkpoint().ok() ?? fail("checkpoint")
+    print(saved.steps)
+    _ = pipe.train(x, t, micro = 2, rate = rate, optimizer = Optimizer.adam()).ok() ?? fail("train")
+    let smaller = a.mesh([nodes[1], nodes[2]], perNode = 2)
+    let resumed = smaller.resume(saved).ok() ?? fail("resume")
+    _ = resumed.train(x, t, micro = 2, rate = rate, optimizer = Optimizer.adam()).ok() ?? fail("train")
+    let want = pipe.weights().ok() ?? fail("weights")
+    let got = resumed.weights().ok() ?? fail("weights")
+    let wantB = pipe.biases().ok() ?? fail("biases")
+    let gotB = resumed.biases().ok() ?? fail("biases")
+    var same: List<Bool> = []
+    for k in 0..<3 {
+        same.add(got[k].toList() == want[k].toList())
+    }
+    same.add((gotB[0] ?? fail("b0")).toList() == (wantB[0] ?? fail("b0")).toList())
+    same.add(gotB[1] == null)
+    print(same)
+    pipe.free()
+    resumed.free()
+    smaller.close()
 }

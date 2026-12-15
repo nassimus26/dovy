@@ -13,7 +13,7 @@
 // device; `allGather` gives every device the whole of a sharded tensor;
 // `allReduce` is the two in turn, so each device ends with the sum while
 // every node sends and receives about twice the tensor's size; and
-// `broadcast` copies one device's tensor to all. Values are `f32`, sent
+// `broadcast` copies one device's tensor to all. Values are `f32` or `f64`, sent
 // in the binary format of 29.3; devices are the cores of their node (the
 // vendor collective libraries between GPUs come with `@Kernel` meshes).
 
@@ -40,8 +40,92 @@ pub value MeshError(pub kind: MeshErrorKind, pub detail: String) : Error {
     pub fun show(): String = message
 }
 
+/// What a layer of a pipeline applies to `x @ weight + bias`.
+pub enum Activation {
+    Relu, Tanh, Identity
+}
+
+/// What `Pipeline.train` minimizes: the mean squared error over every
+/// element, or the cross-entropy of the softmax of the last layer's
+/// output against target rows of probabilities (one-hot for classes),
+/// averaged over rows.
+pub enum Loss {
+    MeanSquared, CrossEntropy
+}
+
+/// A layer of a pipeline: `activation(x @ weight + bias)`, with no bias
+/// when `bias` is null.
+pub value Layer(pub weight: Tensor<f32>, pub bias: Tensor<f32>? = null, pub activation: Activation = Activation.Relu)
+
+/// How `Pipeline.train` moves each layer by its gradient. Every stage
+/// keeps the optimizer's state for its own layer and bias on its node, so
+/// it never crosses machines.
+pub value Optimizer(internal kind: Int, internal momentum: f32, internal beta1: f32, internal beta2: f32, internal epsilon: f32) {
+    /// Gradient descent, with momentum when `momentum` > 0: each stage
+    /// keeps a velocity `v = v * momentum + gradient` and moves by
+    /// `rate * v`, as `ml.SGD` does.
+    pub static fun sgd(momentum: f32 = f32(0)): Optimizer = Optimizer(0, momentum, f32(0), f32(0), f32(0))
+
+    /// Adam (Kingma and Ba) with bias correction, as `ml.Adam` does: each
+    /// stage keeps the moments of its own gradients.
+    pub static fun adam(beta1: f32 = f32(0.9), beta2: f32 = f32(0.999), epsilon: f32 = f32(1e-8)): Optimizer = Optimizer(1, f32(0), beta1, beta2, epsilon)
+}
+
+/// What `Pipeline.checkpoint` gives: the layers, the optimizer's state
+/// for each layer and bias (null where there is none yet), and the number
+/// of training steps taken, on which Adam's bias correction depends.
+pub value Checkpoint(pub layers: List<Layer>, internal state: List<List<Tensor<f32>?>>, pub steps: Int)
+
+// Where the optimizer keeps its state for a layer kept under `wKey` and
+// its bias under `bKey` ("" for none): the same keys `stepped` uses.
+fun optimizerKeys(wKey: String, bKey: String): List<String> {
+    var out = ["$wKey/opt/v", "$wKey/opt/m", "$wKey/opt/s"]
+    for k in ["v", "m", "s"] {
+        out.add(if bKey == "" { "" } else { "$bKey/opt/$k" })
+    }
+    return out
+}
+
+fun activationOf(code: Int): Activation = match code {
+    0 -> Activation.Relu
+    1 -> Activation.Tanh
+    else -> Activation.Identity
+}
+
+fun activationCode(a: Activation): Int = match a {
+    Activation.Relu -> 0
+    Activation.Tanh -> 1
+    Activation.Identity -> 2
+}
+
+// `code`'s activation of `z`.
+fun activate(code: Int, z: Tensor<f32>): Tensor<f32> = match code {
+    0 -> z.relu()
+    1 -> z.tanh()
+    else -> z
+}
+
+// The gradient through `code`'s activation of `z`, `y` its value.
+fun throughActivation(code: Int, g: Tensor<f32>, z: Tensor<f32>, y: Tensor<f32>): Tensor<f32> = match code {
+    0 -> g * z.step()
+    1 -> g * (y.zerosLike() + f32(1) - y * y)
+    else -> g
+}
+
 // A tensor's shape and values as they cross machines.
-internal value Piece(shape: List<Int>, values: List<f32>)
+internal value Piece(shape: List<Int>, values: List<f32>, wide: List<f64> = [], kind: Int = 0)
+
+/// The tensor split over `mesh` along `axis`, written on the tensor:
+/// `t.shard(mesh, axis = 0)` is `mesh.shard(t, axis)` (29.10). Imported by
+/// name: `import cluster.{shard}`.
+pub fun Tensor<f32>.shard(mesh: Mesh, axis: Int = 0): Result<ShardedTensor, MeshError> = mesh.shard(self, axis)
+
+/// Each of the tensors on its device of `mesh`, in device order:
+/// `ts.perDevice(mesh)` is `mesh.perDevice(ts)`.
+pub fun List<Tensor<f32>>.perDevice(mesh: Mesh): Result<PerDevice, MeshError> = mesh.perDevice(self)
+
+/// An `f64` tensor split over `mesh` along `axis`: `mesh.shard64(t, axis)`.
+pub fun Tensor<f64>.shard(mesh: Mesh, axis: Int = 0): Result<ShardedTensor, MeshError> = mesh.shard64(self, axis)
 
 /// Devices across the nodes of a cluster, `perNode` on each, numbered in
 /// the order of the nodes. Tensors made on the mesh live until they are
@@ -71,6 +155,37 @@ pub class Mesh(internal on: Cluster, pub devices: List<Device>, internal id: Str
         return Ok(ShardedTensor(self, key, t.shape, a, sizes))
     }
 
+    /// `shard` for an `f64` tensor: its operations run in `f64` on the
+    /// nodes, and `gather64` and `sum64` give it back.
+    pub fun shard64(t: Tensor<f64>, axis: Int = 0): Result<ShardedTensor, MeshError> {
+        let a = if axis < 0 { axis + t.rank } else { axis }
+        if a < 0 or a >= t.rank {
+            return Err(MeshError(MeshErrorKind.Shape, "axis $axis of a rank ${t.rank} tensor"))
+        }
+        let sizes = spans(t.shape[a], count)
+        let key = fresh("shard")
+        var pieces: List<Bytes> = []
+        var from = 0
+        for s in sizes {
+            pieces.add(encodeArg(piece64(t.slice(a, from, from + s))))
+            from += s
+        }
+        putAll(key, pieces)?
+        return Ok(ShardedTensor(self, key, t.shape, a, sizes, true))
+    }
+
+    /// `replicate` for an `f64` tensor.
+    pub fun replicate64(t: Tensor<f64>): Result<PerDevice, MeshError> {
+        let one = encodeArg(piece64(t))
+        var pieces: List<Bytes> = []
+        for _ in devices {
+            pieces.add(one)
+        }
+        let key = fresh("each")
+        putAll(key, pieces)?
+        return Ok(PerDevice(self, key, true))
+    }
+
     /// `t` copied to every device.
     pub fun replicate(t: Tensor<f32>): Result<PerDevice, MeshError> {
         var pieces: List<Bytes> = []
@@ -91,6 +206,80 @@ pub class Mesh(internal on: Cluster, pub devices: List<Device>, internal id: Str
         let key = fresh("each")
         putAll(key, ts.map { encodeArg(pieceOf(it)) })?
         return Ok(PerDevice(self, key))
+    }
+
+    /// A pipeline of layers over the first `weights.count` devices: layer
+    /// `i`, `relu(x @ weights[i])` (the last one without `relu`), kept on
+    /// device `i`. `forward` cuts a batch into micro-batches that flow
+    /// from device to device, so every stage works at once on a different
+    /// micro-batch.
+    pub fun pipeline(weights: List<Tensor<f32>>): Result<Pipeline, MeshError> {
+        var layers: List<Layer> = []
+        for i in 0..<weights.count {
+            layers.add(Layer(weights[i], null, if i == weights.count - 1 { Activation.Identity } else { Activation.Relu }))
+        }
+        return layered(layers)
+    }
+
+    /// A pipeline of any `layers`, each with its own bias and activation,
+    /// layer `i` on device `i`.
+    pub fun layered(layers: List<Layer>): Result<Pipeline, MeshError> {
+        if layers.isEmpty or layers.count > count {
+            return Err(MeshError(MeshErrorKind.Shape, "${layers.count} layers for $count devices"))
+        }
+        for i in 0..<layers.count {
+            let w = layers[i].weight
+            if w.rank != 2 or (i > 0 and w.shape[0] != layers[i - 1].weight.shape[1]) {
+                return Err(MeshError(MeshErrorKind.Shape, "layer $i of ${w.shape}"))
+            }
+            let b = layers[i].bias
+            if b != null and b.shape != [w.shape[1]] {
+                return Err(MeshError(MeshErrorKind.Shape, "a bias of ${b.shape} for layer $i of ${w.shape}"))
+            }
+        }
+        let key = fresh("pipeline")
+        var args: List<List<Bytes>> = []
+        var acts: List<Int> = []
+        var biased: List<Bool> = []
+        for i in 0..<layers.count {
+            args.add([encodeArg("put"), encodeArg(slot(key, i)), encodeArg(pieceOf(layers[i].weight))])
+            acts.add(activationCode(layers[i].activation))
+            biased.add(layers[i].bias != null)
+        }
+        meshAll(self, args)?
+        for i in 0..<layers.count {
+            let b = layers[i].bias
+            if b != null {
+                match sendTask(on, devices[i].node, "__mesh", [encodeArg("put"), encodeArg("$key/bias$i"), encodeArg(pieceOf(b))]) {
+                    Ok(_) -> {}
+                    Err(e) -> return Err(MeshError(MeshErrorKind.Lost, "layer $i: ${e.detail}"))
+                }
+            }
+        }
+        return Ok(Pipeline(self, key, layers.count, layers[0].weight.shape[0], acts, biased))
+    }
+
+    /// A pipeline that goes on from `checkpoint`: its layers, biases and
+    /// optimizer state laid on this mesh's devices, which may be on other
+    /// nodes, or fewer, than the pipeline it was taken from. Training it
+    /// gives what training the original would have.
+    pub fun resume(checkpoint: Checkpoint): Result<Pipeline, MeshError> {
+        let pipe = layered(checkpoint.layers)?
+        for i in 0..<pipe.stages {
+            let keys = optimizerKeys(slot(pipe.key, i), pipe.biasKey(i))
+            let held = checkpoint.state[i]
+            for k in 0..<keys.count {
+                let t = held[k]
+                if t != null {
+                    match sendTask(on, devices[i].node, "__mesh", [encodeArg("put"), encodeArg(keys[k]), encodeArg(pieceOf(t))]) {
+                        Ok(_) -> {}
+                        Err(e) -> return Err(MeshError(MeshErrorKind.Lost, "layer $i: ${e.detail}"))
+                    }
+                }
+            }
+        }
+        pipe.steps = checkpoint.steps
+        return Ok(pipe)
     }
 
     /// Frees every tensor of the mesh on every node.
@@ -117,15 +306,30 @@ pub class Mesh(internal on: Cluster, pub devices: List<Device>, internal id: Str
 
 /// A tensor split along `axis` over the devices of a mesh, a shard on
 /// each, `sizes` long along the axis.
-pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: List<Int>, pub axis: Int, pub sizes: List<Int>) {
+pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: List<Int>, pub axis: Int, pub sizes: List<Int>, pub wide: Bool = false) {
     /// The whole tensor, its shards fetched here and joined.
     pub fun gather(): Result<Tensor<f32>, MeshError> {
+        if wide {
+            return Err(MeshError(MeshErrorKind.Shape, "an f64 tensor is gathered with gather64"))
+        }
+        return Ok(unpiece(joined()?))
+    }
+
+    /// The whole of an `f64` tensor, its shards fetched here and joined.
+    pub fun gather64(): Result<Tensor<f64>, MeshError> {
+        if not wide {
+            return Err(MeshError(MeshErrorKind.Shape, "an f32 tensor is gathered with gather"))
+        }
+        return Ok(unpiece64(joined()?))
+    }
+
+    internal fun joined(): Result<Piece, MeshError> {
         let got = meshAll(mesh, eachSlot(mesh, key) { s -> [encodeArg("get"), encodeArg(s)] })?
         var pieces: List<Piece> = []
         for b in got {
             pieces.add(decodePiece(b)?)
         }
-        return Ok(unpiece(joinAlong(pieces, axis)))
+        return Ok(joinAlong(pieces, axis))
     }
 
     /// Element-wise sums with a tensor sharded the same way, on the nodes.
@@ -138,7 +342,10 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
     pub fun div(other: ShardedTensor): Result<ShardedTensor, MeshError> = binary("div", other)
 
     /// Every element times `x`, on the nodes.
-    pub fun scaled(x: f32): Result<ShardedTensor, MeshError> = unary("scale", encodeArg(x))
+    pub fun scaled(x: f32): Result<ShardedTensor, MeshError> = unary("scale", encodeArg(f64(x)))
+
+    /// Every element times `x`, for an `f64` tensor.
+    pub fun scaled64(x: f64): Result<ShardedTensor, MeshError> = unary("scale", encodeArg(x))
 
     pub fun relu(): Result<ShardedTensor, MeshError> = unary("relu", Bytes.empty())
 
@@ -149,18 +356,23 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
     /// This tensor, sharded by rows, times `right`, which is sent to every
     /// device: each device multiplies its rows, and the product is sharded
     /// by rows the same way.
-    pub fun matmul(right: Tensor<f32>): Result<ShardedTensor, MeshError> {
-        if axis != 0 or shape.count != 2 or right.rank != 2 or right.shape[0] != shape[1] {
+    pub fun matmul(right: Tensor<f32>): Result<ShardedTensor, MeshError> = matmulBy(right.shape, encodeArg(pieceOf(right)), false)
+
+    /// `matmul` of an `f64` tensor by an `f64` right side.
+    pub fun matmul64(right: Tensor<f64>): Result<ShardedTensor, MeshError> = matmulBy(right.shape, encodeArg(piece64(right)), true)
+
+    internal fun matmulBy(rightShape: List<Int>, r: Bytes, rightWide: Bool): Result<ShardedTensor, MeshError> {
+        let right = Shaped(rightShape)
+        if axis != 0 or shape.count != 2 or right.rank != 2 or right.shape[0] != shape[1] or rightWide != wide {
             return Err(MeshError(MeshErrorKind.Shape, "matmul of $shape sharded on axis $axis by ${right.shape}"))
         }
         let to = mesh.fresh("matmul")
-        let r = encodeArg(pieceOf(right))
         var args: List<List<Bytes>> = []
         for i in 0..<mesh.count {
             args.add([encodeArg("matmul"), encodeArg(slot(key, i)), r, encodeArg(slot(to, i))])
         }
         meshAll(mesh, args)?
-        return Ok(ShardedTensor(mesh, to, [shape[0], right.shape[1]], 0, sizes))
+        return Ok(ShardedTensor(mesh, to, [shape[0], right.shape[1]], 0, sizes, wide))
     }
 
     /// The sum of every element: each device sums its shard, and the
@@ -169,7 +381,18 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
         let got = meshAll(mesh, eachSlot(mesh, key) { s -> [encodeArg("sum"), encodeArg(s)] })?
         var total = f32(0)
         for b in got {
-            total += decodeMesh<f32>(b)?
+            total += f32(decodeMesh<f64>(b)?)
+        }
+        return Ok(total)
+    }
+
+    /// The sum of every element of an `f64` tensor, partial sums added
+    /// here in device order.
+    pub fun sum64(): Result<f64, MeshError> {
+        let got = meshAll(mesh, eachSlot(mesh, key) { s -> [encodeArg("sum"), encodeArg(s)] })?
+        var total = f64(0)
+        for b in got {
+            total += decodeMesh<f64>(b)?
         }
         return Ok(total)
     }
@@ -184,11 +407,11 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
             args.add([encodeArg("gather"), encodeArg(from), encodeArg(axis), encodeArg(slot(to, i))])
         }
         meshAll(mesh, args)?
-        return Ok(PerDevice(mesh, to))
+        return Ok(PerDevice(mesh, to, wide))
     }
 
     /// Every element replaced by `x`, sharded the same way.
-    pub fun filled(x: f32): Result<ShardedTensor, MeshError> = unary("fill", encodeArg(x))
+    pub fun filled(x: f32): Result<ShardedTensor, MeshError> = unary("fill", encodeArg(f64(x)))
 
     /// Zeros sharded the same way: the adjoint a compiled derivative
     /// starts from (27.8).
@@ -207,7 +430,7 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
     /// products added here in device order. The gradient of `matmul`'s
     /// right side.
     pub fun transposeTimes(other: ShardedTensor): Result<Tensor<f32>, MeshError> {
-        if axis != 0 or other.axis != 0 or sizes != other.sizes or shape.count != 2 or other.shape.count != 2 {
+        if wide or other.wide or axis != 0 or other.axis != 0 or sizes != other.sizes or shape.count != 2 or other.shape.count != 2 {
             return Err(MeshError(MeshErrorKind.Shape, "transposeTimes of $shape and ${other.shape} sharded differently"))
         }
         var args: List<List<Bytes>> = []
@@ -236,29 +459,307 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
         _ = meshAll(mesh, eachSlot(mesh, key) { s -> [encodeArg("drop"), encodeArg(s)] })
     }
 
-    internal fun binary(op: String, other: ShardedTensor): Result<ShardedTensor, MeshError> {
-        if other.shape != shape or other.axis != axis or other.sizes != sizes {
-            return Err(MeshError(MeshErrorKind.Shape, "$op of $shape and ${other.shape} sharded differently"))
+    /// The same tensor sharded along `along` instead: each device fetches
+    /// its slice along `along` of every other device's shard, cut where the
+    /// shard is kept, and joins them, so only the slices cross machines.
+    pub fun resharded(along: Int): Result<ShardedTensor, MeshError> {
+        let a = if along < 0 { along + shape.count } else { along }
+        if a < 0 or a >= shape.count {
+            return Err(MeshError(MeshErrorKind.Shape, "axis $along of a rank ${shape.count} tensor"))
         }
+        let newSizes = spans(shape[a], mesh.count)
+        let to = mesh.fresh("reshard")
+        let from = encodeArg(slotsAt(mesh, key))
+        var args: List<List<Bytes>> = []
+        var start = 0
+        for i in 0..<mesh.count {
+            let end = start + newSizes[i]
+            args.add([encodeArg("reshard"), from, encodeArg(a), encodeArg(start), encodeArg(end), encodeArg(axis), encodeArg(slot(to, i))])
+            start = end
+        }
+        meshAll(mesh, args)?
+        return Ok(ShardedTensor(mesh, to, shape, a, newSizes, wide))
+    }
+
+    /// This tensor times `right`, both sharded: the communication comes
+    /// from their shardings. This tensor is resharded by rows if it is not,
+    /// `right` is gathered on every device node to node, each device
+    /// multiplies its rows, and the product is sharded by rows.
+    pub fun matmulSharded(right: ShardedTensor): Result<ShardedTensor, MeshError> {
+        if right.mesh.id != mesh.id {
+            return Err(MeshError(MeshErrorKind.Shape, "matmul of tensors on two meshes"))
+        }
+        if shape.count != 2 or right.shape.count != 2 or right.shape[0] != shape[1] or right.wide != wide {
+            return Err(MeshError(MeshErrorKind.Shape, "matmul of $shape by ${right.shape}"))
+        }
+        let rows = if axis == 0 { self } else { resharded(0)? }
+        let whole = right.allGather()?
+        let to = mesh.fresh("matmul")
+        var args: List<List<Bytes>> = []
+        for i in 0..<mesh.count {
+            args.add([encodeArg("matmulAt"), encodeArg(slot(rows.key, i)), encodeArg(slot(whole.key, i)), encodeArg(slot(to, i))])
+        }
+        let done = meshAll(mesh, args)
+        whole.free()
+        if axis != 0 {
+            rows.free()
+        }
+        _ = done?
+        return Ok(ShardedTensor(mesh, to, [shape[0], right.shape[1]], 0, rows.sizes, wide))
+    }
+
+    /// Each device's shard times `right`'s shard on the same device, with
+    /// no communication: for this tensor sharded by columns and `right` by
+    /// rows the same way, each device holds a partial product, and their
+    /// sum (`allReduce`, or `reduceScatter`) is the whole product. The
+    /// second half of a tensor-parallel layer.
+    pub fun matmulLocal(right: ShardedTensor): Result<PerDevice, MeshError> {
+        if right.mesh.id != mesh.id or shape.count != 2 or right.shape.count != 2 or axis != 1 or right.axis != 0 or sizes != right.sizes or shape[1] != right.shape[0] or wide != right.wide {
+            return Err(MeshError(MeshErrorKind.Shape, "matmulLocal of $shape on axis $axis by ${right.shape} on axis ${right.axis}"))
+        }
+        let to = mesh.fresh("partial")
+        var args: List<List<Bytes>> = []
+        for i in 0..<mesh.count {
+            args.add([encodeArg("matmulAt"), encodeArg(slot(key, i)), encodeArg(slot(right.key, i)), encodeArg(slot(to, i))])
+        }
+        meshAll(mesh, args)?
+        return Ok(PerDevice(mesh, to, wide))
+    }
+
+    // An element-wise operation with `other`, of the same shape: when it
+    // is sharded along another axis, it is resharded to this one first.
+    internal fun binary(op: String, other: ShardedTensor): Result<ShardedTensor, MeshError> {
+        if other.shape != shape or other.mesh.id != mesh.id or other.wide != wide {
+            return Err(MeshError(MeshErrorKind.Shape, "$op of $shape and ${other.shape}"))
+        }
+        let moved = other.axis != axis or other.sizes != sizes
+        let same = if moved { other.resharded(axis)? } else { other }
         let to = mesh.fresh(op)
         var args: List<List<Bytes>> = []
         for i in 0..<mesh.count {
-            args.add([encodeArg("binary"), encodeArg(op), encodeArg(slot(key, i)), encodeArg(slot(other.key, i)), encodeArg(slot(to, i))])
+            args.add([encodeArg("binary"), encodeArg(op), encodeArg(slot(key, i)), encodeArg(slot(same.key, i)), encodeArg(slot(to, i))])
         }
-        meshAll(mesh, args)?
-        return Ok(ShardedTensor(mesh, to, shape, axis, sizes))
+        let done = meshAll(mesh, args)
+        if moved {
+            same.free()
+        }
+        _ = done?
+        return Ok(ShardedTensor(mesh, to, shape, axis, sizes, wide))
     }
 
     internal fun unary(op: String, extra: Bytes): Result<ShardedTensor, MeshError> {
         let to = unaryAll(mesh, key, op, extra)?
-        return Ok(ShardedTensor(mesh, to, shape, axis, sizes))
+        return Ok(ShardedTensor(mesh, to, shape, axis, sizes, wide))
+    }
+}
+
+/// Layers kept on the devices of a mesh, one per device, run as a
+/// pipeline (`mesh.pipeline(weights)`).
+pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, internal inputs: Int, internal acts: List<Int>, internal biased: List<Bool>) {
+    var runs = 0
+    internal var steps = 0
+    var held: List<Int> = []
+
+    /// The most micro-batches each stage held at once in the last
+    /// training step, by stage: with one forward, one backward, stage `i`
+    /// of `stages` holds at most `stages - i`, however many micro-batches
+    /// the batch is cut into.
+    pub fun peaks(): List<Int> = held
+
+    /// The layers applied to `x`, whose rows are cut into `micro`
+    /// micro-batches: device 0 takes them in turn, and each device sends
+    /// its result for a micro-batch straight to the next device's node,
+    /// then goes on with the next micro-batch. The last device's results
+    /// are joined here, in order.
+    pub fun forward(x: Tensor<f32>, micro: Int = 4): Result<Tensor<f32>, MeshError> {
+        if x.rank != 2 or x.shape[1] != inputs or micro < 1 {
+            return Err(MeshError(MeshErrorKind.Shape, "a batch of ${x.shape} into $micro micro-batches for layers taking $inputs"))
+        }
+        runs += 1
+        let run = "$key/run$runs"
+        let sizes = spans(x.shape[0], micro).filter { it > 0 }
+        let n = sizes.count
+        // The micro-batches, on device 0.
+        var feed: List<List<Bytes>> = []
+        var from = 0
+        for m in 0..<n {
+            feed.add([encodeArg("put"), encodeArg("$run/in0/$m"), encodeArg(pieceOf(x.slice(0, from, from + sizes[m])))])
+            from += sizes[m]
+        }
+        for a in feed {
+            meshAll(mesh, [a])?
+        }
+        // Every stage at once, each waiting for its micro-batches.
+        let at = slotsAt(mesh, key)
+        var args: List<List<Bytes>> = []
+        for i in 0..<stages {
+            let last = i == stages - 1
+            let next = if last { at[i] } else { at[i + 1] }
+            args.add([encodeArg("stage"), encodeArg(slot(key, i)), encodeArg("$run/in$i"), encodeArg(n), encodeArg(last), encodeArg(next.node), encodeArg(if last { "$run/out" } else { "$run/in${i + 1}" }), encodeArg(acts[i]), encodeArg(biasKey(i))])
+        }
+        let done = meshAll(mesh, args)
+        var pieces: List<Piece> = []
+        if done.isOk() {
+            let lastNode = mesh.devices[stages - 1].node
+            for m in 0..<n {
+                let got = match sendTask(mesh.on, lastNode, "__mesh", [encodeArg("get"), encodeArg("$run/out/$m")]) {
+                    Ok(b) -> b
+                    Err(e) -> return Err(MeshError(MeshErrorKind.Lost, "the last stage on $lastNode: ${e.detail}"))
+                }
+                pieces.add(decodePiece(got)?)
+            }
+        }
+        _ = meshAll(mesh, eachSlot(mesh, run) { s -> [encodeArg("drop"), encodeArg("$run/")] })
+        _ = done?
+        return Ok(unpiece(joinAlong(pieces, 0)))
+    }
+
+    /// One step of training on `x` and `target` by gradient descent on
+    /// the mean squared error, which it gives (before the step). The
+    /// micro-batches go forward from device to device as in `forward`;
+    /// the last device starts the backward pass of each micro-batch as
+    /// soon as it has its output, each device sends the gradient of its
+    /// input back to the device before, and once every micro-batch went
+    /// back each device moves its own layer by `rate` times its gradient.
+    /// Only activations and their gradients cross machines.
+    pub fun train(x: Tensor<f32>, target: Tensor<f32>, micro: Int = 4, rate: f32 = f32(0.01), loss: Loss = Loss.MeanSquared, optimizer: Optimizer = Optimizer.sgd()): Result<f32, MeshError> {
+        if x.rank != 2 or x.shape[1] != inputs or micro < 1 or target.rank != 2 or target.shape[0] != x.shape[0] {
+            return Err(MeshError(MeshErrorKind.Shape, "a batch of ${x.shape} with targets ${target.shape} for layers taking $inputs"))
+        }
+        let entropy = loss == Loss.CrossEntropy
+        if entropy and acts[stages - 1] != 2 {
+            return Err(MeshError(MeshErrorKind.Shape, "cross-entropy takes the last layer's output as logits: its activation must be Identity"))
+        }
+        runs += 1
+        steps += 1
+        let run = "$key/run$runs"
+        let sizes = spans(x.shape[0], micro).filter { it > 0 }
+        let n = sizes.count
+        let lastNode = mesh.devices[stages - 1].node
+        var from = 0
+        for m in 0..<n {
+            meshAll(mesh, [[encodeArg("put"), encodeArg("$run/in0/$m"), encodeArg(pieceOf(x.slice(0, from, from + sizes[m])))]])?
+            let t = encodeArg(pieceOf(target.slice(0, from, from + sizes[m])))
+            match sendTask(mesh.on, lastNode, "__mesh", [encodeArg("put"), encodeArg("$run/target/$m"), t]) {
+                Ok(_) -> {}
+                Err(e) -> return Err(MeshError(MeshErrorKind.Lost, "the last stage on $lastNode: ${e.detail}"))
+            }
+            from += sizes[m]
+        }
+        // The mean squared error is over every element of the batch, the
+        // cross-entropy over its rows.
+        let per = if entropy { target.shape[0] } else { target.shape[0] * target.shape[1] }
+        let scale = if entropy { f32(1) / f32(per) } else { f32(2) / f32(per) }
+        let at = slotsAt(mesh, key)
+        var args: List<List<Bytes>> = []
+        for i in 0..<stages {
+            let last = i == stages - 1
+            let next = if last { at[i] } else { at[i + 1] }
+            let prev = if i == 0 { at[0] } else { at[i - 1] }
+            args.add([encodeArg("train"), encodeArg(slot(key, i)), encodeArg(run), encodeArg(i), encodeArg(n), encodeArg(last), encodeArg(next.node), encodeArg(prev.node), encodeArg(scale), encodeArg(rate), encodeArg(acts[i]), encodeArg(biasKey(i)), encodeArg(entropy), encodeArg(stages - i), encodeArg(optimizer.kind), encodeArg(optimizer.momentum), encodeArg(optimizer.beta1), encodeArg(optimizer.beta2), encodeArg(optimizer.epsilon), encodeArg(steps)])
+        }
+        let done = meshAll(mesh, args)
+        _ = meshAll(mesh, eachSlot(mesh, run) { s -> [encodeArg("drop"), encodeArg("$run/")] })
+        let replies = done?
+        var peaks: List<Int> = []
+        var total = f64(0)
+        for i in 0..<stages {
+            let got = decodeMesh<List<f64>>(replies[i])?
+            peaks.add(Int(got[1]))
+            total = got[0]
+        }
+        held = peaks
+        return Ok(f32(total / f64(per)))
+    }
+
+    // Where layer `i`'s bias is kept, or "" when it has none.
+    internal fun biasKey(i: Int): String = if biased[i] { "$key/bias$i" } else { "" }
+
+    /// The biases of the layers, fetched here in order: null for a layer
+    /// without one.
+    pub fun biases(): Result<List<Tensor<f32>?>, MeshError> {
+        var out: List<Tensor<f32>?> = []
+        for i in 0..<stages {
+            if not biased[i] {
+                out.add(null)
+                continue
+            }
+            let got = match sendTask(mesh.on, mesh.devices[i].node, "__mesh", [encodeArg("get"), encodeArg(biasKey(i))]) {
+                Ok(b) -> b
+                Err(e) -> return Err(MeshError(MeshErrorKind.Lost, "layer $i: ${e.detail}"))
+            }
+            out.add(unpiece(decodePiece(got)?))
+        }
+        return Ok(out)
+    }
+
+    /// The layers, fetched here in order.
+    pub fun weights(): Result<List<Tensor<f32>>, MeshError> {
+        var out: List<Tensor<f32>> = []
+        for i in 0..<stages {
+            let got = match sendTask(mesh.on, mesh.devices[i].node, "__mesh", [encodeArg("get"), encodeArg(slot(key, i))]) {
+                Ok(b) -> b
+                Err(e) -> return Err(MeshError(MeshErrorKind.Lost, "layer $i: ${e.detail}"))
+            }
+            out.add(unpiece(decodePiece(got)?))
+        }
+        return Ok(out)
+    }
+
+    /// The layers, biases and optimizer state, fetched here, with the
+    /// number of training steps taken: `mesh.resume(checkpoint)` goes on
+    /// from them.
+    pub fun checkpoint(): Result<Checkpoint, MeshError> {
+        let weights = weights()?
+        let biases = biases()?
+        var layers: List<Layer> = []
+        var state: List<List<Tensor<f32>?>> = []
+        for i in 0..<stages {
+            layers.add(Layer(weights[i], biases[i], activationOf(acts[i])))
+            var held: List<Tensor<f32>?> = []
+            for k in optimizerKeys(slot(key, i), biasKey(i)) {
+                if k == "" {
+                    held.add(null)
+                    continue
+                }
+                let got = match sendTask(mesh.on, mesh.devices[i].node, "__mesh", [encodeArg("find"), encodeArg(k)]) {
+                    Ok(b) -> b
+                    Err(e) -> return Err(MeshError(MeshErrorKind.Lost, "layer $i: ${e.detail}"))
+                }
+                if got.isEmpty {
+                    held.add(null)
+                } else {
+                    held.add(unpiece(decodePiece(got)?))
+                }
+            }
+            state.add(held)
+        }
+        return Ok(Checkpoint(layers, state, steps))
+    }
+
+    /// Frees the layers, their biases and the optimizer's state.
+    pub fun free() {
+        _ = meshAll(mesh, eachSlot(mesh, key) { s -> [encodeArg("drop"), encodeArg(s)] })
+        _ = meshAll(mesh, eachSlot(mesh, key) { s -> [encodeArg("drop"), encodeArg("$key/bias")] })
     }
 }
 
 /// A whole tensor on each device of a mesh, of the same shape.
-pub class PerDevice(internal mesh: Mesh, internal key: String) {
+pub class PerDevice(internal mesh: Mesh, internal key: String, pub wide: Bool = false) {
     /// The tensor of each device, fetched here, in device order.
+    pub fun tensors64(): Result<List<Tensor<f64>>, MeshError> {
+        let got = meshAll(mesh, eachSlot(mesh, key) { s -> [encodeArg("get"), encodeArg(s)] })?
+        var out: List<Tensor<f64>> = []
+        for b in got {
+            out.add(unpiece64(decodePiece(b)?))
+        }
+        return Ok(out)
+    }
+
     pub fun tensors(): Result<List<Tensor<f32>>, MeshError> {
+        if wide {
+            return Err(MeshError(MeshErrorKind.Shape, "f64 tensors are fetched with tensors64"))
+        }
         let got = meshAll(mesh, eachSlot(mesh, key) { s -> [encodeArg("get"), encodeArg(s)] })?
         var out: List<Tensor<f32>> = []
         for b in got {
@@ -287,7 +788,7 @@ pub class PerDevice(internal mesh: Mesh, internal key: String) {
             start += sizes[i]
         }
         meshAll(mesh, args)?
-        return Ok(ShardedTensor(mesh, to, shape, a, sizes))
+        return Ok(ShardedTensor(mesh, to, shape, a, sizes, wide))
     }
 
     /// The sum of the devices' tensors on every device: `reduceScatter`,
@@ -312,7 +813,26 @@ pub class PerDevice(internal mesh: Mesh, internal key: String) {
             args.add([encodeArg("gather"), encodeArg([source]), encodeArg(0), encodeArg(slot(to, i))])
         }
         meshAll(mesh, args)?
-        return Ok(PerDevice(mesh, to))
+        return Ok(PerDevice(mesh, to, wide))
+    }
+
+    /// This tensor, the same on every device, times `right` sharded by
+    /// columns: each device multiplies by its column shard, with no
+    /// communication, and the product is sharded by columns the same way.
+    /// The first half of a tensor-parallel layer.
+    pub fun matmulSharded(right: ShardedTensor): Result<ShardedTensor, MeshError> {
+        let first = meshAll(mesh, [[encodeArg("shape"), encodeArg(slot(key, 0))]])?
+        let shape = decodeMesh<List<Int>>(first[0])?
+        if right.mesh.id != mesh.id or shape.count != 2 or right.shape.count != 2 or right.axis != 1 or shape[1] != right.shape[0] or wide != right.wide {
+            return Err(MeshError(MeshErrorKind.Shape, "matmul of $shape by ${right.shape} on axis ${right.axis}"))
+        }
+        let to = mesh.fresh("matmul")
+        var args: List<List<Bytes>> = []
+        for i in 0..<mesh.count {
+            args.add([encodeArg("matmulAt"), encodeArg(slot(key, i)), encodeArg(slot(right.key, i)), encodeArg(slot(to, i))])
+        }
+        meshAll(mesh, args)?
+        return Ok(ShardedTensor(mesh, to, [shape[0], right.shape[1]], 1, right.sizes, wide))
     }
 
     /// Each device's tensor plus `other`'s on the same device, there.
@@ -323,14 +843,14 @@ pub class PerDevice(internal mesh: Mesh, internal key: String) {
             args.add([encodeArg("binary"), encodeArg("add"), encodeArg(slot(key, i)), encodeArg(slot(other.key, i)), encodeArg(slot(to, i))])
         }
         meshAll(mesh, args)?
-        return Ok(PerDevice(mesh, to))
+        return Ok(PerDevice(mesh, to, wide))
     }
 
     /// Zeros of each device's shape, on each device: the adjoint a
     /// compiled derivative starts from (27.8).
     pub fun zerosLike(): Result<PerDevice, MeshError> {
-        let to = unaryAll(mesh, key, "fill", encodeArg(f32(0)))?
-        return Ok(PerDevice(mesh, to))
+        let to = unaryAll(mesh, key, "fill", encodeArg(f64(0)))?
+        return Ok(PerDevice(mesh, to, wide))
     }
 
     /// The sum of the devices' tensors on device `to`, zeros on the
@@ -350,11 +870,11 @@ pub class PerDevice(internal mesh: Mesh, internal key: String) {
             if i == to {
                 args.add([encodeArg("reduce"), encodeArg(from), encodeArg(0), encodeArg(0), encodeArg(rows), encodeArg(slot(out, i))])
             } else {
-                args.add([encodeArg("unary"), encodeArg("fill"), encodeArg(slot(key, i)), encodeArg(f32(0)), encodeArg(slot(out, i))])
+                args.add([encodeArg("unary"), encodeArg("fill"), encodeArg(slot(key, i)), encodeArg(f64(0)), encodeArg(slot(out, i))])
             }
         }
         meshAll(mesh, args)?
-        return Ok(PerDevice(mesh, out))
+        return Ok(PerDevice(mesh, out, wide))
     }
 
     /// The sum of the devices' tensors, fetched here and added in device
@@ -452,6 +972,15 @@ fun pieceOf(t: Tensor<f32>): Piece = Piece(t.shape, t.contiguous().toList())
 
 fun unpiece(p: Piece): Tensor<f32> = tensor(p.values, p.shape)
 
+fun piece64(t: Tensor<f64>): Piece = Piece(t.shape, [], t.contiguous().toList(), 1)
+
+fun unpiece64(p: Piece): Tensor<f64> = tensor(p.wide, p.shape)
+
+// A shape, for checks written as for a tensor.
+value Shaped(internal shape: List<Int>) {
+    internal get rank: Int = shape.count
+}
+
 fun decodePiece(b: Bytes): Result<Piece, MeshError> = decodeMesh<Piece>(b)
 
 fun decodeMesh<A>(b: Bytes): Result<A, MeshError> = match decodeArg<A>(b) {
@@ -475,6 +1004,20 @@ fun joinAlong(pieces: List<Piece>, axis: Int): Piece {
     for i in axis + 1..<shape.count {
         inner *= shape[i]
     }
+    if pieces[0].kind == 1 {
+        var wide: List<f64> = []
+        wide.reserve(outer * total * inner)
+        for o in 0..<outer {
+            for p in pieces {
+                let run = p.shape[axis] * inner
+                let at = o * run
+                for k in 0..<run {
+                    wide.add(p.wide[at + k])
+                }
+            }
+        }
+        return Piece(shape, [], wide, 1)
+    }
     var out: List<f32> = []
     out.reserve(outer * total * inner)
     for o in 0..<outer {
@@ -490,7 +1033,12 @@ fun joinAlong(pieces: List<Piece>, axis: Int): Piece {
 }
 
 // Elements `from..<to` of `p` along `axis`.
-fun cutAlong(p: Piece, axis: Int, from: Int, to: Int): Piece = pieceOf(unpiece(p).slice(axis, from, to))
+fun cutAlong(p: Piece, axis: Int, from: Int, to: Int): Piece {
+    if p.kind == 1 {
+        return piece64(unpiece64(p).slice(axis, from, to))
+    }
+    return pieceOf(unpiece(p).slice(axis, from, to))
+}
 
 // Sends each device its operation, all at once, and gives the replies in
 // device order, or the first error in that order.
@@ -517,12 +1065,242 @@ fun meshAll(mesh: Mesh, args: List<List<Bytes>>): Result<List<Bytes>, MeshError>
     return Ok(out)
 }
 
+// One stage of a pipeline's training step on its device, run one forward,
+// one backward: a stage keeps the input and output of at most as many
+// micro-batches as there are stages from it to the last one, and once it
+// holds that many it waits for the gradient of the oldest before taking the
+// next. The last stage starts each backward pass as soon as it has the
+// output, from the targets. Then the layer moves by its gradient, summed
+// over the micro-batches in order. Gives the sum of squared errors (or the
+// cross-entropy) on the last stage, and the most micro-batches held.
+fun trainStage(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
+    let wKey = decodeArg<String>(args[1])?
+    let w = unpiece(local(me, wKey)?)
+    let run = decodeArg<String>(args[2])?
+    let i = decodeArg<Int>(args[3])?
+    let n = decodeArg<Int>(args[4])?
+    let last = decodeArg<Bool>(args[5])?
+    let next = decodeArg<Node>(args[6])?
+    let prev = decodeArg<Node>(args[7])?
+    let scale = decodeArg<f32>(args[8])?
+    let rate = decodeArg<f32>(args[9])?
+    let act = decodeArg<Int>(args[10])?
+    let biasKey = decodeArg<String>(args[11])?
+    let entropy = decodeArg<Bool>(args[12])?
+    let room = decodeArg<Int>(args[13])?
+    let opt = Optimizer(decodeArg<Int>(args[14])?, decodeArg<f32>(args[15])?, decodeArg<f32>(args[16])?, decodeArg<f32>(args[17])?, decodeArg<f32>(args[18])?)
+    let steps = decodeArg<Int>(args[19])?
+    let bias = biasOf(me, biasKey)?
+    let here = me.node.id
+    // The micro-batches gone forward and not yet back, oldest first.
+    var inputs: List<Tensor<f32>> = []
+    var outputs: List<Tensor<f32>> = []
+    var values: List<Tensor<f32>> = []
+    var grad = w.zerosLike()
+    var biasGrad: Tensor<f32>? = null
+    var squared = f64(0)
+    var peak = 0
+    var ahead = 0
+    var back = 0
+    while back < n {
+        if ahead < n and (last or inputs.count < room) {
+            // The forward pass of the next micro-batch.
+            let m = ahead
+            ahead += 1
+            let got = meshStore.whenPut("$here|$run/in$i/$m", "$here|$run/in$i/failed")
+            if got == null {
+                _ = failBack(me, prev, run, i)
+                return Err("an earlier stage failed")
+            }
+            let b = got
+            let x = unpiece(decodeArg<Piece>(b)?)
+            meshStore.drop("$here|$run/in$i/$m")
+            let z = withBias(x.matmul(w), bias)
+            let y = activate(act, z)
+            if last {
+                // And at once its backward pass, from the target.
+                back += 1
+                if peak == 0 {
+                    peak = 1
+                }
+                let t = unpiece(local(me, "$run/target/$m")?)
+                var dy = y - t
+                if entropy {
+                    let p = y.softmax()
+                    let logs = p.log().toList()
+                    let ts = t.toList()
+                    for k in 0..<ts.count {
+                        if ts[k] != f32(0) {
+                            squared -= f64(ts[k]) * f64(logs[k])
+                        }
+                    }
+                    dy = p - t
+                } else {
+                    for v in dy.toList() {
+                        squared += f64(v) * f64(v)
+                    }
+                }
+                let dz = throughActivation(act, dy * scale, z, y)
+                grad = grad + x.t.matmul(dz)
+                biasGrad = addRows(biasGrad, dz, bias != null)
+                if i > 0 {
+                    sendBack(me, prev, "$run/grad${i - 1}/$m", dz.matmul(w.t), run, i)?
+                }
+            } else {
+                inputs.add(x)
+                outputs.add(z)
+                values.add(y)
+                if inputs.count > peak {
+                    peak = inputs.count
+                }
+                let sent = handOn(me, next, "$run/in${i + 1}/$m", encodeArg(pieceOf(y)))
+                if sent.isErr() {
+                    _ = handOn(me, next, "$run/in${i + 1}/failed", Bytes.empty())
+                    _ = failBack(me, prev, run, i)
+                    return sent
+                }
+            }
+        } else {
+            // The backward pass of the oldest micro-batch held, once the
+            // gradient of its output comes back.
+            let m = back
+            back += 1
+            let got = meshStore.whenPut("$here|$run/grad$i/$m", "$here|$run/grad$i/failed")
+            if got == null {
+                _ = failBack(me, prev, run, i)
+                return Err("a later stage failed")
+            }
+            let b = got
+            let g = unpiece(decodeArg<Piece>(b)?)
+            meshStore.drop("$here|$run/grad$i/$m")
+            let x = inputs.removeAt(0)
+            let z = outputs.removeAt(0)
+            let y = values.removeAt(0)
+            let dz = throughActivation(act, g, z, y)
+            grad = grad + x.t.matmul(dz)
+            biasGrad = addRows(biasGrad, dz, bias != null)
+            if i > 0 {
+                sendBack(me, prev, "$run/grad${i - 1}/$m", dz.matmul(w.t), run, i)?
+            }
+        }
+    }
+    keep(me, wKey, pieceOf(stepped(me, wKey, w, grad, opt, rate, steps)?))
+    let b = bias
+    let db = biasGrad
+    if b != null and db != null {
+        keep(me, biasKey, pieceOf(stepped(me, biasKey, b, db, opt, rate, steps)?))
+    }
+    return Ok(encodeArg([squared, f64(peak)]))
+}
+
+// `p` moved by its gradient `g` at step `steps` (from 1), the optimizer's
+// state for it kept on this node under `key`/opt/.
+fun stepped(me: Cluster, key: String, p: Tensor<f32>, g: Tensor<f32>, opt: Optimizer, rate: f32, steps: Int): Result<Tensor<f32>, String> {
+    let one = f32(1)
+    if opt.kind == 0 {
+        if opt.momentum == f32(0) {
+            return Ok(p - g * rate)
+        }
+        let v = optimizerState(me, "$key/opt/v", p)? * opt.momentum + g
+        keep(me, "$key/opt/v", pieceOf(v))
+        return Ok(p - v * rate)
+    }
+    let first = optimizerState(me, "$key/opt/m", p)? * opt.beta1 + g * (one - opt.beta1)
+    let second = optimizerState(me, "$key/opt/s", p)? * opt.beta2 + g * g * (one - opt.beta2)
+    keep(me, "$key/opt/m", pieceOf(first))
+    keep(me, "$key/opt/s", pieceOf(second))
+    var p1 = one
+    var p2 = one
+    for _ in 0..<steps {
+        p1 = p1 * opt.beta1
+        p2 = p2 * opt.beta2
+    }
+    let m = first / (one - p1)
+    let v = second / (one - p2)
+    let epsilon = opt.epsilon
+    return Ok(p - m.zip(v, { a, b -> a / (b.sqrt() + epsilon) }) * rate)
+}
+
+// The optimizer's state kept under `key` on this node, zeros like `like`
+// before the first step.
+fun optimizerState(me: Cluster, key: String, like: Tensor<f32>): Result<Tensor<f32>, String> {
+    let got = meshStore.get("${me.node.id}|$key")
+    if got == null {
+        return Ok(like.zerosLike())
+    }
+    let b = got
+    return Ok(unpiece(decodeArg<Piece>(b)?))
+}
+
+// A layer's bias kept on this node, or null for none.
+fun biasOf(me: Cluster, key: String): Result<Tensor<f32>?, String> {
+    if key == "" {
+        return Ok(null)
+    }
+    return Ok(unpiece(local(me, key)?))
+}
+
+fun withBias(z: Tensor<f32>, bias: Tensor<f32>?): Tensor<f32> = match bias {
+    null -> z
+    else -> z + (bias ?? z)
+}
+
+// `sum` plus the sum of `dz`'s rows, when the layer has a bias.
+fun addRows(sum: Tensor<f32>?, dz: Tensor<f32>, has: Bool): Tensor<f32>? {
+    if not has {
+        return null
+    }
+    let rows = dz.sum(axis = 0)
+    return match sum {
+        null -> rows
+        else -> (sum ?? rows) + rows
+    }
+}
+
+// The gradient of a micro-batch's input sent to the stage before; when it
+// cannot be, that stage is told to stop waiting.
+fun sendBack(me: Cluster, prev: Node, key: String, g: Tensor<f32>, run: String, i: Int): Result<Unit, String> {
+    let sent = handOn(me, prev, key, encodeArg(pieceOf(g)))
+    if sent.isErr() {
+        _ = failBack(me, prev, run, i)
+        return Err("lost: the stage before on $prev")
+    }
+    return Ok(())
+}
+
+fun failBack(me: Cluster, prev: Node, run: String, i: Int): Result<Bytes, String> {
+    if i == 0 {
+        return Ok(Bytes.empty())
+    }
+    return handOn(me, prev, "$run/grad${i - 1}/failed", Bytes.empty())
+}
+
+// `b` stored under `key` on `node`: here when it is this node.
+fun handOn(me: Cluster, node: Node, key: String, b: Bytes): Result<Bytes, String> {
+    if node.id == me.node.id {
+        meshStore.put("${me.node.id}|$key", b)
+        return Ok(Bytes.empty())
+    }
+    return match sendTask(me, node, "__mesh", [encodeArg("put"), encodeArg(key), b]) {
+        Ok(_) -> Ok(Bytes.empty())
+        Err(e) -> Err("lost: the next stage on $node: ${e.detail}")
+    }
+}
+
 // The tensors kept on the nodes of this process, by node and key.
 shared class MeshStore() {
     var kept: Map<String, Bytes> = [:]
+    var turns = 0
 
     internal fun put(key: String, b: Bytes) {
         kept[key] = b
+        turns += 1
+    }
+
+    // The bytes under `key` once they are put, or null once `failed` is.
+    internal fun whenPut(key: String, failed: String): Bytes? {
+        waitUntil { kept[key] != null or kept[failed] != null }
+        return kept[key]
     }
 
     internal fun get(key: String): Bytes? = kept[key]
@@ -573,11 +1351,30 @@ fun fetchPieces(me: Cluster, slots: List<SlotAt>): Result<List<Piece>, String> {
     return Ok(out)
 }
 
-fun elementwise(op: String, a: Tensor<f32>, b: Tensor<f32>): Tensor<f32> = match op {
+fun elementwise<T: Add + Sub + Mul + Div + Ord>(op: String, a: Tensor<T>, b: Tensor<T>): Tensor<T> = match op {
     "add" -> a + b
     "sub" -> a - b
     "mul" -> a * b
     else -> a / b
+}
+
+// A unary operation of `runMesh`, on either element type.
+fun unaryOf<T: Add + Sub + Mul + Div + Ord>(what: String, t: Tensor<T>, x: T, one: T): Tensor<T> = match what {
+    "scale" -> t * x
+    "fill" -> t.zerosLike() + x
+    "relu" -> t.relu()
+    "step" -> t.step()
+    "slope" -> t.zerosLike() + one - t * t
+    "exp" -> t.exp()
+    else -> t.tanh()
+}
+
+// `a` times `b`, in their element type.
+fun product(a: Piece, b: Piece): Piece {
+    if a.kind == 1 {
+        return piece64(unpiece64(a).matmul(unpiece64(b)))
+    }
+    return pieceOf(unpiece(a).matmul(unpiece(b)))
 }
 
 // The `__mesh` task on a node: one operation on the tensors it keeps.
@@ -587,6 +1384,10 @@ internal fun runMesh(args: List<Bytes>): Result<Bytes, String> {
     if op == "put" {
         meshStore.put("${me.node.id}|${decodeArg<String>(args[1])?}", args[2])
         return Ok(Bytes.empty())
+    }
+    if op == "find" {
+        let key = decodeArg<String>(args[1])?
+        return Ok(meshStore.get("${me.node.id}|$key") ?? Bytes.empty())
     }
     if op == "get" {
         let key = decodeArg<String>(args[1])?
@@ -602,38 +1403,52 @@ internal fun runMesh(args: List<Bytes>): Result<Bytes, String> {
     }
     if op == "sum" {
         let p = local(me, decodeArg<String>(args[1])?)?
+        if p.kind == 1 {
+            var wide = f64(0)
+            for v in p.wide {
+                wide += v
+            }
+            return Ok(encodeArg(wide))
+        }
         var total = f32(0)
         for v in p.values {
             total += v
         }
-        return Ok(encodeArg(total))
+        return Ok(encodeArg(f64(total)))
     }
     if op == "unary" {
         let what = decodeArg<String>(args[1])?
-        let t = unpiece(local(me, decodeArg<String>(args[2])?)?)
-        let out = match what {
-            "scale" -> t * decodeArg<f32>(args[3])?
-            "fill" -> t.zerosLike() + decodeArg<f32>(args[3])?
-            "relu" -> t.relu()
-            "step" -> t.step()
-            "slope" -> t.zerosLike() + f32(1) - t * t
-            "exp" -> t.exp()
-            else -> t.tanh()
-        }
-        keep(me, decodeArg<String>(args[4])?, pieceOf(out))
+        let p = local(me, decodeArg<String>(args[2])?)?
+        let x = if what == "scale" or what == "fill" { decodeArg<f64>(args[3])? } else { f64(0) }
+        let out = if p.kind == 1 { piece64(unaryOf(what, unpiece64(p), x, f64(1))) } else { pieceOf(unaryOf(what, unpiece(p), f32(x), f32(1))) }
+        keep(me, decodeArg<String>(args[4])?, out)
         return Ok(Bytes.empty())
     }
     if op == "binary" {
         let what = decodeArg<String>(args[1])?
-        let a = unpiece(local(me, decodeArg<String>(args[2])?)?)
-        let b = unpiece(local(me, decodeArg<String>(args[3])?)?)
-        keep(me, decodeArg<String>(args[4])?, pieceOf(elementwise(what, a, b)))
+        let a = local(me, decodeArg<String>(args[2])?)?
+        let b = local(me, decodeArg<String>(args[3])?)?
+        let out = if a.kind == 1 { piece64(elementwise(what, unpiece64(a), unpiece64(b))) } else { pieceOf(elementwise(what, unpiece(a), unpiece(b))) }
+        keep(me, decodeArg<String>(args[4])?, out)
         return Ok(Bytes.empty())
     }
     if op == "matmul" {
-        let a = unpiece(local(me, decodeArg<String>(args[1])?)?)
-        let b = unpiece(decodeArg<Piece>(args[2])?)
-        keep(me, decodeArg<String>(args[3])?, pieceOf(a.matmul(b)))
+        let a = local(me, decodeArg<String>(args[1])?)?
+        let b = decodeArg<Piece>(args[2])?
+        keep(me, decodeArg<String>(args[3])?, product(a, b))
+        return Ok(Bytes.empty())
+    }
+    if op == "matmulAt" {
+        let a = local(me, decodeArg<String>(args[1])?)?
+        let b = local(me, decodeArg<String>(args[2])?)?
+        keep(me, decodeArg<String>(args[3])?, product(a, b))
+        return Ok(Bytes.empty())
+    }
+    if op == "reshard" {
+        let from = decodeArg<List<SlotAt>>(args[1])?
+        // Each device's slice along the new axis, joined along the old one.
+        let pieces = fetchSlices(me, from, decodeArg<Int>(args[2])?, decodeArg<Int>(args[3])?, decodeArg<Int>(args[4])?)?
+        keep(me, decodeArg<String>(args[6])?, joinAlong(pieces, decodeArg<Int>(args[5])?))
         return Ok(Bytes.empty())
     }
     if op == "tmatmul" {
@@ -655,11 +1470,44 @@ internal fun runMesh(args: List<Bytes>): Result<Bytes, String> {
         let end = decodeArg<Int>(args[4])?
         // Each device's slice, cut where it is kept, then added in order.
         let pieces = fetchSlices(me, from, axis, start, end)?
+        if pieces[0].kind == 1 {
+            var wide = unpiece64(pieces[0])
+            for k in 1..<pieces.count {
+                wide = wide + unpiece64(pieces[k])
+            }
+            keep(me, decodeArg<String>(args[5])?, piece64(wide))
+            return Ok(Bytes.empty())
+        }
         var sum = unpiece(pieces[0])
         for k in 1..<pieces.count {
             sum = sum + unpiece(pieces[k])
         }
         keep(me, decodeArg<String>(args[5])?, pieceOf(sum))
+        return Ok(Bytes.empty())
+    }
+    if op == "train" {
+        return trainStage(me, args)
+    }
+    if op == "stage" {
+        let w = unpiece(local(me, decodeArg<String>(args[1])?)?)
+        let input = decodeArg<String>(args[2])?
+        let n = decodeArg<Int>(args[3])?
+        let last = decodeArg<Bool>(args[4])?
+        let next = decodeArg<Node>(args[5])?
+        let output = decodeArg<String>(args[6])?
+        let act = decodeArg<Int>(args[7])?
+        let bias = biasOf(me, decodeArg<String>(args[8])?)?
+        for m in 0..<n {
+            let b = meshStore.whenPut("${me.node.id}|$input/$m", "${me.node.id}|$input/failed") ?? return Err("an earlier stage failed")
+            let z = withBias(unpiece(decodeArg<Piece>(b)?).matmul(w), bias)
+            let out = encodeArg(pieceOf(activate(act, z)))
+            meshStore.drop("${me.node.id}|$input/$m")
+            let sent = handOn(me, next, "$output/$m", out)
+            if sent.isErr() {
+                _ = handOn(me, next, "$output/failed", Bytes.empty())
+                return sent
+            }
+        }
         return Ok(Bytes.empty())
     }
     if op == "slice" {
