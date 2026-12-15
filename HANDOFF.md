@@ -217,7 +217,13 @@ that compares their dumps.
    `run/error_traces`, `main_args.stderr` and `script.stderr` now show them;
    `dovy test` prints them under a failing test's error);
    `errors/reflection_construct` fixed (de721e9d left `construct` out of
-   the reflection calls); `editDistance` of ASCII strings above 64 bytes
+   the reflection calls); `@Soa` value types in both compilers (4.8,
+   `PSoa` companion, `run/soa`, `errors/soa`); the whole-build fingerprint
+   (21.3, `crates/dovy_cli/src/fingerprint.rs`: an unchanged `dovy build`
+   or `dovy run` is skipped; `DOVY_FINGERPRINT=0` turns it off, as
+   `tests/cache.rs` does for the object-cache test); a SwissTable index
+   for `Map` tried and set aside (slower on `hashmap`, numbers in the
+   roadmap row); `editDistance` of ASCII strings above 64 bytes
    bit-parallel a word per 64 bytes (`run/edit_distance_blocks`, 23x fewer
    cycles at 1000 bytes). A Mk column in `compare.py` with `main.mk` for
    Levenshtein, n-body and spectral norm (outputs checked, not timed);
@@ -237,10 +243,9 @@ that compares their dumps.
    binary, it needs LLVM 18 and has no release tag. On macOS `run/os_run`
    fails before and after this lane's changes (SIGPIPE writing to a child
    that does not read its input): a runtime bug for the platform lane.
-   Left, in order: SwissTable maps (measured on the hashmap benchmark
-   alone); `@Soa`; wavefront SIMD kernels and the recognised two-row
-   edit-distance loop; build fingerprint (must cover embedded files and C
-   sources, not only `.dovy` files); `@NoAlloc` and `@NoFail` (need
+   Left, in order: wavefront SIMD kernels and the recognised two-row
+   edit-distance loop; `Simd` search in `String`/`Bytes`; the rest of
+   build speed (largest-first jobs, reused command lines); `@NoAlloc` and `@NoFail` (need
    allocation and failure inference, extending the effects pass of
    `@NoSuspend`); fix classes (diagnostics have no structured fixes or JSON
    output yet, so this is larger than the survey's S). Mk benchmark
