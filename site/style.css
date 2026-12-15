@@ -450,7 +450,7 @@ table.data thead th { color: var(--ink-2); font-weight: 600; }
 
 /* Home navigation */
 .home-nav { max-width: 1240px; gap: 16px; height: auto; min-height: 64px; }
-.home-nav .links { flex-wrap: wrap; gap: 8px 16px; white-space: nowrap; overflow: visible; }
+.home-nav .links { flex-wrap: wrap; gap: 8px 14px; white-space: nowrap; overflow: visible; font-size: .92rem; }
 .home-nav .theme, .nav-toggle {
   border-radius: 999px; background: var(--surface); color: var(--ink);
   border: 1px solid var(--line); cursor: pointer; height: 40px;
