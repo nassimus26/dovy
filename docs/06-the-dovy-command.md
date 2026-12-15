@@ -27,6 +27,8 @@ Useful build options:
 | `--features a,b` / `--no-default-features` | Chooses the project's features |
 | `--offline` | Uses only the cache and `vendor/`, never the network |
 
+A build whose inputs did not change is skipped: `dovy build` and `dovy run` keep a fingerprint of every source file, embedded file, C header and library, option and `DOVY_*` variable, and of the `dovy` executable itself, and reuse the executable when they all match.
+
 ## Test, format and document
 
 | Command | What it does |

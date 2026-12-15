@@ -15,6 +15,7 @@ mod db;
 mod deps;
 mod diag;
 mod doc;
+mod fingerprint;
 mod fmt;
 mod jupyter;
 mod link;
@@ -1250,10 +1251,12 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
         None => std::env::current_dir().map_err(|e| e.to_string())?,
     };
     dovy_hir::foreign::set_vector_bytes(vector_bytes(targets::current(), args.cpu.as_deref()));
-    let (mut unit, program) = frontend(args.path.as_deref(), &single_out)?;
+    let mut unit =
+        timings::time("load", || project::load(args.path.as_deref(), targets::current(), &single_out, &deps_options()))?;
     // A package without `src/main.dovy` is checked: it has nothing to
     // link (chapter 12.5).
     if unit.package_only {
+        check_and_lower(&unit, None)?;
         if for_run {
             return Err(format!("`{}` is a package without src/main.dovy, which has nothing to run", unit.name).into());
         }
@@ -1263,6 +1266,15 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     if args.release {
         release_paths(&mut unit);
     }
+    // The whole build is skipped when nothing it is made from changed.
+    let planned = args.output.clone().unwrap_or(unit.executable.clone());
+    let stamp = fingerprint::of(args, &unit, &planned);
+    if let Some(stamp) = &stamp
+        && stamp.fresh(&planned)
+    {
+        return Ok(vec![planned]);
+    }
+    let program = check_and_lower(&unit, None)?;
     if args.cpu.as_deref() == Some("native") && targets::cross() {
         return Err("`--cpu native` is this machine's processor; name one for another target".to_string().into());
     }
@@ -1313,6 +1325,9 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     }
     if !for_run {
         record(args, &unit, &program, &exe)?;
+    }
+    if let Some(stamp) = &stamp {
+        stamp.write(&exe);
     }
     eprint!("{}", timings::report(&unit.name));
     if let Some(path) = &extra.explain {
