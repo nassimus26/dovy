@@ -665,10 +665,14 @@ that compares their dumps.
      fails because the trace of a list index out of range shows only
      `at List.get<Int> <prelude>:133` (dev and Linux show `at main`): the
      stack walk does not reach `main` from an inlined prelude frame there.
-   - macos-x64 after the Cranelift change: in run 49547168598 its `Test`
-     step was cancelled (by a push to the lane branch) after 2 h 40 min,
-     unfinished (macos-arm64: 1 h 54 min). Main run 49607278055 measures
-     it again (`Test` from 18:07 UTC; the job's limit is 23:03). Before
+   - macos-x64 after the Cranelift change (main run 49607278055): `Test`
+     took 4 h 19 min, within the job's 5 h. `selfhost_lower` went from
+     over 34 min to 4 min; the longest binaries now are conformance
+     (69 min, dev, release and mixed at once), interp (46), incremental
+     (43) and selfhost (30). If it nears 5 h again, skip `mixed` there.
+     Its failures in that run: `seq_time` and `cluster_simulation` on one
+     carrier (timing on a slow runner, not yet looked at), the Dovy-DB
+     tests, `string_search` unproven by the MIR verifier, llms-full.txt. Before
      it, `selfhost_lower` ran over 34 min there (1m46s on macos-arm64), and
      conformance shard 0/6 took 39 min dev, 56 min release, 99 min mixed.
      If still slow, give macos-x64 its own conformance job or skip `mixed`.
