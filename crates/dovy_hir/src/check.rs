@@ -5177,7 +5177,10 @@ impl<'a> BodyCk<'a> {
         if name == "Unit" && self.cx.lookup(self.file, &name).is_none() {
             return self.alloc(ExprKind::Lit(Lit::Unit), Ty::Unit, range);
         }
-        let found = self.cx.item(self.file, &name, range);
+        let found = match self.cx.nested_here(self.self_adt, &name) {
+            Some(inner) => Some(Item::Adt(inner)),
+            None => self.cx.item(self.file, &name, range),
+        };
         self.item_value(found, &name, range, expect, false)
     }
 
@@ -6515,7 +6518,10 @@ impl<'a> BodyCk<'a> {
                 if let Some((adt, v)) = self.expected_variant(expect, &name) {
                     return self.variant_call(adt, v, &args, range, expect);
                 }
-                let found = self.cx.item(self.file, &name, name_range);
+                let found = match self.cx.nested_here(self.self_adt, &name) {
+                    Some(inner) => Some(Item::Adt(inner)),
+                    None => self.cx.item(self.file, &name, name_range),
+                };
                 self.item_call(found, &name, name_range, &args, range, expect, false)
             }
             FIELD_EXPR => self.method_call(callee, &args, range, expect),
@@ -6637,8 +6643,14 @@ impl<'a> BodyCk<'a> {
         }
         if let Some(adt) = self.static_base(&base) {
             let adt_name = self.cx.hir.adts[adt.0 as usize].name.clone();
-            if base.kind() == PATH_EXPR {
+            if base.kind() == PATH_EXPR && !self.cx.nested_in.contains_key(&adt) {
                 self.cx.item(self.file, &adt_name, base.text_range());
+            }
+            // `Outer.Inner(...)`: a nested type's constructor (4.6).
+            if !self.cx.members[adt.0 as usize].contains_key(&name) && self.cx.nested.contains_key(&(adt, name.clone()))
+            {
+                let inner = self.cx.nested_path(self.file, adt, &name, name_range, self.self_adt);
+                return self.item_call(inner.map(Item::Adt), &name, name_range, args, range, expect, true);
             }
             return match self.cx.members[adt.0 as usize].get(&name).copied() {
                 Some(Member::Static(f)) => {
@@ -7042,10 +7054,19 @@ impl<'a> BodyCk<'a> {
         }
     }
 
-    fn static_base(&self, base: &SyntaxNode) -> Option<AdtId> {
+    fn static_base(&mut self, base: &SyntaxNode) -> Option<AdtId> {
         if base.kind() == FIELD_EXPR {
             let first = base.children().next()?;
-            let name = child(base, NAME_REF)?.text().to_string();
+            let name_node = child(base, NAME_REF)?;
+            let name = name_node.text().to_string();
+            // `Outer.Inner`, a type declared inside a type (4.6).
+            if matches!(first.kind(), PATH_EXPR | FIELD_EXPR)
+                && self.package_base(&first).is_none()
+                && let Some(outer) = self.static_base(&first)
+                && self.cx.nested.contains_key(&(outer, name.clone()))
+            {
+                return self.cx.nested_path(self.file, outer, &name, name_node.text_range(), self.self_adt);
+            }
             // `module.Class`, a class of a stubbed Python module (15.3).
             if first.kind() == PATH_EXPR {
                 let module = first.text().to_string();
@@ -7071,7 +7092,7 @@ impl<'a> BodyCk<'a> {
         if self.lookup_local(&name).is_some() || self.member(&name).is_some() {
             return None;
         }
-        match self.cx.lookup(self.file, &name) {
+        match self.cx.lookup_scoped(self.file, &name, self.self_adt) {
             Some(Item::Adt(id)) => Some(id),
             _ => None,
         }

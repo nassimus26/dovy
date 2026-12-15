@@ -44,7 +44,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 4.3 Methods | run/element_lists.dovy, errors/element_lists.dovy |
 | 4.4 Properties | run/setters_lazy_fields.dovy, errors/setters_lazy_fields.dovy |
 | 4.5 Static members | none |
-| 4.6 Nested types | none |
+| 4.6 Nested types | run/nested_types.dovy |
 | 4.7 Extending a type | run/extend_blocks.dovy, run/operator_overloads.dovy, run/simd_scalar.dovy, errors/extend_blocks.dovy, errors/operator_overloads.dovy |
 | 4.8 Generated members | run/data.dovy, run/maps.dovy, run/recursive_eq.dovy, errors/data.dovy, errors/derive.dovy |
 | 4.9 Operators on your own types | run/extend_traits.dovy, errors/extend_blocks.dovy |
@@ -279,7 +279,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 27.5 SIMD: portable vectors, first class from the first release | run/extend_traits.dovy, run/simd.dovy, run/simd_auto.dovy, run/simd_bits.dovy, run/simd_compare.dovy, run/simd_convert_lossy.dovy, run/simd_dot_exact.dovy, run/simd_dot_width.dovy, run/simd_fma.dovy, run/simd_gather.dovy, run/simd_gather_outside.dovy, run/simd_lanes.dovy, run/simd_live_lanes.dovy, run/simd_scalar.dovy, run/simd_shuffle_outside.dovy, errors/simd.dovy |
 | 27.6 Tensors | none |
 | 27.7 GPU programming | none |
-| 27.8 Automatic differentiation | run/autodiff.dovy, run/autodiff_gather.dovy, run/autodiff_index.dovy, run/autodiff_mesh.dovy, run/autodiff_scatter.dovy, run/ml_functional.dovy, run/ml_tasks.dovy, errors/autodiff_mesh.dovy |
+| 27.8 Automatic differentiation | run/autodiff.dovy, run/autodiff_gather.dovy, run/autodiff_index.dovy, run/autodiff_mesh.dovy, run/autodiff_scatter.dovy, run/autodiff_step.dovy, run/autodiff_wrt.dovy, run/ml_functional.dovy, run/ml_tasks.dovy, errors/autodiff_mesh.dovy, errors/autodiff_step.dovy, errors/autodiff_wrt.dovy |
 | 27.9 Benchmark gates | none |
 | 27.10 Web and I/O | none |
 | 27.11 What is written where | none |
@@ -318,4 +318,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.8 Tooling | none |
 | 30.9 What it builds on | none |
 
-123 of 311 sections named; 87 programs name no section.
+124 of 311 sections named; 88 programs name no section.
