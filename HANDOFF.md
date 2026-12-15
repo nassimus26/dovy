@@ -551,7 +551,11 @@ that compares their dumps.
    that printed a warning records no fingerprint, so warnings print again.
    `selfhost_lower`'s projects test fails on main too (`π`/`τ` columns in
    `std/math/constants.dovy`, type-checking lane).
-   Left, in order: the recognised two-row edit-distance loop; fix classes
+   The two-row Wagner-Fischer function over bytes is recognised in both
+   compilers (`lower/idiom.rs`, `compiler/src/lower/idiom.dovy`, shapes as
+   text, `DOVY_SHAPES=1` prints them) and runs `__byteEditDistance`;
+   `@AsWritten` opts out, and the `levenshtein` benchmark carries it.
+   Left, in order: fix classes
    (diagnostics have no structured fixes or JSON output yet, so this is
    larger than the survey's S); `Simd` search in `String`/`Bytes`; the
    rest of build speed (largest-first jobs, reused command lines). Mk
