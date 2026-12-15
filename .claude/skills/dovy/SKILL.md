@@ -236,7 +236,7 @@ language
 - Extensions: `fun String.shout(): String = self + "!"` adds a method to any type; `extend T : Trait { ... }` implements a trait for a type you did not write, built-in types included (`extend Int : Describe { fun describe(): String = ... }`, then `5.describe()`, `T: Describe` and `any Describe` all work). `Show`, `Hash`, `Eq` and `Ord` of built-in types cannot be replaced.
 - Traits are interfaces and abstract classes at once (they may carry fields); there is no `interface` or `abstract`. `any Trait` is a boxed value of any implementing type; generics `fun f<T: Ord>(x: T)` are compiled per type. A trait's `static fun empty(): Self` is called on a type: `Total.empty()`, `T.empty()` in a generic function, `Self.empty()` inside the trait; never on a value, and such a trait cannot be used with `any`. Delegation: `class Car(engine: Engine) : Drivable by engine` forwards every member of `Drivable` that `Car` does not write to `engine` (a field, not `var`); replacing a forwarded member takes `override`.
 - Imports name packages: `import http.{Server, Router}`, `import json`. The prelude (`List`, `Map`, `Set`, `String`, `Result`, `Duration`, `print`...) needs no import.
-- Tests sit beside the code: `test "name" { assert 1 + 1 == 2 }`, run with `dovy test`.
+- Tests sit beside the code: `test "name" { assert 1 + 1 == 2 }`, run with `dovy test`. A ` ```dovy ` block in a `///` comment is a test too, named `doc: NAME` (`dovy test --doc` runs only those). `dovy test --changed` runs the tests uncommitted changes can affect, `--release` tests the optimized build.
 
 ## Concurrency
 
