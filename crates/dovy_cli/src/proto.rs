@@ -1080,7 +1080,7 @@ fn generate(files: &[ProtoFile], target: &str) -> Result<String, String> {
                     // Streams are sequences, each message sent and read as
                     // it comes (24.5).
                     let sent = if ins {
-                        format!("grpc.encodedAll(requests) {{ r -> r.encode() }}")
+                        "grpc.encodedAll(requests) { r -> r.encode() }".to_string()
                     } else {
                         "grpc.single(request.encode())".to_string()
                     };
