@@ -45,6 +45,12 @@ pub value StreamOptions(
     // In a cluster: the replicas of a topic made with replication factor
     // -1 (Kafka's `default.replication.factor`), at most the nodes there are.
     pub defaultReplicas: Int = 3,
+    // In a cluster: how long a node may be lost before its replicas move
+    // to the others.
+    pub reassignAfter: Duration = 30s,
+    // In a cluster: this node joins one already running, as a new node;
+    // the cluster makes it a voter of the metadata and gives it replicas.
+    pub join: Bool = false,
 )
 
 // Where the cluster's state is, once the node has joined it.
@@ -117,7 +123,7 @@ pub shared class StreamServer(internal listener: TcpListener, internal broker: B
     // (the database is usually in it too).
     pub static fun startCluster(db: Database, on: Cluster, id: Int, peers: List<RaftPeer>, dir: String, options: StreamOptions = StreamOptions(), config: RaftConfig = RaftConfig()): Result<StreamServer, StreamError> {
         let server = prepare(db, options.copy(nodeId = id))?
-        let link = match startReplication(server.broker, server.scope, on, id, peers, dir, config, options.defaultReplicas) {
+        let link = match startReplication(server.broker, server.scope, on, id, peers, dir, config, options.defaultReplicas, options.join) {
             Ok(l) -> l
             Err(e) -> {
                 server.listener.close()
@@ -125,6 +131,8 @@ pub shared class StreamServer(internal listener: TcpListener, internal broker: B
             }
         }
         server.broker.links.set(link)
+        let watched = server.broker
+        server.scope.spawn { watchMembers(watched, link, options.reassignAfter) }
         server.run()
         let me = BrokerAddress(id, server.broker.host, server.broker.port)
         // Tell the cluster where clients reach this node, once the metadata
@@ -157,6 +165,28 @@ pub shared class StreamServer(internal listener: TcpListener, internal broker: B
     pub fun leads(topic: String, partition: Int): Bool {
         let p = broker.topics.get(topic)?.partitions?.getOrNull(partition) ?? return false
         return broker.leads(p)
+    }
+
+    // The nodes keeping `topic`'s `partition`, as this node knows them.
+    pub fun replicas(topic: String, partition: Int): List<Int> {
+        let p = broker.topics.get(topic)?.partitions?.getOrNull(partition) ?? return []
+        return p.replicaList()
+    }
+
+    // The end of this node's copy of `topic`'s `partition`.
+    pub fun logEnd(topic: String, partition: Int): Int {
+        let p = broker.topics.get(topic)?.partitions?.getOrNull(partition) ?? return -1
+        return p.logEnd
+    }
+
+    // Move `topic`'s `partition`'s replica from node `from` to node `to`.
+    pub fun moveReplica(topic: String, partition: Int, from: Int, to: Int): Result<Bool, StreamError> {
+        let link = broker.link() ?? return Err(StreamError("not in a cluster"))
+        let p = broker.topics.get(topic)?.partitions?.getOrNull(partition) ?? return Err(StreamError("no partition $topic-$partition"))
+        return match relocate(link, topic, p, from, to) {
+            Ok(m) -> Ok(m)
+            Err(e) -> Err(StreamError(e))
+        }
     }
 
     // Whether this node coordinates the consumer groups.
@@ -240,7 +270,7 @@ pub shared class StreamServer(internal listener: TcpListener, internal broker: B
                 var groups = [META_GROUP]
                 for t in broker.topics.list() {
                     for p in t.partitions {
-                        if p.replicas.contains(link.id) {
+                        if p.replicaList().contains(link.id) {
                             groups.add(p.group)
                         }
                     }
@@ -279,7 +309,10 @@ pub shared class StreamServer(internal listener: TcpListener, internal broker: B
                 p.closeAll()
             }
         }
-        broker.link()?.service?.close()
+        let link = broker.link()
+        if link != null {
+            link.service.close()
+        }
         scope.close()
     }
 }
@@ -607,7 +640,7 @@ internal fun metadata(b: Broker, h: Header, r: Reader): Bytes {
         w.int32(parts.count)
         for p in parts {
             var leader = me.node
-            let replicas = if p.replicas.isEmpty { [me.node] } else { p.replicas }
+            let replicas = if p.replicaList().isEmpty { [me.node] } else { p.replicaList() }
             if link != null {
                 leader = link.leaderOf(p.group)
                 if leader == 0 {
