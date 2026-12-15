@@ -4234,23 +4234,33 @@ pub unsafe extern "C" fn dovy_rt_once_value(o: *mut Once) -> *mut u8 {
 }
 
 /// At the end of the program: release every `lazy let`'s value, most
-/// recent first, so that the leak check sees only real leaks.
-pub fn release_onces() {
+/// recent first, so that the leak check sees only real leaks; whether
+/// there was any.
+pub fn release_onces() -> bool {
+    let mut any = false;
     loop {
         lock();
         // SAFETY: `LOCK` is held; the cells live for the whole program.
-        let o = unsafe {
+        // The cell is reset before its value goes: what that release
+        // runs (a `close()` of an object it held) may read the `lazy
+        // let` again, or another one released already, and then computes
+        // it afresh, which puts it back on the list, instead of reading
+        // a freed value.
+        let v = unsafe {
             let o = ONCES;
-            if !o.is_null() {
+            if o.is_null() {
+                None
+            } else {
                 ONCES = (*o).next;
+                (*o).state.store(0, Ordering::Release);
+                (*o).next = null_mut();
+                Some(core::mem::replace(&mut (*o).value, null_mut()))
             }
-            o
         };
         unlock();
-        if o.is_null() {
-            return;
-        }
-        // SAFETY: a computed cell owns its value or failure.
-        unsafe { crate::dovy_rt_release((*o).value) };
+        let Some(v) = v else { return any };
+        any = true;
+        // SAFETY: a computed cell owned its value or failure.
+        unsafe { crate::dovy_rt_release(v) };
     }
 }
