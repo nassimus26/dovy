@@ -639,6 +639,23 @@ pub class Collected(c: Collector) {
         return if adt == c.program.result then 0 else -1
     }
 
+    // Where the name of the type `adt` ends in its declaration: the end
+    // of its name as written, which for a nested type is its short name
+    // (`Token` of `Parser.Token`); -1 when unknown.
+    fun adtNameEnd(adt: Int): Int {
+        for s in c.syntax {
+            if s.id == adt {
+                let n = s.tree.child(s.node, Kind.NAME)
+                if n >= 0 {
+                    return s.tree.ends[n]
+                }
+                return s.tree.starts[s.node] + c.program.adts[adt].name.byteCount
+            }
+        }
+        let at = adtStart(adt)
+        return if at < 0 then at else at + c.program.adts[adt].name.byteCount
+    }
+
     // Where what asked for the type `adt` is written: its own name, or
     // for a `@Builder` type the name of the type it builds (where that
     // name ends, with `end`); -1 when unknown.
@@ -653,7 +670,7 @@ pub class Collected(c: Collector) {
         if at < 0 or not end {
             return at
         }
-        return at + c.program.adts[of].name.byteCount
+        return adtNameEnd(of)
     }
 
     // Where the name of the type `adt` is written in the text that
@@ -667,7 +684,7 @@ pub class Collected(c: Collector) {
         }
         for s in c.syntax {
             if s.id == adt {
-                return at + c.program.adts[adt].name.byteCount
+                return adtNameEnd(adt)
             }
         }
         return at
