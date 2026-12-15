@@ -1,0 +1,1 @@
+{"port": 1.5, "pool": {"maxSize": 600, "verbose": null, "idleTimeout": 30}, "mail": {"region": null, "password": 12}, "hosts": [1, {"a": 2}], "limits": {"x": "y"}, "zzz": true}

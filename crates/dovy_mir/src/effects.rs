@@ -102,10 +102,8 @@ pub fn check(program: &Program) -> Vec<Breach> {
                         path(program, &why, f)
                     ),
                     help: match effect {
-                        Effect::Alloc => format!("move what allocates out of it, or remove `@NoAlloc`"),
-                        Effect::Fail => format!(
-                            "handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or remove `@NoFail`"
-                        ),
+                        Effect::Alloc => "move what allocates out of it, or remove `@NoAlloc`".to_string(),
+                        Effect::Fail => "handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or remove `@NoFail`".to_string(),
                     },
                 });
             }

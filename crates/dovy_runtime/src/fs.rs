@@ -1208,13 +1208,66 @@ mod imp {
     struct Wide(*mut u16);
 
     impl Wide {
-        /// `None` when `text` is not UTF-8.
+        /// A path; `None` when `text` is not UTF-8.
         fn new(text: *const u8) -> Option<Wide> {
             Wide::with_suffix(text, "")
         }
 
-        /// The copy with `suffix` after it.
+        /// The path with `suffix` after it. A path past the 260 units of
+        /// `MAX_PATH` (248 for a directory) is made whole and absolute,
+        /// with `\\?\` before it, so that the system takes it.
         fn with_suffix(text: *const u8, suffix: &str) -> Option<Wide> {
+            let w = Wide::text(text, suffix)?;
+            Some(w.long().unwrap_or(w))
+        }
+
+        /// The long form of a path of 248 units or more, if it needs one.
+        fn long(&self) -> Option<Wide> {
+            const PAST: usize = 248;
+            let p = self.0;
+            // SAFETY: `p` is NUL-terminated.
+            let n = unsafe {
+                let mut n = 0;
+                while p.add(n).read() != 0 {
+                    n += 1;
+                }
+                n
+            };
+            let bs = u16::from(b'\\');
+            // SAFETY: `p` holds `n` units and the NUL.
+            let verbatim = n >= 4 && unsafe { p.read() == bs && p.add(1).read() == bs && p.add(3).read() == bs };
+            if n < PAST || verbatim {
+                return None;
+            }
+            // SAFETY: `p` is NUL-terminated; the first call asks for the room.
+            let room = unsafe { GetFullPathNameW(p, 0, core::ptr::null_mut(), core::ptr::null_mut()) } as usize;
+            if room == 0 {
+                return None;
+            }
+            // `\\?\UNC\` is the longest prefix: 8 units.
+            let out = sys::alloc((room + 8) * 2).cast::<u16>();
+            // SAFETY: `out` holds `room + 8` units; the name goes after the
+            // longest prefix, then moves to after the one it takes.
+            unsafe {
+                let full = out.add(8);
+                let len = GetFullPathNameW(p, room as u32, full, core::ptr::null_mut()) as usize;
+                if len == 0 || len >= room {
+                    sys::dealloc(out.cast());
+                    return None;
+                }
+                let unc = full.read() == bs && full.add(1).read() == bs;
+                let (prefix, skip): (&[u8], usize) = if unc { (b"\\\\?\\UNC", 1) } else { (b"\\\\?\\", 0) };
+                for (k, c) in prefix.iter().enumerate() {
+                    out.add(k).write(u16::from(*c));
+                }
+                // A UNC path `\\server\share` keeps one of its backslashes.
+                core::ptr::copy(full.add(skip), out.add(prefix.len()), len - skip + 1);
+            }
+            Some(Wide(out))
+        }
+
+        /// The copy of `text` with `suffix` after it, as it is.
+        fn text(text: *const u8, suffix: &str) -> Option<Wide> {
             // SAFETY: `text` is NUL-terminated.
             let bytes = unsafe {
                 let mut n = 0;
@@ -1571,7 +1624,8 @@ mod imp {
                         job.status = INVALID_DATA * 10000;
                         return;
                     }
-                    let Some(target) = Wide::new(job.b.add(1)) else {
+                    // The link's target is its text, as written.
+                    let Some(target) = Wide::text(job.b.add(1), "") else {
                         job.status = INVALID_DATA * 10000;
                         return;
                     };

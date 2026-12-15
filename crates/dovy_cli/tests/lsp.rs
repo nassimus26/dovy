@@ -986,3 +986,70 @@ fn configuration_files_are_checked_and_completed() {
     assert_eq!(d["uri"], uri(&root.join("src/main.dovy")), "{d}");
     assert_eq!(d["range"]["start"]["line"], 18, "{d}");
 }
+
+#[test]
+fn configuration_keys_have_usages_renames_fixes_and_profiles() {
+    let (_dir, root) = project();
+    let main = root.join("src/main.dovy");
+    std::fs::write(&main, CONFIGURED).unwrap();
+    std::fs::create_dir(root.join("config")).unwrap();
+    let text = "[pool]\nmax-sise = 3\nmax-size = 50\n";
+    let file = root.join("config/app.toml");
+    let prod = root.join("config/app.prod.yaml");
+    std::fs::write(&file, text).unwrap();
+    std::fs::write(&prod, "pool:\n  max-size: 200\n").unwrap();
+    let doc = uri(&file);
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    c.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": doc, "languageId": "toml", "version": 1, "text": text } }),
+    );
+    assert_eq!(c.diagnostics(&doc).len(), 1);
+    // A quick fix renames the misspelled key.
+    let r = c.request(
+        "textDocument/codeAction",
+        json!({ "textDocument": { "uri": doc }, "range": { "start": pos(1, 2), "end": pos(1, 2) }, "context": { "diagnostics": [] } }),
+    );
+    let actions = r.as_array().unwrap();
+    assert_eq!(actions.len(), 1, "{r}");
+    assert_eq!(actions[0]["edit"]["changes"][doc.as_str()][0]["newText"], "max-size", "{r}");
+    // Hover lists the value each profile gives.
+    let h = c.request("textDocument/hover", json!({ "textDocument": { "uri": doc }, "position": pos(2, 1) }));
+    let shown = h["contents"]["value"].as_str().unwrap_or_else(|| panic!("{h}"));
+    assert!(shown.contains("`app.toml`: `50`") && shown.contains("profile `prod` (`app.prod.yaml`): `200`"), "{shown}");
+    assert!(shown.contains("APP_POOL_MAX_SIZE"), "{shown}");
+    // Find usages from the field reaches both files.
+    let main_doc = uri(&main);
+    let col = CONFIGURED.lines().nth(11).unwrap().find("maxSize").unwrap() as u32;
+    let r = c.request(
+        "textDocument/references",
+        json!({ "textDocument": { "uri": main_doc }, "position": pos(11, col + 1), "context": { "includeDeclaration": true } }),
+    );
+    let uris: Vec<&str> = r.as_array().unwrap().iter().map(|l| l["uri"].as_str().unwrap()).collect();
+    assert!(uris.contains(&doc.as_str()) && uris.contains(&uri(&prod).as_str()), "{r}");
+    // and from a key back to the field.
+    let r = c.request(
+        "textDocument/references",
+        json!({ "textDocument": { "uri": doc }, "position": pos(2, 1), "context": { "includeDeclaration": true } }),
+    );
+    let uris: Vec<&str> = r.as_array().unwrap().iter().map(|l| l["uri"].as_str().unwrap()).collect();
+    assert!(uris.contains(&main_doc.as_str()) && uris.contains(&uri(&prod).as_str()), "{r}");
+    // Renaming the key renames the field and the key in every file.
+    let p = c.request("textDocument/prepareRename", json!({ "textDocument": { "uri": doc }, "position": pos(2, 1) }));
+    assert_eq!(p["placeholder"], "max-size", "{p}");
+    let r = c.request(
+        "textDocument/rename",
+        json!({ "textDocument": { "uri": doc }, "position": pos(2, 1), "newName": "max-open" }),
+    );
+    let changes = &r["changes"];
+    assert_eq!(changes[main_doc.as_str()][0]["newText"], "maxOpen", "{r}");
+    assert_eq!(changes[uri(&prod).as_str()][0]["newText"], "max-open", "{r}");
+    assert_eq!(changes[doc.as_str()][0]["newText"], "max-open", "{r}");
+    // Renaming the field from the program does the same.
+    let r = c.request(
+        "textDocument/rename",
+        json!({ "textDocument": { "uri": main_doc }, "position": pos(11, col + 1), "newName": "largest" }),
+    );
+    assert_eq!(r["changes"][uri(&prod).as_str()][0]["newText"], "largest", "{r}");
+}

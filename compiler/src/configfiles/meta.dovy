@@ -1,0 +1,339 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Configuration metadata (chapter 24.3): every setting the program's
+// `@Derive(Config)` types read, with its type, default, documentation,
+// bounds, environment variable and option. A port of the model of
+// crates/dovy_cli/src/config/meta.rs; `hir.configMeta` fills it from the
+// checked program and its source.
+
+// The type of a setting.
+pub enum KindTag {
+    Bool
+    Int
+    Float
+    Str
+    Duration
+    // An enum, by the names of its variants.
+    Enum
+    List
+    // A table whose keys are the program's, not the type's.
+    Map
+    Other
+}
+
+// The type of a setting: the variants' names of an enum, and what a list
+// or a map holds.
+pub class SettingKind(pub tag: KindTag) {
+    pub var names: List<String> = []
+    pub var elem: SettingKind? = null
+
+    pub fun describe(): String = match tag {
+        KindTag.Bool     -> "a Bool (`true` or `false`)"
+        KindTag.Int      -> "a whole number"
+        KindTag.Float    -> "a number"
+        KindTag.Str      -> "a string"
+        KindTag.Duration -> "a duration (`90s`, `5min`, `1h30min`, `250ms`)"
+        KindTag.Enum     -> "one of ${quotedNames()}"
+        KindTag.List     -> "a list of ${held()}"
+        KindTag.Map      -> "a table of ${held()}"
+        KindTag.Other    -> "a value"
+    }
+
+    fun quotedNames(): String {
+        var out: List<String> = []
+        for n in names {
+            out.add("`$n`")
+        }
+        return out.join(", ")
+    }
+
+    fun held(): String {
+        let e = elem ?? return "values"
+        return e.short()
+    }
+
+    internal fun short(): String = match tag {
+        KindTag.Bool     -> "Bool"
+        KindTag.Int      -> "whole numbers"
+        KindTag.Float    -> "numbers"
+        KindTag.Str      -> "strings"
+        KindTag.Duration -> "durations"
+        KindTag.Enum     -> "names"
+        KindTag.List     -> "lists"
+        KindTag.Map      -> "tables"
+        KindTag.Other    -> "values"
+    }
+}
+
+pub fun kindOf(tag: KindTag): SettingKind = SettingKind(tag)
+
+pub fun kindHolding(tag: KindTag, elem: SettingKind): SettingKind {
+    let k = SettingKind(tag)
+    k.elem = elem
+    return k
+}
+
+pub fun enumKind(names: List<String>): SettingKind {
+    let k = SettingKind(KindTag.Enum)
+    k.names = names
+    return k
+}
+
+// One setting. `path` holds the keys from the top of the file
+// (`pool.maxSize`), `ty` the type as Dovy writes it, `renamed` the old
+// keys still read with a warning (`@Renamed`), `owner` the type that
+// declares it, and `defFile`, `defStart`, `defEnd` where the field is
+// declared (no file: -1). A `fixed` setting keeps its start-up value
+// when the configuration is reloaded.
+pub class Prop(pub path: List<String>, pub kind: SettingKind, pub ty: String) {
+    pub var default: String? = null
+    pub var doc: String? = null
+    pub var hidden: Bool = false
+    pub var required: Bool = false
+    pub var min: Int? = null
+    pub var max: Int? = null
+    pub var renamed: List<List<String>> = []
+    pub var deprecated: String? = null
+    pub var fixed: Bool = false
+    pub var env: String = ""
+    pub var owner: String = ""
+    pub var defFile: Int = -1
+    pub var defStart: Int = 0
+    pub var defEnd: Int = 0
+    // Whether the key follows the field's name (no `@Name`, camel case),
+    // so renaming the field renames the key.
+    pub var follows: Bool = false
+
+    // The key as files are recommended to write it: `pool.max-size`.
+    pub fun kebab(): String {
+        var out: List<String> = []
+        for k in path {
+            out.add(rename(k, "Kebab"))
+        }
+        return out.join(".")
+    }
+}
+
+// A table of settings: a nested configuration value.
+pub class Group(pub path: List<String>, pub ty: String) {
+    pub var doc: String? = null
+    pub var defFile: Int = -1
+    pub var defStart: Int = 0
+    pub var defEnd: Int = 0
+    pub var follows: Bool = false
+}
+
+// A key a field is read under, and whether it follows the field's name.
+pub value FieldKey(pub path: List<String>, pub follows: Bool)
+
+// A key right under a table: a setting or a table.
+pub value Child(pub name: String, pub prop: Prop?, pub group: Group?)
+
+// `maxSize`, `max-size`, `max_size` and `MAX_SIZE` are the same key.
+pub fun norm(key: String): String = key.replace("-", "").replace("_", "").lower()
+
+pub fun normPath(path: List<String>): List<String> {
+    var out: List<String> = []
+    for k in path {
+        out.add(norm(k))
+    }
+    return out
+}
+
+// The first `count` keys of `path`.
+pub fun firstKeys(path: List<String>, count: Int): List<String> {
+    var out: List<String> = []
+    var i = 0
+    while i < count and i < path.count {
+        out.add(path[i])
+        i += 1
+    }
+    return out
+}
+
+// Whether `path` starts with the keys of `start`, both normalized.
+fun startsWithKeys(path: List<String>, start: List<String>): Bool {
+    if path.count < start.count {
+        return false
+    }
+    var i = 0
+    while i < start.count {
+        if path[i] != start[i] {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// A camel-case name in another style, as the `json` package's `rename`.
+pub fun rename(name: String, style: String): String {
+    if style == "Camel" {
+        return name
+    }
+    var out = StringBuilder()
+    var i = 0
+    for c in name.chars() {
+        let s = "$c"
+        if style == "Pascal" {
+            out.append(if i == 0 then s.upper() else s)
+            i += 1
+            continue
+        }
+        let upper = s.byteCount == 1 and s.__byte(0) >= 0x41 and s.__byte(0) <= 0x5A
+        if upper and i > 0 {
+            out.append(if style == "Kebab" then "-" else "_")
+        }
+        out.append(if style == "ScreamingSnake" then s.upper() else s.lower())
+        i += 1
+    }
+    return out.build()
+}
+
+// A key written in another style back to the field's camel case:
+// `max-size`, `max_size` and `MAX_SIZE` give `maxSize`.
+pub fun renameBack(key: String): String {
+    var lower = false
+    for c in key.chars() {
+        let s = "$c"
+        if s.byteCount == 1 and s.__byte(0) >= 0x61 and s.__byte(0) <= 0x7A {
+            lower = true
+        }
+    }
+    let k = if lower then key else key.lower()
+    var out = StringBuilder()
+    var up = false
+    for c in k.chars() {
+        let s = "$c"
+        if s == "-" or s == "_" {
+            up = true
+        } else if up {
+            out.append(s.upper())
+            up = false
+        } else {
+            out.append(s)
+        }
+    }
+    return out.build()
+}
+
+pub class Meta {
+    pub var props: List<Prop> = []
+    pub var groups: List<Group> = []
+
+    pub get isEmpty: Bool = props.isEmpty
+
+    // The keys the field declared at `start` of `file` is read under (one
+    // for each place its type is used).
+    pub fun keysOfField(file: Int, start: Int): List<FieldKey> {
+        var out: List<FieldKey> = []
+        for p in props {
+            if p.defFile == file and p.defStart == start {
+                out.add(FieldKey(p.path, p.follows))
+            }
+        }
+        for g in groups {
+            if g.defFile == file and g.defStart == start {
+                out.add(FieldKey(g.path, g.follows))
+            }
+        }
+        return out
+    }
+
+    // The setting at `path`, however its keys are spelled.
+    pub fun prop(path: List<String>): Prop? {
+        let n = normPath(path)
+        for p in props {
+            if normPath(p.path) == n {
+                return p
+            }
+        }
+        return null
+    }
+
+    // The setting an old key names (`@Renamed`).
+    pub fun renamed(path: List<String>): Prop? {
+        let n = normPath(path)
+        for p in props {
+            for r in p.renamed {
+                if normPath(r) == n {
+                    return p
+                }
+            }
+        }
+        return null
+    }
+
+    pub fun group(path: List<String>): Group? {
+        let n = normPath(path)
+        for g in groups {
+            if normPath(g.path) == n {
+                return g
+            }
+        }
+        return null
+    }
+
+    // A map setting that holds `path`.
+    pub fun mapHolding(path: List<String>): Prop? {
+        let n = normPath(path)
+        for p in props {
+            if p.kind.tag == KindTag.Map and n.count > p.path.count and startsWithKeys(
+                n,
+                normPath(p.path),
+            ) {
+                return p
+            }
+        }
+        return null
+    }
+
+    // A setting that is not a table, which `path` goes inside.
+    pub fun scalarAbove(path: List<String>): Prop? {
+        let n = normPath(path)
+        for p in props {
+            if p.kind.tag != KindTag.Map and p.kind.tag != KindTag.Other and n.count > p.path.count and startsWithKeys(n, normPath(p.path)) {
+                return p
+            }
+        }
+        return null
+    }
+
+    // Whether a setting lies under `path`, further down.
+    pub fun leadsToSettings(path: List<String>): Bool {
+        let n = normPath(path)
+        for p in props {
+            if p.path.count > n.count and normPath(firstKeys(p.path, n.count)) == n {
+                return true
+            }
+        }
+        return false
+    }
+
+    // The keys right under `table`: settings and tables, each once.
+    pub fun children(table: List<String>): List<Child> {
+        let t = normPath(table)
+        var out: List<Child> = []
+        for p in props {
+            if p.path.count > t.count and normPath(firstKeys(p.path, t.count)) == t {
+                let name = p.path[t.count]
+                var seen = false
+                for c in out {
+                    if norm(c.name) == norm(name) {
+                        seen = true
+                    }
+                }
+                if seen {
+                    continue
+                }
+                if p.path.count == t.count + 1 {
+                    out.add(Child(name, p, null))
+                } else {
+                    out.add(Child(name, null, group(firstKeys(p.path, t.count + 1))))
+                }
+            }
+        }
+        return out
+    }
+}
