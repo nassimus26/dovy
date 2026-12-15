@@ -283,7 +283,11 @@ internal class Timings {
 }
 
 // Build the program `request` names.
-fun buildProgram(request: BuildRequest): Result<Unit, String> {
+// Build what `request` names and give the executable's path. With
+// `runDir`, for `dovyc run` without `-o`: a project's executable goes
+// where `dovy build` puts it (`target/dev`), a single file's into
+// `runDir` with its objects.
+internal fun buildProgram(request: BuildRequest, runDir: String = ""): Result<String, String> {
     if not fs.exists(fs.join(request.prelude, "prelude.dovy")) {
         return Err("no prelude.dovy in ${request.prelude}: give its directory with --prelude DIR or DOVY_PRELUDE")
     }
@@ -297,13 +301,21 @@ fun buildProgram(request: BuildRequest): Result<Unit, String> {
         toolchainFor(request.target)?
     }
     let how = fetching(request.offline, request.target)
+    let placed = runDir != "" and not request.outputGiven
     if request.outputGiven {
         let beside = parentOf(request.output)
         how.singleOut = if beside == "" then "." else beside
+    } else if placed and request.path.endsWith(".dovy") {
+        request.output = fs.join(runDir, defaultOutput(request.path))
+        how.singleOut = runDir
     }
     let unit = loadUnit(request.path, request.std, false, how)?
     times.mark("load")
-    return buildUnit(request, unit, null, times)
+    if placed and unit.root != "" {
+        request.output = fs.join(releaseDir(unit.outDir, request.release), if WINDOWS then "${unit.name}.exe" else unit.name)
+    }
+    buildUnit(request, unit, null, times)?
+    return Ok(request.output)
 }
 
 // How `dovyc test` builds a unit: as the test view, starting at the

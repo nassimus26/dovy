@@ -76,7 +76,7 @@ pub class BuildUnit(pub name: String) {
 
 // A package name from a file or directory name: `hello-world` is
 // `hello_world` (`package_name`).
-internal fun packageName(raw: String): String {
+pub fun packageName(raw: String): String {
     var out = StringBuilder()
     for c in raw.chars() {
         let n = Int(c)

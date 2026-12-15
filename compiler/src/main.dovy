@@ -219,6 +219,15 @@ fun main(given: List<String>): Int {
     if args.count >= 1 and args[0] == "fetch" {
         return fetchCommand(args)
     }
+    if args.count >= 1 and args[0] == "run" {
+        return runCommand(args)
+    }
+    if args.count >= 1 and (args[0] == "tree" or args[0] == "why" or args[0] == "targets") {
+        return graphCommand(args)
+    }
+    if args.count >= 1 and args[0] == "new" {
+        return newCommand(args)
+    }
     if args.count >= 1 and args[0] == "test" {
         return testCommand(args)
     }
@@ -553,6 +562,11 @@ fun main(given: List<String>): Int {
         return 0
     }
     print("usage: dovyc build PATH -o OUT [--release] [--target T] [--offline] [--std DIR] [--prelude DIR] [--runtime DIR]")
+    print("       dovyc run [PATH] [-o OUT] [--release] [-- ARGS]")
+    print("       dovyc new NAME")
+    print("       dovyc tree [--json] [--offline]")
+    print("       dovyc why NAME [--offline]")
+    print("       dovyc targets")
     print("       dovyc update [NAME...] [--offline]")
     print("       dovyc fetch [--target T]... [--offline]")
     print("       dovyc fmt [--check] [PATH...]")

@@ -441,10 +441,15 @@ that compares their dumps.
    `selfhost_cross` (needs a `dovy` built with
    `DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu`, and qemu-aarch64
    for the part that runs). Windows tests were run by hand under wine
-   in a container, through a runner script. CLAIMED 15 Dec 20:00Z by the thread on
-   branch `claude/project-thread-sv90ll`: the everyday commands `dovyc`
-   lacks, `run`, `new`, `tree`, `why` and `targets`. Idea beyond it:
-   `dovyc build` through the query session.
+   in a container, through a runner script. `dovyc run [PATH] [-- ARGS]`,
+   `new NAME`, `tree [--json]`, `why NAME` and `targets` are done
+   (15 Dec; `compiler/src/run.dovy`, `driver/deps.dovy`): same output,
+   files and exit status as `dovy`, compared by the last test of
+   `selfhost_unit`. `dovyc targets` says what each target's toolchain
+   needs and nothing about carried runtimes (it is given the runtime's
+   directory). Still only in `dovy`: `doc`, `add`, `remove`, `outdated`,
+   `vendor`, `sbom`, `publish` and the rest of chapter 18. Idea beyond
+   them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
    the program's `@Derive(Config)` types and `dovyc lsp` publishes their

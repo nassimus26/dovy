@@ -1110,3 +1110,145 @@ fn dovyc_updates_and_works_offline_as_dovy_does() {
     );
     assert!(!refused.0 && refused.1.contains("offline"), "{refused:?}");
 }
+
+/// `run`, `new`, `tree`, `why` and `targets` say and do the same in
+/// both compilers.
+#[test]
+fn dovyc_runs_creates_and_describes_projects_as_dovy_does() {
+    if cfg!(windows) || Command::new("git").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    let url = |name: &str| format!("file://{}", base.join(name).display());
+    tagged_repo(&base.join("lib"), "lib", "", &[("0.2.0", "v0.2.0")]);
+    tagged_repo(&base.join("tip"), "tip", "", &[("1.0.0", "v1.0.0")]);
+    let hello = base.join("runtime");
+    write(&hello, "hello.dovy", "fun main() {\n    print(\"hello\")\n}\n");
+    let built =
+        Command::new(env!("CARGO_BIN_EXE_dovy")).args(["build", "hello.dovy"]).current_dir(&hello).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let runtime = hello.join(".dovy-build");
+    // A project with a tagged package, a branch and a package beside it
+    // that needs the tagged one too.
+    let app = base.join("app");
+    write(
+        &app,
+        "dovy.toml",
+        &format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nlib = {{ git = \"{}\", version = \"0.2\" }}\ntip = {{ git = \"{}\", branch = \"main\" }}\nnear = {{ path = \"../near\" }}\n",
+            url("lib"),
+            url("tip")
+        ),
+    );
+    write(
+        &app,
+        "src/main.dovy",
+        "fun main(args: List<String>): Int {\n    print(\"app $args\")\n    printError(\"said\")\n    return args.count\n}\n",
+    );
+    write(
+        &base.join("near"),
+        "dovy.toml",
+        &format!(
+            "[package]\nname = \"near\"\nversion = \"0.1.0\"\n[dependencies]\nlib = {{ git = \"{}\", version = \"0.2\" }}\n",
+            url("lib")
+        ),
+    );
+    write(&base.join("near"), "src/near.dovy", "pub fun near(): Int = 1\n");
+    write(&base, "one.dovy", "fun main(args: List<String>): Int {\n    print(\"one $args\")\n    return 4\n}\n");
+    write(&base, "broken.dovy", "fun main() {\n    print(nothing)\n}\n");
+    std::fs::create_dir_all(base.join("made-rust")).unwrap();
+    std::fs::create_dir_all(base.join("made-dovy")).unwrap();
+    let home = base.join("home");
+    // What a command gave: its status, standard output and standard
+    // error without the lines of a build's progress.
+    let step = |cwd: [&Path; 2], args: &[&str]| -> (Option<i32>, String, String) {
+        let mut results = Vec::new();
+        for (who, at) in ["rust", "dovy"].iter().zip(cwd) {
+            let mut cmd = if *who == "rust" {
+                Command::new(env!("CARGO_BIN_EXE_dovy"))
+            } else {
+                let mut c = Command::new(&exe);
+                c.env("DOVY_STD", root().join("std"))
+                    .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+                    .env("DOVY_RUNTIME_DIR", &runtime);
+                c
+            };
+            let run = cmd
+                .args(args)
+                .current_dir(at)
+                .env("PWD", at)
+                .env("DOVY_HOME", &home)
+                .env("NO_COLOR", "1")
+                .env_remove("DOVY_PROFILE")
+                .output()
+                .expect("runs");
+            let err = String::from_utf8_lossy(&run.stderr).to_string();
+            results.push((run.status.code(), String::from_utf8_lossy(&run.stdout).to_string(), err));
+        }
+        assert_eq!(results[0], results[1], "{args:?}: `dovy` (left) and `dovyc` (right) differ");
+        results.pop().unwrap()
+    };
+    let both = [app.as_path(), app.as_path()];
+    let tree = step(both, &["tree"]);
+    assert!(
+        tree.1.contains("├── lib v0.2.0 (") && tree.1.contains("(*)") && tree.1.contains("└── tip v1.0.0"),
+        "{tree:?}"
+    );
+    let json = step(both, &["tree", "--json"]);
+    assert!(json.1.starts_with("[{\"name\":\"lib\",\"root\":"), "{json:?}");
+    let why = step(both, &["why", "lib"]);
+    assert_eq!(why.1, "app -> lib\napp -> near -> lib\n");
+    assert_eq!(step(both, &["why", "nothing"]).0, Some(1));
+    // A program's arguments, output and status.
+    let ran = step(both, &["run", "--", "a", "b"]);
+    assert_eq!((ran.0, ran.1.as_str()), (Some(2), "app [a, b]\n"), "{ran:?}");
+    let here = [base.as_path(), base.as_path()];
+    let one = step(here, &["run", "one.dovy", "--", "x"]);
+    assert_eq!((one.0, one.1.as_str()), (Some(4), "one [x]\n"), "{one:?}");
+    assert!(!base.join("one").exists() && !base.join(".dovy-build").exists(), "a run leaves nothing beside the file");
+    let broken = step(here, &["run", "broken.dovy"]);
+    assert!(broken.0 == Some(1) && broken.2.contains("cannot find"), "{broken:?}");
+    // A new project, and the same name again.
+    let made = [base.join("made-rust"), base.join("made-dovy")];
+    let made = [made[0].as_path(), made[1].as_path()];
+    let new = step(made, &["new", "My-App"]);
+    assert_eq!(new.2, "Created My-App. Run it with: cd My-App && dovy run\n");
+    assert_eq!(tree_of(made[0]), tree_of(made[1]));
+    assert_eq!(step(made, &["new", "My-App"]).0, Some(1));
+    let apps = [made[0].join("My-App"), made[1].join("My-App")];
+    let greeted = step([apps[0].as_path(), apps[1].as_path()], &["run"]);
+    assert_eq!((greeted.0, greeted.1.as_str()), (Some(0), "Hello, Dovy\n"), "{greeted:?}");
+    // The targets: this machine's is ready in both.
+    let line = |out: std::process::Output| {
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        (
+            text.lines().next().map(str::to_string),
+            text.lines().find(|l| l.contains("(this machine)")).map(str::to_string),
+        )
+    };
+    let rust = line(Command::new(env!("CARGO_BIN_EXE_dovy")).arg("targets").output().unwrap());
+    let dovy = line(Command::new(&exe).arg("targets").output().unwrap());
+    assert!(rust.1.is_some(), "{rust:?}");
+    assert_eq!(rust, dovy);
+}
+
+/// The files under `dir` with their texts, sorted.
+fn tree_of(dir: &Path) -> Vec<(String, String)> {
+    fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, String)>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, base, out);
+            } else {
+                let rel = path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+                out.push((rel, std::fs::read_to_string(&path).unwrap_or_default()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}

@@ -264,7 +264,7 @@ fun vcpkgRoot(): Result<String, String> {
 }
 
 // `s` as a JSON string.
-fun jsonQuoted(s: String): String = json.encode(JsonValue.Str(s))
+internal fun jsonQuoted(s: String): String = json.encode(JsonValue.Str(s))
 
 // `xs` as Rust's `{:?}` writes a list of strings.
 fun debugList(xs: List<String>): String {
