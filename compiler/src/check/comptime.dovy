@@ -1215,6 +1215,18 @@ internal class Interp(internal ck: Checker) {
                 i += 1
             }
             changed = true
+        } else if short == "__appendStringPart" {
+            let s = arg1 ?? return fail(at, "appending something else than text")
+            if s.kind != V_STR {
+                return fail(at, "appending something else than text")
+            }
+            var i = max(if args.count > 2 then index(args[2]) else 0, 0)
+            let until = min(if args.count > 3 then index(args[3]) else 0, s.text.byteCount)
+            while i < until {
+                list.add(vInt(s.text.__byte(i), U8))
+                i += 1
+            }
+            changed = true
         } else if short == "clear" {
             list = []
             changed = true

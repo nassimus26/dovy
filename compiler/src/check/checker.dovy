@@ -5219,6 +5219,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 list = it
             }
         }
+        // `for x in text.split(sep)`: the pieces one at a time, with no
+        // list holding them all (17.4).
+        let call = body.exprs[list]
+        if call.kind == E_CALL and call.b >= 0 and call.items.count == 1 and call.more.count == 0 and program.funcs[call.a].name == "String.split" and ty(call.b).kind == TypeKind.Str {
+            let pieces = self.preludeCall("__splitting", [call.b, call.items[0]], call.start, call.end)
+            if pieces >= 0 {
+                list = pieces
+            }
+        }
         let lt = ty(list)
         forLoaded = self.loadedOf(list)
         let map = preludeAdt("Map")
@@ -6129,7 +6138,52 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let access = methodOf(r, name, nameAt, args, start, end, INFER)
             return self.safeFinish(recv, r, access, start, end)
         }
-        return methodOf(recv, name, nameAt, args, start, end, expect)
+        let call = methodOf(recv, name, nameAt, args, start, end, expect)
+        return self.appendSlice(call)
+    }
+
+    // `sb.append(text.slice(from, until))` on a `StringBuilder` becomes
+    // `sb.__appendSlice(text, from, until)`: the bytes are copied from
+    // where they are, with no string made for the slice (17.4).
+    internal fun appendSlice(call: Int): Int {
+        let c = body.exprs[call]
+        if c.kind != E_CALL or c.b < 0 or c.items.count != 1 or c.more.count != 0 or program.funcs[c.a].name != "StringBuilder.append" {
+            return call
+        }
+        let s = body.exprs[c.items[0]]
+        if s.kind != E_CALL or s.b < 0 or program.funcs[s.a].name != "String.slice" or ty(s.b).kind != TypeKind.Str {
+            return call
+        }
+        var name = ""
+        if s.items.count == 2 and s.more.count == 0 {
+            name = "__appendSlice"
+        } else if s.items.count == 1 and s.more.count == 1 and s.more[0] == 1 {
+            name = "__appendSliceToEnd"
+        } else {
+            return call
+        }
+        let adt = types.adtOf(ty(c.b))
+        if adt < 0 {
+            return call
+        }
+        let m = ck.cx.member(adt, name) ?? return call
+        if m.kind != MEMBER_METHOD {
+            return call
+        }
+        var items = [s.b]
+        var places = [0]
+        var i = 0
+        while i < s.items.count {
+            items.add(s.items[i])
+            places.add(s.places[i] + 1)
+            i += 1
+        }
+        c.a = m.id
+        c.items = items
+        c.places = places
+        c.more = []
+        c.tys = []
+        return call
     }
 
     // `Type<Args>.name(...)`: a static function with the type's
