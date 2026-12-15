@@ -20,7 +20,7 @@ import json
 import json.{JsonValue}
 
 // Every target name, with the triple it builds for (targets.rs).
-const TARGET_NAMES: List<(String, String)> = [
+internal const TARGET_NAMES: List<(String, String)> = [
     ("macos-arm64", "aarch64-apple-darwin"),
     ("macos-x64", "x86_64-apple-darwin"),
     ("linux-x64", "x86_64-unknown-linux-gnu"),
@@ -58,12 +58,13 @@ fun isTargetName(name: String): Bool {
 
 // The interpreter `dovy` runs to make environments: `DOVY_PYTHON`, else
 // `python3` (`python` on Windows).
-internal fun pyInterpreter(): String = os.env("DOVY_PYTHON") ?? (if WINDOWS then "python" else "python3")
+internal fun pyInterpreter(): String =
+    os.env("DOVY_PYTHON") ?? (if WINDOWS then "python" else "python3")
 
 // What `python ARGS` printed, trimmed, or why it failed.
 fun pythonOutput(python: String, args: List<String>): Result<String, String> {
     let out = match os.run(python, args) {
-        Ok(o) -> o
+        Ok(o)  -> o
         Err(e) -> return Err("cannot run $python: ${e.message}")
     }
     if not out.success {
@@ -130,12 +131,19 @@ fun pyRequested(d: PyDep): String {
 fun sortedBytes(xs: List<String>): List<String> = xs.sortedWith { a, b -> compareBytes(a, b) }
 
 // The interpreter of an environment.
-fun envPython(env: String): String = joinPath(env, if WINDOWS then "Scripts/python.exe" else "bin/python")
+fun envPython(env: String): String =
+    joinPath(env, if WINDOWS then "Scripts/python.exe" else "bin/python")
 
 // The private environment of `[python-dependencies]` for the target
 // named `target`: its `site-packages`, or null when the project has no
 // Python packages for it (`environment_for`).
-internal fun pyEnvironment(root: String, graph: Graph, offline: Bool, update: List<String>?, target: String): Result<String?, String> {
+internal fun pyEnvironment(
+    root: String,
+    graph: Graph,
+    offline: Bool,
+    update: List<String>?,
+    target: String,
+): Result<String?, String> {
     let all = pyRequirements(graph)
     if all.isEmpty {
         return Ok(null)
@@ -153,10 +161,11 @@ internal fun pyEnvironment(root: String, graph: Graph, offline: Bool, update: Li
     // installed one.
     let pin = pinnedPython(root, graph, offline, update, host)?
     let python = if pin != null then pin.python() else pyInterpreter()
-    let version = match pythonOutput(python, ["-c", "import sys; print('%d.%d' % sys.version_info[:2])"]) {
-        Ok(v) -> v
-        Err(e) -> return Err("[python-dependencies] needs Python: $e")
-    }
+    let version =
+        match pythonOutput(python, ["-c", "import sys; print('%d.%d' % sys.version_info[:2])"]) {
+            Ok(v)  -> v
+            Err(e) -> return Err("[python-dependencies] needs Python: $e")
+        }
     let lockPath = joinPath(root, "dovy.lock")
     let old = fs.readText(lockPath).ok() ?? ""
     let foreign = parseForeign(old)?
@@ -194,11 +203,17 @@ internal fun pyEnvironment(root: String, graph: Graph, offline: Bool, update: Li
     var locked = lockedTargets(pins, host)
     let full = updating or asked != recorded or pins.isEmpty
     // A wheel recorded for `any` target fits them all.
-    let missing = not locked.contains(target) and not locked.contains("any") and not forTarget(all, target).isEmpty
+    let missing =
+        not locked.contains(target) and not locked.contains("any") and not forTarget(
+            all,
+            target,
+        ).isEmpty
     if full or missing {
         if offline {
             let what = if full then "changed" else "is not locked for $target"
-            return Err("[python-dependencies] $what, and resolving it needs the network; run without --offline")
+            return Err(
+                "[python-dependencies] $what, and resolving it needs the network; run without --offline",
+            )
         }
         let tool = toolPython(python, joinPath(joinPath(joinPath(root, "target"), "python"), "pip-$version"))?
         var targets: List<String> = []
@@ -258,7 +273,7 @@ internal fun pyEnvironment(root: String, graph: Graph, offline: Bool, update: Li
         if new != old {
             match fs.writeText(lockPath, new) {
                 Err(e) -> return Err("cannot write dovy.lock: ${e.message}")
-                else -> {}
+                else   -> {}
             }
         }
     }
@@ -296,7 +311,7 @@ internal fun pyEnvironment(root: String, graph: Graph, offline: Bool, update: Li
             pyInstall(python, env, wanted, top.allowSource, chosen)?
             match fs.writeText(marker, summary) {
                 Err(e) -> return Err("cannot write $marker: ${e.message}")
-                else -> {}
+                else   -> {}
             }
         }
         let site = pythonOutput(envPython(env), ["-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"])?
@@ -315,7 +330,7 @@ internal fun pyEnvironment(root: String, graph: Graph, offline: Bool, update: Li
         }
         match fs.createDir(dir, parents = true) {
             Err(e) -> return Err("cannot create $dir: ${e.message}")
-            else -> {}
+            else   -> {}
         }
         let cmd = pipCommand(tool, target, version)
         var args = cmd.args
@@ -331,7 +346,7 @@ internal fun pyEnvironment(root: String, graph: Graph, offline: Bool, update: Li
         runPip(cmd, [target], false)?
         match fs.writeText(marker, summary) {
             Err(e) -> return Err("cannot write $marker: ${e.message}")
-            else -> {}
+            else   -> {}
         }
     }
     return Ok(site)
@@ -423,14 +438,14 @@ fun pipCommand(tool: String, target: String?, version: String): PyCommand {
 
 // The environment markers of a target (PEP 508).
 fun pipMarkers(target: String): List<(String, String)>? = match target {
-    "linux-x64" | "linux-x64-musl" -> markerList("posix", "linux", "Linux", "x86_64")
+    "linux-x64" | "linux-x64-musl"     -> markerList("posix", "linux", "Linux", "x86_64")
     "linux-arm64" | "linux-arm64-musl" -> markerList("posix", "linux", "Linux", "aarch64")
-    "macos-arm64" -> markerList("posix", "darwin", "Darwin", "arm64")
-    "macos-x64" -> markerList("posix", "darwin", "Darwin", "x86_64")
-    "windows-x64" | "windows-x64-gnu" -> markerList("nt", "win32", "Windows", "AMD64")
-    "windows-arm64" -> markerList("nt", "win32", "Windows", "ARM64")
-    "wasm32-wasi" -> markerList("posix", "wasi", "", "wasm32")
-    else -> null
+    "macos-arm64"                      -> markerList("posix", "darwin", "Darwin", "arm64")
+    "macos-x64"                        -> markerList("posix", "darwin", "Darwin", "x86_64")
+    "windows-x64" | "windows-x64-gnu"  -> markerList("nt", "win32", "Windows", "AMD64")
+    "windows-arm64"                    -> markerList("nt", "win32", "Windows", "ARM64")
+    "wasm32-wasi"                      -> markerList("posix", "wasi", "", "wasm32")
+    else                               -> null
 }
 
 fun markerList(os: String, sys: String, system: String, machine: String): List<(String, String)> =
@@ -439,17 +454,17 @@ fun markerList(os: String, sys: String, system: String, machine: String): List<(
 // The wheel platform tags a target accepts (12.11).
 fun platformTags(target: String): Result<List<String>, String> {
     return match target {
-        "linux-x64" -> Ok(glibcTags("x86_64"))
-        "linux-arm64" -> Ok(glibcTags("aarch64"))
-        "linux-x64-musl" -> Ok(["musllinux_1_2_x86_64", "musllinux_1_1_x86_64"])
-        "linux-arm64-musl" -> Ok(["musllinux_1_2_aarch64", "musllinux_1_1_aarch64"])
+        "linux-x64"                       -> Ok(glibcTags("x86_64"))
+        "linux-arm64"                     -> Ok(glibcTags("aarch64"))
+        "linux-x64-musl"                  -> Ok(["musllinux_1_2_x86_64", "musllinux_1_1_x86_64"])
+        "linux-arm64-musl"                -> Ok(["musllinux_1_2_aarch64", "musllinux_1_1_aarch64"])
         // pip adds the older macOS versions and the universal wheels.
-        "macos-arm64" -> Ok(["macosx_11_0_arm64"])
-        "macos-x64" -> Ok(["macosx_11_0_x86_64"])
+        "macos-arm64"                     -> Ok(["macosx_11_0_arm64"])
+        "macos-x64"                       -> Ok(["macosx_11_0_x86_64"])
         "windows-x64" | "windows-x64-gnu" -> Ok(["win_amd64"])
-        "windows-arm64" -> Ok(["win_arm64"])
-        "wasm32-wasi" -> Ok(["any"])
-        else -> Err("Python packages are not available on $target (12.11)")
+        "windows-arm64"                   -> Ok(["win_arm64"])
+        "wasm32-wasi"                     -> Ok(["any"])
+        else                              -> Err("Python packages are not available on $target (12.11)")
     }
 }
 
@@ -529,7 +544,7 @@ fun requirementsFile(args: inout List<String>, dir: String, chosen: List<(String
     let file = joinPath(dir, "dovy-requirements.txt")
     match fs.writeText(file, text.build()) {
         Err(e) -> return Err("cannot write $file: ${e.message}")
-        else -> {}
+        else   -> {}
     }
     if hashed {
         args.add("--require-hashes")
@@ -542,7 +557,7 @@ fun requirementsFile(args: inout List<String>, dir: String, chosen: List<(String
 // targets, with the two fixes (12.11, *Clear failure*).
 fun runPip(cmd: PyCommand, targets: List<String>, allowSource: Bool): Result<Unit, String> {
     let out = match os.run(cmd.program, cmd.args, env = cmd.env) {
-        Ok(o) -> o
+        Ok(o)  -> o
         Err(e) -> return Err("cannot run pip: ${e.message}")
     }
     if out.success {
@@ -589,10 +604,10 @@ fun makeVenv(python: String, env: String): Result<Unit, String> {
     let parent = parentOf(env) ?? env
     match fs.createDir(parent, parents = true) {
         Err(e) -> return Err("cannot create $parent: ${e.message}")
-        else -> {}
+        else   -> {}
     }
     let made = match os.run(python, ["-m", "venv", env], inherit = true) {
-        Ok(o) -> o
+        Ok(o)  -> o
         Err(e) -> return Err("cannot run $python: ${e.message}")
     }
     if not made.success {
@@ -606,7 +621,7 @@ internal value Resolved(name: String, version: String?, source: String, artifact
 
 fun jsonStr(v: JsonValue?): String? = match v {
     JsonValue.Str(s) -> s
-    else -> null
+    else             -> null
 }
 
 // What pip resolves `wanted` to for `target`, without installing it.
@@ -634,18 +649,18 @@ fun pyResolve(tool: String, wanted: List<PyDep>, target: String, host: Bool, ver
     cmd.args = args
     runPip(cmd, [target], allowSource)?
     let text = match fs.readText(report) {
-        Ok(t) -> t
+        Ok(t)  -> t
         Err(e) -> return Err("cannot read pip's report: ${e.message}")
     }
     let _ = fs.remove(report)
     let doc = match json.parse(text) {
-        Ok(d) -> d
+        Ok(d)  -> d
         Err(e) -> return Err("pip's report is not JSON: ${e.message}")
     }
     var out: List<Resolved> = []
     let items = match doc.get("install") {
         JsonValue.Array(xs) -> xs
-        else -> []
+        else                -> []
     }
     for item in items {
         let meta = item.get("metadata")
@@ -722,14 +737,14 @@ const STANDALONE_VERSIONS: List<String> = ["3.13.1", "3.12.8", "3.11.11", "3.10.
 
 // The platform of a target, as the relocatable builds name it.
 fun standaloneTriple(target: String): String? = match target {
-    "macos-arm64" -> "aarch64-apple-darwin"
-    "macos-x64" -> "x86_64-apple-darwin"
-    "linux-x64" -> "x86_64-unknown-linux-gnu"
-    "linux-arm64" -> "aarch64-unknown-linux-gnu"
-    "linux-x64-musl" -> "x86_64-unknown-linux-musl"
+    "macos-arm64"                     -> "aarch64-apple-darwin"
+    "macos-x64"                       -> "x86_64-apple-darwin"
+    "linux-x64"                       -> "x86_64-unknown-linux-gnu"
+    "linux-arm64"                     -> "aarch64-unknown-linux-gnu"
+    "linux-x64-musl"                  -> "x86_64-unknown-linux-musl"
     "windows-x64" | "windows-x64-gnu" -> "x86_64-pc-windows-msvc"
-    "windows-arm64" -> "aarch64-pc-windows-msvc"
-    else -> null
+    "windows-arm64"                   -> "aarch64-pc-windows-msvc"
+    else                              -> null
 }
 
 // `3.13.1` as numbers, or null when a part is not one.
@@ -760,7 +775,7 @@ fun standaloneFile(source: String, version: String, triple: String): Result<(Str
     if source.startsWith("file://") {
         let dir = source.drop(7)
         let names = match fs.list(dir) {
-            Ok(n) -> n
+            Ok(n)  -> n
             Err(e) -> return Err("cannot read $dir: ${e.message}")
         }
         var best: (List<Int>, String, String)? = null
@@ -813,22 +828,22 @@ internal fun fetchArchive(url: String, cache: String, offline: Bool): Result<(St
         }
         match fs.createDir(dir, parents = true) {
             Err(e) -> return Err("cannot write the cache: ${e.message}")
-            else -> {}
+            else   -> {}
         }
         let tmp = "$path.tmp${__monotonicNanos()}"
         if url.startsWith("file://") {
             let local = url.drop(7)
             let bytes = match fs.readBytes(local) {
-                Ok(b) -> b
+                Ok(b)  -> b
                 Err(e) -> return Err("cannot read $local: ${e.message}")
             }
             match fs.writeBytes(tmp, bytes) {
                 Err(e) -> return Err("cannot write the cache: ${e.message}")
-                else -> {}
+                else   -> {}
             }
         } else {
             let out = match os.run("curl", ["-fsSL", "--max-filesize", "4294967296", "-o", tmp, url]) {
-                Ok(o) -> o
+                Ok(o)  -> o
                 Err(e) -> return Err("cannot download $url: `curl` could not be run (${e.message})")
             }
             if not out.success {
@@ -838,11 +853,11 @@ internal fun fetchArchive(url: String, cache: String, offline: Bool): Result<(St
         }
         match fs.rename(tmp, path) {
             Err(e) -> return Err("cannot write the cache: ${e.message}")
-            else -> {}
+            else   -> {}
         }
     }
     let bytes = match fs.readBytes(path) {
-        Ok(b) -> b
+        Ok(b)  -> b
         Err(e) -> return Err("cannot write the cache: ${e.message}")
     }
     return Ok((path, "sha256:${hexDigest(bytes)}"))
@@ -862,7 +877,7 @@ internal fun unpackArchive(url: String, file: String, dest: String): Result<Unit
         return Err("`$name` is not an archive `dovy` unpacks: `.tar.gz`, `.tgz` or `.tar`")
     }
     let listed = match os.run("tar", ["-t${flags}f", file]) {
-        Ok(o) -> o
+        Ok(o)  -> o
         Err(e) -> return Err("cannot read $name: ${e.message}")
     }
     if not listed.success {
@@ -894,14 +909,14 @@ internal fun unpackArchive(url: String, file: String, dest: String): Result<Unit
     }
     match fs.createDir(dest, parents = true) {
         Err(e) -> return Err("cannot write $dest: ${e.message}")
-        else -> {}
+        else   -> {}
     }
     var args = ["-x${flags}f", file, "-C", dest, "--exclude", "._*", "--exclude", "__MACOSX"]
     if tops.count == 1 and deep {
         args.add("--strip-components=1")
     }
     let out = match os.run("tar", args) {
-        Ok(o) -> o
+        Ok(o)  -> o
         Err(e) -> return Err("cannot read $name: ${e.message}")
     }
     if not out.success {
@@ -1000,7 +1015,7 @@ internal fun pinnedPython(root: String, graph: Graph, offline: Bool, update: Lis
         if new != old {
             match fs.writeText(lockPath, new) {
                 Err(e) -> return Err("cannot write dovy.lock: ${e.message}")
-                else -> {}
+                else   -> {}
             }
         }
     }
@@ -1017,7 +1032,7 @@ internal fun pinnedPython(root: String, graph: Graph, offline: Bool, update: Lis
         unpackArchive(url, fetched.0, prefix)?
         match fs.writeText(marker, full) {
             Err(e) -> return Err("cannot write $marker: ${e.message}")
-            else -> {}
+            else   -> {}
         }
     }
     let parts = full.split(".")
@@ -1048,7 +1063,7 @@ fun pythonLinkFlags(): Result<List<String>, String> {
     if WINDOWS and os.env("DOVY_PYTHON_CONFIG") == null {
         let python = pyInterpreter()
         let text = match pythonOutput(python, ["-c", "import sys; print(sys.base_prefix); print('%d%d' % sys.version_info[:2])"]) {
-            Ok(t) -> t
+            Ok(t)  -> t
             Err(e) -> return Err("this program uses Python, and $e; install Python 3.12 or newer, or set DOVY_PYTHON")
         }
         let lines = text.lines()
@@ -1059,7 +1074,7 @@ fun pythonLinkFlags(): Result<List<String>, String> {
     }
     let tool = pythonConfig()
     let out = match os.run(tool, ["--ldflags", "--embed"]) {
-        Ok(o) -> o
+        Ok(o)  -> o
         Err(e) -> return Err("this program uses Python, and `$tool` could not be run (${e.message}); install Python 3.12 or newer with its development files (`brew install python` on macOS, `sudo apt install python3-dev` on Debian and Ubuntu), or set DOVY_PYTHON_CONFIG to its `python3-config`")
     }
     if not out.success {
@@ -1124,10 +1139,10 @@ fun copyTreeSkipping(from: String, rel: String, to: String, skip: (String) -> Bo
     let target = if rel == "" then to else joinPath(to, rel)
     match fs.createDir(target, parents = true) {
         Err(e) -> return Err("cannot create $target: ${e.message}")
-        else -> {}
+        else   -> {}
     }
     let names = match fs.list(dir) {
-        Ok(n) -> n
+        Ok(n)  -> n
         Err(e) -> return Err("cannot read $dir: ${e.message}")
     }
     for name in sortedBytes(names) {
@@ -1140,12 +1155,12 @@ fun copyTreeSkipping(from: String, rel: String, to: String, skip: (String) -> Bo
             copyTreeSkipping(from, r, to, skip)?
         } else if fs.exists(path) {
             let bytes = match fs.readBytes(path) {
-                Ok(b) -> b
+                Ok(b)  -> b
                 Err(e) -> return Err("cannot copy $path: ${e.message}")
             }
             match fs.writeBytes(joinPath(to, r), bytes) {
                 Err(e) -> return Err("cannot copy $path: ${e.message}")
-                else -> {}
+                else   -> {}
             }
         }
     }
@@ -1198,12 +1213,12 @@ pub fun shipPython(unit: BuildUnit, exe: String): Result<Unit, String> {
                 let from = joinPath(p.prefix, name)
                 if fs.exists(from) {
                     let bytes = match fs.readBytes(from) {
-                        Ok(b) -> b
+                        Ok(b)  -> b
                         Err(e) -> return Err("cannot copy $from: ${e.message}")
                     }
                     match fs.writeBytes(joinPath(dir, name), bytes) {
                         Err(e) -> return Err("cannot copy $from: ${e.message}")
-                        else -> {}
+                        else   -> {}
                     }
                 }
             }

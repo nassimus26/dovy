@@ -1,0 +1,459 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The tools that build for another machine (chapter 23.4), as
+// crates/dovy_cli/src/toolchain.rs and targets.rs find them: LLVM's
+// `clang` and `lld`, and the target's sysroot, from the toolchain
+// component of `~/.dovy/toolchains`, a `DOVY_SYSROOT_<TARGET>` variable or
+// the system's own cross packages.
+
+import fs
+import os
+
+// The triple of a `--target` value: a Dovy target name or a full triple
+// (`resolve`).
+pub fun targetTriple(name: String): Result<String, String> {
+    var names: List<String> = []
+    for t in TARGET_NAMES {
+        if t.0 == name or t.1 == name {
+            return Ok(t.1)
+        }
+        names.add(t.0)
+    }
+    return Err("unknown target `$name`; the targets are ${names.join(", ")}")
+}
+
+// The Dovy name of a triple, or the triple.
+pub fun targetName(triple: String): String = targetNameOf(triple)
+
+// The target's operating system: `linux`, `macos`, `windows`, `wasi` or
+// `web` (`facts::os`).
+pub fun targetOs(triple: String): String {
+    let name = targetNameOf(triple)
+    let parts = name.split("-")
+    if parts[0] == "wasm32" {
+        return parts[parts.count - 1]
+    }
+    return parts[0]
+}
+
+// The target's architecture: `x64`, `arm64` or `wasm32` (`facts::arch`).
+pub fun targetArch(triple: String): String {
+    let name = targetNameOf(triple)
+    if name.startsWith("wasm32") {
+        return "wasm32"
+    }
+    let parts = name.split("-")
+    return if parts.count > 1 then parts[1] else ""
+}
+
+// The tools that build for one target (`Toolchain`).
+pub class Toolchain(pub triple: String) {
+    // Built with LLVM's tools for another machine.
+    pub var cross: Bool = false
+    // `clang`, when cross.
+    pub var clang: String = ""
+    pub var sysroot: String? = null
+
+    // The `--target` and `--sysroot` flags of `clang`, when cross.
+    pub fun targetFlags(): List<String> {
+        if not cross {
+            return []
+        }
+        var flags = ["--target=${clangTriple(triple)}"]
+        let s = sysroot
+        if s != null {
+            flags.add("--sysroot=$s")
+        }
+        return flags
+    }
+
+    // The flags that link for the target, after `targetFlags`: `lld`, and
+    // for musl a static program with LLVM's builtins standing in for
+    // GCC's support library, which a musl sysroot does not have.
+    pub fun linkFlags(): List<String> {
+        if not cross {
+            return []
+        }
+        var flags = ["-fuse-ld=lld"]
+        if triple.endsWith("linux-musl") {
+            flags.add("-static")
+            if hasBuiltins() {
+                flags.add("-rtlib=compiler-rt")
+            }
+            let dir = hostLibgccDir()
+            if dir != null {
+                flags.add("-L$dir")
+            }
+        }
+        return flags
+    }
+
+    // The directory of the host GCC's static support libraries, when the
+    // target has the host's architecture and GCC has `libgcc_eh.a`.
+    fun hostLibgccDir(): String? {
+        let host = os.target()
+        if not host.contains("linux") or archOf(triple) != archOf(host) {
+            return null
+        }
+        let out = os.run("gcc", ["-print-libgcc-file-name"]).ok() ?? return null
+        let dir = parentOf(out.stdout.trim()) ?? return null
+        return if isFile(joinPath(dir, "libgcc_eh.a")) then dir else null
+    }
+
+    // Whether clang has LLVM's builtins library for the target.
+    fun hasBuiltins(): Bool {
+        if clang == "" {
+            return false
+        }
+        var args = targetFlags()
+        args.add("-rtlib=compiler-rt")
+        args.add("-print-libgcc-file-name")
+        let out = os.run(clang, args).ok() ?? return false
+        return isFile(out.stdout.trim())
+    }
+
+    // The archiver: `ar` for the host, `llvm-ar` otherwise.
+    pub fun ar(): String {
+        let a = os.env("DOVY_AR")
+        if a != null {
+            return a
+        }
+        if cross {
+            let l = llvmTool("llvm-ar")
+            if l != null {
+                return l
+            }
+        }
+        return "ar"
+    }
+
+    // `clang++` beside `clang`, or `clang`.
+    pub fun clangxx(): String {
+        let dir = parentOf(clang)
+        let name = if WINDOWS then "clang++.exe" else "clang++"
+        let beside = if dir != null then joinPath(dir, name) else name
+        return if isFile(beside) then beside else clang
+    }
+
+    // The system libraries every program for the target links: those the
+    // runtime needs.
+    pub fun systemLibs(): List<String> {
+        if triple.endsWith("windows-gnu") {
+            return [
+                "-lws2_32",
+                "-luserenv",
+                "-lntdll",
+                "-lbcrypt",
+                "-lkernel32",
+                "-ladvapi32",
+                "-lsynchronization",
+                "-lwinmm",
+            ]
+        }
+        if triple.contains("linux") {
+            return ["-lpthread", "-ldl", "-lm"]
+        }
+        return []
+    }
+
+    // The environment that makes a C build system build for the target:
+    // `CC`, `CXX`, `AR` and the flags, when cross.
+    pub fun buildEnv(): List<(String, String)> {
+        if clang == "" {
+            return []
+        }
+        let flags = targetFlags().join(" ")
+        return [
+            ("CC", "$clang $flags"),
+            ("CXX", "${clangxx()} $flags"),
+            ("AR", ar()),
+            ("LDFLAGS", linkFlags().join(" ")),
+        ]
+    }
+
+    // The CMake definitions that build for the target, when cross.
+    pub fun cmakeDefines(): List<String> {
+        if clang == "" {
+            return []
+        }
+        let t = clangTriple(triple)
+        var d = [
+            "-DCMAKE_SYSTEM_NAME=${systemName(triple)}",
+            "-DCMAKE_SYSTEM_PROCESSOR=${archOf(triple)}",
+            "-DCMAKE_C_COMPILER=$clang",
+            "-DCMAKE_CXX_COMPILER=${clangxx()}",
+            "-DCMAKE_C_COMPILER_TARGET=$t",
+            "-DCMAKE_CXX_COMPILER_TARGET=$t",
+            "-DCMAKE_AR=${ar()}",
+            "-DCMAKE_EXE_LINKER_FLAGS=${linkFlags().join(" ")}",
+            "-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld",
+            "-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY",
+            "-DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER",
+        ]
+        let s = sysroot
+        if s != null {
+            d.add("-DCMAKE_SYSROOT=$s")
+        }
+        if triple.contains("windows") {
+            let rc = llvmTool("llvm-rc")
+            if rc != null {
+                d.add("-DCMAKE_RC_COMPILER=$rc")
+            }
+        }
+        return d
+    }
+
+    // A Meson cross file for the target, written into `dir`, when cross.
+    pub fun mesonCrossFile(dir: String): Result<String?, String> {
+        if clang == "" {
+            return Ok(null)
+        }
+        let flags = quotedList(targetFlags())
+        let link = quotedList(linkFlags())
+        let arch = archOf(triple)
+        let text =
+            "[binaries]\nc = ['$clang', $flags]\ncpp = ['$clang', $flags]\nar = '${ar()}'\nstrip = 'llvm-strip'\n\n[built-in options]\nc_link_args = [$link]\ncpp_link_args = [$link]\n\n[host_machine]\nsystem = '${systemName(triple).lower()}'\ncpu_family = '$arch'\ncpu = '$arch'\nendian = 'little'\n"
+        let path = joinPath(dir, "cross.ini")
+        match fs.writeText(path, text) {
+            Err(e) -> return Err("cannot write $path: ${e.message}")
+            else   -> {}
+        }
+        return Ok(path)
+    }
+
+    // What makes `pkg-config` describe the target's system libraries
+    // rather than the host's, when cross.
+    pub fun pkgConfigEnv(): Map<String, String> {
+        if not cross {
+            return [:]
+        }
+        let multiarch = clangTriple(triple)
+        let s = sysroot
+        if s != null {
+            let dirs = [
+                joinPath(s, "usr/lib/pkgconfig"),
+                joinPath(s, "usr/lib/$multiarch/pkgconfig"),
+                joinPath(s, "usr/share/pkgconfig"),
+                joinPath(s, "lib/pkgconfig"),
+            ]
+            return ["PKG_CONFIG_SYSROOT_DIR": s, "PKG_CONFIG_LIBDIR": dirs.join(if WINDOWS then ";" else ":"), "PKG_CONFIG_PATH": ""]
+        }
+        return ["PKG_CONFIG_LIBDIR": "/usr/lib/$multiarch/pkgconfig:/usr/$multiarch/lib/pkgconfig", "PKG_CONFIG_PATH": ""]
+    }
+
+    // The settings and configuration of Conan's host profile that build
+    // for the target, when cross.
+    pub fun conanHostArgs(): List<String> {
+        if clang == "" {
+            return []
+        }
+        let system = systemName(triple)
+        let osName = if system == "Darwin" then "Macos" else system
+        let arch = if triple.startsWith("aarch64") then "armv8" else "x86_64"
+        var version = "18"
+        let out = os.run(clang, ["--version"]).ok()
+        if out != null {
+            let at = out.stdout.__find("version ", 0)
+            if at >= 0 {
+                let rest = out.stdout.__slice(at + 8, out.stdout.byteCount)
+                version = rest.split(".")[0]
+            }
+        }
+        let flags = quotedList(targetFlags())
+        var args = [
+            "-s:h=os=$osName",
+            "-s:h=arch=$arch",
+            "-s:h=compiler=clang",
+            "-s:h=compiler.version=$version",
+            "-s:h=compiler.libcxx=libstdc++11",
+            "-c:h=tools.build:compiler_executables={'c': '$clang', 'cpp': '${clangxx()}'}",
+            "-c:h=tools.build:cflags=[$flags]",
+            "-c:h=tools.build:cxxflags=[$flags]",
+            "-c:h=tools.build:exelinkflags=[${quotedList(linkFlags())}]",
+            "-c:h=tools.build:sharedlinkflags=['-fuse-ld=lld']",
+        ]
+        let s = sysroot
+        if s != null {
+            args.add("-c:h=tools.build:sysroot=$s")
+        }
+        return args
+    }
+
+    // `--host` for a `configure` script, when cross.
+    pub fun configureHost(): String? = if cross then clangTriple(triple) else null
+}
+
+fun quotedList(items: List<String>): String {
+    var out: List<String> = []
+    for f in items {
+        out.add("'$f'")
+    }
+    return out.join(", ")
+}
+
+fun archOf(triple: String): String = triple.split("-")[0]
+
+// Where toolchain components are kept (`home`).
+fun toolchainHome(): String = joinPath(dovyHome(), "toolchains")
+
+// An LLVM tool: from the toolchain component, else on `PATH` (`tool`).
+internal fun llvmTool(name: String): String? {
+    let exe = if WINDOWS then "$name.exe" else name
+    let bundled = joinPath(joinPath(joinPath(toolchainHome(), "llvm"), "bin"), exe)
+    if isFile(bundled) {
+        return bundled
+    }
+    if name == "clang" {
+        let c = os.env("DOVY_CLANG")
+        if c != null {
+            return c
+        }
+    }
+    let path = os.env("PATH") ?? return null
+    for d in path.split(if WINDOWS then ";" else ":") {
+        let p = joinPath(d, exe)
+        if d != "" and isFile(p) {
+            return p
+        }
+    }
+    return null
+}
+
+fun missingTool(tool: String, target: String): String =
+    "building for $target needs LLVM's `$tool`; put LLVM 15 or later in ${joinPath(toolchainHome(), "llvm")} or on PATH (`apt install clang lld llvm`, `brew install llvm`, or the LLVM installer on Windows)"
+
+// The toolchain of `triple` (`for_target`): nothing for this machine's
+// own target, LLVM's tools and a sysroot for another.
+pub fun toolchainFor(triple: String): Result<Toolchain, String> {
+    let tc = Toolchain(triple)
+    if triple == os.target() {
+        return Ok(tc)
+    }
+    tc.cross = true
+    let name = targetNameOf(triple)
+    if triple.startsWith("wasm32") {
+        return Err("building for $name arrives with the WebAssembly targets (Phase 9 of the roadmap)")
+    }
+    tc.clang = llvmTool("clang") ?? return Err(missingTool("clang", name))
+    let linker = if triple.contains("windows-msvc") then "lld-link" else "ld.lld"
+    if llvmTool(linker) == null and llvmTool("lld") == null {
+        return Err(missingTool("lld", name))
+    }
+    tc.sysroot = sysrootOf(triple)?
+    return Ok(tc)
+}
+
+// The sysroot of `triple`: `DOVY_SYSROOT_<TARGET>`, the toolchain
+// component, or none when the system's own cross packages are there for
+// `clang` to find (`sysroot`).
+fun sysrootOf(triple: String): Result<String?, String> {
+    let name = targetNameOf(triple)
+    let variable = "DOVY_SYSROOT_${name.upper().replace("-", "_")}"
+    let given = os.env(variable)
+    if given != null {
+        return Ok(given)
+    }
+    let component = joinPath(joinPath(toolchainHome(), name), "sysroot")
+    if fs.isDirectory(component) {
+        return Ok(component)
+    }
+    let arch = archOf(triple)
+    var system = false
+    if triple.endsWith("linux-gnu") {
+        // The system's own sysroot is the host's.
+        system = fs.isDirectory("/usr/$arch-linux-gnu/lib") or os.target().startsWith(arch)
+    } else if triple.endsWith("linux-musl") {
+        // Debian's `musl-dev` puts musl beside glibc, in multiarch
+        // folders: a sysroot of two links makes it whole.
+        let lib = "/usr/lib/$arch-linux-musl"
+        let include = "/usr/include/$arch-linux-musl"
+        if isFile(joinPath(lib, "crt1.o")) and fs.isDirectory(include) {
+            let usr = joinPath(component, "usr")
+            match fs.createDir(usr, parents = true) {
+                Err(e) -> return Err("cannot create $usr: ${e.message}")
+                else   -> {}
+            }
+            linkDir(include, joinPath(usr, "include"))?
+            linkDir(lib, joinPath(usr, "lib"))?
+            return Ok(component)
+        }
+    } else if triple.endsWith("windows-gnu") {
+        system = fs.isDirectory("/usr/$arch-w64-mingw32/lib")
+    }
+    if system {
+        return Ok(null)
+    }
+    return Err("no sysroot for $name: put the target's C library and headers in $component, or point $variable at them${sysrootHint(triple)}")
+}
+
+fun linkDir(to: String, at: String): Result<Unit, String> {
+    if fs.exists(at) {
+        return Ok(())
+    }
+    let out = os.run("ln", ["-s", to, at])
+    match out {
+        Ok(o)  -> {
+            if o.success {
+                return Ok(())
+            }
+            return Err("cannot link $at to $to: ${o.stderr.trim()}")
+        }
+        Err(e) -> return Err("cannot link $at to $to: ${e.message}")
+    }
+}
+
+// Where a sysroot for `triple` can come from (`hint`).
+fun sysrootHint(triple: String): String {
+    let arch = archOf(triple)
+    var package = ""
+    if triple.endsWith("linux-gnu") {
+        package = "gcc-${arch.replace("_", "-")}-linux-gnu"
+    } else if triple.endsWith("linux-musl") {
+        if arch != "x86_64" {
+            return ""
+        }
+        package = "musl-tools"
+    } else if triple.endsWith("windows-gnu") {
+        package = "mingw-w64"
+    } else if triple.contains("apple") {
+        return "; Apple's SDK comes with Xcode, and its licence allows it only on Apple machines"
+    } else if triple.contains("windows-msvc") {
+        return "; the Windows SDK and the MSVC libraries come with Visual Studio Build Tools (copy their `lib` and `include` folders into the sysroot), or build for windows-x64-gnu"
+    } else {
+        return ""
+    }
+    return "; on Debian and Ubuntu, `apt install $package` provides one"
+}
+
+// The triple `clang` and GNU tools know the target by (`clang_triple`).
+pub fun clangTriple(triple: String): String {
+    let arch = archOf(triple)
+    if triple.endsWith("linux-gnu") {
+        return "$arch-linux-gnu"
+    }
+    if triple.endsWith("linux-musl") {
+        return "$arch-linux-musl"
+    }
+    if triple.endsWith("windows-gnu") {
+        return "$arch-w64-mingw32"
+    }
+    if triple.contains("apple") {
+        return if arch == "aarch64" then "arm64-apple-macos11" else "x86_64-apple-macos10.13"
+    }
+    return triple
+}
+
+// CMake's name of the target's operating system (`system_name`).
+fun systemName(triple: String): String {
+    if triple.contains("linux") {
+        return "Linux"
+    }
+    if triple.contains("windows") {
+        return "Windows"
+    }
+    if triple.contains("apple") {
+        return "Darwin"
+    }
+    return "Generic"
+}
