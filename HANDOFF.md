@@ -42,7 +42,7 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
   Dovy-DB, Dovy-Cache and Dovy-Stream share it.
 - **At most 6 lanes at once** (the token cost). Each lane is one session on
   its own branch, `claude/<topic>`.
-- **Priority:** Phase 3, the compiler written in Dovy, comes before
+- **Priority:** Phase 4, the compiler written in Dovy, comes before
   everything else. Dovy-Cache and Dovy-Stream
   (steps of Phase 5, the proofs of concept) wait for it.
 - Cartocrypt is a separate product and not part of this repository.
@@ -51,7 +51,7 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
 
 - `spec/roadmap.md`, "Implementation status": the source of truth. It has
   one row per step, with a percentage and what is left. Overall on
-  2026-12-15: about 47% (57.7 of 123.7 units). Phase 3 is at about 96%.
+  2026-12-15: about 47% (57.7 of 123.7 units). Phase 4 is at about 96%.
   Since 2026-12-15, Phase 5 "Proofs of concept" holds every proof of
   concept as a step (5.1 Dovy-DB, 5.2 Dovy-Cache, 5.3 Dovy-Stream,
   5.4 Dovy-AI, 5.5 Dovy-UI); the migration demo is Phase 6, Usable 0.x
@@ -65,7 +65,7 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
 
 ## Lanes on 2026-12-14 and what each has left
 
-Phase 3 is split by compiler stage. Each stage of `compiler/` (Dovy) is checked
+Phase 4 is split by compiler stage. Each stage of `compiler/` (Dovy) is checked
 against the Rust compiler by a selfhost test in `crates/dovy_cli/tests/selfhost*.rs`
 that compares their dumps.
 
@@ -303,7 +303,7 @@ that compares their dumps.
    Seen, not fixed (type checker): `import time.{Duration}` is an error in
    `dovy` ("package `std.time` has no `Duration`") but only an unused
    import warning in `dovyc`.
-   Phase 3 step 5 is at 100%. Ideas beyond it: `dovyc test --target`,
+   Phase 4 step 5 is at 100%. Ideas beyond it: `dovyc test --target`,
    `dovyc build` through the query session, `import c` for a Windows target
    from another system (`long` is read with the host's width).
 4. **CI and Windows** (this file's author). Done: CI is split. Pushes to lane

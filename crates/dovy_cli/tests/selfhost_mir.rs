@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The MIR of the compiler written in Dovy (`compiler/src/mir/`, roadmap
-//! Phase 3 step 3) is checked against this one. `dovy mir-text` writes a
+//! Phase 4 step 3) is checked against this one. `dovy mir-text` writes a
 //! lowered program as text with nothing left out; `dovyc mir` reads that
 //! text into its own MIR and writes it back, and the two must be the same
 //! byte for byte. Every pass ported to Dovy is then checked the same way:
