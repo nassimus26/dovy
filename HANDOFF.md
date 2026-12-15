@@ -520,7 +520,7 @@ that compares their dumps.
      `at List.get<Int> <prelude>:133` (dev and Linux show `at main`): the
      stack walk does not reach `main` from an inlined prelude frame there.
    - macos-x64 after the Cranelift change: in run 49547168598 its `Test`
-     step was still going after 3 h 20 min (macos-arm64: 1 h 54 min). Before
+     step was still going after 2 h 35 min (macos-arm64: 1 h 54 min). Before
      it, `selfhost_lower` ran over 34 min there (1m46s on macos-arm64), and
      conformance shard 0/6 took 39 min dev, 56 min release, 99 min mixed.
      If still slow, give macos-x64 its own conformance job or skip `mixed`.
