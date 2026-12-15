@@ -135,7 +135,7 @@ extend BodyCk {
             if pk == Kind.BIND_PAT and tree.token(pat, Kind.IS_KW) < 0 {
                 name = nameOf(pat)
             } else if pk != Kind.WILDCARD_PAT {
-                self.notYet(tree.starts[pat], "a pattern other than a name in a `select` arm")
+                self.notYetSaid(tree.starts[pat], tree.ends[pat], "a pattern other than a name in a `select` arm")
             }
             let c = expr(source, INFER)
             let cty = ty(c)

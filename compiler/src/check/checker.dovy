@@ -2777,7 +2777,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             let blk = tree.child(node, Kind.BLOCK)
             if blk < 0 {
-                self.notYet(tree.starts[node], "`comptime` without a block")
+                self.notYetSaid(tree.starts[node], tree.ends[node], "`comptime` without a block")
                 return errorAtNode(node)
             }
             let outer = scopes.barrier
@@ -2785,7 +2785,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let e = block(blk, expect)
             scopes.barrier = outer
             if types.hasParams(ty(e)) {
-                self.notYet(tree.starts[node], "a `comptime` block whose value has a type parameter")
+                self.notYetSaid(tree.starts[node], tree.ends[node], "a `comptime` block whose value has a type parameter")
                 return errorAtNode(node)
             }
             body.comptime.add(e)
@@ -2794,7 +2794,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if k == Kind.BREAK_EXPR or k == Kind.CONTINUE_EXPR {
             let isBreak = k == Kind.BREAK_EXPR
             if self.jumpOutOfUnrolled() {
-                self.notYet(tree.starts[node], "`break` or `continue` in `comptime for`")
+                self.notYetSaid(tree.starts[node], tree.ends[node], "`break` or `continue` in `comptime for`")
                 return errorAtNode(node)
             }
             let labelAt = tree.child(node, Kind.NAME_REF)
@@ -2817,7 +2817,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if k == Kind.SELECT_EXPR {
             return self.selectExpr(node, expect)
         }
-        self.notYet(tree.starts[node], describeExpr(k))
+        self.notYetSaid(tree.starts[node], tree.ends[node], describeExpr(k))
         return errorAtNode(node)
     }
 
@@ -3386,7 +3386,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let found = ck.cx.lookup(file, name) ?? return null
         let why = ck.cx.privateWhy(file, name)
         if why != "" {
-            error(at, why)
+            error(at, why, at + name.byteCount, "mark it `internal` to use it in the whole package, or `pub` to export it")
         }
         return found
     }
@@ -4839,7 +4839,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return methodOf(recv, name, start, args, start, end, expect)
         }
         if t.kind != TypeKind.Error {
-            error(start, "${articled(show(t))} cannot be ${if name == "get" then "read by index" else "changed by index"}")
+            error(start, "${articled(show(t))} cannot be ${if name == "get" then "read by index" else "changed by index"}", end)
         }
         return errorExpr(start, end)
     }
