@@ -7,13 +7,14 @@
 # modules named. A module depends only on `core` and the modules it
 # declares.
 [workspace]
-members = ["packages/*", "db-drivers/*", "db/*", "ui/*", "ai/*"]
+members = ["packages/*", "db-drivers/*", "db/*", "stream/broker", "stream/server", "ui/*", "ai/*"]
 
 [workspace.groups]
 db-drivers = ["db-drivers/*"]
 kafka = ["packages/kafka*"]
 keystores = ["packages/keystore-*"]
 db = ["db/*"]
+stream = ["stream/broker", "stream/server"]
 ui = ["ui/*"]
 ai = ["ai/*"]
 default = ["keystores"]
