@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Retention and tiered storage · Dovy-Stream documentation</title>
+<meta name="description" content="A log grows forever unless something removes old records. Dovy-Stream removes them by age or size, or keeps only the latest record per key, and moves old segments to object storage so that keeping data long costs little.">
+<link rel="canonical" href="https://dovy.cc/dovy-stream/retention-and-tiered-storage.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-stream/retention-and-tiered-storage.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Stream documentation, Retention and tiered storage">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Retention and tiered storage · Dovy-Stream documentation">
+<meta property="og:description" content="A log grows forever unless something removes old records. Dovy-Stream removes them by age or size, or keeps only the latest record per key, and moves old segments to object storage so that keeping data long costs little.">
+<meta property="og:url" content="https://dovy.cc/dovy-stream/retention-and-tiered-storage.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Retention and tiered storage",
+  "description": "A log grows forever unless something removes old records. Dovy-Stream removes them by age or size, or keeps only the latest record per key, and moves old segments to object storage so that keeping data long costs little.",
+  "url": "https://dovy.cc/dovy-stream/retention-and-tiered-storage.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-Stream", "url": "https://dovy.cc/dovy-stream/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Stream documentation", "item": "https://dovy.cc/dovy-stream/index.html"}, {"@type": "ListItem", "position": 3, "name": "Retention and tiered storage", "item": "https://dovy.cc/dovy-stream/retention-and-tiered-storage.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-Stream documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-Stream</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="topics-and-partitions.html">Topics and partitions</a></li>
+<li><a href="consumer-groups.html">Consumer groups</a></li>
+<li><a href="delivery-guarantees.html">Delivery guarantees</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="retention-and-tiered-storage.html" aria-current="page">Retention and tiered storage</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="compatibility.html">Compatibility</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Stream documentation</a></p>
+<h1>Retention and tiered storage</h1>
+<p class="hero-lead">A log grows forever unless something removes old records. Dovy-Stream removes them by age or size, or keeps only the latest record per key, and moves old segments to object storage so that keeping data long costs little.</p>
+</header>
+<div class="note"><strong>Planned.</strong> These are features of the broker, which is not built yet. They follow Kafka's topic configuration, so the same settings apply.</div>
+<h2 id="retention-by-time-and-size">Retention by time and size</h2>
+<div class="table"><table>
+<tr><th>Setting</th><th>Effect</th></tr>
+<tr><td><code>retention.ms</code></td><td>Segments whose newest record is older than this are deleted (7 days by default; <code>-1</code> keeps them forever)</td></tr>
+<tr><td><code>retention.bytes</code></td><td>Old segments are deleted while a partition is larger than this</td></tr>
+<tr><td><code>segment.ms</code>, <code>segment.bytes</code></td><td>When the active segment is closed and a new one started; only closed segments are deleted or moved</td></tr>
+</table></div>
+<p>Deletion is by whole segment, so it costs nothing per record.</p>
+<h2 id="log-compaction">Log compaction</h2>
+<p>With <code>cleanup.policy=compact</code>, a partition keeps at least the latest record of each key, and a record with a null value (a tombstone) deletes its key after <code>delete.retention.ms</code>. Compaction suits changelogs and state: a consumer that reads a compacted topic from the start gets the latest value of every key. <code>compact,delete</code> combines both policies.</p>
+<h2 id="tiered-storage">Tiered storage</h2>
+<p>Closed segments are copied to object storage (S3 and the stores that speak its protocol, through the standard library's <code>objectstore</code>), and deleted from local disk once copied and older than <code>local.retention.ms</code>. The partition's log still reaches back to <code>retention.ms</code>:</p>
+<ul>
+<li>A consumer reading recent records reads from local disk, as before.</li>
+<li>A consumer reading old records is served from object storage, with segments fetched in ranges and cached, without the producer path noticing.</li>
+<li>A new replica, after a node joins, catches up from object storage instead of copying the whole log from its leader, so rebalancing moves far less data.</li>
+</ul>
+<p>Tiered segments carry checksums, are written once and never modified, and are removed when retention passes. The settings follow Kafka's tiered storage (KIP-405): <code>remote.storage.enable</code>, <code>local.retention.ms</code>, <code>local.retention.bytes</code>.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="clusters.html"><small>Previous</small>Clusters</a><a class="next" href="operations.html"><small>Next</small>Operations</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#retention-by-time-and-size">Retention by time and size</a></li>
+<li><a href="#log-compaction">Log compaction</a></li>
+<li><a href="#tiered-storage">Tiered storage</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

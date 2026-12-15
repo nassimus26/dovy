@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Replication and distribution · Dovy-DB documentation</title>
+<meta name="description" content="How a commit is replicated: the transaction runs on the leader's copy as on one node; at commit the leader validates it (Transaction.prepare), proposes its writes to the group, and once a majority holds them every replica applies them in log order (Database.applyWrites). Commits pass one at a tim…">
+<link rel="canonical" href="https://dovy.cc/dovy-db/replication.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/replication.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-DB documentation, Replication and distribution">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Replication and distribution · Dovy-DB documentation">
+<meta property="og:description" content="How a commit is replicated: the transaction runs on the leader's copy as on one node; at commit the leader validates it (Transaction.prepare), proposes its writes to the group, and once a majority holds them every replica applies them in log order (Database.applyWrites). Commits pass one at a tim…">
+<meta property="og:url" content="https://dovy.cc/dovy-db/replication.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Replication and distribution",
+  "description": "How a commit is replicated: the transaction runs on the leader's copy as on one node; at commit the leader validates it (Transaction.prepare), proposes its writes to the group, and once a majority holds them every replica applies them in log order (Database.applyWrites). Commits pass one at a tim…",
+  "url": "https://dovy.cc/dovy-db/replication.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-DB", "url": "https://dovy.cc/dovy-db/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-DB documentation", "item": "https://dovy.cc/dovy-db/index.html"}, {"@type": "ListItem", "position": 3, "name": "Replication and distribution", "item": "https://dovy.cc/dovy-db/replication.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-DB documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-DB</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+<li><a href="building.html">Building</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-models.html">Data models</a></li>
+<li><a href="transactions.html">Transactions</a></li>
+<li><a href="storage-format.html">Storage format</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="reactive.html">Reactive API</a></li>
+<li><a href="backup-and-restore.html">Backup and restore</a></li>
+<li><a href="security.html">Security: encryption at rest</a></li>
+<li><a href="replication.html" aria-current="page">Replication and distribution</a></li>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="sql-reference.html">SQL reference</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-DB documentation</a></p>
+<h1>Replication and distribution</h1>
+<p class="hero-lead">How a commit is replicated: the transaction runs on the leader's copy as on one node; at commit the leader validates it (<code>Transaction.prepare</code>), proposes its writes to the group, and once a majority holds them every replica applies them in log order (<code>Database.applyWrites</code>). Commits pass one at a time through the leader's commit gate, so each is validated against every commit agreed before it, and a new leader first commits an empty entry of its term so it never validates against a state it has not caught up to.</p>
+</header>
+<div class="note">Status: specified on 2026-12-10. The full-copy case runs: <code>db/replica</code> (<code>ReplicatedDatabase</code>) keeps the whole database on 3 or 5 nodes as one Raft group over the cluster runtime, and is tested with three nodes in one process (writes reach every replica, replicas refuse writes with 25006 and name the leader, concurrent transfers keep their total on every replica, and no acknowledged commit is lost when the leader's node goes). Raft logs are kept on disk under the database's <code>raft/</code> folder, and a replica that restarts at the same address keeps its copy, skips the entries it applied (each replica stores its applied index in the same commit as the entry's writes) and catches up. Read replicas run as Raft learners (<code>RaftPeer(id, node, learner = true)</code>): they apply every commit, never vote, lead or take a write (25006), and serve read-your-writes by waiting for the commit token the leader returned (<code>waitFor(token)</code>); <code>behind()</code> tells how many agreed entries they have not applied. The replication factor changes online from the leader: <code>addReplica(RaftPeer(id, node))</code> (the new node starts with <code>join = true</code> and catches up from the log), <code>removeReplica(id)</code>, and <code>promote(id)</code> for a read replica; the members' nodes are agreed like a commit first, then the membership changes by joint consensus. Still to come: seeding a new replica from table files once Raft logs are compacted, a factor per table (it needs ranges), ranges and balancing (D2). See the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>.</div>
+<p>Dovy-DB has <strong>one</strong> replication design, not a menu of topologies: the key space is split into ranges, each range is copied on as many nodes as its replication factor (3 by default, set per database and per table) and kept identical by its own Raft group, and ranges balance themselves across the nodes. Everything else is a consequence of the numbers.</p>
+<h2 id="one-design-every-size">One design, every size</h2>
+<div class="table"><table>
+<tr><th>Cluster</th><th>What it is</th><th>Like</th></tr>
+<tr><td>1 node</td><td>An ordinary database; nothing is replicated</td><td>SQLite, a single PostgreSQL</td></tr>
+<tr><td><code>nodes == factor</code> (3 or 5)</td><td>Every node holds a full copy of the whole database, kept in sync by consensus, with automatic failover</td><td>A PostgreSQL or MySQL primary with synchronous replicas and automatic failover</td></tr>
+<tr><td><code>nodes &gt; factor</code></td><td>Each node holds about <code>factor / nodes</code> of the data; ranges split by size and load and move to keep nodes even; a node that joins receives ranges, a node that leaves or dies has its ranges copied elsewhere</td><td>Cassandra's balancing, but with serializable transactions</td></tr>
+</table></div>
+<p>So "full copy" and "Cassandra-style" are not two modes to choose between: a three-node cluster with factor 3 is the full-copy case, and adding a fourth node turns it into the balanced case without any migration or configuration. Nobody declares shard keys or shard counts.</p>
+<p>Each commit is acknowledged once a majority of its ranges' replicas has it on disk, so it survives the loss of any minority of nodes. Each range's leader serves current reads under its lease; transactions are serializable across ranges and nodes. Placement rules (<code>zones = 3</code>, <code>region = eu</code>) spread replicas over failure domains. A table written in key order (timestamps, sequences) can hash-prefix its keys so its writes spread over ranges instead of landing on one.</p>
+<h2 id="the-replication-factor">The replication factor</h2>
+<p>As in Cassandra, the replication factor says how many copies of the data exist, and it is set at two levels:</p>
+<ul>
+<li><strong>Per database</strong>: <code>create database shop with (replication = 3)</code>, or <code>Options(replication = 3)</code> when embedding a cluster member. Every table, collection and index inherits it.</li>
+<li><strong>Per table or collection</strong>: <code>create table audit (...) with (replication = 5)</code>; <code>alter table audit set replication = 5</code> changes it <strong>online</strong>. Raising it adds replicas to the object's ranges (seeded from table files, then caught up from the log) before they count as voters; lowering it removes replicas once the others hold every commit. Reads and writes go on throughout.</li>
+</ul>
+<p>An odd factor is advised, since a group of <code>f</code> voters survives <code>(f - 1) / 2</code> lost nodes and a fourth voter adds no tolerance over three. A factor larger than the number of nodes is refused, and the placement rules (zones, regions) say where the copies go. Read replicas are counted apart, per database or per table (<code>with (read_replicas = 2, region = us)</code>), since they never vote.</p>
+<h2 id="why-this-design">Why this design</h2>
+<ul>
+<li><strong>One mechanism.</strong> A primary with streaming replicas, a consensus group and a sharded cluster are usually three protocols with three failover stories. Here they are one, tested once, and growing from one to the next is a number change.</li>
+<li><strong>No lost commits on failover.</strong> Asynchronous replicas lose the commits they had not received when the primary dies. Majority acknowledgement does not, and it costs one round trip to the nearest majority, which group commit amortises.</li>
+<li><strong>Balance without eventual consistency.</strong> Cassandra balances data automatically but gives up transactions; ordered ranges replicated by Raft balance the same way, keep range scans on few nodes, and keep serializable transactions.</li>
+</ul>
+<h2 id="read-replicas">Read replicas</h2>
+<p>The one addition: a <strong>read replica</strong> is a non-voting member (a Raft learner) of every range, or of the ranges of chosen tables. It receives the same log, never counts toward acknowledgement (so a slow or distant replica never slows commits), and serves read-only transactions. It is how reads scale out and how another region gets a nearby copy.</p>
+<ul>
+<li><strong>Read your own writes:</strong> every commit returns a commit token; a read with <code>at_least(token)</code> waits until the replica has applied it.</li>
+<li><strong>Bounded staleness:</strong> <code>max_staleness(5s)</code> answers from the replica only if it is at most that far behind, otherwise from the leader.</li>
+<li><strong>Lag</strong> is exposed as metrics and in <code>dovy db status</code>, with an alert past a threshold.</li>
+<li>A read replica can be <strong>promoted</strong> to a voting member, for example to move a region's majority.</li>
+</ul>
+<h2 id="change-feed">Change feed</h2>
+<p><code>changes(since = token)</code> streams every committed change, with its commit token, in commit order, for caches, search indexes and event pipelines. It reads the same log the replicas do.</p>
+<p>Done on one node and on each replica: <code>Database.changes(since = token, capacity = 1024)</code> gives a <code>ChangeFeed</code> whose <code>next()</code> returns each commit (<code>ChangeEvent</code>: commit token, wall-clock time, writes with values as written, decrypted) once, in commit order: first what the log still holds after the token, then each new commit. A reader that falls a channel's worth behind is dropped by the engine and starts again from the log after its last token, so a slow consumer never slows commits and never misses or repeats one. A token older than the log (segments are dropped after a flush unless an archive keeps them) fails with SQLSTATE 55000: start again from a backup. Tokens are per replica for now; one token for the whole group comes with ranges.</p>
+<h2 id="later-if-needed">Later, if needed</h2>
+<p>Delayed replicas (a copy kept an hour behind to undo mistakes; point-in-time restore from backups covers this today), logical replication of chosen tables into another database (the change feed is its building block), and cascading replicas. They fall out of the same log and are left for when someone needs them.</p>
+<h2 id="what-is-guaranteed-and-tested">What is guaranteed and tested</h2>
+<ul>
+<li>An acknowledged commit survives the loss of any minority of each range's voters.</li>
+<li>No replica, voting or not, shows a state the database did not have: whole commits, in commit order.</li>
+<li>Reads through range leaders are linearizable: a leader answers only under its lease, or after a round a majority acknowledged, and only once it has applied every commit made before the read. An old leader cut off from the others stops answering when its lease ends.</li>
+<li>Encrypted databases (<a href="security.html">security.md</a>) stay encrypted on every copy: log records travel sealed, and each node unwraps its data keys with its own master key.</li>
+<li>Simulation tests (crashes, partitions, disk faults, clock drift, replayable from a seed) check these; a failover test kills leaders under load; a balancing test grows a cluster from 3 to 6 nodes and back under load and checks that no commit is lost and data stays even.</li>
+</ul>
+<h2 id="first-cluster-benchmarks">First cluster benchmarks</h2>
+<p><code>dovy run --release db/bench -- cluster 2</code> runs three nodes in one process over loopback, every range on all three, against one node of the same engine with the same durability (Linux x64 cloud container, 2026-12-11):</p>
+<div class="table"><table>
+<tr><th>Workload</th><th>Size</th><th>Cluster of 3</th><th>One node</th><th>Ratio</th></tr>
+<tr><td>Commits in one range, from its leader (commits/s)</td><td>1000</td><td>631</td><td>5914</td><td>0.10x</td></tr>
+<tr><td>Commits across two ranges, two-phase (commits/s)</td><td>1000</td><td>123</td><td></td></tr>
+<tr><td>Commits from 16 fibers (commits/s)</td><td>1000</td><td>918</td><td>9507</td><td>0.09x</td></tr>
+<tr><td>Point reads from a node that does not lead (reads/s)</td><td>4000</td><td>9007</td><td>206527</td><td>0.04x</td></tr>
+<tr><td>SQL group-by sum, folded on the leaders (queries/s)</td><td>40000</td><td>10</td><td>18</td><td>0.55x</td></tr>
+</table></div>
+<p>A commit waits for the leader's and one follower's log syncs and two loopback round trips, so one writer is bound by latency; batching waiting proposals in the Raft service doubled the 16-fiber rate, and applies no longer sync on their own. Since then a leader sends its appends before syncing its own log (the followers write while it does), and each node applies the entries that arrive together in one local commit, which tripled the 16-fiber rate in development builds. What is left: pipelining appends instead of one round per ready batch, reads served by followers under the leader's lease, and parallel folding inside each leader.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="security.html"><small>Previous</small>Security: encryption at rest</a><a class="next" href="clusters.html"><small>Next</small>Clusters</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#one-design-every-size">One design, every size</a></li>
+<li><a href="#the-replication-factor">The replication factor</a></li>
+<li><a href="#why-this-design">Why this design</a></li>
+<li><a href="#read-replicas">Read replicas</a></li>
+<li><a href="#change-feed">Change feed</a></li>
+<li><a href="#later-if-needed">Later, if needed</a></li>
+<li><a href="#what-is-guaranteed-and-tested">What is guaranteed and tested</a></li>
+<li><a href="#first-cluster-benchmarks">First cluster benchmarks</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

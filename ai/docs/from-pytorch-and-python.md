@@ -1,0 +1,80 @@
+# From PyTorch and Python
+
+Most models and most data work start in Python. Dovy-AI meets them in three ways: it reads PyTorch's checkpoints and keeps its names, it maps PyTorch's API to its own so code translates line by line, and it binds the Python data-science libraries with types.
+
+## PyTorch checkpoints
+
+Weights saved by PyTorch load into a Dovy model with `ml.loadTorch(model, "model.safetensors")`, which maps PyTorch's parameter names to the layers'. Names that do not line up one to one are mapped too: `nn.MultiheadAttention` packs query, key and value into one `in_proj_weight`, which `loadTorch` splits:
+
+```kotlin dovy
+import tensor.{Tensor, randn}
+import ml.{MultiHeadAttention, saveTensors, loadTorch, fromTorch}
+import fs
+
+fun main() {
+    let packed = randn<f32>([12, 4], seed = 1)
+    let bias = randn<f32>([12], seed = 2)
+    let out = randn<f32>([4, 4], seed = 3)
+    let outBias = randn<f32>([4], seed = 4)
+    let tensors: List<(String, Tensor<f32>)> = [
+        ("in_proj_weight", packed),
+        ("in_proj_bias", bias),
+        ("out_proj.weight", out),
+        ("out_proj.bias", outBias),
+    ]
+    let path = "torch_names_test.safetensors"
+    saveTensors(tensors, path).ok() ?? fail("save")
+    let attention = MultiHeadAttention(4, 2, seed = 9)
+    match loadTorch(attention, path) {
+        Ok(_) -> print("loaded")
+        Err(e) -> print(e.message)
+    }
+    print(attention.key.weight.value.toList() == packed.slice(0, 4, 8).contiguous().toList())
+    print(attention.value.bias.value.toList() == bias.slice(0, 8, 12).contiguous().toList())
+    print(attention.output.weight.value.toList() == out.toList())
+    let names = fromTorch(["layers.0.self_attn.in_proj_bias": bias]).keys.sorted()
+    print(names)
+    _ = fs.remove(path)
+}
+```
+
+```text
+loaded
+true
+true
+true
+[layers.0.self_attn.key.bias, layers.0.self_attn.query.bias, layers.0.self_attn.value.bias]
+```
+
+## The PyTorch-to-Dovy mapping
+
+| PyTorch | Dovy |
+|---|---|
+| `torch.tensor`, `zeros`, `ones`, `arange`, `eye`, `randn`, `rand` | `tensor.tensor`, `zeros`, `ones`, `arange`, `eye`, `randn`, `uniform` (seeded) |
+| `x @ y`, `x.T`, `x.transpose(a, b)`, `x.reshape`, `x.view`, `x[i]`, `x[idx]` | `x @ y`, `x.t`, `x.transposed(a, b)`, `x.reshaped`, `x.reshaped`, `x.row(i)`, `x.rows(idx)` |
+| `x.sum(dim, keepdim)`, `mean`, `max`, `argmax`, `softmax` | `x.sum(axis, keep)`, `mean`, `max`, `argmax`, `softmax` |
+| `numpy.load`, `numpy.save`, `np.memmap` rows | `loadNpy`, `saveNpy`, `openNpy(path).rows` |
+| `nn.Linear`, `Embedding`, `LayerNorm`, `Dropout`, `Conv2d`, `BatchNorm2d`, `MaxPool2d`, `AvgPool2d`, `AdaptiveAvgPool2d(1)`, `Flatten`, `MultiheadAttention`, `ReLU`, `Tanh`, `GELU(approximate="tanh")`, `Sigmoid`, `Sequential` | `ml.Linear`, `Embedding`, `LayerNorm`, `Dropout`, `Conv2d`, `BatchNorm2d`, `MaxPool2d`, `AvgPool2d`, `GlobalAvgPool`, `Flatten`, `MultiHeadAttention`, `ReLU`, `Tanh`, `GELU`, `Sigmoid`, `Sequential` |
+| `F.mse_loss`, `F.cross_entropy`, `F.binary_cross_entropy_with_logits` | `ml.mse`, `crossEntropy`, `binaryCrossEntropy` |
+| `optim.SGD(momentum)`, `Adam`, `AdamW`, `clip_grad_norm_`, `CosineAnnealingLR` with warm-up | `ml.SGD`, `Adam`, `Adam(weightDecay = ...)`, `clipGradients`, `cosineRate` |
+| `loss.backward()`, `opt.step()`, `opt.zero_grad()` | `model.backward(loss.grad)`, `opt.step()` (which clears the gradients) |
+| `model.train()`, `model.eval()`, `state_dict` | `model.train(true)`, `model.train(false)`, `save` and `load` |
+| `DataLoader(shuffle=True)`, `GradScaler`, `torch.autocast(dtype=torch.bfloat16)` | `Batches.each(prefetch)` or `FileBatches`, `LossScaler`, `model.autocast(Precision.Bf16)` |
+
+## Migrating Python code
+
+`dovy migrate --from python` translates a Python program into Dovy, unit by unit in dependency order, with a language model of your choice. Each unit is checked by compiling it, by tests recorded from the original's running calls (`dovy migrate profile --from python --tests`), and by the original's own output; a unit that fails is translated again with its failure. `compat.py` gives Python's exact semantics where they differ from Dovy's (truthiness, floor division and modulo, rounding, slices, float printing, `super()`), checked against CPython. See [Dovy for Python developers](../../docs/05-dovy-for-python-developers.md).
+
+## Python libraries, typed
+
+When a library exists only in Python, Dovy calls it with a pinned interpreter, and the most used ones are bound with types so the compiler checks each call: NumPy (`python.numpy`, with Dovy tensors lent without a copy), pandas, Polars, matplotlib, SciPy, ONNX and ONNX Runtime, OpenCV, and in part XGBoost, LightGBM, Hugging Face and a Jupyter kernel. See [Data science libraries](../../docs/23-data-science-libraries.md).
+
+## Planned
+
+> **Planned.** A native `learn` package for scikit-learn users (scalers, encoders, linear, ridge and logistic regression, k-means, trees and random forests, metrics, cross-validation, `Pipeline`), each model checked against scikit-learn's results, and a typed `python.sklearn` binding.
+
+The complete program on this page is also in the [AI and numerical computing guide](../../docs/13-ai-and-numbers.md), where the compiler's test suite runs it and checks its output.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the rest of Dovy-AI's documentation.

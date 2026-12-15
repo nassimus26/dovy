@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reactive API · Dovy-DB documentation</title>
+<meta name="description" content="Dovy-DB pushes what changes to the programs that read it. A program does not poll a table to find new rows: it asks for the changes, or for a query to be kept up to date, and gets each commit's effect as it commits. Caches, user interfaces, search indexes, notifications and event pipelines are bu…">
+<link rel="canonical" href="https://dovy.cc/dovy-db/reactive.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/reactive.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-DB documentation, Reactive API">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Reactive API · Dovy-DB documentation">
+<meta property="og:description" content="Dovy-DB pushes what changes to the programs that read it. A program does not poll a table to find new rows: it asks for the changes, or for a query to be kept up to date, and gets each commit's effect as it commits. Caches, user interfaces, search indexes, notifications and event pipelines are bu…">
+<meta property="og:url" content="https://dovy.cc/dovy-db/reactive.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Reactive API",
+  "description": "Dovy-DB pushes what changes to the programs that read it. A program does not poll a table to find new rows: it asks for the changes, or for a query to be kept up to date, and gets each commit's effect as it commits. Caches, user interfaces, search indexes, notifications and event pipelines are bu…",
+  "url": "https://dovy.cc/dovy-db/reactive.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-DB", "url": "https://dovy.cc/dovy-db/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-DB documentation", "item": "https://dovy.cc/dovy-db/index.html"}, {"@type": "ListItem", "position": 3, "name": "Reactive API", "item": "https://dovy.cc/dovy-db/reactive.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-DB documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-DB</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+<li><a href="building.html">Building</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-models.html">Data models</a></li>
+<li><a href="transactions.html">Transactions</a></li>
+<li><a href="storage-format.html">Storage format</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="reactive.html" aria-current="page">Reactive API</a></li>
+<li><a href="backup-and-restore.html">Backup and restore</a></li>
+<li><a href="security.html">Security: encryption at rest</a></li>
+<li><a href="replication.html">Replication and distribution</a></li>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="sql-reference.html">SQL reference</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-DB documentation</a></p>
+<h1>Reactive API</h1>
+<p class="hero-lead">Dovy-DB pushes what changes to the programs that read it. A program does not poll a table to find new rows: it asks for the changes, or for a query to be kept up to date, and gets each commit's effect as it commits. Caches, user interfaces, search indexes, notifications and event pipelines are built on this.</p>
+</header>
+<p>Everything here is read by pulling. Each kind of watch has a <code>next()</code> that waits for the next event, and an <code>events()</code> that gives the same events as a <code>Seq</code> (chapter 28 of the specification), so they combine with <code>map</code>, <code>filter</code>, <code>batch</code>, <code>debounce</code>, <code>throttle</code> and the other stages of a sequence. A reader that does not ask is not sent anything, so a slow reader never slows the database's commits. One that falls behind is caught up from the log, so it never misses or repeats a commit.</p>
+<h2 id="levels">Levels</h2>
+<div class="table"><table>
+<tr><th>Level</th><th>Call</th><th>Gives</th></tr>
+<tr><td>Commits</td><td><code>db.changes(since)</code></td><td>every commit: its token, wall time and writes (<a href="replication.html">replication</a>)</td></tr>
+<tr><td>Keys</td><td><code>db.watchKeys(low, high, since)</code></td><td>the commits that write keys in <code>[low, high)</code>, with only those writes</td></tr>
+<tr><td>Rows</td><td><code>table.watch(db, since)</code></td><td><code>RowChange(commit, id, row)</code> for each row a commit inserts, updates or deletes (<code>row</code> is null for a delete), with sealed columns opened</td></tr>
+<tr><td>Live query</td><td><code>table.live(db, select, ranges)</code></td><td>the query's result now, then each change of it</td></tr>
+<tr><td>Live SQL</td><td><code>session.live("select ... where ...")</code></td><td>a live query from SQL, with its column names</td></tr>
+<tr><td>Live aggregate</td><td><code>table.liveAggregate(db, query, ranges)</code></td><td>the groups of <code>count</code>, <code>sum</code>, <code>min</code> and <code>max</code> over a live query's rows, again at each change, with the commit token</td></tr>
+<tr><td>Live SQL aggregate</td><td><code>session.liveAggregate("select state, count(*), sum(n) from t where ... group by state")</code></td><td>the result's rows again at each change of the rows it folds, with the commit token: group columns and <code>count</code>, <code>sum</code>, <code>avg</code>, <code>min</code> and <code>max</code> of columns</td></tr>
+<tr><td>Live documents</td><td><code>collection.live(db, filter)</code></td><td><code>DocEvent.Snapshot</code>, then <code>Added</code>, <code>Changed</code> and <code>Removed</code> documents matching a document filter, sealed fields opened</td></tr>
+<tr><td>Live places</td><td><code>index.live(db, region)</code></td><td><code>GeoEvent.Snapshot</code> of the places in a <code>GeoRegion</code> (a circle, a box or a polygon), then each place that <code>Entered</code> it, <code>Moved</code> inside it or <code>Left</code> it, in plain and encrypted geo indexes</td></tr>
+<tr><td>Live window</td><td><code>store.live(db, series, from, to)</code></td><td><code>SeriesEvent.Snapshot</code> of a series' points in <code>from..&lt;to</code>, then each point <code>Added</code>, <code>Changed</code> (a late point replacing one) or <code>Removed</code> (retention); sealing the head into chunks gives nothing</td></tr>
+<tr><td>Graph watch</td><td><code>graph.watch(db, since)</code></td><td><code>GraphChange</code>: each node and edge a commit sets or removes, a removed edge with its ends and type</td></tr>
+<tr><td>Vector watch</td><td><code>index.watch(db, since)</code></td><td><code>VectorChange</code>: each vector a commit adds, replaces (<code>Set</code>, with its values and payload) or removes</td></tr>
+</table></div>
+<p>A watch starts now unless it is given a commit token (<code>since</code>). It gives the commits after that token, starting with those the log still holds, so a reader that stops can go on later from the last token it handled (<code>watch.token</code>). A token older than the log fails with SQLSTATE 55000, as for the change feed.</p>
+<h2 id="listen-and-notify">LISTEN and NOTIFY</h2>
+<p>Over the PostgreSQL wire protocol, <code>LISTEN channel</code>, <code>UNLISTEN channel</code> (or <code>*</code>) and <code>NOTIFY channel, 'payload'</code> work as in PostgreSQL in the simple query protocol: a notification sent inside a transaction block is sent when it commits and dropped when it rolls back, and a listening connection receives it (a <code>NotificationResponse</code>) between transactions, before its next ready message. Channel names are lowercased unless quoted.</p>
+<h2 id="subscribe-over-the-wire">SUBSCRIBE over the wire</h2>
+<p>A client of the PostgreSQL wire protocol follows a live query with <code>SUBSCRIBE</code>, in the simple query protocol and outside a transaction block:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">SUBSCRIBE (select id, state from jobs where state = 'ready');
+SUBSCRIBE TO jobs UP TO 120;
+COPY (SUBSCRIBE (select id, state from jobs where state = 'ready')) TO STDOUT;</code></pre></div>
+<p>The answer is a <code>COPY</code> out in the text format, one line per row: the commit token, <code>1</code> for a row that comes in or <code>-1</code> for one that goes, then the row's columns. The snapshot's rows come first at its token; then each commit's changes, a changed row as its old values out and its new values in, so summing the lines up to a token gives the result at that token. It takes the queries <code>session.live</code> takes (one table, a filter the scan decides exactly) and runs until the client goes away, an error, or with <code>UP TO n</code> the first change at token <code>n</code> or later; the snapshot is always sent. <code>psql</code> shows it with <code>COPY (SUBSCRIBE ...) TO STDOUT</code>. A subscriber that leaves is noticed at the next line the server writes to it.</p>
+<h2 id="live-queries">Live queries</h2>
+<p>A live query's first event is <code>LiveEvent.Snapshot(rows, token)</code>: the rows that match at one snapshot, and that snapshot's commit token. After it, each commit that touches the table gives, for each row it touches:</p>
+<ul>
+<li><code>Added(row, token)</code>: the row now matches and did not before.</li>
+<li><code>Changed(row, token)</code>: the row matched and still does, with new values.</li>
+<li><code>Removed(id, token)</code>: the row matched and is deleted or no longer matches.</li>
+</ul>
+<p>A commit that touches rows outside the result gives nothing. Applying the events in order to the snapshot gives exactly the result the query gives at each commit token. A commit's events come together, in key order, so a reader that wants whole commits groups them by token.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let jobs = session.live("select id, state from jobs where state = 'ready' and prio &gt;= 5")?
+for e in jobs.events() {
+    match e {
+        LiveEvent.Snapshot(rows, _) -&gt; show(rows)
+        LiveEvent.Added(row, _) -&gt; add(row)
+        LiveEvent.Changed(row, _) -&gt; replace(row)
+        LiveEvent.Removed(id, _) -&gt; remove(id)
+    }
+}</code></pre></div>
+<p>A live SQL query reads one table and filters by a conjunction of <code>column = value</code>, <code>&lt;=</code>, <code>&gt;=</code>, <code>between</code> and <code>in</code>, the filters the engine decides exactly while it scans. It has no joins, grouping, ordering, limits or locking clauses. Others are refused with SQLSTATE 0A000.</p>
+<h2 id="the-other-models">The other models</h2>
+<p>Places, time series, graphs and vectors are followed the same way, through the change feed, read by pulling and resumed from a token. A live region is a geofence: its snapshot is the places inside, then each place that comes in, moves inside or leaves, whether it was put, moved or removed.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let near = places.live(db, GeoRegion.Circle(GeoPoint(48.8566, 2.3522), 2000.0))?
+for e in near.events() {
+    match e {
+        GeoEvent.Snapshot(hits, _) -&gt; show(hits)
+        GeoEvent.Entered(h, _) -&gt; alert("${h.id} is ${h.distance} m away")
+        GeoEvent.Moved(h, _) -&gt; update(h)
+        GeoEvent.Left(id, _) -&gt; remove(id)
+    }
+}</code></pre></div>
+<p>A live window of a time series keeps the points of <code>from..&lt;to</code> as the series stores them, head and chunks, so a commit that seals the head gives no event, a late point that replaces a sealed one gives <code>Changed</code>, and retention gives <code>Removed</code>. Graph and vector watches give each node, edge or vector a commit writes, decoded; they are the input of indexes and caches kept outside the database.</p>
+<h2 id="how-it-works">How it works</h2>
+<p>Every watch reads the change feed. A row watch keeps the writes under the table's prefix and decodes them: a row table's key is its row id and its value the row, and a column table's rows are inserted into its delta, deleted there or marked deleted in a sealed chunk (the mark names the chunk and the row's place, and the chunk's id column gives the row id). A commit that moves delta rows into chunks also writes chunk metadata, so its delta deletions are not reported as deletions. A live query scans at one snapshot and then reads the row watch from that snapshot's token, so no commit is seen twice or missed between the two. It keeps the ids of the rows in its result, which is how it tells <code>Added</code> from <code>Changed</code> and knows when an update takes a row out of it.</p>
+<h2 id="not-yet">Not yet</h2>
+<ul>
+<li>Live queries over a cluster: each range has its own feed, and one token for the whole cluster comes with cluster-wide change feeds.</li>
+<li>Live queries with joins and <code>order by ... limit</code> (a live top-n); live aggregates folded by change rather than again over the result, and with <code>having</code> and <code>order by</code>.</li>
+<li>Live nearest-neighbour queries of vectors, and live graph patterns (<code>follow</code> kept up to date).</li>
+<li><code>SUBSCRIBE</code> in the extended query protocol and over a cluster, and notifications pushed to a connection while it is idle (they are delivered before its next ready message, between transactions).</li>
+</ul>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="storage-format.html"><small>Previous</small>Storage format</a><a class="next" href="backup-and-restore.html"><small>Next</small>Backup and restore</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#levels">Levels</a></li>
+<li><a href="#listen-and-notify">LISTEN and NOTIFY</a></li>
+<li><a href="#subscribe-over-the-wire">SUBSCRIBE over the wire</a></li>
+<li><a href="#live-queries">Live queries</a></li>
+<li><a href="#the-other-models">The other models</a></li>
+<li><a href="#how-it-works">How it works</a></li>
+<li><a href="#not-yet">Not yet</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

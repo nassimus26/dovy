@@ -14,6 +14,7 @@
 //! place is a local, or memory reached through a pointer held in a local,
 //! plus a byte offset.
 
+pub mod effects;
 pub mod lower;
 pub mod opt;
 pub mod reach;
@@ -581,6 +582,10 @@ pub struct Function {
     /// `@Hot`: what the optimizer leaves in its loops is a `perf-hot-loop`
     /// warning (chapter 27.4).
     pub hot: bool,
+    /// `@NoAlloc` and `@NoFail` (chapter 11.6): proved by
+    /// [`effects::check`] once the program is lowered.
+    pub no_alloc: bool,
+    pub no_fail: bool,
     /// Pointer temporaries that address one class field, with whether the
     /// field is `let`: such a field is written only while its instance is
     /// built, so no write to a `var` field reaches it. The release backend
@@ -1150,6 +1155,16 @@ pub enum RuntimeFn {
     SetExitStatus,
     /// `(text: *String)`: a line on the standard error.
     PrintError,
+    /// `(site: *u8)`: an `Err` was made at `site`, a function's name, a
+    /// tab and `file:line`, ending in a zero byte: the current fiber's
+    /// error return trace starts there (chapter 9.3).
+    ErrStart,
+    /// `(site: *u8)`: a `?` at `site` passed an `Err` on: the site is
+    /// added to the fiber's error return trace.
+    ErrPass,
+    /// `(out: *String)`: the fiber's error return trace, a line
+    /// `\n  at name  file:line` for each site, innermost first.
+    ErrTrace,
     /// `(out: *String, op, a: *String, b: *String)`: a file operation of
     /// the `fs` package, its text result in `out`; its status is kept for
     /// the fiber (chapter 17.2).
@@ -1356,6 +1371,9 @@ impl RuntimeFn {
             RuntimeFn::ArgAt => "dovy_rt_arg_at",
             RuntimeFn::SetExitStatus => "dovy_rt_set_exit_status",
             RuntimeFn::PrintError => "dovy_rt_print_error",
+            RuntimeFn::ErrStart => "dovy_rt_err_start",
+            RuntimeFn::ErrPass => "dovy_rt_err_pass",
+            RuntimeFn::ErrTrace => "dovy_rt_err_trace",
             RuntimeFn::Fs => "dovy_rt_fs",
             RuntimeFn::FsStatus => "dovy_rt_fs_status",
             RuntimeFn::ContextGet => "dovy_rt_context_get",
@@ -1497,6 +1515,7 @@ impl RuntimeFn {
             RuntimeFn::ArgAt => (&[Ptr, I64], None),
             RuntimeFn::SetExitStatus => (&[I64], None),
             RuntimeFn::PrintError => (&[Ptr], None),
+            RuntimeFn::ErrStart | RuntimeFn::ErrPass | RuntimeFn::ErrTrace => (&[Ptr], None),
             RuntimeFn::Fs => (&[Ptr, I64, Ptr, Ptr], None),
             RuntimeFn::FsStatus => (&[], Some(I64)),
             RuntimeFn::ContextGet => (&[], Some(Ptr)),

@@ -29,6 +29,8 @@ fn build(dir: &Path) -> (String, Output) {
         .current_dir(dir)
         .env("NO_COLOR", "1")
         .env("DOVY_CACHE_STATS", "1")
+        // Every build runs, so that the object cache is what is measured.
+        .env("DOVY_FINGERPRINT", "0")
         .env("DOVY_MIXED", "0")
         .output()
         .expect("dovy runs");
@@ -72,5 +74,42 @@ fn unchanged_functions_are_reused() {
     let (edited, run) = build(&dir);
     assert_eq!(counts(&edited).1, 1, "{edited}");
     assert_eq!(String::from_utf8_lossy(&run.stdout), "6\n9\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The whole-build fingerprint (21.3): a build whose inputs are all
+/// unchanged is skipped, and a change to a source or an embedded file is
+/// built.
+#[test]
+fn unchanged_builds_are_skipped() {
+    let dir = std::env::temp_dir().join(format!("dovy-fingerprint-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("data.txt"), "one").unwrap();
+    std::fs::write(dir.join("t.dovy"), "fun main() {\n    print(embed(\"data.txt\"))\n}\n").unwrap();
+    let run = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(["build", "t.dovy"])
+            .current_dir(&dir)
+            .env("NO_COLOR", "1")
+            .env("DOVY_CACHE_STATS", "1")
+            .env("DOVY_MIXED", "0")
+            .output()
+            .expect("dovy runs");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let built = String::from_utf8_lossy(&out.stderr).lines().any(|l| l.starts_with("cache:"));
+        let ran = Command::new(dir.join("t")).output().unwrap();
+        (built, String::from_utf8_lossy(&ran.stdout).into_owned())
+    };
+    assert_eq!(run(), (true, "one\n".to_string()));
+    // Nothing changed: the build is skipped.
+    assert_eq!(run(), (false, "one\n".to_string()));
+    // The embedded file changed.
+    std::fs::write(dir.join("data.txt"), "two").unwrap();
+    assert_eq!(run(), (true, "two\n".to_string()));
+    assert_eq!(run(), (false, "two\n".to_string()));
+    // The source changed.
+    std::fs::write(dir.join("t.dovy"), "fun main() {\n    print(embed(\"data.txt\") + \"!\")\n}\n").unwrap();
+    assert_eq!(run(), (true, "two!\n".to_string()));
     let _ = std::fs::remove_dir_all(&dir);
 }

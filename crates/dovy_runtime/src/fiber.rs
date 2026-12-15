@@ -444,7 +444,15 @@ pub struct Fiber {
     /// woke it (`make_ready_here`): it runs in what is left of that
     /// fiber's time slice.
     handed: bool,
+    /// Its error return trace (chapter 9.3): the site of the `Err` it
+    /// made last, then of each `?` that passed it on, the first
+    /// `ERR_SITES` of them; `err_count` counts them all.
+    err_sites: [*const u8; ERR_SITES],
+    err_count: u32,
 }
+
+/// How many sites an error return trace keeps.
+pub(crate) const ERR_SITES: usize = 16;
 
 /// What a debugger reads to show parked fibers as threads (chapter 20.3):
 /// the live fibers made by `dovy_rt_fiber_start` and calls from C, and
@@ -895,6 +903,8 @@ const fn thread_fiber() -> Fiber {
         queue_last: null_mut(),
         fresh: false,
         handed: false,
+        err_sites: [core::ptr::null(); ERR_SITES],
+        err_count: 0,
     }
 }
 
@@ -4222,6 +4232,44 @@ pub(crate) fn memory_of_current() -> (u64, u64) {
     }
     // SAFETY: the running fiber.
     unsafe { ((*f).taken, if (*f).stack.is_null() { 0 } else { STACK_SIZE as u64 }) }
+}
+
+/// Add `site` to the current fiber's error return trace, which an `Err`
+/// made (`start`) begins again (chapter 9.3).
+pub(crate) fn err_site(site: *const u8, start: bool) {
+    if worker().is_null() {
+        return;
+    }
+    let f = current();
+    if f.is_null() {
+        return;
+    }
+    // SAFETY: the running fiber; only it touches its trace.
+    unsafe {
+        if start {
+            (*f).err_count = 0;
+        }
+        let n = (*f).err_count as usize;
+        if n < ERR_SITES {
+            (*f).err_sites[n] = site;
+        }
+        (*f).err_count = (*f).err_count.saturating_add(1);
+    }
+}
+
+/// The current fiber's error return trace: its sites kept, and how many
+/// it had.
+pub(crate) fn err_sites() -> ([*const u8; ERR_SITES], usize) {
+    let none = ([core::ptr::null(); ERR_SITES], 0);
+    if worker().is_null() {
+        return none;
+    }
+    let f = current();
+    if f.is_null() {
+        return none;
+    }
+    // SAFETY: as in `err_site`.
+    unsafe { ((*f).err_sites, (*f).err_count as usize) }
 }
 
 /// The status of the current fiber's last file operation.

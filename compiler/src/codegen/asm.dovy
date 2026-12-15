@@ -182,6 +182,14 @@ fun buildIn(program: Program, irText: String, triple: String, options: BuildOpti
     let direct = ir.byteCount >= limit
     write(ll, ir)?
     let record = file("remarks.yaml")
+    // LLVM's C API when it is at hand, for what needs no optimization
+    // record and no processor of its own (chapter 21.8).
+    if options.explain == null and options.profileRecord == null and options.profileUse == null and options.cpu == null {
+        let llvm = llvmC(clang)
+        if llvm != null {
+            return buildWithC(llvm, program, triple, options, ll, file)
+        }
+    }
     let cpu = cpuFlag(options.cpu, triple)
     // COFF objects carry the time they were written unless told not to:
     // leave it out, so that a build gives the same bytes each time.

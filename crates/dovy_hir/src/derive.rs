@@ -564,6 +564,81 @@ pub(crate) fn builder_decl(cx: &mut Cx, file: usize, decl: &SyntaxNode) -> Optio
     parse.tree().decls().find(|d| d.kind() == VALUE_DECL)
 }
 
+/// The columns of a value type marked `@Soa`, as a declaration to parse
+/// (chapter 4.8): `NameSoa`, a growable list of `Name` kept as one list
+/// per field, each a public column, read and written as a list of `Name`
+/// is (`xs[i]`, `xs[i] = v`, `add`, `for`). `Err` with why when the type
+/// cannot have one.
+pub(crate) fn soa_decl(decl: &SyntaxNode, kind: crate::AdtKind) -> Option<Result<SyntaxNode, (TextRange, String, String)>> {
+    let marked = decl
+        .children()
+        .filter(|n| n.kind() == ANNOTATION)
+        .find(|a| a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "Soa"))?;
+    let refuse = |why: &str, help: &str| Some(Err((marked.text_range(), why.to_string(), help.to_string())));
+    if kind != crate::AdtKind::Value {
+        return refuse(
+            "`@Soa` is for value types",
+            "a class is shared by reference and an enum's variants differ, so neither splits into columns",
+        );
+    }
+    let name = decl.children().find(|n| n.kind() == NAME)?.text().to_string();
+    let soa = format!("{name}Soa");
+    let params = decl.children().find(|n| n.kind() == TYPE_PARAMS);
+    let generic_names: Vec<String> = params
+        .iter()
+        .flat_map(|p| p.children().filter(|n| n.kind() == TYPE_PARAM))
+        .filter_map(|tp| tp.children().find(|n| n.kind() == NAME).map(|n| n.text().to_string()))
+        .collect();
+    let args = if generic_names.is_empty() { String::new() } else { format!("<{}>", generic_names.join(", ")) };
+    let params_text = params.map(|p| p.text().to_string()).unwrap_or_default();
+    let mut names = Vec::new();
+    let mut columns = Vec::new();
+    for f in decl.children().find(|n| n.kind() == HEADER)?.children().filter(|n| n.kind() == FIELD) {
+        let fname = f.children().find(|n| n.kind() == NAME)?.text().to_string();
+        let ty = f.children().find(|n| crate::collect::is_type_node(n.kind()))?.text().to_string();
+        columns.push(format!("    pub {fname}: List<{ty}> = [],"));
+        names.push(fname);
+    }
+    let Some(first) = names.first().cloned() else {
+        return refuse("`@Soa` needs a type with fields", "declare the fields in the type's header");
+    };
+    let vis = match crate::collect::vis_of(decl) {
+        crate::collect::Vis::Pub | crate::collect::Vis::PubRead => "pub ",
+        crate::collect::Vis::Internal => "internal ",
+        _ => "",
+    };
+    let me = format!("{name}{args}");
+    let each = |f: &dyn Fn(&str) -> String| names.iter().map(|n| f(n)).collect::<Vec<_>>();
+    let make = each(&|n| format!("{n} = {n}[index]")).join(", ");
+    let set = each(&|n| format!("        {n}[index] = element.{n}\n")).concat();
+    let add = each(&|n| format!("        {n}.add(element.{n})\n")).concat();
+    let drop = each(&|n| format!("        _ = {n}.removeLast()\n")).concat();
+    let clear = each(&|n| format!("        {n}.clear()\n")).concat();
+    let text = format!(
+        "{vis}value {soa}{params_text}(\n{}\n) : Growable<{me}> {{\n\
+         \x20   pub get count: Int = {first}.count\n\
+         \x20   pub get isEmpty: Bool = {first}.count == 0\n\
+         \x20   pub get first: {me}? = if {first}.count == 0 {{ null }} else {{ get(0) }}\n\
+         \x20   pub get last: {me}? = if {first}.count == 0 {{ null }} else {{ get({first}.count - 1) }}\n\
+         \x20   pub fun get(index: Int): {me} = {name}({make})\n\
+         \x20   pub mut fun set(index: Int, element: {me}) {{\n{set}    }}\n\
+         \x20   pub mut fun add(element: {me}) {{\n{add}    }}\n\
+         \x20   pub mut fun removeLast(): {me}? {{\n        if {first}.count == 0 {{\n            return null\n        }}\n        let out = get({first}.count - 1)\n{drop}        return out\n    }}\n\
+         \x20   pub mut fun clear() {{\n{clear}    }}\n\
+         \x20   pub fun iterator(): IndexedIterator<{me}, {soa}{args}> = IndexedIterator(self, 0)\n\
+         \x20   pub fun toList(): List<{me}> {{\n        var out: List<{me}> = []\n        out.reserve({first}.count)\n        for i in 0..<{first}.count {{\n            out.add(get(i))\n        }}\n        return out\n    }}\n\
+         \x20   pub fun show(): String = toList().show()\n\
+         \x20   pub static fun of(elements: List<{me}>): {soa}{args} {{\n        var out = {soa}{args}()\n        for e in elements {{\n            out.add(e)\n        }}\n        return out\n    }}\n\
+         }}\n",
+        columns.join("\n")
+    );
+    let parse = dovy_syntax::parse(&text);
+    if !parse.errors().is_empty() {
+        return refuse("`@Soa` cannot be written for this type", "");
+    }
+    parse.tree().decls().find(|d| d.kind() == VALUE_DECL).map(Ok)
+}
+
 /// `T.builder()` on each type marked `@Builder`.
 pub(crate) fn builders(cx: &mut Cx) {
     for (builder, target, at) in cx.builders.clone() {

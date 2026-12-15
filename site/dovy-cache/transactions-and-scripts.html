@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transactions and scripts · Dovy-Cache documentation</title>
+<meta name="description" content="Dovy-Cache runs several commands as one step in two ways: Redis's transactions, MULTI and EXEC with optimistic WATCH, and scripts, which are Dovy functions instead of Lua.">
+<link rel="canonical" href="https://dovy.cc/dovy-cache/transactions-and-scripts.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-cache/transactions-and-scripts.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Cache documentation, Transactions and scripts">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Transactions and scripts · Dovy-Cache documentation">
+<meta property="og:description" content="Dovy-Cache runs several commands as one step in two ways: Redis's transactions, MULTI and EXEC with optimistic WATCH, and scripts, which are Dovy functions instead of Lua.">
+<meta property="og:url" content="https://dovy.cc/dovy-cache/transactions-and-scripts.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Transactions and scripts",
+  "description": "Dovy-Cache runs several commands as one step in two ways: Redis's transactions, MULTI and EXEC with optimistic WATCH, and scripts, which are Dovy functions instead of Lua.",
+  "url": "https://dovy.cc/dovy-cache/transactions-and-scripts.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-Cache", "url": "https://dovy.cc/dovy-cache/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Cache documentation", "item": "https://dovy.cc/dovy-cache/index.html"}, {"@type": "ListItem", "position": 3, "name": "Transactions and scripts", "item": "https://dovy.cc/dovy-cache/transactions-and-scripts.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-Cache documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-Cache</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-types.html">Data types</a></li>
+<li><a href="expiry-and-eviction.html">Expiry and eviction</a></li>
+<li><a href="transactions-and-scripts.html" aria-current="page">Transactions and scripts</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="persistence.html">Persistence</a></li>
+<li><a href="caching-in-services.html">Caching in services</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="commands.html">Commands</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Cache documentation</a></p>
+<h1>Transactions and scripts</h1>
+<p class="hero-lead">Dovy-Cache runs several commands as one step in two ways: Redis's transactions, <code>MULTI</code> and <code>EXEC</code> with optimistic <code>WATCH</code>, and scripts, which are Dovy functions instead of Lua.</p>
+</header>
+<div class="note"><strong>Planned.</strong> Both are specified for the server and not built yet.</div>
+<h2 id="multi-exec-and-watch">MULTI, EXEC and WATCH</h2>
+<p>As in Redis:</p>
+<ul>
+<li><code>MULTI</code> starts queuing commands; <code>EXEC</code> runs them one after the other with no other client's command in between, and <code>DISCARD</code> drops them.</li>
+<li><code>WATCH key ...</code> before <code>MULTI</code> makes <code>EXEC</code> fail (it returns a null reply) when another client changed a watched key in the meantime, so a read, compute and write cycle can be retried.</li>
+<li>A command that fails at run time inside <code>EXEC</code> does not undo the others. This is Redis's rule, kept so that clients behave the same; a cache needing all-or-nothing writes across data types should use a script.</li>
+</ul>
+<p>In a cluster, every key of a transaction must hash to the same slot, as in Redis Cluster; hash tags (<code>{user42}:cart</code>, <code>{user42}:profile</code>) put related keys in one slot.</p>
+<h2 id="scripts-as-dovy-functions">Scripts as Dovy functions</h2>
+<p>Redis runs Lua scripts with <code>EVAL</code> and functions with <code>FCALL</code>. Dovy-Cache runs Dovy functions: compiled, type-checked, and loaded into the server as a library.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cachescript.*
+
+// Moves `amount` from one counter to another, never below zero.
+@Script
+fun transfer(keys: Keys&lt;2&gt;, amount: Int): Result&lt;Int, ScriptError&gt; {
+    let from = keys[0].getInt() ?? 0
+    if from &lt; amount {
+        return Err(ScriptError("insufficient"))
+    }
+    keys[0].set(from - amount)
+    keys[1].incrBy(amount)
+    return Ok(from - amount)
+}</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-cache-cli function load transfer.dovy
+redis-cli fcall transfer 2 {acct}:a {acct}:b 30</code></pre></div>
+<ul>
+<li>A script runs alone on its keys' slot, as Lua scripts do: nothing else touches those keys until it returns. A script that returns <code>Err</code> has its writes undone, which Lua scripts do not offer.</li>
+<li>The keys a script touches are declared by its parameters, so the server checks in a cluster that they share a slot before running it.</li>
+<li>A script has a time budget; past it, the script is stopped and its writes undone.</li>
+<li><code>EVAL</code> with Lua source is refused with an error that names <code>FUNCTION LOAD</code>: Dovy-Cache does not embed a Lua interpreter.</li>
+</ul>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="expiry-and-eviction.html"><small>Previous</small>Expiry and eviction</a><a class="next" href="clusters.html"><small>Next</small>Clusters</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#multi-exec-and-watch">MULTI, EXEC and WATCH</a></li>
+<li><a href="#scripts-as-dovy-functions">Scripts as Dovy functions</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

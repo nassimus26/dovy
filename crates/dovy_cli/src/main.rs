@@ -18,6 +18,7 @@ mod deps;
 mod diag;
 mod doc;
 mod docexamples;
+mod fingerprint;
 mod fmt;
 mod jupyter;
 mod link;
@@ -975,6 +976,14 @@ fn frontend(path: Option<&Path>, single_out: &Path) -> Result<(project::Unit, do
 
 /// Check `unit`, as the test view when `tests` is given, and lower it to
 /// MIR, printing the diagnostics.
+/// The byte offset of a line and column (both from 1, the column in
+/// characters) of `text`.
+fn offset_of(text: &str, line: usize, col: usize) -> usize {
+    let start: usize = text.split_inclusive('\n').take(line.saturating_sub(1)).map(str::len).sum();
+    let rest = &text[start.min(text.len())..];
+    start + rest.char_indices().nth(col.saturating_sub(1)).map_or(rest.len(), |(i, _)| i)
+}
+
 fn check_and_lower(
     unit: &project::Unit,
     tests: Option<&dovy_hir::testing::TestView>,
@@ -1010,6 +1019,7 @@ fn check_and_lower(
             if for_examples {
                 continue;
             }
+            WARNED.with(|w| w.set(true));
             eprint!(
                 "{}",
                 diag::render_warning(&diag::Diagnostic {
@@ -1048,7 +1058,34 @@ fn check_and_lower(
         if std::env::var_os("DOVY_DUMP_MIR").is_some() {
             eprintln!("{program}");
         }
-        return Ok(program);
+        // `@NoAlloc` and `@NoFail` (chapter 11.6), proved on the lowered
+        // program.
+        let breaches = dovy_mir::effects::check(&program);
+        if breaches.is_empty() {
+            return Ok(program);
+        }
+        for b in &breaches {
+            let f = &program.functions[b.func.0 as usize];
+            let file = (f.loc.file as usize).min(sources.len() - 1);
+            let text = sources[file].text;
+            // The function's name, where its position is.
+            let start = offset_of(text, f.loc.line as usize, f.loc.col as usize);
+            let short = f.name.rsplit('.').next().unwrap_or(&f.name);
+            let end = (start + short.len()).min(text.len());
+            let end = if text.get(start..end) == Some(short) { end } else { start };
+            eprint!(
+                "{}",
+                diag::render(&diag::Diagnostic {
+                    source: &sources[file],
+                    range: dovy_syntax::TextRange::new((start as u32).into(), (end as u32).into()),
+                    message: &b.message,
+                    help: Some(&b.help)
+                })
+            );
+        }
+        let errors = breaches.len();
+        eprintln!("error: could not compile `{}`: {errors} error{}", unit.name, if errors == 1 { "" } else { "s" });
+        return Err(Failure::Reported);
     }
     let errors = diags.len();
     for d in diags.iter().take(SHOWN_ERRORS) {
@@ -1102,6 +1139,9 @@ enum ClusterAction {
 }
 
 thread_local! {
+    /// Whether this build printed a warning: such a build records no
+    /// fingerprint, so that the next one runs and prints it again.
+    static WARNED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The cluster manifest of the last program checked (chapter 29.8).
     static MANIFEST: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
@@ -1300,10 +1340,13 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
         None => std::env::current_dir().map_err(|e| e.to_string())?,
     };
     dovy_hir::foreign::set_vector_bytes(vector_bytes(targets::current(), args.cpu.as_deref()));
-    let (mut unit, program) = frontend(args.path.as_deref(), &single_out)?;
+    let mut unit = timings::time("load", || {
+        project::load(args.path.as_deref(), targets::current(), &single_out, &deps_options())
+    })?;
     // A package without `src/main.dovy` is checked: it has nothing to
     // link (chapter 12.5).
     if unit.package_only {
+        check_and_lower(&unit, None)?;
         if for_run {
             return Err(format!("`{}` is a package without src/main.dovy, which has nothing to run", unit.name).into());
         }
@@ -1313,6 +1356,15 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     if args.release {
         release_paths(&mut unit);
     }
+    // The whole build is skipped when nothing it is made from changed.
+    let planned = args.output.clone().unwrap_or(unit.executable.clone());
+    let stamp = fingerprint::of(args, &unit, &planned);
+    if let Some(stamp) = &stamp
+        && stamp.fresh(&planned)
+    {
+        return Ok(vec![planned]);
+    }
+    let program = check_and_lower(&unit, None)?;
     if args.cpu.as_deref() == Some("native") && targets::cross() {
         return Err("`--cpu native` is this machine's processor; name one for another target".to_string().into());
     }
@@ -1363,6 +1415,11 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     }
     if !for_run {
         record(args, &unit, &program, &exe)?;
+    }
+    if let Some(stamp) = &stamp
+        && !WARNED.with(|w| w.get())
+    {
+        stamp.write(&exe);
     }
     eprint!("{}", timings::report(&unit.name));
     if let Some(path) = &extra.explain {

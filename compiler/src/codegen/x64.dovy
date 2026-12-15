@@ -167,6 +167,21 @@ internal class X64 {
         byte(85)
     }
 
+    // `push reg` and `pop reg`.
+    pub fun push(reg: Int) {
+        if reg >= 8 {
+            byte(65)
+        }
+        byte(80 + (reg & 7))
+    }
+
+    pub fun pop(reg: Int) {
+        if reg >= 8 {
+            byte(65)
+        }
+        byte(88 + (reg & 7))
+    }
+
     pub fun movRbpRsp() {
         rr(0, [137], true, RSP, RBP, false)
     }
