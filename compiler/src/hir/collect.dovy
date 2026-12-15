@@ -141,6 +141,12 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // (-1 for a property's), and each type's by the name they set.
     internal var setterSpots: Map<Int, Spot> = [:]
     internal var setterGuards: Map<Int, Int> = [:]
+    // The types declared inside a type (chapter 4.6), by `outer.name`;
+    // each one's outer type, and whether it is `pub` rather than private
+    // to the outer type.
+    internal var nested: Map<String, Int> = [:]
+    internal var nestedIn: Map<Int, Int> = [:]
+    internal var nestedPub: Map<Int, Bool> = [:]
     internal var setters: Map<Int, Map<String, Int>> = [:]
     // The getter of each `lazy let` field of a class (chapter 4.1): where
     // it is declared, and its hidden field.
@@ -709,23 +715,103 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         if not declare(file, tree, name, at) {
             return -1
         }
+        let id = self.pushAdt(file, tree, decl, kind, name)
+        let names = namesOf(file)
+        if not names.declared.containsKey(name) {
+            names.declared[name] = Declared(visOf(tree, decl), file)
+        }
+        names.items[name] = Item(ADT, id)
+        return id
+    }
+
+    // A new type named `name`, without its members.
+    fun pushAdt(file: Int, tree: Tree, decl: Int, kind: AdtKind, name: String): Int {
         let id = program.adts.count
         let generics = typeParams(file, tree, decl)
         let modifiers = tree.child(decl, Kind.MODIFIERS)
         let shared = modifiers >= 0 and tree.token(modifiers, Kind.SHARED_KW) >= 0
         program.adts.add(AdtDef(name, kind, generics, shared and kind == AdtKind.Class))
         members.add([:])
-        let names = namesOf(file)
-        if not names.declared.containsKey(name) {
-            names.declared[name] = Declared(visOf(tree, decl), file)
-        }
-        names.items[name] = Item(ADT, id)
         if visOf(tree, decl) == Vis.PubRead {
             readOnly.add(id)
         }
         syntax.add(AdtSyntax(id, file, tree, decl))
         return id
     }
+
+    // The types declared in the body of `decl`, the type `outer` (chapter
+    // 4.6), and theirs: each is named `Outer.Name`, and seen by its short
+    // name inside `outer`.
+    fun declareNested(file: Int, tree: Tree, decl: Int, outer: Int) {
+        let body = tree.child(decl, Kind.BODY)
+        if body < 0 {
+            return
+        }
+        for m in tree.nodes(body) {
+            let kind = match tree.kinds[m] {
+                Kind.VALUE_DECL -> AdtKind.Value
+                Kind.CLASS_DECL -> AdtKind.Class
+                Kind.ENUM_DECL -> AdtKind.Enum
+                _ -> continue
+            }
+            let at = tree.child(m, Kind.NAME)
+            if at < 0 {
+                continue
+            }
+            let name = tree.textOf(at)
+            let outerName = program.adts[outer].name
+            let key = "$outer.$name"
+            if nested.containsKey(key) {
+                problem(file, tree, at, "`$name` is declared twice in `$outerName`")
+                continue
+            }
+            let id = self.pushAdt(file, tree, m, kind, "$outerName.$name")
+            nested[key] = id
+            nestedIn[id] = outer
+            nestedPub[id] = visOf(tree, m) != Vis.Private
+            self.declareNested(file, tree, m, id)
+        }
+    }
+
+    // The type named `name` declared inside `selfAdt` or a type around
+    // it, the nearest first (chapter 4.6), or -1.
+    internal fun nestedHere(selfAdt: Int, name: String): Int {
+        var at = selfAdt
+        while at >= 0 {
+            let found = nested["$at.$name"]
+            if found != null {
+                return found
+            }
+            at = nestedIn[at] ?? -1
+        }
+        return -1
+    }
+
+    // `name` as seen inside `selfAdt`: a nested type, else an item.
+    internal fun lookupScoped(file: Int, name: String, selfAdt: Int): Item? {
+        let n = self.nestedHere(selfAdt, name)
+        return if n >= 0 then Item(ADT, n) else lookup(file, name)
+    }
+
+    // Whether `adt` is `outer` or declared inside it.
+    internal fun inside(adt: Int, outer: Int): Bool {
+        var at = adt
+        while at >= 0 {
+            if at == outer {
+                return true
+            }
+            at = nestedIn[at] ?? -1
+        }
+        return false
+    }
+
+    // Whether code inside `selfAdt`, in test code when `tests`, may name
+    // the nested type `inner`.
+    internal fun nestedVisible(inner: Int, selfAdt: Int, tests: Bool): Bool =
+        (nestedPub[inner] ?? true) or self.inside(selfAdt, nestedIn[inner] ?? -1) or tests
+
+    // Whether `file` is test code of a `dovy test` run.
+    internal fun testFile(file: Int): Bool = layout.tests and file >= 0 and file < layout.testFiles.count and layout.testFiles[file]
 
     fun declareAdts() {
         for file in order() {
@@ -742,33 +828,37 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     continue
                 }
                 readLayout(file, tree, decl, id, kind)
-                if kind == AdtKind.Enum {
-                    continue
+                if kind != AdtKind.Enum {
+                    self.declareBuilder(file, tree, decl, id)
                 }
-                // `@Builder`: a value type declared next to it.
-                let builder = builderOf(tree, decl) ?? continue
-                if builder.refused != "" {
-                    problem(file, tree, builder.at, "${builder.refused} is not compiled yet")
+                self.declareNested(file, tree, decl, id)
+            }
+        }
+    }
+
+    // `@Builder`: a value type declared next to the type `id`.
+    fun declareBuilder(file: Int, tree: Tree, decl: Int, id: Int) {
+        let builder = builderOf(tree, decl) ?? return
+        if builder.refused != "" {
+            problem(file, tree, builder.at, "${builder.refused} is not compiled yet")
+        }
+        if builder.text == "" {
+            return
+        }
+        let written = parse(builder.text)
+        if written.errors.count > 0 {
+            problem(file, tree, builder.at, "`@Builder` on this type is not compiled yet")
+            return
+        }
+        for node in written.nodes(0) {
+            if written.kinds[node] == Kind.VALUE_DECL {
+                let b = declareAdt(file, written, node, AdtKind.Value)
+                if b >= 0 {
+                    program.written.add(Written(id, written.textOf(node)))
+                    builders.add(BuilderOf(b, id, file))
                 }
-                if builder.text == "" {
-                    continue
-                }
-                let written = parse(builder.text)
-                if written.errors.count > 0 {
-                    problem(file, tree, builder.at, "`@Builder` on this type is not compiled yet")
-                    continue
-                }
-                for node in written.nodes(0) {
-                    if written.kinds[node] == Kind.VALUE_DECL {
-                        let b = declareAdt(file, written, node, AdtKind.Value)
-                        if b >= 0 {
-                            program.written.add(Written(id, written.textOf(node)))
-                            builders.add(BuilderOf(b, id, file))
-                        }
-                        program.generated.add(written)
-                        break
-                    }
-                }
+                program.generated.add(written)
+                break
             }
         }
     }

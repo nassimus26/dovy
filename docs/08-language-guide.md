@@ -269,6 +269,34 @@ fun main() {
 41 Hello, Ada
 ```
 
+A type can declare the types it works with in its body. Inside it they go by their short name; elsewhere they are `Outer.Inner`, and only a `pub` one is seen outside:
+
+```kotlin dovy
+class Graph {
+    pub value Edge(pub from: Int, pub to: Int)
+    var edges: List<Edge> = []
+
+    pub fun link(from: Int, to: Int) {
+        edges.add(Edge(from, to))
+    }
+
+    pub fun first(): Edge = edges[0]
+}
+
+fun main() {
+    let g = Graph()
+    g.link(1, 2)
+    let e: Graph.Edge = g.first()
+    print(e.to)
+    print(Graph.Edge(3, 4))
+}
+```
+
+```text
+2
+Graph.Edge(from=3, to=4)
+```
+
 ## Nullable types and errors
 
 `T?` may be `null`. `?.` reads through it and `??` gives a fallback. Errors are values of `Result<T, E>`, and `?` returns the error to the caller.
