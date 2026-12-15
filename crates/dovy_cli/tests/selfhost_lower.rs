@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! MIR lowering in the compiler written in Dovy (`compiler/src/lower/`,
-//! roadmap Phase 3 step 3) is checked against this one. `dovyc mir-lower`
+//! roadmap Phase 4 step 3) is checked against this one. `dovyc mir-lower`
 //! lowers a program from its checked bodies and writes it as `dovy
 //! mir-text` does; with `DOVY_MIR_RAW=1` this compiler leaves a program as
 //! lowering made it, and the two are compared function by function.

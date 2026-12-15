@@ -1,0 +1,141 @@
+/* The proofs of concept: Dovy-DB, Dovy-Cache, Dovy-Stream, Dovy-AI and
+   Dovy-UI. Used by poc.html and by the showcase band of index.html. Each
+   product has its own colour (--p), readable in both themes. */
+.p-db, .p-cache, .p-stream, .p-ai, .p-ui, .lib-name { --p: #7c4dff; --p2: #a46bff; }
+:root:not([data-theme="light"]) :is(.p-db, .p-cache, .p-stream, .p-ai, .p-ui, .lib-name) { --p: #a585ff; --p2: #c4a8ff; }
+
+.p-name { font-weight: 800; letter-spacing: -.01em; color: var(--p); }
+.p-grad { background: linear-gradient(90deg, var(--p), var(--p2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+
+/* Hero chips on the home page */
+.poc-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 0; font-size: .9rem; color: var(--ink-2); }
+.poc-chips > span:first-child { font-weight: 600; margin-right: 2px; }
+.poc-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px; border-radius: 999px; font-weight: 700;
+  color: var(--p); background: color-mix(in srgb, var(--p) 12%, transparent); border: 1px solid color-mix(in srgb, var(--p) 40%, transparent); }
+.poc-chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--p); }
+a.poc-chip:hover { text-decoration: none; background: color-mix(in srgb, var(--p) 22%, transparent); }
+:where(:root:not([data-theme="light"])) a.poc-chip { color: var(--p); }
+
+/* Showcase band on the home page */
+.poc-band { position: relative; overflow: hidden; background:
+  radial-gradient(600px 300px at 10% 0%, color-mix(in srgb, #1f7ae0 18%, transparent), transparent 70%),
+  radial-gradient(600px 300px at 90% 100%, color-mix(in srgb, #7c4dff 18%, transparent), transparent 70%),
+  var(--band); }
+.poc-band h2 { margin-bottom: .3em; }
+.poc-tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; margin-top: 8px; }
+@media (max-width: 1100px) { .poc-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 700px) { .poc-tiles { grid-template-columns: 1fr; } }
+.poc-tile { display: flex; flex-direction: column; gap: 8px; padding: 20px 18px 18px; border-radius: 16px; color: var(--ink);
+  background: var(--surface); border: 1px solid var(--line); border-top: 4px solid var(--p);
+  transition: transform .15s ease, box-shadow .15s ease, border-color .15s ease; }
+a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-color: color-mix(in srgb, var(--p) 55%, var(--line));
+  box-shadow: 0 18px 40px -22px color-mix(in srgb, var(--p) 80%, transparent); }
+:where(:root:not([data-theme="light"])) a.poc-tile { color: var(--ink); }
+.poc-tile .p-name { font-size: 1.3rem; }
+.poc-tile .vs { font-size: .8rem; color: var(--ink-2); }
+.poc-tile .vs b { color: var(--ink); font-weight: 600; }
+.poc-tile p { margin: 0; font-size: .92rem; color: var(--ink-2); flex: 1; }
+.poc-meter { display: flex; align-items: center; gap: 10px; font-size: .8rem; font-weight: 700; color: var(--p); }
+.poc-meter .track { flex: 1; height: 6px; border-radius: 99px; background: color-mix(in srgb, var(--p) 15%, var(--line)); overflow: hidden; }
+.poc-meter .track i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--p), var(--p2)); }
+.poc-more { margin-top: 22px; }
+
+/* The roadmap row of Phase 5 */
+.ph-poc-chips { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.ph-poc-chips .poc-chip span { font-weight: 600; opacity: .85; }
+.ph-poc-link { margin: 10px 0 0; font-weight: 600; }
+
+/* poc.html */
+.poc-hero { padding: 72px 0 56px; text-align: center; background:
+  radial-gradient(700px 360px at 15% -10%, color-mix(in srgb, #1f7ae0 26%, transparent), transparent 70%),
+  radial-gradient(600px 320px at 50% -20%, color-mix(in srgb, #e0364b 16%, transparent), transparent 70%),
+  radial-gradient(700px 360px at 90% -10%, color-mix(in srgb, #7c4dff 26%, transparent), transparent 70%); }
+.poc-hero h1 { font-size: clamp(2.2rem, 4.6vw, 3.6rem); line-height: 1.08; margin-bottom: .4em; }
+.poc-hero .lead { margin: 0 auto; max-width: 760px; }
+.poc-hero .poc-chips { justify-content: center; margin-top: 26px; font-size: 1rem; }
+.poc-hero .poc-chip { padding: 7px 15px; }
+.poc-overall { display: inline-flex; align-items: center; gap: 14px; margin-top: 26px; padding: 10px 18px; border-radius: 999px;
+  background: var(--surface); border: 1px solid var(--line); font-size: .9rem; color: var(--ink-2); }
+.poc-overall .track { width: 160px; height: 8px; border-radius: 99px; background: var(--line); overflow: hidden; }
+.poc-overall .track i { display: block; height: 100%; background: var(--cyan-deep); }
+.poc-overall b { color: var(--ink); }
+
+.poc-why { padding: 40px 0 24px; }
+.poc-why .cards { margin-top: 8px; }
+
+.product { padding: 64px 0; border-top: 1px solid var(--line); }
+.product:nth-of-type(even) { background: var(--band); }
+.product-head { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(260px, .7fr); gap: 40px; align-items: start; }
+@media (max-width: 900px) { .product-head { grid-template-columns: 1fr; gap: 20px; } }
+.product .kicker { display: inline-flex; align-items: center; gap: 10px; font-size: .78rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--p); }
+.product .kicker::before { content: ""; width: 26px; height: 3px; border-radius: 3px; background: var(--p); }
+.product h2 { font-size: clamp(2rem, 4vw, 3rem); margin: .25em 0 .2em; }
+.product .tagline { font-size: clamp(1.15rem, 2vw, 1.4rem); font-weight: 600; margin: 0 0 .6em; color: var(--ink); }
+.product .pitch { color: var(--ink-2); font-size: 1.05rem; margin: 0; max-width: 680px; }
+
+.facts { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--p); border-radius: 14px; padding: 18px 20px; display: grid; gap: 14px; }
+.facts dt { font-size: .72rem; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--ink-2); }
+.facts dd { margin: 2px 0 0; font-weight: 600; }
+.facts .poc-meter { font-size: .95rem; }
+.facts .poc-meter .track { height: 8px; }
+.status-tag { display: inline-block; font-size: .75rem; font-weight: 700; padding: 3px 10px; border-radius: 999px; border: 1px solid currentColor; }
+.status-tag.wip { color: var(--wip); }
+.status-tag.plan { color: var(--plan); }
+
+.caps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin: 34px 0 0; padding: 0; list-style: none; }
+@media (max-width: 900px) { .caps { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 600px) { .caps { grid-template-columns: 1fr; } }
+.caps li { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
+.caps li strong { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.caps li strong::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 2px; background: var(--p); transform: rotate(45deg); }
+.caps li span { color: var(--ink-2); font-size: .92rem; }
+.caps li.done strong::after, .caps li.wip strong::after, .caps li.plan strong::after { margin-left: auto; font-size: .68rem; font-weight: 700; letter-spacing: .03em; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; }
+.caps li.done strong::after { content: "Works"; color: var(--done); }
+.caps li.wip strong::after { content: "In progress"; color: var(--wip); }
+.caps li.plan strong::after { content: "Planned"; color: var(--plan); }
+
+.bench-callout { display: flex; gap: 20px; align-items: center; margin-top: 22px; padding: 18px 22px; border-radius: 14px;
+  background: color-mix(in srgb, var(--p) 9%, var(--surface)); border: 1px solid color-mix(in srgb, var(--p) 35%, var(--line)); }
+.bench-callout .big { font-size: 2.4rem; font-weight: 800; line-height: 1; color: var(--p); flex: none; }
+.bench-callout p { margin: 0; color: var(--ink-2); font-size: .95rem; }
+.bench-callout p strong { color: var(--ink); }
+@media (max-width: 600px) { .bench-callout { flex-direction: column; align-items: flex-start; } }
+
+.product-links { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 22px; }
+.product-links .btn { border-color: color-mix(in srgb, var(--p) 45%, var(--line)); }
+.product-links .btn:hover { border-color: var(--p); }
+
+.libs { list-style: none; margin: 18px 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+@media (max-width: 900px) { .libs { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 600px) { .libs { grid-template-columns: 1fr; } }
+.libs li { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; font-size: .9rem; }
+.libs li code { font-size: .78rem; }
+.libs li .st { flex: none; font-size: .75rem; font-weight: 700; }
+.libs li.done .st { color: var(--done); }
+.libs li.wip .st { color: var(--wip); }
+.libs li.plan .st { color: var(--plan); }
+.product h3.sub { margin: 34px 0 0; font-size: 1.1rem; }
+
+.foundation { padding: 64px 0; border-top: 1px solid var(--line); }
+.stack { display: grid; gap: 10px; margin-top: 10px; }
+.stack-row { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.stack-row > div { border-radius: 12px; padding: 14px; text-align: center; font-weight: 700; }
+.stack-row.products > div { color: #fff; background: linear-gradient(135deg, var(--p), var(--p2)); }
+.stack-row.base > div { background: var(--surface); border: 1px solid var(--line); color: var(--ink); font-weight: 600; font-size: .92rem; }
+.stack-row .span3 { grid-column: span 3; }
+.stack-row .span2 { grid-column: span 2; }
+.stack-row .span5 { grid-column: span 5; }
+.stack-row.lang > div { background: var(--navy); color: #fff; }
+:root:not([data-theme="light"]) .stack-row.lang > div { background: linear-gradient(90deg, #00b8f0, #0088c8); color: #04122e; }
+.stack-row small { display: block; font-weight: 500; opacity: .85; font-size: .78rem; margin-top: 2px; }
+@media (max-width: 700px) {
+  .stack-row { grid-template-columns: 1fr; }
+  .stack-row .span3, .stack-row .span2, .stack-row .span5 { grid-column: auto; }
+}
+
+/* Coloured names: products in the roadmap row, and each library its own colour. */
+.ph-poc .poc-title { font-size: 1.02rem; margin-right: 4px; white-space: nowrap; }
+.lib-name { color: var(--p); font-weight: 700; }
+.hero .poc-chips { gap: 6px; font-size: .84rem; }
+.hero .poc-chip { padding: 3px 9px; }
+.links a.p-name, :root:not([data-theme="light"]) .links a.p-name { color: var(--p); }
