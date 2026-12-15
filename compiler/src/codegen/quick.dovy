@@ -14,7 +14,7 @@
 // functions are seen by the other objects of the program (`hidden`).
 
 import fs
-import mir.{functionKeyText, keyFunctionNames, programSkeleton, Program}
+import mir.{functionKeyText, keyFunctionNames, programSkeleton, Program, textOf}
 import os
 
 // The objects of a quick build, in the directory it made for them.
@@ -205,9 +205,32 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
     // clang's, then those to optimize, as the last part, whose object
     // holds its own trace table.
     var failure: String? = null
-    var nativeInfo: DebugInfo? = null
-    let nativeIndex = index
-    if anyNative {
+    // What the native objects' debug information says, by object.
+    var nativeInfos: Map<Int, DebugInfo> = [:]
+    // With the cache, when every function is native, the native code is
+    // shared out by the functions' names, like clang's parts, and a part
+    // whose functions' MIR and the program's skeleton are those of an
+    // earlier build takes its object (and what its trace table needs)
+    // from the cache: an edit compiles a part again, not the program.
+    let keyedNative = cache.on and nativePrimary and not fast
+    if keyedNative {
+        let parts = nativeParts(program, natively, triple, a64, darwin, suffix, dir, cache)
+        match parts {
+            Ok(list) -> {
+                // One trace table for them all: every function in them
+                // is seen by the table's object.
+                var all = DebugInfo()
+                for (at, key, info) in list {
+                    all.codes.addAll(info.codes)
+                    objects.add(at)
+                    keys.add(key)
+                    index += 1
+                }
+                nativeInfos[0] = all
+            }
+            Err(e)   -> { failure = e }
+        }
+    } else if anyNative {
         match (if a64 then nativeObjectA64(program, natively, nativePrimary, darwin) else nativeObject(program, natively, nativePrimary)) {
             Ok(made) -> {
                 let at = fs.join(dir, "native.$suffix")
@@ -218,7 +241,7 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
                     Ok(_)  -> {
                         objects.add(at)
                         keys.add(if cache.on then bytesKey(made.0) else "")
-                        nativeInfo = made.1
+                        nativeInfos[index] = made.1
                     }
                     Err(e) -> { failure = "cannot write $at: ${e.message}" }
                 }
@@ -245,7 +268,7 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
     }
     // Every part's table, then the list of them the runtime reads.
     let tablesStart = __monotonicNanos()
-    let parts = objects.count
+    let parts = if keyedNative then 1 else objects.count
     var tables: List<String> = []
     var k = 0
     while k < parts + (if fast then 1 else 0) {
@@ -307,10 +330,21 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
         var sink = TableSink(native, darwin, coff)
         k = 0
         while k < parts {
-            let known = if k == nativeIndex then nativeInfo else null
+            let known = nativeInfos[k]
             let info = if known != null then known else partInfo(program, objects[k])?
             writeTraceTable(program, info, &sink, tableSymbol(k), if k == 0 then tables else null)
             k += 1
+        }
+        // Each function's index, which the keyed native parts read.
+        if keyedNative {
+            var f = 0
+            for mine in natively {
+                if mine {
+                    sink.label("$INDEX_SYMBOL_PREFIX${textOf(program.functions[f].symbol)}")
+                    sink.long(f)
+                }
+                f += 1
+            }
         }
         let tableSource = fs.join(dir, "tables.s")
         let tableObject = fs.join(dir, "tables.$suffix")
@@ -415,4 +449,121 @@ fun indexSymbol(out: StringBuilder, name: String, value: Int, darwin: Bool, coff
     } else {
         out.append("\t.section\t.rodata,\"a\"\n\t.globl\t$name\n\t.hidden\t$name\n\t.p2align\t2\n$name:\n\t.long\t$value\n")
     }
+}
+
+// How many parts the keyed native code is shared out in: an edit
+// compiles one again.
+const NATIVE_PARTS: Int = 64
+
+// The keyed native objects of `program` (every function `natively`
+// marks): each part's object, its cache key and what its trace table
+// needs, then the object of the program's data and entry points, which is
+// made each time (key "").
+fun nativeParts(program: Program, natively: List<Bool>, triple: String, a64: Bool, darwin: Bool, suffix: String, dir: String, cache: ObjectCache): Result<List<(String, String, DebugInfo)>, String> {
+    let keysStart = __monotonicNanos()
+    let funcNames = keyFunctionNames(program)
+    let skeleton = cacheKey([programSkeleton(program, funcNames)])
+    lapNative("skeleton", keysStart)
+    var out: List<(String, String, DebugInfo)> = []
+    let t0 = __monotonicNanos()
+    var made = 0
+    var k = 0
+    for mask in stableSplit(program, NATIVE_PARTS, natively) {
+        if not mask.contains(true) {
+            k += 1
+            continue
+        }
+        var parts: List<String> = ["native", cache.salt, triple, skeleton]
+        var f = 0
+        for mine in mask {
+            if mine {
+                parts.add(functionKeyText(program, program.functions[f], funcNames))
+                let e = exportOf(program, f)
+                if e != null {
+                    parts.add("export ${e.retSigned}")
+                }
+            }
+            f += 1
+        }
+        let key = cacheKey(parts)
+        let found = cache.find(key)
+        let foundInfo = cache.find("$key.info")
+        if found != null and foundInfo != null {
+            let info = readNativeInfo(readText(foundInfo)?)
+            if info != null {
+                out.add((found, key, info))
+                k += 1
+                continue
+            }
+        }
+        let built = if a64 then nativeObjectA64(program, mask, false, darwin, indexBySymbol = true) else nativeObject(program, mask, false, indexBySymbol = true)
+        let (bytes, info) = built?
+        let at = fs.join(dir, "native$k.$suffix")
+        match fs.writeBytes(at, bytes) {
+            Ok(_)  -> {}
+            Err(e) -> return Err("cannot write $at: ${e.message}")
+        }
+        let infoAt = fs.join(dir, "native$k.info")
+        write(infoAt, writeNativeInfo(info))?
+        cache.keep("$key.info", infoAt)
+        out.add((at, key, info))
+        made += 1
+        k += 1
+    }
+    lapNative("native parts ($made made)", t0)
+    var none: List<Bool> = []
+    for _ in natively {
+        none.add(false)
+    }
+    let primary = if a64 then nativeObjectA64(program, none, true, darwin) else nativeObject(program, none, true)
+    let (bytes, info) = primary?
+    let at = fs.join(dir, "native.$suffix")
+    match fs.writeBytes(at, bytes) {
+        Ok(_)  -> {}
+        Err(e) -> return Err("cannot write $at: ${e.message}")
+    }
+    out.add((at, "", info))
+    return Ok(out)
+}
+
+// What a native object's trace table needs, as text: a line per function
+// (its symbol and size) and one per row under it.
+fun writeNativeInfo(info: DebugInfo): String {
+    var out = StringBuilder()
+    for c in info.codes {
+        out.append("f\t${c.symbol}\t${c.size}\n")
+        for r in c.rows {
+            out.append("r\t${r.offset}\t${r.file}\t${r.line}\t${r.frame}\n")
+        }
+    }
+    return out.build()
+}
+
+// The info `writeNativeInfo` wrote, or null if the text is not that.
+fun readNativeInfo(text: String): DebugInfo? {
+    var info = DebugInfo()
+    var code: Code? = null
+    for line in text.split("\n") {
+        if line == "" {
+            continue
+        }
+        let cols = line.split("\t")
+        if cols[0] == "f" and cols.count == 3 {
+            let c = code
+            if c != null {
+                info.codes.add(c)
+            }
+            code = Code(cols[1], cols[2].toInt() ?? return null)
+        } else if cols[0] == "r" and cols.count == 5 {
+            let c = code ?? return null
+            c.rows.add(Row(cols[1].toInt() ?? return null, cols[2].toInt() ?? return null, cols[3].toInt() ?? return null, cols[4].toInt() ?? return null))
+        } else {
+            return null
+        }
+    }
+    let c = code
+    if c != null {
+        info.codes.add(c)
+    }
+    return info
 }
