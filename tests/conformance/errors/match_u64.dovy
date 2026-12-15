@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `match` on `u64` (chapter 8.2): its values above `Int`'s largest count
+// as they are, in open ranges, in ranges and in what is missing.
+
+fun open(n: u64): Int = match n {
+    0 -> 0
+    1.. -> 1
+}
+
+fun short(n: u64): Int = match n {
+    ..10 -> 0
+    11..18446744073709551614 -> 1
+}
+
+fun half(n: u64): Int = match n {
+    0..9223372036854775808 -> 0
+}
+
+fun shadowed(n: u64): Int = match n {
+    18446744073709551615 -> 1
+    0..<18446744073709551615 -> 2
+    5 -> 3
+}
+
+fun empty(n: u64): Int = match n {
+    18446744073709551615..10 -> 0
+    else -> 1
+}
+
+fun main() {
+    print(open(3))
+}

@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `match` on `u64` values above `Int`'s largest (chapter 8.2).
+
+fun kind(n: u64): String = match n {
+    0 -> "zero"
+    1..9 -> "small"
+    10000000000000000000.. -> "huge"
+    else -> "big"
+}
+fun main() {
+    let xs: List<u64> = [0, 5, 42, 9223372036854775808, 10000000000000000000, 18446744073709551615]
+    for x in xs {
+        print("$x ${kind(x)}")
+    }
+}

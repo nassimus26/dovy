@@ -246,6 +246,9 @@ fun main(given: List<String>): Int {
     if args.count >= 1 and (args[0] == "sign" or args[0] == "verify") {
         return signCommand(args)
     }
+    if args.count >= 1 and args[0] == "cluster" {
+        return clusterCommand(args)
+    }
     if args.count >= 1 and args[0] == "sbom" {
         return sbomCommand(args)
     }
@@ -523,6 +526,7 @@ fun main(given: List<String>): Int {
             var options = BuildOptions("module")
             options.release = release
             options.explain = explain
+            options.viaClang = true
             var path = out
             var ir = ""
             if functions != null {
