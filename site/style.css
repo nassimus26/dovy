@@ -187,6 +187,7 @@ h1 { font-size: clamp(2.3rem, 5vw, 3.6rem); letter-spacing: -.02em; }
 .ph-steps li.done .st { color: var(--done); }
 .ph-steps li.wip .st { color: var(--wip); }
 .ph-steps code { font-size: .8rem; }
+.ph-steps.ph-poc { grid-template-columns: 1fr; }
 .bar { height: 8px; background: var(--band); border-radius: 999px; margin-top: 10px; overflow: hidden; }
 .bar i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #00e8f2, #00a8f0); }
 
