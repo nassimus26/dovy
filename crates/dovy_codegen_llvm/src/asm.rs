@@ -27,9 +27,23 @@ pub fn find_clang() -> Result<PathBuf, Error> {
     find_clang_version().map(|(clang, _)| clang)
 }
 
-/// `find_clang`, with its major version when `--version` says it.
+/// `find_clang`, with its major version when `--version` says it. Asked
+/// once a process: every part of a release build and every backend call
+/// would start `clang --version` again for the same answer.
 pub(crate) fn find_clang_version() -> Result<(PathBuf, Option<u32>), Error> {
+    static FOUND: std::sync::Mutex<Vec<(PathBuf, Result<(PathBuf, Option<u32>), String>)>> =
+        std::sync::Mutex::new(Vec::new());
     let clang = std::env::var_os("DOVY_CLANG").map_or_else(|| PathBuf::from("clang"), PathBuf::from);
+    let mut found = FOUND.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, answer)) = found.iter().find(|(c, _)| *c == clang) {
+        return answer.clone().map_err(Error);
+    }
+    let answer = ask_clang_version(clang.clone());
+    found.push((clang, answer.clone().map_err(|e| e.0)));
+    answer
+}
+
+fn ask_clang_version(clang: PathBuf) -> Result<(PathBuf, Option<u32>), Error> {
     let out = Command::new(&clang).arg("--version").output().map_err(|e| {
         Error(format!(
             "release builds need the LLVM toolchain: {} could not run ({e}); install clang 15 or later, or set DOVY_CLANG",

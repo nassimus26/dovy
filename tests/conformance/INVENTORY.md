@@ -148,7 +148,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 14.8 Shapes in types *(research)* | none |
 | 14.9 GPU kernels and automatic differentiation | run/ml_conv_attention.dovy, run/ml_files.dovy, run/ml_loader.dovy, run/ml_mixed.dovy, run/ml_norm.dovy, run/ml_tasks.dovy, run/ml_transformer.dovy |
 | 15.1 Overview | none |
-| 15.2 C | run/c_callbacks.dovy, run/c_calls.dovy, run/c_enums.dovy, run/c_import.dovy, run/c_inline.dovy, run/c_structs.dovy, run/c_variadic.dovy, errors/c_callbacks.dovy, errors/c_calls.dovy, errors/c_import.dovy, errors/c_variadic.dovy |
+| 15.2 C | run/c_callbacks.dovy, run/c_calls.dovy, run/c_enums.dovy, run/c_fn_fields.dovy, run/c_import.dovy, run/c_inline.dovy, run/c_structs.dovy, run/c_variadic.dovy, errors/c_callbacks.dovy, errors/c_calls.dovy, errors/c_import.dovy, errors/c_variadic.dovy |
 | 15.3 Python | none |
 | 15.4 Rust | none |
 | 15.5 Java | none |
@@ -173,7 +173,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 17.1 Principles | run/wavefront.dovy |
 | 17.2 Modules | run/cli_args.dovy, run/compress_brotli.dovy, run/compress_gzip.dovy, run/compress_zstd.dovy, run/fs_files.dovy, run/fs_open_files.dovy, run/fs_rename_open.dovy, run/mail_smtp.dovy, run/ml_layers.dovy, run/ml_xor.dovy, run/net_sockets.dovy, run/objectstore_sigv4.dovy, run/parquet_files.dovy, run/term_output.dovy, run/uuid_versions.dovy |
 | 17.3 Collections | run/list_helpers.dovy, run/min_max_edit_distance.dovy, run/priority_order.dovy, run/sort_radix.dovy |
-| 17.4 Strings | run/chars_cursor.dovy, run/edit_distance_blocks.dovy, run/format_integers.dovy, run/min_max_edit_distance.dovy, run/regex.dovy, run/regex_runtime_pattern.dovy, run/regex_search.dovy, run/split_pieces.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_case_ascii.dovy, run/string_parse.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
+| 17.4 Strings | run/chars_cursor.dovy, run/edit_distance_blocks.dovy, run/format_integers.dovy, run/min_max_edit_distance.dovy, run/regex.dovy, run/regex_runtime_pattern.dovy, run/regex_search.dovy, run/split_pieces.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_case_ascii.dovy, run/string_parse.dovy, run/string_search.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
 | 17.5 A web service | run/http2.dovy, run/http3.dovy, run/http_client_pool.dovy, run/http_keep_alive.dovy, run/http_middleware.dovy, run/http_server.dovy, run/http_streams.dovy, run/http_timeout.dovy, run/https.dovy, run/server_events.dovy, run/websocket.dovy |
 | 17.6 Time | run/time_calendar.dovy, run/time_format.dovy, run/time_zones.dovy, errors/time_literals.dovy |
 | 17.7 Logging and observability | run/observability.dovy |
