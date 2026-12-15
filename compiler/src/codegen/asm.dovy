@@ -36,6 +36,8 @@ pub class BuildOptions(pub moduleName: String) {
     pub var profileRecord: String? = null
     pub var profileUse: String? = null
     pub var explain: String? = null
+    // Run clang, not LLVM's C API: `dovyc object` gives clang's own bytes.
+    pub var viaClang = false
 
     pub get primary: Bool = not split or partIndex == 0
 }
@@ -184,7 +186,7 @@ fun buildIn(program: Program, irText: String, triple: String, options: BuildOpti
     let record = file("remarks.yaml")
     // LLVM's C API when it is at hand, for what needs no optimization
     // record and no processor of its own (chapter 21.8).
-    if options.explain == null and options.profileRecord == null and options.profileUse == null and options.cpu == null {
+    if not options.viaClang and options.explain == null and options.profileRecord == null and options.profileUse == null and options.cpu == null {
         let llvm = llvmC(clang)
         if llvm != null {
             return buildWithC(llvm, program, triple, options, ll, file)

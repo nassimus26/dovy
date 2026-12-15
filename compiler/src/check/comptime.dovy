@@ -1936,7 +1936,7 @@ internal class Interp(internal ck: Checker) {
             if failed() {
                 return unitV()
             }
-            return convert(v, subst(x.ty, frame)) ?? fail(at, "the number does not fit in the type it is converted to")
+            return convert(v, subst(x.ty, frame)) ?? fail(at, "the number does not fit in the type it is converted to: it is outside its range or has a fraction")
         }
         if b == BI_BYTE_COUNT or b == BI_CHAR_COUNT {
             let s = eval(frame, x.items[0])

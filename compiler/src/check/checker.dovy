@@ -312,6 +312,10 @@ pub class Checker(pub cx: Collected) {
                 break
             }
         }
+        // Reflection elsewhere than in a free function or a method of a
+        // type without type parameters is refused by the first pass
+        // (reflect.rs): such a function is checked as any other.
+        var refused: List<Int> = []
         for g in reflective.keys {
             let def = program.funcs[g]
             let k = def.kind
@@ -324,8 +328,11 @@ pub class Checker(pub cx: Collected) {
                 def.ret = ERROR
             }
             if not expandable {
-                unported[g] = "compile-time reflection outside a free function"
+                refused.add(g)
             }
+        }
+        for g in refused {
+            reflective.remove(g)
         }
         // An annotation's wrap block and the `lazy let`s before it are
         // made generic in the target's types, and expanded for each
@@ -1220,6 +1227,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if m != null {
                 return m
             }
+            let t = ck.cx.resolveType(file, tree, node, scope, selfAdt, self.metaHook())
+            return if bindings.count > 0 then types.subst(t, bindings) else t
         }
         let t = ck.cx.resolveType(file, tree, node, scope, selfAdt)
         return if bindings.count > 0 then types.subst(t, bindings) else t
@@ -7422,9 +7431,6 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         var callee = f
         var callTargs = targs
         if ck.reflective[f] != null {
-            if (ck.unported[f] ?? "") == "compile-time reflection outside a free function" {
-                return notPorted("a call of a reflective function outside a free function")
-            }
             let x = self.expandFor(f, targs, start, end)
             if x == -1 {
                 return errorExpr(start, end)

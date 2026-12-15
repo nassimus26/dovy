@@ -147,6 +147,8 @@ internal value LlvmC(
     disposePassOptions: @Convention(C) (Ptr<u8>?) -> Unit,
     loopVectorize: @Convention(C) (Ptr<u8>?, c.Int) -> Unit,
     slpVectorize: @Convention(C) (Ptr<u8>?, c.Int) -> Unit,
+    loopUnrolling: @Convention(C) (Ptr<u8>?, c.Int) -> Unit,
+    loopInterleaving: @Convention(C) (Ptr<u8>?, c.Int) -> Unit,
     runPasses: @Convention(C) (Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> Ptr<u8>?,
     errorMessage: @Convention(C) (Ptr<u8>?) -> c.Str?,
     disposeErrorMessage: @Convention(C) (Ptr<u8>?) -> Unit,
@@ -264,11 +266,18 @@ internal value LlvmC(
         }
         fit(module, tm, triple)
         let options = unsafe { createPassOptions() }
-        // clang's choices at -O2 and above, which LLVM leaves off.
+        // clang's choices: vectorizing at -O2 and above, which LLVM
+        // leaves off, and unrolling and interleaving loops only there,
+        // which LLVM leaves on (clang's `-O1` turns them off).
         if release {
             unsafe {
                 loopVectorize(options, i32(1))
                 slpVectorize(options, i32(1))
+            }
+        } else {
+            unsafe {
+                loopUnrolling(options, i32(0))
+                loopInterleaving(options, i32(0))
             }
         }
         let pipeline = if release then "default<O3>" else "default<O1>"
@@ -431,6 +440,8 @@ fun bind(lib: Ptr<u8>?, major: Int): LlvmC? {
             symDrop(lib, "LLVMDisposePassBuilderOptions".toC()) ?? return null,
             symFlag(lib, "LLVMPassBuilderOptionsSetLoopVectorization".toC()) ?? return null,
             symFlag(lib, "LLVMPassBuilderOptionsSetSLPVectorization".toC()) ?? return null,
+            symFlag(lib, "LLVMPassBuilderOptionsSetLoopUnrolling".toC()) ?? return null,
+            symFlag(lib, "LLVMPassBuilderOptionsSetLoopInterleaving".toC()) ?? return null,
             symPasses(lib, "LLVMRunPasses".toC()) ?? return null,
             symGet(lib, "LLVMGetErrorMessage".toC()) ?? return null,
             symDrop(lib, "LLVMDisposeErrorMessage".toC()) ?? return null,

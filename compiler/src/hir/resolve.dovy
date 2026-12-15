@@ -312,6 +312,14 @@ extend Collector {
             }
         }
         let given = typeArgs(tree, node)
+        let hook = metaHook
+        if hook != null and tree.child(node, Kind.TYPE_ARGS) < 0 {
+            let h: (Tree, Int) -> Type? = hook
+            let m = h(tree, node)
+            if m != null {
+                return m
+            }
+        }
         // `Outer.Inner` (4.6).
         if names.count >= 2 and pkgs.alias(file, tree.textOf(names[0])) < 0 {
             let inner = self.nestedTypePath(file, tree, names, selfAdt)
