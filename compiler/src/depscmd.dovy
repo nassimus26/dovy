@@ -4,7 +4,7 @@
 // `dovyc add`, `remove`, `outdated`, `vendor` and `cache clean`, as the
 // commands of `dovy` (chapter 12.4): the work is in driver/deps.dovy.
 
-import driver.{addDependency, cacheClean, outdatedReport, removeDependency, vendorProject, AddRequest}
+import driver.{addDependency, cacheClean, outdatedReport, removeDependency, searchRegistry, vendorProject, AddRequest}
 import fs
 
 const ADD_USAGE = "usage: dovyc add [NAME[@REQ] | REPOSITORY[@REQ] | --path DIR] [--name KEY] [--branch B | --rev R | --tag T] [--dir D] [--registry R] [--dev] [--features A,B] [--offline]"
@@ -137,6 +137,45 @@ internal fun dependencyCommand(args: List<String>): Int {
             return 0
         }
         Err(e)   -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+}
+
+// `dovyc search WORDS... [--registry NAME] [--offline]`: the exit status.
+internal fun searchCommand(args: List<String>): Int {
+    var words: List<String> = []
+    var registry: String? = null
+    var offline = false
+    var i = 1
+    while i < args.count {
+        let a = args[i]
+        if a == "--offline" {
+            offline = true
+        } else if a == "--registry" and i + 1 < args.count {
+            i += 1
+            registry = args[i]
+        } else if a.startsWith("--registry=") {
+            registry = a.__slice(11, a.byteCount)
+        } else if a.startsWith("-") {
+            printError("error: unknown option `$a`")
+            return 2
+        } else {
+            words.add(a)
+        }
+        i += 1
+    }
+    if words.count == 0 {
+        return misused("give the words to look for", "usage: dovyc search WORDS... [--registry NAME] [--offline]")
+    }
+    match searchRegistry(".", words, registry, offline) {
+        Ok(found) -> {
+            let _ = fs.stdout().write(found.0)
+            printError(found.1)
+            return 0
+        }
+        Err(e)    -> {
             printError("error: $e")
             return 1
         }

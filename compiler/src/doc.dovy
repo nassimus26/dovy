@@ -1,0 +1,240 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc doc` (chapter 18), as crates/dovy_cli/src/doc.rs: `--graphql`
+// writes the schema of every `@GraphQL` class in SDL, and `--openapi`
+// the OpenAPI 3.1 document of every controller of the project (24.5).
+// The project is built with a generated entry point that gathers each
+// class's part into one document and prints it.
+
+import driver.{loadUnit, BuildUnit, SourceFile}
+import fs
+import json.{JsonValue}
+import os
+import syntax.{parse, Kind}
+import toml
+
+const DOC_USAGE =
+    "usage: dovyc doc [PATH] (--openapi | --graphql) [--out FILE] [--title TITLE] [--offline]"
+
+// `dovyc doc ...`: the exit status.
+internal fun docCommand(args: List<String>): Int {
+    var path = "."
+    var named = false
+    var openapi = false
+    var graphql = false
+    var out = ""
+    var title: String? = null
+    var build: List<String> = []
+    var i = 1
+    while i < args.count {
+        let a = args[i]
+        if a == "--openapi" {
+            openapi = true
+        } else if a == "--graphql" {
+            graphql = true
+        } else if a == "--offline" {
+            build.add(a)
+        } else if (
+            a == "--out" or a == "-o" or a == "--title" or a == "--std" or a == "--prelude" or a == "--runtime"
+        ) and i + 1 < args.count {
+            i += 1
+            if a == "--title" {
+                title = args[i]
+            } else if a == "--out" or a == "-o" {
+                out = args[i]
+            } else {
+                build.add(a)
+                build.add(args[i])
+            }
+        } else if a.startsWith("-") or named {
+            printError("error: unexpected `$a`")
+            printError(DOC_USAGE)
+            return 2
+        } else {
+            path = a
+            named = true
+        }
+        i += 1
+    }
+    match documented(path, openapi, graphql, title, build) {
+        Ok(text) -> {
+            if out == "" {
+                let _ = fs.stdout().write(text)
+                return 0
+            }
+            match fs.writeText(out, text) {
+                Ok(_)  -> return 0
+                Err(e) -> {
+                    printError("error: cannot write $out: ${e.message}")
+                    return 1
+                }
+            }
+        }
+        Err(e)   -> {
+            // "" for errors already reported.
+            if e != "" {
+                printError("error: $e")
+            }
+            return 1
+        }
+    }
+}
+
+fun documented(path: String, openapi: Bool, graphql: Bool, title: String?, build: List<String>): Result<String, String> {
+    if openapi == graphql {
+        return Err("`dovy doc` writes HTML documentation in Phase 2; `dovy doc --openapi` writes the OpenAPI document of the project's controllers, and `dovy doc --graphql` the GraphQL schema of its `@GraphQL` classes")
+    }
+    var buildArgs = ["build", path, "-o", "-"]
+    buildArgs.addAll(build)
+    let request = buildRequest(buildArgs)?
+    if not fs.exists(request.std) {
+        return Err("no standard library in ${request.std}: give its directory with --std DIR or DOVY_STD")
+    }
+    let unit = loadUnit(path, request.std, false, fetching(request.offline))?
+    let root = unit.root
+    if root == "" {
+        return Err("`dovy doc --openapi` runs in a project")
+    }
+    let marker = if graphql then "GraphQL" else "Controller"
+    let found = markedClasses(unit, root, marker)
+    if found.count == 0 {
+        return Err("the project has no `@$marker` class")
+    }
+    var version = "1.0.0"
+    let manifest = fs.readText(fs.join(root, "dovy.toml")).ok()
+    if manifest != null {
+        match toml.parse(manifest).ok() {
+            JsonValue.Object(members) -> {
+                for m in members {
+                    if m.key == "package" {
+                        match m.value {
+                            JsonValue.Object(fields) -> {
+                                for f in fields {
+                                    if f.key == "version" {
+                                        match f.value {
+                                            JsonValue.Str(v) -> {
+                                                version = v
+                                            }
+                                            else             -> {}
+                                        }
+                                    }
+                                }
+                            }
+                            else                     -> {}
+                        }
+                    }
+                }
+            }
+            else                      -> {}
+        }
+    }
+    let text = if graphql then schemaWriter(found) else openApiWriter(title ?? unit.name, version, found)
+    let writer = SourceFile(fs.join(root, "<openapi writer>"), text, if unit.files.count > 0 then unit.files[0].package else "")
+    writer.display = "<openapi writer>"
+    writer.generated = true
+    unit.files.add(writer)
+    if unit.fileScope.count > 0 {
+        unit.fileScope.add(0)
+    }
+    let outDir = fs.join(fs.join(root, "target"), "doc")
+    let _ = fs.createDir(outDir, parents = true)
+    unit.outDir = outDir
+    let exe = fs.join(outDir, "${unit.name}_openapi${if WINDOWS then ".exe" else ""}")
+    request.output = exe
+    buildUnit(request, unit, TestBuild(unit.files.count - 1), Timings())?
+    let ran = match os.run(exe, dir = root) {
+        Ok(o)  -> o
+        Err(e) -> return Err("cannot run $exe: ${e.message}")
+    }
+    if ran.status != 0 {
+        return Err("writing the document failed (exit status: ${ran.status}):\n${ran.stderr}")
+    }
+    return Ok(ran.stdout)
+}
+
+fun insideOf(path: String, root: String): Bool = path.startsWith(root + "/") or path.startsWith(root + "\\")
+
+// Each class of the project's own files that `@marker` marks and that
+// is not generic, as its package and name.
+fun markedClasses(unit: BuildUnit, root: String, marker: String): List<(String, String)> {
+    var out: List<(String, String)> = []
+    for f in unit.files {
+        if f.generated or not insideOf(f.path, root) or not f.text.contains("@$marker") {
+            continue
+        }
+        if f.path.endsWith("_test.dovy") or insideOf(f.path, fs.join(root, "tests")) {
+            continue
+        }
+        let tree = parse(f.text)
+        for decl in tree.nodes(0) {
+            if tree.kinds[decl] != Kind.CLASS_DECL {
+                continue
+            }
+            var marked = false
+            for a in tree.nodes(decl) {
+                if tree.kinds[a] == Kind.ANNOTATION {
+                    let path = tree.child(a, Kind.PATH)
+                    if path >= 0 and tree.textOf(path).trim() == marker {
+                        marked = true
+                    }
+                }
+            }
+            let name = tree.child(decl, Kind.NAME)
+            if marked and tree.child(decl, Kind.TYPE_PARAMS) < 0 and name >= 0 {
+                out.add((f.package, tree.textOf(name).trim()))
+            }
+        }
+    }
+    return out
+}
+
+// The shortest of the classes' packages: the one the writer is in.
+fun shortest(classes: List<(String, String)>): String {
+    var root = ""
+    var first = true
+    for c in classes {
+        if first or c.0.byteCount < root.byteCount {
+            root = c.0
+            first = false
+        }
+    }
+    return root
+}
+
+// The entry point that prints the document.
+fun openApiWriter(title: String, version: String, controllers: List<(String, String)>): String {
+    let root = shortest(controllers)
+    var imports = "import web\nimport json\n"
+    var calls = ""
+    var i = 0
+    for c in controllers {
+        if c.0 == "" or c.0 == root {
+            calls += "    ${c.1}.__openApi(doc)\n"
+        } else {
+            imports += "import ${c.0} as __p$i\n"
+            calls += "    __p$i.${c.1}.__openApi(doc)\n"
+        }
+        i += 1
+    }
+    let quote = { s: String -> s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\$", "\\\$") }
+    return "$imports\nfun __main() {\n    let doc = web.OpenApi(\"${quote(title)}\", \"${quote(version)}\")\n$calls    print(json.encode(doc.document(), pretty = true))\n}\n"
+}
+
+// The entry point that prints the schema of each `@GraphQL` class.
+fun schemaWriter(classes: List<(String, String)>): String {
+    let root = shortest(classes)
+    var imports = ""
+    var calls = ""
+    var i = 0
+    for c in classes {
+        if c.0 == "" or c.0 == root {
+            calls += "    print(${c.1}.graphqlSchema())\n"
+        } else {
+            imports += "import ${c.0} as __p$i\n"
+            calls += "    print(__p$i.${c.1}.graphqlSchema())\n"
+        }
+        i += 1
+    }
+    return "$imports\nfun __main() {\n$calls}\n"
+}

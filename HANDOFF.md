@@ -455,10 +455,13 @@ that compares their dumps.
    words as `dovy`, compared by `dovyc_edits_the_dependencies_as_dovy_does`
    in `selfhost_unit`. Known difference: a key that is not a bare TOML
    key (`--name "a b"`) gets the manifest's message, not the TOML
-   parser's. Still only in `dovy`: `doc`, `search`, `sbom`, `sign`,
-   `verify`, `release`, `publish` and the rest of chapter 18 (CLAIMED
-   15 Dec 19:35Z by the thread on branch `claude/project-thread-sv90ll`:
-   `search` and `doc --openapi|--graphql`). Idea
+   parser's. `dovyc search` (`Index.packages` in
+   `driver/registry.dovy`) and `dovyc doc --openapi|--graphql`
+   (`compiler/src/doc.dovy`, built like a test runner) are done as
+   well, compared by the same test and by
+   `dovyc_writes_api_documents_as_dovy_does`. Still only in `dovy`:
+   `sbom`, `sign`,
+   `verify`, `release`, `publish` and the rest of chapter 18. Idea
    beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against

@@ -231,6 +231,12 @@ fun main(given: List<String>): Int {
     if args.count >= 1 and (args[0] == "remove" or args[0] == "outdated" or args[0] == "vendor" or args[0] == "cache") {
         return dependencyCommand(args)
     }
+    if args.count >= 1 and args[0] == "search" {
+        return searchCommand(args)
+    }
+    if args.count >= 1 and args[0] == "doc" {
+        return docCommand(args)
+    }
     if args.count >= 1 and args[0] == "new" {
         return newCommand(args)
     }
@@ -576,6 +582,8 @@ fun main(given: List<String>): Int {
     print("       dovyc add [NAME[@REQ] | REPOSITORY[@REQ] | --path DIR] [--dev] ...")
     print("       dovyc remove NAME")
     print("       dovyc outdated | vendor | cache clean")
+    print("       dovyc search WORDS... [--registry NAME]")
+    print("       dovyc doc [PATH] (--openapi | --graphql) [--out FILE] [--title TITLE]")
     print("       dovyc update [NAME...] [--offline]")
     print("       dovyc fetch [--target T]... [--offline]")
     print("       dovyc fmt [--check] [PATH...]")
