@@ -191,7 +191,12 @@ pub class Collected(c: Collector) {
                             if (boundName(src.tree, node) ?? "") == p.name {
                                 let value = initializer(src.tree, node)
                                 if value >= 0 {
-                                    sources[p.fallback] = FuncSource(SOURCE_DEFAULT, src.file, src.tree, value)
+                                    sources[p.fallback] = FuncSource(
+                                        SOURCE_DEFAULT,
+                                        src.file,
+                                        src.tree,
+                                        value,
+                                    )
                                 }
                                 break
                             }
@@ -207,7 +212,9 @@ pub class Collected(c: Collector) {
             var decl = -1
             var at = 0
             while at < g.count {
-                if not g.isToken(at) and (g.kinds[at] == Kind.FUN_DECL or g.kinds[at] == Kind.PROPERTY) {
+                if not g.isToken(at) and (
+                    g.kinds[at] == Kind.FUN_DECL or g.kinds[at] == Kind.PROPERTY
+                ) {
                     decl = at
                     break
                 }
