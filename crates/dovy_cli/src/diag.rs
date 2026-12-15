@@ -114,7 +114,8 @@ fn render_as(d: &Diagnostic<'_>, warning: bool) -> String {
     let line_start = text[..start.min(text.len())].rfind('\n').map_or(0, |i| i + 1);
     let line_end = line_start + line_text.len();
     let marks = text[start.min(line_end)..end.min(line_end).max(start.min(line_end))].chars().count().max(1);
-    let (line_text, col, marks) = window(line_text, col, marks);
+    // The place names the real column; the marks sit under the part shown.
+    let (line_text, shown_col, marks) = window(line_text, col, marks);
 
     let blue = |s: &str| style.paint("1;34", s);
     let mut out = String::new();
@@ -127,7 +128,7 @@ fn render_as(d: &Diagnostic<'_>, warning: bool) -> String {
         "{} {} {}{}\n",
         " ".repeat(gutter),
         blue("|"),
-        " ".repeat(col - 1),
+        " ".repeat(shown_col - 1),
         style.paint(color, &"^".repeat(marks))
     ));
     if let Some(help) = d.help {

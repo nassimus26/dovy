@@ -389,7 +389,7 @@ extend Lower {
     internal fun lowerFn(f: Int, targs: List<Type>): Function {
         let def = hir.funcs[f]
         let named = naming(f, targs)
-        let body = bodyOf(f)
+        let body = recognisedBody(f) ?? bodyOf(f)
         if body == null {
             return stub(named.name, named.symbol + shimSuffix(makingQuiet, makingRecv, makingRet != null), ck.unported[f] ?? "no body")
         }

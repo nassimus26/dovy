@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Expiry and eviction · Dovy-Cache documentation</title>
+<meta name="description" content="A cache forgets on purpose: entries expire after a time to live, and when memory runs short the least useful entries are evicted. Both work today in the in-process cache; the server adds a memory budget and LFU.">
+<link rel="canonical" href="https://dovy.cc/dovy-cache/expiry-and-eviction.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-cache/expiry-and-eviction.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Cache documentation, Expiry and eviction">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Expiry and eviction · Dovy-Cache documentation">
+<meta property="og:description" content="A cache forgets on purpose: entries expire after a time to live, and when memory runs short the least useful entries are evicted. Both work today in the in-process cache; the server adds a memory budget and LFU.">
+<meta property="og:url" content="https://dovy.cc/dovy-cache/expiry-and-eviction.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Expiry and eviction",
+  "description": "A cache forgets on purpose: entries expire after a time to live, and when memory runs short the least useful entries are evicted. Both work today in the in-process cache; the server adds a memory budget and LFU.",
+  "url": "https://dovy.cc/dovy-cache/expiry-and-eviction.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-Cache", "url": "https://dovy.cc/dovy-cache/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Cache documentation", "item": "https://dovy.cc/dovy-cache/index.html"}, {"@type": "ListItem", "position": 3, "name": "Expiry and eviction", "item": "https://dovy.cc/dovy-cache/expiry-and-eviction.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-Cache documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-Cache</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-types.html">Data types</a></li>
+<li><a href="expiry-and-eviction.html" aria-current="page">Expiry and eviction</a></li>
+<li><a href="transactions-and-scripts.html">Transactions and scripts</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="persistence.html">Persistence</a></li>
+<li><a href="caching-in-services.html">Caching in services</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="commands.html">Commands</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Cache documentation</a></p>
+<h1>Expiry and eviction</h1>
+<p class="hero-lead">A cache forgets on purpose: entries expire after a time to live, and when memory runs short the least useful entries are evicted. Both work today in the in-process cache; the server adds a memory budget and LFU.</p>
+</header>
+<h2 id="time-to-live-works-today">Time to live (works today)</h2>
+<p><code>Cache(ttl = 30ms)</code> gives every entry a time to live; <code>put(key, value, ttl = 1h)</code> gives one entry its own. An expired entry is never returned. It is dropped when it is next read, or by <code>purgeExpired()</code>, which drops every expired entry at once and returns how many it dropped. This is part of the conformance test of the <code>cache</code> package:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let short = Cache&lt;String, Int&gt;(ttl = 30ms)
+short["x"] = 1
+short.put("forever", 2, ttl = 1h)
+print("${short.get("x")} ${short.get("forever")}")    // 1 2
+sleep(40ms)
+print("${short.get("x")} ${short.get("forever")} ${short.stats().expirations}")    // null 2 1</code></pre></div>
+<p>Time is measured on the monotonic clock, so a change of the system's wall clock neither ends nor extends an entry's life. Under <code>test.clock</code>, expiry follows the virtual clock, so a test of expiry never waits.</p>
+<h2 id="eviction-by-size-works-today">Eviction by size (works today)</h2>
+<p><code>Cache(size = n)</code> keeps at most <code>n</code> entries. Past that, putting a new entry evicts the least recently used one. Reading an entry with <code>get</code> or <code>getOrLoad</code> marks it as recently used; <code>peek</code> and <code>containsKey</code> read without marking it. <code>stats().evictions</code> counts the entries evicted.</p>
+<h2 id="eviction-under-a-memory-budget-planned-server">Eviction under a memory budget (planned, server)</h2>
+<div class="note"><strong>Planned.</strong> The server keeps every node under a memory budget.</div>
+<div class="table"><table>
+<tr><th>Setting</th><th>Effect</th></tr>
+<tr><td><code>maxmemory</code></td><td>The node's budget, in bytes of keys, values and their overhead</td></tr>
+<tr><td><code>maxmemory-policy</code></td><td>What to evict when the budget is reached: <code>allkeys-lru</code>, <code>allkeys-lfu</code>, <code>volatile-lru</code>, <code>volatile-lfu</code>, <code>volatile-ttl</code>, <code>allkeys-random</code>, <code>volatile-random</code> or <code>noeviction</code>, as in Redis</td></tr>
+</table></div>
+<p>LRU and LFU are approximated by sampling, as Redis does, so eviction costs the same whatever the number of keys. With <code>noeviction</code>, writes that would pass the budget fail with <code>OOM</code>, and reads go on.</p>
+<p>Expired keys are removed lazily when read, and actively by a background fiber that samples keys with a time to live, so memory held by expired keys that nobody reads is given back.</p>
+<h2 id="statistics">Statistics</h2>
+<p><code>stats()</code> returns <code>CacheStats(hits, misses, evictions, expirations, size)</code> and its <code>hitRate</code>; <code>resetStats()</code> starts the counts again. The server exposes the same counts in <code>INFO stats</code> and as metrics.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="data-types.html"><small>Previous</small>Data types</a><a class="next" href="transactions-and-scripts.html"><small>Next</small>Transactions and scripts</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#time-to-live-works-today">Time to live (works today)</a></li>
+<li><a href="#eviction-by-size-works-today">Eviction by size (works today)</a></li>
+<li><a href="#eviction-under-a-memory-budget-planned-server">Eviction under a memory budget (planned, server)</a></li>
+<li><a href="#statistics">Statistics</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

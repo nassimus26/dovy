@@ -7,6 +7,7 @@
 // types a body writes. The first pass keeps these to itself; this file
 // gives them out without changing it.
 
+import configfiles.{Meta}
 import syntax.{Tree, Kind, parse}
 import types.{Type, TypeKind, TraitRef, Bind, sizeType, paramType, ERROR, TypeTable}
 
@@ -74,6 +75,9 @@ pub const MEMBER_STATIC_GETTER: Int = 5
 pub class Collected(c: Collector) {
     pub get program: Program = c.program
     pub get files: List<Tree> = c.files
+
+    // The settings the program's `@Derive(Config)` types read (24.3).
+    pub fun configMeta(): Meta = configMetaOf(c)
 
     var sources: List<FuncSource> = []
     // Per class with subclasses: the function computing its fields for a

@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Security: encryption at rest · Dovy-DB documentation</title>
+<meta name="description" content="Blind indexes. An index on an encrypted table or collection, or on a column or field sealed deterministic, keeps in its keys a token of each value, 16 bytes of HMAC-SHA-256 under a key of the index's own (FieldKey.token), never the value. It finds rows by equality (=, in, a plain value, $eq, $in)…">
+<link rel="canonical" href="https://dovy.cc/dovy-db/security.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/security.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-DB documentation, Security: encryption at rest">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Security: encryption at rest · Dovy-DB documentation">
+<meta property="og:description" content="Blind indexes. An index on an encrypted table or collection, or on a column or field sealed deterministic, keeps in its keys a token of each value, 16 bytes of HMAC-SHA-256 under a key of the index's own (FieldKey.token), never the value. It finds rows by equality (=, in, a plain value, $eq, $in)…">
+<meta property="og:url" content="https://dovy.cc/dovy-db/security.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Security: encryption at rest",
+  "description": "Blind indexes. An index on an encrypted table or collection, or on a column or field sealed deterministic, keeps in its keys a token of each value, 16 bytes of HMAC-SHA-256 under a key of the index's own (FieldKey.token), never the value. It finds rows by equality (=, in, a plain value, $eq, $in)…",
+  "url": "https://dovy.cc/dovy-db/security.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-DB", "url": "https://dovy.cc/dovy-db/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-DB documentation", "item": "https://dovy.cc/dovy-db/index.html"}, {"@type": "ListItem", "position": 3, "name": "Security: encryption at rest", "item": "https://dovy.cc/dovy-db/security.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-DB documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-DB</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+<li><a href="building.html">Building</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-models.html">Data models</a></li>
+<li><a href="transactions.html">Transactions</a></li>
+<li><a href="storage-format.html">Storage format</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="reactive.html">Reactive API</a></li>
+<li><a href="backup-and-restore.html">Backup and restore</a></li>
+<li><a href="security.html" aria-current="page">Security: encryption at rest</a></li>
+<li><a href="replication.html">Replication and distribution</a></li>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="sql-reference.html">SQL reference</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-DB documentation</a></p>
+<h1>Security: encryption at rest</h1>
+<p class="hero-lead"><strong>Blind indexes.</strong> An index on an encrypted table or collection, or on a column or field sealed <code>deterministic</code>, keeps in its keys a token of each value, 16 bytes of HMAC-SHA-256 under a key of the index's own (<code>FieldKey.token</code>), never the value. It finds rows by equality (<code>=</code>, <code>in</code>, a plain value, <code>$eq</code>, <code>$in</code>) and keeps unique constraints; ranges and ordering run as filters after the read. It reveals which rows share a value, as deterministic sealing does. A column or field sealed <code>randomized</code> refuses an index (<code>0A000</code>), since it promises that equal values look different. Dropping the index erases its key.</p>
+</header>
+<div class="note">Status: all three levels work (2026-12-10), tested in <code>db/core/src/crypt_test.dovy</code>, <code>db/documents</code> and <code>db/sql</code>. Indexes on encrypted data are blind (below). An encrypted geo index (<code>createGeoIndex(encrypted = true, precision = 10)</code>) seals each place's point and payload, keeps its id in keys only as a token, and names in keys only a coarse cell of <code>precision</code> bits per axis (10 bits is about 20 km of latitude): that cell is what the index tells of where a place is, and queries read every place of the coarse cells they touch before keeping the exact matches.</div>
+<p>Dovy-DB encrypts data at rest at three levels, which can be combined:</p>
+<div class="table"><table>
+<tr><th>Level</th><th>What is sealed</th><th>Who can read it</th></tr>
+<tr><td><strong>Database</strong></td><td>Every file: log records, table blocks (row tables, column chunks, every model's keys and values), archived log segments, backups</td><td>A process that opens the database with its master key</td></tr>
+<tr><td><strong>Table or collection</strong></td><td>The values of that table's rows or that collection's documents, before they reach the engine</td><td>The same, through that object's own data key; dropping the object destroys its key</td></tr>
+<tr><td><strong>Column or field</strong></td><td>The values of one column, or one document field</td><td>The same, through the column's or field's own data key</td></tr>
+</table></div>
+<p>The levels are independent: a table can be encrypted inside a plain database (only its values are sealed), and a column can be encrypted inside an encrypted table, to keep its key apart or erase it alone.</p>
+<p>All sealing is AES-256-GCM through the standard library's <code>crypto</code> (AWS-LC), which authenticates as well as encrypts: changed bytes are detected, never read as data.</p>
+<h2 id="keys">Keys</h2>
+<p>Keys are in two layers (envelope encryption):</p>
+<ul>
+<li>A <strong>master key</strong> is supplied by the program each time it opens the database, from <code>crypto.keystore</code>, a cloud KMS or any store it trusts. It never reaches the database's files.</li>
+<li><strong>Data keys</strong> are random keys the database makes: one current key for its files, and one per encrypted table, collection, column or field. Each is stored only wrapped (sealed) by a master key, with the master key's id.</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let master = MasterKey("2026-12", AeadKey.from(Aead.Aes256Gcm, secretBytes)?)
+let db = Database.open("/data/shop", Options(encryption = Encryption([master])))?</code></pre></div>
+<p><code>Encryption(masterKeys, files = true)</code>: the first master key wraps new data keys; the others are kept to unwrap keys wrapped before a rotation. With <code>files = false</code> the files stay plain and only objects declared encrypted are sealed.</p>
+<p><strong>Rotation.</strong></p>
+<ul>
+<li><code>db.rotateDataKey()</code> makes a new data key for the files; new log segments and tables use it, older files keep naming the key they were sealed with, and compaction rewrites them under the new one. A data key no file names any more is removed.</li>
+<li><code>db.rewrapKeys(newMaster)</code> seals every data key again under a new master key, without rewriting any data; afterwards the old master key is no longer needed.</li>
+</ul>
+<p><strong>Crypto-erase.</strong> Dropping an encrypted table, collection, column or field deletes its data key, so its values cannot be read again from the database's files, even before compaction removes them. Backups taken before the drop still hold the wrapped key, and are readable with the master key until they expire.</p>
+<h2 id="tables-collections-columns-and-fields">Tables, collections, columns and fields</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let cards = catalog.createTable(t, "cards",
+    [Column("id", ColumnType.Integer), Column("owner", ColumnType.Text, encrypted = Sealing.Deterministic), Column("pan", ColumnType.Text, encrypted = Sealing.Randomized)],
+    encrypted = true)?
+let people = createCollection(catalog, t, "people", fields = [EncryptedField("ssn"), EncryptedField("contact.email", Sealing.Deterministic)])?</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">create table cards (id int, owner text encrypted deterministic, pan text encrypted) with (encrypted = true)</code></pre></div>
+<ul>
+<li><strong>Randomized</strong> sealing (the default) uses a fresh random nonce per value: equal values look different.</li>
+<li><strong>Deterministic</strong> sealing derives the nonce from the value with HMAC-SHA-256 under the field's key, so equal values seal identically and equality lookups, <code>in</code>, joins and unique indexes work, at the cost of revealing which values are equal. Ranges, ordering and <code>like</code> on such a column need the values decrypted, so they run as filters after the read.</li>
+<li>Row ids, document ids, keys of the key-value model and object names stay plain, so lookups and ordering work; values that must stay secret do not belong in them.</li>
+<li>Encrypted columns of column tables keep no chunk statistics (minimum and maximum would reveal values), so scans cannot skip chunks by those columns; their ranges are checked after the values are opened.</li>
+<li>An encrypted object's values are sealed by the engine when its transaction commits, with the value's own key as additional data, so a value moved under another key does not authenticate. Columns and document fields are sealed by their model with a key of their own (<code>E/col:&lt;object&gt;/&lt;field&gt;</code>), and a sealed document field is stored as <code>{"$sealed": "&lt;hex&gt;"}</code>.</li>
+<li>Without the master key, plain objects of the database still read; an encrypted one fails with <code>28000</code>.</li>
+<li>Converting an encrypted table between row and column storage keeps it sealed under new keys and erases the old ones.</li>
+</ul>
+<h2 id="errors">Errors</h2>
+<div class="table"><table>
+<tr><th>SQLSTATE</th><th>When</th></tr>
+<tr><td><code>28000</code></td><td>The database or an object is encrypted and no master key was given, or none of the given keys unwraps its data key</td></tr>
+<tr><td><code>XX001</code></td><td>A sealed log record, block or value does not authenticate: the bytes were changed or damaged</td></tr>
+</table></div>
+<h2 id="what-it-does-not-protect">What it does not protect</h2>
+<p>Encryption at rest protects files, disks, snapshots and backups that leave the process. It does not protect against a process that holds the master key (it reads everything), against what an operating system swaps or dumps from memory, or against traffic analysis of sizes and access patterns. Connections are protected separately, by TLS in the server.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="backup-and-restore.html"><small>Previous</small>Backup and restore</a><a class="next" href="replication.html"><small>Next</small>Replication and distribution</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#keys">Keys</a></li>
+<li><a href="#tables-collections-columns-and-fields">Tables, collections, columns and fields</a></li>
+<li><a href="#errors">Errors</a></li>
+<li><a href="#what-it-does-not-protect">What it does not protect</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

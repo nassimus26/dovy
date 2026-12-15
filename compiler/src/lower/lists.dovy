@@ -75,7 +75,7 @@ extend Lower {
         if id == task {
             return false
         }
-        if id == cx.preludeAdt("Provider") {
+        if id == cx.preludeAdt("Provider") or id == cx.preludeAdt("CFunction") {
             return true
         }
         let def = hir.adts[id]

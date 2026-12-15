@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API reference · Dovy-DB documentation</title>
+<meta name="description" content="The types and calls a Dovy program uses to work with Dovy-DB, package by package. Each entry names the page that explains it; the source under db/ is the full reference, with a comment on every public declaration.">
+<link rel="canonical" href="https://dovy.cc/dovy-db/api-reference.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/api-reference.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-DB documentation, API reference">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="API reference · Dovy-DB documentation">
+<meta property="og:description" content="The types and calls a Dovy program uses to work with Dovy-DB, package by package. Each entry names the page that explains it; the source under db/ is the full reference, with a comment on every public declaration.">
+<meta property="og:url" content="https://dovy.cc/dovy-db/api-reference.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "API reference",
+  "description": "The types and calls a Dovy program uses to work with Dovy-DB, package by package. Each entry names the page that explains it; the source under db/ is the full reference, with a comment on every public declaration.",
+  "url": "https://dovy.cc/dovy-db/api-reference.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-DB", "url": "https://dovy.cc/dovy-db/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-DB documentation", "item": "https://dovy.cc/dovy-db/index.html"}, {"@type": "ListItem", "position": 3, "name": "API reference", "item": "https://dovy.cc/dovy-db/api-reference.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-DB documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-DB</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+<li><a href="building.html">Building</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-models.html">Data models</a></li>
+<li><a href="transactions.html">Transactions</a></li>
+<li><a href="storage-format.html">Storage format</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="reactive.html">Reactive API</a></li>
+<li><a href="backup-and-restore.html">Backup and restore</a></li>
+<li><a href="security.html">Security: encryption at rest</a></li>
+<li><a href="replication.html">Replication and distribution</a></li>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="sql-reference.html">SQL reference</a></li>
+<li><a href="api-reference.html" aria-current="page">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-DB documentation</a></p>
+<h1>API reference</h1>
+<p class="hero-lead">The types and calls a Dovy program uses to work with Dovy-DB, package by package. Each entry names the page that explains it; the source under <a href="https://github.com/nassimus26/dovy/tree/main/db">db/</a> is the full reference, with a comment on every public declaration.</p>
+</header>
+<h2 id="dovydb-dbcore-the-engine">dovydb (db/core): the engine</h2>
+<div class="table"><table>
+<tr><th>Declaration</th><th>What it does</th></tr>
+<tr><td><code>Database.open(dir, options = Options())</code></td><td>Opens or creates a database in a directory and recovers it after a crash. The engine runs on a fiber of its own; the <code>Database</code> is shared by every fiber of the program</td></tr>
+<tr><td><code>Options(memtableBytes, maxTables, archive, encryption, blockCacheBytes, directLog)</code></td><td>The memtable size that starts a flush, the table count that starts a compaction, where log segments are archived for point-in-time recovery, encryption at rest, the block cache and direct I/O for the log (<a href="storage-format.html">Storage format</a>, <a href="security.html">Security</a>)</td></tr>
+<tr><td><code>db.begin(isolation = Isolation.Serializable)</code></td><td>Starts a <code>Transaction</code> (<a href="transactions.html">Transactions</a>)</td></tr>
+<tr><td><code>db.transact(isolation, attempts = 50) { t -&gt; ... }</code></td><td>Runs a body in a transaction and runs it again on a conflict (<code>40001</code>) or a deadlock (<code>40P01</code>)</td></tr>
+<tr><td><code>Isolation.Serializable</code>, <code>RepeatableRead</code>, <code>ReadCommitted</code></td><td>The three isolation levels</td></tr>
+<tr><td><code>t.get(key)</code>, <code>t.scan(low, high)</code>, <code>t.put(key, value)</code>, <code>t.delete(key)</code></td><td>Reads and writes of the ordered key space, as <code>Bytes</code></td></tr>
+<tr><td><code>t.lockRow(table, key, mode)</code>, <code>t.lockTable(table, mode)</code>, <code>t.lockAdvisory(key, shared)</code></td><td>PostgreSQL's row, table and advisory locks; each takes <code>wait</code> (<code>LockWait.Block</code>, <code>NoWait</code>, <code>SkipLocked</code>) and a <code>limit</code></td></tr>
+<tr><td><code>t.savepoint()</code>, <code>t.rollbackTo(mark)</code></td><td>Savepoints</td></tr>
+<tr><td><code>t.commit()</code>, <code>t.rollback()</code></td><td>Ends the transaction; <code>commit</code> returns the commit token</td></tr>
+<tr><td><code>db.changes(since = token)</code></td><td>The change feed: every commit once, in commit order (<a href="replication.html">Replication</a>)</td></tr>
+<tr><td><code>db.watchKeys(low, high)</code></td><td>A watch of a key range (<a href="reactive.html">Reactive API</a>)</td></tr>
+<tr><td><code>db.backup(to, base = null)</code>, <code>verifyBackup</code>, <code>restoreBackup</code>, <code>restoreObject</code>, <code>BackupSchedule</code></td><td>Hot and incremental backups, verification, point-in-time recovery, one object restored (<a href="backup-and-restore.html">Backup and restore</a>)</td></tr>
+<tr><td><code>uploadBackup</code>, <code>downloadBackup</code>, <code>storedBackups</code>, <code>DirectoryStore</code></td><td>Backups kept off the machine through a <code>BackupStore</code></td></tr>
+<tr><td><code>db.rotateDataKey()</code>, <code>db.rewrapKeys(master)</code></td><td>Key rotation for an encrypted database (<a href="security.html">Security</a>)</td></tr>
+<tr><td><code>db.flush()</code>, <code>db.rotateLog()</code>, <code>db.close()</code></td><td>Writes the memtable to a table, starts a new log segment, closes</td></tr>
+<tr><td><code>Table</code>, <code>Column</code>, <code>ColumnType</code>, <code>Storage.Rows</code>, <code>Storage.Columns</code></td><td>Row and column tables of the catalog (<a href="data-models.html">Data models</a>)</td></tr>
+<tr><td><code>Bucket</code>, <code>createBucket</code></td><td>Key-value buckets</td></tr>
+<tr><td><code>DbError(kind, detail, code)</code></td><td>Every error, with its PostgreSQL SQLSTATE in <code>code</code></td></tr>
+</table></div>
+<h2 id="dovydbsql-dbsql-sql">dovydb_sql (db/sql): SQL</h2>
+<div class="table"><table>
+<tr><th>Declaration</th><th>What it does</th></tr>
+<tr><td><code>Session(db)</code></td><td>A SQL session over any <code>Store</code>: a <code>Database</code>, a <code>ReplicatedDatabase</code> or a <code>ClusterDatabase</code>. Its default isolation is <code>ReadCommitted</code>, as in PostgreSQL; <code>begin isolation level serializable</code> changes it for a block</td></tr>
+<tr><td><code>s.execute(sql, params = [])</code></td><td>Runs one statement and returns a <code>ResultSet</code> (<code>columns</code>, <code>types</code>, <code>rows</code>, <code>tag</code>) or a <code>SqlError</code> with its SQLSTATE (<a href="sql-reference.html">SQL reference</a>)</td></tr>
+<tr><td><code>s.live(sql, params)</code></td><td>A live query: its result, then each change as <code>Added</code>, <code>Changed</code> or <code>Removed</code> (<a href="reactive.html">Reactive API</a>)</td></tr>
+<tr><td><code>s.liveAggregate(sql, params)</code></td><td>A live grouped aggregate</td></tr>
+<tr><td><code>Datum</code></td><td>A SQL value: <code>Datum.I</code>, <code>Datum.F</code>, <code>Datum.S</code>, <code>Datum.B</code>, <code>Datum.Null</code></td></tr>
+</table></div>
+<h2 id="dovydbserver-dbserver-postgresqls-protocol">dovydb_server (db/server): PostgreSQL's protocol</h2>
+<div class="table"><table>
+<tr><th>Declaration</th><th>What it does</th></tr>
+<tr><td><code>PgServer.start(db, host, port, users, tls, requireTls)</code></td><td>Serves any <code>Store</code> over PostgreSQL's wire protocol, with TLS and SCRAM-SHA-256 (<a href="getting-started.html">Getting started</a>, <a href="security.html">Security</a>)</td></tr>
+<tr><td><code>PgUser(name, password)</code></td><td>A user; the server keeps only the password's salted keys</td></tr>
+<tr><td><code>server.close()</code></td><td>Stops listening and closes the sessions</td></tr>
+</table></div>
+<h2 id="the-data-models">The data models</h2>
+<div class="table"><table>
+<tr><th>Package</th><th>Entry points</th><th>Page</th></tr>
+<tr><td><code>db/documents</code></td><td><code>createCollection</code>, <code>collection</code>; <code>Collection</code> with <code>insert</code>, <code>find</code>, <code>update</code>, <code>delete</code>, indexes on paths, <code>live</code></td><td><a href="data-models.html">Data models</a></td></tr>
+<tr><td><code>db/vectors</code></td><td><code>createVectorIndex(catalog, kv, name, VectorConfig)</code>, <code>vectorIndex</code>; exact and HNSW search with filters, <code>watch</code></td><td><a href="data-models.html">Data models</a></td></tr>
+<tr><td><code>db/geo</code></td><td>Points by distance, box, polygon and nearest; shapes in an R-tree; <code>GeoIndex.live</code></td><td><a href="data-models.html">Data models</a></td></tr>
+<tr><td><code>db/graph</code></td><td><code>createGraph</code>, <code>graph</code>; nodes, typed edges, traversals, shortest paths, <code>parsePattern</code></td><td><a href="data-models.html">Data models</a></td></tr>
+<tr><td><code>db/timeseries</code></td><td><code>createTimeSeries</code>, <code>timeSeries</code>; buckets, downsampling, retention, <code>TimeSeries.live</code></td><td><a href="data-models.html">Data models</a></td></tr>
+</table></div>
+<h2 id="replication-and-clusters">Replication and clusters</h2>
+<div class="table"><table>
+<tr><th>Declaration</th><th>What it does</th><th>Page</th></tr>
+<tr><td><code>ReplicatedDatabase</code> (<code>db/replica</code>)</td><td>The whole database on 3 or 5 nodes as one Raft group; read replicas as learners; <code>addReplica</code>, <code>removeReplica</code>, <code>promote</code></td><td><a href="replication.html">Replication</a></td></tr>
+<tr><td><code>ClusterDatabase</code> (<code>db/cluster</code>)</td><td>The key space in ranges, a Raft group per range, serializable transactions across ranges and nodes; <code>begin</code>, <code>transact</code>, <code>rebalance</code>, <code>rebalanceOnMembership</code></td><td><a href="clusters.html">Clusters</a></td></tr>
+<tr><td><code>ClusterTransaction</code></td><td><code>get</code>, <code>scan</code>, <code>put</code>, <code>delete</code>, <code>commit</code>, <code>rollback</code>; always serializable</td><td><a href="clusters.html">Clusters</a></td></tr>
+<tr><td><code>ClusterDatabase.backup</code>, <code>backupSince</code>, <code>restore</code>, <code>archiveNow</code></td><td>Cluster backups consistent at one point, incremental, rolled forward from the archive</td><td><a href="backup-and-restore.html">Backup and restore</a></td></tr>
+<tr><td><code>S3BackupStore</code> (<code>db/s3</code>)</td><td>Backups in S3 and the stores that speak its protocol</td><td><a href="backup-and-restore.html">Backup and restore</a></td></tr>
+</table></div>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="sql-reference.html"><small>Previous</small>SQL reference</a><a class="next" href="status.html"><small>Next</small>Status</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#dovydb-dbcore-the-engine">dovydb (db/core): the engine</a></li>
+<li><a href="#dovydbsql-dbsql-sql">dovydb_sql (db/sql): SQL</a></li>
+<li><a href="#dovydbserver-dbserver-postgresqls-protocol">dovydb_server (db/server): PostgreSQL's protocol</a></li>
+<li><a href="#the-data-models">The data models</a></li>
+<li><a href="#replication-and-clusters">Replication and clusters</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

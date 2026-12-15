@@ -168,6 +168,18 @@ fn href(target: &str, dir: &str) -> String {
     }
     let joined = parts.join("/");
     // Pages of the site link to each other on the site.
+    for product in PRODUCTS {
+        if let Some(rest) = joined.strip_prefix(&format!("{}/", product.dir))
+            && !rest.contains('/')
+        {
+            if rest == "README.md" || rest.is_empty() {
+                return format!("../{}/index.html{anchor}", product.slug);
+            }
+            if let Some(stem) = rest.strip_suffix(".md") {
+                return format!("../{}/{stem}.html{anchor}", product.slug);
+            }
+        }
+    }
     for section in ["tutorials", "docs"] {
         if let Some(rest) = joined.strip_prefix(&format!("{section}/"))
             && !rest.contains('/')
@@ -461,15 +473,31 @@ fn on_this_page(body: &str) -> String {
 }
 
 fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame: &Frame) -> String {
-    let (tut, doc) =
-        if section == "tutorials" { (" aria-current=\"page\"", "") } else { ("", " aria-current=\"page\"") };
+    let here = " aria-current=\"page\"";
+    let product = product(section);
+    let (tut, doc, eco) = match (section, product) {
+        ("tutorials", _) => (here, "", ""),
+        (_, Some(_)) => ("", "", here),
+        _ => ("", here, ""),
+    };
+    let (section_name, section_title) = match product {
+        Some(p) => (format!("{} documentation", p.name), p.name.to_string()),
+        None if section == "tutorials" => ("Dovy tutorials".to_string(), "Tutorials".to_string()),
+        None => ("Dovy documentation".to_string(), "Documentation".to_string()),
+    };
+    let crumb = match product {
+        Some(p) => {
+            format!("<a href=\"../ecosystem.html\">Ecosystem</a> / <a href=\"index.html\">{} documentation</a>", p.name)
+        }
+        None => format!("<a href=\"index.html\">{section_title}</a>"),
+    };
     format!(
         r#"<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title} · Dovy {section_name}</title>
+<title>{title} · {section_name}</title>
 <meta name="description" content="{description}">
 <link rel="canonical" href="{url}">
 <link rel="alternate" type="text/markdown" href="{markdown}">
@@ -477,7 +505,7 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, {section_name}, {title}">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
-<meta property="og:title" content="{title} · Dovy {section_name}">
+<meta property="og:title" content="{title} · {section_name}">
 <meta property="og:description" content="{description}">
 <meta property="og:url" content="{url}">
 <meta property="og:image" content="{site}img/dovy-app-icon-gradient-512.png">
@@ -503,6 +531,8 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame
     <div class="links">
       <a href="../docs/index.html"{doc}>Documentation</a>
       <a href="../tutorials/index.html"{tut}>Tutorials</a>
+      <a href="../ecosystem.html"{eco}>Ecosystem</a>
+      <a href="../interop.html">Interop</a>
       <a href="../index.html#benchmarks">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
@@ -512,14 +542,14 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame
 </header>
 <div class="docs-shell">
 <aside class="side" aria-label="{section_name}">
-<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html"{doc}>Docs</a><a href="../tutorials/index.html"{tut}>Tutorials</a></nav>
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html"{doc}>Docs</a><a href="../tutorials/index.html"{tut}>Tutorials</a><a href="../ecosystem.html"{eco}>Products</a></nav>
 <details class="side-menu" open>
 <summary>{section_title}</summary>
 {side}</details>
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="index.html">{section_title}</a></p>
+<p class="crumb">{crumb}</p>
 <h1>{title}</h1>
 {lead}</header>
 {content}<aside class="licence" aria-label="Licence">
@@ -548,8 +578,8 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame
 </html>
 "#,
         title = esc(title),
-        section_name = if section == "tutorials" { "tutorials" } else { "documentation" },
-        section_title = if section == "tutorials" { "Tutorials" } else { "Documentation" },
+        section_name = esc(&section_name),
+        section_title = esc(&section_title),
         lead = frame.lead,
         side = frame.side,
         toc = frame.toc,
@@ -564,10 +594,18 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame
 /// The page as schema.org data: the article or collection, and its place
 /// in the site for breadcrumbs.
 fn ld(section: &str, title: &str, seo: &Seo) -> String {
-    let (name, index) = if section == "tutorials" {
-        ("Tutorials", "tutorials/index.html")
-    } else {
-        ("Documentation", "docs/index.html")
+    let product = product(section);
+    let (name, index) = match product {
+        Some(p) => (format!("{} documentation", p.name), format!("{}/index.html", p.slug)),
+        None if section == "tutorials" => ("Tutorials".to_string(), "tutorials/index.html".to_string()),
+        None => ("Documentation".to_string(), "docs/index.html".to_string()),
+    };
+    let about = match product {
+        Some(p) => format!(
+            "{{\"@type\": \"SoftwareApplication\", \"name\": \"{}\", \"url\": \"{SITE}{}/index.html\"}}",
+            p.name, p.slug
+        ),
+        None => format!("{{\"@type\": \"ComputerLanguage\", \"name\": \"Dovy\", \"url\": \"{SITE}\"}}"),
     };
     let level = seo.level.map(|l| format!(",\n  \"educationalLevel\": \"{}\"", json(l))).unwrap_or_default();
     let mut crumbs = format!(
@@ -586,7 +624,7 @@ fn ld(section: &str, title: &str, seo: &Seo) -> String {
          \"description\": \"{d}\",\n  \"url\": \"{SITE}{path}\",\n  \"inLanguage\": \"en\",\n  \
          \"author\": {{\"@type\": \"Person\", \"name\": \"Nassim MOUALEK\"}},\n  \
          \"license\": \"https://creativecommons.org/licenses/by-nc-sa/4.0/\",\n  \
-         \"about\": {{\"@type\": \"ComputerLanguage\", \"name\": \"Dovy\", \"url\": \"{SITE}\"}}{level}\n  }}, {{\n  \
+         \"about\": {about}{level}\n  }}, {{\n  \
          \"@type\": \"BreadcrumbList\",\n  \"itemListElement\": [{crumbs}]\n  }}]\n}}",
         kind = seo.kind,
         t = json(title),
@@ -667,12 +705,127 @@ const DOC_GROUPS: &[(&str, &[&str])] = &[
 ];
 
 fn group_of(file: &str) -> (usize, usize) {
-    for (g, (_, files)) in DOC_GROUPS.iter().enumerate() {
+    group_in(DOC_GROUPS, file)
+}
+
+fn group_in(groups: &[(&str, &[&str])], file: &str) -> (usize, usize) {
+    for (g, (_, files)) in groups.iter().enumerate() {
         if let Some(i) = files.iter().position(|f| *f == file) {
             return (g, i);
         }
     }
-    (DOC_GROUPS.len(), 0)
+    (groups.len(), 0)
+}
+
+/// A product of the Ecosystem (Phase 5) with documentation of its own:
+/// the folder of its Markdown, where the site serves its pages, and its
+/// pages in reading order under the headings of its index.
+struct Product {
+    slug: &'static str,
+    dir: &'static str,
+    name: &'static str,
+    /// What it is, in one line, for the cards that link to it.
+    tagline: &'static str,
+    intro: &'static str,
+    groups: &'static [(&'static str, &'static [&'static str])],
+}
+
+const PRODUCTS: &[Product] = &[
+    Product {
+        slug: "dovy-db",
+        dir: "db/docs",
+        name: "Dovy-DB",
+        tagline: "The multi-model database: ACID transactions across every model, on one node or a self-balancing cluster, over PostgreSQL's protocol.",
+        intro: "Dovy-DB is a transactional database written in Dovy: relational, document, key-value, vector, geospatial, graph and time series at once, \
+                with ACID transactions across every model, on one node, embedded in a program, or across a cluster that balances itself. \
+                PostgreSQL drivers and tools connect to it as they are. Its source is in \
+                <a href=\"https://github.com/nassimus26/dovy/tree/main/db\">db/</a> on GitHub.",
+        groups: &[
+            ("Start here", &["overview", "getting-started", "building"]),
+            ("Concepts", &["data-models", "transactions", "storage-format"]),
+            ("Guides", &["reactive", "backup-and-restore", "security", "replication", "clusters", "operations"]),
+            ("Reference", &["sql-reference", "api-reference", "status"]),
+        ],
+    },
+    Product {
+        slug: "dovy-cache",
+        dir: "cache/docs",
+        name: "Dovy-Cache",
+        tagline: "The distributed cache that Redis clients connect to, sharded and rebalanced by itself, with scripts in Dovy.",
+        intro: "Dovy-Cache is an in-memory data store written in Dovy that speaks Redis's protocol, shards itself across a cluster and \
+                moves its slots online when nodes join or fail. The server is planned; the cache inside one program, <code>cache.Cache</code> \
+                and <code>@Cached</code>, works today. Each page says which is which.",
+        groups: &[
+            ("Start here", &["overview", "getting-started"]),
+            ("Concepts", &["data-types", "expiry-and-eviction", "transactions-and-scripts"]),
+            ("Guides", &["clusters", "persistence", "caching-in-services"]),
+            ("Reference", &["commands", "api-reference", "status"]),
+        ],
+    },
+    Product {
+        slug: "dovy-stream",
+        dir: "stream/docs",
+        name: "Dovy-Stream",
+        tagline: "The event-streaming broker that Kafka clients connect to, with consensus built in and tiered storage.",
+        intro: "Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: \
+                partitioned logs replicated by Raft, rebalanced when nodes come and go, and tiered to object storage. The broker is planned; \
+                the Kafka client, the <code>kafka</code> package, works today. Each page says which is which.",
+        groups: &[
+            ("Start here", &["overview", "getting-started"]),
+            ("Concepts", &["topics-and-partitions", "consumer-groups", "delivery-guarantees"]),
+            ("Guides", &["clusters", "retention-and-tiered-storage", "operations"]),
+            ("Reference", &["compatibility", "api-reference", "status"]),
+        ],
+    },
+    Product {
+        slug: "dovy-ai",
+        dir: "ai/docs",
+        name: "Dovy-AI",
+        tagline: "The deep-learning stack written in Dovy: native tensors, compiled gradients, layers and optimizers. Not a PyTorch wrapper.",
+        intro: "Dovy-AI is Dovy's own deep-learning stack: tensors, automatic differentiation, layers, losses and optimizers written in Dovy \
+                and compiled ahead of time, so a model trains and ships as one native binary with no Python behind it. CPU training works today; \
+                GPU kernels are next. Each page says what works and what is planned.",
+        groups: &[
+            ("Start here", &["overview", "getting-started"]),
+            ("Concepts", &["tensors", "automatic-differentiation", "layers-and-models"]),
+            ("Guides", &["training", "memory", "parallel-and-distributed", "from-pytorch-and-python", "gpu"]),
+            ("Reference", &["api-reference", "status"]),
+        ],
+    },
+    Product {
+        slug: "dovy-ui",
+        dir: "ui/docs",
+        name: "Dovy-UI",
+        tagline: "The reactive UI toolkit that draws the same interface on macOS, Windows, Linux, the web, iOS and Android.",
+        intro: "Dovy-UI is the <code>ui</code> package: one declarative toolkit that lays out and draws the same interface on macOS, Windows, \
+                Linux, the web, iOS and Android, on its own GPU renderer, with each platform's accessibility. It is specified and planned: \
+                these pages describe the design it is being built to, and say so on each page.",
+        groups: &[
+            ("Start here", &["overview", "getting-started"]),
+            ("Concepts", &["components-and-state", "layout", "styling-and-animation"]),
+            ("Guides", &["rendering", "platforms", "the-web", "testing-and-tools"]),
+            ("Reference", &["api-reference", "status"]),
+        ],
+    },
+];
+
+/// The product whose pages are served under `slug`.
+fn product(slug: &str) -> Option<&'static Product> {
+    PRODUCTS.iter().find(|p| p.slug == slug)
+}
+
+/// The products' documentation, as a group of the side menu: every
+/// product but the one being read.
+fn products_menu(current: Option<&str>) -> String {
+    let mut out = String::from("<p class=\"side-group\">Ecosystem products</p>\n<ul>\n");
+    for p in PRODUCTS {
+        if Some(p.slug) == current {
+            continue;
+        }
+        out.push_str(&format!("<li><a href=\"../{}/index.html\">{} documentation</a></li>\n", p.slug, p.name));
+    }
+    out.push_str("</ul>\n");
+    out
 }
 
 /// The level a tutorial's lead names: "**Level N · Beginner.**".
@@ -687,6 +840,8 @@ fn grouped<'a>(section: &str, pages: &'a [Page]) -> Vec<(String, Vec<&'a Page>)>
     for p in pages {
         let name = if section == "docs" {
             DOC_GROUPS.get(group_of(&p.file).0).map_or("More", |(n, _)| n).to_string()
+        } else if let Some(product) = product(section) {
+            product.groups.get(group_in(product.groups, &p.file).0).map_or("More", |(n, _)| n).to_string()
         } else {
             level_of(&p.lead).unwrap_or("More").to_string()
         };
@@ -718,8 +873,20 @@ fn site(section: &str, dir: &str, heading: &str, intro: &str) -> Vec<(String, St
     if section == "docs" {
         pages.sort_by_key(|p| (group_of(&p.file), p.file.clone()));
     }
+    if let Some(product) = product(section) {
+        pages.sort_by_key(|p| (group_in(product.groups, &p.file), p.file.clone()));
+    }
     let groups = grouped(section, &pages);
-    let served = if section == "tutorials" { "tutorials" } else { "docs" };
+    let served = if section == "tutorials" {
+        "tutorials"
+    } else if product(section).is_some() {
+        section
+    } else {
+        "docs"
+    };
+    // The products' documentation, under the documentation's own menu and
+    // under each product's.
+    let more = if section == "tutorials" { String::new() } else { products_menu(Some(section)) };
     let mut out = Vec::new();
     for (i, p) in pages.iter().enumerate() {
         let mut pager = String::from("<nav class=\"pager\">");
@@ -744,7 +911,7 @@ fn site(section: &str, dir: &str, heading: &str, intro: &str) -> Vec<(String, St
         let level = level_of(&p.lead);
         let seo = Seo { path: &path, description: &description, kind: "TechArticle", level };
         let lead = format!("<p class=\"hero-lead\">{}</p>\n", inline(&p.lead, dir));
-        let side = sidebar(&groups, Some(&p.file));
+        let side = format!("{}{more}", sidebar(&groups, Some(&p.file)));
         let toc = on_this_page(&p.body);
         let frame = Frame { lead: &lead, side: &side, toc: &toc };
         out.push((format!("{}.html", p.file), page(section, &p.title, &p.body, &pager, &seo, &frame)));
@@ -768,6 +935,18 @@ fn site(section: &str, dir: &str, heading: &str, intro: &str) -> Vec<(String, St
         }
         cards.push_str("</div>\n");
     }
+    if section == "docs" {
+        cards.push_str("<h2 id=\"ecosystem-products\">Ecosystem products</h2>\n<div class=\"cards\">\n");
+        for p in PRODUCTS {
+            cards.push_str(&format!(
+                "<a class=\"card\" href=\"../{}/index.html\"><strong>{}</strong><span>{}</span></a>\n",
+                p.slug,
+                esc(p.name),
+                esc(p.tagline)
+            ));
+        }
+        cards.push_str("</div>\n");
+    }
     let path = format!("{served}/index.html");
     let mut description = String::new();
     let mut in_tag = false;
@@ -781,7 +960,7 @@ fn site(section: &str, dir: &str, heading: &str, intro: &str) -> Vec<(String, St
     }
     let seo = Seo { path: &path, description: &description, kind: "CollectionPage", level: None };
     let lead = format!("<p class=\"hero-lead\">{intro}</p>\n");
-    let side = sidebar(&groups, None);
+    let side = format!("{}{more}", sidebar(&groups, None));
     let toc = on_this_page(&cards);
     let frame = Frame { lead: &lead, side: &side, toc: &toc };
     out.push(("index.html".to_string(), page(section, heading, &cards, "", &seo, &frame)));
@@ -810,12 +989,20 @@ fn generated() -> Vec<(String, String)> {
     for (name, text) in docs {
         out.push((format!("site/docs/{name}"), text));
     }
+    for product in PRODUCTS {
+        let heading = format!("{} documentation", product.name);
+        for (name, text) in site(product.slug, product.dir, &heading, product.intro) {
+            out.push((format!("site/{}/{name}", product.slug), text));
+        }
+    }
     // The sitemap: the home page, then every generated page.
     let mut map = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n\
          <url><loc>https://dovy.cc/</loc><changefreq>weekly</changefreq><priority>1.0</priority></url>\n\
-         <url><loc>https://dovy.cc/community/</loc><changefreq>daily</changefreq><priority>0.8</priority></url>\n",
+         <url><loc>https://dovy.cc/community/</loc><changefreq>daily</changefreq><priority>0.8</priority></url>\n\
+         <url><loc>https://dovy.cc/ecosystem.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>\n\
+         <url><loc>https://dovy.cc/interop.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>\n",
     );
     for (path, _) in &out {
         let served = path.trim_start_matches("site/");
@@ -892,6 +1079,14 @@ fn served(path: &str) -> String {
         || file == "COMMERCIAL-LICENSE.md"
         || ["docs/", "tutorials/", "spec/"].iter().any(|d| file.starts_with(d) && file.ends_with(".md"));
     let anchor = if anchor.is_empty() { String::new() } else { format!("#{anchor}") };
+    for p in PRODUCTS {
+        if let Some(rest) = file.strip_prefix(&format!("{}/", p.dir))
+            && rest.ends_with(".md")
+            && !rest.contains('/')
+        {
+            return format!("{SITE}{}/{rest}{anchor}", p.slug);
+        }
+    }
     if on_site { format!("{SITE}{file}{anchor}") } else { format!("{GITHUB}{file}{anchor}") }
 }
 
@@ -996,6 +1191,14 @@ fn llms_txt() -> String {
     out.push_str("\n## Tutorials\n\n");
     for p in pages("tutorials") {
         out.push_str(&format!("- [{}]({SITE}tutorials/{}.md): {}\n", p.title, p.file, sentence(&p.lead)));
+    }
+    for product in PRODUCTS {
+        out.push_str(&format!("\n## {} documentation\n\n", product.name));
+        let mut list = pages(product.dir);
+        list.sort_by_key(|p| (group_in(product.groups, &p.file), p.file.clone()));
+        for p in list {
+            out.push_str(&format!("- [{}]({SITE}{}/{}.md): {}\n", p.title, product.slug, p.file, sentence(&p.lead)));
+        }
     }
     out.push_str(&format!(
         "\n## Specification\n\n- [The specification's index]({SITE}SPEC.md): how to read it, its goals and its rules\n"

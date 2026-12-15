@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API reference · Dovy-Stream documentation</title>
+<meta name="description" content="The kafka package, which works today. Its source is packages/kafka, with a comment on every public declaration. It binds librdkafka's C API and waits on librdkafka's event queues by parking the fiber, so a fiber that sends or receives never blocks its carrier thread and no Dovy code runs on librd…">
+<link rel="canonical" href="https://dovy.cc/dovy-stream/api-reference.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-stream/api-reference.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Stream documentation, API reference">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="API reference · Dovy-Stream documentation">
+<meta property="og:description" content="The kafka package, which works today. Its source is packages/kafka, with a comment on every public declaration. It binds librdkafka's C API and waits on librdkafka's event queues by parking the fiber, so a fiber that sends or receives never blocks its carrier thread and no Dovy code runs on librd…">
+<meta property="og:url" content="https://dovy.cc/dovy-stream/api-reference.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "API reference",
+  "description": "The kafka package, which works today. Its source is packages/kafka, with a comment on every public declaration. It binds librdkafka's C API and waits on librdkafka's event queues by parking the fiber, so a fiber that sends or receives never blocks its carrier thread and no Dovy code runs on librd…",
+  "url": "https://dovy.cc/dovy-stream/api-reference.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-Stream", "url": "https://dovy.cc/dovy-stream/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Stream documentation", "item": "https://dovy.cc/dovy-stream/index.html"}, {"@type": "ListItem", "position": 3, "name": "API reference", "item": "https://dovy.cc/dovy-stream/api-reference.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-Stream documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-Stream</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="topics-and-partitions.html">Topics and partitions</a></li>
+<li><a href="consumer-groups.html">Consumer groups</a></li>
+<li><a href="delivery-guarantees.html">Delivery guarantees</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="retention-and-tiered-storage.html">Retention and tiered storage</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="compatibility.html">Compatibility</a></li>
+<li><a href="api-reference.html" aria-current="page">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Stream documentation</a></p>
+<h1>API reference</h1>
+<p class="hero-lead">The <code>kafka</code> package, which works today. Its source is <a href="https://github.com/nassimus26/dovy/tree/main/packages/kafka">packages/kafka</a>, with a comment on every public declaration. It binds librdkafka's C API and waits on librdkafka's event queues by parking the fiber, so a fiber that sends or receives never blocks its carrier thread and no Dovy code runs on librdkafka's threads. Settings are librdkafka's configuration properties, by name.</p>
+</header>
+<h2 id="producer">Producer</h2>
+<div class="table"><table>
+<tr><th>Member</th><th>What it does</th></tr>
+<tr><td><code>Producer.open(settings)</code></td><td>Opens a producer; idempotence is on unless the settings turn it off; with <code>transactional.id</code>, transactions are initialised and <code>transactional</code> is true</td></tr>
+<tr><td><code>send(topic, value, key = null, partition = null, timeout = 30s)</code></td><td>Sends one record and waits for its delivery; returns <code>Delivered(topic, partition, offset)</code></td></tr>
+<tr><td><code>sendAll(records, timeout = 30s)</code></td><td>Sends a list of <code>Outgoing</code> records and waits for all of them, in order</td></tr>
+<tr><td><code>flush(timeout = 30s)</code></td><td>Waits until every record sent so far is delivered</td></tr>
+<tr><td><code>transaction(timeout = 30s) { ... }</code></td><td>Begins a transaction, runs the body, commits on <code>Ok</code>, aborts on <code>Err</code></td></tr>
+<tr><td><code>close()</code></td><td>Flushes and closes</td></tr>
+</table></div>
+<p><code>Outgoing(topic, value: Bytes, key: String? = null, partition: Int? = null)</code> is a record to send.</p>
+<h2 id="consumer">Consumer</h2>
+<div class="table"><table>
+<tr><th>Member</th><th>What it does</th></tr>
+<tr><td><code>Consumer.open(settings)</code></td><td>Opens a consumer in the group of <code>group.id</code></td></tr>
+<tr><td><code>subscribe(topics)</code></td><td>Joins the group and subscribes to the topics</td></tr>
+<tr><td><code>poll(timeout = 1s)</code></td><td>The next record, or <code>null</code> when none arrives in time; parks the fiber while it waits</td></tr>
+<tr><td><code>commit()</code></td><td>Commits the offsets of the records returned so far</td></tr>
+<tr><td><code>close()</code></td><td>Leaves the group and closes</td></tr>
+</table></div>
+<p><code>Record(topic, partition, offset, key: String?, value: Bytes, timestamp: Int?)</code> is a record read; <code>text</code> is its value as UTF-8, or <code>null</code> when it is not text.</p>
+<h2 id="admin">Admin</h2>
+<div class="table"><table>
+<tr><th>Member</th><th>What it does</th></tr>
+<tr><td><code>Admin.open(settings)</code></td><td>Opens an admin client</td></tr>
+<tr><td><code>createTopic(name, partitions = 1, replication = 1, timeout = 30s)</code></td><td>Creates a topic</td></tr>
+<tr><td><code>deleteTopic(name, timeout = 30s)</code></td><td>Deletes a topic</td></tr>
+<tr><td><code>topics(timeout = 10s)</code></td><td>Lists the topics as <code>TopicInfo(name, partitions)</code></td></tr>
+<tr><td><code>close()</code></td><td>Closes</td></tr>
+</table></div>
+<h2 id="testing">Testing</h2>
+<div class="table"><table>
+<tr><th>Member</th><th>What it does</th></tr>
+<tr><td><code>MockCluster.start(brokers = 1)</code></td><td>Runs librdkafka's mock cluster in the process; <code>bootstrap</code> is its address for <code>bootstrap.servers</code></td></tr>
+<tr><td><code>createTopic(name, partitions = 1, replication = 1)</code></td><td>Creates a topic on the mock cluster</td></tr>
+<tr><td><code>close()</code></td><td>Stops it</td></tr>
+</table></div>
+<h2 id="errors-and-version">Errors and version</h2>
+<p><code>KafkaError(code, name, detail)</code> is every error, with librdkafka's code and name. <code>version()</code> is librdkafka's version.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="compatibility.html"><small>Previous</small>Compatibility</a><a class="next" href="status.html"><small>Next</small>Status</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#producer">Producer</a></li>
+<li><a href="#consumer">Consumer</a></li>
+<li><a href="#admin">Admin</a></li>
+<li><a href="#testing">Testing</a></li>
+<li><a href="#errors-and-version">Errors and version</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

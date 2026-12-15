@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Topics and partitions · Dovy-Stream documentation</title>
+<meta name="description" content="A topic is a named stream of records. It is cut into partitions, and each partition is an ordered, append-only log: records get increasing offsets, and consumers read them in that order. This is Kafka's model, kept exactly, so applications written for Kafka behave the same.">
+<link rel="canonical" href="https://dovy.cc/dovy-stream/topics-and-partitions.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-stream/topics-and-partitions.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Stream documentation, Topics and partitions">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Topics and partitions · Dovy-Stream documentation">
+<meta property="og:description" content="A topic is a named stream of records. It is cut into partitions, and each partition is an ordered, append-only log: records get increasing offsets, and consumers read them in that order. This is Kafka's model, kept exactly, so applications written for Kafka behave the same.">
+<meta property="og:url" content="https://dovy.cc/dovy-stream/topics-and-partitions.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Topics and partitions",
+  "description": "A topic is a named stream of records. It is cut into partitions, and each partition is an ordered, append-only log: records get increasing offsets, and consumers read them in that order. This is Kafka's model, kept exactly, so applications written for Kafka behave the same.",
+  "url": "https://dovy.cc/dovy-stream/topics-and-partitions.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-Stream", "url": "https://dovy.cc/dovy-stream/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Stream documentation", "item": "https://dovy.cc/dovy-stream/index.html"}, {"@type": "ListItem", "position": 3, "name": "Topics and partitions", "item": "https://dovy.cc/dovy-stream/topics-and-partitions.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-Stream documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-Stream</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="topics-and-partitions.html" aria-current="page">Topics and partitions</a></li>
+<li><a href="consumer-groups.html">Consumer groups</a></li>
+<li><a href="delivery-guarantees.html">Delivery guarantees</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="retention-and-tiered-storage.html">Retention and tiered storage</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="compatibility.html">Compatibility</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Stream documentation</a></p>
+<h1>Topics and partitions</h1>
+<p class="hero-lead">A topic is a named stream of records. It is cut into partitions, and each partition is an ordered, append-only log: records get increasing offsets, and consumers read them in that order. This is Kafka's model, kept exactly, so applications written for Kafka behave the same.</p>
+</header>
+<h2 id="records">Records</h2>
+<p>A record has a key, a value, a timestamp and headers. In the <code>kafka</code> package, an incoming record is a <code>Record(topic, partition, offset, key, value, timestamp)</code>, with <code>text</code> giving the value as UTF-8 when it is text; an outgoing one is <code>Outgoing(topic, value, key, partition)</code>.</p>
+<h2 id="partitions-and-ordering">Partitions and ordering</h2>
+<ul>
+<li><strong>Order holds within a partition, not across partitions.</strong> A consumer reads each partition in offset order.</li>
+<li><strong>The key chooses the partition.</strong> Records with the same key go to the same partition (by a hash of the key, as Kafka's default partitioner does), so all the events of one order, one user or one account stay in order. A record with no key is spread over the partitions.</li>
+<li><strong>More partitions, more parallelism.</strong> A consumer group reads a topic with at most one member per partition, so the number of partitions bounds how many consumers share the work (<a href="consumer-groups.html">Consumer groups</a>).</li>
+</ul>
+<h2 id="offsets">Offsets</h2>
+<p>An offset is a record's position in its partition, starting at 0. A producer's <code>send</code> returns the offset where its record was stored (<code>Delivered(topic, partition, offset)</code>); a consumer remembers how far it has read by committing offsets. A consumer with no committed offset starts at the beginning or the end of the partition, as <code>auto.offset.reset</code> says (<code>earliest</code> or <code>latest</code>).</p>
+<h2 id="replication-broker-planned">Replication (broker, planned)</h2>
+<div class="note"><strong>Planned.</strong> This describes the Dovy-Stream broker, which is not built yet.</div>
+<p>Each partition has a replication factor, three by default, and is one Raft group on the cluster runtime:</p>
+<ul>
+<li>The group's leader takes the partition's writes and appends them to its log; a write is acknowledged with <code>acks=all</code> once a majority of the replicas has it on disk, so an acknowledged record survives the loss of any minority of replicas.</li>
+<li>Followers copy the log in order. Kafka's in-sync replica set maps to the replicas that are caught up with the Raft log, and is reported as such in metadata, so tools that read it keep working.</li>
+<li>When a leader's node is lost, the replicas elect a new one; no acknowledged record is lost and none is exposed that was not acknowledged.</li>
+<li><code>acks=1</code> is accepted, and treated as <code>acks=all</code>: Raft has no weaker acknowledgement, and the latency cost is one round trip to the nearest majority, which group commit amortises.</li>
+</ul>
+<h2 id="creating-topics">Creating topics</h2>
+<p>With the <code>kafka</code> package, today, against any Kafka-compatible broker:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let admin = Admin.open(settings)?
+admin.createTopic("orders", partitions = 6, replication = 3)?
+for t in admin.topics()? {
+    print("${t.name}: ${t.partitions} partitions")
+}</code></pre></div>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="getting-started.html"><small>Previous</small>Getting started</a><a class="next" href="consumer-groups.html"><small>Next</small>Consumer groups</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#records">Records</a></li>
+<li><a href="#partitions-and-ordering">Partitions and ordering</a></li>
+<li><a href="#offsets">Offsets</a></li>
+<li><a href="#replication-broker-planned">Replication (broker, planned)</a></li>
+<li><a href="#creating-topics">Creating topics</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

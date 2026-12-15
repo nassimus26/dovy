@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Backup and restore · Dovy-DB documentation</title>
+<meta name="description" content="Backups are taken while the database runs, without stopping writers. A backup is a directory holding a manifest (BACKUP), the database's sorted tables and the log segments needed to make them consistent. Every file carries a checksum.">
+<link rel="canonical" href="https://dovy.cc/dovy-db/backup-and-restore.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/backup-and-restore.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-DB documentation, Backup and restore">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Backup and restore · Dovy-DB documentation">
+<meta property="og:description" content="Backups are taken while the database runs, without stopping writers. A backup is a directory holding a manifest (BACKUP), the database's sorted tables and the log segments needed to make them consistent. Every file carries a checksum.">
+<meta property="og:url" content="https://dovy.cc/dovy-db/backup-and-restore.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Backup and restore",
+  "description": "Backups are taken while the database runs, without stopping writers. A backup is a directory holding a manifest (BACKUP), the database's sorted tables and the log segments needed to make them consistent. Every file carries a checksum.",
+  "url": "https://dovy.cc/dovy-db/backup-and-restore.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-DB", "url": "https://dovy.cc/dovy-db/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-DB documentation", "item": "https://dovy.cc/dovy-db/index.html"}, {"@type": "ListItem", "position": 3, "name": "Backup and restore", "item": "https://dovy.cc/dovy-db/backup-and-restore.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-DB documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-DB</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+<li><a href="building.html">Building</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-models.html">Data models</a></li>
+<li><a href="transactions.html">Transactions</a></li>
+<li><a href="storage-format.html">Storage format</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="reactive.html">Reactive API</a></li>
+<li><a href="backup-and-restore.html" aria-current="page">Backup and restore</a></li>
+<li><a href="security.html">Security: encryption at rest</a></li>
+<li><a href="replication.html">Replication and distribution</a></li>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="sql-reference.html">SQL reference</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-DB documentation</a></p>
+<h1>Backup and restore</h1>
+<p class="hero-lead">Backups are taken while the database runs, without stopping writers. A backup is a directory holding a manifest (<code>BACKUP</code>), the database's sorted tables and the log segments needed to make them consistent. Every file carries a checksum.</p>
+</header>
+<h2 id="taking-a-backup">Taking a backup</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let full = db.backup("/backups/mon")?
+let incremental = db.backup("/backups/tue", base = "/backups/mon")?</code></pre></div>
+<p>An incremental backup refers to the tables its base already holds instead of copying them; <code>copiedBytes</code> says how much it copied. <code>verifyBackup(dir)</code> reads every file back and checks it, including the tables it refers to.</p>
+<h2 id="point-in-time-recovery">Point-in-time recovery</h2>
+<p>Open the database with <code>Options(archive = "/archive")</code> and finished log segments are copied there. <code>db.rotateLog()</code> closes the current segment early, so the archive is never far behind.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">restoreBackup("/backups/tue", into = "/restored", target = RecoveryTarget.Time(nanos), archive = "/archive")?
+let restored = Database.open("/restored")?</code></pre></div>
+<p>Targets: <code>Latest</code> (every commit the backup and archive hold), <code>Commit(ts)</code> (up to that commit, included) and <code>Time(nanos)</code> (commits made at or before that wall-clock time). A target older than the backup is refused with a message saying to restore an older backup.</p>
+<h2 id="restoring-one-object">Restoring one object</h2>
+<p><code>restoreObject(backup, db, "orders", scratch = "/tmp/r", rename = "orders_before")</code> brings back one table, collection, graph or other object as it was at a target, into the running database, beside the current data. A table's indexes come back with it. The copy is one transaction; the name must be free (<code>42P07</code> otherwise).</p>
+<h2 id="scheduled-backups-and-retention">Scheduled backups and retention</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let schedule = BackupSchedule.start(db, "/backups", interval = 1h, keep = 24, alert = { e -&gt; log.error(e.message) })</code></pre></div>
+<p>The schedule takes a backup every interval, removes the oldest beyond <code>keep</code>, and hands a failed backup to <code>alert</code>. <code>runOnce()</code> takes one now; <code>close()</code> stops it.</p>
+<h2 id="off-site-storage">Off-site storage</h2>
+<p>A backup can be uploaded to any store implementing <code>BackupStore</code> (list, put, get, delete). Two come with the database: <code>DirectoryStore(root)</code> for a mounted disk, and <code>S3BackupStore(bucket, prefix)</code> in <code>dovydb_s3</code> for Amazon S3 and compatible services (requests are signed with Signature Version 4 by the standard library's <code>objectstore</code> module).</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let store = S3BackupStore(S3(endpoint, "backups", "eu-west-3", Credentials(accessKey, secretKey)), prefix = "prod/")
+let info = uploadBackup("/backups/tue", store, "tue")?
+downloadBackup(store, "tue", into = "/restore/tue")?</code></pre></div>
+<p>Tables are stored once under their id and checksum, so uploading a series of backups sends each table once (<code>tablesShared</code> counts those skipped). <code>storedBackups</code> lists the backups in a store and <code>removeStoredBackup</code> removes one, keeping tables other backups still use.</p>
+<h2 id="backups-of-a-cluster">Backups of a cluster</h2>
+<p><code>db.backup()</code> on any node of a cluster gives a <code>ClusterBackup</code>: every row of every range as of one point, the same point for all of them. <code>writeClusterBackup(b, path)</code> writes it to a checksummed file (through a staging file renamed into place), <code>readClusterBackup(path)</code> reads it back and refuses a damaged file with SQLSTATE XX001, and <code>db.restore(b)</code> makes the cluster's rows those of the backup, deleting keys the backup lacks.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let b = db.backup()?                        // one consistent point, from any node
+writeClusterBackup(b, "/backups/orders-1")?
+// ...
+db.restore(readClusterBackup("/backups/orders-1")?)?</code></pre></div>
+<p>The point is consistent although no clock is shared. The backup first places a fence on every range, a span intent over all its keys, so any transaction that tries to write a range after its fence is refused with 40001 and runs again later. Once every range holds its fence, the set of committed transactions the backup can see stops growing. The backup then reads each range from its leader. It settles the transactions that prepared before the fences from their anchors' outcomes, waiting for any still deciding, and then lets the fences go. A transaction is in the backup whole, or not at all. Writers wait only while the ranges are read.</p>
+<p>Incremental cluster backups store only what changed since a base: <code>db.backupSince(base)</code> takes a backup as above and keeps the keys written since <code>base</code> (in key order, with their values) and the keys deleted since, as a <code>ClusterIncrement</code>. <code>writeClusterIncrement</code> and <code>readClusterIncrement</code> keep it in a checksummed file like a full backup, and <code>base.plus(inc)</code> gives the later backup again, refusing an increment taken over another base with SQLSTATE 22023. A chain of increments over one full backup restores any of their points:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let base = readClusterBackup("/backups/orders-full")?
+writeClusterIncrement(db.backupSince(base)?, "/backups/orders-inc-1")?
+db.restore(base.plus(readClusterIncrement("/backups/orders-inc-1")?)?)?</code></pre></div>
+<p>An increment still reads every range at its point, since the ranges keep no record of the keys deleted since a time; only what it stores and sends is smaller. For now a cluster backup is held in memory and written as one file, and a restore runs in transactions of <code>batch</code> keys while no one else writes. Point-in-time recovery of a cluster: start each node with <code>archive = dir</code> and it keeps, in the same local transaction that applies it, a record of every transaction its ranges commit (the transaction, the wall-clock time of its decision, the version it wrote at, its writes on that range), and moves the records into a checksummed file in <code>dir</code> every <code>archiveEvery</code> (or at once with <code>db.archiveNow()</code>). Every replica archives what it applies, so a record is usually in several archives, and <code>readClusterArchive(dirs)</code> keeps one copy of each. <code>base.rolledForward(records, t)</code> is the cluster as of wall-clock time <code>t</code>: the backup with the transactions decided after it and at or before <code>t</code>, the newest version of each key standing. Every range of a transaction across ranges records the same decision time, so <code>t</code> never splits one.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let records = readClusterArchive(["/archive/node-1", "/archive/node-2", "/archive/node-3"])?
+db.restore(readClusterBackup("/backups/orders-full")?.rolledForward(records, at))?</code></pre></div>
+<p>Recovery is as exact as the nodes' clocks agree: transactions decided within the clocks' skew of <code>t</code> may fall on either side.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="reactive.html"><small>Previous</small>Reactive API</a><a class="next" href="security.html"><small>Next</small>Security: encryption at rest</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#taking-a-backup">Taking a backup</a></li>
+<li><a href="#point-in-time-recovery">Point-in-time recovery</a></li>
+<li><a href="#restoring-one-object">Restoring one object</a></li>
+<li><a href="#scheduled-backups-and-retention">Scheduled backups and retention</a></li>
+<li><a href="#off-site-storage">Off-site storage</a></li>
+<li><a href="#backups-of-a-cluster">Backups of a cluster</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

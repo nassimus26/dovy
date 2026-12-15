@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Commands · Dovy-Cache documentation</title>
+<meta name="description" content="The Redis commands Dovy-Cache answers, by group. The goal is that Redis clients' own test suites pass against it; a command not listed here is answered with an error that names it, never silently ignored.">
+<link rel="canonical" href="https://dovy.cc/dovy-cache/commands.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-cache/commands.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Cache documentation, Commands">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Commands · Dovy-Cache documentation">
+<meta property="og:description" content="The Redis commands Dovy-Cache answers, by group. The goal is that Redis clients' own test suites pass against it; a command not listed here is answered with an error that names it, never silently ignored.">
+<meta property="og:url" content="https://dovy.cc/dovy-cache/commands.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Commands",
+  "description": "The Redis commands Dovy-Cache answers, by group. The goal is that Redis clients' own test suites pass against it; a command not listed here is answered with an error that names it, never silently ignored.",
+  "url": "https://dovy.cc/dovy-cache/commands.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-Cache", "url": "https://dovy.cc/dovy-cache/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Cache documentation", "item": "https://dovy.cc/dovy-cache/index.html"}, {"@type": "ListItem", "position": 3, "name": "Commands", "item": "https://dovy.cc/dovy-cache/commands.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-Cache documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-Cache</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-types.html">Data types</a></li>
+<li><a href="expiry-and-eviction.html">Expiry and eviction</a></li>
+<li><a href="transactions-and-scripts.html">Transactions and scripts</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="persistence.html">Persistence</a></li>
+<li><a href="caching-in-services.html">Caching in services</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="commands.html" aria-current="page">Commands</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Cache documentation</a></p>
+<h1>Commands</h1>
+<p class="hero-lead">The Redis commands Dovy-Cache answers, by group. The goal is that Redis clients' own test suites pass against it; a command not listed here is answered with an error that names it, never silently ignored.</p>
+</header>
+<div class="note"><strong>Planned.</strong> This is the command set specified for the server, which is not built yet.</div>
+<h2 id="protocol">Protocol</h2>
+<p>RESP2 and RESP3 on the same port. <code>HELLO 3</code> switches a connection to RESP3, with maps, sets, doubles, push messages and client-side caching (<code>CLIENT TRACKING</code>). TLS and <code>AUTH</code> with users and ACLs (<code>ACL SETUSER</code>, <code>ACL WHOAMI</code>) are supported.</p>
+<h2 id="by-group">By group</h2>
+<div class="table"><table>
+<tr><th>Group</th><th>Commands</th></tr>
+<tr><td>Keys</td><td><code>DEL</code>, <code>UNLINK</code>, <code>EXISTS</code>, <code>TYPE</code>, <code>RENAME</code>, <code>RENAMENX</code>, <code>COPY</code>, <code>SCAN</code>, <code>KEYS</code>, <code>RANDOMKEY</code>, <code>TOUCH</code>, <code>OBJECT</code>, <code>DUMP</code>, <code>RESTORE</code></td></tr>
+<tr><td>Expiry</td><td><code>EXPIRE</code>, <code>PEXPIRE</code>, <code>EXPIREAT</code>, <code>PEXPIREAT</code>, <code>TTL</code>, <code>PTTL</code>, <code>EXPIRETIME</code>, <code>PERSIST</code></td></tr>
+<tr><td>Strings</td><td><code>GET</code>, <code>SET</code>, <code>GETSET</code>, <code>GETDEL</code>, <code>GETEX</code>, <code>SETNX</code>, <code>SETEX</code>, <code>MGET</code>, <code>MSET</code>, <code>MSETNX</code>, <code>APPEND</code>, <code>STRLEN</code>, <code>GETRANGE</code>, <code>SETRANGE</code>, <code>INCR</code>, <code>INCRBY</code>, <code>INCRBYFLOAT</code>, <code>DECR</code>, <code>DECRBY</code></td></tr>
+<tr><td>Bits</td><td><code>SETBIT</code>, <code>GETBIT</code>, <code>BITCOUNT</code>, <code>BITPOS</code>, <code>BITOP</code>, <code>BITFIELD</code></td></tr>
+<tr><td>Hashes</td><td><code>HSET</code>, <code>HSETNX</code>, <code>HGET</code>, <code>HMGET</code>, <code>HGETALL</code>, <code>HDEL</code>, <code>HEXISTS</code>, <code>HLEN</code>, <code>HKEYS</code>, <code>HVALS</code>, <code>HINCRBY</code>, <code>HINCRBYFLOAT</code>, <code>HSCAN</code>, <code>HRANDFIELD</code></td></tr>
+<tr><td>Lists</td><td><code>LPUSH</code>, <code>RPUSH</code>, <code>LPUSHX</code>, <code>RPUSHX</code>, <code>LPOP</code>, <code>RPOP</code>, <code>LLEN</code>, <code>LRANGE</code>, <code>LINDEX</code>, <code>LSET</code>, <code>LINSERT</code>, <code>LREM</code>, <code>LTRIM</code>, <code>LPOS</code>, <code>LMOVE</code>, <code>LMPOP</code>, <code>BLPOP</code>, <code>BRPOP</code>, <code>BLMOVE</code>, <code>BLMPOP</code></td></tr>
+<tr><td>Sets</td><td><code>SADD</code>, <code>SREM</code>, <code>SMEMBERS</code>, <code>SISMEMBER</code>, <code>SMISMEMBER</code>, <code>SCARD</code>, <code>SPOP</code>, <code>SRANDMEMBER</code>, <code>SMOVE</code>, <code>SINTER</code>, <code>SINTERCARD</code>, <code>SUNION</code>, <code>SDIFF</code> and their <code>STORE</code> forms, <code>SSCAN</code></td></tr>
+<tr><td>Sorted sets</td><td><code>ZADD</code>, <code>ZREM</code>, <code>ZCARD</code>, <code>ZCOUNT</code>, <code>ZSCORE</code>, <code>ZMSCORE</code>, <code>ZINCRBY</code>, <code>ZRANK</code>, <code>ZREVRANK</code>, <code>ZRANGE</code>, <code>ZRANGESTORE</code>, <code>ZRANGEBYSCORE</code>, <code>ZRANGEBYLEX</code>, <code>ZPOPMIN</code>, <code>ZPOPMAX</code>, <code>BZPOPMIN</code>, <code>BZPOPMAX</code>, <code>ZMPOP</code>, <code>ZUNION</code>, <code>ZINTER</code>, <code>ZDIFF</code> and their <code>STORE</code> forms, <code>ZSCAN</code></td></tr>
+<tr><td>Streams</td><td><code>XADD</code>, <code>XLEN</code>, <code>XRANGE</code>, <code>XREVRANGE</code>, <code>XREAD</code>, <code>XDEL</code>, <code>XTRIM</code>, <code>XGROUP</code>, <code>XREADGROUP</code>, <code>XACK</code>, <code>XPENDING</code>, <code>XCLAIM</code>, <code>XAUTOCLAIM</code>, <code>XINFO</code></td></tr>
+<tr><td>HyperLogLog</td><td><code>PFADD</code>, <code>PFCOUNT</code>, <code>PFMERGE</code></td></tr>
+<tr><td>Geo</td><td><code>GEOADD</code>, <code>GEODIST</code>, <code>GEOPOS</code>, <code>GEOSEARCH</code>, <code>GEOSEARCHSTORE</code></td></tr>
+<tr><td>Pub/sub</td><td><code>SUBSCRIBE</code>, <code>UNSUBSCRIBE</code>, <code>PSUBSCRIBE</code>, <code>PUNSUBSCRIBE</code>, <code>PUBLISH</code>, <code>SSUBSCRIBE</code>, <code>SPUBLISH</code>, <code>PUBSUB</code></td></tr>
+<tr><td>Transactions</td><td><code>MULTI</code>, <code>EXEC</code>, <code>DISCARD</code>, <code>WATCH</code>, <code>UNWATCH</code></td></tr>
+<tr><td>Scripts</td><td><code>FUNCTION LOAD</code>, <code>FUNCTION LIST</code>, <code>FUNCTION DELETE</code>, <code>FCALL</code>, <code>FCALL_RO</code> (Dovy functions; see <a href="transactions-and-scripts.html">Transactions and scripts</a>)</td></tr>
+<tr><td>Connection</td><td><code>HELLO</code>, <code>AUTH</code>, <code>PING</code>, <code>ECHO</code>, <code>SELECT</code> (database 0 only in a cluster), <code>CLIENT</code>, <code>RESET</code>, <code>QUIT</code></td></tr>
+<tr><td>Cluster</td><td><code>CLUSTER SLOTS</code>, <code>CLUSTER SHARDS</code>, <code>CLUSTER NODES</code>, <code>CLUSTER KEYSLOT</code>, <code>CLUSTER INFO</code>, <code>ASKING</code>, <code>READONLY</code>, <code>READWRITE</code></td></tr>
+<tr><td>Server</td><td><code>INFO</code>, <code>DBSIZE</code>, <code>FLUSHDB</code>, <code>FLUSHALL</code>, <code>CONFIG GET</code>, <code>CONFIG SET</code>, <code>TIME</code>, <code>MEMORY USAGE</code>, <code>SLOWLOG</code>, <code>LATENCY</code></td></tr>
+</table></div>
+<h2 id="what-differs-from-redis">What differs from Redis</h2>
+<div class="table"><table>
+<tr><th>Difference</th><th>Why</th></tr>
+<tr><td><code>EVAL</code> and <code>EVALSHA</code> with Lua are refused</td><td>Scripts are Dovy functions, loaded with <code>FUNCTION LOAD</code></td></tr>
+<tr><td><code>SAVE</code>, <code>BGSAVE</code> and <code>BGREWRITEAOF</code> map to the persistence of <a href="persistence.html">Persistence</a></td><td>Durability uses Dovy-DB's log, not RDB files and an append-only file</td></tr>
+<tr><td><code>REPLICAOF</code> and Sentinel commands are not offered</td><td>Replication and failover are Raft's, inside the cluster (<a href="clusters.html">Clusters</a>)</td></tr>
+<tr><td><code>MODULE</code> is not offered</td><td>Extensions are Dovy packages compiled into the server</td></tr>
+</table></div>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="caching-in-services.html"><small>Previous</small>Caching in services</a><a class="next" href="api-reference.html"><small>Next</small>API reference</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#protocol">Protocol</a></li>
+<li><a href="#by-group">By group</a></li>
+<li><a href="#what-differs-from-redis">What differs from Redis</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>
