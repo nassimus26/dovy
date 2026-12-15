@@ -66,8 +66,16 @@ that compares their dumps.
 
 1. **Self-hosting and code generation** (`compiler/src/codegen`, `compiler/src/build.dovy`).
    Done: `dovyc build` compiles itself to a fixed point (gen1 = gen2 = gen3,
-   in dev and release; 7.4 s for a dev build of the compiler by a
-   release-built dovyc, against 9 s for the Rust compiler cold, 3.3 s warm).
+   in dev and release; on the 4-core Linux machine, 6.1 to 6.5 s for a dev
+   build of the compiler by a release-built dovyc with no cache (with the
+   checker's diagnostics; 5.1 s before them), 0.9 s from its cache, against
+   9 s for the Rust compiler cold, 3.3 s warm). Import lookups go through a
+   per-file index (`hir/packages.dovy`) and `ByteBuffer` copies with
+   `memcpy`; `DOVY_TIMINGS=1` shows where the rest goes (lowering 1.4 s,
+   native code 1.3 s, checking 0.7 s). `@AutoShard` (check/autoshard.rs) is
+   ported to `compiler/src/check/autoshard.dovy`. A new std file must be
+   listed in `compiler/src/driver/stdlib.dovy` in the same order as
+   `crates/dovy_cli/src/stdlib.rs`, or dovyc builds miss it.
    Dev builds on x86-64 Linux use the native generator only
    (`native.dovy`, `x64.dovy`, `elfout.dovy`, `debugout.dovy`: DWARF +
    `.eh_frame`, data, entry points, and trace tables as bytes) and run no

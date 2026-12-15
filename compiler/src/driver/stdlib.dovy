@@ -133,6 +133,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("cluster", "cluster/dataset.dovy"),
     StdFile("cluster", "cluster/sources.dovy"),
     StdFile("cluster", "cluster/mesh.dovy"),
+    StdFile("cluster", "cluster/plan.dovy"),
     StdFile("cluster", "cluster/members.dovy"),
     StdFile("sync", "sync/atomic.dovy"),
     StdFile("sync", "sync/concurrent_map.dovy"),

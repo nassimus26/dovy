@@ -2,7 +2,7 @@
 
 Shared cloud machine, 4 cores, Linux x86-64. `dovy` is the Rust-written compiler built with `cargo build --release`; `dovyc` is the Dovy-written compiler built by itself with `--release`. Times are wall-clock milliseconds of one cold `build` each (no build cache for either compiler), the same source, both linking with the same runtime library. Dev builds: `dovy` uses Cranelift, `dovyc` its own x86-64 code generator (no clang). Release builds: `dovy` runs LLVM through its C API, `dovyc` writes LLVM IR and runs `clang -O3` on it (the same objects byte for byte).
 
-The compiler itself (`build compiler`, dev): `dovyc` 7.4 to 7.6 s, then 5.0 to 5.2 s on 2026-12-15 once import lookups were indexed by file and byte buffers copied with `memcpy` (9.1 s on the first run, with a cold file cache); `dovy` 8.9 to 9.1 s from cold, 3.3 to 3.9 s with its build cache (`compiler/target`), which `dovyc` does not have yet. The compiler `dovyc` builds builds itself again to the same bytes.
+The compiler itself (`build compiler`, dev): `dovyc` 7.4 to 7.6 s, then 5.0 to 5.2 s on 2026-12-15 once import lookups were indexed by file and byte buffers copied with `memcpy` (9.1 s on the first run, with a cold file cache); `dovy` 8.9 to 9.1 s from cold, 3.3 to 3.9 s with its build cache (`compiler/target`). On 2026-12-15, with the checker's diagnostics added to `dovyc build` and its own build cache: 6.1 to 6.5 s with no cache, 0.9 s when nothing changed. The compiler `dovyc` builds builds itself again to the same bytes.
 
 The 31 benchmark programs: dev builds 3.45 s in all with `dovyc` against 4.16 s with `dovy` (17% less); release builds 10.61 s against 10.69 s.
 
