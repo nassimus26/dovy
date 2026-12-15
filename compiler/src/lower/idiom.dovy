@@ -1,0 +1,165 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Functions whose whole body is an algorithm the compiler knows a faster
+// way to compute, with the same result for every input (chapter 27.5):
+// the two-row Wagner-Fischer edit distance of the bytes of two strings,
+// run as the prelude's `__byteEditDistance` (crates/dovy_mir/src/lower/
+// idiom.rs, whose comment says how a body is recognised).
+
+import check.{Body, Expr, E_LIT, E_LOCAL, E_BUILTIN, E_BINARY, E_IF, E_BLOCK, E_FOR_RANGE, E_RETURN, E_CALL}
+import check.{S_LET, S_EXPR, S_ASSIGN, L_INT, BI_BYTE_COUNT, B_ADD, B_EQ}
+import hir.FuncKind
+import types.{INT, STR}
+
+// The shapes of the two-row edit distance, as `bodyShape` writes them:
+// the shorter string along the row, or the first one.
+const EDIT_DISTANCE: List<String> = [
+    "{let l2=if(Le(#(l0),#(l1)),{=l0},{=l1});let l3=if(Le(#(l0),#(l1)),{=l1},{=l0});let l4=#(l2);let l5=#(l3);let l6=List<Int>();let l7=List<Int>();for(l8,0,l4,..,{List.add<Int>(l6;l8);List.add<Int>(l7;0);});for(l9,1,l5,..,{List.set<Int>(l7;0,l9);let l10=String.byteAt(l3;Sub(l9,1));for(l11,1,l4,..,{let l12=if(Eq(String.byteAt(l2;Sub(l11,1)),l10),{=0},{=1});List.set<Int>(l7;l11,min<Int>(Add(List.get<Int>(l6;Sub(l11,1)),l12),min<Int>(Add(1,List.get<Int>(l6;l11)),Add(1,List.get<Int>(l7;Sub(l11,1))))));});let l13=l6;l6:=l7;l7:=l13;});=ret(List.get<Int>(l6;l4))}",
+    "{let l2=#(l0);let l3=#(l1);let l4=List<Int>();let l5=List<Int>();for(l6,0,l2,..,{List.add<Int>(l4;l6);List.add<Int>(l5;0);});for(l7,1,l3,..,{List.set<Int>(l5;0,l7);let l8=String.byteAt(l1;Sub(l7,1));for(l9,1,l2,..,{let l10=if(Eq(String.byteAt(l0;Sub(l9,1)),l8),{=0},{=1});List.set<Int>(l5;l9,min<Int>(Add(List.get<Int>(l4;Sub(l9,1)),l10),min<Int>(Add(1,List.get<Int>(l4;l9)),Add(1,List.get<Int>(l5;Sub(l9,1))))));});let l11=l4;l4:=l5;l5:=l11;});=ret(List.get<Int>(l4;l2))}"
+]
+
+// `BinOp` as Rust's `Debug` writes it.
+const SHAPE_OPS: List<String> = ["Add", "Sub", "Mul", "Div", "Rem", "Pow", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "MatMul", "Eq", "Ne", "Lt", "Le", "Gt", "Ge", "Identical", "NotIdentical"]
+
+extend Lower {
+    // The body `f` is lowered from when it is recognised (`recognise`).
+    internal fun recognisedBody(f: Int): Body? {
+        let def = hir.funcs[f]
+        if def.kind != FuncKind.Free or def.generics.count > 0 or funcFile(f) == preludeFile or def.ret != INT or def.params.count != 2 {
+            return null
+        }
+        for p in def.params {
+            if p.ty != STR or p.isInout or p.isLazy or p.variadic {
+                return null
+            }
+        }
+        let body = bodyOf(f) ?? return null
+        if body.root < 0 or body.params.count != 2 or cx.funcHas(f, "AsWritten") {
+            return null
+        }
+        var target = -1
+        var i = 0
+        while i < hir.funcs.count and target < 0 {
+            if hir.funcs[i].name == "__byteEditDistance" and funcFile(i) == preludeFile {
+                target = i
+            }
+            i += 1
+        }
+        if target < 0 or not EDIT_DISTANCE.contains(bodyShape(body, body.root)) {
+            return null
+        }
+        return callBody(body, target)
+    }
+
+    // A body that returns `target(a, b)` of the parameters `a` and `b`.
+    fun callBody(body: Body, target: Int): Body {
+        let root = body.exprs[body.root]
+        let a = body.params[0]
+        let b = body.params[1]
+        let keep = max(a, b) + 1
+        let out = Body()
+        var k = 0
+        while k < keep {
+            out.locals.add(body.locals[k])
+            k += 1
+        }
+        out.params = [a, b]
+        out.exprs.add(localExpr(a, root.start, root.end))
+        out.exprs.add(localExpr(b, root.start, root.end))
+        let call = Expr(E_CALL, INT, root.start, root.end)
+        call.a = target
+        call.b = -1
+        call.items = [0, 1]
+        call.places = [0, 1]
+        out.exprs.add(call)
+        out.root = 2
+        return out
+    }
+
+    fun localExpr(l: Int, start: Int, end: Int): Expr {
+        let e = Expr(E_LOCAL, STR, start, end)
+        e.a = l
+        return e
+    }
+
+    // `idiom::shape`: the text a body is recognised by, `?` where it has
+    // something no recognised shape has.
+    fun bodyShape(body: Body, at: Int): String {
+        let e = body.exprs[at]
+        let k = e.kind
+        if k == E_LIT {
+            return if e.lit.kind == L_INT then "${e.lit.int}" else "?"
+        } else if k == E_LOCAL {
+            return "l${e.a}"
+        } else if k == E_BUILTIN {
+            return if e.a == BI_BYTE_COUNT and e.items.count == 1 then "#(${bodyShape(body, e.items[0])})" else "?"
+        } else if k == E_BINARY {
+            var x = bodyShape(body, e.a)
+            var y = bodyShape(body, e.b)
+            if (e.c == B_ADD or e.c == B_EQ) and y < x {
+                let t = x
+                x = y
+                y = t
+            }
+            return "${SHAPE_OPS[e.c]}($x,$y)"
+        } else if k == E_IF {
+            let els = if e.c >= 0 then bodyShape(body, e.c) else "_"
+            return "if(${bodyShape(body, e.a)},${bodyShape(body, e.b)},$els)"
+        } else if k == E_BLOCK {
+            var out = StringBuilder()
+            out.append("{")
+            for s in e.stmts {
+                if s.kind == S_LET and s.b >= 0 {
+                    out.append("let l${s.a}=${bodyShape(body, s.b)}")
+                } else if s.kind == S_EXPR {
+                    out.append(bodyShape(body, s.a))
+                } else if s.kind == S_ASSIGN {
+                    out.append("${bodyShape(body, s.a)}:=${bodyShape(body, s.b)}")
+                } else {
+                    out.append("?")
+                }
+                out.append(";")
+            }
+            if e.a >= 0 {
+                out.append("=")
+                out.append(bodyShape(body, e.a))
+            }
+            out.append("}")
+            return out.build()
+        } else if k == E_FOR_RANGE {
+            let range = if e.flag then ".." else "..<"
+            return "for(l${e.c},${bodyShape(body, e.a)},${bodyShape(body, e.b)},$range,${bodyShape(body, e.d)})"
+        } else if k == E_RETURN {
+            return if e.a >= 0 then "ret(${bodyShape(body, e.a)})" else "?"
+        } else if k == E_CALL {
+            if funcFile(e.a) != preludeFile or e.more.count > 0 or e.tys.count > 1 {
+                return "?"
+            }
+            for t in e.tys {
+                if t != INT {
+                    return "?"
+                }
+            }
+            var i = 0
+            while i < e.places.count {
+                if e.places[i] != i {
+                    return "?"
+                }
+                i += 1
+            }
+            let name = hir.funcs[e.a].name
+            var shown: List<String> = []
+            for x in e.items {
+                shown.add(bodyShape(body, x))
+            }
+            if (name == "min" or name == "max") and shown.count == 2 and shown[1] < shown[0] {
+                shown = [shown[1], shown[0]]
+            }
+            let targs = if e.tys.count > 0 then "<Int>" else ""
+            let receiver = if e.b >= 0 then "${bodyShape(body, e.b)};" else ""
+            return "$name$targs($receiver${shown.join(",")})"
+        }
+        return "?"
+    }
+}

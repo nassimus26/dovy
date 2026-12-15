@@ -1,0 +1,172 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// expect: the two-row Wagner-Fischer edit distance of two strings' bytes,
+// written the two usual ways, is recognised and run by the bit-parallel
+// algorithm (27.5): the same results as the loop compiled as written
+// (`@AsWritten`), for empty texts, texts of other bytes than ASCII and
+// texts longer than 64 bytes; a loop of another cost is left as written.
+
+// The shorter string along the row.
+fun distance(a: String, b: String): Int {
+    let s = if a.byteCount <= b.byteCount { a } else { b }
+    let t = if a.byteCount <= b.byteCount { b } else { a }
+    let m = s.byteCount
+    let n = t.byteCount
+    var prev = List<Int>()
+    var curr = List<Int>()
+    for j in 0..m {
+        prev.add(j)
+        curr.add(0)
+    }
+    for i in 1..n {
+        curr[0] = i
+        let c = t.byteAt(i - 1)
+        for j in 1..m {
+            let cost = if s.byteAt(j - 1) == c { 0 } else { 1 }
+            curr[j] = min(min(prev[j] + 1, curr[j - 1] + 1), prev[j - 1] + cost)
+        }
+        let swap = prev
+        prev = curr
+        curr = swap
+    }
+    return prev[m]
+}
+
+// The first string along the row.
+fun plain(a: String, b: String): Int {
+    let m = a.byteCount
+    let n = b.byteCount
+    var prev = List<Int>()
+    var curr = List<Int>()
+    for j in 0..m {
+        prev.add(j)
+        curr.add(0)
+    }
+    for i in 1..n {
+        curr[0] = i
+        let c = b.byteAt(i - 1)
+        for j in 1..m {
+            let cost = if a.byteAt(j - 1) == c { 0 } else { 1 }
+            curr[j] = min(min(prev[j] + 1, curr[j - 1] + 1), prev[j - 1] + cost)
+        }
+        let swap = prev
+        prev = curr
+        curr = swap
+    }
+    return prev[m]
+}
+
+// Substitution costs 2: not the edit distance, compiled as written.
+fun weighted(a: String, b: String): Int {
+    let s = if a.byteCount <= b.byteCount { a } else { b }
+    let t = if a.byteCount <= b.byteCount { b } else { a }
+    let m = s.byteCount
+    let n = t.byteCount
+    var prev = List<Int>()
+    var curr = List<Int>()
+    for j in 0..m {
+        prev.add(j)
+        curr.add(0)
+    }
+    for i in 1..n {
+        curr[0] = i
+        let c = t.byteAt(i - 1)
+        for j in 1..m {
+            let cost = if s.byteAt(j - 1) == c { 0 } else { 2 }
+            curr[j] = min(min(prev[j] + 1, curr[j - 1] + 1), prev[j - 1] + cost)
+        }
+        let swap = prev
+        prev = curr
+        curr = swap
+    }
+    return prev[m]
+}
+
+@AsWritten
+fun distanceAsWritten(a: String, b: String): Int {
+    let s = if a.byteCount <= b.byteCount { a } else { b }
+    let t = if a.byteCount <= b.byteCount { b } else { a }
+    let m = s.byteCount
+    let n = t.byteCount
+    var prev = List<Int>()
+    var curr = List<Int>()
+    for j in 0..m {
+        prev.add(j)
+        curr.add(0)
+    }
+    for i in 1..n {
+        curr[0] = i
+        let c = t.byteAt(i - 1)
+        for j in 1..m {
+            let cost = if s.byteAt(j - 1) == c { 0 } else { 1 }
+            curr[j] = min(min(prev[j] + 1, curr[j - 1] + 1), prev[j - 1] + cost)
+        }
+        let swap = prev
+        prev = curr
+        curr = swap
+    }
+    return prev[m]
+}
+
+@AsWritten
+fun plainAsWritten(a: String, b: String): Int {
+    let m = a.byteCount
+    let n = b.byteCount
+    var prev = List<Int>()
+    var curr = List<Int>()
+    for j in 0..m {
+        prev.add(j)
+        curr.add(0)
+    }
+    for i in 1..n {
+        curr[0] = i
+        let c = b.byteAt(i - 1)
+        for j in 1..m {
+            let cost = if a.byteAt(j - 1) == c { 0 } else { 1 }
+            curr[j] = min(min(prev[j] + 1, curr[j - 1] + 1), prev[j - 1] + cost)
+        }
+        let swap = prev
+        prev = curr
+        curr = swap
+    }
+    return prev[m]
+}
+
+fun texts(): List<String> {
+    var out = ["", "a", "kitten", "sitting", "flaw", "lawn", "été", "ete", "日本語", "日本", "naïve café", "naive cafe"]
+    var x = 7
+    for k in 0..<14 {
+        let len = if k < 7 { 50 + k * 3 } else { 100 + k * 29 }
+        let w = StringBuilder()
+        for _ in 0..<len {
+            x = x * 48271 % 2147483647
+            w.append(["a", "b", "c", "é"][x % (if k % 2 == 0 { 3 } else { 4 })])
+        }
+        out.add(w.build())
+    }
+    return out
+}
+
+fun main() {
+    print(distance("kitten", "sitting"))
+    print(plain("flaw", "lawn"))
+    print(distance("", "abc"))
+    print(plain("été", "ete"))
+    print(weighted("kitten", "sitting"))
+    let ts = texts()
+    var agree = 0
+    var pairs = 0
+    var sum = 0
+    for a in ts {
+        for b in ts {
+            let d = distance(a, b)
+            if d == distanceAsWritten(a, b) and plain(a, b) == plainAsWritten(a, b) and d == plain(a, b) {
+                agree += 1
+            }
+            pairs += 1
+            sum += d
+        }
+    }
+    print("$agree of $pairs agree, sum $sum")
+}

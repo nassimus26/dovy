@@ -27,7 +27,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::{BinOp, Callee, Const, Operand, FuncId, Num, Program, Rvalue, RuntimeFn, Stmt, Terminator, TrapKind, UnOp};
+use crate::{BinOp, Callee, Const, FuncId, Num, Operand, Program, RuntimeFn, Rvalue, Stmt, Terminator, TrapKind, UnOp};
 
 /// The two effects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -102,10 +102,8 @@ pub fn check(program: &Program) -> Vec<Breach> {
                         path(program, &why, f)
                     ),
                     help: match effect {
-                        Effect::Alloc => format!("move what allocates out of it, or remove `@NoAlloc`"),
-                        Effect::Fail => format!(
-                            "handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or remove `@NoFail`"
-                        ),
+                        Effect::Alloc => "move what allocates out of it, or remove `@NoAlloc`".to_string(),
+                        Effect::Fail => "handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or remove `@NoFail`".to_string(),
                     },
                 });
             }
@@ -285,19 +283,15 @@ fn runtime(rt: RuntimeFn, effect: Effect) -> Option<&'static str> {
             | DedicatedLeave | CRelease | CallbackEnter | CallbackLeave | CallbackFailed | F16ToF32 | Bf16ToF32
             | F32ToF16 | F32ToBf16 | F64ToF16 | F64ToBf16 | StrEq | StrCmp | StrCount | StrFind | StrAsciiState
             | SortStrs | CompareBytes | AppendWords | Crc32c | OrderStrs | StrCuts | SplitInto | Rehash
-            | StrToFloat | CopyBytes | RemF64 | RemF32 | Retain | Release | ReleaseInto | ReleaseExact
-            | RetainStr | ReleaseStr | RetainDyn | ReleaseDyn | HashMix | HashStr | HashF64 | HashSeed
-            | HashFinish | WeakRelease | WeakLoad | CatchEnter | CatchLeave | MonitorEnter | MonitorExit
-            | MonitorEnterPair | MonitorExitPair | Rethrow | CheckCancelled | IsTimeout | Now | WallNow
-            | CpuNow | ArgCount | SetExitStatus | PrintError | ErrStart | ErrPass | FsStatus | ContextGet
-            | FiberScopeGet | IsA | Poll | MainEnd | Cover | AtomicLoad | AtomicStore | AtomicSwap | AtomicCas
-            | AtomicAdd | EpochEnter | EpochLeave | Stripe | OnceBegin | OnceDone | OnceFailed | OnceValue => {
-                None
-            }
-            Concat | ConcatGrow | Concat3 | Concat4 | FmtI64 | FmtU64 | FmtHex | FmtF64 | FmtF32 | FmtF16
-            | FmtBf16 | FmtBool | FmtChar | StrSlice | StrFromBytes | StrAsciiCase | ToC | FromC => {
-                Some("a new string")
-            }
+            | StrToFloat | CopyBytes | RemF64 | RemF32 | Retain | Release | ReleaseInto | ReleaseExact | RetainStr
+            | ReleaseStr | RetainDyn | ReleaseDyn | HashMix | HashStr | HashF64 | HashSeed | HashFinish
+            | WeakRelease | WeakLoad | CatchEnter | CatchLeave | MonitorEnter | MonitorExit | MonitorEnterPair
+            | MonitorExitPair | Rethrow | CheckCancelled | IsTimeout | Now | WallNow | CpuNow | ArgCount
+            | SetExitStatus | PrintError | ErrStart | ErrPass | FsStatus | ContextGet | FiberScopeGet | IsA | Poll
+            | MainEnd | Cover | AtomicLoad | AtomicStore | AtomicSwap | AtomicCas | AtomicAdd | EpochEnter
+            | EpochLeave | Stripe | OnceBegin | OnceDone | OnceFailed | OnceValue => None,
+            Concat | ConcatGrow | Concat3 | Concat4 | FmtI64 | FmtU64 | FmtHex | FmtF64 | FmtF32 | FmtF16 | FmtBf16
+            | FmtBool | FmtChar | StrSlice | StrFromBytes | StrAsciiCase | ToC | FromC => Some("a new string"),
             Alloc => Some("a new block"),
             ListReserve | AppendBytes => Some("a list's room growing"),
             FiberStart => Some("a new task"),
@@ -344,7 +338,9 @@ fn counted_steps(f: &crate::Function) -> HashSet<(usize, usize)> {
             handlers.extend(s.unwind.map(|b| b.0 as usize));
             match &s.kind {
                 Stmt::Assign(_, rv) => match rv {
-                    Rvalue::Use(a) | Rvalue::Splat(a) | Rvalue::Un(_, _, a, _) | Rvalue::Cast { value: a, .. } => note(a),
+                    Rvalue::Use(a) | Rvalue::Splat(a) | Rvalue::Un(_, _, a, _) | Rvalue::Cast { value: a, .. } => {
+                        note(a)
+                    }
                     Rvalue::Bin(_, _, a, b, _) | Rvalue::Offset(a, b, _) => {
                         note(a);
                         note(b);
@@ -365,11 +361,10 @@ fn counted_steps(f: &crate::Function) -> HashSet<(usize, usize)> {
     }
     // A step `i = i + 1` on `num`: the counter.
     let step = |s: &Stmt| match s {
-        Stmt::Assign(dst, Rvalue::Bin(BinOp::Add, num @ Num::Int { .. }, Operand::Copy(a), Operand::Const(Const::Int(1, _)), _))
-            if scalar(dst).is_some() && scalar(dst) == scalar(a) =>
-        {
-            scalar(dst).map(|l| (l, *num))
-        }
+        Stmt::Assign(
+            dst,
+            Rvalue::Bin(BinOp::Add, num @ Num::Int { .. }, Operand::Copy(a), Operand::Const(Const::Int(1, _)), _),
+        ) if scalar(dst).is_some() && scalar(dst) == scalar(a) => scalar(dst).map(|l| (l, *num)),
         _ => None,
     };
     // The block's statements under the facts at its start: the steps

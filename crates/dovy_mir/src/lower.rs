@@ -20,6 +20,7 @@ mod eq;
 mod foreign;
 mod fuse;
 mod half;
+mod idiom;
 mod inplace;
 mod lazy;
 mod list;
@@ -57,8 +58,10 @@ pub fn lower(
 ) -> Program {
     let mut program = Program::new(ptr_bytes);
     program.files = files;
+    let recognised = idiom::recognise(hir);
     let mut l = Lower {
         hir,
+        recognised: &recognised,
         tys: hir.tys.clone(),
         program,
         adts: HashMap::new(),
@@ -281,6 +284,9 @@ enum Work {
 
 struct Lower<'a> {
     hir: &'a Hir,
+    /// Functions lowered from another body than their own
+    /// (`idiom::recognise`).
+    recognised: &'a HashMap<hir::FuncId, hir::Body>,
     /// The program's types, and the instances of generic types made here.
     tys: hir::TyTable,
     program: Program,
@@ -1457,7 +1463,8 @@ impl Lower<'_> {
 impl<'l, 'a> FnLower<'l, 'a> {
     fn lower(l: &'l mut Lower<'a>, id: hir::FuncId, targs: &[Ty], package: &[&str], shim: Shim) -> Function {
         let def: &'a hir::FuncDef = l.hir.func(id);
-        let body = def.body.as_ref().expect("checked functions have bodies");
+        let recognised: &'a HashMap<hir::FuncId, hir::Body> = l.recognised;
+        let body = recognised.get(&id).or(def.body.as_ref()).expect("checked functions have bodies");
         let self_by_ref = l.self_by_ref(id, targs);
         let subst: Vec<(hir::ParamId, Ty)> = def.generics.iter().copied().zip(targs.iter().copied()).collect();
         let expr_tys: Vec<Ty> = body.exprs.iter().map(|e| l.tys.subst(e.ty, &subst)).collect();

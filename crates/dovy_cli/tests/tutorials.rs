@@ -486,10 +486,9 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame
         None => ("Dovy documentation".to_string(), "Documentation".to_string()),
     };
     let crumb = match product {
-        Some(p) => format!(
-            "<a href=\"../ecosystem.html\">Ecosystem</a> / <a href=\"index.html\">{} documentation</a>",
-            p.name
-        ),
+        Some(p) => {
+            format!("<a href=\"../ecosystem.html\">Ecosystem</a> / <a href=\"index.html\">{} documentation</a>", p.name)
+        }
         None => format!("<a href=\"index.html\">{section_title}</a>"),
     };
     format!(
@@ -533,6 +532,7 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame
       <a href="../docs/index.html"{doc}>Documentation</a>
       <a href="../tutorials/index.html"{tut}>Tutorials</a>
       <a href="../ecosystem.html"{eco}>Ecosystem</a>
+      <a href="../interop.html">Interop</a>
       <a href="../index.html#benchmarks">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
@@ -877,7 +877,13 @@ fn site(section: &str, dir: &str, heading: &str, intro: &str) -> Vec<(String, St
         pages.sort_by_key(|p| (group_in(product.groups, &p.file), p.file.clone()));
     }
     let groups = grouped(section, &pages);
-    let served = if section == "tutorials" { "tutorials" } else if product(section).is_some() { section } else { "docs" };
+    let served = if section == "tutorials" {
+        "tutorials"
+    } else if product(section).is_some() {
+        section
+    } else {
+        "docs"
+    };
     // The products' documentation, under the documentation's own menu and
     // under each product's.
     let more = if section == "tutorials" { String::new() } else { products_menu(Some(section)) };
@@ -995,7 +1001,8 @@ fn generated() -> Vec<(String, String)> {
          <urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n\
          <url><loc>https://dovy.cc/</loc><changefreq>weekly</changefreq><priority>1.0</priority></url>\n\
          <url><loc>https://dovy.cc/community/</loc><changefreq>daily</changefreq><priority>0.8</priority></url>\n\
-         <url><loc>https://dovy.cc/ecosystem.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>\n",
+         <url><loc>https://dovy.cc/ecosystem.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>\n\
+         <url><loc>https://dovy.cc/interop.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>\n",
     );
     for (path, _) in &out {
         let served = path.trim_start_matches("site/");
