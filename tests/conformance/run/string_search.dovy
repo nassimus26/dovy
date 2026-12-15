@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// expect: `indexOf`, `indexOfAny`, `contains` and `split` of `String` and
+// `Bytes` find what a search a byte at a time finds (17.4), with needles
+// of one byte and more, at every position around the sixteen bytes
+// compared at once, and past them.
+
+// Where `needle` first starts at or after byte `from`, a byte at a time.
+fun naive(hay: String, needle: String, from: Int): Int {
+    var i = from
+    while i + needle.byteCount <= hay.byteCount {
+        var j = 0
+        while j < needle.byteCount and hay.byteAt(i + j) == needle.byteAt(j) {
+            j += 1
+        }
+        if j == needle.byteCount {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+fun main() {
+    let needles = ["x", "xy", "xyz", "xaax", "xyzzyxyzzyxyzzy!", "xyzzyxyzzyxyzzyxyzzy", "é", "aé"]
+    var checked = 0
+    var agree = 0
+    for needle in needles {
+        for length in [0, 1, 7, 15, 16, 17, 31, 33, 64, 100] {
+            for at in 0..<(length + 1) {
+                // The needle written at `at`, cut at the end of the text,
+                // in a text of `a`s with a near miss before it.
+                let w = StringBuilder()
+                for k in 0..<length {
+                    w.append(if k + 1 == at and needle.byteCount > 1 and needle.charCount() == needle.byteCount { needle.__slice(0, needle.byteCount - 1) } else { "a" })
+                }
+                var text = w.build()
+                if text.byteCount > length {
+                    text = text.__slice(0, length)
+                }
+                text = text.__slice(0, at) + needle + text.__slice(at, text.byteCount)
+                for from in [0, at, at + 1] {
+                    let want = naive(text, needle, from)
+                    let got = text.__find(needle, from)
+                    checked += 1
+                    if want == got {
+                        agree += 1
+                    } else {
+                        print("differs: `$text` `$needle` from $from: $got, want $want")
+                    }
+                }
+            }
+        }
+    }
+    print("$agree of $checked agree")
+    // Bytes: one byte, and any of a set, at every place in 0 to 40 bytes.
+    var bytesAgree = 0
+    var bytesChecked = 0
+    for length in 0..<41 {
+        for at in 0..<(length + 1) {
+            var data = List<u8>()
+            for k in 0..<length {
+                data.add(if k == at { u8(7) } else { u8(1) })
+            }
+            let b = Bytes(data)
+            for from in [0, at, at + 1] {
+                let want = if at < length and from <= at { at } else { -1 }
+                let one = b.indexOf(u8(7), from) ?? -1
+                let any = b.indexOfAny(Bytes([u8(9), u8(7)]), from) ?? -1
+                let none = b.indexOfAny(Bytes([u8(9)]), from) ?? -1
+                bytesChecked += 1
+                if one == want and any == want and none == -1 {
+                    bytesAgree += 1
+                } else {
+                    print("bytes differ: $length $at from $from: $one $any $none, want $want")
+                }
+            }
+        }
+    }
+    print("$bytesAgree of $bytesChecked agree")
+    print("key=value; other".indexOfAny(";=")?.byte)
+    print("le café, là".indexOfAny("à,")?.byte)
+    print("abc".indexOfAny("xyz") == null)
+    print("a-b--c".split("-"))
+    print("one::two::::three".split("::"))
+    print("abcabcabc".contains("cab"))
+    print("abcabcabc".contains("cba"))
+    print("le café est là".indexOf("est") != null)
+}

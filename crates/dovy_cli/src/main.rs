@@ -1645,17 +1645,21 @@ fn emit_object(
         }
         let rest: Vec<bool> = fast.iter().map(|f| !f).collect();
         options.part = Some(dovy_codegen::Part { index: 0, count: 2, functions: rest, all_release: false });
-        let first = dovy_codegen_cranelift::Cranelift
-            .compile(program, &options)
-            .map_err(|e| format!("code generation failed: {e}"))?;
         let mut llvm = dovy_codegen::Options::new(&unit.name);
         llvm.target = options.target.clone();
         llvm.opt = dovy_codegen::OptLevel::Release;
         llvm.part = Some(dovy_codegen::Part { index: 1, count: 2, functions: fast, all_release: false });
         llvm.explain = explain.map(Path::to_path_buf);
         llvm.cpu = extra.cpu.clone();
-        let second =
-            dovy_codegen_llvm::Llvm.compile(program, &llvm).map_err(|e| format!("code generation failed: {e}"))?;
+        // The two parts are compiled at once, the larger job (LLVM's)
+        // started first: the build takes the longer of the two, not both.
+        let (first, second) = std::thread::scope(|scope| {
+            let optimized = scope.spawn(|| dovy_codegen_llvm::Llvm.compile(program, &llvm));
+            let first = dovy_codegen_cranelift::Cranelift.compile(program, &options);
+            (first, optimized.join().expect("a code generation thread panicked"))
+        });
+        let first = first.map_err(|e| format!("code generation failed: {e}"))?;
+        let second = second.map_err(|e| format!("code generation failed: {e}"))?;
         let (a, b) =
             (unit.out_dir.join(format!("{}.dev.o", unit.name)), unit.out_dir.join(format!("{}.opt.o", unit.name)));
         write(&a, &first)?;
