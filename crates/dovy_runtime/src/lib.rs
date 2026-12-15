@@ -60,11 +60,18 @@ pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: e
         entry();
         fiber::drop_task_failure();
         fiber::release_main_scope();
-        fiber::release_onces();
-        epoch::flush();
         // Cycles still alive at the end are freed, so that the leak check
-        // sees only real leaks.
-        cycles::collect_if_linked();
+        // sees only real leaks; then the `lazy let`s. Cycles go first: a
+        // `close()` of an object in one may use a `lazy let` (a timeout
+        // uses the deadline's context key). What a release computes or
+        // leaves in a cycle again is released on the next round.
+        loop {
+            epoch::flush();
+            cycles::collect_if_linked();
+            if !fiber::release_onces() {
+                break;
+            }
+        }
     }
     match fiber::stack_forever() {
         // SAFETY: the stack is new, and no one else's.

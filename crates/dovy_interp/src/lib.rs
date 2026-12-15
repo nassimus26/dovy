@@ -127,15 +127,20 @@ fn run_main(m: &mut Machine<'_>, options: &Options<'_>) -> Result<(), Error> {
         Err(Raise::Error(e)) => return Err(e),
         Err(Raise::Stop) => return Err(Error::Fault("the main fiber was stopped".into())),
     }
-    // As the runtime's `dovy_rt_main`: the `lazy let` values, then the
-    // cycles still alive, then the leak check.
+    // As the runtime's `dovy_rt_main`: the cycles still alive, then the
+    // `lazy let` values, again until a round releases none, then the leak
+    // check.
     let finish = (|| -> Result<(), Raise> {
         let scope = std::mem::take(&mut m.sched.fibers[m.sched.cur].scope);
         m.release(scope)?;
         m.epoch_depth = 0;
-        m.flush_retired()?;
-        m.release_onces()?;
-        m.collect()?;
+        loop {
+            m.flush_retired()?;
+            m.collect()?;
+            if !m.release_onces()? {
+                break;
+            }
+        }
         Ok(())
     })();
     match finish {
@@ -2066,8 +2071,10 @@ impl<'p> Machine<'p> {
 
     /// Give up the values of the `lazy let`s, as the runtime does at the
     /// end.
-    fn release_onces(&mut self) -> Result<(), Raise> {
-        for cell in std::mem::take(&mut self.onces) {
+    fn release_onces(&mut self) -> Result<bool, Raise> {
+        // Most recent first, and again for what a release computed afresh.
+        let any = !self.onces.is_empty();
+        while let Some(cell) = self.onces.pop() {
             let state = self.load(cell, MTy::I64)?;
             if state >= 2 {
                 let v = self.load(cell + 8, MTy::Ptr)?;
@@ -2075,7 +2082,7 @@ impl<'p> Machine<'p> {
                 self.release(v)?;
             }
         }
-        Ok(())
+        Ok(any)
     }
 }
 
