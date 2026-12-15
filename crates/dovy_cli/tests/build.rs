@@ -1200,7 +1200,7 @@ fn the_keystore_packages_pass_their_tests() {
 }
 
 /// The Kafka client passes its tests against librdkafka's mock cluster
-/// (Phase 2 step 9) where librdkafka is installed; elsewhere `build.sh
+/// (Phase 3 step 9) where librdkafka is installed; elsewhere `build.sh
 /// --test kafka` runs them.
 #[test]
 fn the_kafka_package_passes_its_tests() {

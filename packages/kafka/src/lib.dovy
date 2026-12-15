@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// The Kafka client (Phase 2 step 9): librdkafka's C API, which the
+// The Kafka client (Phase 3 step 9): librdkafka's C API, which the
 // clients of other languages wrap too, bound directly. librdkafka reports
 // deliveries, errors and admin results through callbacks or event queues;
 // this package uses its event queues only, and waits on them by parking
