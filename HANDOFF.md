@@ -134,9 +134,9 @@ that compares their dumps.
    "not compiled yet". Done from the cloud thread "Port function-body type
    checking" on 2026-12-15: `x.p ??= v` through a setter, and nested types
    (4.6, `run/nested_types`: `Outer.Inner`, short names inside, private
-   unless `pub`; traits nested in a type are not compiled yet).
-   In progress: `static const` and `static lazy let` in types (4.5), same
-   thread, since 2026-12-15 08:10Z.
+   unless `pub`; traits nested in a type are not compiled yet), `[]`/`[:]`
+   in one branch of an `if` typed from the other, and static members (4.5,
+   `run/static_members`: `static const`, `static lazy let`; no `static var`).
    Left, in that order: traits with fields (5.3),
    `show()` naming the dynamic class (MIR/runtime), wrapping `mut fun`s (13).
    Each addition: both checkers (Rust `crates/dovy_hir/src/check.rs`, Dovy
@@ -257,6 +257,12 @@ that compares their dumps.
      group, so main now gets a full result about every hour. The failures
      of that last finished run (`cargo fmt` in selfhost_test.rs,
      `errors/reflection_construct.err`) were already fixed on main.
+     The first uncancelled run (a5a06db) had all 6 conformance shards
+     green; every platform job stopped at Lint: CI uses the newest stable
+     Rust (1.100), whose clippy flags more than the container's 1.97. Lint
+     before pushing with `rustup toolchain install 1.100.0 --profile
+     minimal -c clippy` and `RUSTFLAGS="-D warnings" cargo +1.100.0 clippy
+     --workspace --all-targets` (fixed on main 68d5312).
    Left:
    - A second, older leak in `cluster_shard_moves`, about 1 run in 1,500
      with `DOVY_THREADS=2`: 3 blocks, the storage of the map of the

@@ -144,6 +144,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // The types declared inside a type (chapter 4.6), by `outer.name`;
     // each one's outer type, and whether it is `pub` rather than private
     // to the outer type.
+    // The getters of `static lazy let` values of types, with their
+    // declarations.
+    internal var staticLazySpots: Map<Int, Spot> = [:]
     internal var nested: Map<String, Int> = [:]
     internal var nestedIn: Map<Int, Int> = [:]
     internal var nestedPub: Map<Int, Bool> = [:]
@@ -2161,6 +2164,56 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     self.note(file, tree, m, ON_FUNC, func, 0, "Property")
                     restrict(&vis, name, tree, m)
                     names[name] = Member(if isStatic then STATIC_GETTER else GETTER, func)
+                } else if what == Kind.CONST_DECL {
+                    // `static const NAME = ...` (4.5): a constant of the type.
+                    let at = tree.child(m, Kind.NAME)
+                    if at < 0 {
+                        continue
+                    }
+                    let name = tree.textOf(at)
+                    let mods = tree.child(m, Kind.MODIFIERS)
+                    if mods < 0 or tree.token(mods, Kind.STATIC_KW) < 0 {
+                        problem(file, tree, at, "a constant in a type belongs to the type: `static const $name`")
+                        continue
+                    }
+                    let other = otherToken(tree, mods, Kind.STATIC_KW, Kind.STATIC_KW)
+                    if other >= 0 {
+                        problem(file, tree, other, "`${tree.textOf(other)}` on a constant is not compiled yet")
+                        continue
+                    }
+                    if taken(names, file, tree, at, name, def.name) {
+                        continue
+                    }
+                    let f = self.staticValue(id, file, tree, m, at, def.name, false)
+                    restrict(&vis, name, tree, m)
+                    names[name] = Member(STATIC_GETTER, f)
+                } else if what == Kind.BODY_FIELD and self.hasStatic(tree, m) {
+                    // `static lazy let name = ...` (4.5): computed on first use.
+                    let at = tree.child(m, Kind.NAME)
+                    if at < 0 {
+                        continue
+                    }
+                    let name = tree.textOf(at)
+                    let mods = tree.child(m, Kind.MODIFIERS)
+                    if tree.token(mods, Kind.LAZY_KW) < 0 or tree.token(m, Kind.LET_KW) < 0 {
+                        problem(file, tree, at, "a type has no `static` variables: its state is computed once with `static lazy let`", "for state that changes, keep a `shared class` or an `Atomic` in a `static lazy let`")
+                        continue
+                    }
+                    let other = otherToken(tree, mods, Kind.STATIC_KW, Kind.LAZY_KW)
+                    if other >= 0 {
+                        problem(file, tree, other, "a `${tree.textOf(other)}` field is not compiled yet")
+                        continue
+                    }
+                    if initializer(tree, m) < 0 {
+                        problem(file, tree, at, "`static lazy let $name` needs its value")
+                        continue
+                    }
+                    if taken(names, file, tree, at, name, def.name) {
+                        continue
+                    }
+                    let f = self.staticValue(id, file, tree, m, at, def.name, true)
+                    restrict(&vis, name, tree, m)
+                    names[name] = Member(STATIC_GETTER, f)
                 } else if what == Kind.BODY_FIELD and kind == AdtKind.Class {
                     let at = tree.child(m, Kind.NAME)
                     if at < 0 {
@@ -2367,6 +2420,55 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         setterGuards[f] = guard
         own[name] = f
         setters[id] = own
+    }
+
+    // Whether the declaration `m` is marked `static`.
+    fun hasStatic(tree: Tree, m: Int): Bool {
+        let mods = tree.child(m, Kind.MODIFIERS)
+        return mods >= 0 and tree.token(mods, Kind.STATIC_KW) >= 0
+    }
+
+    // `static const NAME = ...` or, with `isLazy`, `static lazy let name =
+    // ...` in the type `adt` (chapter 4.5): read on the type as `Type.NAME`,
+    // and by its name inside the type.
+    fun staticValue(adt: Int, file: Int, tree: Tree, m: Int, at: Int, adtName: String, isLazy: Bool): Int {
+        let name = tree.textOf(at)
+        let written = writtenType(tree, m)
+        var ret = ERROR
+        var known = true
+        if written >= 0 {
+            ret = self.resolveType(file, tree, written, adt)
+        } else {
+            let v = visOf(tree, m)
+            if v == Vis.Pub or v == Vis.PubRead {
+                let how = if isLazy then "static lazy let" else "static const"
+                problem(file, tree, at, "`$name` is `pub`, so it spells out its type", "write it: `pub $how $name: Type = ...`")
+            }
+            known = false
+        }
+        let full = "$adtName.$name"
+        if not isLazy {
+            let def = FuncDef(full, FuncKind.Static, [], ret, [])
+            def.owner = adt
+            def.known = known
+            let id = addFunc(def)
+            let value = initializer(tree, m)
+            if value >= 0 {
+                constExprs[id] = Spot(file, tree, value)
+            }
+            self.note(file, tree, m, ON_FUNC, id, 0, "Constant")
+            return id
+        }
+        let init = FuncDef("$full.init", FuncKind.Static, [], ret, [])
+        init.owner = adt
+        init.known = known
+        addFunc(init)
+        let getter = FuncDef(full, FuncKind.Static, [], ret, [])
+        getter.owner = adt
+        getter.known = known
+        let g = addFunc(getter)
+        staticLazySpots[g] = Spot(file, tree, m)
+        return g
     }
 
     // A member that is not public: how far it is seen.
@@ -3714,4 +3816,17 @@ internal fun writtenLengths(files: List<Tree>): List<Int> {
         out.add(t.text.byteCount)
     }
     return out
+}
+
+// The first token of `mods` other than `a` and `b`, or -1.
+fun otherToken(tree: Tree, mods: Int, a: Kind, b: Kind): Int {
+    var t = tree.first(mods)
+    while t >= 0 {
+        let k = tree.kinds[t]
+        if tree.isToken(t) and k != a and k != b and not isTrivia(k) {
+            return t
+        }
+        t = tree.next(t)
+    }
+    return -1
 }
