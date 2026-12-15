@@ -181,8 +181,8 @@ A method with no parameters keeps its parentheses. The convention: a property fo
 
 ```kotlin dovy
 value Color(r: u8, g: u8, b: u8) {
-    pub static const BLACK = Color(0, 0, 0)
-    pub static lazy let palette = loadPalette()    // initialized on first use
+    pub static const BLACK: Color = Color(0, 0, 0)
+    pub static lazy let palette: List<Color> = loadPalette()    // initialized on first use
     pub static fun hex(code: String): Color? { ... }
 }
 
@@ -191,6 +191,10 @@ Color.hex("#ff8800")
 ```
 
 `static` members belong to the type, not to an instance. `static const` is computed by the compiler and `static lazy let` follows the rules of a top-level `lazy let` ([3.2](03-bindings-and-functions.md#32-constants-and-top-level-bindings)). There are no companion objects and no static initializer blocks.
+
+A type has no `static var` and no `static let`: what a type holds is fixed (`static const`) or computed once (`static lazy let`); state that changes lives in a `shared class` or an `Atomic` held by a `static lazy let`. A constant in a type is always written `static const`. Like a top-level declaration, a `pub` static member writes its type. A static member without `pub` is private to its type. Inside the type, static members are named by their short name (`BLACK`); outside, through the type (`Color.BLACK`).
+
+**Status:** implemented in classes, value types and enums (`run/static_members.dovy`, `errors/static_members.dovy`): `static const` is evaluated at compile time like a top-level `const`, `static lazy let` is initialized on first read, once, as a top-level `lazy let`. Assigning either is an error.
 
 ## 4.6 Nested types
 

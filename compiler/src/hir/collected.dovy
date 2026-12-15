@@ -135,6 +135,11 @@ pub class Collected(c: Collector) {
             propertiesOf(adt.id, adt.file, adt.tree, adt.node)
         }
         lazyLets()
+        for g in c.staticLazySpots.keys {
+            let spot = c.staticLazySpots[g] ?? continue
+            sources[g - 1] = FuncSource(SOURCE_LAZY, spot.file, spot.tree, spot.node)
+            sources[g] = FuncSource(SOURCE_LAZY_GETTER, spot.file, spot.tree, spot.tree.child(spot.node, Kind.NAME))
+        }
         for f in c.setterSpots.keys {
             let spot = c.setterSpots[f] ?? continue
             sources[f] = FuncSource(SOURCE_SETTER, spot.file, spot.tree, spot.node)

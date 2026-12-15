@@ -1,0 +1,51 @@
+error: a type has no `static` variables: its state is computed once with `static lazy let`
+ --> static_members.dovy:4:16
+  |
+4 |     static var count = 0
+  |                ^^^^^
+  |
+help: for state that changes, keep a `shared class` or an `Atomic` in a `static lazy let`
+error: a constant in a type belongs to the type: `static const LIMIT`
+ --> static_members.dovy:5:11
+  |
+5 |     const LIMIT = 3
+  |           ^^^^^
+error: `NAME` is `pub`, so it spells out its type
+ --> static_members.dovy:6:22
+  |
+6 |     pub static const NAME = "registry"
+  |                      ^^^^
+  |
+help: write it: `pub static const NAME: Type = ...`
+error: a type has no `static` variables: its state is computed once with `static lazy let`
+ --> static_members.dovy:7:16
+  |
+7 |     static let fixed = 1
+  |                ^^^^^
+  |
+help: for state that changes, keep a `shared class` or an `Atomic` in a `static lazy let`
+error: `static lazy let empty` needs its value
+ --> static_members.dovy:8:21
+  |
+8 |     static lazy let empty: Int
+  |                     ^^^^^
+error: `SIZE` is declared twice in `Registry`
+  --> static_members.dovy:10:18
+   |
+10 |     static const SIZE = 3
+   |                  ^^^^
+error: `SIZE` is private to `Registry`
+  --> static_members.dovy:24:20
+   |
+24 |     print(Registry.SIZE)
+   |                    ^^^^
+   |
+help: mark it `pub` or `internal` to use it outside `Registry`
+error: a `static const` or `static lazy let` of a type is computed once and cannot be assigned
+  --> static_members.dovy:25:5
+   |
+25 |     Level.DEFAULT = Level.High
+   |     ^^^^^^^^^^^^^
+   |
+help: for state that changes, keep a `shared class` or an `Atomic` in a `static lazy let`
+error: could not compile `static_members`: 8 errors
