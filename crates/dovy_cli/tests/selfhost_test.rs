@@ -671,6 +671,72 @@ fn the_dovy_compiler_reports_errors_and_warnings_as_the_rust_one_does() {
     // `config` on a program with errors.
     sides.config("broken", &["metadata"]);
 
+    // Imports (12.2): names a package does not have or keeps to itself,
+    // names imported twice or declared too, and what test code may import.
+    for (project, test_imports) in
+        [("imports", "Hidden, inner, Secret, Nothing"), ("imported", "Hidden, inner, Secret")]
+    {
+        let main = if project == "imports" {
+            "import time.{Duration}\nimport json.{Nope, parse, pars}\n\
+             import shapes.{Circle, Hidden, Secret, Circel, doubled, tripled, inner}\nimport shapes.Circle\n\
+             import util.{area, unit}\nimport util.aera\nimport shapes.*\nimport shapes.area\n\n\
+             fun unit(): Int = 2\n\nfun main() {\n    print(area(Circle(2)))\n    print(2.doubled())\n    \
+             print(parse(\"1\").isOk())\n}\n"
+        } else {
+            "import shapes.{Circle, doubled}\nimport util.{area}\n\n\
+             fun main() {\n    print(area(Circle(2)))\n    print(2.doubled())\n}\n"
+        };
+        for side in [&sides.rust, &sides.dovy] {
+            for (name, text) in [
+                ("dovy.toml", format!("[package]\nname = \"{project}\"\n")),
+                ("src/main.dovy", main.to_string()),
+                (
+                    "src/shapes/shapes.dovy",
+                    "pub value Circle(pub r: Int)\ninternal value Hidden(pub x: Int)\nvalue Secret(pub x: Int)\n\
+                     pub fun area(c: Circle): Int = c.r * c.r * 3\ninternal fun inner(): Int = 1\n\
+                     pub fun Int.doubled(): Int = self * 2\nfun Int.tripled(): Int = self * 3\n"
+                        .to_string(),
+                ),
+                (
+                    "src/util/util.dovy",
+                    "import shapes.{Circle}\npub import shapes.{area}\n\npub fun unit(): Circle = Circle(1)\n"
+                        .to_string(),
+                ),
+                (
+                    "tests/main_test.dovy",
+                    format!(
+                        "import shapes.{{{test_imports}}}\n\ntest \"hidden\" {{\n    assert Hidden(1).x == inner()\n}}\n"
+                    ),
+                ),
+            ] {
+                let at = side.join(project).join(name);
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                std::fs::write(at, text).unwrap();
+            }
+        }
+        let report = sides.same(project, &[]);
+        let expected: &[&str] = if project == "imports" {
+            &[
+                "error: package `std.time` has no `Duration`",
+                "error: `Hidden` is `internal` to package `shapes`",
+                "error: `Secret` is private to its file in package `shapes`",
+                "error: package `shapes` has no `Circel`",
+                "help: did you mean `Circle`?",
+                "error: package `shapes` has no `tripled`",
+                "error: `Circle` is imported twice",
+                "error: `unit` is imported, and declared in this package too",
+                "error: package `util` has no `aera`",
+            ]
+        } else {
+            // Test code imports what its project does not export (19.2).
+            &["warning: `Secret` is imported but never used"]
+        };
+        for expected in expected {
+            assert!(report.contains(expected), "{expected} is missing:\n{report}");
+        }
+        assert_eq!(report.contains("error"), project == "imports", "{report}");
+    }
+
     // Configuration files (24.3): every kind of problem, then warnings
     // alone, which do not stop the tests.
     let fixtures = root().join("crates/dovy_cli/tests/settings");
