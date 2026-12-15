@@ -165,7 +165,7 @@ extend BodyCk {
             }
         }
         if arms.count == 0 and afterAt < 0 {
-            error(start, "a `select` needs at least one arm")
+            error(start, "a `select` needs at least one arm", end)
             return errorExpr(start, end)
         }
 

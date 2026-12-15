@@ -18,8 +18,8 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.3 Strings | run/min_max_edit_distance.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_slice_boundary.dovy, run/unicode_text.dovy |
 | 2.4 Value types *(Locked)* | none |
 | 2.5 Classes *(Locked)* | none |
-| 2.6 Enums | run/enum_backing.dovy, run/method_type_arguments.dovy, errors/call_mistakes.dovy, errors/enum_backing.dovy |
-| 2.7 Tuples | run/tuples.dovy, errors/tuples.dovy |
+| 2.6 Enums | run/enum_backing.dovy, errors/enum_backing.dovy |
+| 2.7 Tuples | run/method_type_arguments.dovy, run/tuples.dovy, errors/call_mistakes.dovy, errors/report_ranges.dovy, errors/tuples.dovy |
 | 2.8 Arrays | run/arrays.dovy, errors/arrays.dovy |
 | 2.9 Nullable types *(Locked)* | none |
 | 2.10 Function types | none |
@@ -41,8 +41,8 @@ with no program is a gap of the suite (chapter 25.10).
 | 3.9 Program entry | run/main_args.dovy, run/main_status.dovy, errors/main.dovy, errors/main_result_unwritten.dovy |
 | 4.1 Fields | run/setters_lazy_fields.dovy, errors/declaration_mistakes.dovy, errors/member_mistakes.dovy, errors/setters_lazy_fields.dovy |
 | 4.2 Construction | run/inheritance.dovy, errors/call_mistakes.dovy, errors/member_mistakes.dovy |
-| 4.3 Methods | run/element_lists.dovy, errors/declaration_mistakes.dovy, errors/element_lists.dovy |
-| 4.4 Properties | run/setters_lazy_fields.dovy, errors/declaration_mistakes.dovy, errors/setters_lazy_fields.dovy |
+| 4.3 Methods | run/element_lists.dovy, errors/declaration_mistakes.dovy, errors/element_lists.dovy, errors/report_ranges.dovy |
+| 4.4 Properties | run/setters_lazy_fields.dovy, errors/declaration_mistakes.dovy, errors/report_ranges.dovy, errors/setters_lazy_fields.dovy |
 | 4.5 Static members | run/static_members.dovy, errors/call_mistakes.dovy, errors/member_mistakes.dovy, errors/static_members.dovy |
 | 4.6 Nested types | run/nested_traits.dovy, run/nested_types.dovy |
 | 4.7 Extending a type | run/builtin_traits.dovy, run/extend_blocks.dovy, run/operator_overloads.dovy, run/simd_scalar.dovy, errors/builtin_traits.dovy, errors/extend_blocks.dovy, errors/operator_overloads.dovy |
@@ -79,7 +79,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.14 String interpolation | run/format_specs.dovy, errors/format_specs.dovy |
 | 7.15 Evaluation order | none |
 | 8.1 `if` | run/empty_branch_literals.dovy |
-| 8.2 `match` | run/class_patterns.dovy, run/const_patterns.dovy, run/empty_branch_literals.dovy, run/type_tests.dovy, errors/class_patterns.dovy, errors/const_patterns.dovy |
+| 8.2 `match` | run/class_patterns.dovy, run/const_patterns.dovy, run/empty_branch_literals.dovy, run/type_tests.dovy, errors/class_patterns.dovy, errors/const_patterns.dovy, errors/report_ranges.dovy |
 | 8.3 Loops | run/labelled_loops.dovy, run/tuples.dovy, errors/labelled_loops.dovy |
 | 8.4 `return` | none |
 | 8.5 Scoped cleanup with `use` | none |
@@ -148,7 +148,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 14.8 Shapes in types *(research)* | none |
 | 14.9 GPU kernels and automatic differentiation | run/ml_conv_attention.dovy, run/ml_files.dovy, run/ml_loader.dovy, run/ml_mixed.dovy, run/ml_norm.dovy, run/ml_tasks.dovy, run/ml_transformer.dovy |
 | 15.1 Overview | none |
-| 15.2 C | run/c_callbacks.dovy, run/c_calls.dovy, run/c_enums.dovy, run/c_fn_fields.dovy, run/c_import.dovy, run/c_inline.dovy, run/c_structs.dovy, run/c_variadic.dovy, errors/c_callbacks.dovy, errors/c_calls.dovy, errors/c_import.dovy, errors/c_variadic.dovy |
+| 15.2 C | run/c_callbacks.dovy, run/c_calls.dovy, run/c_enums.dovy, run/c_fn_fields.dovy, run/c_import.dovy, run/c_inline.dovy, run/c_structs.dovy, run/c_variadic.dovy, errors/c_callbacks.dovy, errors/c_calls.dovy, errors/c_import.dovy, errors/c_variadic.dovy, errors/report_ranges.dovy |
 | 15.3 Python | none |
 | 15.4 Rust | none |
 | 15.5 Java | none |
@@ -175,7 +175,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 17.3 Collections | run/list_helpers.dovy, run/min_max_edit_distance.dovy, run/priority_order.dovy, run/sort_radix.dovy |
 | 17.4 Strings | run/chars_cursor.dovy, run/edit_distance_blocks.dovy, run/format_integers.dovy, run/min_max_edit_distance.dovy, run/regex.dovy, run/regex_runtime_pattern.dovy, run/regex_search.dovy, run/split_pieces.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_case_ascii.dovy, run/string_parse.dovy, run/string_search.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
 | 17.5 A web service | run/http2.dovy, run/http3.dovy, run/http_client_pool.dovy, run/http_keep_alive.dovy, run/http_middleware.dovy, run/http_server.dovy, run/http_streams.dovy, run/http_timeout.dovy, run/https.dovy, run/server_events.dovy, run/websocket.dovy |
-| 17.6 Time | run/time_calendar.dovy, run/time_format.dovy, run/time_zones.dovy, errors/time_literals.dovy |
+| 17.6 Time | run/time_calendar.dovy, run/time_format.dovy, run/time_zones.dovy, errors/report_ranges.dovy, errors/time_literals.dovy |
 | 17.7 Logging and observability | run/observability.dovy |
 | 17.8 What is written in Dovy, and what is bound | run/crypto.dovy, run/https.dovy, run/quic.dovy, run/quic_keys.dovy, run/tls.dovy |
 | 17.9 Stability | none |

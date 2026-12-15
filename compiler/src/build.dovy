@@ -296,7 +296,12 @@ fun buildProgram(request: BuildRequest): Result<Unit, String> {
     if request.target != "" {
         toolchainFor(request.target)?
     }
-    let unit = loadUnit(request.path, request.std, false, fetching(request.offline, request.target))?
+    let how = fetching(request.offline, request.target)
+    if request.outputGiven {
+        let beside = parentOf(request.output)
+        how.singleOut = if beside == "" then "." else beside
+    }
+    let unit = loadUnit(request.path, request.std, false, how)?
     times.mark("load")
     return buildUnit(request, unit, null, times)
 }

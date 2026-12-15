@@ -3421,7 +3421,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return self.functionValue(item.id, name, start, end)
         }
         if item.kind == ITEM_TRAIT {
-            error(start, "`$name` is a trait")
+            error(start, "`$name` is a trait", end)
             return errorExpr(start, end)
         }
         if item.kind == ITEM_ANNOTATION {
@@ -3480,7 +3480,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return errorExpr(start, end)
             }
             if selfLocal < 0 {
-                error(start, "`$name` is a field, and a static function has no instance")
+                error(start, "`$name` is a field, and a static function has no instance", end)
                 return errorExpr(start, end)
             }
             let t = fieldTy(selfAdt, m.id) ?? return errorExpr(start, end)
@@ -4137,7 +4137,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let tt = ty(test)
         if tt != BOOL {
             if tt.kind != TypeKind.Error {
-                error(start, "`in` needs `$name` to give a `Bool`, and that of `${show(ct)}` gives `${show(tt)}`")
+                error(start, "`in` needs `$name` to give a `Bool`, and that of `${show(ct)}` gives `${show(tt)}`", end)
             }
             return errorExpr(start, end)
         }
@@ -4636,7 +4636,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             fits = false
         }
         if not fits {
-            error(start, "this duration does not fit in 64-bit nanoseconds (about 292 years)")
+            error(start, "this duration does not fit in 64-bit nanoseconds (about 292 years)", end)
             return errorExpr(start, end)
         }
         let lit = alloc(E_LIT, INT, start, end)
@@ -4668,7 +4668,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if size.kind == TypeKind.Size and size.id != elems.count {
             let n = size.id
             let s = if n == 1 then "" else "s"
-            error(start, "an `${show(h)}` holds $n element$s, and this literal has ${elems.count}")
+            error(start, "an `${show(h)}` holds $n element$s, and this literal has ${elems.count}", end)
             return errorExpr(start, end)
         }
         if size.kind != TypeKind.Size {
@@ -5215,7 +5215,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         for p in def.params {
             ptys.add(p.ty)
         }
-        self.checkUnsafeCall(f, start)
+        self.checkUnsafeCall(f, start, end)
         let r = retOf(f, start) ?? ERROR
         if r.kind == TypeKind.Error {
             return errorExpr(start, end)
@@ -5311,7 +5311,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let cf = preludeAdt("CFunction")
         var c = false
         if cf >= 0 and types.adtOf(fty) == cf {
-            self.needsUnsafe("a C function pointer is called", start)
+            self.needsUnsafe("a C function pointer is called", start, end)
             fty = types.argsOf(fty)[0]
             c = true
         } else if cf >= 0 and types.adtOf(types.inner(fty) ?? ERROR) == cf {
@@ -5340,7 +5340,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             extraArg = -1
         }
         if named {
-            error(start, "a function value takes its arguments by position")
+            error(start, "a function value takes its arguments by position", end)
         }
         if exprs.count != params.count {
             let n = params.count
@@ -5531,7 +5531,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if inner != null {
             elem = inner
         } else if nextTy.kind != TypeKind.Error {
-            error(start, "`next()` of the iterator gives `${show(nextTy)}`, and `for` needs a nullable type: null ends the loop")
+            error(start, "`next()` of the iterator gives `${show(nextTy)}`, and `for` needs a nullable type: null ends the loop", end)
         }
         let v = if name != null then self.loopVar(name, elem) else temp(elem)
         alloc(E_BREAK, NEVER, start, end)
@@ -5715,7 +5715,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                         return errorExpr(start, end)
                     }
                     if program.funcs[m.id].kind == FuncKind.MutMethod and not mutates {
-                        error(nameAt, "`$name` changes `self`, so this method changes it too", help = "declare this method `mut fun`")
+                        error(nameAt, "`$name` changes `self`, so this method changes it too", nameAt + name.byteCount, "declare this method `mut fun`")
                     }
                     let recv = localExpr(selfLocal, tree.starts[callee], tree.ends[callee])
                     return finishCall(m.id, recv, args, start, end, expect)
@@ -5734,10 +5734,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                         let c = memberValue(m, name, nameAt, tree.ends[callee])
                         return callValue(c, args, start, end)
                     }
-                    error(nameAt, "`$name` is a field, not a function")
+                    error(nameAt, "`$name` is a field, not a function", nameAt + name.byteCount)
                     return errorExpr(start, end)
                 }
-                error(nameAt, "`$name` is a property", help = "read it without `()`: `$name`")
+                error(nameAt, "`$name` is a property", nameAt + name.byteCount, "read it without `()`: `$name`")
                 return errorExpr(start, end)
             }
             let h = expect.hint
@@ -5792,7 +5792,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return variantCall(program.result, item.id, args, start, end, expect)
         }
         if item.kind == ITEM_CONST {
-            error(nameAt, "`$name` is a constant, not a function")
+            error(nameAt, "`$name` is a constant, not a function", nameAt + name.byteCount)
             return errorExpr(start, end)
         }
         if item.kind == ITEM_ANNOTATION {
@@ -5819,7 +5819,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return errorExpr(start, end)
         }
         if explicitTargs != null {
-            error(nameAt, "`$name` already gives the type arguments of `${show(t)}`")
+            error(nameAt, "`$name` already gives the type arguments of `${show(t)}`", nameAt + name.byteCount)
             return errorExpr(start, end)
         }
         let targs = types.argsOf(t)
@@ -6023,7 +6023,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let t = ty(e)
             let adt = types.adtOf(t)
             if (adt < 0 or program.adts[adt].kind != AdtKind.Enum) and t.kind != TypeKind.Error and t.kind != TypeKind.Param {
-                error(start, "`__tag` takes an enum")
+                error(start, "`__tag` takes an enum", end)
                 return errorExpr(start, end)
             }
             let b = alloc(E_BUILTIN, INT, start, end)
@@ -6036,7 +6036,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let t = ty(e)
             let adt = types.adtOf(t)
             if (adt < 0 or (program.adts[adt].kind != AdtKind.Class and adt != preludeAdt("List"))) and t.kind != TypeKind.Error and t.kind != TypeKind.Param {
-                error(start, "`__address` takes a class instance")
+                error(start, "`__address` takes a class instance", end)
                 return errorExpr(start, end)
             }
             let b = alloc(E_BUILTIN, INT, start, end)
@@ -6048,7 +6048,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         // implementation when the type is known.
         if name == "__compare" and (inPrelude or ck.cx.inStd(file)) {
             if exprs.count != 2 {
-                error(start, "`__compare` takes 2 arguments")
+                error(start, "`__compare` takes 2 arguments", end)
                 for x in exprs {
                     expr(x, INFER)
                 }
@@ -6325,7 +6325,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if adt >= 0 {
             let m = ck.cx.member(adt, name) ?? {
-                error(nameAt, "`${program.adts[adt].name}` has no member `$name`", help = memberHelp(adt, name))
+                error(nameAt, "`${program.adts[adt].name}` has no member `$name`", nameAt + name.byteCount, memberHelp(adt, name))
                 return errorExpr(start, end)
             }
             if m.kind == MEMBER_STATIC {
@@ -6336,7 +6336,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if m.kind == MEMBER_VARIANT {
                 return variantCall(adt, m.id, args, start, end, expect)
             }
-            error(nameAt, "`$name` belongs to each `${program.adts[adt].name}`, not to the type", help = "call it on an instance: `x.$name(...)`")
+            error(nameAt, "`$name` belongs to each `${program.adts[adt].name}`, not to the type", nameAt + name.byteCount, "call it on an instance: `x.$name(...)`")
             return errorExpr(start, end)
         }
         let extra = extraArg
@@ -6427,7 +6427,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return errorExpr(start, end)
         }
         let m = ck.cx.member(adt, name) ?? {
-            error(nameAt, "`$adtName` has no member `$name`", help = memberHelp(adt, name))
+            error(nameAt, "`$adtName` has no member `$name`", nameAt + name.byteCount, memberHelp(adt, name))
             return errorExpr(start, end)
         }
         if m.kind == MEMBER_STATIC {
@@ -6435,7 +6435,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             typeTargs = targs
             return finishCall(m.id, -1, args, start, end, expect)
         }
-        error(nameAt, "`$name` belongs to each `$adtName`, not to the type", help = "call it on an instance: `x.$name(...)`")
+        error(nameAt, "`$name` belongs to each `$adtName`, not to the type", nameAt + name.byteCount, "call it on an instance: `x.$name(...)`")
         return errorExpr(start, end)
     }
 
@@ -6577,11 +6577,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let f = boundMember(p, name)
         if f < 0 {
             let pname = program.params[p].name
-            error(nameAt, "`$pname` has no member `$name`", help = if program.params[p].bounds.count == 0 then "`$pname` can be any type; a bound names a trait that has `$name`: `<$pname: Trait>`" else "")
+            error(nameAt, "`$pname` has no member `$name`", nameAt + name.byteCount, if program.params[p].bounds.count == 0 then "`$pname` can be any type; a bound names a trait that has `$name`: `<$pname: Trait>`" else "")
             return errorExpr(start, end)
         }
         if boundGetter or not isStaticMember(f) {
-            error(nameAt, "`$name` belongs to each `${program.params[p].name}`, not to the type", help = "call it on an instance: `x.$name(...)`")
+            error(nameAt, "`$name` belongs to each `${program.params[p].name}`, not to the type", nameAt + name.byteCount, "call it on an instance: `x.$name(...)`")
             return errorExpr(start, end)
         }
         typeTargs = staticTargs(f, paramType(p))
@@ -6759,7 +6759,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         for f in visible {
             names.add(extShown(f))
         }
-        error(nameAt, "no extension `$name` applies to ${articled(show(actual))}", help = "the extensions of that name: ${names.join(", ")}")
+        error(nameAt, "no extension `$name` applies to ${articled(show(actual))}", nameAt + name.byteCount, "the extensions of that name: ${names.join(", ")}")
         return true
     }
 
@@ -6849,13 +6849,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if opk >= 0 and self.operatorChoices(opk, rt).count > 1 {
             let first = show(self.operatorChoices(opk, rt)[0])
             let tn = self.operatorTrait(opk) ?? ""
-            error(nameAt, "`$name` has several implementations here, one for each right operand", help = "write the operator, `x ${operatorSymbol(opk)} y`, whose right operand picks one, or name it: `x.$name<$first>(y)` or `$tn<$first>.$name(x, y)`")
+            error(nameAt, "`$name` has several implementations here, one for each right operand", nameAt + name.byteCount, "write the operator, `x ${operatorSymbol(opk)} y`, whose right operand picks one, or name it: `x.$name<$first>(y)` or `$tn<$first>.$name(x, y)`")
             return errorExpr(start, end)
         }
         let f = extensionFor(recv, name, nameAt)
         if f >= 0 {
             if program.funcs[f].kind == FuncKind.Getter {
-                error(nameAt, "`$name` is a property", help = "read it without `()`: `x.$name`")
+                error(nameAt, "`$name` is a property", nameAt + name.byteCount, "read it without `()`: `x.$name`")
                 return errorExpr(start, end)
             }
             return finishCall(f, recv, args, start, end, expect)
@@ -6879,7 +6879,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let adt = types.adtOf(rt)
         if adt >= 0 {
             let m = ck.cx.member(adt, name) ?? {
-                error(nameAt, "`${program.adts[adt].name}` has no member `$name`", help = memberHelp(adt, name))
+                error(nameAt, "`${program.adts[adt].name}` has no member `$name`", nameAt + name.byteCount, memberHelp(adt, name))
                 return errorExpr(start, end)
             }
             if m.kind == MEMBER_METHOD {
@@ -6897,20 +6897,20 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 if isFn(ty(c)) or isCFn(ty(c)) {
                     return callValue(c, args, start, end)
                 }
-                error(nameAt, "`$name` is a field, not a function")
+                error(nameAt, "`$name` is a field, not a function", nameAt + name.byteCount)
                 return errorExpr(start, end)
             }
             let adtName = program.adts[adt].name
             if m.kind == MEMBER_STATIC {
-                error(nameAt, "`$name` is a static function of `$adtName`", help = "call it on the type: `$adtName.$name(...)`")
+                error(nameAt, "`$name` is a static function of `$adtName`", nameAt + name.byteCount, "call it on the type: `$adtName.$name(...)`")
             } else if m.kind == MEMBER_VARIANT {
-                error(nameAt, "`$name` is a variant of `$adtName`, not a member of each one", help = "write `$adtName.$name`, or test for it with `match`")
+                error(nameAt, "`$name` is a variant of `$adtName`, not a member of each one", nameAt + name.byteCount, "write `$adtName.$name`, or test for it with `match`")
             } else if m.kind == MEMBER_GETTER {
-                error(nameAt, "`$name` is a property", help = "read it without `()`: `x.$name`")
+                error(nameAt, "`$name` is a property", nameAt + name.byteCount, "read it without `()`: `x.$name`")
             } else if m.kind == MEMBER_STATIC_GETTER {
-                error(nameAt, "`$name` is a static property of `$adtName`", help = "read it on the type: `$adtName.$name`")
+                error(nameAt, "`$name` is a static property of `$adtName`", nameAt + name.byteCount, "read it on the type: `$adtName.$name`")
             } else {
-                error(nameAt, "`$name` cannot be called on a `${show(rt)}`")
+                error(nameAt, "`$name` cannot be called on a `${show(rt)}`", nameAt + name.byteCount)
             }
             return errorExpr(start, end)
         }
@@ -6921,7 +6921,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return errorExpr(start, end)
             }
             if boundGetter {
-                error(nameAt, "`$name` is a property", help = "read it without `()`: `x.$name`")
+                error(nameAt, "`$name` is a property", nameAt + name.byteCount, "read it without `()`: `x.$name`")
                 return errorExpr(start, end)
             }
             // A trait object may hold a value shared by its copies:
@@ -6934,15 +6934,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if rt.kind == TypeKind.Param {
             let f2 = boundMember(rt.id, name)
             if f2 < 0 {
-                error(nameAt, "`${show(rt)}` has no member `$name`", help = if program.params[rt.id].bounds.count == 0 then "`${show(rt)}` can be any type; a bound names a trait that has `$name`: `<${show(rt)}: Trait>`" else "")
+                error(nameAt, "`${show(rt)}` has no member `$name`", nameAt + name.byteCount, if program.params[rt.id].bounds.count == 0 then "`${show(rt)}` can be any type; a bound names a trait that has `$name`: `<${show(rt)}: Trait>`" else "")
                 return errorExpr(start, end)
             }
             if boundGetter {
-                error(nameAt, "`$name` is a property", help = "read it without `()`: `x.$name`")
+                error(nameAt, "`$name` is a property", nameAt + name.byteCount, "read it without `()`: `x.$name`")
                 return errorExpr(start, end)
             }
             if self.isStaticMember(f2) {
-                error(nameAt, "`$name` is a static function, called on the type", help = "write `${program.params[rt.id].name}.$name(...)`")
+                error(nameAt, "`$name` is a static function, called on the type", nameAt + name.byteCount, "write `${program.params[rt.id].name}.$name(...)`")
                 return errorExpr(start, end)
             }
             if program.traits[program.funcs[f2].owner].members[program.funcs[f2].index].mutates {
@@ -6977,7 +6977,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let tr = program.traits[b.imp.traitRef.id]
             for m in tr.members {
                 if m.name == name and not m.getter and not m.isStatic {
-                    error(nameAt, "`${show(rt)}` does not implement `${tr.name}`, which has `$name`", help = "implement it: `extend ${show(rt)} : ${tr.name} { ... }`")
+                    error(nameAt, "`${show(rt)}` does not implement `${tr.name}`, which has `$name`", nameAt + name.byteCount, "implement it: `extend ${show(rt)} : ${tr.name} { ... }`")
                     return errorExpr(start, end)
                 }
             }
@@ -7093,7 +7093,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if f >= 0 {
                 if not ck.cx.traitStaticPublic(f) and selfTrait != tb {
                     let tname = program.traits[tb].name
-                    error(nameAt, "`$name` is private to `$tname`", help = "mark it `pub` or `internal` to use it outside `$tname`")
+                    error(nameAt, "`$name` is private to `$tname`", nameAt + name.byteCount, "mark it `pub` or `internal` to use it outside `$tname`")
                 }
                 return finishCall(f, -1, [], start, end, expect)
             }
@@ -7102,7 +7102,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 isMember = isMember or m.name == name
             }
             if not isMember {
-                error(nameAt, "`${program.traits[tb].name}` has no static value `$name`")
+                error(nameAt, "`${program.traits[tb].name}` has no static value `$name`", nameAt + name.byteCount)
                 return errorExpr(start, end)
             }
         }
@@ -7112,19 +7112,19 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let f = boundMember(tp, name)
             let pname = program.params[tp].name
             if f < 0 {
-                error(nameAt, "`$pname` has no member `$name`", help = if program.params[tp].bounds.count == 0 then "`$pname` can be any type; a bound names a trait that has `$name`: `<$pname: Trait>`" else "")
+                error(nameAt, "`$pname` has no member `$name`", nameAt + name.byteCount, if program.params[tp].bounds.count == 0 then "`$pname` can be any type; a bound names a trait that has `$name`: `<$pname: Trait>`" else "")
             } else if boundGetter and isStaticMember(f) {
                 typeTargs = staticTargs(f, paramType(tp))
                 return finishCall(f, -1, [], start, end, expect)
             } else {
-                error(nameAt, "`$name` belongs to each `$pname`, not to the type")
+                error(nameAt, "`$name` belongs to each `$pname`, not to the type", nameAt + name.byteCount)
             }
             return errorExpr(start, end)
         }
         let adt = staticBase(base)
         if adt >= 0 {
             let m = ck.cx.member(adt, name) ?? {
-                error(nameAt, "`${program.adts[adt].name}` has no member `$name`", help = memberHelp(adt, name))
+                error(nameAt, "`${program.adts[adt].name}` has no member `$name`", nameAt + name.byteCount, memberHelp(adt, name))
                 return errorExpr(start, end)
             }
             if m.kind == MEMBER_VARIANT {
@@ -7136,9 +7136,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return finishCall(m.id, -1, [], start, end, expect)
             }
             if m.kind == MEMBER_STATIC {
-                error(nameAt, "`$name` is a function", help = "call it: `$name(...)`")
+                error(nameAt, "`$name` is a function", nameAt + name.byteCount, "call it: `$name(...)`")
             } else {
-                error(nameAt, "`$name` belongs to each `${program.adts[adt].name}`, not to the type")
+                error(nameAt, "`$name` belongs to each `${program.adts[adt].name}`, not to the type", nameAt + name.byteCount)
             }
             return errorExpr(start, end)
         }
@@ -7164,7 +7164,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let f = extensionFor(base, name, nameAt)
         if f >= 0 {
             if program.funcs[f].kind == FuncKind.Extension {
-                error(nameAt, "`$name` is a function", help = "call it: `$name(...)`")
+                error(nameAt, "`$name` is a function", nameAt + name.byteCount, "call it: `$name(...)`")
                 return errorExpr(start, end)
             }
             return finishCall(f, base, [], start, end, INFER)
@@ -7179,7 +7179,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let adt = types.adtOf(bt)
         if adt >= 0 {
             let m = ck.cx.member(adt, name) ?? {
-                error(nameAt, "`${program.adts[adt].name}` has no member `$name`", help = memberHelp(adt, name))
+                error(nameAt, "`${program.adts[adt].name}` has no member `$name`", nameAt + name.byteCount, memberHelp(adt, name))
                 return errorExpr(start, end)
             }
             if m.kind == MEMBER_FIELD {
@@ -7196,16 +7196,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return finishCall(m.id, base, [], start, end, INFER)
             }
             if m.kind == MEMBER_METHOD or m.kind == MEMBER_STATIC {
-                error(nameAt, "`$name` is a function", help = "call it: `$name(...)`")
+                error(nameAt, "`$name` is a function", nameAt + name.byteCount, "call it: `$name(...)`")
                 return errorExpr(start, end)
             }
             let adtName = program.adts[adt].name
             if m.kind == MEMBER_STATIC_GETTER {
-                error(nameAt, "`$name` belongs to the type, not to each `$adtName`", help = "read it on the type: `$adtName.$name`")
+                error(nameAt, "`$name` belongs to the type, not to each `$adtName`", nameAt + name.byteCount, "read it on the type: `$adtName.$name`")
             } else if m.kind == MEMBER_VARIANT {
-                error(nameAt, "`$name` is a variant of `$adtName`, not a member of each one", help = "write `$adtName.$name`, or test for it with `match`")
+                error(nameAt, "`$name` is a variant of `$adtName`, not a member of each one", nameAt + name.byteCount, "write `$adtName.$name`, or test for it with `match`")
             } else {
-                error(nameAt, "`$name` cannot be read on a `${show(bt)}`")
+                error(nameAt, "`$name` cannot be read on a `${show(bt)}`", nameAt + name.byteCount)
             }
             return errorExpr(start, end)
         }
@@ -7216,7 +7216,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return errorExpr(start, end)
             }
             if not boundGetter {
-                error(nameAt, "`$name` is a function", help = "call it: `$name(...)`")
+                error(nameAt, "`$name` is a function", nameAt + name.byteCount, "call it: `$name(...)`")
                 return errorExpr(start, end)
             }
             return finishCall(f2, base, [], start, end, INFER)
@@ -7224,15 +7224,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if bt.kind == TypeKind.Param {
             let f2 = boundMember(bt.id, name)
             if f2 < 0 {
-                error(nameAt, "`${show(bt)}` has no member `$name`", help = if program.params[bt.id].bounds.count == 0 then "`${show(bt)}` can be any type; a bound names a trait that has `$name`: `<${show(bt)}: Trait>`" else "")
+                error(nameAt, "`${show(bt)}` has no member `$name`", nameAt + name.byteCount, if program.params[bt.id].bounds.count == 0 then "`${show(bt)}` can be any type; a bound names a trait that has `$name`: `<${show(bt)}: Trait>`" else "")
                 return errorExpr(start, end)
             }
             if not boundGetter {
-                error(nameAt, "`$name` is a function", help = "call it: `$name(...)`")
+                error(nameAt, "`$name` is a function", nameAt + name.byteCount, "call it: `$name(...)`")
                 return errorExpr(start, end)
             }
             if isStaticMember(f2) {
-                error(nameAt, "`$name` is a static property, read on the type", help = "write `${program.params[bt.id].name}.$name`")
+                error(nameAt, "`$name` is a static property, read on the type", nameAt + name.byteCount, "write `${program.params[bt.id].name}.$name`")
                 return errorExpr(start, end)
             }
             return finishCall(f2, base, [], start, end, INFER)
@@ -7276,7 +7276,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 }
             }
         }
-        if not self.checkUnsafeCall(f, start) {
+        if not self.checkUnsafeCall(f, start, end) {
             return errorExpr(start, end)
         }
         let generics = fd.generics
@@ -8100,7 +8100,7 @@ extend BodyCk {
     // before the check.
     internal fun embedCall(name: String, exprs: List<Int>, start: Int, end: Int): Int {
         if exprs.count != 1 {
-            self.error(start, "`$name` takes the path of a file")
+            self.error(start, "`$name` takes the path of a file", end)
             return self.errorExpr(start, end)
         }
         let arg = self.expr(exprs[0], want(STR))
@@ -8246,7 +8246,7 @@ extend BodyCk {
         }
         let fb = tree.child(node, Kind.FUN_BODY)
         if fb < 0 {
-            self.error(nameAt, "the local function `$name` has no body")
+            self.error(nameAt, "the local function `$name` has no body", nameAt + name.byteCount)
             return -1
         }
         // It is not in scope inside its own body: a lambda cannot hold
