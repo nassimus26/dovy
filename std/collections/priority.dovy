@@ -133,7 +133,10 @@ pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) :
 
     mut fun siftDown(start: Int) {
         // The element at `start` moves down through a hole, as in
-        // `push`: the smaller child steps up while it comes before it.
+        // `push`, the way Floyd showed: the smaller child steps up all the
+        // way to a leaf, one comparison a level, and the element then
+        // climbs back to its place, a step or two, since the element that
+        // sinks is usually the last one, among the largest.
         let n = heap.count
         if start >= n {
             return
@@ -150,11 +153,16 @@ pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) :
             if l + 1 < n and before(heap[l + 1], heap[l]) < 0 {
                 m = l + 1
             }
-            if before(heap[m], item) >= 0 {
-                break
-            }
             heap[i] = heap[m]
             i = m
+        }
+        while i > start {
+            let parent = (i - 1) / 2
+            if before(item, heap[parent]) >= 0 {
+                break
+            }
+            heap[i] = heap[parent]
+            i = parent
         }
         heap[i] = item
     }
@@ -173,11 +181,16 @@ pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) :
             if l + 1 < n and __compare(heap[l + 1], heap[l]) < 0 {
                 m = l + 1
             }
-            if __compare(heap[m], item) >= 0 {
-                break
-            }
             heap[i] = heap[m]
             i = m
+        }
+        while i > start {
+            let parent = (i - 1) / 2
+            if __compare(item, heap[parent]) >= 0 {
+                break
+            }
+            heap[i] = heap[parent]
+            i = parent
         }
         heap[i] = item
     }
