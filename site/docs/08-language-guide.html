@@ -440,6 +440,25 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 7
 0</div></div>
+<p>A trait may hold constants too, one value for the trait whatever implements it: <code>static const</code> computed by the compiler, <code>static lazy let</code> on first read. Its members name them by their short name; elsewhere they are read through the trait, and only the <code>pub</code> ones.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Shape {
+    pub static const MAX_SIDES: Int = 12
+    static const UNIT = "cm"
+
+    fun sides(): Int
+    fun describe() = "${sides()} sides in $UNIT, at most $MAX_SIDES"
+}
+
+value Square(side: Int) : Shape {
+    fun sides() = 4
+}
+
+fun main() {
+    print(Square(2).describe())
+    print(Shape.MAX_SIDES)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+4 sides in cm, at most 12
+12</div></div>
 <p>A type can also implement a trait by handing it to a part it holds: <code>Drivable by engine</code> forwards every member of <code>Drivable</code> that the type does not write itself, and <code>override</code> replaces one.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Drivable {
     fun speed(): Int

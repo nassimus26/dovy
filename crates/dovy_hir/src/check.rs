@@ -1573,7 +1573,9 @@ impl<'a> BodyCk<'a> {
             // Its own members, then those of the traits it extends, which
             // are bounds of its `Self`.
             let self_param = self.cx.hir.trait_def(t).self_param;
-            let (f, getter) = self.bound_member(self_param, name)?;
+            let Some((f, getter)) = self.bound_member(self_param, name) else {
+                return self.trait_static(t, name, true).map(|(f, _)| Member::StaticGetter(f));
+            };
             return Some(if getter {
                 Member::Getter(f)
             } else if self.is_static_member(f) {
@@ -1583,6 +1585,42 @@ impl<'a> BodyCk<'a> {
             });
         }
         self.cx.members[self.self_adt?.0 as usize].get(name).copied()
+    }
+
+    /// A `static const` or `static lazy let` of a trait (5.2), or of a
+    /// trait it extends, where it is not private. `own`: read inside the
+    /// trait, where its private ones are seen too.
+    fn trait_static(&self, t: TraitId, name: &str, own: bool) -> Option<(FuncId, bool)> {
+        self.trait_static_within(t, name, own, 0)
+    }
+
+    fn trait_static_within(&self, t: TraitId, name: &str, own: bool, depth: u32) -> Option<(FuncId, bool)> {
+        if let Some(&(f, public)) = self.cx.trait_statics.get(&(t, name.to_string()))
+            && (public || own)
+        {
+            return Some((f, public));
+        }
+        if depth >= Self::NESTED_TYPE_DEPTH {
+            return None;
+        }
+        let supers: Vec<TraitId> = self.cx.hir.trait_def(t).supers.iter().map(|s| s.trait_).collect();
+        supers.into_iter().find_map(|s| self.trait_static_within(s, name, false, depth + 1))
+    }
+
+    /// `Trait` as the base of `Trait.NAME`: a name of a trait that no local
+    /// or member hides.
+    fn trait_base(&self, base: &SyntaxNode) -> Option<TraitId> {
+        if base.kind() != PATH_EXPR {
+            return None;
+        }
+        let name = base.text().to_string();
+        if self.lookup_local(&name).is_some() || self.member(&name).is_some() {
+            return None;
+        }
+        match self.cx.lookup(self.file, &name) {
+            Some(Item::Trait(t)) => Some(t),
+            _ => None,
+        }
     }
 
     /// The trait arguments with which `ty` implements `trait_`: from the
@@ -3650,6 +3688,10 @@ impl<'a> BodyCk<'a> {
                     Some("for state that changes, keep a `shared class` or an `Atomic` in a `static lazy let`".into()),
                 ))
             }
+            ExprKind::Call { func, .. } if self.cx.trait_statics.values().any(|(f, _)| *f == func) => Err((
+                "a `static const` or `static lazy let` of a trait is computed once and cannot be assigned".into(),
+                Some("for state that changes, keep a `shared class` or an `Atomic` in a `static lazy let`".into()),
+            )),
             ExprKind::Call { func, .. }
                 if self.cx.members.iter().any(|m| {
                     m.values().any(|v| matches!(v, Member::Getter(f) | Member::StaticGetter(f) if *f == func))
@@ -8521,6 +8563,27 @@ impl<'a> BodyCk<'a> {
         if let Some(pkg) = self.package_base(&base) {
             let found = self.cx.qualified_item(self.file, pkg, &name, name_range);
             return self.item_value(found, &name, range, expect, true);
+        }
+        // `Trait.NAME`, a static value of a trait (5.2).
+        if let Some(t) = self.trait_base(&base)
+            && let Some((f, public)) = self.trait_static(t, &name, true)
+        {
+            if !public && self.self_trait != Some(t) {
+                let tname = self.cx.hir.trait_def(t).name.clone();
+                self.error_help(
+                    name_range,
+                    format!("`{name}` is private to `{tname}`"),
+                    format!("mark it `pub` or `internal` to use it outside `{tname}`"),
+                );
+            }
+            return self.finish_call(f, None, &[], range, expect);
+        }
+        if let Some(t) = self.trait_base(&base)
+            && self.cx.hir.trait_def(t).members.iter().all(|m| m.name != name)
+        {
+            let tname = self.cx.hir.trait_def(t).name.clone();
+            self.error(name_range, format!("`{tname}` has no static value `{name}`"));
+            return self.error_expr(range);
         }
         if let Some(adt) = self.static_base(&base) {
             match self.cx.members[adt.0 as usize].get(&name).copied() {

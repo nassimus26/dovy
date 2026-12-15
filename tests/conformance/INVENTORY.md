@@ -49,7 +49,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 4.8 Generated members | run/data.dovy, run/maps.dovy, run/recursive_eq.dovy, errors/data.dovy, errors/derive.dovy |
 | 4.9 Operators on your own types | run/extend_traits.dovy, errors/extend_blocks.dovy |
 | 5.1 The model in one table | none |
-| 5.2 Traits | run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, errors/collection_traits.dovy, errors/trait_static_functions.dovy |
+| 5.2 Traits | run/trait_constants.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, errors/collection_traits.dovy, errors/trait_static_functions.dovy |
 | 5.3 Traits with state | none |
 | 5.4 Implementing and overriding | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 Delegation | run/delegation.dovy, errors/delegation.dovy |
@@ -179,7 +179,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 17.7 Logging and observability | run/observability.dovy |
 | 17.8 What is written in Dovy, and what is bound | run/crypto.dovy, run/https.dovy, run/quic.dovy, run/quic_keys.dovy, run/tls.dovy |
 | 17.9 Stability | none |
-| 17.10 Files, bytes and memory for systems software | run/bytes.dovy, run/bytes_views.dovy, run/collections_cache_pressure.dovy, run/collections_weak_cache.dovy, run/fs_open_files.dovy, run/fs_walk.dovy, run/memory_budget.dovy |
+| 17.10 Files, bytes and memory for systems software | run/bytes.dovy, run/bytes_views.dovy, run/collections_cache_pressure.dovy, run/collections_weak_cache.dovy, run/fs_open_files.dovy, run/fs_stdin.dovy, run/fs_walk.dovy, run/memory_budget.dovy |
 | 17.11 Reading what is not trusted | run/crypto_algorithms.dovy, run/der.dovy, run/keystore.dovy, run/net_dns.dovy, run/net_dns_encrypted.dovy, run/net_dnssec.dovy, run/os_run.dovy, run/tls_observe.dovy, run/x509_describe.dovy |
 | 17.12 Running programs | run/os_run_redirect.dovy, run/os_target.dovy |
 | 18.1 The `dovy` command | none |
@@ -318,4 +318,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.8 Tooling | none |
 | 30.9 What it builds on | none |
 
-125 of 311 sections named; 92 programs name no section.
+125 of 311 sections named; 93 programs name no section.

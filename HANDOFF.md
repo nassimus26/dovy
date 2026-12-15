@@ -148,9 +148,10 @@ that compares their dumps.
    Then wrapping `mut fun`s of values (13.6, `run/wrapping_methods`: the
    wrapper copies `self`, the lambda calls the body on the copy, written
    back after the wrap).
-   Left: traits with fields (5.3, other session). In progress here (lane 2
-   thread, claimed 12-15): `static const` and `static lazy let` in a trait
-   (5.2).
+   Then `static const` and `static lazy let` in a trait (5.2,
+   `run/trait_constants`: `Cx::trait_statics`, Dovy `traitStatics`).
+   Left: traits with fields (5.3, other session), `static get` and nested
+   types in a trait (5.2).
    Each addition: both checkers (Rust `crates/dovy_hir/src/check.rs`, Dovy
    `compiler/src/check/`), `dovy bodies|evaluated F` equal to `dovyc bodies|evaluated
    crates/dovy_hir/src F`, a `tests/conformance/run/` program agreeing in `run`,

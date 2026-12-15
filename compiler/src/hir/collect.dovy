@@ -147,6 +147,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // The getters of `static lazy let` values of types, with their
     // declarations.
     internal var staticLazySpots: Map<Int, Spot> = [:]
+    // The `static const`s and `static lazy let`s of traits (5.2), by
+    // "trait.name", and whether each (by its getter) is seen outside its
+    // trait.
+    internal var traitStatics: Map<String, Int> = [:]
+    internal var traitStaticPub: Map<Int, Bool> = [:]
     internal var nested: Map<String, Int> = [:]
     internal var nestedIn: Map<Int, Int> = [:]
     internal var nestedPub: Map<Int, Bool> = [:]
@@ -1829,6 +1834,36 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 mi += 1
                 let what = mt.kinds[m]
                 let at = mt.child(m, Kind.NAME)
+                // `static const NAME = ...` and `static lazy let name = ...`
+                // (5.2): one value for the trait, whatever implements it.
+                let sm = mt.child(m, Kind.MODIFIERS)
+                if (what == Kind.CONST_DECL or what == Kind.BODY_FIELD) and at >= 0 and sm >= 0 and mt.token(sm, Kind.STATIC_KW) >= 0 {
+                    let sname = mt.textOf(at)
+                    let isLazy = what == Kind.BODY_FIELD
+                    if isLazy and (mt.token(sm, Kind.LAZY_KW) < 0 or mt.token(m, Kind.LET_KW) < 0) {
+                        problem(file, mt, at, "a trait has no `static` variables: its state is computed once with `static lazy let`")
+                        continue
+                    }
+                    if hasOtherToken3(mt, sm, Kind.STATIC_KW, Kind.LAZY_KW, Kind.LAZY_KW) {
+                        continue
+                    }
+                    if isLazy and initializer(mt, m) < 0 {
+                        problem(file, mt, at, "`static lazy let $sname` needs its value")
+                        continue
+                    }
+                    var taken = traitStatics.containsKey("$id.$sname")
+                    for x in members {
+                        taken = taken or x.name == sname
+                    }
+                    if taken {
+                        problem(file, mt, at, "`$sname` is declared twice in `${def.name}`")
+                        continue
+                    }
+                    let f = self.traitStatic(file, mt, m, at, def.name, isLazy)
+                    traitStatics["$id.$sname"] = f
+                    traitStaticPub[f] = visOf(mt, m) != Vis.Private
+                    continue
+                }
                 if (what != Kind.FUN_DECL and what != Kind.PROPERTY) or at < 0 {
                     continue
                 }
@@ -2575,6 +2610,50 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         addFunc(init)
         let getter = FuncDef(full, FuncKind.Static, [], ret, [])
         getter.owner = adt
+        getter.known = known
+        let g = addFunc(getter)
+        staticLazySpots[g] = Spot(file, tree, m)
+        return g
+    }
+
+    // A `static const` or `static lazy let` of a trait: a value of its
+    // own, named `Trait.NAME`, whose type cannot name the trait's
+    // parameters or `Self`, since it is the same for every type
+    // implementing the trait.
+    fun traitStatic(file: Int, tree: Tree, m: Int, at: Int, traitName: String, isLazy: Bool): Int {
+        let name = tree.textOf(at)
+        let written = writtenType(tree, m)
+        var ret = ERROR
+        var known = true
+        let held = scope
+        scope = []
+        if written >= 0 {
+            ret = self.resolveType(file, tree, written, -1)
+        } else {
+            let v = visOf(tree, m)
+            if v == Vis.Pub or v == Vis.PubRead {
+                let how = if isLazy then "static lazy let" else "static const"
+                problem(file, tree, at, "`$name` is `pub`, so it spells out its type", "write it: `pub $how $name: Type = ...`")
+            }
+            known = false
+        }
+        scope = held
+        let full = "$traitName.$name"
+        if not isLazy {
+            let def = FuncDef(full, FuncKind.Free, [], ret, [])
+            def.known = known
+            let id = addFunc(def)
+            let value = initializer(tree, m)
+            if value >= 0 {
+                constExprs[id] = Spot(file, tree, value)
+            }
+            self.note(file, tree, m, ON_FUNC, id, 0, "Constant")
+            return id
+        }
+        let init = FuncDef("$full.init", FuncKind.Free, [], ret, [])
+        init.known = known
+        addFunc(init)
+        let getter = FuncDef(full, FuncKind.Free, [], ret, [])
         getter.known = known
         let g = addFunc(getter)
         staticLazySpots[g] = Spot(file, tree, m)
