@@ -1,0 +1,8 @@
+error: the result of `main` becomes the exit status, so `main` writes its result type
+ --> main_result_unwritten.dovy:7:14
+  |
+7 | fun main() = 3
+  |              ^
+  |
+help: write `fun main(): Int = ...` or `fun main(): Result<Unit> = ...`
+error: could not compile `main_result_unwritten`: 1 error

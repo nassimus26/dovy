@@ -10,11 +10,11 @@ with no program is a gap of the suite (chapter 25.10).
 | 1.2 Comments | none |
 | 1.3 Identifiers | none |
 | 1.4 Keywords | none |
-| 1.5 Literals | run/collection_literals.dovy |
+| 1.5 Literals | run/collection_literals.dovy, errors/integer_literals_too_large.dovy |
 | 1.6 Operators and punctuation | none |
 | 1.7 Statement termination | none |
 | 2.1 Overview | none |
-| 2.2 Primitive types | run/bigint.dovy, run/char_conversions.dovy, run/decimal.dovy, run/explicit_overflow.dovy |
+| 2.2 Primitive types | run/bigint.dovy, run/char_conversions.dovy, run/decimal.dovy, run/explicit_overflow.dovy, errors/integer_literals_too_large.dovy |
 | 2.3 Strings | run/min_max_edit_distance.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_slice_boundary.dovy, run/unicode_text.dovy |
 | 2.4 Value types *(Locked)* | none |
 | 2.5 Classes *(Locked)* | none |
@@ -25,7 +25,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.10 Function types | none |
 | 2.11 `Unit` and `Never` | none |
 | 2.12 Type aliases | run/type_aliases.dovy, errors/type_aliases.dovy |
-| 2.13 Generics | run/type_param_defaults.dovy |
+| 2.13 Generics | run/type_param_defaults.dovy, errors/declaration_mistakes.dovy |
 | 2.14 Traits | run/arrays.dovy, run/operator_traits.dovy, run/primitive_operators.dovy, run/show.dovy, run/some_types.dovy, errors/primitive_operators.dovy, errors/some_types.dovy |
 | 2.15 The `dyn` type *(Locked as a feature)* | run/dyn.dovy, run/dyn_convert.dovy, run/dyn_methods.dovy, run/dyn_missing.dovy, run/dyn_operators.dovy, errors/dyn.dovy |
 | 2.16 Type tests and casts | run/cast_failure.dovy, run/type_tests.dovy, errors/type_tests.dovy |
@@ -38,22 +38,22 @@ with no program is a gap of the suite (chapter 25.10).
 | 3.6 Lambdas | run/function_values.dovy |
 | 3.7 Closures | run/local_functions.dovy, errors/local_functions.dovy |
 | 3.8 Extension functions | run/extensions.dovy, errors/extensions.dovy |
-| 3.9 Program entry | run/main_args.dovy, run/main_status.dovy, errors/main.dovy |
-| 4.1 Fields | run/setters_lazy_fields.dovy, errors/setters_lazy_fields.dovy |
-| 4.2 Construction | run/inheritance.dovy |
-| 4.3 Methods | run/element_lists.dovy, errors/element_lists.dovy |
-| 4.4 Properties | run/setters_lazy_fields.dovy, errors/setters_lazy_fields.dovy |
-| 4.5 Static members | none |
+| 3.9 Program entry | run/main_args.dovy, run/main_status.dovy, errors/main.dovy, errors/main_result_unwritten.dovy |
+| 4.1 Fields | run/setters_lazy_fields.dovy, errors/declaration_mistakes.dovy, errors/member_mistakes.dovy, errors/setters_lazy_fields.dovy |
+| 4.2 Construction | run/inheritance.dovy, errors/member_mistakes.dovy |
+| 4.3 Methods | run/element_lists.dovy, errors/declaration_mistakes.dovy, errors/element_lists.dovy |
+| 4.4 Properties | run/setters_lazy_fields.dovy, errors/declaration_mistakes.dovy, errors/setters_lazy_fields.dovy |
+| 4.5 Static members | errors/member_mistakes.dovy |
 | 4.6 Nested types | run/nested_traits.dovy, run/nested_types.dovy |
 | 4.7 Extending a type | run/builtin_traits.dovy, run/extend_blocks.dovy, run/operator_overloads.dovy, run/simd_scalar.dovy, errors/builtin_traits.dovy, errors/extend_blocks.dovy, errors/operator_overloads.dovy |
-| 4.8 Generated members | run/data.dovy, run/maps.dovy, run/recursive_eq.dovy, run/soa.dovy, errors/data.dovy, errors/derive.dovy, errors/soa.dovy |
+| 4.8 Generated members | run/data.dovy, run/maps.dovy, run/recursive_eq.dovy, run/soa.dovy, errors/data.dovy, errors/derive.dovy, errors/member_mistakes.dovy, errors/soa.dovy |
 | 4.9 Operators on your own types | run/extend_traits.dovy, errors/extend_blocks.dovy |
 | 5.1 The model in one table | none |
-| 5.2 Traits | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/collection_traits.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
+| 5.2 Traits | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/collection_traits.dovy, errors/declaration_mistakes.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
 | 5.3 Traits with state | none |
 | 5.4 Implementing and overriding | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 Delegation | run/delegation.dovy, errors/delegation.dovy |
-| 5.6 Class inheritance | run/dynamic_show.dovy, run/inheritance.dovy, run/inherited_fields.dovy, errors/inherited_fields.dovy |
+| 5.6 Class inheritance | run/dynamic_show.dovy, run/inheritance.dovy, run/inherited_fields.dovy, errors/declaration_mistakes.dovy, errors/inherited_fields.dovy |
 | 5.7 Inheritance and composition | errors/inheritance.dovy |
 | 5.8 Closed hierarchies | run/trait_types.dovy |
 | 5.9 Using a trait as a type: `any` | none |
@@ -132,7 +132,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 12.11 Foreign dependencies | none |
 | 13.1 Using annotations | none |
 | 13.2 Built-in annotations | none |
-| 13.3 Declaring an annotation | none |
+| 13.3 Declaring an annotation | errors/declaration_mistakes.dovy |
 | 13.4 Compile-time evaluation | run/comptime.dovy, run/inject_conditions.dovy, errors/comptime.dovy |
 | 13.5 Reflection | run/reflection.dovy, run/reflection_construct.dovy, errors/reflection.dovy, errors/reflection_construct.dovy |
 | 13.6 Annotations that act | run/wrapping.dovy, run/wrapping_methods.dovy, errors/wrapping.dovy |
@@ -148,7 +148,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 14.8 Shapes in types *(research)* | none |
 | 14.9 GPU kernels and automatic differentiation | run/ml_conv_attention.dovy, run/ml_files.dovy, run/ml_loader.dovy, run/ml_mixed.dovy, run/ml_norm.dovy, run/ml_tasks.dovy, run/ml_transformer.dovy |
 | 15.1 Overview | none |
-| 15.2 C | run/c_callbacks.dovy, run/c_calls.dovy, run/c_enums.dovy, run/c_import.dovy, run/c_inline.dovy, run/c_structs.dovy, run/c_variadic.dovy, errors/c_callbacks.dovy, errors/c_calls.dovy, errors/c_import.dovy, errors/c_variadic.dovy |
+| 15.2 C | run/c_callbacks.dovy, run/c_calls.dovy, run/c_enums.dovy, run/c_fn_fields.dovy, run/c_import.dovy, run/c_inline.dovy, run/c_structs.dovy, run/c_variadic.dovy, errors/c_callbacks.dovy, errors/c_calls.dovy, errors/c_import.dovy, errors/c_variadic.dovy |
 | 15.3 Python | none |
 | 15.4 Rust | none |
 | 15.5 Java | none |
@@ -319,9 +319,9 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.8 Tooling | none |
 | 30.9 What it builds on | none |
 | 5.1 Database: Dovy-DB: 98% | none |
-| 5.2 Distributed cache: Dovy-Cache: 0% | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/collection_traits.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
+| 5.2 Distributed cache: Dovy-Cache: 0% | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/collection_traits.dovy, errors/declaration_mistakes.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
 | 5.3 Message broker: Dovy-Stream: 0% | none |
 | 5.4 Deep learning: Dovy-AI: 35% | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 User interfaces: Dovy-UI: 0% | run/delegation.dovy, errors/delegation.dovy |
 
-130 of 317 sections named; 97 programs name no section.
+132 of 317 sections named; 98 programs name no section.

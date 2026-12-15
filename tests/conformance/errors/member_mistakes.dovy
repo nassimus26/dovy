@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A member used the wrong way says what it is: a variant or a static
+// member read on an instance (4.5), a method called before the instance
+// is complete or from a static function (4.2), a `show` that is not
+// `fun show(): String` (4.8), a field whose type depends on itself (4.1).
+
+enum Shape {
+    Circle(r: Int)
+    Square
+}
+
+value P(pub x: Int) {
+    static fun make(): P = P(1)
+    static const ZERO: Int = 0
+
+    pub fun show(): Int = 1
+}
+
+class C(pub n: Int) {
+    let k: Int = twice()
+
+    fun twice(): Int = n * 2
+
+    static fun make(): Int = twice()
+}
+
+class Node {
+    let next = Node().next
+}
+
+fun main() {
+    let s = Shape.Square
+    print(s.Circle)
+    print(s.Circle(1))
+    let p = P(2)
+    print(p.make().x)
+    print(p.ZERO)
+    print(p.ZERO())
+    print("${p}")
+    print("abc".charCount(1))
+    print("abc".nothing(1))
+    for i in 1.5..2.5 {
+        print(i)
+    }
+}

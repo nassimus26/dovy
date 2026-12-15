@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An integer literal no integer type holds is reported with its value,
+// in any base; a floating-point type takes it (1.5, 2.2).
+
+fun main() {
+    let x = 99999999999999999999999999999
+    let y = 0xFFFFFFFFFFFFFFFFFFFFFFFFF
+    let z = 999999999999999999999999999999999999999999999999
+    let w = -9223372036854775809
+    let f: f64 = 99999999999999999999999999999
+    let g: f64 = -18446744073709551615
+    let u: u8 = 0b1111111111111111111111111111111111111111111111111111111111111111111
+    let h = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
+    let m = -9223372036854775808
+    print(f + g)
+    print(m)
+}
