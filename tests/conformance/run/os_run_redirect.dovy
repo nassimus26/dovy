@@ -41,7 +41,7 @@ fun main() {
     let _ = fs.createDir(dir, parents = true)
     let outFile = fs.join(dir, "out.txt")
     let errFile = fs.join(dir, "err.txt")
-    let both = "echo to-out& echo to-err>&2"
+    let both = "echo to-out&& echo to-err>&2"
 
     // Standard output to a file, standard error collected.
     fs.writeText(outFile, "what the file held before\n").orFail("writes")

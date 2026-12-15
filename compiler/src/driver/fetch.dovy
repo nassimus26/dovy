@@ -11,6 +11,7 @@
 // compiler talks to the repository through the `git` program, where the
 // Rust one has a Git client built in.
 
+import archive
 import fs
 import os
 import crypto
@@ -244,10 +245,17 @@ internal fun unpackInto(url: String, commit: String, dir: String, cache: String,
     }
     let tar = "$tmp.tar"
     git([gitDir, "archive", "--format=tar", "-o", tar, treeish], "cannot read commit $commit of $url")?
-    let untar = os.run("tar", ["-xf", tar, "-C", tmp]).ok()
+    let bytes = fs.readBytes(tar)
     let _ = fs.remove(tar)
-    if untar == null or not untar.success {
-        return Err("cannot unpack commit $commit of $url: ${if untar != null then untar.stderr.trim() else "`tar` could not be run"}")
+    let problem: String? = match bytes {
+        Ok(b) -> match archive.unpackTar(b, tmp) {
+            Ok(_) -> null
+            Err(e) -> e.message
+        }
+        Err(e) -> e.message
+    }
+    if problem != null {
+        return Err("cannot unpack commit $commit of $url: $problem")
     }
     return Ok(true)
 }

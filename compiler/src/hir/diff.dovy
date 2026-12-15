@@ -901,7 +901,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
                     continue
                 }
                 let t = rest.__slice(0, eq)
-                let adjoint = if not name.startsWith("__pb") and not name.startsWith("__c") then 0 else -1
+                let adjoint = if not name.startsWith("__pb") and not name.startsWith("__c") and not name.startsWith("__kept") then 0 else -1
                 record(name, t, adjoint)
             }
             var spliced: List<String> = []
@@ -1222,15 +1222,16 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         } else if name == "item" {
             add(a, "$ta.zerosLike() + $dr")
         } else if name == "relu" {
-            add(a, "$dr * $ta.step()")
+            // Fused: one pass, no tensor in between (27.8).
+            add(a, "$dr.reluBackward($ta)")
         } else if name == "exp" {
             add(a, "$dr * $tr")
         } else if name == "log" {
             add(a, "$dr / $ta")
         } else if name == "tanh" {
-            add(a, "$dr - $dr * $tr * $tr")
+            add(a, "$dr.tanhBackward($tr)")
         } else if name == "sqrt" {
-            add(a, "$dr / ($tr + $tr)")
+            add(a, "$dr.sqrtBackward($tr)")
         } else {
             sub(a, dr)
         }
@@ -1837,25 +1838,38 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             // it computed inside is not held between the two (27.8).
             // In a loop, the result of each iteration is kept, and the
             // pullback's loop runs that iteration's call again.
-            let recompute = s.checkpoint and depth == 0
+            // In a branch, the result is kept in a variable declared
+            // before the forward pass, and the branch's pullback runs the
+            // call again.
+            let recompute = s.checkpoint
             // Under `@MemoryBudget`: the pullback is kept while the results
             // of the calls kept so far fit the budget, and otherwise the
             // backward pass runs the call again for it (27.8).
             // In a loop, each iteration's pullback is kept while it fits.
-            let budgeted = not recompute and depth == 0 and budget != ""
+            // In a branch, likewise, the kept pullback in a list declared
+            // before the forward pass.
+            let budgeted = not recompute and budget != ""
             let kept = "__kept$next"
-            if recompute {
+            if recompute and depth > 0 {
+                hoisted.add("var $t: ${dtyText(s.ret)} = 0.0")
+                forward.add("$t = $path($list)")
+            } else if recompute {
                 forward.add("let $t = $path($list)")
                 if frame != null {
                     record(t, dtyText(s.ret), if s.ret.tensor then 1 else 0)
                 }
             } else if budgeted {
-                if not hoisted.contains("var __kept = 0") {
-                    hoisted.add("var __kept = 0")
-                }
                 let grads = gradsType(s.params)
                 let ret = dtyText(s.ret)
                 let fresh = "__p$next"
+                // In a branch, the result goes to a variable of the function.
+                let inBranch = depth > 0
+                var value = t
+                if inBranch {
+                    hoisted.add("var $t: $ret = 0.0")
+                    hoisted.add("var $kept: List<($ret) -> $grads> = []")
+                    value = "__r$next"
+                }
                 let site = sites
                 sites += 1
                 let start = "__s$next"
@@ -1865,19 +1879,24 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
                 var size = "8"
                 if sizable.contains(path) {
                     size = "__sz$next"
-                    forward.add("let ($t, $fresh, $size) = ${path}__vjpSized($list)")
+                    forward.add("let ($value, $fresh, $size) = ${path}__vjpSized($list)")
                 } else {
-                    forward.add("let ($t, $fresh) = ${path}__vjp($list)")
+                    forward.add("let ($value, $fresh) = ${path}__vjp($list)")
                     if s.ret.tensor {
                         size = "$t.count * ${elemBytes(s.ret.elem)}"
                     }
                 }
+                if inBranch {
+                    forward.add("$t = $value")
+                }
                 forward.add("__budgetPlans.record(\"$name\", $site, $size, __monotonicNanos() - $start)")
-                forward.add("var $kept: List<($ret) -> $grads> = []")
+                if not inBranch {
+                    forward.add("var $kept: List<($ret) -> $grads> = []")
+                }
                 let choice = "__c$next"
                 forward.add("let $choice = __budgetPlans.choice(\"$name\", $site)")
                 forward.add("if $choice != 0 and __kept + $size <= $budget {\n        __kept += $size\n        $kept.add($fresh)\n    }")
-                if frame != null {
+                if frame != null and not inBranch {
                     record(t, ret, if s.ret.tensor then 1 else 0)
                     record(kept, "List<($ret) -> $grads>", -1)
                 }
@@ -2094,6 +2113,8 @@ fun derivatives(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String
         }
     }
     if w.sites > 0 {
+        // What the kept pullbacks hold, counted from the start of each run.
+        w.hoisted.insert(0, "var __kept = 0")
         // The calls to keep in the next runs, from what this one measured.
         w.forward.add("__budgetPlans.learn(\"$name\", ${w.sites}, ${w.budget})")
     }
@@ -2383,6 +2404,7 @@ fun pullbackParts(w: DiffWriter, pnames: List<String>, ptys: List<DTy>, result: 
     }
     let pb = Steps(steps)
     let started = firstWrites(keptNames, keptTensors, pb, w.meshes, w.elem)
+    inPlaceSums(keptNames, keptTensors, pb, w.meshes)
     let shapes = shapesKept(w.vars, w.varTensors, pb, started, w.meshes)
     var zeros: List<String> = []
     i = 0
@@ -2538,6 +2560,44 @@ fun firstWrites(names: List<String>, tensors: List<Bool>, pb: Steps, meshes: Lis
     }
     pb.lines = steps
     return started
+}
+
+// The sums into the adjoints of tensors written in place (27.8): `d +=
+// amount` becomes `d.accumulate(amount)`, which adds into `d`'s own
+// elements when no one else holds them, so the backward pass makes no new
+// tensor for each contribution. Inside a loop's pullback too, line by line.
+fun inPlaceSums(names: List<String>, tensors: List<Bool>, pb: Steps, meshes: List<String>) {
+    var targets: List<String> = []
+    var k = 0
+    while k < names.count {
+        if tensors[k] and not meshes.contains(names[k]) {
+            targets.add(adj(names[k]))
+        }
+        k += 1
+    }
+    var out: List<String> = []
+    for step in pb.lines {
+        var lines: List<String> = []
+        for l in step.split("\n") {
+            var at = 0
+            while at < l.byteCount and (l.__byte(at) == 0x20 or l.__byte(at) == 0x09) {
+                at += 1
+            }
+            let body = l.__slice(at, l.byteCount)
+            let op = body.__find(" += ", 0)
+            var line = l
+            if op >= 0 {
+                let d = body.__slice(0, op)
+                let amount = body.__slice(op + 4, body.byteCount)
+                if targets.contains(d) and not mentions(amount, d) {
+                    line = "${l.__slice(0, at)}$d.accumulate($amount)"
+                }
+            }
+            lines.add(line)
+        }
+        out.add(lines.join("\n"))
+    }
+    pb.lines = out
 }
 
 // The forward values the pullback reads only for their shapes: each

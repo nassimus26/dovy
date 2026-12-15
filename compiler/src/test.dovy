@@ -12,8 +12,8 @@
 //
 // Not yet: the check of the program alone, without its test code (a
 // program is assumed to check, as in `dovyc build`). Results are read
-// while the tests run: the runner writes a file (`os.Redirect.File`)
-// that `Tail` follows, so `--format teamcity` fills an IDE's tree live.
+// while the tests run, through a pipe from the runner (`os.start`), so
+// `--format teamcity` fills an IDE's tree live.
 
 import driver.{loadUnit, shownOf, workspaceMembers, BuildUnit, SourceFile, changedTests, docExamples}
 import fs
@@ -354,39 +354,45 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     if coverage {
         env["DOVY_COVERAGE_OUT"] = keysFile
     }
-    // The runner writes its results to a file, read as the tests end so
+    // The runner's results come through a pipe, read as the tests end so
     // a test tree fills in live; what the tests write to standard error
     // goes straight through.
-    let written = fs.join(outDir, "runner.out")
-    let _ = fs.remove(written)
-    let watch = Watch()
-    let runnerEnv = env
-    let running = async {
-        let r = os.run(exe, [], dir = root, env = runnerEnv, out = os.Redirect.File(written), err = os.Redirect.Inherit)
-        watch.finish()
-        r
+    let program = match os.start(exe, [], dir = root, env = env, stdin = os.Stdio.Null, stdout = os.Stdio.Pipe, stderr = os.Stdio.Inherit) {
+        Ok(p)  -> p
+        Err(e) -> return Err("cannot run $exe: ${e.message}")
     }
-    let tail = Tail(written)
     var collected = StringBuilder()
+    var rest = Bytes.empty()
     var reading = true
     while reading {
-        // The last pass reads what was written until the runner ended.
-        reading = not watch.finished()
-        for line in tail.lines(not reading) {
+        let chunk = program.stdout.readBytes().ok() ?? Bytes.empty()
+        reading = chunk.count > 0
+        rest = rest + chunk
+        var from = 0
+        var lines: List<String> = []
+        while true {
+            let at = rest.indexOf(u8(10), from) ?? break
+            lines.add(textOfBytes(rest.slice(from, at + 1)))
+            from = at + 1
+        }
+        rest = rest.drop(from)
+        // The text after the last line end, once the runner wrote it all.
+        if not reading and rest.count > 0 {
+            lines.add(textOfBytes(rest))
+        }
+        for line in lines {
             collected.append(line)
             if tree != null {
                 tree.line(if line.endsWith("\n") then line.__slice(0, line.byteCount - 1) else line)
             }
         }
-        if reading {
-            sleep(10ms)
-        }
     }
-    let ran = match await running {
-        Ok(o)  -> o
+    let ended = program.wait()
+    program.close()
+    let status = match ended {
+        Ok(n)  -> n
         Err(e) -> return Err("cannot run $exe: ${e.message}")
     }
-    let _ = fs.remove(written)
     let elapsed = f64(__monotonicNanos() - started) / 1000000000.0
     let stdout = collected.build()
     let results = readResults(stdout)
@@ -411,7 +417,7 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
             notRun.add(k)
         }
     }
-    let crashed = (not ran.success and not args.failFast) or (not ran.success and failed.count == 0)
+    let crashed = (status != 0 and not args.failFast) or (status != 0 and failed.count == 0)
 
     let other = testOutput(stdout)
     for r in failed {
@@ -441,7 +447,7 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
         for k in notRun {
             names.add("\"${tests[k].name}\"")
         }
-        printError("\nthe test runner stopped (${statusOf(ran.status)}) before finishing: ${names.join(", ")}")
+        printError("\nthe test runner stopped (${statusOf(status)}) before finishing: ${names.join(", ")}")
     }
     let skipped = tests.count - selected.count
     var summary = "$passed passed, ${failed.count} failed"
@@ -766,50 +772,6 @@ fun junit(unit: BuildUnit, tests: List<TestDecl>, results: List<Outcome>, ignore
     }
     x.append("</testsuite>\n")
     return x.build()
-}
-
-// Whether the test runner has ended, told by the fiber that waits for it.
-shared class Watch {
-    var done = false
-
-    pub fun finish() {
-        done = true
-    }
-
-    pub fun finished(): Bool = done
-}
-
-// Reads a file another program is writing, a few whole lines at a time.
-class Tail(path: String) {
-    var offset = 0
-    var rest = Bytes.empty()
-
-    // The lines written since the last call, each with its line end; with
-    // `last`, also the text after the last line end.
-    internal fun lines(last: Bool): List<String> {
-        var out: List<String> = []
-        let file = fs.File.open(path).ok() ?? return out
-        var more = true
-        while more {
-            let chunk = file.readBytesAt(offset, 65536).ok() ?? Bytes.empty()
-            offset += chunk.count
-            rest = rest + chunk
-            more = chunk.count == 65536
-        }
-        let _ = file.finish()
-        var from = 0
-        while true {
-            let at = rest.indexOf(u8(10), from) ?? break
-            out.add(textOfBytes(rest.slice(from, at + 1)))
-            from = at + 1
-        }
-        rest = rest.drop(from)
-        if last and rest.count > 0 {
-            out.add(textOfBytes(rest))
-            rest = Bytes.empty()
-        }
-        return out
-    }
 }
 
 // The text of `bytes`, each byte that is not UTF-8 replaced by U+FFFD.

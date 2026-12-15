@@ -17,6 +17,7 @@
 //! and lists. What it does not model yet (fibers, C calls, the clock) it
 //! reports as unsupported rather than guessing.
 
+mod child;
 mod fibers;
 
 use std::collections::HashMap;
@@ -1777,6 +1778,25 @@ impl<'p> Machine<'p> {
                     self.new_str(arg(0)?, &got)?;
                     return Ok(None);
                 }
+                // A started program (`os.start`): while it has no answer
+                // the other fibers run.
+                if (34..=39).contains(&(op % 1000)) {
+                    let begun = std::time::Instant::now();
+                    let (mut attempt, mut ticket) = (0u32, 0usize);
+                    let (status, text) = loop {
+                        if let Some(answer) = child::op(op, &a, &b, attempt, &mut ticket, begun.elapsed()) {
+                            break answer;
+                        }
+                        attempt += 1;
+                        self.sleep(200_000)?;
+                        // The interpreter's clock is not the machine's:
+                        // the program gets real time to answer.
+                        std::thread::sleep(std::time::Duration::from_micros(u64::from(attempt.min(20)) * 100));
+                    };
+                    self.fs_status = status;
+                    self.new_str(out, &text)?;
+                    return Ok(None);
+                }
                 let (status, text) = if std_stream {
                     if fd == "1" {
                         self.out.stdout.extend_from_slice(&b);
@@ -2553,7 +2573,25 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
                         std::fs::canonicalize(a).unwrap_or_else(|_| a.into()).hash(&mut h);
                         (0u64, h.finish())
                     };
-                    (0, format!("{kind} {dev} {ino} {}", m.len()).into_bytes())
+                    #[cfg(unix)]
+                    let bits = {
+                        use std::os::unix::fs::PermissionsExt;
+                        m.permissions().mode() & 0o7777
+                    };
+                    #[cfg(not(unix))]
+                    let bits = match (m.is_dir(), m.permissions().readonly()) {
+                        (true, false) => 0o777,
+                        (true, true) => 0o555,
+                        (false, false) => 0o666,
+                        (false, true) => 0o444,
+                    };
+                    // The last change, in nanoseconds since 1970.
+                    let modified = m
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_nanos().min(i64::MAX as u128) as i64);
+                    (0, format!("{kind} {dev} {ino} {} {modified} {bits}", m.len()).into_bytes())
                 }
                 Err(e) => fail(e),
             }
@@ -2689,6 +2727,36 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
                 }
             })
         }
+        // A symbolic link at `a` to the path after the first byte of `b`.
+        32 => {
+            let text = b_text();
+            let Some(target) = text.get(1..).filter(|t| !t.is_empty()) else { return (7 * 10000, Vec::new()) };
+            #[cfg(unix)]
+            let made = std::os::unix::fs::symlink(target, a);
+            #[cfg(windows)]
+            let made = if text.starts_with('d') {
+                std::os::windows::fs::symlink_dir(target, a)
+            } else {
+                std::os::windows::fs::symlink_file(target, a)
+            };
+            done(made)
+        }
+        // The permission bits of `a`.
+        33 => {
+            let Ok(mode) = b_text().trim().parse::<u32>() else { return (7 * 10000, Vec::new()) };
+            #[cfg(unix)]
+            let set = {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(a, std::fs::Permissions::from_mode(mode & 0o7777))
+            };
+            #[cfg(not(unix))]
+            let set = std::fs::metadata(a).and_then(|m| {
+                let mut p = m.permissions();
+                p.set_readonly(mode & 0o200 == 0);
+                std::fs::set_permissions(a, p)
+            });
+            done(set)
+        }
         20 => match std::fs::read_link(a) {
             Ok(p) => (0, p.to_string_lossy().into_owned().into_bytes()),
             Err(e) => fail(e),
@@ -2758,7 +2826,9 @@ fn run_process(a: &str, b: &[u8]) -> (i64, Vec<u8>) {
     };
     let parsed = (|| {
         let millis: i64 = field()?.parse().ok()?;
-        let clear = field()? == "1";
+        // 1: an empty environment; 2: a group of its own.
+        let flags: i64 = field()?.parse().ok()?;
+        let (clear, group) = (flags & 1 != 0, flags & 2 != 0);
         let streams: i64 = field()?.parse().ok()?;
         let dir = field()?;
         let program = field()?;
@@ -2778,9 +2848,9 @@ fn run_process(a: &str, b: &[u8]) -> (i64, Vec<u8>) {
         if (out == 2 && paths.0.is_empty()) || (err == 2 && paths.1.is_empty()) {
             return None;
         }
-        Some((millis, clear, (out, err), paths, dir, program, args, env))
+        Some((millis, clear, group, (out, err), paths, dir, program, args, env))
     })();
-    let Some((millis, clear, streams, paths, dir, program, args, env)) = parsed else {
+    let Some((millis, clear, group, streams, paths, dir, program, args, env)) = parsed else {
         return (7 * 10000, Vec::new());
     };
     let mut cmd = Command::new(&program);
@@ -2788,6 +2858,7 @@ fn run_process(a: &str, b: &[u8]) -> (i64, Vec<u8>) {
     if clear {
         cmd.env_clear();
     }
+    child::own_group(&mut cmd, group);
     for e in &env {
         match e.split_once('=') {
             Some((k, v)) => cmd.env(k, v),
@@ -2865,6 +2936,7 @@ fn run_process(a: &str, b: &[u8]) -> (i64, Vec<u8>) {
             Err(_) => break None,
         }
         if deadline.is_some_and(|d| Instant::now() >= d) {
+            child::kill_group(child.id(), group);
             let _ = child.kill();
             timed_out = true;
             break child.wait().ok();

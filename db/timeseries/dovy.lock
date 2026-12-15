@@ -3,11 +3,3 @@
 [[package]]
 name     = "dovydb"
 source   = "path+../core"
-
-[[package]]
-name     = "dovydb"
-source   = "path+/Users/mk/StudioProjects/dovy/.claude/worktrees/agent-a285543f401d0c243/db/timeseries/../core"
-
-[[package]]
-name     = "dovydb"
-source   = "path+/home/user/dovy/db/timeseries/../core"

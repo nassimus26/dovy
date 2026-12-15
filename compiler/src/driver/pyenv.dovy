@@ -15,6 +15,9 @@
 // client (download.dovy); archives are unpacked by `tar`, as the standard
 // library has no tar reader yet.
 
+import archive
+import archive.{TarEntry}
+import compress
 import fs
 import os
 import json
@@ -868,23 +871,29 @@ internal fun unpackArchive(url: String, file: String, dest: String): Result<Unit
     let clean = if q >= 0 then url.__slice(0, q) else url
     let slash = (clean.lastIndexOf("/")?.byte ?? -1)
     let name = if slash >= 0 then clean.__slice(slash + 1, clean.byteCount) else clean
-    var flags = ""
-    if name.endsWith(".tar.gz") or name.endsWith(".tgz") {
-        flags = "z"
-    } else if not name.endsWith(".tar") {
+    let gzipped = name.endsWith(".tar.gz") or name.endsWith(".tgz")
+    if not gzipped and not name.endsWith(".tar") {
         return Err("`$name` is not an archive `dovy` unpacks: `.tar.gz`, `.tgz` or `.tar`")
     }
-    let listed = match os.run("tar", ["-t${flags}f", file]) {
-        Ok(o)  -> o
+    var bytes = match fs.readBytes(file) {
+        Ok(b)  -> b
         Err(e) -> return Err("cannot read $name: ${e.message}")
     }
-    if not listed.success {
-        return Err("cannot read $name: ${listed.stderr.trim()}")
+    if gzipped {
+        bytes = match compress.gunzip(bytes) {
+            Ok(b)  -> b
+            Err(e) -> return Err("cannot read $name: ${e.message}")
+        }
     }
+    let all = match archive.readTar(bytes) {
+        Ok(l)  -> l
+        Err(e) -> return Err("cannot read $name: ${e.message}")
+    }
+    var kept: List<TarEntry> = []
     var tops: List<String> = []
     var deep = false
-    for line in listed.stdout.lines() {
-        var p = line
+    for entry in all {
+        var p = entry.path
         while p.startsWith("./") {
             p = p.drop(2)
         }
@@ -893,7 +902,7 @@ internal fun unpackArchive(url: String, file: String, dest: String): Result<Unit
             continue
         }
         if parts.contains("..") or p.startsWith("/") {
-            return Err("$name holds a path outside its directory: $line")
+            return Err("$name holds a path outside its directory: ${entry.path}")
         }
         if parts[parts.count - 1].startsWith("._") or parts[0] == "__MACOSX" {
             continue
@@ -904,23 +913,26 @@ internal fun unpackArchive(url: String, file: String, dest: String): Result<Unit
         if parts.count > 1 {
             deep = true
         }
+        kept.add(entry)
     }
-    match fs.createDir(dest, parents = true) {
-        Err(e) -> return Err("cannot write $dest: ${e.message}")
-        else   -> {}
+    // Links are made as written, as `tar` and the Rust compiler make
+    // them: the archive is one the lock file pins by its checksum.
+    let strip = if tops.count == 1 and deep then 1 else 0
+    return match archive.unpack(kept, dest, strip = strip, linksOutside = true) {
+        Ok(_)  -> Ok(Unit)
+        Err(e) -> Err(unpackProblem(name, e.message))
     }
-    var args = ["-x${flags}f", file, "-C", dest, "--exclude", "._*", "--exclude", "__MACOSX"]
-    if tops.count == 1 and deep {
-        args.add("--strip-components=1")
+}
+
+// The unpacker's own words, with the archive's name.
+fun unpackProblem(name: String, message: String): String {
+    if message.startsWith("cannot write ") {
+        return message
     }
-    let out = match os.run("tar", args) {
-        Ok(o)  -> o
-        Err(e) -> return Err("cannot read $name: ${e.message}")
+    if message.startsWith("the archive ") {
+        return "$name ${message.drop(12)}"
     }
-    if not out.success {
-        return Err("cannot read $name: ${out.stderr.trim()}")
-    }
-    return Ok(Unit)
+    return "cannot read $name: $message"
 }
 
 // What the lock file has of the interpreter for one target.

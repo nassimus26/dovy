@@ -97,6 +97,19 @@ const DWLANG_C11: Int = 29
 const DWREG_RBP: Int = 6
 const DWREG_RSP: Int = 7
 const DWREG_RA: Int = 16
+// Arm64: the frame pointer, the link register and the stack pointer.
+const DWREG_X29: Int = 29
+const DWREG_X30: Int = 30
+const DWREG_SP: Int = 31
+
+// A relocation kind of x86-64 (`DWR_*`) as the machine has it: Arm64's
+// R_AARCH64_ABS64, ABS32 and PREL32 with `arm`.
+fun dwr(kind: Int, arm: Bool): Int {
+    if not arm {
+        return kind
+    }
+    return if kind == DWR_64 then 257 else if kind == DWR_32 then 258 else 261
+}
 
 // One attribute of an entry: a number (or the entry it refers to, for
 // DWFORM_REF4), a string, or an expression's bytes.
@@ -172,22 +185,22 @@ fun splitPath(path: String): (String, String) {
 // The compilation unit of the natively compiled functions of `program`,
 // and the unwind tables of those functions: the sections to add to the
 // object, or none when the program has no source files.
-internal fun nativeDebugSections(program: Program, fns: List<NativeDebug>, textSize: Int, more: List<(Int, Int)>): List<ExtraSection> {
+internal fun nativeDebugSections(program: Program, fns: List<NativeDebug>, textSize: Int, more: List<(Int, Int)>, arm: Bool = false): List<ExtraSection> {
     var ranges: List<(Int, Int)> = []
     for f in fns {
         ranges.add((f.offset, f.size))
     }
     ranges.addAll(more)
     if program.files.isEmpty or fns.isEmpty {
-        return if ranges.isEmpty then [] else [ehFrame(ranges)]
+        return if ranges.isEmpty then [] else [ehFrame(ranges, arm)]
     }
-    var d = DwarfBuilder(program)
+    var d = DwarfBuilder(program, arm)
     let (abbrev, info) = d.unit(fns, textSize)
     let line = d.lines(fns)
-    return [abbrev, info, line, ehFrame(ranges)]
+    return [abbrev, info, line, ehFrame(ranges, arm)]
 }
 
-class DwarfBuilder(program: Program) {
+class DwarfBuilder(program: Program, arm: Bool) {
     var dies: List<Die> = []
     var types: Map<String, Int> = [:]
     var structs: Map<Int, Int> = [:]
@@ -265,7 +278,7 @@ class DwarfBuilder(program: Program) {
         attr(sp, DWAT_LOW_PC, DWFORM_ADDR, c.offset)
         attr(sp, DWAT_HIGH_PC, DWFORM_UDATA, c.size)
         var base = ByteBuffer()
-        base.add(u8(112 + DWREG_RBP))
+        base.add(u8(112 + (if arm then DWREG_X29 else DWREG_RBP)))
         sleb(&base, 0)
         expr(sp, DWAT_FRAME_BASE, base)
         if func.loc.line != 0 {
@@ -440,7 +453,7 @@ class DwarfBuilder(program: Program) {
         // abbreviations are, and the size of an address.
         out.addU32(0)
         out.addU16(4)
-        info.relocs.add(SectionReloc(out.count, ".debug_abbrev", DWR_32, 0))
+        info.relocs.add(SectionReloc(out.count, ".debug_abbrev", dwr(DWR_32, arm), 0))
         out.addU32(0)
         out.add(u8(8))
         // Depth first, without recursion: a stack of (entry, next child).
@@ -486,10 +499,10 @@ class DwarfBuilder(program: Program) {
                     fixups.add((out.count, a.num))
                     out.addU32(0)
                 } else if a.form == DWFORM_ADDR {
-                    info.relocs.add(SectionReloc(out.count, ".text", DWR_64, a.num))
+                    info.relocs.add(SectionReloc(out.count, ".text", dwr(DWR_64, arm), a.num))
                     out.addI64(0)
                 } else if a.form == DWFORM_SEC_OFFSET {
-                    info.relocs.add(SectionReloc(out.count, ".debug_line", DWR_32, a.num))
+                    info.relocs.add(SectionReloc(out.count, ".debug_line", dwr(DWR_32, arm), a.num))
                     out.addU32(0)
                 } else if a.form == DWFORM_EXPRLOC {
                     uleb(&out, a.expr.count)
@@ -561,7 +574,7 @@ class DwarfBuilder(program: Program) {
             out.add(u8(0))
             uleb(&out, 9)
             out.add(u8(2))
-            section.relocs.add(SectionReloc(out.count, ".text", DWR_64, c.offset))
+            section.relocs.add(SectionReloc(out.count, ".text", dwr(DWR_64, arm), c.offset))
             out.addI64(0)
             var address = 0
             var file = 1
@@ -634,7 +647,10 @@ internal fun debugRows(func: Function, rows: List<(Int, Loc)>): List<(Int, Loc)>
 // .eh_frame: every native function starts `push rbp; mov rbp, rsp` and
 // ends `leave; ret`, so one common entry and the same few instructions
 // describe them all, letting debuggers step out from any instruction.
-fun ehFrame(fns: List<(Int, Int)>): ExtraSection {
+fun ehFrame(fns: List<(Int, Int)>, arm: Bool = false): ExtraSection {
+    if arm {
+        return ehFrameA64(fns)
+    }
     // SHT_X86_64_UNWIND, SHF_ALLOC.
     var section = ExtraSection(".eh_frame", ByteBuffer(), 1879048193, 2, 8)
     var out = ByteBuffer()
@@ -694,6 +710,72 @@ fun ehFrame(fns: List<(Int, Int)>): ExtraSection {
         out.addU32(fde.count)
         out.addBytes(fde.toBytes())
         section.relocs.add(SectionReloc(pcAt, ".text", DWR_PC32, offset))
+    }
+    section.bytes = out
+    return section
+}
+
+// .eh_frame for the Arm64 code generator: every function starts `stp
+// x29, x30, [sp, #-16]!; mov x29, sp` and ends `mov sp, x29; ldp x29,
+// x30, [sp], #16; ret`, so the same few instructions describe them all.
+fun ehFrameA64(fns: List<(Int, Int)>): ExtraSection {
+    // SHT_PROGBITS, SHF_ALLOC.
+    var section = ExtraSection(".eh_frame", ByteBuffer(), 1, 2, 8)
+    var out = ByteBuffer()
+    // The common information entry: version 1, augmentation "zR", code
+    // alignment 4 (an instruction), data alignment -8, the link register
+    // as return address, the FDE pointer encoding (pc-relative, signed 4
+    // bytes); at a call, the frame is sp itself.
+    var cie = ByteBuffer()
+    cie.addU32(0)
+    cie.add(u8(1))
+    cstring(&cie, "zR")
+    uleb(&cie, 4)
+    sleb(&cie, -8)
+    uleb(&cie, DWREG_X30)
+    uleb(&cie, 1)
+    cie.add(u8(27))
+    cie.addList([u8(12), u8(DWREG_SP), u8(0)])
+    while (cie.count + 4) % 8 != 0 {
+        cie.add(u8(0))
+    }
+    out.addU32(cie.count)
+    out.addBytes(cie.toBytes())
+    for (offset, size) in fns {
+        let start = out.count
+        var fde = ByteBuffer()
+        fde.addU32(start + 4)
+        let pcAt = start + 4 + fde.count
+        fde.addU32(0)
+        fde.addU32(size)
+        uleb(&fde, 0)
+        // After the `stp`: the frame is sp + 16, x29 saved at -16 and x30
+        // at -8; after `mov x29, sp`: the frame is x29 + 16.
+        fde.addList([u8(64 + 1), u8(14), u8(16), u8(128 + DWREG_X29), u8(2), u8(128 + DWREG_X30), u8(1)])
+        fde.addList([u8(64 + 1), u8(13), u8(DWREG_X29)])
+        // After the `ldp`, before `ret`: sp again, both registers back.
+        let gap = (size - 4) / 4 - 2
+        if gap > 0 {
+            if gap < 64 {
+                fde.add(u8(64 + gap))
+            } else if gap < 256 {
+                fde.add(u8(2))
+                fde.add(u8(gap))
+            } else if gap < 65536 {
+                fde.add(u8(3))
+                fde.addU16(gap)
+            } else {
+                fde.add(u8(4))
+                fde.addU32(gap)
+            }
+            fde.addList([u8(12), u8(DWREG_SP), u8(0), u8(192 + DWREG_X29), u8(192 + DWREG_X30)])
+        }
+        while (fde.count + 4) % 8 != 0 {
+            fde.add(u8(0))
+        }
+        out.addU32(fde.count)
+        out.addBytes(fde.toBytes())
+        section.relocs.add(SectionReloc(pcAt, ".text", 261, offset))
     }
     section.bytes = out
     return section

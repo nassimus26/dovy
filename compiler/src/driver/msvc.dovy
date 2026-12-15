@@ -1,0 +1,165 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// MSVC's linker and libraries found without a Visual Studio prompt, as
+// the `cc` crate's `windows_registry::find_tool` finds them for `dovy`
+// (crates/dovy_cli/src/link.rs): in a prompt (`VCINSTALLDIR` set) the
+// prompt's `link.exe` and `LIB` are used as they are; otherwise the
+// newest Visual Studio or Build Tools with the C++ tools for the target
+// (vswhere, then the usual folders), its default tools version, and the
+// newest Windows 10/11 SDK with the target's libraries.
+
+import fs
+import os
+
+// How to run MSVC's linker: the program, and the arguments naming the
+// folders of the system's libraries (none in a prompt, whose `LIB` has
+// them).
+pub value MsvcLinker(pub program: String, pub libPaths: List<String>)
+
+// The linker for `triple` (x86_64 or aarch64 `-pc-windows-msvc`).
+pub fun msvcLinker(triple: String): Result<MsvcLinker, String> {
+    if os.env("VCINSTALLDIR") != null {
+        return Ok(MsvcLinker("link.exe", []))
+    }
+    let x86 = os.env("ProgramFiles(x86)") ?? "C:\\Program Files (x86)"
+    let programs = os.env("ProgramFiles") ?? "C:\\Program Files"
+    let target = if triple.startsWith("aarch64") then "arm64" else "x64"
+    let host = if os.target().startsWith("aarch64") then "arm64" else "x64"
+    var installs: List<String> = []
+    let found = vswhereInstall(x86, target)
+    if found != null {
+        installs.add(found)
+    }
+    installs.addAll(knownInstalls([programs, x86]))
+    for install in installs {
+        let made = msvcIn(install, joinWin(x86, "Windows Kits\\10"), host, target)
+        if made != null {
+            return Ok(made)
+        }
+    }
+    return Err("link.exe was not found; install Visual Studio Build Tools with the \"Desktop development with C++\" workload, or build from a Visual Studio prompt")
+}
+
+// The linker and library folders of the Visual Studio at `install` and the
+// Windows SDK at `kits`, for a `host` machine building for `target`
+// (`x64` or `arm64`), or null if either lacks them.
+pub fun msvcIn(install: String, kits: String, host: String, target: String): MsvcLinker? {
+    let msvc = joinWin(install, "VC\\Tools\\MSVC")
+    var version = (fs.readText(joinWin(install, "VC\\Auxiliary\\Build\\Microsoft.VCToolsVersion.default.txt")).ok() ?? "").trim()
+    if version == "" or not fs.exists(joinWin(msvc, version)) {
+        version = newestVersion(fs.list(msvc).ok() ?? [], { v -> fs.exists(joinWin(msvc, "$v\\lib\\$target")) }) ?? return null
+    }
+    let tools = joinWin(msvc, version)
+    // An x64 machine runs the x64 linker; an Arm64 one runs its own when
+    // installed, else the x64 one through emulation.
+    var link = joinWin(tools, "bin\\Host$host\\$target\\link.exe")
+    if not fs.exists(link) and host == "arm64" {
+        link = joinWin(tools, "bin\\Hostx64\\$target\\link.exe")
+    }
+    if not fs.exists(link) {
+        return null
+    }
+    let lib = joinWin(kits, "Lib")
+    let sdk = newestVersion(fs.list(lib).ok() ?? [], { v -> fs.exists(joinWin(lib, "$v\\um\\$target\\kernel32.lib")) }) ?? return null
+    let paths = [
+        joinWin(tools, "lib\\$target"),
+        joinWin(lib, "$sdk\\ucrt\\$target"),
+        joinWin(lib, "$sdk\\um\\$target"),
+    ]
+    var args: List<String> = []
+    for p in paths {
+        args.add("/LIBPATH:$p")
+    }
+    return MsvcLinker(link, args)
+}
+
+// The newest Visual Studio with the target's C++ tools, as vswhere (which
+// every Visual Studio since 2017 installs) names it.
+fun vswhereInstall(x86: String, target: String): String? {
+    let vswhere = joinWin(x86, "Microsoft Visual Studio\\Installer\\vswhere.exe")
+    if not fs.exists(vswhere) {
+        return null
+    }
+    let component = if target == "arm64" then "Microsoft.VisualStudio.Component.VC.Tools.ARM64" else "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
+    let out = os.run(vswhere, ["-latest", "-products", "*", "-requires", component, "-property", "installationPath", "-utf8"]).ok() ?? return null
+    if not out.success {
+        return null
+    }
+    let path = out.stdout.trim()
+    return if path == "" then null else path
+}
+
+// Visual Studio's usual folders under each of `roots`: newest year first,
+// then each edition.
+pub fun knownInstalls(roots: List<String>): List<String> {
+    var out: List<String> = []
+    for root in roots {
+        let base = joinWin(root, "Microsoft Visual Studio")
+        var years: List<String> = []
+        for y in fs.list(base).ok() ?? [] {
+            if (y.toInt() ?? 0) >= 2017 {
+                years.add(y)
+            }
+        }
+        years.sort()
+        for y in years.reversed() {
+            for edition in ["Enterprise", "Professional", "Community", "BuildTools", "Preview"] {
+                let at = joinWin(base, "$y\\$edition")
+                if fs.exists(at) {
+                    out.add(at)
+                }
+            }
+        }
+    }
+    return out
+}
+
+// The newest of `names` that are dotted versions (`14.44.35207`,
+// `10.0.26100.0`) and that `usable` accepts.
+pub fun newestVersion(names: List<String>, usable: (String) -> Bool): String? {
+    var best: String? = null
+    for n in names {
+        if msvcVersionParts(n) == null or not usable(n) {
+            continue
+        }
+        let b = best
+        if b == null or compareVersions(n, b) > 0 {
+            best = n
+        }
+    }
+    return best
+}
+
+fun msvcVersionParts(v: String): List<Int>? {
+    var out: List<Int> = []
+    for part in v.split(".") {
+        out.add(part.toInt() ?? return null)
+    }
+    return if out.isEmpty then null else out
+}
+
+fun compareVersions(a: String, b: String): Int {
+    let x = msvcVersionParts(a) ?? []
+    let y = msvcVersionParts(b) ?? []
+    var i = 0
+    while i < x.count or i < y.count {
+        let p = if i < x.count then x[i] else 0
+        let q = if i < y.count then y[i] else 0
+        if p != q {
+            return if p < q then -1 else 1
+        }
+        i += 1
+    }
+    return 0
+}
+
+// `base` and `rest` (written with backslashes) joined; with forward
+// slashes away from Windows, so that tests can lay the folders out
+// anywhere.
+pub fun joinWin(base: String, rest: String): String {
+    if WINDOWS {
+        return if base.endsWith("\\") or base.endsWith("/") then "$base$rest" else "$base\\$rest"
+    }
+    return fs.join(base, rest.replace("\\", "/"))
+}

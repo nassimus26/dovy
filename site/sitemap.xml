@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 <url><loc>https://dovy.cc/</loc><changefreq>weekly</changefreq><priority>1.0</priority></url>
+<url><loc>https://dovy.cc/community/</loc><changefreq>daily</changefreq><priority>0.8</priority></url>
 <url><loc>https://dovy.cc/tutorials/01-hello-dovy.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/tutorials/02-values-and-types.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/tutorials/03-functions-and-control-flow.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
