@@ -116,7 +116,7 @@
 <tr><td><code>BuildContext</code>, <code>Theme.of(context)</code>, <code>Provider.of(context)</code></td><td><code>ambient&lt;T&gt;()</code>, checked by the compiler</td></tr>
 <tr><td><code>dispose()</code> for controllers, focus nodes, subscriptions</td><td>Nothing: what a component creates is released when it leaves the tree</td></tr>
 <tr><td><code>FocusNode</code>, <code>FocusScope</code>, traversal policies</td><td>Source order, <code>FocusGroup</code>, <code>focusOrder</code>, and <code>focus()</code> on any handle (<a href="focus-and-keyboard.html">Focus and the keyboard</a>)</td></tr>
-<tr><td><code>GlobalKey</code> to reach a widget</td><td><code>ref&lt;T&gt;()</code> or <code>ui.find(byId(...))</code></td></tr>
+<tr><td><code>GlobalKey</code> to reach a widget</td><td><code>ref&lt;T&gt;()</code> or <code>ui.find(...)</code>, into any package</td></tr>
 <tr><td><code>Padding</code>, <code>Center</code>, <code>SizedBox</code>, <code>Container</code> wrappers</td><td>Modifiers and parameters on the component itself</td></tr>
 <tr><td>Provider, Riverpod, Bloc, GetX</td><td><code>state</code>, <code>derived</code>, <code>shared class</code> models, signals</td></tr>
 <tr><td><code>FutureBuilder</code>, <code>StreamBuilder</code></td><td><code>load(key) { }</code> and signals read as state</td></tr>
@@ -128,8 +128,18 @@
 <tr><td><code>build_runner</code>, <code>json_serializable</code>, <code>freezed</code></td><td>Compile-time annotations of the language</td></tr>
 <tr><td>Isolates and <code>compute()</code> copying data</td><td><code>task { }</code> fibers sharing memory, checked for races</td></tr>
 </table></div>
-<h2 id="reaching-a-component-and-changing-it">Reaching a component and changing it</h2>
-<p>Flutter makes you plan, before building a widget, every way the program will ever act on it. Dovy-UI keeps the declarative style and adds direct access:</p>
+<h2 id="acting-on-any-element">Acting on any element</h2>
+<p>Flutter makes you plan, before building a widget, every way the program will ever act on it, and a widget from a package can only be changed by changing the package. In Dovy-UI any element on screen can be found and acted on in one line, from anywhere in the window, whoever wrote it (<a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md#3010-direct-manipulation-of-any-element">30.10 of the specification</a>):</p>
+<div class="table"><table>
+<tr><th>Task</th><th>In Flutter</th><th>In Dovy-UI</th></tr>
+<tr><td>Focus a field from a button</td><td>A <code>FocusNode</code> kept and disposed in a <code>State</code></td><td><code>ui.find(byLabel("Title")).first()?.focus()</code></td></tr>
+<tr><td>Put text into a field</td><td>A <code>TextEditingController</code> kept and disposed</td><td><code>field.current?.insert("…")</code></td></tr>
+<tr><td>Scroll a list to an item</td><td>A <code>ScrollController</code> and an offset computed by hand</td><td><code>list.current?.item(key = order.id)?.scrollIntoView()</code></td></tr>
+<tr><td>Disable every input of a form</td><td>A flag passed through every constructor</td><td><code>for f in form.find(byRole(Role.Input)) { f.disable() }</code></td></tr>
+<tr><td>Change how a package's widget looks</td><td>Fork or copy the package</td><td><code>ui.find(byType&lt;DatePicker&gt;()).first()?.override { cornerRadius = 0.dp }</code></td></tr>
+<tr><td>Know an element's size</td><td>A <code>GlobalKey</code>, a post-frame callback and a second build</td><td><code>handle.bounds</code>, or <code>onLayout</code> before the frame is drawn</td></tr>
+<tr><td>Open a menu or play an animation</td><td>Its controller, if its author exposed one</td><td><code>handle.open()</code>, <code>handle.play()</code></td></tr>
+</table></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ui.*
 
 @View
@@ -142,14 +152,11 @@ fun Editor(doc: Document) {
             title.current?.selectAll()
         }
         Button("Lock") {
-            for field in ui.find(byType&lt;TextField&gt;()) {
-                field.override { enabled = false }       // set on screen, without changing the code above
-            }
+            for field in ui.find(byRole(Role.Input)) { field.disable() }
         }
     }
 }</code></pre></div>
-<p>This reaches into components from other packages too: <code>ui.find</code> searches the whole window, a package cannot hide its components from it, and grids and lists are found by their accessibility role, so <code>ui.find(byRole(Role.Grid)).first()?.cell(row = 2, column = 1)?.focus()</code> works on a data grid you did not write. In Flutter that means changing the package's code.</p>
-<p>A handle is <code>null</code> once its component is gone, so a stale handle never crashes. <code>Modifier.onLayout { bounds -&gt; }</code> and <code>handle.bounds</code> give sizes after layout; state changed there lays out again before the frame is drawn, so you can measure, then adjust, without flicker.</p>
+<p>Every handle has the same core (<code>focus</code>, <code>scrollIntoView</code>, <code>show</code>, <code>hide</code>, <code>enable</code>, <code>disable</code>, <code>click</code>, <code>bounds</code>, <code>style</code>), and each kind of element adds its own typed actions. Writing through a handle to a value bound to state writes the state, so code and screen never disagree. A handle is <code>null</code> once its element is gone, so a stale handle never crashes, and nothing needs disposing. <code>Modifier.onLayout { bounds -&gt; }</code> lets you measure, then adjust, before the frame is drawn.</p>
 <h2 id="layout-errors-become-compile-errors">Layout errors become compile errors</h2>
 <p>Flutter reports "RenderFlex overflowed", "Vertical viewport was given unbounded height" and "Incorrect use of ParentDataWidget" at run time. In Dovy-UI a child's layout modifiers are typed by its parent, so <code>weight</code> outside a <code>Row</code> or <code>Column</code> does not compile, and an unbounded child in a scroll is a compile error where the types show it. What only shows at run time is a diagnostic naming your component and the fix, while the frame still draws.</p>
 <h2 id="things-that-stay-the-same-everywhere">Things that stay the same everywhere</h2>
@@ -168,7 +175,7 @@ fun Editor(doc: Document) {
 <p>On this page</p>
 <ul>
 <li><a href="#what-you-no-longer-need">What you no longer need</a></li>
-<li><a href="#reaching-a-component-and-changing-it">Reaching a component and changing it</a></li>
+<li><a href="#acting-on-any-element">Acting on any element</a></li>
 <li><a href="#layout-errors-become-compile-errors">Layout errors become compile errors</a></li>
 <li><a href="#things-that-stay-the-same-everywhere">Things that stay the same everywhere</a></li>
 </ul>

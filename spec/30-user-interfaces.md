@@ -165,34 +165,28 @@ test "login tab order" {
 }
 ```
 
-## 30.10 Reaching components directly
+## 30.10 Direct manipulation of any element
 
-A declarative description stays the main way to build an interface, but a program is never forced to reshape its state to do something simple to one component on screen. Flutter offers no way to find a widget and act on it: each action needs a controller, a `GlobalKey` or a lifted piece of state, planned before the widget is built. Dovy-UI adds direct tools:
+Any element on screen can be found and acted on, in one line, from any code of the window, whoever wrote the element and whether or not it is built yet. A declarative description stays the main way to build an interface, but a program is never forced to plan, before an element is built, every way it will ever act on it. That planning is what makes Flutter hard to work with: its tree is hidden behind `build()`, so each action on a widget needs a controller, a `GlobalKey` or a lifted piece of state prepared in advance, and acting on a widget that comes from a package means changing the package's code.
 
-- **Handles.** `let field = ref<TextField>()` and `TextField(..., ref = field)` give a typed handle to the component while it is in the tree. A handle offers the component's actions and facts: `focus()`, `selectAll()`, `scrollTo(key)`, `play()` and `bounds`, `visible`, `focused`. A handle whose component has left the tree is `null` through `field.current`, so using a stale handle is a null check, never a crash. No handle needs disposing.
-- **Queries.** `ui.find(...)`, with the same finders as the tests (`byId`, `byRole`, `byLabel`, `byType<T>()`), returns handles to the components on screen, from any component of the window. A component is given a stable name with `Modifier.id("save")`.
-- **Containers reach their children by position or key.** A handle to a `Grid` or `LazyGrid` gives `cell(row, column)`, a handle to a `Row`, `Column` or lazy list gives `item(index)` and `item(key)`, each itself a handle (indices count from 0). Acting on a child of a lazy container that is not built, because it is off screen, builds it and scrolls it into view first, in the same frame, so `focus()` on any cell works without the program knowing whether it was on screen.
-- **Components written by others are reachable too.** Handles, queries and overrides work through the whole tree of the window, into components that come from other packages, with no cooperation from their authors and no change to their code: a package cannot hide its components from `ui.find`. Structure is found by semantics, not by the package's own types: every component that presents rows and columns, whatever it is built from, carries the grid semantics that accessibility requires (`Role.Grid`, with the row and column of each cell), so `cell(row, column)` works on a data grid from any package as on Dovy-UI's own `LazyGrid`, and `item(index)` on anything with list semantics. A component that draws a grid but does not declare its rows and columns fails the accessibility check of `ui.test`, so the packages that pass it can all be driven this way. `handle.find(...)` searches inside one component only.
-- **Overrides.** `handle.override { opacity = 0.5; enabled = false }` sets properties on a component on screen without touching the code that describes it. An override is a layer above the declared value, kept until `handle.clearOverrides()` or until the component leaves the tree, shown in the inspector, and redrawn like any state change.
-- **After layout.** `Modifier.onLayout { bounds -> }` and `handle.bounds` give a component's measured size and position. State changed in `onLayout` lays the window out again in the same frame, before anything is drawn, so a program can measure first and adjust after without flicker; layout that does not settle within four passes is reported with the components involved. A custom layout measures its children with `measure(child, constraints)` and places them with `place(child, x, y)`, with no special object to subclass.
+- **Find.** `ui.find(...)` returns handles to the elements on screen, by `byId` (a name given with `Modifier.id("save")`), `byRole`, `byLabel`, `byText`, `byType<T>()`, or a predicate, combined with `and`, `inside` and `near`; the same finders as the tests. `handle.find(...)` searches inside one element. `ref<T>()` gives a typed handle to an element the program builds itself (`TextField(..., ref = field)`).
+- **Into every package.** Queries and handles reach through the whole tree of the window, into elements built by other packages, with no cooperation from their authors and no change to their code; a package cannot hide its elements from `ui.find`. Structure is found by semantics, not by a package's own types: what accessibility already requires (a role, a label, the rows and columns of a grid, the items of a list) is what queries read, so an element that fails the accessibility check of `ui.test` is the only kind that cannot be found this way.
+- **Act.** Every handle offers the same core: `focus()`, `scrollIntoView()`, `show()` and `hide()`, `enable()` and `disable()`, `click()`, `bounds`, `visible`, `focused`, and `style { }`. Each kind of element adds its own typed actions: `text`, `selection` and `insert(...)` on a text field, `value` on a slider or checkbox, `scrollTo(...)` on a scroll, `play()` and `seek(...)` on an animation, `open()` and `close()` on a menu or panel. A write through a handle to a value bound to state, such as the text of a field bound to `model.title`, writes the state, so the code and the screen never disagree.
+- **Children by position or key.** A handle gives its children with `item(index)` and `item(key)`, and a grid's with `cell(row, column)`, each itself a handle (indices count from 0). Acting on a child of a lazy container that is not built, because it is off screen, builds it and scrolls it into view first, in the same frame.
+- **Overrides.** A property set on an element that its own code does not expose (`handle.override { opacity = 0.5; padding = 8.dp }`) is a layer above the declared value, kept until `handle.clearOverrides()` or until the element leaves the tree, shown in the inspector and in test reports, and redrawn like any state change.
+- **After layout.** `Modifier.onLayout { bounds -> }` and `handle.bounds` give an element's measured size and position. State changed in `onLayout` lays the window out again in the same frame, before anything is drawn, so a program can measure first and adjust after without flicker; layout that does not settle within four passes is reported with the elements involved. A custom layout measures its children with `measure(child, constraints)` and places them with `place(child, x, y)`, with no special object to subclass.
+- **Safe by construction.** A handle whose element has left the tree is `null` through `.current`, and a query finds nothing, so acting on something gone is a null check, never a crash. No handle needs disposing. Handles are used on the UI fiber; another fiber acts on the interface through state, as in 30.2.
 
-Moving the focus to the third row of the second column of a grid when a button is pressed is one line, whether that cell is on screen or not. In Flutter it takes a `FocusNode` for every cell, created and disposed in a `State`, passed to each cell as it is built, and, in a lazy `GridView`, a scroll to the cell's offset, computed by hand, before `requestFocus` can work, since a cell that is not built has no node:
-
-```kotlin dovy
-@View
-fun Sheet(model: Table) {
-    let grid = ref<LazyGrid>()
-    Column {
-        Button("Go to row 3, column 2") { grid.current?.cell(row = 2, column = 1)?.focus() }
-        LazyGrid(model.rows, columns = model.columns.count, ref = grid,
-                 modifier = Modifier.id("sheet")) { row, column ->
-            Cell(model.at(row, column))
-        }
-    }
-}
-```
-
-The same works from anywhere in the window by name: `ui.find(byId("sheet")).first()?.cell(row = 2, column = 1)?.focus()`. And it works on a grid the program did not write, such as the `DataGrid` of another package, found by its role: `ui.find(byRole(Role.Grid)).first()?.cell(row = 2, column = 1)?.focus()`. In Flutter the only way is to change the package's code to add the focus nodes.
+| Task | In Flutter | In Dovy-UI |
+|---|---|---|
+| Focus a field when a button is pressed | A `FocusNode` created, kept and disposed in a `State`, passed to the field | `ui.find(byLabel("Title")).first()?.focus()` |
+| Put text into a field | A `TextEditingController` kept and disposed, and the cursor reset by hand | `field.current?.insert("…")` |
+| Scroll a list to an item | A `ScrollController` and an offset computed by hand; impossible by index for rows of uneven height without another package | `list.current?.item(key = order.id)?.scrollIntoView()` |
+| Disable every input of a form | A flag threaded through every widget's constructor | `for f in form.find(byRole(Role.Input)) { f.disable() }` |
+| Change how a package's widget looks | Fork or copy the package | `ui.find(byType<DatePicker>()).first()?.override { cornerRadius = 0.dp }` |
+| Know an element's size | A `GlobalKey`, a post-frame callback and a second build | `handle.bounds`, or `onLayout` before the frame is drawn |
+| Focus a cell of a grid from a package | Change the package to add a `FocusNode` per cell, then scroll it into existence | `ui.find(byRole(Role.Grid)).first()?.cell(row = 2, column = 1)?.focus()` |
+| Open a menu or play an animation of a widget | Its controller, exposed by its author or not at all | `handle.open()`, `handle.play()` |
 
 ## 30.11 What Dovy-UI rules out
 
@@ -202,7 +196,7 @@ Dovy-UI is designed against the failures that make Flutter hard to use. Each rul
 |---|---|---|---|
 | Focus | Order computed from geometry; explicit order holds only inside its group; focus jumps or is lost on rebuild | [30.9](#309-focus-and-the-keyboard): tree order, local numbering in groups, structural arrow keys, focus held by identity, defined fallbacks | Compiler, `ui.test` `tabOrder()`, inspector |
 | Learning curve | Widgets, elements, render objects, `BuildContext`, keys, slivers, controllers and mixins all needed early | Three ideas carry an application: `@View` functions, state, and modifiers; nothing else is required until a program needs it | The tutorial path of [the guide](../docs/19-user-interfaces.md) |
-| Imperative access | No way to find a widget and change it; everything planned before the build; a widget from a package can only be changed by changing the package | Handles, queries, overrides and after-layout reads, into components from any package, found by their semantics ([30.10](#3010-reaching-components-directly)) | Runtime |
+| Manipulating the interface | No way to find a widget and act on it; every action planned before the build with controllers and keys; a widget from a package can only be changed by changing the package | Any element found and acted on in one line, from anywhere, into every package, built or not ([30.10](#3010-direct-manipulation-of-any-element)) | Runtime |
 | Nesting | Padding, alignment, size and decoration are wrapper widgets, so a few lines of design become deep trees | Padding, size, alignment, background, border, clip and transforms are modifiers or parameters of the component they style | API design |
 | Layout errors | "RenderFlex overflowed", "unbounded height", "Incorrect use of ParentDataWidget": found at run time, as a red screen | Child modifiers are typed by their parent (`weight` exists only in a `Row` or `Column`), so misuse does not compile; an unbounded child in a scroll is a compile error where the types show it, and otherwise a diagnostic naming the component path and the fix, while the frame still draws (clipped, with a marker in development builds) | Compiler, runtime diagnostics |
 | Measuring | Getting a widget's size needs keys and post-frame callbacks; intrinsic sizes are slow (`IntrinsicHeight`) | `onLayout`, `handle.bounds` and `measure` in custom layouts; intrinsic sizes are cached with the layout | Runtime |

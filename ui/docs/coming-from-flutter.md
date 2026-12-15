@@ -13,7 +13,7 @@ Dovy-UI was designed against what makes Flutter hard: a framework with many laye
 | `BuildContext`, `Theme.of(context)`, `Provider.of(context)` | `ambient<T>()`, checked by the compiler |
 | `dispose()` for controllers, focus nodes, subscriptions | Nothing: what a component creates is released when it leaves the tree |
 | `FocusNode`, `FocusScope`, traversal policies | Source order, `FocusGroup`, `focusOrder`, and `focus()` on any handle ([Focus and the keyboard](focus-and-keyboard.md)) |
-| `GlobalKey` to reach a widget | `ref<T>()` or `ui.find(byId(...))` |
+| `GlobalKey` to reach a widget | `ref<T>()` or `ui.find(...)`, into any package |
 | `Padding`, `Center`, `SizedBox`, `Container` wrappers | Modifiers and parameters on the component itself |
 | Provider, Riverpod, Bloc, GetX | `state`, `derived`, `shared class` models, signals |
 | `FutureBuilder`, `StreamBuilder` | `load(key) { }` and signals read as state |
@@ -25,9 +25,19 @@ Dovy-UI was designed against what makes Flutter hard: a framework with many laye
 | `build_runner`, `json_serializable`, `freezed` | Compile-time annotations of the language |
 | Isolates and `compute()` copying data | `task { }` fibers sharing memory, checked for races |
 
-## Reaching a component and changing it
+## Acting on any element
 
-Flutter makes you plan, before building a widget, every way the program will ever act on it. Dovy-UI keeps the declarative style and adds direct access:
+Flutter makes you plan, before building a widget, every way the program will ever act on it, and a widget from a package can only be changed by changing the package. In Dovy-UI any element on screen can be found and acted on in one line, from anywhere in the window, whoever wrote it ([30.10 of the specification](../../spec/30-user-interfaces.md#3010-direct-manipulation-of-any-element)):
+
+| Task | In Flutter | In Dovy-UI |
+|---|---|---|
+| Focus a field from a button | A `FocusNode` kept and disposed in a `State` | `ui.find(byLabel("Title")).first()?.focus()` |
+| Put text into a field | A `TextEditingController` kept and disposed | `field.current?.insert("…")` |
+| Scroll a list to an item | A `ScrollController` and an offset computed by hand | `list.current?.item(key = order.id)?.scrollIntoView()` |
+| Disable every input of a form | A flag passed through every constructor | `for f in form.find(byRole(Role.Input)) { f.disable() }` |
+| Change how a package's widget looks | Fork or copy the package | `ui.find(byType<DatePicker>()).first()?.override { cornerRadius = 0.dp }` |
+| Know an element's size | A `GlobalKey`, a post-frame callback and a second build | `handle.bounds`, or `onLayout` before the frame is drawn |
+| Open a menu or play an animation | Its controller, if its author exposed one | `handle.open()`, `handle.play()` |
 
 ```kotlin dovy preview
 import ui.*
@@ -42,17 +52,13 @@ fun Editor(doc: Document) {
             title.current?.selectAll()
         }
         Button("Lock") {
-            for field in ui.find(byType<TextField>()) {
-                field.override { enabled = false }       // set on screen, without changing the code above
-            }
+            for field in ui.find(byRole(Role.Input)) { field.disable() }
         }
     }
 }
 ```
 
-This reaches into components from other packages too: `ui.find` searches the whole window, a package cannot hide its components from it, and grids and lists are found by their accessibility role, so `ui.find(byRole(Role.Grid)).first()?.cell(row = 2, column = 1)?.focus()` works on a data grid you did not write. In Flutter that means changing the package's code.
-
-A handle is `null` once its component is gone, so a stale handle never crashes. `Modifier.onLayout { bounds -> }` and `handle.bounds` give sizes after layout; state changed there lays out again before the frame is drawn, so you can measure, then adjust, without flicker.
+Every handle has the same core (`focus`, `scrollIntoView`, `show`, `hide`, `enable`, `disable`, `click`, `bounds`, `style`), and each kind of element adds its own typed actions. Writing through a handle to a value bound to state writes the state, so code and screen never disagree. A handle is `null` once its element is gone, so a stale handle never crashes, and nothing needs disposing. `Modifier.onLayout { bounds -> }` lets you measure, then adjust, before the frame is drawn.
 
 ## Layout errors become compile errors
 

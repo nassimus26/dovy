@@ -15,7 +15,7 @@ Dovy-UI is specified and planned: 0% of it is built today. These pages describe 
 | [Rendering](rendering.md) | Layout, display lists, the GPU renderer, text, composition | Written (planned feature) |
 | [Platforms](platforms.md) | macOS, Windows, Linux, iOS, Android; embedding | Written (planned feature) |
 | [The web](the-web.md) | WebAssembly, the semantic DOM layer, prerendering | Written (planned feature) |
-| [Coming from Flutter](coming-from-flutter.md) | What a Flutter developer no longer needs, handles and queries, layout errors at compile time | Written (planned feature) |
+| [Coming from Flutter](coming-from-flutter.md) | What a Flutter developer no longer needs, acting on any element in one line, layout errors at compile time | Written (planned feature) |
 | [Testing and tools](testing-and-tools.md) | `ui.test`, golden images, live reload, previews, the inspector | Written (planned feature) |
 | [API reference](api-reference.md) | The `ui` package as specified | Written (planned feature) |
 | [Status](status.md) | What it needs and the order of work | Written |

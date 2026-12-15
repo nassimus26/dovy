@@ -318,7 +318,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.7 The web | none |
 | 30.8 Tooling | none |
 | 30.9 Focus and the keyboard | none |
-| 30.10 Reaching components directly | none |
+| 30.10 Direct manipulation of any element | none |
 | 30.11 What Dovy-UI rules out | none |
 | 30.12 What it builds on | none |
 | 5.1 Database: Dovy-DB: 98% | none |

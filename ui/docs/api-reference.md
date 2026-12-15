@@ -31,8 +31,8 @@ The `ui` package as it is specified in [chapter 30 of the specification](../../s
 | `focused()` | Whether this component has focus, as state |
 | `commands { }`, `Command(name, keys, enabled) { }`, `Key`, `Mod` | Keyboard shortcuts and menu commands |
 | `ref<T>()`, `.current` | A typed handle to a component on screen |
-| `ui.find(byId, byRole, byLabel, byType<T>())`, `Modifier.id(name)` | Handles found at run time |
-| `handle.focus()`, `scrollTo(key)`, `cell(row, column)`, `item(index)`, `item(key)`, `bounds`, `override { }`, `clearOverrides()` | Acting on a component directly |
+| `ui.find(byId, byRole, byLabel, byText, byType<T>())`, `and`, `inside`, `near`, `handle.find(...)`, `Modifier.id(name)` | Any element on screen, from any package |
+| `focus()`, `scrollIntoView()`, `show()`, `hide()`, `enable()`, `disable()`, `click()`, `bounds`, `style { }`; typed actions per element (`text`, `insert`, `value`, `scrollTo`, `open`, `play`); `item(index)`, `item(key)`, `cell(row, column)`; `override { }`, `clearOverrides()` | Acting on any element directly |
 | `Modifier.onLayout { bounds -> }`, `measure`, `place` | Sizes after layout and custom layouts |
 
 ## Components

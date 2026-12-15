@@ -122,26 +122,11 @@
 <tr><td>Shortcuts are commands</td><td><code>commands { Command(...) }</code>, resolved from the focused component up to the window, with <code>Mod</code> meaning <code>Cmd</code> or <code>Ctrl</code></td></tr>
 </table></div>
 <h2 id="focus-from-code">Focus from code</h2>
-<p>Any component can be focused through a handle or a query. A grid gives its cells by row and column, and a cell that is off screen in a lazy grid is built and scrolled into view first:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ui.*
-
-@View
-fun Sheet(model: Table) {
-    let grid = ref&lt;LazyGrid&gt;()
-    Column {
-        Button("Go to row 3, column 2") { grid.current?.cell(row = 2, column = 1)?.focus() }
-        LazyGrid(model.rows, columns = model.columns.count, ref = grid) { row, column -&gt;
-            Cell(model.at(row, column))
-        }
-    }
-}</code></pre></div>
-<p>Indices count from 0, so row 2 is the third row. In Flutter the same button needs a <code>FocusNode</code> for each cell, created and disposed in a <code>State</code>, handed to each cell as it is built, and a scroll computed by hand so that the cell exists before <code>requestFocus</code> is called.</p>
-<h2 id="a-grid-from-another-package">A grid from another package</h2>
-<p>Most grids in an application come from a package, not from your own code. Dovy-UI finds them by what they are, not by how they are written: every component that shows rows and columns declares them for accessibility, so any grid on screen answers to <code>cell(row, column)</code>, without its author's help and without changing its code:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">Button("Go to row 3, column 2") {
-    ui.find(byRole(Role.Grid)).first()?.cell(row = 2, column = 1)?.focus()
-}</code></pre></div>
-<p>A grid that does not declare its rows and columns fails the accessibility check of <code>ui.test</code>, so the packages that pass it all work this way.</p>
+<p>Focus can be moved from any code of the window, to any element, through a handle or a query (<a href="coming-from-flutter.html#acting-on-any-element">Direct manipulation</a>). An element that is off screen in a lazy list is built and scrolled into view first, and elements from other packages are reached the same way, by their label or role:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">Button("Edit title") { ui.find(byLabel("Title")).first()?.focus() }
+Button("Last order") { orders.current?.item(key = last.id)?.focus() }
+Button("Fix the error") { ui.find(byRole(Role.Input) and { it.invalid }).first()?.focus() }</code></pre></div>
+<p>In Flutter each of these needs a <code>FocusNode</code> created, kept and disposed for the target in advance, and nothing at all can be done for a widget from a package that does not expose one.</p>
 <h2 id="ordering-a-form">Ordering a form</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@View
 fun Login(model: LoginForm) = Column(gap = 12.dp) {
@@ -175,7 +160,6 @@ fun Login(model: LoginForm) = Column(gap = 12.dp) {
 <ul>
 <li><a href="#the-rules">The rules</a></li>
 <li><a href="#focus-from-code">Focus from code</a></li>
-<li><a href="#a-grid-from-another-package">A grid from another package</a></li>
 <li><a href="#ordering-a-form">Ordering a form</a></li>
 <li><a href="#testing-the-order">Testing the order</a></li>
 </ul>
