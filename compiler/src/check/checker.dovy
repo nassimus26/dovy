@@ -87,6 +87,8 @@ pub class Checker(pub cx: Collected) {
     pub var bodies: Map<Int, Body> = [:]
     // Why a body could not be checked by this compiler yet.
     pub var unported: Map<Int, String> = [:]
+    // The functions marked `@AutoShard`, once found (autoshard.dovy).
+    internal var autoShardMarked: Set<Int>? = null
     pub var errors: List<BodyError> = []
     internal var extensions: Map<String, List<Extension>> = [:]
     // The generic functions that reflect on their type parameters, checked
@@ -403,6 +405,11 @@ pub class Checker(pub cx: Collected) {
         if checked[f] != NOT_STARTED {
             return
         }
+        // An `@AutoShard` function gets its twin and its new body first,
+        // while it counts as being checked.
+        checked[f] = RUNNING
+        autoShardRewrite(self, f)
+        checked[f] = NOT_STARTED
         let incr = self.incr
         if incr != null and self.reuseBody(f) {
             return
