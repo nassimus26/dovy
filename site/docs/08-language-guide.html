@@ -322,6 +322,28 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 2
 Graph.Edge(from=3, to=4)</div></div>
+<p><code>static</code> members belong to the type, not to each value. A <code>static const</code> is computed by the compiler; a <code>static lazy let</code> is computed the first time it is read, once. A type has no <code>static var</code>: state that changes lives in a <code>shared class</code> or an <code>Atomic</code> held by a <code>static lazy let</code>.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Color(pub r: Int, pub g: Int, pub b: Int) {
+    pub static const BLACK: Color = Color(0, 0, 0)
+    pub static lazy let palette: List&lt;Color&gt; = loadPalette()
+
+    pub static fun gray(level: Int): Color = Color(level, level, level)
+}
+
+fun loadPalette(): List&lt;Color&gt; {
+    print("loading")
+    return [Color.BLACK, Color.gray(128)]
+}
+
+fun main() {
+    print(Color.BLACK)
+    print(Color.palette.count)
+    print(Color.palette[1])
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Color(r=0, g=0, b=0)
+loading
+2
+Color(r=128, g=128, b=128)</div></div>
 <h2 id="nullable-types-and-errors">Nullable types and errors</h2>
 <p><code>T?</code> may be <code>null</code>. <code>?.</code> reads through it and <code>??</code> gives a fallback. Errors are values of <code>Result&lt;T, E&gt;</code>, and <code>?</code> returns the error to the caller.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value BadPort(text: String) : Error {

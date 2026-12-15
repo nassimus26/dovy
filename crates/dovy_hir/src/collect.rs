@@ -3344,6 +3344,60 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                     restrict(&mut vis, &pname, &m);
                     names.insert(pname, if is_static { Member::StaticGetter(fid) } else { Member::Getter(fid) });
                 }
+                // `static const NAME = ...` (4.5): a constant of the type.
+                CONST_DECL => {
+                    let Some((cname, crange)) = name_of(&m) else { continue };
+                    if !modifiers(&m).iter().any(|t| t.kind() == STATIC_KW) {
+                        cx.error(
+                            file,
+                            crange,
+                            format!("a constant in a type belongs to the type: `static const {cname}`"),
+                            None,
+                        );
+                        continue;
+                    }
+                    if let Some(t) = modifiers(&m).iter().find(|t| t.kind() != STATIC_KW) {
+                        cx.not_yet(file, t.text_range(), &format!("`{}` on a constant", t.text()));
+                        continue;
+                    }
+                    if is_taken(cx, file, &names, &cname, crange, &adt_name) {
+                        continue;
+                    }
+                    let fid = static_value(cx, id, file, &m, &adt_name, false);
+                    restrict(&mut vis, &cname, &m);
+                    names.insert(cname, Member::StaticGetter(fid));
+                }
+                // `static lazy let name = ...` (4.5): computed on first use.
+                BODY_FIELD if modifiers(&m).iter().any(|t| t.kind() == STATIC_KW) => {
+                    let Some((fname, frange)) = name_of(&m) else { continue };
+                    let mods = modifiers(&m);
+                    if !mods.iter().any(|t| t.kind() == LAZY_KW) || token(&m, LET_KW).is_none() {
+                        cx.error(
+                            file,
+                            frange,
+                            "a type has no `static` variables: its state is computed once with `static lazy let`",
+                            Some(
+                                "for state that changes, keep a `shared class` or an `Atomic` in a `static lazy let`"
+                                    .into(),
+                            ),
+                        );
+                        continue;
+                    }
+                    if let Some(t) = mods.iter().find(|t| !matches!(t.kind(), STATIC_KW | LAZY_KW)) {
+                        cx.not_yet(file, t.text_range(), &format!("a `{}` field", t.text()));
+                        continue;
+                    }
+                    if initializer(&m).is_none() {
+                        cx.error(file, frange, format!("`static lazy let {fname}` needs its value"), None);
+                        continue;
+                    }
+                    if is_taken(cx, file, &names, &fname, frange, &adt_name) {
+                        continue;
+                    }
+                    let fid = static_value(cx, id, file, &m, &adt_name, true);
+                    restrict(&mut vis, &fname, &m);
+                    names.insert(fname, Member::StaticGetter(fid));
+                }
                 BODY_FIELD if kind == AdtKind::Enum => {
                     cx.error(
                         file,
@@ -3627,6 +3681,49 @@ fn setter(
     };
     let f = cx.add_func(def, Source::Setter { file, node: m.clone(), guard }, RetState::Known);
     cx.setters.insert((id, name), f);
+}
+
+/// `static const NAME = ...` or, with `lazy`, `static lazy let name =
+/// ...` in the type `adt` (chapter 4.5): read on the type as `Type.NAME`,
+/// and by its name inside the type. A constant is computed as a top-level
+/// one is; a lazy value once, on first use, as a top-level `lazy let`.
+fn static_value(cx: &mut Cx, adt: AdtId, file: usize, m: &SyntaxNode, adt_name: &str, lazy: bool) -> FuncId {
+    let (name, range) = name_of(m).expect("checked by the caller");
+    let (ret, state) = match written_type(m) {
+        Some(t) => (cx.resolve_type(file, &t, Some(adt)), RetState::Known),
+        None => {
+            if matches!(vis_of(m), Vis::Pub | Vis::PubRead) {
+                let how = if lazy { "static lazy let" } else { "static const" };
+                cx.error(
+                    file,
+                    range,
+                    format!("`{name}` is `pub`, so it spells out its type"),
+                    Some(format!("write it: `pub {how} {name}: Type = ...`")),
+                );
+            }
+            (Ty::Error, RetState::Infer)
+        }
+    };
+    let span = Span { file, range };
+    let def = |name: String| FuncDef {
+        name,
+        kind: FuncKind::Static { adt },
+        params: Vec::new(),
+        ret,
+        body: None,
+        span,
+        generics: Vec::new(),
+    };
+    let full = format!("{adt_name}.{name}");
+    if !lazy {
+        let id = cx.add_func(def(full), Source::Const { file, node: m.clone() }, state);
+        annotations::note(cx, file, m, Annotated::Func(id), Target::Constant);
+        return id;
+    }
+    let init = cx.add_func(def(format!("{full}.init")), Source::Lazy { file, node: m.clone() }, state);
+    let getter = cx.add_func(def(full), Source::LazyGetter { file, node: m.clone(), init }, state);
+    cx.hir.lazy_lets.insert(getter, init);
+    getter
 }
 
 /// The modifiers of a `get`: `override` and `static`. Whether it is

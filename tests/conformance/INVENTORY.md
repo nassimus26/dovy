@@ -106,7 +106,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 10.12 Owners, the cycle collector and destruction | run/close_failure.dovy, run/destruction.dovy, run/dying_retain.dovy, errors/use.dovy |
 | 10.13 Objects and other machines | none |
 | 10.14 Types that must be consumed | errors/must_consume.dovy |
-| 11.1 Fibers | run/preemption.dovy, run/read_line.dovy, run/threads.dovy |
+| 11.1 Fibers | run/preemption.dovy, run/read_line.dovy, run/task_turns.dovy, run/threads.dovy |
 | 11.2 `async` and `await` | run/par_map_race.dovy |
 | 11.3 Structured concurrency | run/par_errors.dovy, run/scopes.dovy, run/structured_concurrency.dovy, errors/tasks.dovy |
 | 11.4 Cancellation and timeouts | run/cancellation.dovy |
@@ -318,4 +318,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.8 Tooling | none |
 | 30.9 What it builds on | none |
 
-125 of 311 sections named; 88 programs name no section.
+125 of 311 sections named; 90 programs name no section.
