@@ -17,9 +17,9 @@
 mod annotations;
 mod bodies;
 mod check;
-mod consume;
 mod collect;
 pub mod comptime;
+mod consume;
 mod derive;
 mod diff;
 mod docquery;

@@ -183,7 +183,10 @@ everything = ["libs", "apps"]
         "fun main() {\n    print(\"beta\")\n}\n\ntest \"beta passes\" {\n    assert 1 + 1 == 2\n}\n\ntest \"beta fails\" {\n    assert 1 + 1 == 3\n}\n",
     ),
     ("app/dovy.toml", "[package]\nname = \"app\"\n"),
-    ("app/src/main.dovy", "fun main() {\n    print(\"app\")\n}\n\ntest \"the app runs\" {\n    assert \"app\".byteCount == 3\n}\n"),
+    (
+        "app/src/main.dovy",
+        "fun main() {\n    print(\"app\")\n}\n\ntest \"the app runs\" {\n    assert \"app\".byteCount == 3\n}\n",
+    ),
     // Not a member: no dovy.toml.
     ("libs/notes/README.md", "notes\n"),
 ];
@@ -346,7 +349,8 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
 
     // A workspace: its members, by group and one by one (chapter 12.6).
     let all = sides.same("ws", &[]);
-    for expected in ["Testing SIDE/ws/libs/alpha", "Testing SIDE/ws/libs/beta", "Testing SIDE/ws/app", "FAIL test \"beta fails\""]
+    for expected in
+        ["Testing SIDE/ws/libs/alpha", "Testing SIDE/ws/libs/beta", "Testing SIDE/ws/app", "FAIL test \"beta fails\""]
     {
         assert!(plain(all.as_bytes(), &sides.rust).contains(expected), "`{expected}` is not in the report:\n{all}");
     }
@@ -468,7 +472,10 @@ fn the_dovy_compiler_reports_errors_and_warnings_as_the_rust_one_does() {
             ("dovy.toml", "[package]\nname = \"broken\"\n"),
             ("src/main.dovy", "import util.double\n\nfun main() {\n    print(1)\n}\n"),
             ("src/util/util.dovy", "pub fun double(n: Int): Int = n * 2\n"),
-            ("tests/util_test.dovy", "import util.double\n\ntest \"doubles\" {\n    require(double(\"two\") == 4)\n}\n"),
+            (
+                "tests/util_test.dovy",
+                "import util.double\n\ntest \"doubles\" {\n    require(double(\"two\") == 4)\n}\n",
+            ),
         ] {
             let at = side.join("broken").join(name);
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
