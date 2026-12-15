@@ -1,0 +1,427 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc sign` and `dovyc verify` (chapter 18.12), as
+// crates/dovy_cli/src/sign.rs: a build's output, its bill of materials
+// and its provenance, signed together with ML-DSA-65 and Ed25519 side by
+// side, so that the signature holds as long as either algorithm does.
+//
+// What is signed is a short text naming each file and its SHA-256, so a
+// signature covers the three files without holding them. `<output>.sig`
+// keeps that list and the two signatures.
+//
+// Keys are text files, the same `dovy` writes and reads: `--new-key FILE`
+// writes the private key there and the public key to `FILE.pub`. A key
+// held elsewhere, by a signing service or a hardware token, is used
+// through `--key-command`: the command reads the text to sign on its
+// standard input and prints `ml-dsa-65 <signature>` and
+// `ed25519 <signature>`, in base64, one per line.
+
+import crypto
+import crypto.{SignatureAlgorithm, SigningKey}
+import fs
+import json
+import json.{JsonValue}
+import os
+
+const PRIVATE_HEADER = "dovy signing key"
+const PUBLIC_HEADER = "dovy public key"
+const MESSAGE_HEADER = "dovy signature 1"
+
+// What comes before the key itself in the SubjectPublicKeyInfo of an
+// Ed25519 key (RFC 8410) and of an ML-DSA-65 one (1,952 bytes), and
+// before the seed in an Ed25519 key's PKCS #8.
+const ED25519_INFO = "302a300506032b6570032100"
+const ML_DSA_65_INFO = "308207b2300b0609608648016503040312038207a100"
+const ED25519_PKCS8 = "302e020100300506032b657004220420"
+
+fun withPrefix(hex: String, key: Bytes): Bytes = (Bytes.fromHex(hex) ?? Bytes.empty()) + key
+
+// The two public keys, as the key files hold them: without what a
+// SubjectPublicKeyInfo puts before each.
+value PublicKeys(mlDsa: Bytes, ed25519: Bytes)
+
+// The two private keys.
+class Signer(mlDsa: SigningKey, ed25519: SigningKey) {
+    pub fun sign(message: Bytes): Result<(Bytes, Bytes), String> {
+        let pq = match mlDsa.sign(message) {
+            Ok(s)  -> s
+            Err(_) -> return Err("ML-DSA-65 signing failed")
+        }
+        let ed = match ed25519.sign(message) {
+            Ok(s)  -> s
+            Err(_) -> return Err("Ed25519 signing failed")
+        }
+        return Ok((pq, ed))
+    }
+
+    pub fun public(): Result<PublicKeys, String> {
+        let pq = match mlDsa.publicKeyInfo() {
+            Ok(i)  -> i
+            Err(e) -> return Err(e.message)
+        }
+        let ed = match ed25519.publicKeyInfo() {
+            Ok(i)  -> i
+            Err(e) -> return Err(e.message)
+        }
+        return Ok(
+            PublicKeys(pq.drop(ML_DSA_65_INFO.byteCount / 2), ed.drop(ED25519_INFO.byteCount / 2)),
+        )
+    }
+}
+
+// The fields of a key file: its first line, then `<algorithm> <base64>`.
+fun keyFields(path: String): Result<(String, List<(String, Bytes)>), String> {
+    let text = match fs.readText(path) {
+        Ok(t)  -> t
+        Err(e) -> return Err("cannot read $path: ${e.message}")
+    }
+    var header = ""
+    var first = true
+    var out: List<(String, Bytes)> = []
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if first {
+            header = line
+            first = false
+            continue
+        }
+        if line == "" {
+            continue
+        }
+        let cut = line.__find(" ", 0)
+        if cut < 0 {
+            return Err("$path: `$raw` is not `<algorithm> <base64>`")
+        }
+        let alg = line.__slice(0, cut)
+        let bytes = Bytes.fromBase64(line.__slice(cut + 1, line.byteCount)) ?? return Err(
+            "$path: the $alg key is not valid base64",
+        )
+        out.add((alg, bytes))
+    }
+    return Ok((header, out))
+}
+
+fun keyField(fields: List<(String, Bytes)>, alg: String, path: String): Result<Bytes, String> {
+    for f in fields {
+        if f.0 == alg {
+            return Ok(f.1)
+        }
+    }
+    return Err("$path has no $alg key")
+}
+
+fun loadSigner(path: String): Result<Signer, String> {
+    let read = keyFields(path)?
+    if read.0 != PRIVATE_HEADER {
+        return Err("$path is not a dovy signing key; `dovy sign --new-key <file>` makes one")
+    }
+    let pq =
+        match SigningKey.fromDer(SignatureAlgorithm.MlDsa65, keyField(read.1, "ml-dsa-65", path)?) {
+            Ok(k)  -> k
+            Err(e) -> return Err("$path: the ML-DSA-65 key is not valid: ${e.message}")
+        }
+    let ed =
+        match SigningKey.fromDer(SignatureAlgorithm.Ed25519, keyField(read.1, "ed25519", path)?) {
+            Ok(k)  -> k
+            Err(e) -> return Err("$path: the Ed25519 key is not valid: ${e.message}")
+        }
+    return Ok(Signer(pq, ed))
+}
+
+// `dovyc sign --new-key FILE`: a new key pair, the private key in `FILE`
+// (which its owner alone may read) and the public key in `FILE.pub`.
+fun newKey(path: String): Result<String, String> {
+    if fs.exists(path) {
+        return Err("$path exists; a new key is never written over an old one")
+    }
+    let pq = SigningKey.generateMlDsa65()
+    let ed = SigningKey.generateEd25519()
+    let text =
+        "$PRIVATE_HEADER\nml-dsa-65 ${pq.toDer().base64()}\ned25519 ${withPrefix(ED25519_PKCS8, ed.toDer()).base64()}\n"
+    // Empty and closed to others first, then the key.
+    match fs.writeText(path, "") {
+        Err(e) -> return Err("cannot write $path: ${e.message}")
+        else   -> {}
+    }
+    let _ = fs.setMode(path, 384)
+    match fs.writeText(path, text) {
+        Err(e) -> return Err("cannot write $path: ${e.message}")
+        else   -> {}
+    }
+    let signer = loadSigner(path)?
+    let keys = signer.public()?
+    let publicPath = "$path.pub"
+    match fs.writeText(publicPath, "$PUBLIC_HEADER\nml-dsa-65 ${keys.mlDsa.base64()}\ned25519 ${keys.ed25519.base64()}\n") {
+        Err(e) -> return Err("cannot write $publicPath: ${e.message}")
+        else   -> {}
+    }
+    return Ok("Wrote the private key to $path and the public key to $publicPath")
+}
+
+fun plainFile(path: String): Bool = fs.exists(path) and not fs.isDirectory(path)
+
+fun signedName(path: String): String {
+    var cut = path.byteCount
+    while cut > 0 and path.__byte(cut - 1) != 47 and not (WINDOWS and path.__byte(cut - 1) == 92) {
+        cut -= 1
+    }
+    return path.__slice(cut, path.byteCount)
+}
+
+// A file signed with the output: its role, its name and its path.
+value Signed(role: String, name: String, path: String)
+
+// The files signed with `output`: itself, then its bill of materials and
+// provenance when they are beside it.
+fun signedFiles(output: String): List<Signed> {
+    var out = [Signed("output", signedName(output), output)]
+    for extra in [("sbom", "sbom.json"), ("provenance", "provenance.json")] {
+        let p = "$output.${extra.1}"
+        if plainFile(p) {
+            out.add(Signed(extra.0, signedName(p), p))
+        }
+    }
+    return out
+}
+
+// An entry of a signature: a file's role, name and SHA-256.
+value SignedEntry(role: String, name: String, hash: String)
+
+// The text that is signed.
+fun signedText(entries: List<SignedEntry>): String {
+    var m = "$MESSAGE_HEADER\n"
+    for e in entries {
+        m += "${e.role} ${e.name} sha256:${e.hash}\n"
+    }
+    return m
+}
+
+// Run `--key-command` with the text to sign on its standard input.
+fun signWithCommand(command: String, message: String): Result<(Bytes, Bytes), String> {
+    let ran = if WINDOWS then os.run("cmd", ["/C", command], stdin = message, err = os.Redirect.Inherit) else os.run("sh", ["-c", command], stdin = message, err = os.Redirect.Inherit)
+    let out = match ran {
+        Ok(o)  -> o
+        Err(e) -> return Err("cannot run the key command: ${e.message}")
+    }
+    if not out.success {
+        let signal = out.signal
+        return Err("the key command failed with ${if signal != null then "signal: $signal" else "exit status: ${out.status}"}")
+    }
+    var found: List<Bytes> = []
+    for alg in ["ml-dsa-65", "ed25519"] {
+        var got: Bytes? = null
+        for raw in out.stdout.split("\n") {
+            let line = raw.trim()
+            if got == null and line.startsWith("$alg ") {
+                got = Bytes.fromBase64(line.__slice(alg.byteCount + 1, line.byteCount))
+            }
+        }
+        found.add(got ?? return Err("the key command printed no `$alg <base64>` line"))
+    }
+    return Ok((found[0], found[1]))
+}
+
+fun signedNames(entries: List<SignedEntry>): String {
+    var out: List<String> = []
+    for e in entries {
+        out.add(e.name)
+    }
+    return out.join(", ")
+}
+
+fun jsonQuote(s: String): String = json.encode(JsonValue.Str(s))
+
+// `dovyc sign OUTPUT`: write `OUTPUT.sig`.
+fun signOutput(output: String, key: String?, command: String?): Result<String, String> {
+    if not plainFile(output) {
+        return Err("$output is not a file")
+    }
+    var entries: List<SignedEntry> = []
+    for f in signedFiles(output) {
+        let data = match fs.readBytes(f.path) {
+            Ok(d)  -> d
+            Err(e) -> return Err("cannot read ${f.path}: ${e.message}")
+        }
+        entries.add(SignedEntry(f.role, f.name, crypto.sha256(data).hex()))
+    }
+    let text = signedText(entries)
+    var signatures = (Bytes.empty(), Bytes.empty())
+    if key != null and command == null {
+        let signer = loadSigner(key)?
+        signatures = signer.sign(text.bytes())?
+    } else if key == null and command != null {
+        signatures = signWithCommand(command, text)?
+    } else {
+        return Err("`dovy sign` takes one of --key <file> and --key-command <command>")
+    }
+    var files: List<String> = []
+    for e in entries {
+        files.add("    {\n      \"name\": ${jsonQuote(e.name)},\n      \"role\": ${jsonQuote(e.role)},\n      \"sha256\": ${jsonQuote(e.hash)}\n    }")
+    }
+    let body = "{\n  \"files\": [\n${files.join(",\n")}\n  ],\n  \"format\": ${jsonQuote(MESSAGE_HEADER)},\n  \"signatures\": {\n    \"ed25519\": ${jsonQuote(signatures.1.base64())},\n    \"ml-dsa-65\": ${jsonQuote(signatures.0.base64())}\n  }\n}\n"
+    let path = "$output.sig"
+    match fs.writeText(path, body) {
+        Err(e) -> return Err("cannot write $path: ${e.message}")
+        else   -> {}
+    }
+    return Ok("Signed ${signedNames(entries)} with ML-DSA-65 and Ed25519 in $path")
+}
+
+// The public keys in `path`: a public key file, or a private one.
+fun publicKeys(path: String): Result<PublicKeys, String> {
+    let read = keyFields(path)?
+    if read.0 == PUBLIC_HEADER {
+        return Ok(PublicKeys(keyField(read.1, "ml-dsa-65", path)?, keyField(read.1, "ed25519", path)?))
+    }
+    if read.0 == PRIVATE_HEADER {
+        let signer = loadSigner(path)?
+        return signer.public()
+    }
+    return Err("$path is not a dovy key")
+}
+
+fun jsonText(v: JsonValue?): String? = match v {
+    JsonValue.Str(s) -> s
+    else             -> null
+}
+
+// `dovyc verify OUTPUT --key FILE`: check `OUTPUT.sig` against the files
+// beside it. Every signed file must be unchanged, a bill of materials or
+// provenance beside the output must be signed, and both signatures must
+// hold.
+fun verifyOutput(output: String, key: String): Result<String, String> {
+    let sigPath = "$output.sig"
+    let text = fs.readText(sigPath).ok() ?? return Err("$output has no signature ($sigPath); `dovy sign` writes one")
+    let sig = match json.parse(text) {
+        Ok(v)  -> v
+        Err(e) -> return Err("$sigPath is not a signature: ${e.message}")
+    }
+    if jsonText(sig.get("format")) != MESSAGE_HEADER {
+        return Err("$sigPath is not a signature this dovy reads")
+    }
+    var cut = output.byteCount - signedName(output).byteCount
+    let dir = output.__slice(0, cut)
+    var entries: List<SignedEntry> = []
+    let listed = match sig.get("files") {
+        JsonValue.Array(items) -> items
+        else                   -> return Err("$sigPath lists no files")
+    }
+    for f in listed {
+        let role = jsonText(f.get("role"))
+        let name = jsonText(f.get("name"))
+        let hash = jsonText(f.get("sha256"))
+        if role == null or name == null or hash == null {
+            return Err("$sigPath has a file without role, name or hash")
+        }
+        if name.contains("/") or name.contains("\\") or name == ".." {
+            return Err("$sigPath names a file outside its directory: $name")
+        }
+        let path = if role == "output" then output else "$dir$name"
+        let data = match fs.readBytes(path) {
+            Ok(d)  -> d
+            Err(e) -> return Err("cannot read $path: ${e.message}")
+        }
+        if crypto.sha256(data).hex() != hash {
+            return Err("$path changed after it was signed")
+        }
+        entries.add(SignedEntry(role, name, hash))
+    }
+    if entries.count == 0 or entries[0].role != "output" {
+        return Err("$sigPath does not sign an output")
+    }
+    for f in signedFiles(output) {
+        var signed = false
+        for e in entries {
+            if e.role == f.role and e.name == f.name {
+                signed = true
+            }
+        }
+        if not signed {
+            return Err("${f.path} is beside the output but not signed")
+        }
+    }
+    let message = signedText(entries).bytes()
+    let keys = publicKeys(key)?
+    let signatures = sig.get("signatures")
+    var decoded: List<Bytes> = []
+    for alg in ["ml-dsa-65", "ed25519"] {
+        let written = jsonText(signatures?.get(alg)) ?? return Err("$sigPath has no $alg signature")
+        decoded.add(Bytes.fromBase64(written.trim()) ?? return Err("$sigPath has no $alg signature"))
+    }
+    if not crypto.verify(SignatureAlgorithm.MlDsa65, withPrefix(ML_DSA_65_INFO, keys.mlDsa), message, decoded[0]) {
+        return Err("the ML-DSA-65 signature of $output does not match the key")
+    }
+    if not crypto.verify(SignatureAlgorithm.Ed25519, withPrefix(ED25519_INFO, keys.ed25519), message, decoded[1]) {
+        return Err("the Ed25519 signature of $output does not match the key")
+    }
+    return Ok("Verified ${signedNames(entries)}: ML-DSA-65 and Ed25519 signatures match")
+}
+
+fun signSaid(result: Result<String, String>): Int {
+    match result {
+        Ok(m)  -> {
+            printError(m)
+            return 0
+        }
+        Err(e) -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+}
+
+const SIGN_USAGE = "usage: dovyc sign OUTPUT (--key FILE | --key-command COMMAND)\n       dovyc sign --new-key FILE"
+
+// `dovyc sign ...` and `dovyc verify OUTPUT --key FILE`: the exit status.
+internal fun signCommand(args: List<String>): Int {
+    let verifying = args[0] == "verify"
+    var output: String? = null
+    var key: String? = null
+    var command: String? = null
+    var fresh: String? = null
+    var i = 1
+    while i < args.count {
+        let a = args[i]
+        if (a == "--key" or (not verifying and (a == "--key-command" or a == "--new-key"))) and i + 1 < args.count {
+            i += 1
+            if a == "--key" {
+                key = args[i]
+            } else if a == "--key-command" {
+                command = args[i]
+            } else {
+                fresh = args[i]
+            }
+        } else if a.startsWith("-") or output != null {
+            printError("error: unexpected `$a`")
+            printError(if verifying then "usage: dovyc verify OUTPUT --key FILE" else SIGN_USAGE)
+            return 2
+        } else {
+            output = a
+        }
+        i += 1
+    }
+    let target = output
+    let keyFile = key
+    let newFile = fresh
+    if verifying {
+        if target == null or keyFile == null {
+            printError("error: `dovyc verify` takes the output and the key")
+            printError("usage: dovyc verify OUTPUT --key FILE")
+            return 2
+        }
+        return signSaid(verifyOutput(target, keyFile))
+    }
+    if (newFile != null and (keyFile != null or command != null or target != null)) or (keyFile != null and command != null) {
+        printError("error: give one of --key, --key-command and --new-key")
+        printError(SIGN_USAGE)
+        return 2
+    }
+    if newFile != null {
+        return signSaid(newKey(newFile))
+    }
+    if target == null {
+        return signSaid(Err("`dovy sign` takes the output to sign, or `--new-key <file>`"))
+    }
+    return signSaid(signOutput(target, keyFile, command))
+}

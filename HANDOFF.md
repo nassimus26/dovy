@@ -463,10 +463,17 @@ that compares their dumps.
    `dovyc publish` are done (15 Dec; `driver/publish.dovy`, and
    `driver/api.dovy`, the public surface a release may not break): same
    commits, tags, manifest, registry entry and words as `dovy`, compared
-   by `dovyc_releases_and_publishes_as_dovy_does`. Still only in `dovy`:
-   `sbom`, `sign`, `verify` (CLAIMED 15 Dec 20:10Z by the thread on
-   branch `claude/project-thread-sv90ll`) and `cluster`, `db`,
-   `migrate`, `jupyter`, `dap`. Idea
+   by `dovyc_releases_and_publishes_as_dovy_does`. `dovyc sign` and
+   `dovyc verify` are done (15 Dec; `compiler/src/sign.dovy`): the same
+   key files, `.sig` documents and words as `dovy`, each side verifying
+   the other's, compared by `dovyc_signs_and_verifies_as_dovy_does`.
+   For them std `crypto` gained ML-DSA-65 (`SigningKey.generateMlDsa65`,
+   `toDer`; a key of another algorithm is refused) and `Bytes` gained
+   `base64` and `fromBase64` in the prelude (six std packages still
+   carry a private copy to replace). Still only in `dovy`: the bill of
+   materials (`build --sbom`, `sbom`; CLAIMED 15 Dec 20:10Z by the
+   thread on branch `claude/project-thread-sv90ll`) and `cluster`,
+   `db`, `migrate`, `jupyter`, `dap`. Idea
    beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against

@@ -243,6 +243,9 @@ fun main(given: List<String>): Int {
     if args.count >= 1 and args[0] == "publish" {
         return publishCommand(args)
     }
+    if args.count >= 1 and (args[0] == "sign" or args[0] == "verify") {
+        return signCommand(args)
+    }
     if args.count >= 1 and args[0] == "new" {
         return newCommand(args)
     }
@@ -592,6 +595,8 @@ fun main(given: List<String>): Int {
     print("       dovyc doc [PATH] (--openapi | --graphql) [--out FILE] [--title TITLE]")
     print("       dovyc release VERSION [--push] [--allow-dirty]")
     print("       dovyc publish [--registry NAME] [--index CLONE]")
+    print("       dovyc sign OUTPUT (--key FILE | --key-command COMMAND) | --new-key FILE")
+    print("       dovyc verify OUTPUT --key FILE")
     print("       dovyc update [NAME...] [--offline]")
     print("       dovyc fetch [--target T]... [--offline]")
     print("       dovyc fmt [--check] [PATH...]")

@@ -1591,6 +1591,111 @@ fn dovyc_releases_and_publishes_as_dovy_does() {
     );
 }
 
+/// `sign` and `verify` read each other's keys and signatures, and
+/// refuse the same things with the same words.
+#[test]
+fn dovyc_signs_and_verifies_as_dovy_does() {
+    if cfg!(windows) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    let rust = std::path::PathBuf::from(env!("CARGO_BIN_EXE_dovy"));
+    let run = |tool: &Path, args: &[&str]| -> (Option<i32>, String) {
+        let out = Command::new(tool).args(args).current_dir(&base).output().expect("runs");
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    write(&base, "app", "the program\n");
+    write(&base, "app.sbom.json", "{}\n");
+    // A key pair from each, private to its owner.
+    for (tool, key) in [(&rust, "key-rust"), (&exe, "key-dovy")] {
+        let made = run(tool, &["sign", "--new-key", key]);
+        assert_eq!(made, (Some(0), format!("Wrote the private key to {key} and the public key to {key}.pub\n")));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(base.join(key)).unwrap().permissions().mode() & 0o777, 0o600, "{key}");
+        }
+        let public = std::fs::read_to_string(base.join(format!("{key}.pub"))).unwrap();
+        assert!(public.starts_with("dovy public key\nml-dsa-65 ") && public.len() == 2684, "{}", public.len());
+        assert_eq!(run(tool, &["sign", "--new-key", key]).0, Some(1), "never over an old key");
+    }
+    // Each signs with each key, and each verifies what the other signed.
+    let verified = "Verified app, app.sbom.json: ML-DSA-65 and Ed25519 signatures match\n";
+    for signer in [&rust, &exe] {
+        for key in ["key-rust", "key-dovy"] {
+            let signed = run(signer, &["sign", "app", "--key", key]);
+            assert_eq!(signed.1, "Signed app, app.sbom.json with ML-DSA-65 and Ed25519 in app.sig\n");
+            let text = std::fs::read_to_string(base.join("app.sig")).unwrap();
+            assert!(
+                text.starts_with("{\n  \"files\": [\n    {\n      \"name\": \"app\",\n      \"role\": \"output\","),
+                "{text}"
+            );
+            let other = if key == "key-rust" { "key-dovy.pub" } else { "key-rust.pub" };
+            for checker in [&rust, &exe] {
+                assert_eq!(
+                    run(checker, &["verify", "app", "--key", &format!("{key}.pub")]),
+                    (Some(0), verified.to_string())
+                );
+                assert_eq!(
+                    run(checker, &["verify", "app", "--key", key]).0,
+                    Some(0),
+                    "the private key holds the public one"
+                );
+                let wrong = run(checker, &["verify", "app", "--key", other]);
+                assert_eq!(
+                    wrong,
+                    (Some(1), "error: the ML-DSA-65 signature of app does not match the key\n".to_string())
+                );
+            }
+        }
+    }
+    // A key held elsewhere: a command that prints the two signatures.
+    let sig: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(base.join("app.sig")).unwrap()).unwrap();
+    write(
+        &base,
+        "signer.sh",
+        &format!(
+            "cat > asked.txt\necho ml-dsa-65 {}\necho ed25519 {}\n",
+            sig["signatures"]["ml-dsa-65"].as_str().unwrap(),
+            sig["signatures"]["ed25519"].as_str().unwrap()
+        ),
+    );
+    for tool in [&rust, &exe] {
+        std::fs::remove_file(base.join("app.sig")).unwrap();
+        assert_eq!(run(tool, &["sign", "app", "--key-command", "sh signer.sh"]).0, Some(0));
+        let asked = std::fs::read_to_string(base.join("asked.txt")).unwrap();
+        assert!(
+            asked.starts_with("dovy signature 1\noutput app sha256:") && asked.contains("\nsbom app.sbom.json sha256:"),
+            "{asked}"
+        );
+        assert_eq!(run(&rust, &["verify", "app", "--key", "key-dovy.pub"]).0, Some(0));
+        assert_eq!(run(&exe, &["verify", "app", "--key", "key-dovy.pub"]).0, Some(0));
+    }
+    // What both refuse, in the same words.
+    let both = |args: &[&str]| {
+        let (a, b) = (run(&rust, args), run(&exe, args));
+        assert_eq!(a, b, "{args:?}: `dovy` (left) and `dovyc` (right) differ");
+        assert_eq!(a.0, Some(1), "{args:?}");
+        a.1
+    };
+    both(&["sign", "app", "--key-command", "echo nothing"]);
+    both(&["sign", "app", "--key-command", "exit 3"]);
+    both(&["sign", "app", "--key", "key-dovy.pub"]);
+    both(&["sign", "nothing", "--key", "key-dovy"]);
+    both(&["sign", "app"]);
+    both(&["verify", "nothing", "--key", "key-dovy.pub"]);
+    both(&["verify", "app", "--key", "app"]);
+    write(&base, "app.provenance.json", "{}\n");
+    assert!(both(&["verify", "app", "--key", "key-dovy.pub"]).contains("is beside the output but not signed"));
+    std::fs::remove_file(base.join("app.provenance.json")).unwrap();
+    write(&base, "app.sbom.json", "{ }\n");
+    assert!(both(&["verify", "app", "--key", "key-dovy.pub"]).contains("changed after it was signed"));
+    write(&base, "app.sig", "{\"format\": \"other\"}\n");
+    both(&["verify", "app", "--key", "key-dovy.pub"]);
+}
+
 /// The files under `dir` with their texts, sorted.
 fn tree_of(dir: &Path) -> Vec<(String, String)> {
     fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, String)>) {
