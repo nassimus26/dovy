@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overview · Dovy-DB documentation</title>
+<meta name="description" content="Dovy-DB is a transactional, multi-model database written in Dovy. It is one storage engine and one transaction manager, db/core, with each data model built on top as a package of its own. A program links only the models it uses.">
+<link rel="canonical" href="https://dovy.cc/dovy-db/overview.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/overview.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-DB documentation, Overview">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Overview · Dovy-DB documentation">
+<meta property="og:description" content="Dovy-DB is a transactional, multi-model database written in Dovy. It is one storage engine and one transaction manager, db/core, with each data model built on top as a package of its own. A program links only the models it uses.">
+<meta property="og:url" content="https://dovy.cc/dovy-db/overview.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Overview",
+  "description": "Dovy-DB is a transactional, multi-model database written in Dovy. It is one storage engine and one transaction manager, db/core, with each data model built on top as a package of its own. A program links only the models it uses.",
+  "url": "https://dovy.cc/dovy-db/overview.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-DB", "url": "https://dovy.cc/dovy-db/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-DB documentation", "item": "https://dovy.cc/dovy-db/index.html"}, {"@type": "ListItem", "position": 3, "name": "Overview", "item": "https://dovy.cc/dovy-db/overview.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-DB documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-DB</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html" aria-current="page">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+<li><a href="building.html">Building</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-models.html">Data models</a></li>
+<li><a href="transactions.html">Transactions</a></li>
+<li><a href="storage-format.html">Storage format</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="reactive.html">Reactive API</a></li>
+<li><a href="backup-and-restore.html">Backup and restore</a></li>
+<li><a href="security.html">Security: encryption at rest</a></li>
+<li><a href="replication.html">Replication and distribution</a></li>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="sql-reference.html">SQL reference</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-DB documentation</a></p>
+<h1>Overview</h1>
+<p class="hero-lead">Dovy-DB is a transactional, multi-model database written in Dovy. It is one storage engine and one transaction manager, <code>db/core</code>, with each data model built on top as a package of its own. A program links only the models it uses.</p>
+</header>
+<div class="table"><table>
+<tr><th>Package</th><th>What it adds</th></tr>
+<tr><td><code>db/core</code></td><td>The storage engine: a write-ahead log with group commit, MVCC over an LSM tree, compaction, serializable snapshot isolation, PostgreSQL's row, table and advisory locks with deadlock detection, the catalog, row and column tables, key-value buckets, hot backups and point-in-time recovery</td></tr>
+<tr><td><code>db/sql</code></td><td>A SQL subset over tables, with secondary indexes, joins, aggregates, transaction blocks and savepoints, PostgreSQL's locking clauses and error codes; collections of documents and the other models' table functions in the same statements</td></tr>
+<tr><td><code>db/server</code></td><td>The PostgreSQL wire protocol (simple and extended queries, text and binary formats, pipelines), TLS and SCRAM-SHA-256 passwords</td></tr>
+<tr><td><code>db/documents</code></td><td>JSON documents in collections, with MongoDB-style filters and updates and indexes on paths</td></tr>
+<tr><td><code>db/vectors</code></td><td>Vector indexes: exact search and HNSW, with filters</td></tr>
+<tr><td><code>db/geo</code></td><td>Points on the Earth (distances, boxes, polygons, nearest) and shapes (points, lines, polygons, boxes) in an R-tree</td></tr>
+<tr><td><code>db/graph</code></td><td>Nodes and directed, typed edges, traversals, shortest paths and patterns</td></tr>
+<tr><td><code>db/timeseries</code></td><td>Compressed time series with aggregation, downsampling and retention</td></tr>
+<tr><td><code>db/s3</code></td><td>Backups kept in S3 and the object stores that speak its protocol</td></tr>
+</table></div>
+<p>Every model keeps its data as keys of the same ordered key space. That is why one transaction can write rows, documents, vectors and edges together and commit them atomically, why a backup holds all of them, and why the isolation levels of <a href="transactions.html">Transactions</a> apply to all of them the same way.</p>
+<p>The database runs two ways:</p>
+<ul>
+<li><strong>Embedded.</strong> A Dovy program opens a directory with <code>Database.open</code> and calls the engine directly. It needs no server, no socket and no serialization. See <a href="getting-started.html">Getting started</a>.</li>
+<li><strong>As a server.</strong> <code>PgServer.start</code> serves the same database to any PostgreSQL client: drivers in any language, <code>psql</code>, and tools built on them.</li>
+</ul>
+<p>Both run on one node or on a cluster. A cluster cuts the key space into ranges, replicates each range with Raft (the standard library's <code>cluster.consensus</code>) and keeps every transaction serializable, even when it spans ranges on several nodes: see <a href="clusters.html">Clusters</a> and <a href="replication.html">Replication</a>. What is done and what is left is on the <a href="status.html">Status</a> page.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><span></span><a class="next" href="getting-started.html"><small>Next</small>Getting started</a></nav>
+</main>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

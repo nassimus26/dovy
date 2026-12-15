@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Getting started · Dovy-AI documentation</title>
+<meta name="description" content="This page trains a first network with Dovy-AI. Nothing needs installing beyond the dovy tool: tensor, ml and math.diff are part of the standard library, compiled into a program by its imports.">
+<link rel="canonical" href="https://dovy.cc/dovy-ai/getting-started.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-ai/getting-started.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-AI documentation, Getting started">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Getting started · Dovy-AI documentation">
+<meta property="og:description" content="This page trains a first network with Dovy-AI. Nothing needs installing beyond the dovy tool: tensor, ml and math.diff are part of the standard library, compiled into a program by its imports.">
+<meta property="og:url" content="https://dovy.cc/dovy-ai/getting-started.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Getting started",
+  "description": "This page trains a first network with Dovy-AI. Nothing needs installing beyond the dovy tool: tensor, ml and math.diff are part of the standard library, compiled into a program by its imports.",
+  "url": "https://dovy.cc/dovy-ai/getting-started.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-AI", "url": "https://dovy.cc/dovy-ai/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-AI documentation", "item": "https://dovy.cc/dovy-ai/index.html"}, {"@type": "ListItem", "position": 3, "name": "Getting started", "item": "https://dovy.cc/dovy-ai/getting-started.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-AI documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-AI</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html" aria-current="page">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="tensors.html">Tensors</a></li>
+<li><a href="automatic-differentiation.html">Automatic differentiation</a></li>
+<li><a href="layers-and-models.html">Layers and models</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="training.html">Training</a></li>
+<li><a href="memory.html">Memory</a></li>
+<li><a href="parallel-and-distributed.html">Parallel and distributed</a></li>
+<li><a href="from-pytorch-and-python.html">From PyTorch and Python</a></li>
+<li><a href="gpu.html">GPU</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-AI documentation</a></p>
+<h1>Getting started</h1>
+<p class="hero-lead">This page trains a first network with Dovy-AI. Nothing needs installing beyond the <code>dovy</code> tool: <code>tensor</code>, <code>ml</code> and <code>math.diff</code> are part of the standard library, compiled into a program by its imports.</p>
+</header>
+<h2 id="create-a-project">Create a project</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy new xor
+cd xor</code></pre></div>
+<h2 id="train-a-network">Train a network</h2>
+<p>Put this in <code>src/main.dovy</code>. It trains a two-layer network on XOR with Adam and mean squared error, then a classifier with cross-entropy and SGD with momentum:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, tensor}
+import ml.{Sequential, Linear, Tanh, ReLU, Adam, SGD, mse, crossEntropy}
+
+fun main() {
+    let x: Tensor&lt;f32&gt; = tensor([f32(0), f32(0), f32(0), f32(1), f32(1), f32(0), f32(1), f32(1)], [4, 2])
+    let y: Tensor&lt;f32&gt; = tensor([f32(0), f32(1), f32(1), f32(0)], [4, 1])
+    let net = Sequential([Linear(2, 8, seed = 1), Tanh(), Linear(8, 1, seed = 2)])
+    let adam = Adam(net.parameters(), rate = f32(0.05))
+    var first = f32(0)
+    var last = f32(0)
+    for epoch in 0..&lt;500 {
+        let loss = mse(net.forward(x), y)
+        if epoch == 0 {
+            first = loss.value
+        }
+        last = loss.value
+        net.backward(loss.grad)
+        adam.step()
+    }
+    print(first &gt; f32(0.1))
+    print(last &lt; f32(0.001))
+    print(net.forward(x).map({ v -&gt; if v &gt; f32(0.5) { f32(1) } else { f32(0) } }).toList())
+
+    // Two classes, cross-entropy on the logits.
+    let classifier = Sequential([Linear(2, 16, seed = 3), ReLU(), Linear(16, 2, seed = 4)])
+    let sgd = SGD(classifier.parameters(), rate = f32(0.1), momentum = f32(0.9))
+    let labels = [0, 1, 1, 0]
+    var end = f32(0)
+    for epoch in 0..&lt;300 {
+        let loss = crossEntropy(classifier.forward(x), labels)
+        end = loss.value
+        classifier.backward(loss.grad)
+        sgd.step()
+    }
+    print(end &lt; f32(0.05))
+    print(classifier.forward(x).argmax(1).toList())
+    print(net.parameters().count)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+true
+true
+[0, 1, 1, 0]
+true
+[0, 1, 1, 0]
+4</div></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy run --release</code></pre></div>
+<p>What happens:</p>
+<ul>
+<li><code>Sequential</code> chains layers; <code>forward</code> computes the prediction.</li>
+<li><code>mse</code> and <code>crossEntropy</code> return a <code>Loss</code> with its <code>value</code> and the gradient of the prediction, <code>grad</code>.</li>
+<li><code>net.backward(loss.grad)</code> runs the backward pass through the layers, and <code>adam.step()</code> updates the parameters and clears their gradients.</li>
+<li>Every random initialisation takes a <code>seed</code>, so a run repeats exactly.</li>
+</ul>
+<h2 id="next">Next</h2>
+<ul>
+<li>Write the model as plain functions and let the compiler write its gradients: <a href="automatic-differentiation.html">Automatic differentiation</a>.</li>
+<li>Batches, schedules and mixed precision: <a href="training.html">Training</a>.</li>
+<li>The <a href="../tutorials/13-artificial-intelligence.html">AI tutorial</a> walks through a first model step by step.</li>
+</ul>
+<p>Every complete program on this page is also in the <a href="../docs/13-ai-and-numbers.html">AI and numerical computing guide</a>, where the compiler's test suite runs it and checks its output.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="overview.html"><small>Previous</small>Overview</a><a class="next" href="tensors.html"><small>Next</small>Tensors</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#create-a-project">Create a project</a></li>
+<li><a href="#train-a-network">Train a network</a></li>
+<li><a href="#next">Next</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

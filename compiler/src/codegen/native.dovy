@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // The quick code generator: MIR functions compiled straight to x86-64
-// machine code for Linux, for dev builds (chapter 21.8), as the Rust
+// machine code for Linux and Windows, for dev builds (chapter 21.8), as the Rust
 // compiler's Cranelift backend compiles them, without optimizing. Every
 // local lives in the function's frame; each statement loads what it
 // reads into registers and stores what it computes. Values are kept as
@@ -17,7 +17,12 @@
 import os
 import mir.{TableEntry, GLOBAL_BYTES, Abi, BinOp, CType, Export, Foreign, Lane, Callee, Const, Function, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, numTy, runtimeRaises, runtimeSignature, textOf}
 
-// The registers integer arguments go in, in order (System V).
+// The registers integer arguments go in, in order (System V). On Windows
+// the code is written for these and the arguments of each call moved to
+// where the Windows x64 convention has them: by position, in rcx, rdx, r8
+// and r9 or xmm0 to xmm3, then on the stack above 32 bytes the callee may
+// use; rsi and rdi, which the callee keeps there, are saved in the
+// prologue, and coffout.dovy writes the object with its unwind tables.
 fun argRegs(): List<Int> = [RDI, RSI, RDX, RCX, R8, R9]
 
 // The bits of 2^n as a double.
@@ -27,11 +32,11 @@ internal fun powerBits(n: Int): Int = (1023 + n) << 52
 internal fun nativeSupports(program: Program, func: Function): Bool = nativeGap(program, func) == null
 
 // What in `func` the quick code generator does not compile yet, or null.
-internal fun nativeGap(program: Program, func: Function): String? {
+internal fun nativeGap(program: Program, func: Function, win: Bool = false): String? {
     if func.abi == Abi.C {
         // Glue the runtime and C call: structs and enums go as the System V
         // convention says (cabi.dovy).
-        if cPlanGap(program, funcParams(func), func.ret, false) != null {
+        if cPlanGap(program, funcParams(func), func.ret, false, win) != null {
             return "C convention not planned"
         }
     }
@@ -48,7 +53,7 @@ internal fun nativeGap(program: Program, func: Function): String? {
     }
     for b in func.blocks {
         for s in b.stmts {
-            let gap = stmtGap(program, s.kind)
+            let gap = stmtGap(program, s.kind, win)
             if gap != null {
                 return gap
             }
@@ -119,7 +124,7 @@ internal fun numSupported(num: Num): Bool = match num {
     else        -> true
 }
 
-fun foreignGap(program: Program, c: Foreign): String? {
+fun foreignGap(program: Program, c: Foreign, win: Bool = false): String? {
     let r = c.ret
     let fixed = c.variadic ?? c.params.count
     var ps: List<MTy> = []
@@ -128,7 +133,7 @@ fun foreignGap(program: Program, c: Foreign): String? {
         ps.add(c.params[i].ty)
         i += 1
     }
-    return cPlanGap(program, ps, if r != null then r.ty else null, c.variadic != null)
+    return cPlanGap(program, ps, if r != null then r.ty else null, c.variadic != null, win)
 }
 
 internal fun funcParams(func: Function): List<MTy> {
@@ -149,7 +154,7 @@ fun foreignParams(c: Foreign): List<MTy> {
 
 // Why the quick code generator cannot pass a C signature yet, or null:
 // vectors, and structs by value to a variadic function.
-fun cPlanGap(program: Program, params: List<MTy>, ret: MTy?, variadic: Bool): String? {
+fun cPlanGap(program: Program, params: List<MTy>, ret: MTy?, variadic: Bool, win: Bool = false): String? {
     for t in params {
         if not scalarOrAgg(t) {
             return "vector"
@@ -165,6 +170,10 @@ fun cPlanGap(program: Program, params: List<MTy>, ret: MTy?, variadic: Bool): St
     if variadic and made.hasStructs() {
         return "variadic with structs"
     }
+    // On Windows, C structs and enums go through LLVM for now.
+    if win and made.hasStructs() {
+        return "C structs on Windows"
+    }
     for pass in made.params {
         match pass {
             Pass.Ref -> return "by reference"
@@ -174,7 +183,7 @@ fun cPlanGap(program: Program, params: List<MTy>, ret: MTy?, variadic: Bool): St
     return null
 }
 
-fun stmtGap(program: Program, s: Stmt): String? {
+fun stmtGap(program: Program, s: Stmt, win: Bool = false): String? {
     match s {
         Stmt.Assign(dst, rv) -> {
             if not placeSupported(dst) {
@@ -213,8 +222,8 @@ fun stmtGap(program: Program, s: Stmt): String? {
                 Callee.Indirect(p)      -> if placeSupported(p) then null else "vector callee"
                 Callee.Runtime(symbol)  -> if symbol == "dovy_rt_preempt_poll" or runtimeSignature(symbol) != null then null else "runtime $symbol"
                 Callee.IndirectC(p)     -> if placeSupported(p) then null else "vector callee"
-                Callee.Foreign(id)      -> foreignGap(program, program.foreigns[id])
-                Callee.ForeignPtr(id, _) -> foreignGap(program, program.foreigns[id])
+                Callee.Foreign(id)      -> foreignGap(program, program.foreigns[id], win)
+                Callee.ForeignPtr(id, _) -> foreignGap(program, program.foreigns[id], win)
             }
         }
     }
@@ -229,6 +238,10 @@ internal class NativeOutput {
     // in the trace tables' object, so that its code does not depend on
     // where it is in the program (an object the build cache keeps).
     pub var indexBySymbol = false
+    // Whether the code is for Windows: the Windows x64 convention, COFF.
+    pub var win = false
+    // Each function's prologue, for Windows' unwind tables.
+    pub var unwind: List<WinUnwind> = []
     pub var rodata = ByteBuffer()
     pub var functions: List<DefinedFunction> = []
     pub var codes: List<Code> = []
@@ -259,10 +272,11 @@ internal class NativeOutput {
 
 // The object of the functions `chosen` marks, and the trace information
 // of each, for an x86-64 Linux target.
-internal fun nativeObject(program: Program, chosen: List<Bool>, primary: Bool = false, indexBySymbol: Bool = false): Result<(Bytes, DebugInfo), String> {
+internal fun nativeObject(program: Program, chosen: List<Bool>, primary: Bool = false, indexBySymbol: Bool = false, win: Bool = false): Result<(Bytes, DebugInfo), String> {
     let t0 = __monotonicNanos()
     var out = NativeOutput()
     out.indexBySymbol = indexBySymbol
+    out.win = win
     var i = 0
     while i < program.functions.count {
         if chosen[i] {
@@ -279,6 +293,11 @@ internal fun nativeObject(program: Program, chosen: List<Bool>, primary: Bool = 
             made?
             let symbol = textOf(f.symbol)
             out.functions.add(DefinedFunction(symbol, start, out.asm.size - start, true, exportOf(program, i) == null))
+            if win {
+                var u = WinUnwind(start, out.asm.size - start)
+                u.steps = g.prologue
+                out.unwind.add(u)
+            }
             var code = Code(symbol, out.asm.size - start)
             for r in g.rows {
                 code.rows.add(Row(r.offset - start, r.file, r.line, 0))
@@ -311,6 +330,12 @@ internal fun nativeObject(program: Program, chosen: List<Bool>, primary: Bool = 
     var info = DebugInfo()
     info.codes = out.codes
     var t = __monotonicNanos()
+    if win {
+        // No DWARF on Windows: the trace tables come from the code itself.
+        let bytes = coffObjectX64(out.asm.code, out.rodata, out.asm.relocs, out.functions, extra, out.unwind)
+        lapNative("COFF", t)
+        return Ok((bytes, info))
+    }
     extra.addAll(nativeDebugSections(program, out.debug, out.asm.size, more))
     lapNative("debug information", t)
     t = __monotonicNanos()
@@ -328,16 +353,22 @@ fun entryPoints(program: Program, out: NativeOutput): List<(Int, Int)> {
         return []
     }
     var asm = out.asm
+    let win = out.win
     var ranges: List<(Int, Int)> = []
-    // dovy_entry: main's failure, if any, is uncaught.
+    // dovy_entry: main's failure, if any, is uncaught. On Windows each
+    // call has 32 bytes of room under it for its callee.
     var start = asm.size
     asm.pushRbp()
     asm.movRbpRsp()
+    if win {
+        asm.subRsp(32)
+        winEntryUnwind(out, start, asm.size - start)
+    }
     asm.call(textOf(program.functions[e].symbol))
     asm.test(RAX, RAX)
     let ok = asm.newLabel()
     asm.jcc(CC_E, ok)
-    asm.mov(RDI, RAX)
+    asm.mov(if win then RCX else RDI, RAX)
     asm.call("dovy_rt_uncaught")
     asm.ud2()
     asm.bind(ok)
@@ -345,6 +376,7 @@ fun entryPoints(program: Program, out: NativeOutput): List<(Int, Int)> {
     asm.ret()
     let _ = asm.finish()
     out.functions.add(DefinedFunction(ENTRY_SYMBOL, start, asm.size - start, true, false))
+    winEntrySize(out, start, asm.size - start)
     out.codes.add(Code(ENTRY_SYMBOL, asm.size - start))
     ranges.add((start, asm.size - start))
     while asm.size % 16 != 0 {
@@ -357,17 +389,40 @@ fun entryPoints(program: Program, out: NativeOutput): List<(Int, Int)> {
     start = asm.size
     asm.pushRbp()
     asm.movRbpRsp()
-    asm.leaSymbol(RDX, ENTRY_SYMBOL, 0)
+    if win {
+        asm.subRsp(32)
+        winEntryUnwind(out, start, asm.size - start)
+    }
+    asm.leaSymbol(if win then R8 else RDX, ENTRY_SYMBOL, 0)
     asm.call(if closed then "dovy_rt_main_closed" else "dovy_rt_main")
     asm.leave()
     asm.ret()
     out.functions.add(DefinedFunction("main", start, asm.size - start, true, false))
+    winEntrySize(out, start, asm.size - start)
     out.codes.add(Code("main", asm.size - start))
     ranges.add((start, asm.size - start))
     while asm.size % 16 != 0 {
         asm.pad()
     }
     return ranges
+}
+
+// The unwind steps of an entry point's prologue on Windows: `push rbp`,
+// `mov rbp, rsp`, `sub rsp, 32`, ending at `end`.
+fun winEntryUnwind(out: NativeOutput, start: Int, end: Int) {
+    var u = WinUnwind(start, 0)
+    u.steps = [PrologueStep(1, UNWIND_PUSH, RBP), PrologueStep(4, UNWIND_SET_FRAME, 0), PrologueStep(end, UNWIND_ALLOC, 32)]
+    out.unwind.add(u)
+}
+
+// The size of the entry point at `start`, once written.
+fun winEntrySize(out: NativeOutput, start: Int, size: Int) {
+    if out.win {
+        let last = out.unwind[out.unwind.count - 1]
+        var u = WinUnwind(start, size)
+        u.steps = last.steps
+        out.unwind[out.unwind.count - 1] = u
+    }
 }
 
 // The program's globals, method tables and type information, as the
@@ -475,6 +530,9 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
     var exit = 0
     var blockLabels: List<Int> = []
     var unwind: Int? = null
+    // Windows: the x64 convention there, and the prologue's steps.
+    let win = out.win
+    pub var prologue: List<PrologueStep> = []
 
     fun align(n: Int, to: Int): Int = (n + to - 1) / to * to
 
@@ -500,7 +558,9 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
     // ---------------------------------------------------------- the frame
 
     fun layout() {
-        var cursor = 0
+        // On Windows rsi and rdi, which the callee keeps there, are saved
+        // just under the frame pointer.
+        var cursor = if win then 16 else 0
         for t in func.locals {
             var size = program.sizeOf(t)
             if size < 1 {
@@ -603,7 +663,7 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
         scratch = -cursor
         // Room for the arguments passed on the stack, below everything
         // else: at most those past the six integer registers.
-        let stacked = if words > 0 then most else if most > 6 then most - 6 else 0
+        let stacked = if win then 4 + (if most > 6 then most - 4 else 2) else if words > 0 then most else if most > 6 then most - 6 else 0
         frame = align(cursor + stacked * 8, 16)
     }
 
@@ -616,9 +676,23 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
             k += 1
         }
         row(func.loc)
+        let start = asm.size
         asm.pushRbp()
+        if win {
+            prologue.add(PrologueStep(asm.size - start, UNWIND_PUSH, RBP))
+        }
         asm.movRbpRsp()
-        asm.subRsp(frame)
+        if win {
+            prologue.add(PrologueStep(asm.size - start, UNWIND_SET_FRAME, 0))
+            asm.push(RSI)
+            prologue.add(PrologueStep(asm.size - start, UNWIND_PUSH, RSI))
+            asm.push(RDI)
+            prologue.add(PrologueStep(asm.size - start, UNWIND_PUSH, RDI))
+            asm.subRsp(frame - 16)
+            prologue.add(PrologueStep(asm.size - start, UNWIND_ALLOC, frame - 16))
+        } else {
+            asm.subRsp(frame)
+        }
         // Deep enough to leave room under this frame (chapter 9.6)? A
         // stack's size is a power of two and so is where it starts, so the
         // low bits of an address in it are the bytes left under it.
@@ -633,7 +707,7 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
             asm.cmp(R10, R11)
             asm.jcc(CC_AE, ok)
             asm.mov(RDI, RBP)
-            asm.call("dovy_rt_stack_overflow")
+            callC("dovy_rt_stack_overflow")
             asm.ud2()
             asm.bind(ok)
         }
@@ -665,7 +739,14 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
             i += 1
         }
         asm.bind(exit)
-        asm.leave()
+        if win {
+            asm.lea(RSP, RBP, -16)
+            asm.pop(RDI)
+            asm.pop(RSI)
+            asm.pop(RBP)
+        } else {
+            asm.leave()
+        }
         asm.ret()
         return asm.finish()
     }
@@ -770,6 +851,10 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
 
     // Take the arguments from their registers and the stack.
     fun params() {
+        if win {
+            winParams()
+            return
+        }
         if func.abi == Abi.C {
             cParams()
             return
@@ -823,7 +908,71 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
     fun memmove(size: Int) {
         if size > 0 {
             asm.movImm(RDX, size)
-            asm.call("memmove")
+            callC("memmove")
+        }
+    }
+
+    // The registers of the first four arguments on Windows.
+    fun winRegs(): List<Int> = [RCX, RDX, R8, R9]
+
+    // Call `symbol`, whose integer arguments are in the System V
+    // registers: on Windows they are moved to where its convention has
+    // them first (the fifth and sixth to the stack).
+    fun callC(symbol: String) {
+        if win {
+            asm.store(R8, RSP, 32, 8)
+            asm.store(R9, RSP, 40, 8)
+            asm.mov(R9, RCX)
+            asm.mov(R8, RDX)
+            asm.mov(RDX, RSI)
+            asm.mov(RCX, RDI)
+        }
+        asm.call(symbol)
+    }
+
+    // The arguments on Windows: each by its position, in a general or SSE
+    // register for the first four, then on the stack above the 32 bytes
+    // the caller leaves.
+    fun winParams() {
+        let regs = winRegs()
+        var j = 0
+        let r = func.ret
+        if r != null and isAggTy(r) {
+            asm.store(RCX, RBP, sretSlot, 8)
+            j = 1
+        }
+        var copies: List<(Int, Int)> = []
+        var k = 0
+        for p in func.params {
+            let t = func.locals[p]
+            let slot = scratch + k * 8
+            let dst = if isAggTy(t) then slot else slots[p]
+            let size = if isAggTy(t) then 8 else bytesOf(t)
+            if j < 4 {
+                if isFloat(t) {
+                    if bytesOf(t) == 8 {
+                        asm.movqFromXmm(RAX, j)
+                    } else {
+                        asm.movdFromXmm(RAX, j)
+                    }
+                    asm.store(RAX, RBP, dst, size)
+                } else {
+                    asm.store(regs[j], RBP, dst, size)
+                }
+            } else {
+                asm.load(RAX, RBP, 48 + (j - 4) * 8, 8)
+                asm.store(RAX, RBP, dst, size)
+            }
+            if isAggTy(t) {
+                copies.add((p, slot))
+            }
+            j += 1
+            k += 1
+        }
+        for (p, slot) in copies {
+            asm.lea(RDI, RBP, slots[p])
+            asm.load(RSI, RBP, slot, 8)
+            memmove(program.sizeOf(func.locals[p]))
         }
     }
 
@@ -878,7 +1027,7 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
             Const.TypeInfo(t)     -> asm.leaSymbol(reg, "dovy\$ti\$$t", 0)
             Const.Global(g)       -> asm.leaSymbol(reg, "dovy\$g\$$g", 0)
             Const.FuncAddr(f)     -> asm.leaSymbol(reg, textOf(program.functions[f].symbol), 0)
-            Const.ForeignAddr(id) -> asm.loadGot(reg, textOf(program.foreigns[id].symbol))
+            Const.ForeignAddr(id) -> if win then asm.leaSymbol(reg, textOf(program.foreigns[id].symbol), 0) else asm.loadGot(reg, textOf(program.foreigns[id].symbol))
         }
     }
 
@@ -916,7 +1065,7 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
         } else if func.abi == Abi.C {
             // Glue the runtime or C calls: a failure cannot go further.
             asm.mov(RDI, RAX)
-            asm.call("dovy_rt_uncaught")
+            callC("dovy_rt_uncaught")
             asm.ud2()
         } else {
             asm.jmp(exit)
@@ -950,7 +1099,7 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
     fun trap(kind: TrapKind, site: Int) {
         asm.movImm(RDI, trapCode(kind))
         siteArgs(site)
-        asm.call("dovy_rt_trap_value")
+        callC("dovy_rt_trap_value")
         raise()
     }
 
@@ -1048,6 +1197,10 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
             asm.store(RAX, RBP, scratch + k * 8, 8)
             k += 1
         }
+        if win {
+            winArgs(first != null, k, types, signs)
+            return 0
+        }
         let regs = argRegs()
         var ints = 0
         var floats = 0
@@ -1080,6 +1233,36 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
             j += 1
         }
         return floats
+    }
+
+    // On Windows, the `k` words gathered in the scratch slots into their
+    // places by position: the first four in general registers, or SSE ones
+    // for floats (copied to the general one too, which a variadic callee
+    // reads), the others on the stack above the callee's 32 bytes.
+    fun winArgs(hasFirst: Bool, k: Int, types: List<MTy>, signs: List<Bool>) {
+        let regs = winRegs()
+        var j = 0
+        while j < k {
+            let ti = if hasFirst then j - 1 else j
+            let t = if ti >= 0 and ti < types.count then types[ti] else MTy.I64
+            let reg = if j < 4 then regs[j] else RAX
+            asm.load(reg, RBP, scratch + j * 8, 8)
+            if not isFloat(t) and ti >= 0 and ti < signs.count and bytesOf(t) < 8 {
+                asm.widen(reg, bytesOf(t) * 8, signs[ti])
+            }
+            if j < 4 {
+                if isFloat(t) {
+                    if bytesOf(t) == 8 {
+                        asm.movqToXmm(j, reg)
+                    } else {
+                        asm.movdToXmm(j, reg)
+                    }
+                }
+            } else {
+                asm.store(RAX, RSP, 32 + (j - 4) * 8, 8)
+            }
+            j += 1
+        }
     }
 
     // A call of a C function: with structs or enums as the System V
@@ -1818,7 +2001,7 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
                 operand(RAX, message)
                 asm.mov(RDI, RAX)
                 siteArgs(site)
-                asm.call("dovy_rt_fail_value")
+                callC("dovy_rt_fail_value")
                 raise()
             }
             Terminator.Trap(kind, site) -> trap(kind, site)
