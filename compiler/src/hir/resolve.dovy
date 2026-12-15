@@ -247,51 +247,29 @@ extend Collector {
         return ERROR
     }
 
-    // `A.B.C` naming a type declared inside a type, or -1.
-    fun nestedTypePath(file: Int, tree: Tree, names: List<Int>, selfAdt: Int): Int {
-        let first = self.lookupScoped(file, tree.textOf(names[0]), selfAdt) ?? return -1
-        if (first.kind != ADT and first.kind != TRAIT) or self.nestedOfItem(first, tree.textOf(names[1])) < 0 {
-            return -1
+    // `A.B.C` naming a type or trait declared inside a type or trait, or
+    // null.
+    fun nestedTypePath(file: Int, tree: Tree, names: List<Int>, selfAdt: Int): Item? {
+        var at = self.lookupScoped(file, tree.textOf(names[0]), selfAdt) ?? return null
+        if (at.kind != ADT and at.kind != TRAIT) or self.nestedOfItem(at, tree.textOf(names[1])) == null {
+            return null
         }
-        var at = -1
-        if first.kind == TRAIT {
-            at = self.nestedPathAtItem(file, tree, first, names[1], selfAdt)
-        } else {
-            at = self.nestedPathAt(file, tree, first.id, names[1], selfAdt)
-        }
-        var i = 2
-        while at >= 0 and i < names.count {
-            at = self.nestedPathAt(file, tree, at, names[i], selfAdt)
-            if at < 0 {
-                return -1
-            }
+        var i = 1
+        while i < names.count {
+            at = self.nestedPathAtItem(file, tree, at, names[i], selfAdt) ?? return null
             i += 1
         }
         return at
     }
 
-    // `Outer.name` at `node`: the type `name` declared in `outer`, or -1,
-    // reporting one private to `outer` named outside it.
-    internal fun nestedPathAt(file: Int, tree: Tree, outer: Int, node: Int, selfAdt: Int): Int {
+    // `Outer.name` at `node`, with `outer` a type or a trait: the type or
+    // trait declared there, or null, reporting one private to `outer`
+    // named outside it.
+    internal fun nestedPathAtItem(file: Int, tree: Tree, outer: Item, node: Int, selfAdt: Int): Item? {
         let name = tree.textOf(node)
-        let inner = nested["$outer.$name"] ?? return -1
-        if not self.nestedVisible(inner, selfAdt, self.testFile(file)) {
-            let o = program.adts[outer].name
-            problem(file, tree, node, "`$o.$name` is private to `$o`", "mark it `pub` to use it outside `$o`")
-        }
-        return inner
-    }
-
-    // `Trait.name` at `node`, or `Outer.name` when `outer` is a type: the
-    // type declared there, or -1, reporting one private to it.
-    internal fun nestedPathAtItem(file: Int, tree: Tree, outer: Item, node: Int, selfAdt: Int): Int {
-        if outer.kind != TRAIT {
-            return self.nestedPathAt(file, tree, outer.id, node, selfAdt)
-        }
-        let name = tree.textOf(node)
-        let inner = traitNested["${outer.id}.$name"] ?? return -1
-        if not self.nestedVisible(inner, selfAdt, self.testFile(file)) {
-            let o = program.traits[outer.id].name
+        let inner = self.nestedOfItem(outer, name) ?? return null
+        if not self.nestedItemVisible(inner, selfAdt, self.testFile(file)) {
+            let o = self.outerName(outer)
             problem(file, tree, node, "`$o.$name` is private to `$o`", "mark it `pub` to use it outside `$o`")
         }
         return inner
@@ -310,11 +288,11 @@ extend Collector {
         while i < names.count {
             let name = tree.textOf(names[i])
             let inner = self.nestedOfItem(at, name)
-            if inner < 0 {
+            if inner == null {
                 problem(file, tree, names[i], "`${self.outerName(at)}` declares no type `$name`")
                 return
             }
-            at = Item(ADT, inner)
+            at = inner
             i += 1
         }
     }
@@ -334,8 +312,8 @@ extend Collector {
         // `Outer.Inner` (4.6).
         if names.count >= 2 and pkgs.alias(file, tree.textOf(names[0])) < 0 {
             let inner = self.nestedTypePath(file, tree, names, selfAdt)
-            if inner >= 0 {
-                return typeOfItem(file, tree, node, tree.textOf(names[names.count - 1]), Item(ADT, inner), given, selfAdt)
+            if inner != null {
+                return typeOfItem(file, tree, node, tree.textOf(names[names.count - 1]), inner, given, selfAdt)
             }
         }
         var qualifier = -1
@@ -378,9 +356,9 @@ extend Collector {
         if simple != null {
             return plain(file, tree, node, given, simple)
         }
-        let inner = self.nestedHere(selfAdt, name)
-        if inner >= 0 {
-            return typeOfItem(file, tree, node, name, Item(ADT, inner), given, selfAdt)
+        let inner = self.nestedItemHere(selfAdt, name)
+        if inner != null {
+            return typeOfItem(file, tree, node, name, inner, given, selfAdt)
         }
         let found = item(file, tree, node, name)
         if found == null {
@@ -585,13 +563,15 @@ extend Collector {
                 }
             }
         }
-        let qualifier = if names.count == 2 then pkgs.alias(file, tree.textOf(names[0])) else -1
-        if names.count != 1 and qualifier < 0 {
+        // `Outer.Trait` (4.6).
+        let nested = if names.count >= 2 and pkgs.alias(file, tree.textOf(names[0])) < 0 then self.nestedTypePath(file, tree, names, selfAdt) else null
+        let qualifier = if nested == null and names.count == 2 then pkgs.alias(file, tree.textOf(names[0])) else -1
+        if names.count != 1 and qualifier < 0 and nested == null {
             problem(file, tree, node, "expected the name of a trait")
             return null
         }
         let name = tree.textOf(names[names.count - 1])
-        let found = if qualifier >= 0 then qualifiedItem(file, tree, names[1], qualifier, name) else item(file, tree, node, name)
+        let found = if nested != null then nested else if qualifier >= 0 then qualifiedItem(file, tree, names[1], qualifier, name) else self.nestedItemHere(selfAdt, name) ?? item(file, tree, node, name)
         if qualifier >= 0 and found == null {
             return null
         }
