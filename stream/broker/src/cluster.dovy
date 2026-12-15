@@ -1,0 +1,520 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Dovy-Stream as a cluster: every partition is a Raft group on Dovy's
+// cluster runtime (`cluster.consensus.RaftService`), and the cluster's
+// metadata (topics and where their partitions live, committed offsets,
+// producer ids, the brokers' addresses) is one more group that every
+// node replicates, in the manner of Kafka's KRaft controller quorum, but
+// inside the same process.
+//
+// What a partition's log holds, applied in order by each of its replicas:
+//
+// - `Append`: record batches as producers sent them, with the leader's
+//   clock. Every replica gives them the same offsets and makes the same
+//   idempotence decisions, since it applies the same entries to the same
+//   state; the leader answers the producer with what its apply decided.
+// - `Trim`: a new start offset (retention, `DeleteRecords`).
+//
+// The partition's Kafka leader is its Raft leader: a produce or fetch sent
+// to another node gets NOT_LEADER_OR_FOLLOWER, and the client asks the
+// metadata again. An entry is applied only once a majority stored it, so
+// everything a fetch can read is committed: the high watermark is the
+// end of what the leader applied.
+//
+// The group coordinator is the leader of the metadata group: memberships
+// live in its memory (members join again after a failover, as they do
+// with Kafka), offsets in the replicated metadata.
+//
+// Not yet: moving replicas when nodes join or are lost, snapshots for
+// replicas that fall behind a compacted log (logs are not compacted yet),
+// reads from followers.
+
+import cluster.{Cluster, Node, Request}
+import cluster.consensus.{RaftService, RaftPeer, RaftConfig, Committed}
+import encoding.binary
+import dovydb.{Database, DbError, Change}
+
+// The metadata's Raft group; partitions take the groups from 100 up.
+internal const META_GROUP: Int = 1
+internal const FIRST_PARTITION_GROUP: Int = 100
+
+internal value CommitEntry(topic: String, partition: Int, offset: Int, metadata: String?)
+
+internal enum MetaCommand {
+    CreateTopic(name: String, partitions: Int, configs: Map<String, String>, replicas: List<List<Int>>)
+    DeleteTopic(name: String)
+    Commit(group: String, offsets: List<CommitEntry>)
+    ProducerId
+    Broker(node: Int, host: String, port: Int)
+}
+
+internal enum PartCommand {
+    Append(batches: List<Bytes>, now: Int)
+    Trim(start: Int)
+}
+
+// A broker's address, as clients reach it.
+internal value BrokerAddress(internal node: Int, internal host: String, internal port: Int)
+
+// What an applied entry answered, kept until the fiber that proposed it
+// takes it.
+internal value Outcome(internal group: Int, internal index: Int)
+
+internal shared class Outcomes() {
+    var done: Map<Outcome, Bytes> = Map()
+    var order = List<Outcome>()
+    var waiting: Map<Outcome, Channel<Bytes>> = Map()
+
+    internal fun put(group: Int, index: Int, result: Bytes) {
+        let k = Outcome(group, index)
+        let w = waiting[k]
+        if w != null {
+            _ = w.trySend(result)
+            waiting.remove(k)
+            return
+        }
+        done[k] = result
+        order.add(k)
+        // Outcomes no one asked for (entries applied on a follower) are
+        // forgotten after a while.
+        if order.count > 20000 {
+            for i in 0..<10000 {
+                done.remove(order[i])
+            }
+            order = order.drop(10000)
+        }
+    }
+
+    // The channel the outcome of `index` arrives on (at once if known).
+    internal fun expect(group: Int, index: Int): Channel<Bytes> {
+        let ch = Channel<Bytes>(capacity = 1)
+        let k = Outcome(group, index)
+        let r = done[k]
+        if r != null {
+            _ = ch.trySend(r)
+            done.remove(k)
+            return ch
+        }
+        waiting[k] = ch
+        return ch
+    }
+
+    internal fun forget(group: Int, index: Int) {
+        waiting.remove(Outcome(group, index))
+    }
+}
+
+// The last entry each group applied, and the brokers known.
+internal shared class ClusterState() {
+    var applied: Map<Int, Int> = Map()
+    var brokers: Map<Int, BrokerAddress> = Map()
+
+    internal fun appliedOf(group: Int): Int = applied[group] ?? 0
+
+    internal fun reached(group: Int, index: Int) {
+        applied[group] = index
+    }
+
+    internal fun setBroker(b: BrokerAddress) {
+        brokers[b.node] = b
+    }
+
+    internal fun brokerList(): List<BrokerAddress> = brokers.values.sortedBy { it.node }
+
+    internal fun broker(node: Int): BrokerAddress? = brokers[node]
+}
+
+internal fun appliedKey(group: Int): Bytes {
+    let b = ByteBuffer()
+    b.addText("a")
+    be8(b, group)
+    return b.toBytes()
+}
+
+internal fun appliedWrite(group: Int, index: Int): Change {
+    let w = Writer()
+    w.int64(index)
+    return Change(appliedKey(group), w.toBytes())
+}
+
+internal fun brokerKey(node: Int): Bytes {
+    let b = ByteBuffer()
+    b.addText("n")
+    be4(b, node)
+    return b.toBytes()
+}
+
+internal fun intBytes(v: Int): Bytes {
+    let w = Writer()
+    w.int64(v)
+    return w.toBytes()
+}
+
+internal fun bytesInt(b: Bytes): Int = if b.count >= 8 { b.readI64(0, true) } else { -1 }
+
+// A counter the metadata keeps, -1 when it has none yet.
+internal fun counterAt(db: Database, name: String): Int {
+    let got = match readKey(db, name.bytes()) {
+        Ok(v) -> v
+        Err(_) -> return -1
+    }
+    let v = got ?? return -1
+    return bytesInt(v)
+}
+
+internal value SubmitRequest(group: Int, data: Bytes)
+
+// The groups a node leads, as it tells the others.
+internal value LeaderNotice(node: Int, groups: List<Int>)
+
+// Who leads the groups this node is not a replica of: what the leaders
+// said, forgotten when no word comes for three seconds.
+internal value Heard(internal node: Int, internal at: Int)
+
+internal shared class LeaderBoard() {
+    var heard: Map<Int, Heard> = Map()
+
+    internal fun note(node: Int, groups: List<Int>, now: Int) {
+        for g in groups {
+            heard[g] = Heard(node, now)
+        }
+    }
+
+    internal fun leaderOf(group: Int, now: Int): Int {
+        let h = heard[group] ?? return 0
+        return if now - h.at > 3000 { 0 } else { h.node }
+    }
+}
+
+// How this node takes part in the cluster: what the Kafka handlers ask
+// when the broker is not alone.
+internal shared class Replication(
+    internal on: Cluster,
+    internal id: Int,
+    internal service: RaftService,
+    internal peers: List<RaftPeer>,
+    internal outcomes: Outcomes,
+    internal state: ClusterState,
+    internal defaultReplicas: Int,
+    internal board: LeaderBoard = LeaderBoard(),
+) {
+    // The group's leader: as Raft knows it on a replica, as the leaders
+    // said elsewhere; 0 when unknown.
+    internal fun leaderOf(group: Int): Int {
+        let l = service.leader(group)
+        if l != 0 {
+            return l
+        }
+        return board.leaderOf(group, monotonicMs())
+    }
+
+    // Tell the other nodes which of `groups` this node leads.
+    internal fun announce(groups: List<Int>, scope: TaskScope) {
+        let mine = groups.filter { leads(it) }
+        let notice = binary.encode(LeaderNotice(id, mine))
+        for p in peers {
+            if p.id != id {
+                let target = p.node
+                let cluster = on
+                scope.spawn {
+                    _ = cluster.call(target, "stream.leaders", notice, 500ms)
+                }
+            }
+        }
+    }
+
+    internal fun serveLeaders(r: Request): Result<Bytes, String> {
+        let n = binary.decode<LeaderNotice>(r.payload).ok() ?? return Err("not a leader notice")
+        board.note(n.node, n.groups, monotonicMs())
+        return Ok(Bytes.empty())
+    }
+
+    internal fun leads(group: Int): Bool = service.leader(group) == id
+
+    internal fun nodeOf(raft: Int): Node? {
+        for p in peers {
+            if p.id == raft {
+                return p.node
+            }
+        }
+        return null
+    }
+
+    internal fun nodeIds(): List<Int> = peers.filter { not it.learner }.map { it.id }
+
+    // Propose `data` to `group` on this node, which leads it, and wait for
+    // what its apply answered.
+    internal fun proposeHere(group: Int, data: Bytes, limit: Duration): Result<Bytes, String> {
+        let p = service.propose(group, data, limit = limit)
+        let e = p.error
+        if e != null {
+            return Err(e)
+        }
+        let ch = outcomes.expect(group, p.index)
+        let got = select {
+            b from ch -> b
+            after limit -> Bytes.empty()
+        }
+        if got.isEmpty {
+            outcomes.forget(group, p.index)
+            return Err("no outcome within $limit")
+        }
+        return Ok(got)
+    }
+
+    // Propose `data` to `group` wherever its leader is.
+    internal fun submit(group: Int, data: Bytes, limit: Duration = 10s): Result<Bytes, String> {
+        let started = __monotonicNanos()
+        var turn = 0
+        while __monotonicNanos() - started < limit.nanos {
+            if leads(group) {
+                return proposeHere(group, data, limit)
+            }
+            var target = leaderOf(group)
+            if target == 0 or target == id {
+                let ids = nodeIds()
+                target = ids[turn % ids.count]
+                turn += 1
+            }
+            if target != id {
+                let node = nodeOf(target)
+                if node != null {
+                    match on.call(node, "stream.submit", binary.encode(SubmitRequest(group, data)), limit) {
+                        Ok(b) -> {
+                            if not b.isEmpty {
+                                return Ok(b)
+                            }
+                        }
+                        Err(_) -> {}
+                    }
+                }
+            }
+            sleep(50ms)
+        }
+        return Err("group $group has no reachable leader")
+    }
+
+    internal fun serveSubmit(r: Request): Result<Bytes, String> {
+        let req = binary.decode<SubmitRequest>(r.payload).ok() ?? return Err("not a submit request")
+        if not leads(req.group) {
+            return Ok(Bytes.empty())
+        }
+        return proposeHere(req.group, req.data, 10s)
+    }
+
+    internal fun meta(cmd: MetaCommand): Result<Bytes, String> = submit(META_GROUP, binary.encode(cmd))
+}
+
+// Start this node's share of a Dovy-Stream cluster on `on`: the
+// metadata group with every peer as a voter, and the groups of the
+// partitions this node keeps.
+internal fun startReplication(b: Broker, scope: TaskScope, on: Cluster, id: Int, peers: List<RaftPeer>, dir: String, config: RaftConfig, defaultReplicas: Int): Result<Replication, StreamError> {
+    let state = ClusterState()
+    for (k, v) in match scanKeys(b.db, "a".bytes(), "b".bytes()) {
+        Ok(kv) -> kv
+        Err(e) -> return Err(StreamError(e.message))
+    } {
+        if k.count == 9 {
+            state.reached(k.readI64(1, true), bytesInt(v))
+        }
+    }
+    for (k, v) in match scanKeys(b.db, "n".bytes(), "o".bytes()) {
+        Ok(kv) -> kv
+        Err(e) -> return Err(StreamError(e.message))
+    } {
+        let text = v.decodeUtf8() ?? continue
+        let parts = text.split(":")
+        if k.count == 5 and parts.count == 2 {
+            state.setBroker(BrokerAddress(k.readU32(1, true), parts[0], parts[1].toInt() ?? 0))
+        }
+    }
+    var groups = [META_GROUP]
+    var layout: Map<Int, List<Int>> = Map()
+    for t in b.topics.list() {
+        for p in t.partitions {
+            if p.replicas.contains(id) {
+                groups.add(p.group)
+                layout[p.group] = p.replicas
+            }
+        }
+    }
+    let feed = Channel<Committed>(capacity = 1024)
+    let service = match RaftService.start(on, id, peers, groups, feed, config, logs = "$dir/raft", layout = layout, entry = "stream.raft") {
+        Ok(s) -> s
+        Err(e) -> return Err(StreamError("the node's Raft logs: ${e.message}"))
+    }
+    let link = Replication(on, id, service, peers, Outcomes(), state, defaultReplicas)
+    on.handle("stream.submit") { r -> link.serveSubmit(r) }
+    on.handle("stream.leaders") { r -> link.serveLeaders(r) }
+    scope.spawn {
+        while true {
+            let c = feed.receive() ?? break
+            if c.snapshot or c.index <= state.appliedOf(c.group) {
+                continue
+            }
+            let result = if c.group == META_GROUP { applyMeta(b, link, c) } else { applyPart(b, link, c) }
+            state.reached(c.group, c.index)
+            link.outcomes.put(c.group, c.index, result)
+        }
+    }
+    return Ok(link)
+}
+
+internal fun code(error: Int): Bytes {
+    let w = Writer()
+    w.int16(error)
+    return w.toBytes()
+}
+
+internal fun codeOf(b: Bytes): Int = if b.count >= 2 { b.readI16(0, true) } else { ERR_UNKNOWN_SERVER_ERROR }
+
+internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
+    let applied = appliedWrite(c.group, c.index)
+    let cmd = binary.decode<MetaCommand>(c.data).ok()
+    if cmd == null {
+        _ = b.db.applyWrites([applied])
+        return code(ERR_INVALID_REQUEST)
+    }
+    match cmd {
+        CreateTopic(name, partitions, configs, replicas) -> {
+            if b.topics.get(name) != null {
+                _ = b.db.applyWrites([applied])
+                return code(ERR_TOPIC_ALREADY_EXISTS)
+            }
+            // Group ids are given here, in log order, so every node gives
+            // the same ones.
+            let next = counterAt(b.db, "mnext-group")
+            let first = if next < FIRST_PARTITION_GROUP { FIRST_PARTITION_GROUP } else { next }
+            var groups = List<Int>()
+            for i in 0..<partitions {
+                groups.add(first + i)
+            }
+            let placement = Placement(groups, replicas)
+            let t = match storeTopic(b.db, name, partitions, configs, placement, [applied, Change("mnext-group".bytes(), intBytes(first + partitions))]) {
+                Ok(t) -> t
+                Err(_) -> return code(ERR_KAFKA_STORAGE_ERROR)
+            }
+            _ = b.topics.put(t)
+            for p in t.partitions {
+                if p.replicas.contains(link.id) {
+                    link.service.open(p.group, p.replicas)
+                }
+            }
+            return code(ERR_NONE)
+        }
+        DeleteTopic(name) -> {
+            let t = b.topics.remove(name)
+            if t == null {
+                _ = b.db.applyWrites([applied])
+                return code(ERR_UNKNOWN_TOPIC_OR_PARTITION)
+            }
+            for p in t.partitions {
+                p.closeAll()
+                if p.replicas.contains(link.id) {
+                    link.service.drop(p.group)
+                }
+            }
+            b.offsets.forgetTopic(name)
+            _ = dropTopic(b.db, name)
+            _ = b.db.applyWrites([applied])
+            return code(ERR_NONE)
+        }
+        Commit(group, offsets) -> {
+            var commits = List<(String, Int, CommittedOffset)>()
+            for o in offsets {
+                commits.add((o.topic, o.partition, CommittedOffset(o.offset, o.metadata)))
+            }
+            if commitOffsets(b.offsets, group, commits, [applied]).ok() == null {
+                return code(ERR_COORDINATOR_NOT_AVAILABLE)
+            }
+            return code(ERR_NONE)
+        }
+        ProducerId -> {
+            let next = counterAt(b.db, "mproducer-ids")
+            let id = if next < 0 { 0 } else { next }
+            _ = b.db.applyWrites([applied, Change("mproducer-ids".bytes(), intBytes(id + 1))])
+            return intBytes(id)
+        }
+        Broker(node, host, port) -> {
+            _ = b.db.applyWrites([applied, Change(brokerKey(node), "$host:$port".bytes())])
+            link.state.setBroker(BrokerAddress(node, host, port))
+            return code(ERR_NONE)
+        }
+    }
+}
+
+// The answer of an append: the error and base offset of each batch.
+internal fun encodeAppended(list: List<Appended>): Bytes {
+    let w = Writer()
+    w.int32(list.count)
+    for a in list {
+        w.int16(a.error)
+        w.int64(a.baseOffset)
+        w.int64(a.logStart)
+    }
+    return w.toBytes()
+}
+
+internal fun decodeAppended(b: Bytes): List<Appended>? {
+    let r = Reader(b)
+    let n = r.arrayCount()
+    var out = List<Appended>()
+    for i in 0..<n {
+        out.add(Appended(r.int16(), r.int64(), r.int64()))
+    }
+    if r.bad {
+        return null
+    }
+    return out
+}
+
+internal fun applyPart(b: Broker, link: Replication, c: Committed): Bytes {
+    let applied = appliedWrite(c.group, c.index)
+    let part = b.topics.ofGroup(c.group)
+    let cmd = binary.decode<PartCommand>(c.data).ok()
+    if part == null or cmd == null {
+        _ = b.db.applyWrites([applied])
+        return encodeAppended([Appended(ERR_UNKNOWN_TOPIC_OR_PARTITION)])
+    }
+    match cmd {
+        Append(batches, now) -> {
+            var parsed = List<(BatchHeader, Bytes)>()
+            for raw in batches {
+                match readHeader(raw, 0, verifyCrc = false) {
+                    Ok(h) -> parsed.add((h, raw))
+                    Err(_) -> {
+                        _ = b.db.applyWrites([applied])
+                        return encodeAppended([Appended(ERR_CORRUPT_MESSAGE)])
+                    }
+                }
+            }
+            return encodeAppended(part.append(parsed, now, b.options.syncWrites, [applied]))
+        }
+        Trim(start) -> {
+            var writes = part.trimTo(start)
+            writes.add(applied)
+            _ = b.db.applyWrites(writes)
+            return encodeAppended([Appended(ERR_NONE, -1, part.logStart)])
+        }
+    }
+}
+
+// Spread `partitions` over `nodes`, `factor` replicas each, starting at a
+// node chosen by the topic's name so topics do not all lead on one node.
+internal fun assignReplicas(name: String, partitions: Int, factor: Int, nodes: List<Int>): List<List<Int>> {
+    let sorted = nodes.sorted()
+    var h = 0
+    for c in name.bytes() {
+        h = (h * 31 + Int(c)) % 1000003
+    }
+    var out = List<List<Int>>()
+    for i in 0..<partitions {
+        var rs = List<Int>()
+        for k in 0..<factor {
+            rs.add(sorted[(h + i + k) % sorted.count])
+        }
+        out.add(rs)
+    }
+    return out
+}

@@ -161,7 +161,7 @@ internal fun nextSequence(s: Int): Int = if s == 2147483647 { 0 } else { s + 1 }
 
 // One partition of a topic: its index in memory, its batches in the
 // database.
-internal shared class Partition(internal db: Database, internal topic: String, internal index: Int) {
+internal shared class Partition(internal db: Database, internal topic: String, internal index: Int, internal group: Int = 0, internal replicas: List<Int> = []) {
     // The offset of the next batch: the log end offset, which is the high
     // watermark while a partition has one replica.
     var next = 0
@@ -200,7 +200,7 @@ internal shared class Partition(internal db: Database, internal topic: String, i
     // held while the write is made, so the batches of a partition are
     // stored, and given their offsets, one request after another.
     @ParksLocked
-    internal fun append(batches: List<(BatchHeader, Bytes)>, now: Int, sync: Bool): List<Appended> {
+    internal fun append(batches: List<(BatchHeader, Bytes)>, now: Int, sync: Bool, extra: List<Change> = []): List<Appended> {
         var out = List<Appended>()
         var writes = List<Change>()
         var offset = next
@@ -265,7 +265,13 @@ internal shared class Partition(internal db: Database, internal topic: String, i
             offset = e.last + 1
         }
         if writes.isEmpty {
+            if not extra.isEmpty {
+                _ = db.applyWrites(extra, sync)
+            }
             return out
+        }
+        for e in extra {
+            writes.add(e)
         }
         for (id, s) in changed {
             writes.add(Change(producerKey(topic, index, id), encodeProducer(s)))
@@ -361,36 +367,43 @@ internal shared class Partition(internal db: Database, internal topic: String, i
         return (at, best)
     }
 
-    // Drop the oldest batches that `keep` says go, and those below
-    // `before`; the keys to delete.
-    internal fun trim(retentionMs: Int, retentionBytes: Int, before: Int, now: Int): List<Change> {
+    // The start offset retention asks for: past the oldest batches that
+    // are older than `retentionMs` (by their newest timestamp), or that
+    // keep the partition above `retentionBytes` (-1: no limit).
+    internal fun retentionTarget(retentionMs: Int, retentionBytes: Int, now: Int): Int {
         var drop = 0
         var left = bytes
         while drop < entries.count {
             let e = entries[drop]
             let old = retentionMs >= 0 and now - e.maxTimestamp > retentionMs
             let big = retentionBytes >= 0 and left > retentionBytes
-            let below = e.last < before
-            if not old and not big and not below {
+            if not old and not big {
                 break
             }
             left -= e.size
             drop += 1
         }
-        var newStart = start
-        if drop > 0 {
-            newStart = if drop < entries.count { entries[drop].base } else { next }
+        if drop == 0 {
+            return start
         }
-        if before > newStart and before <= next {
-            newStart = before
-        }
-        if newStart == start {
+        return if drop < entries.count { entries[drop].base } else { next }
+    }
+
+    // Move the start to `newStart`, dropping every batch that ends before
+    // it; the keys to delete and the new bounds, to write.
+    internal fun trimTo(newStart: Int): List<Change> {
+        if newStart <= start or newStart > next {
             return []
         }
+        var drop = 0
+        var left = bytes
         var writes = List<Change>()
-        for i in 0..<drop {
-            writes.add(Change(batchKey(topic, index, entries[i].base), null))
-            writes.add(Change(indexKey(topic, index, entries[i].base), null))
+        while drop < entries.count and entries[drop].last < newStart {
+            let e = entries[drop]
+            writes.add(Change(batchKey(topic, index, e.base), null))
+            writes.add(Change(indexKey(topic, index, e.base), null))
+            left -= e.size
+            drop += 1
         }
         let w = Writer()
         w.int64(newStart)
@@ -400,6 +413,15 @@ internal shared class Partition(internal db: Database, internal topic: String, i
         bytes = left
         start = newStart
         return writes
+    }
+
+    // Retention, or a start moved to `before`, at once: the writes.
+    internal fun trim(retentionMs: Int, retentionBytes: Int, before: Int, now: Int): List<Change> {
+        var target = retentionTarget(retentionMs, retentionBytes, now)
+        if before > target {
+            target = before
+        }
+        return trimTo(target)
     }
 
     // A fresh start after the topic is deleted: fetches waiting wake up.

@@ -51,7 +51,7 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
 
 - `spec/roadmap.md`, "Implementation status": the source of truth. It has
   one row per step, with a percentage and what is left. Overall on
-  2026-12-15: about 47% (59.0 of 124.4 units). Phase 4 is done (100%); its quiet-machine gate run is in Phase 7's "Performance in depth" row.
+  2026-12-15: about 50% (62.0 of 124.4 units). Phase 4 is done (100%); its quiet-machine gate run is in Phase 7's "Performance in depth" row.
   Since 2026-12-15, Phase 5 "Ecosystem" (named "Proofs of concept"
   until the rename that day) holds every product as a step (5.1 Dovy-DB, 5.2 Dovy-Cache, 5.3 Dovy-Stream,
   5.4 Dovy-AI, 5.5 Dovy-UI); the migration demo is Phase 6, Usable 0.x
@@ -822,6 +822,23 @@ that compares their dumps.
    by retain/release per node), `mir(instance)` (lowering now 11 to 23%
    of a dovyc build; a per-function cache needs the lowering state's ids
    replayed or remapped), the gate machines and per-merge runs.
+
+8. **5.3 Dovy-Stream** (cloud thread, 15 Dec; `stream/`). Done: the
+   broker (`stream/broker`, package `dovystream`) answers 19 Kafka APIs in
+   their non-flexible versions (ApiVersions up to its flexible v3), keeps
+   each record batch as one Dovy-DB key (`"b" topic 0 partition offset`),
+   and runs alone (`StreamServer.start`) or as a cluster
+   (`StreamServer.startCluster`, `cluster.dovy`): each partition a Raft
+   group on its replicas, the metadata a Raft group on every node, the
+   group coordinator on the metadata leader. `stream/server` is the
+   `dovy-stream` command (`--node-id`, `--cluster`, `--seeds`, `--nodes`
+   for a cluster). Tests: `cd stream/broker && dovy test` (librdkafka;
+   needs `librdkafka-dev`), `stream/tests/clients.py` against a running
+   broker (kafka-python, confluent-kafka), Kafka 4.4's tools by hand.
+   Left, in order: replicas moved when nodes join or are lost, then
+   transactions and `read_committed`, compaction, the flexible versions
+   and fetch sessions, tiered storage, simulated fault runs, Kafka clients'
+   own suites, benchmarks against Kafka (in the cloud).
 
 ## Deploying dovy.cc
 
