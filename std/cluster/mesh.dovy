@@ -57,6 +57,20 @@ pub enum Loss {
 /// when `bias` is null.
 pub value Layer(pub weight: Tensor<f32>, pub bias: Tensor<f32>? = null, pub activation: Activation = Activation.Relu)
 
+/// How `Pipeline.train` moves each layer by its gradient. Every stage
+/// keeps the optimizer's state for its own layer and bias on its node, so
+/// it never crosses machines.
+pub value Optimizer(internal kind: Int, internal momentum: f32, internal beta1: f32, internal beta2: f32, internal epsilon: f32) {
+    /// Gradient descent, with momentum when `momentum` > 0: each stage
+    /// keeps a velocity `v = v * momentum + gradient` and moves by
+    /// `rate * v`, as `ml.SGD` does.
+    pub static fun sgd(momentum: f32 = f32(0)): Optimizer = Optimizer(0, momentum, f32(0), f32(0), f32(0))
+
+    /// Adam (Kingma and Ba) with bias correction, as `ml.Adam` does: each
+    /// stage keeps the moments of its own gradients.
+    pub static fun adam(beta1: f32 = f32(0.9), beta2: f32 = f32(0.999), epsilon: f32 = f32(1e-8)): Optimizer = Optimizer(1, f32(0), beta1, beta2, epsilon)
+}
+
 fun activationCode(a: Activation): Int = match a {
     Activation.Relu -> 0
     Activation.Tanh -> 1
@@ -499,6 +513,7 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
 /// pipeline (`mesh.pipeline(weights)`).
 pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, internal inputs: Int, internal acts: List<Int>, internal biased: List<Bool>) {
     var runs = 0
+    var steps = 0
     var held: List<Int> = []
 
     /// The most micro-batches each stage held at once in the last
@@ -563,7 +578,7 @@ pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, i
     /// input back to the device before, and once every micro-batch went
     /// back each device moves its own layer by `rate` times its gradient.
     /// Only activations and their gradients cross machines.
-    pub fun train(x: Tensor<f32>, target: Tensor<f32>, micro: Int = 4, rate: f32 = f32(0.01), loss: Loss = Loss.MeanSquared): Result<f32, MeshError> {
+    pub fun train(x: Tensor<f32>, target: Tensor<f32>, micro: Int = 4, rate: f32 = f32(0.01), loss: Loss = Loss.MeanSquared, optimizer: Optimizer = Optimizer.sgd()): Result<f32, MeshError> {
         if x.rank != 2 or x.shape[1] != inputs or micro < 1 or target.rank != 2 or target.shape[0] != x.shape[0] {
             return Err(MeshError(MeshErrorKind.Shape, "a batch of ${x.shape} with targets ${target.shape} for layers taking $inputs"))
         }
@@ -572,6 +587,7 @@ pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, i
             return Err(MeshError(MeshErrorKind.Shape, "cross-entropy takes the last layer's output as logits: its activation must be Identity"))
         }
         runs += 1
+        steps += 1
         let run = "$key/run$runs"
         let sizes = spans(x.shape[0], micro).filter { it > 0 }
         let n = sizes.count
@@ -596,7 +612,7 @@ pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, i
             let last = i == stages - 1
             let next = if last { at[i] } else { at[i + 1] }
             let prev = if i == 0 { at[0] } else { at[i - 1] }
-            args.add([encodeArg("train"), encodeArg(slot(key, i)), encodeArg(run), encodeArg(i), encodeArg(n), encodeArg(last), encodeArg(next.node), encodeArg(prev.node), encodeArg(scale), encodeArg(rate), encodeArg(acts[i]), encodeArg(biasKey(i)), encodeArg(entropy), encodeArg(stages - i)])
+            args.add([encodeArg("train"), encodeArg(slot(key, i)), encodeArg(run), encodeArg(i), encodeArg(n), encodeArg(last), encodeArg(next.node), encodeArg(prev.node), encodeArg(scale), encodeArg(rate), encodeArg(acts[i]), encodeArg(biasKey(i)), encodeArg(entropy), encodeArg(stages - i), encodeArg(optimizer.kind), encodeArg(optimizer.momentum), encodeArg(optimizer.beta1), encodeArg(optimizer.beta2), encodeArg(optimizer.epsilon), encodeArg(steps)])
         }
         let done = meshAll(mesh, args)
         _ = meshAll(mesh, eachSlot(mesh, run) { s -> [encodeArg("drop"), encodeArg("$run/")] })
@@ -646,9 +662,10 @@ pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, i
         return Ok(out)
     }
 
-    /// Frees the layers.
+    /// Frees the layers, their biases and the optimizer's state.
     pub fun free() {
         _ = meshAll(mesh, eachSlot(mesh, key) { s -> [encodeArg("drop"), encodeArg(s)] })
+        _ = meshAll(mesh, eachSlot(mesh, key) { s -> [encodeArg("drop"), encodeArg("$key/bias")] })
     }
 }
 
@@ -996,6 +1013,8 @@ fun trainStage(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
     let biasKey = decodeArg<String>(args[11])?
     let entropy = decodeArg<Bool>(args[12])?
     let room = decodeArg<Int>(args[13])?
+    let opt = Optimizer(decodeArg<Int>(args[14])?, decodeArg<f32>(args[15])?, decodeArg<f32>(args[16])?, decodeArg<f32>(args[17])?, decodeArg<f32>(args[18])?)
+    let steps = decodeArg<Int>(args[19])?
     let bias = biasOf(me, biasKey)?
     let here = me.node.id
     // The micro-batches gone forward and not yet back, oldest first.
@@ -1090,13 +1109,52 @@ fun trainStage(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
             }
         }
     }
-    keep(me, wKey, pieceOf(w - grad * rate))
+    keep(me, wKey, pieceOf(stepped(me, wKey, w, grad, opt, rate, steps)?))
     let b = bias
     let db = biasGrad
     if b != null and db != null {
-        keep(me, biasKey, pieceOf(b - db * rate))
+        keep(me, biasKey, pieceOf(stepped(me, biasKey, b, db, opt, rate, steps)?))
     }
     return Ok(encodeArg([squared, f64(peak)]))
+}
+
+// `p` moved by its gradient `g` at step `steps` (from 1), the optimizer's
+// state for it kept on this node under `key`/opt/.
+fun stepped(me: Cluster, key: String, p: Tensor<f32>, g: Tensor<f32>, opt: Optimizer, rate: f32, steps: Int): Result<Tensor<f32>, String> {
+    let one = f32(1)
+    if opt.kind == 0 {
+        if opt.momentum == f32(0) {
+            return Ok(p - g * rate)
+        }
+        let v = optimizerState(me, "$key/opt/v", p)? * opt.momentum + g
+        keep(me, "$key/opt/v", pieceOf(v))
+        return Ok(p - v * rate)
+    }
+    let first = optimizerState(me, "$key/opt/m", p)? * opt.beta1 + g * (one - opt.beta1)
+    let second = optimizerState(me, "$key/opt/s", p)? * opt.beta2 + g * g * (one - opt.beta2)
+    keep(me, "$key/opt/m", pieceOf(first))
+    keep(me, "$key/opt/s", pieceOf(second))
+    var p1 = one
+    var p2 = one
+    for _ in 0..<steps {
+        p1 = p1 * opt.beta1
+        p2 = p2 * opt.beta2
+    }
+    let m = first / (one - p1)
+    let v = second / (one - p2)
+    let epsilon = opt.epsilon
+    return Ok(p - m.zip(v, { a, b -> a / (b.sqrt() + epsilon) }) * rate)
+}
+
+// The optimizer's state kept under `key` on this node, zeros like `like`
+// before the first step.
+fun optimizerState(me: Cluster, key: String, like: Tensor<f32>): Result<Tensor<f32>, String> {
+    let got = meshStore.get("${me.node.id}|$key")
+    if got == null {
+        return Ok(like.zerosLike())
+    }
+    let b = got
+    return Ok(unpiece(decodeArg<Piece>(b)?))
 }
 
 // A layer's bias kept on this node, or null for none.
