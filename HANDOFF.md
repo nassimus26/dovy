@@ -270,7 +270,9 @@ that compares their dumps.
    `run/os_run_redirect.dovy`), and `Tail` in test.dovy follows the file,
    so `--format teamcity` fills an IDE's tree live and the tests' standard
    error shows at once, as with `dovy test`. A `Process` handle with pipes
-   is still not in the standard library.
+   is still not in the standard library (claimed 12-15 by the cloud
+   thread "Port MIR and ownership (Fable)": `os.start` giving a `Process`
+   with its input and outputs as streams, `wait`, `kill`).
    The standard streams are files in the standard library: `fs.stdin()`,
    `fs.stdout()`, `fs.stderr()` (spec 17.10, test `run/fs_stdin.dovy`;
    `File.read` and `readBytes` now give what `readLine` read ahead first).
