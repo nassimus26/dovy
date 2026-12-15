@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An empty `[]` or `[:]` in one branch of an `if` takes the type of the
+// other branch (8.1), with no type written.
+
+fun pick(c: Bool, xs: List<Int>): List<Int> {
+    let a = if c then [] else xs
+    return a
+}
+
+fun main() {
+    print(pick(true, [1]))
+    print(pick(false, [1, 2]))
+    let c = false
+    let m = if c { [:] } else { ["a": 1] }
+    print(m)
+    let names = if c then [] else ["ada", "grace"]
+    print(names.count)
+}
