@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calling Rust crates from Dovy</title>
+<meta name="description" content="Rust crates added by name, built by Cargo and bound from rustdoc, with no extern "C" layer. Planned.">
+<meta property="og:title" content="Calling Rust crates from Dovy">
+<meta property="og:description" content="Rust crates added by name, built by Cargo and bound from rustdoc, with no extern "C" layer. Planned.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:url" content="https://dovy.cc/interop/rust.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<link rel="canonical" href="https://dovy.cc/interop/rust.html">
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  // Dark by default; the reader's choice is remembered.
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css?v=20261215ix">
+<link rel="stylesheet" href="../ecosystem.css?v=20261215k">
+<link rel="stylesheet" href="../interop.css?v=20261215d">
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
+</head>
+<body class="ix">
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html" aria-current="page">Interop</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+
+<main id="top">
+  <div class="wrap crumbs"><a href="../interop.html">Interoperability</a> / Rust</div>
+  <section class="ix-sec" id="rust">
+    <div class="wrap">
+      <span class="kicker">Calling Rust</span>
+      <h2>Rust crates, added by name <span class="tag plan">Planned</span></h2>
+      <p class="pitch">The design is in <a href="https://github.com/nassimus26/dovy/blob/main/spec/15-interop.md#154-rust">chapter 15.4 of the specification</a> and the work is scheduled in Phase 7. <code>dovy</code> pins a Rust toolchain, Cargo builds the crates into one static library, and the bridge is generated from rustdoc for exactly the items your program uses. Nobody writes <code>extern "C"</code> or a header.</p>
+      <div class="split">
+        <div class="code-card">
+          <div class="code-head"><span></span><span></span><span></span><em>terminal (planned)</em></div>
+<pre><code class="sh">$ dovy add --rust serde_json
+  rust     1.100.0 (pinned toolchain; none was set)
+  resolve  serde_json 1.0.133, serde 1.0.215, itoa 1.0.14, memchr 2.7.4, ryu 1.0.18
+  use      import rust "serde_json" as json</code></pre>
+        </div>
+        <div class="code-card">
+          <div class="code-head"><span></span><span></span><span></span><em>point.dovy (planned)</em></div>
+<pre><code class="dovy">import rust "serde_json" as json
+
+@Derive(Json)
+value Point(x: f64, y: f64)
+
+fun main(): Result&lt;Unit&gt; {
+    // Dovy types that derive a format are serde types in Rust.
+    let text = json.to_string(Point(1.5, -2.0))?
+    let back = json.from_str&lt;Point&gt;(text)?
+    println(back.x + back.y)
+    return Ok(())
+}</code></pre>
+        </div>
+      </div>
+      <ul class="caps">
+        <li class="plan"><strong>Types as Rust programmers expect</strong><span><code>&amp;str</code> borrowed without a copy, <code>Vec</code> as <code>List</code>, <code>Option</code> as <code>T?</code>, <code>Result</code> as <code>Result</code>, iterators as <code>Seq</code>, <code>async fn</code> parking the fiber.</span></li>
+        <li class="plan"><strong>Safe by default</strong><span>A safe Rust function needs no <code>unsafe</code> in Dovy. A panic fails the calling fiber with Rust's backtrace; <code>!Send</code> types stay on their fiber.</span></li>
+        <li class="plan"><strong>Optimized across the boundary</strong><span>Release builds inline across languages, since Rust and Dovy's release backend share LLVM. Build scripts and macros run sandboxed.</span></li>
+      </ul>
+      <p class="note"><strong>Works today:</strong> a crate that exports an <code>extern "C"</code> API is called with <code>@Foreign</code>, as any C library is, and Rust can call Dovy through the C ABI (see <a href="../interop.html#export">Export</a>).</p>
+    </div>
+  </section>
+
+  <section class="foundation band">
+    <div class="wrap">
+      <h2>Other languages</h2>
+      <p class="poc-chips lang-nav"><a class="poc-chip" href="c.html">C</a><a class="poc-chip" href="python.html">Python</a><a class="poc-chip on" href="rust.html" aria-current="page">Rust</a><a class="poc-chip" href="java.html">Java</a><a class="poc-chip" href="cpp.html">C++</a><a class="poc-chip" href="javascript.html">JavaScript</a></p>
+      <div class="cta">
+        <a class="btn primary" href="../interop.html">All of interoperability</a>
+        <a class="btn" href="../docs/15-interoperability.html">Interoperability guide</a>
+        <a class="btn ghost" href="https://github.com/nassimus26/dovy/blob/main/spec/15-interop.md">Specification, chapter 15</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <img class="foot-icon" src="../img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html">Home</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interoperability</a>
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js?v=20261215poc" defer></script>
+</body>
+</html>

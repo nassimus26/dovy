@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calling Python from Dovy</title>
+<meta name="description" content="Any Python module in one import, typed bindings for NumPy, pandas, Polars, SciPy and more, and a pinned interpreter shipped with your program.">
+<meta property="og:title" content="Calling Python from Dovy">
+<meta property="og:description" content="Any Python module in one import, typed bindings for NumPy, pandas, Polars, SciPy and more, and a pinned interpreter shipped with your program.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:url" content="https://dovy.cc/interop/python.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<link rel="canonical" href="https://dovy.cc/interop/python.html">
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  // Dark by default; the reader's choice is remembered.
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css?v=20261215ix">
+<link rel="stylesheet" href="../ecosystem.css?v=20261215k">
+<link rel="stylesheet" href="../interop.css?v=20261215d">
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
+</head>
+<body class="ix">
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html" aria-current="page">Interop</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+
+<main id="top">
+  <div class="wrap crumbs"><a href="../interop.html">Interoperability</a> / Python</div>
+  <section class="ix-sec" id="python">
+    <div class="wrap">
+      <span class="kicker">Calling Python</span>
+      <h2>The Python ecosystem, with types <span class="tag done">Works</span></h2>
+      <p class="pitch">Any Python module imports in one line. The libraries data work runs on (NumPy, pandas, Polars, matplotlib, SciPy, OpenCV) have typed bindings, so the compiler checks every call and your editor completes them, and arrays are lent to Python without a copy. A release build ships a pinned interpreter and the packages next to the executable, so it runs on a machine with no Python.</p>
+      <div class="split">
+        <div>
+          <div class="code-card">
+            <div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div>
+<pre><code class="sh">[python]
+version = "3.13"     # a pinned interpreter that dovy downloads
+
+[python-dependencies]
+pandas = "&gt;=2.2"</code></pre>
+          </div>
+          <div class="code-card">
+            <div class="code-head"><span></span><span></span><span></span><em>sales.dovy</em></div>
+<pre><code class="dovy">import python.pandas
+
+fun main() {
+    let df = pandas.columns()
+        .add("city", ["Paris", "Lyon", "Paris", "Nice"])
+        .add("temp", [12.0, 9.0, 14.0, 18.0])
+        .add("sold", [3, 5, 2, 7])
+        .frame()
+    // Typed columns and operators, checked by the compiler.
+    let warm = df.filter(df.col("temp").gt(10.0) &amp; df.col("city").ne("Nice"))
+    print(warm.groupBy(["city"]).agg(["temp": "mean", "sold": "sum"]))
+}</code></pre>
+          </div>
+        </div>
+        <div class="code-card">
+          <div class="code-head"><span></span><span></span><span></span><em>stats.dovy</em></div>
+<pre><code class="dovy">import py "math"
+import py "statistics" as stats
+
+// A Python exception is an error that `?` passes on,
+// with Python's type, message and traceback.
+fun root(x: f64): Result&lt;f64&gt; {
+    let r = math.sqrt(x)?
+    return Ok(r as f64)
+}
+
+fun main() {
+    print(root(16.0))                 // Ok(4)
+
+    // Dovy lists go to Python; `as` brings values back.
+    let samples = [2.5, 3.0, 4.5, 4.0, 6.0]
+    print(stats.median(samples) as f64)
+
+    // Big integers come back as BigInt.
+    print(math.factorial(25))
+}</code></pre>
+          <div class="code-out"><span class="prompt">$ dovy run</span>
+Ok(4)
+4
+15511210043330985984000000</div>
+        </div>
+      </div>
+      <ul class="caps">
+        <li class="done"><strong>Any module, one line</strong><span><code>import py "module"</code>: calls, members, operators, keyword arguments, iterators in <code>for</code>, context managers in <code>use</code>.</span></li>
+        <li class="done"><strong>Typed bindings</strong><span>From <code>.pyi</code> stubs, and first-party packages for NumPy, pandas, Polars, matplotlib, SciPy and OpenCV. See <a href="../docs/23-data-science-libraries.html">data science libraries</a>.</span></li>
+        <li class="done"><strong>Zero-copy arrays</strong><span>Lists of numbers and <code>Bytes</code> lent to Python as read-only buffers; NumPy and Polars see Dovy's own memory.</span></li>
+        <li class="done"><strong>Pinned and shipped</strong><span>Packages pinned with their hashes per target, installed in the project's own environment, shipped beside the executable with a relocatable CPython.</span></li>
+        <li class="done"><strong>Fibers and the interpreter lock</strong><span>Fibers take turns on Python without blocking their threads, and call it in parallel on free-threaded builds (3.13t and later).</span></li>
+        <li class="plan"><strong><code>dovy add --python pandas</code></strong><span>One step for the entry, the interpreter, resolution with uv for every target, the lock and the bindings, and <code>import py "pandas"</code> picking the typed binding by itself (Phase 7).</span></li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="foundation band">
+    <div class="wrap">
+      <h2>Other languages</h2>
+      <p class="poc-chips lang-nav"><a class="poc-chip" href="c.html">C</a><a class="poc-chip on" href="python.html" aria-current="page">Python</a><a class="poc-chip" href="rust.html">Rust</a><a class="poc-chip" href="java.html">Java</a><a class="poc-chip" href="cpp.html">C++</a><a class="poc-chip" href="javascript.html">JavaScript</a></p>
+      <div class="cta">
+        <a class="btn primary" href="../interop.html">All of interoperability</a>
+        <a class="btn" href="../docs/15-interoperability.html">Interoperability guide</a>
+        <a class="btn ghost" href="https://github.com/nassimus26/dovy/blob/main/spec/15-interop.md">Specification, chapter 15</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <img class="foot-icon" src="../img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html">Home</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interoperability</a>
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js?v=20261215poc" defer></script>
+</body>
+</html>
