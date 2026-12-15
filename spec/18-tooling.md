@@ -66,7 +66,9 @@ help: handle the missing case
 - The compiler reports as many independent errors as it can in one run.
 - A misspelled name gets a "did you mean" suggestion, from the names in scope and from importable packages, with the import to add.
 - Suggestions are machine-applicable: `dovy fix` and the editor apply them.
-- Output is available as JSON for other tools.
+- Every fix has a class. A `proven` fix keeps what the program does: removing an unused import, renaming an unused binding to `_name`, dropping a `@MustUse` result with `let _ =`. `dovy fix` applies those alone, again until none is left. A `compiles` fix makes the problem go away but changes what the program does or exposes (another name for a misspelled one, arms added to a `match`, `pub`, `weak`, a class made a `value`), so someone has to choose it: `dovy fix` lists them, and `dovy fix --compiles` applies one when it is the only fix of its problem. `--dry-run` changes no file.
+- Output is available as JSON for other tools: `dovy check --json` prints every problem, the checker's and the lints, with its place, message, help and fixes (title, class, edits), and `cause`, the index of the first problem with the same message and help, which the same change fixes (a name missing at each of its uses). Agents repair a program in one round from it: apply the `proven` fixes, choose among the others, once per cause.
+- Status: implemented for the fixes the editor offers (`crates/dovy_cli/src/fix.rs`, test `fix.rs`); `dovy fix` and `--json` are not yet in the compiler written in Dovy.
 
 ## 18.3 Formatter
 
