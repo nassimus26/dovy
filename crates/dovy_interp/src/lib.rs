@@ -2502,13 +2502,25 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
                         std::fs::canonicalize(a).unwrap_or_else(|_| a.into()).hash(&mut h);
                         (0u64, h.finish())
                     };
+                    #[cfg(unix)]
+                    let bits = {
+                        use std::os::unix::fs::PermissionsExt;
+                        m.permissions().mode() & 0o7777
+                    };
+                    #[cfg(not(unix))]
+                    let bits = match (m.is_dir(), m.permissions().readonly()) {
+                        (true, false) => 0o777,
+                        (true, true) => 0o555,
+                        (false, false) => 0o666,
+                        (false, true) => 0o444,
+                    };
                     // The last change, in nanoseconds since 1970.
                     let modified = m
                         .modified()
                         .ok()
                         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                         .map_or(0, |d| d.as_nanos().min(i64::MAX as u128) as i64);
-                    (0, format!("{kind} {dev} {ino} {} {modified}", m.len()).into_bytes())
+                    (0, format!("{kind} {dev} {ino} {} {modified} {bits}", m.len()).into_bytes())
                 }
                 Err(e) => fail(e),
             }
@@ -2643,6 +2655,36 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
                     Err(e) => fail(e),
                 }
             })
+        }
+        // A symbolic link at `a` to the path after the first byte of `b`.
+        32 => {
+            let text = b_text();
+            let Some(target) = text.get(1..).filter(|t| !t.is_empty()) else { return (7 * 10000, Vec::new()) };
+            #[cfg(unix)]
+            let made = std::os::unix::fs::symlink(target, a);
+            #[cfg(windows)]
+            let made = if text.starts_with('d') {
+                std::os::windows::fs::symlink_dir(target, a)
+            } else {
+                std::os::windows::fs::symlink_file(target, a)
+            };
+            done(made)
+        }
+        // The permission bits of `a`.
+        33 => {
+            let Ok(mode) = b_text().trim().parse::<u32>() else { return (7 * 10000, Vec::new()) };
+            #[cfg(unix)]
+            let set = {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(a, std::fs::Permissions::from_mode(mode & 0o7777))
+            };
+            #[cfg(not(unix))]
+            let set = std::fs::metadata(a).and_then(|m| {
+                let mut p = m.permissions();
+                p.set_readonly(mode & 0o200 == 0);
+                std::fs::set_permissions(a, p)
+            });
+            done(set)
         }
         20 => match std::fs::read_link(a) {
             Ok(p) => (0, p.to_string_lossy().into_owned().into_bytes()),

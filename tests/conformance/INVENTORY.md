@@ -49,7 +49,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 4.8 Generated members | run/data.dovy, run/maps.dovy, run/recursive_eq.dovy, errors/data.dovy, errors/derive.dovy |
 | 4.9 Operators on your own types | run/extend_traits.dovy, errors/extend_blocks.dovy |
 | 5.1 The model in one table | none |
-| 5.2 Traits | run/trait_constants.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, errors/collection_traits.dovy, errors/trait_static_functions.dovy |
+| 5.2 Traits | run/trait_constants.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, run/trait_nested_types.dovy, errors/collection_traits.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy, errors/trait_nested_types.dovy |
 | 5.3 Traits with state | none |
 | 5.4 Implementing and overriding | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 Delegation | run/delegation.dovy, errors/delegation.dovy |

@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Static properties of a trait (5.2): required or with a default,
+// read on the implementing type, on a type parameter bound by the trait
+// and on `Self` or by name in the trait's own members.
+
+trait Measure {
+    static get symbol: String
+    static get scale: Float = 1.0
+
+    get amount: Float
+
+    fun label(): String = "${amount * Self.scale} $symbol"
+}
+
+value Meters(amount: Float) : Measure {
+    pub static get symbol: String = "m"
+}
+
+value Feet(amount: Float) : Measure {
+    pub static get symbol: String = "ft"
+    pub override static get scale: Float = 0.3048
+}
+
+fun describe<T: Measure>(x: T): String = "${T.symbol} at ${T.scale}: ${x.label()}"
+
+fun symbols<T: Measure>(): String = T.symbol
+
+fun main() {
+    print(Meters.symbol)
+    print(Feet.scale)
+    print(Meters.scale)
+    print(describe(Meters(2.0)))
+    print(describe(Feet(10.0)))
+    print(symbols<Feet>())
+    print(Feet(1.0).label())
+}
