@@ -490,7 +490,10 @@ that compares their dumps.
    the working directory's project when no path is given and puts a
    project's program in `target/dev` (or `release`) without `-o`, as
    `dovy build`. Still only in `dovy`: `cluster`, `db`, `migrate`,
-   `jupyter`, `dap`. Idea
+   `jupyter`, `dap`, and of `build` the options `--size-report` (with
+   `[profile.release] size-budget`), `--cpu` and `--timings` (CLAIMED
+   15 Dec 21:10Z by the thread on branch `claude/project-thread-sv90ll`),
+   `--cluster-manifest`, `--group` and `-p`. Idea
    beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
