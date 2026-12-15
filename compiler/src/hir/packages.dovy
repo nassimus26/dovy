@@ -86,7 +86,11 @@ internal class Packages {
     // The packages of C bindings, and how each is shown.
     internal var foreignPkgs: List<Int> = []
     // The imports something uses, by their place in `imports`.
-    internal var used: List<Int> = []
+    internal var used: Set<Int> = []
+    // The imports of each file, by index in `imports`, in order: built as
+    // imports are added, so that a lookup reads only its file's.
+    var byFile: Map<Int, List<Int>> = [:]
+    var indexed = 0
     // The files that import a Python module.
     internal var pythonFiles: List<Int> = []
     // The packages whose use of `dyn` was warned about.
@@ -290,23 +294,24 @@ internal class Packages {
         // the compiler wrote for it (chapter 27.8).
         var base = ""
         var suffix = ""
-        for s in ["__vjp", "__grad", "__valueAndGrad", "__jacobian", "__jvp"] {
-            if suffix == "" and name.endsWith(s) {
-                base = name.__slice(0, name.byteCount - s.byteCount)
-                suffix = s
+        if name.contains("__") {
+            for s in ["__vjp", "__grad", "__valueAndGrad", "__jacobian", "__jvp"] {
+                if suffix == "" and name.endsWith(s) {
+                    base = name.__slice(0, name.byteCount - s.byteCount)
+                    suffix = s
+                }
             }
         }
-        var k = 0
-        while k < imports.count {
+        let mine = importsOf(file)
+        for k in mine {
             let i = imports[k]
-            k += 1
-            if i.file != file or i.kind != IMPORT_NAME {
+            if i.kind != IMPORT_NAME {
                 continue
             }
             if i.bind == name {
                 let r = exported(i.pkg, i.name)
                 if r != null {
-                    markUsed(k - 1)
+                    markUsed(k)
                     return r
                 }
             } else if name == "@${i.bind}" {
@@ -319,19 +324,17 @@ internal class Packages {
             } else if suffix != "" and i.bind == base {
                 let r = exported(i.pkg, "${i.name}$suffix")
                 if r != null {
-                    markUsed(k - 1)
+                    markUsed(k)
                     return r
                 }
             }
         }
-        k = 0
-        while k < imports.count {
+        for k in mine {
             let i = imports[k]
-            k += 1
-            if i.file == file and i.kind == IMPORT_STAR {
+            if i.kind == IMPORT_STAR {
                 let r = exported(i.pkg, name)
                 if r != null {
-                    markUsed(k - 1)
+                    markUsed(k)
                     return r
                 }
             }
@@ -341,23 +344,31 @@ internal class Packages {
 
     // The package `file` imports under `name`, or -1.
     internal fun alias(file: Int, name: String): Int {
-        var k = 0
-        while k < imports.count {
+        for k in importsOf(file) {
             let i = imports[k]
-            if i.file == file and i.kind == IMPORT_PACKAGE and i.bind == name {
+            if i.kind == IMPORT_PACKAGE and i.bind == name {
                 markUsed(k)
                 return i.pkg
             }
-            k += 1
         }
         return -1
     }
 
+    // The indices in `imports` of `file`'s imports, in order.
+    fun importsOf(file: Int): List<Int> {
+        while indexed < imports.count {
+            let f = imports[indexed].file
+            var list = byFile.remove(f) ?? []
+            list.add(indexed)
+            byFile[f] = list
+            indexed += 1
+        }
+        return byFile[file] ?? []
+    }
+
     // Records that the import at `k` of `imports` is used.
     internal fun markUsed(k: Int) {
-        if not used.contains(k) {
-            used.add(k)
-        }
+        used.add(k)
     }
 }
 
