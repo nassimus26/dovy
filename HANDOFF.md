@@ -127,6 +127,8 @@ that compares their dumps.
    checking" on 2026-12-15: `x.p ??= v` through a setter, and nested types
    (4.6, `run/nested_types`: `Outer.Inner`, short names inside, private
    unless `pub`; traits nested in a type are not compiled yet).
+   In progress: `static const` and `static lazy let` in types (4.5), same
+   thread, since 2026-12-15 08:10Z.
    Left, in that order: traits with fields (5.3),
    `show()` naming the dynamic class (MIR/runtime), wrapping `mut fun`s (13).
    Each addition: both checkers (Rust `crates/dovy_hir/src/check.rs`, Dovy
