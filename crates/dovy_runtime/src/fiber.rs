@@ -350,6 +350,11 @@ pub struct Fiber {
     shield_from: u64,
     /// A cancellation held back until the `close()` calls end, or 0.
     held_cancel: u64,
+    /// A cancellation that came while `cancel` held a timeout's: the
+    /// `timeout` that fired takes its own failure as handled, and this
+    /// one follows when it disarms, so that its scope closing or an outer
+    /// timeout is never lost. 0 if none.
+    queued_cancel: u64,
     /// Objects this fiber destroys: their last reference went while it
     /// was destroying another, so they wait here instead of recursing
     /// (chapter 10.12). `destroying` says a destruction runs.
@@ -844,6 +849,7 @@ const fn thread_fiber() -> Fiber {
         shield: 0,
         shield_from: 0,
         held_cancel: 0,
+        queued_cancel: 0,
         dying: crate::cycles::Blocks::new(),
         destroying: false,
         cycles: crate::cycles::State::new(),
@@ -2020,6 +2026,22 @@ unsafe fn forget_timer(t: *mut Timer) {
 
 /// Cancel `f` for `reason`: mark it, and wake it if it is parked where
 /// it can leave. `LOCK` held.
+/// Whether cancellation `a` goes further than `b` (0: none): a scope's
+/// or a task's over a timeout's, and an outer timeout (armed earlier, a
+/// smaller number) over an inner one.
+fn outranks(a: u64, b: u64) -> bool {
+    let rank = |r: u64| {
+        if r == 0 {
+            0
+        } else if r >= TASK_FAILED {
+            r
+        } else {
+            (1 << 62) - r.min(1 << 61)
+        }
+    };
+    rank(a) > rank(b)
+}
+
 fn cancel_locked(f: *mut Fiber, reason: u64) {
     // SAFETY: `LOCK` is held; `f` is a live fiber.
     unsafe {
@@ -2031,11 +2053,22 @@ fn cancel_locked(f: *mut Fiber, reason: u64) {
             // parking point after.
             if (*f).held_cancel == 0 {
                 (*f).held_cancel = reason;
+            } else if (*f).held_cancel < TASK_FAILED
+                && outranks(reason, (*f).held_cancel)
+                && outranks(reason, (*f).queued_cancel)
+            {
+                // Held back behind a timeout's reason: it follows when
+                // that timeout ends, as below.
+                (*f).queued_cancel = reason;
             }
             return;
         }
         if (*f).cancel == 0 {
             AtomicU64::from_ptr(&raw mut (*f).cancel).store(reason, Ordering::SeqCst);
+        } else if (*f).cancel < TASK_FAILED && outranks(reason, (*f).cancel) && outranks(reason, (*f).queued_cancel) {
+            // A timeout's reason is forgotten when that timeout ends: a
+            // stronger one coming meanwhile waits for that, not dropped.
+            (*f).queued_cancel = reason;
         }
         // A fiber waiting on a condition says so in `cond`, which it sets
         // under the lock of the object's queues before it looks at
@@ -3029,7 +3062,9 @@ pub extern "C" fn dovy_rt_timeout_disarm(id: i64) {
             crate::raw_free(t.cast());
         }
         if (*me).cancel == id as u64 {
-            (*me).cancel = 0;
+            (*me).cancel = core::mem::replace(&mut (*me).queued_cancel, 0);
+        } else if (*me).queued_cancel == id as u64 {
+            (*me).queued_cancel = 0;
         }
     }
     unlock();
@@ -4594,23 +4629,33 @@ pub unsafe extern "C" fn dovy_rt_once_value(o: *mut Once) -> *mut u8 {
 }
 
 /// At the end of the program: release every `lazy let`'s value, most
-/// recent first, so that the leak check sees only real leaks.
-pub fn release_onces() {
+/// recent first, so that the leak check sees only real leaks; whether
+/// there was any.
+pub fn release_onces() -> bool {
+    let mut any = false;
     loop {
         lock();
         // SAFETY: `LOCK` is held; the cells live for the whole program.
-        let o = unsafe {
+        // The cell is reset before its value goes: what that release
+        // runs (a `close()` of an object it held) may read the `lazy
+        // let` again, or another one released already, and then computes
+        // it afresh, which puts it back on the list, instead of reading
+        // a freed value.
+        let v = unsafe {
             let o = ONCES;
-            if !o.is_null() {
+            if o.is_null() {
+                None
+            } else {
                 ONCES = (*o).next;
+                (*o).state.store(0, Ordering::Release);
+                (*o).next = null_mut();
+                Some(core::mem::replace(&mut (*o).value, null_mut()))
             }
-            o
         };
         unlock();
-        if o.is_null() {
-            return;
-        }
-        // SAFETY: a computed cell owns its value or failure.
-        unsafe { crate::dovy_rt_release((*o).value) };
+        let Some(v) = v else { return any };
+        any = true;
+        // SAFETY: a computed cell owned its value or failure.
+        unsafe { crate::dovy_rt_release(v) };
     }
 }

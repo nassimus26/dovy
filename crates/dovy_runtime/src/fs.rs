@@ -485,21 +485,22 @@ mod imp {
     }
     const EINTR: i32 = 4;
 
-    /// Where `struct stat` keeps the device, the inode, the mode and the
-    /// size, and their widths: (device, device bytes, inode, mode, mode
-    /// bytes, size), or `None` where the layout is not known here.
+    /// Where `struct stat` keeps the device, the inode, the mode, the
+    /// size and the time of the last change, and their widths: (device,
+    /// device bytes, inode, mode, mode bytes, size, modified as seconds
+    /// then nanoseconds), or `None` where the layout is not known here.
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize)> = Some((0, 4, 8, 4, 2, 96));
+    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize, usize)> = Some((0, 4, 8, 4, 2, 96, 48));
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize)> = Some((0, 8, 8, 24, 4, 48));
+    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize, usize)> = Some((0, 8, 8, 24, 4, 48, 88));
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize)> = Some((0, 8, 8, 16, 4, 48));
+    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize, usize)> = Some((0, 8, 8, 16, 4, 48, 88));
     #[cfg(not(any(
         target_os = "macos",
         target_os = "ios",
         all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
     )))]
-    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize)> = None;
+    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize, usize)> = None;
 
     /// A little-endian unsigned number of `n` bytes at `at`.
     fn field(buf: &[u8], at: usize, n: usize) -> u64 {
@@ -804,7 +805,7 @@ mod imp {
                     close(fd);
                 }
                 STAT => {
-                    let Some((dev, dev_n, ino, mode, mode_n, size)) = STAT_LAYOUT else {
+                    let Some((dev, dev_n, ino, mode, mode_n, size, mtime)) = STAT_LAYOUT else {
                         job.status = UNSUPPORTED * 10000;
                         return;
                     };
@@ -825,6 +826,11 @@ mod imp {
                         job.push(b" ");
                         job.push_int(v as i64);
                     }
+                    // The last change, in nanoseconds since 1970.
+                    let secs = field(&buf, mtime, 8) as i64;
+                    let nanos = field(&buf, mtime + 8, 8) as i64;
+                    job.push(b" ");
+                    job.push_int(secs.saturating_mul(1_000_000_000).saturating_add(nanos));
                 }
                 READ_LINK => {
                     let mut buf = [0u8; 4096];
@@ -1133,6 +1139,7 @@ mod imp {
         fn GetLastError() -> u32;
         fn SetLastError(code: u32);
         fn SetFileInformationByHandle(h: Handle, class: u32, info: *const u32, size: u32) -> i32;
+        fn GetFullPathNameW(name: *const u16, len: u32, buf: *mut u16, part: *mut *mut u16) -> u32;
     }
 
     /// `OVERLAPPED` for a transfer at an offset of a file opened for
@@ -1273,6 +1280,72 @@ mod imp {
         let ok = unsafe { SetFileInformationByHandle(h, DISPOSITION_EX, &flags, 4) } != 0;
         // SAFETY: `h` is open.
         unsafe { CloseHandle(h) };
+        ok
+    }
+
+    /// Rename `from` to `to`, replacing `to`, as `rename` does on other
+    /// systems: with POSIX semantics, a file that is open elsewhere can be
+    /// replaced (its open handles go on reading the old file), which a
+    /// plain `MoveFileExW` refuses. Windows 10 1709 and later, on NTFS;
+    /// false where the system refuses, with nothing changed.
+    fn posix_rename(from: &Wide, to: &Wide) -> bool {
+        const DELETE: u32 = 0x0001_0000;
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        // FileRenameInfoEx, with FILE_RENAME_FLAG_REPLACE_IF_EXISTS and
+        // FILE_RENAME_FLAG_POSIX_SEMANTICS.
+        const RENAME_INFO_EX: u32 = 22;
+        let flags: u32 = 1 | 2;
+        // The new name, absolute: a relative one would be taken from the
+        // directory of the file, not the process's.
+        const ROOM: usize = 32768;
+        // FILE_RENAME_INFO: the flags, padding, the root directory handle
+        // (none), the name's length in bytes, then the name, `\\?\`
+        // first so that a long path is taken whole.
+        let size = 20 + (4 + ROOM) * 2;
+        let info = crate::raw_alloc(size).cast::<u8>();
+        if info.is_null() {
+            return false;
+        }
+        // SAFETY: `info` holds `size` bytes, 8-aligned; `to` is
+        // NUL-terminated and the name gets `ROOM` units.
+        let len = unsafe {
+            core::ptr::write_bytes(info, 0, 20);
+            info.cast::<u32>().write(flags);
+            let name = info.add(20).cast::<u16>();
+            for (k, c) in [b'\\', b'\\', b'?', b'\\'].into_iter().enumerate() {
+                name.add(k).write(u16::from(c));
+            }
+            let n = GetFullPathNameW(to.0, ROOM as u32, name.add(4), core::ptr::null_mut()) as usize;
+            if n == 0 || n >= ROOM {
+                0
+            } else if name.add(4).read() == u16::from(b'\\') {
+                // A UNC or device path keeps its own form.
+                core::ptr::copy(name.add(4), name, n);
+                n
+            } else {
+                n + 4
+            }
+        };
+        if len == 0 {
+            // SAFETY: from `raw_alloc` above.
+            unsafe { crate::raw_free(info.cast()) };
+            return false;
+        }
+        // SAFETY: as above.
+        unsafe { info.add(16).cast::<u32>().write((len * 2) as u32) };
+        let size = 20 + (len + 1) * 2;
+        let h =
+            open(from, DELETE | SYNCHRONIZE, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+        let ok = h != INVALID && {
+            // SAFETY: `h` is open; `info` is a FILE_RENAME_INFO of `size`
+            // bytes.
+            let ok = unsafe { SetFileInformationByHandle(h, RENAME_INFO_EX, info.cast(), size as u32) } != 0;
+            // SAFETY: `h` is open.
+            unsafe { CloseHandle(h) };
+            ok
+        };
+        // SAFETY: from `raw_alloc` above.
+        unsafe { crate::raw_free(info.cast()) };
         ok
     }
 
@@ -1445,8 +1518,11 @@ mod imp {
                         job.status = INVALID_DATA * 10000;
                         return;
                     };
-                    // Replacing the target, as `rename` does.
-                    if MoveFileExW(a.0, b.0, MOVEFILE_REPLACE_EXISTING) == 0 {
+                    // Replacing the target, as `rename` does, even while it
+                    // is open; where POSIX semantics are refused (an older
+                    // system, a FAT volume, another volume), a plain move,
+                    // which also gives the error the caller sees.
+                    if !posix_rename(&a, &b) && MoveFileExW(a.0, b.0, MOVEFILE_REPLACE_EXISTING) == 0 {
                         job.status = failed();
                     }
                 }
@@ -1572,6 +1648,11 @@ mod imp {
                         job.push(b" ");
                         job.push_int(v as i64);
                     }
+                    // The last write, in 100 ns ticks since 1601, as
+                    // nanoseconds since 1970.
+                    let ticks = (u64::from(info[6]) << 32 | u64::from(info[5])) as i64;
+                    job.push(b" ");
+                    job.push_int(ticks.saturating_sub(116_444_736_000_000_000).saturating_mul(100));
                 }
                 READ_LINK => {
                     // Where the link leads, as the system resolves it.

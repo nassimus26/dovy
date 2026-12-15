@@ -232,6 +232,12 @@ struct Writer<'a> {
     /// `@MemoryBudget(bytes)`: the bytes the forward pass may keep for
     /// the backward pass in the pullbacks of the calls it makes.
     budget: Option<String>,
+    /// The functions of this package that have `__vjpSized`, which also
+    /// gives the bytes its pullback keeps.
+    sizable: &'a std::collections::HashSet<String>,
+    /// The function's name, and the calls under its budget so far.
+    name: String,
+    sites: usize,
 }
 
 /// What the body of a loop computed, iteration by iteration.
@@ -651,7 +657,8 @@ impl Writer<'_> {
             for d in &decls {
                 let Some((name, rest)) = d.trim_start_matches("var ").split_once(": ") else { continue };
                 let Some((ty, _)) = rest.split_once(" = ") else { continue };
-                let adjoint = (!name.starts_with("__pb") && !name.starts_with("__c")).then_some(false);
+                let adjoint = (!name.starts_with("__pb") && !name.starts_with("__c") && !name.starts_with("__kept"))
+                    .then_some(false);
                 self.record(name, ty.to_string(), adjoint);
             }
             self.forward.splice(marks.1..marks.1, decls);
@@ -942,11 +949,12 @@ impl Writer<'_> {
             "sum" => self.add(&a, format!("{dr}.spread({ta}.shape)")),
             "mean" => self.add(&a, format!("{dr}.spread({ta}.shape, true)")),
             "item" => self.add(&a, format!("{ta}.zerosLike() + {dr}")),
-            "relu" => self.add(&a, format!("{dr} * {ta}.step()")),
+            // Fused: one pass, no tensor in between (27.8).
+            "relu" => self.add(&a, format!("{dr}.reluBackward({ta})")),
             "exp" => self.add(&a, format!("{dr} * {tr}")),
             "log" => self.add(&a, format!("{dr} / {ta}")),
-            "tanh" => self.add(&a, format!("{dr} - {dr} * {tr} * {tr}")),
-            "sqrt" => self.add(&a, format!("{dr} / ({tr} + {tr})")),
+            "tanh" => self.add(&a, format!("{dr}.tanhBackward({tr})")),
+            "sqrt" => self.add(&a, format!("{dr}.sqrtBackward({tr})")),
             _ => self.sub(&a, dr),
         }
         Ok(r)
@@ -1386,29 +1394,73 @@ impl Writer<'_> {
             // `@Checkpoint`: the forward pass keeps the call's result only,
             // and the backward pass runs it again for its pullback, so what
             // it computed inside is not held between the two (27.8).
-            let recompute = sig.checkpoint && self.frame.is_none() && self.depth == 0;
+            // In a loop, the result of each iteration is kept, and the
+            // pullback's loop runs that iteration's call again.
+            // In a branch, the result is kept in a variable declared
+            // before the forward pass, and the branch's pullback runs the
+            // call again.
+            let recompute = sig.checkpoint;
             // Under `@MemoryBudget`: the pullback is kept while the results
             // of the calls kept so far fit the budget, and otherwise the
             // backward pass runs the call again for it (27.8).
-            let budgeted = !recompute && self.frame.is_none() && self.depth == 0 && self.budget.is_some();
+            // In a loop, each iteration's pullback is kept while it fits.
+            // In a branch, likewise, the kept pullback in a list declared
+            // before the forward pass.
+            let budgeted = !recompute && self.budget.is_some();
             let kept = format!("__kept{}", self.next);
-            if recompute {
+            if recompute && self.depth > 0 {
+                let ret = sig.ret.text();
+                self.hoisted.push(format!("var {t}: {ret} = 0.0"));
+                self.forward.push(format!("{t} = {path}({list})"));
+            } else if recompute {
                 self.forward.push(format!("let {t} = {path}({list})"));
+                if self.frame.is_some() {
+                    self.record(&t, sig.ret.text(), Some(sig.ret.tensor));
+                }
             } else if budgeted {
                 let budget = self.budget.clone().unwrap_or_default();
-                if !self.hoisted.iter().any(|l| l == "var __kept = 0") {
-                    self.hoisted.push("var __kept = 0".into());
-                }
                 let grads = grads_type(&sig.params);
                 let ret = sig.ret.text();
-                let size =
-                    if sig.ret.tensor { format!("{t}.count * {}", elem_bytes(&sig.ret.elem)) } else { "8".into() };
                 let fresh = format!("__p{}", self.next);
-                self.forward.push(format!("let ({t}, {fresh}) = {path}__vjp({list})"));
-                self.forward.push(format!("var {kept}: List<({ret}) -> {grads}> = []"));
+                // In a branch, the result goes to a variable of the function.
+                let (value, in_branch) = if self.depth > 0 {
+                    self.hoisted.push(format!("var {t}: {ret} = 0.0"));
+                    self.hoisted.push(format!("var {kept}: List<({ret}) -> {grads}> = []"));
+                    (format!("__r{}", self.next), true)
+                } else {
+                    (t.clone(), false)
+                };
+                let (site, fname) = (self.sites, self.name.clone());
+                self.sites += 1;
+                let start = format!("__s{}", self.next);
+                self.forward.push(format!("let {start} = __monotonicNanos()"));
+                // What the pullback keeps, measured when the function is of
+                // this package, its result's size otherwise.
+                let size = if self.sizable.contains(&path) {
+                    let sz = format!("__sz{}", self.next);
+                    self.forward.push(format!("let ({value}, {fresh}, {sz}) = {path}__vjpSized({list})"));
+                    sz
+                } else {
+                    self.forward.push(format!("let ({value}, {fresh}) = {path}__vjp({list})"));
+                    if sig.ret.tensor { format!("{t}.count * {}", elem_bytes(&sig.ret.elem)) } else { "8".into() }
+                };
+                if in_branch {
+                    self.forward.push(format!("{t} = {value}"));
+                }
+                self.forward
+                    .push(format!("__budgetPlans.record(\"{fname}\", {site}, {size}, __monotonicNanos() - {start})"));
+                if !in_branch {
+                    self.forward.push(format!("var {kept}: List<({ret}) -> {grads}> = []"));
+                }
+                let choice = format!("__c{}", self.next);
+                self.forward.push(format!("let {choice} = __budgetPlans.choice(\"{fname}\", {site})"));
                 self.forward.push(format!(
-                    "if __kept + {size} <= {budget} {{\n        __kept += {size}\n        {kept}.add({fresh})\n    }}"
+                    "if {choice} != 0 and __kept + {size} <= {budget} {{\n        __kept += {size}\n        {kept}.add({fresh})\n    }}"
                 ));
+                if self.frame.is_some() && !in_branch {
+                    self.record(&t, ret.clone(), Some(sig.ret.tensor));
+                    self.record(&kept, format!("List<({ret}) -> {grads}>"), None);
+                }
             } else if self.frame.is_some() && self.depth == 0 {
                 let grads = grads_type(&sig.params);
                 let ret = sig.ret.text();
@@ -1510,6 +1562,7 @@ fn derivatives(
     returns: &HashMap<String, bool>,
     wrts: &[Vec<usize>],
     stepped: &[(String, Vec<usize>)],
+    sizable: &std::collections::HashSet<String>,
 ) -> Result<String, Fail> {
     use SyntaxKind::*;
     let name = name_of(f).unwrap_or_default();
@@ -1565,6 +1618,9 @@ fn derivatives(
         meshes: params.iter().filter(|(_, t)| t.mesh.is_some()).map(|(p, _)| p.clone()).collect(),
         mesh_params: params.iter().filter(|(_, t)| t.elem == "Mesh").map(|(p, _)| p.clone()).collect(),
         budget: memory_budget(f),
+        sizable,
+        name: name.clone(),
+        sites: 0,
     };
     let body = f.children().find(|c| c.kind() == FUN_BODY).ok_or((range, format!("`{name}` has no body")))?;
     let result = match body.children().next() {
@@ -1581,6 +1637,13 @@ fn derivatives(
         Some(e) => w.expr(&e)?,
         None => return Err((range, format!("`{name}` has no body"))),
     };
+    if w.sites > 0 {
+        // What the kept pullbacks hold, counted from the start of each run.
+        w.hoisted.insert(0, "var __kept = 0".into());
+        // The calls to keep in the next runs, from what this one measured.
+        let budget = w.budget.clone().unwrap_or_default();
+        w.forward.push(format!("__budgetPlans.learn(\"{name}\", {}, {budget})", w.sites));
+    }
     if ret.mesh.is_some() || result.mesh.is_some() {
         return Err((
             range,
@@ -1629,6 +1692,9 @@ fn derivatives(
             writeln!(out, "        ({grads})").unwrap();
         }
         writeln!(out, "    }})\n}}").unwrap();
+        if wrt.is_none() && sizable.contains(&name) {
+            w.sized(&mut out, vis, &name, &sig, &ret_ty, &grads_ty, &shapes, &zeros, &steps, result.text(), &diff);
+        }
         if wrt.is_none() {
             gradients(&mut out, vis, &name, &sig, &args, &ret, &tys);
         } else if !ret.tensor {
@@ -1675,6 +1741,81 @@ fn derivatives(
 }
 
 impl Writer<'_> {
+    /// `f__vjpSized`: `f__vjp` that also gives the bytes of the tensors
+    /// its pullback keeps, the pullbacks of the calls it makes counted by
+    /// their own `__vjpSized` where they have one (27.8). What a loop
+    /// keeps is counted by its lists of tensors.
+    #[allow(clippy::too_many_arguments)]
+    fn sized(
+        &self,
+        out: &mut String,
+        vis: &str,
+        name: &str,
+        sig: &str,
+        ret_ty: &str,
+        grads_ty: &str,
+        shapes: &[String],
+        zeros: &[String],
+        steps: &[String],
+        result: &str,
+        diff: &[String],
+    ) {
+        let bytes = elem_bytes(&self.elem);
+        let mut terms: Vec<String> = Vec::new();
+        writeln!(out, "\n{vis} fun {name}__vjpSized({sig}): ({ret_ty}, ({ret_ty}) -> {grads_ty}, Int) {{").unwrap();
+        for l in self.hoisted.iter().chain(&self.forward) {
+            let mut line = l.clone();
+            // `let (__t3, __pb3) = g__vjp(...)` of a sizable `g`.
+            if let Some(rest) = l.strip_prefix("let (__t")
+                && let Some((n, call)) = rest.split_once(", __pb")
+                && let Some((_, call)) = call.split_once(") = ")
+                && let Some((callee, args)) = call.split_once("__vjp(")
+                && self.sizable.contains(callee)
+            {
+                line = format!("let (__t{n}, __pb{n}, __sz{n}) = {callee}__vjpSized({args}");
+                terms.push(format!("__sz{n}"));
+            }
+            writeln!(out, "    {line}").unwrap();
+        }
+        for l in shapes {
+            writeln!(out, "    {l}").unwrap();
+        }
+        let read = |v: &str| steps.iter().any(|l| mentions(l, v));
+        if self.hoisted.iter().any(|l| l == "var __kept = 0") {
+            terms.push("__kept".into());
+        }
+        for (v, tensor) in &self.vars {
+            if *tensor && !self.meshes.contains(v) && read(v) {
+                terms.push(format!("{v}.count * {bytes}"));
+            }
+        }
+        for l in &self.forward {
+            // `var __lt4: List<Tensor<f32>> = []`: a loop's tensors.
+            if let Some(rest) = l.strip_prefix("var ")
+                && let Some((list, ty)) = rest.split_once(": ")
+                && ty == format!("List<Tensor<{}>> = []", self.elem)
+                && read(list)
+            {
+                terms.push(format!("{list}.sumOf {{ it.count }} * {bytes}"));
+            }
+        }
+        let total = if terms.is_empty() { "0".to_string() } else { terms.join(" + ") };
+        writeln!(out, "    let __bytes = {total}").unwrap();
+        writeln!(out, "    return ({result}, {{ __seed: {ret_ty} ->").unwrap();
+        for l in zeros.iter().chain(steps) {
+            writeln!(out, "        {l}").unwrap();
+        }
+        let grads = diff.join(", ");
+        if diff.len() == 1 {
+            writeln!(out, "        {grads}").unwrap();
+        } else {
+            writeln!(out, "        ({grads})").unwrap();
+        }
+        writeln!(out, "    }}, __bytes)\n}}").unwrap();
+    }
+}
+
+impl Writer<'_> {
     /// The pullback giving the gradients of `wanted`: the `let`s of the
     /// shapes it keeps, written at the end of the forward pass, the
     /// adjoints that start at zeros, and its statements in the order they
@@ -1696,6 +1837,7 @@ impl Writer<'_> {
         let mut steps = needed_steps(&adjoints, wanted, steps);
         adjoints.retain(|(v, _)| wanted.contains(v) || steps.iter().any(|l| mentions(l, &Self::adj(v))));
         let started = self.first_writes(&adjoints, &mut steps);
+        self.in_place_sums(&adjoints, &mut steps);
         let shapes = self.shapes_kept(&mut steps, &started);
         let zeros = adjoints.iter().filter(|(v, _)| !started.contains(v)).map(|(v, t)| self.zero(v, *t)).collect();
         (shapes, zeros, steps)
@@ -1815,6 +1957,32 @@ impl Writer<'_> {
             started.insert(v.clone());
         }
         started
+    }
+
+    /// The sums into the adjoints of tensors written in place (27.8): `d
+    /// += amount` becomes `d.accumulate(amount)`, which adds into `d`'s
+    /// own elements when no one else holds them, so the backward pass
+    /// makes no new tensor for each contribution. Inside a loop's
+    /// pullback too, line by line.
+    fn in_place_sums(&self, adjoints: &[(String, bool)], steps: &mut [String]) {
+        let names: Vec<String> =
+            adjoints.iter().filter(|(v, t)| *t && !self.meshes.contains(v)).map(|(v, _)| Self::adj(v)).collect();
+        for step in steps.iter_mut() {
+            let lines: Vec<String> = step
+                .split('\n')
+                .map(|l| {
+                    let body = l.trim_start();
+                    let indent = &l[..l.len() - body.len()];
+                    match body.split_once(" += ") {
+                        Some((d, amount)) if names.iter().any(|n| n == d) && !mentions(amount, d) => {
+                            format!("{indent}{d}.accumulate({amount})")
+                        }
+                        _ => l.to_string(),
+                    }
+                })
+                .collect();
+            *step = lines.join("\n");
+        }
     }
 
     /// The forward values the pullback reads only for their shapes: each
@@ -2119,6 +2287,27 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
             sites
         })
         .collect();
+    // The functions whose pullbacks a budget measures: those a function
+    // under `@MemoryBudget` calls, and those they call, of this package.
+    let callees = |f: &SyntaxNode| -> Vec<String> {
+        f.descendants()
+            .filter(|n| n.kind() == SyntaxKind::CALL_EXPR)
+            .filter_map(|c| c.children().next())
+            .filter(|c| c.kind() == SyntaxKind::PATH_EXPR)
+            .map(|c| c.text().to_string().trim().to_string())
+            .filter(|n| forwardable.contains(n))
+            .collect()
+    };
+    let mut sizable: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut todo: Vec<String> =
+        differentiables.iter().filter(|(_, f)| memory_budget(f).is_some()).flat_map(|(_, f)| callees(f)).collect();
+    while let Some(n) = todo.pop() {
+        if sizable.insert(n.clone())
+            && let Some((_, f)) = differentiables.iter().find(|(_, f)| name_of(f).as_deref() == Some(n.as_str()))
+        {
+            todo.extend(callees(f));
+        }
+    }
     let out = files
         .iter()
         .enumerate()
@@ -2132,6 +2321,7 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
                     &returns,
                     wrts.get(&name_of(&f).unwrap_or_default()).map_or(&[][..], Vec::as_slice),
                     stepped.get(&name_of(&f).unwrap_or_default()).map_or(&[][..], Vec::as_slice),
+                    &sizable,
                 ) {
                     Ok(text) => extra.push_str(&text),
                     Err(e) => errors.push((i, e)),

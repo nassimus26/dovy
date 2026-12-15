@@ -43,14 +43,19 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
 - **At most 6 lanes at once** (the token cost). Each lane is one session on
   its own branch, `claude/<topic>`.
 - **Priority:** Phase 3, the compiler written in Dovy, comes before
-  everything else. Phase 6 (cache and broker) waits for it.
+  everything else. Dovy-Cache and Dovy-Stream
+  (steps of Phase 5, the proofs of concept) wait for it.
 - Cartocrypt is a separate product and not part of this repository.
 
 ## Where progress is recorded
 
 - `spec/roadmap.md`, "Implementation status": the source of truth. It has
   one row per step, with a percentage and what is left. Overall on
-  2026-12-14: about 48% (55.0 of 114.2 units). Phase 3 is at about 86%.
+  2026-12-15: about 47% (57.7 of 123.7 units). Phase 3 is at about 96%.
+  Since 2026-12-15, Phase 5 "Proofs of concept" holds every proof of
+  concept as a step (5.1 Dovy-DB, 5.2 Dovy-Cache, 5.3 Dovy-Stream,
+  5.4 Dovy-AI, 5.5 Dovy-UI); the migration demo is Phase 6, Usable 0.x
+  Phase 7, 1.0 Phase 8.
 - `bench/results/HISTORY.md` and `bench/results/*.json|md` hold benchmark runs; see
   `bench/README.md`.
 - `docs/ai/dovy-essentials.md`: the hand-written guide to the language for
@@ -338,26 +343,46 @@ that compares their dumps.
      before pushing with `rustup toolchain install 1.100.0 --profile
      minimal -c clippy` and `RUSTFLAGS="-D warnings" cargo +1.100.0 clippy
      --workspace --all-targets` (fixed on main 68d5312).
+   Fixed on 15 Dec:
+   - `os.run` no longer ends the program with SIGPIPE on macOS when the
+     child stops reading its input (`F_SETNOSIGPIPE` on the pipe). EPIPE
+     still just ends the input: the child chose not to read it, and
+     `os_run` expects such a run to succeed, so it is not reported.
+   - A cancellation (scope closing, failed task, outer timeout) that came
+     while a timeout's reason was set, or while a `close()` held one back,
+     was dropped; the timeout took the failure as its own and the task
+     never ended, so `TaskScope.close()` hung. It now waits beside the
+     timeout's and follows when that timeout ends (runtime and
+     interpreter). Conformance `run/timeout_cancelled_from_outside`.
+   - The second `cluster_shard_moves` leak (3 blocks, `ContextValues<
+     Deadline>`): at exit the `lazy let`s were released before the garbage
+     cycles were collected, and a `Replicated` in a cycle ran its `close()`
+     then, reading the freed `__deadline` key. Exit now collects cycles
+     first, resets each `lazy let` before releasing it (a read computes it
+     afresh) and repeats until a round releases nothing. Conformance
+     `run/lazy_let_released_in_order`. Found with `DOVY_CHECK_LEAKS=list`,
+     which now prints where each block was made and last retained (return
+     addresses; slide them by the `dovy_rt_alloc is at` line, then `atos`).
+   - `fs.rename` replaces an open file on Windows too (FileRenameInfoEx with
+     POSIX semantics, falling back to MoveFileExW). Conformance
+     `run/fs_rename_open`.
    Left:
-   - A second, older leak in `cluster_shard_moves`, about 1 run in 1,500
-     with `DOVY_THREADS=2`: 3 blocks, the storage of the map of the
-     `__deadline` context key (prelude, `ContextValues<Deadline>`), with 2
-     `timeout` frames still in it. Its owner was freed, so a reference to
-     the map's lists was taken and never let go; nothing else leaks with
-     it. Reproduce: build `cluster_shard_moves` with `--release`, run it
-     thousands of times, 48 at once, with `DOVY_THREADS=2
-     DOVY_CHECK_LEAKS=list`.
+   - `run/fs_rename_open` was checked on macOS and type-checked for
+     Windows, not yet run there: watch it in a windows job on main (or
+     probe it).
    - macos-x64: check the next main run after the Cranelift change. Before
      it, `selfhost_lower` ran over 34 min there (1m46s on macos-arm64), and
      conformance shard 0/6 took 39 min dev, 56 min release, 99 min mixed.
      If still slow, give macos-x64 its own conformance job or skip `mixed`.
    - "transfers under repeated partitions" failed once on windows-x64 (run
      49381345614), then passed 6 times in a row on the runner: a flake.
-   - A POSIX-semantics rename on Windows (`FileRenameInfoEx` with
-     `POSIX_SEMANTICS`, as Rust's std does) would let a log be replaced even
-     while another handle has it open.
-5. **Packaging and releases**: see "Releases and packages". Left: publish
-   v0.1.1 on the Mac, check that every channel serves it, submit winget.
+5. **Packaging and releases**: see "Releases and packages". v0.1.1 is out
+   and every channel serves it. Left: submit winget (owner's account), the
+   optional `PACKAGES_TOKEN` secret, and the Marketplace tokens. VS Code
+   Marketplace: publisher `nmoualek` (extension id `nmoualek.dovy`), trusted
+   publishing from release.yml (OIDC, no secret). Open VSX: secret `OVSX_PAT`
+   (namespace `nmoualek`). JetBrains: `PUBLISH_TOKEN`, or Keychain item `dovy-jetbrains` on the Mac, for
+   `editors/release-intellij.sh`.
 6. **Language survey** (branch `claude/language-survey`; the older
    `claude/project-thread-8lc4ay` is fully merged). The report is
    [docs/research/language-survey.md](docs/research/language-survey.md): Mk,
@@ -448,14 +473,18 @@ that compares their dumps.
 
 ## Releases and packages
 
-State on 2026-12-14 16:40 UTC: **v0.1.0** is the latest release (binaries,
-vsix, IntelliJ zip, no `.deb`/`.rpm`). **v0.1.1** is prepared but not
-published: main has version 0.1.1, the notes are in
-`/mnt/project-files/release-v0.1.1/notes.md` (project files), the IntelliJ zip
-was built on the Mac, and `gh release create` there is waiting for the owner
-to allow it. Until v0.1.1 exists, the apt and dnf repositories serve nothing
-(their Publish job skips: no release carries Linux packages); Homebrew, Scoop
-and the install scripts serve 0.1.0.
+State on 2026-12-15: **v0.1.1** is the latest release (published 14 Dec
+from `ceecd48f`): six binary archives, `.deb` and `.rpm` for x64 and Arm64,
+`dovy.vsix`, `dovy-intellij.zip`, and `SHA256SUMS` over all of them.
+`release.yml` took 16 min. apt, dnf and Scoop serve 0.1.1 (dovy-packages
+Publish, install-tested on Debian 12, Ubuntu 22.04/24.04 and Fedora), and so
+does the Homebrew tap (tested on macOS arm64, macOS x64 and Linux). The hourly
+schedules of both repos did not fire for hours after the release, so both
+were started by hand (`gh workflow run bump.yml|publish.yml -f tag=vX.Y.Z`);
+do that after each release until `PACKAGES_TOKEN` is set. The tap's
+`brew style` runs a different shfmt on macOS and Linux runners, which
+disagree on where a function's brace goes: `scripts/render-formula.sh` has no
+shell function for that reason. Check it with `brew style` before pushing.
 
 ### Every way to install, and where it lives
 
