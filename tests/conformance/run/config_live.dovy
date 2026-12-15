@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Configuration at run time (chapter 24.3): random placeholders, reloading
+// only when a file changed, following the files in a task of a scope, and
+// `--config-explain`.
+
+import config
+import config.{Sources}
+import fs
+
+value Settings(
+    pub id: String = "",
+    pub token: String = "",
+    pub slot: Int = 0,
+    pub port: Int = 0,
+    pub seed: Int = 0,
+    pub size: Int = 1,
+)
+
+fun write(path: String, text: String) {
+    let _ = fs.writeText(path, text)
+}
+
+fun main() {
+    let dir = fs.join("/tmp", "dovy-config-live-${__wallNanos()}")
+    let _ = fs.createDir(dir)
+    write("$dir/app.toml", """
+        id = "\${random.uuid}"
+        token = "\${random.value}"
+        slot = "\${random.int(10)}"
+        port = "\${random.int[8000,8010]}"
+        seed = "\${random.long}"
+        """)
+    let s = Sources(dir = dir, env = [:], args = [])
+    let a = config.load<Settings>(s).ok() ?? return
+    let b = config.load<Settings>(s).ok() ?? return
+    print("${a.id.byteCount} ${a.id != b.id} ${a.token.byteCount} ${a.slot >= 0 and a.slot < 10} ${a.port >= 8000 and a.port < 8010}")
+    write("$dir/bad.toml", "port = \"\${random.int(5,5)}\"\nslot = \"\${random.dice}\"\n")
+    print("${config.load<Settings>(Sources(dir = dir, env = [:], args = [], files = ["$dir/bad.toml"]))}".replace(dir, "<dir>"))
+    // Reloading only when a file changed.
+    write("$dir/app.toml", "size = 1\n")
+    let live = config.watch<Settings>(s).ok() ?? return
+    print(live.reloadIfChanged())
+    write("$dir/app.toml", "size = 22\n")
+    print("${live.reloadIfChanged()} ${live.current.size}")
+    print(live.reloadIfChanged())
+    // A file that changes no setting reads again but changes nothing.
+    write("$dir/app.extra.toml", "size = 3\n")
+    print(live.reloadIfChanged())
+    // Following the files in a task.
+    let followed = config.watch<Settings>(s).ok() ?? return
+    let scope = TaskScope()
+    followed.onChange { old, new -> print("followed: ${old.size} -> ${new.size}") }
+    followed.follow(scope, every = 10ms)
+    sleep(30ms)
+    write("$dir/app.toml", "size = 4444\n")
+    var waited = 0
+    while followed.current.size != 4444 and waited < 1500 {
+        sleep(10ms)
+        waited += 1
+    }
+    scope.close()
+    print(followed.current.size)
+    // `--config-explain` prints every setting and stops.
+    match config.load<Settings>(Sources(dir = "$dir/none", env = [:], args = ["--config-explain"], overrides = ["size": "5"])) {
+        Ok(_) -> print("started")
+        Err(e) -> print(e.message)
+    }
+    for f in ["app.toml", "bad.toml", "app.extra.toml"] {
+        let _ = fs.remove("$dir/$f")
+    }
+    let _ = fs.removeDir(dir)
+}
