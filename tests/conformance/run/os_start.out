@@ -1,0 +1,28 @@
+id: true
+status 3 out [to-out] err [to-err]
+again 3 3 3
+at the end: [] kill after the end: ok
+closed: Closed Closed Closed Closed
+answered: [got the answer] 0
+input closed: Closed
+lines: [a, b, c]
+files: 0 [got from a file] pipes: Closed Closed
+nothing: true
+environment: set
+still runs: null null
+killed: true twice: ok
+closed while it ran: reader ended, Closed
+let go: Closed
+group runs: null
+group killed: reader ended, at once: true
+group deadline: true, at once: true
+missing: NotFound
+unnamed file: InvalidData
+no such input: NotFound
+turn 1: [one]
+turn 2: [two]
+large: 300000 300000
+bytes: [255, 0, 97] text: �
+asked to end: -15
+no reader: BrokenPipe
+done

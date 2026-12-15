@@ -1,0 +1,22 @@
+error: `@Soa` is for value types
+ --> soa.dovy:7:1
+  |
+7 | @Soa
+  | ^^^^
+  |
+help: a class is shared by reference and an enum's variants differ, so neither splits into columns
+error: `@Soa` is for value types
+  --> soa.dovy:10:1
+   |
+10 | @Soa
+   | ^^^^
+   |
+help: a class is shared by reference and an enum's variants differ, so neither splits into columns
+error: `@Soa` needs a type with fields
+  --> soa.dovy:15:1
+   |
+15 | @Soa
+   | ^^^^
+   |
+help: declare the fields in the type's header
+error: could not compile `soa`: 3 errors

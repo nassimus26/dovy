@@ -1,0 +1,70 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Dynamic time warping (chapter 27.5): the distance between two series
+// that may run at different speeds, the smallest sum of `|x - y|` over a
+// path that pairs every point of each with points of the other, in
+// order.
+//
+// The table is filled one anti-diagonal at a time, four cells at once
+// with `Simd<f64, 4>`: a cell needs only the two diagonals before it,
+// and with the second series kept reversed every operand is a
+// contiguous load. Three diagonals are kept, so memory grows with the
+// first series, not with the table.
+
+/// The dynamic time warping distance between `xs` and `ys`, with the
+/// cost `|x - y|` of pairing two points. Infinity when one is empty and
+/// the other is not, 0 when both are.
+pub fun dtw(xs: List<f64>, ys: List<f64>): f64 {
+    let n = xs.count
+    let m = ys.count
+    let inf = 1.0 / 0.0
+    if n == 0 or m == 0 {
+        return if n == m { 0.0 } else { inf }
+    }
+    var reversed = List<f64>()
+    for k in 0..<m {
+        reversed.add(ys[m - 1 - k])
+    }
+    // `d[i][j]`, the distance of the first `i` points of `xs` and the
+    // first `j` of `ys`, one diagonal `i + j` at a time, indexed by `i`.
+    // Row 0 and column 0 are infinite but for `d[0][0] = 0`.
+    var older = List<f64>()
+    var last = List<f64>()
+    var now = List<f64>()
+    for _ in 0..n {
+        older.add(inf)
+        last.add(inf)
+        now.add(inf)
+    }
+    older[0] = 0.0
+    for d in 2..(n + m) {
+        let lo = max(1, d - m)
+        let hi = min(n, d - 1)
+        var i = lo
+        while i + 4 <= hi + 1 {
+            let x: Simd<f64, 4> = Simd.load(xs, i - 1)
+            let y: Simd<f64, 4> = Simd.load(reversed, m - d + i)
+            let diagonal: Simd<f64, 4> = Simd.load(older, i - 1)
+            let up: Simd<f64, 4> = Simd.load(last, i - 1)
+            let left: Simd<f64, 4> = Simd.load(last, i)
+            now.store(i, (x - y).abs() + diagonal.min(up).min(left))
+            i += 4
+        }
+        while i <= hi {
+            let cost = (xs[i - 1] - reversed[m - d + i]).abs()
+            now[i] = cost + min(min(older[i - 1], last[i - 1]), last[i])
+            i += 1
+        }
+        // The edge cells of this diagonal.
+        now[0] = inf
+        if d <= n {
+            now[d] = inf
+        }
+        let swap = older
+        older = last
+        last = now
+        now = swap
+    }
+    return last[n]
+}

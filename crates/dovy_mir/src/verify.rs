@@ -1824,7 +1824,7 @@ impl<'a> Prover<'a> {
                 }
             }
             R::FailureText => string_out(self, st, vals[2]),
-            R::FromC | R::ArgAt | R::Fs => string_out(self, st, vals[0]),
+            R::FromC | R::ArgAt | R::Fs | R::ErrTrace => string_out(self, st, vals[0]),
             R::ReadLine => {
                 let d = dest.expect("`ReadLine` gives whether there was a line");
                 let (r, off) = self.resolve(st, d, pos, born)?;

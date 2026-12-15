@@ -10,6 +10,7 @@ mod cbuild;
 mod changed;
 mod cimport;
 mod clib;
+mod config;
 mod coverage;
 mod dap;
 mod db;
@@ -17,6 +18,7 @@ mod deps;
 mod diag;
 mod doc;
 mod docexamples;
+mod fingerprint;
 mod fmt;
 mod jupyter;
 mod link;
@@ -195,6 +197,11 @@ enum Command {
     Jupyter {
         #[command(subcommand)]
         action: jupyter::JupyterAction,
+    },
+    /// Describe the program's configuration settings (chapter 24.3).
+    Config {
+        #[command(subcommand)]
+        action: config::ConfigAction,
     },
     /// Manage database migrations and see repositories' SQL (chapter 24.6).
     Db {
@@ -491,6 +498,7 @@ fn command(cli: Cli) -> ExitCode {
         Command::Cache { action: CacheAction::Clean } => done(deps::cache_clean()),
         Command::Cluster { action } => cluster(&action),
         Command::Db { action } => done(db::run(&action)),
+        Command::Config { action } => done(config::run(&action)),
         Command::Jupyter { action } => jupyter::run(&action).map_err(Failure::from),
         Command::Migrate { action: Some(action), .. } => done(migrate::run(&action)),
         Command::Migrate { action: None, args } => done(migrate::migrate(&args)),
@@ -968,12 +976,20 @@ fn frontend(path: Option<&Path>, single_out: &Path) -> Result<(project::Unit, do
 
 /// Check `unit`, as the test view when `tests` is given, and lower it to
 /// MIR, printing the diagnostics.
+/// The byte offset of a line and column (both from 1, the column in
+/// characters) of `text`.
+fn offset_of(text: &str, line: usize, col: usize) -> usize {
+    let start: usize = text.split_inclusive('\n').take(line.saturating_sub(1)).map(str::len).sum();
+    let rest = &text[start.min(text.len())..];
+    start + rest.char_indices().nth(col.saturating_sub(1)).map_or(rest.len(), |(i, _)| i)
+}
+
 fn check_and_lower(
     unit: &project::Unit,
     tests: Option<&dovy_hir::testing::TestView>,
 ) -> Result<dovy_mir::Program, Failure> {
     // The prelude comes after the package's files (see `check_package`).
-    let mut sources: Vec<diag::Source<'_>> =
+    let mut sources: Vec<diag::Source> =
         unit.files.iter().map(|f| diag::Source { path: &f.display, text: &f.text }).collect();
     sources.push(diag::Source { path: PRELUDE_NAME, text: dovy_hir::PRELUDE });
     let parses: Vec<_> = unit.files.iter().map(|f| f.parse()).collect();
@@ -996,6 +1012,14 @@ fn check_and_lower(
     if diags.is_empty() {
         MANIFEST.with(|m| *m.borrow_mut() = dovy_hir::manifest::cluster_manifest(&hir));
         for d in hir.warnings.iter().filter(|d| !unit.files.get(d.file).is_some_and(|f| f.generated)) {
+            // An import that only the file's documentation examples use
+            // is used (18.6).
+            let for_examples =
+                unit.files.get(d.file).is_some_and(|f| docexamples::import_for_examples(&f.text, &d.message));
+            if for_examples {
+                continue;
+            }
+            WARNED.with(|w| w.set(true));
             eprint!(
                 "{}",
                 diag::render_warning(&diag::Diagnostic {
@@ -1005,6 +1029,16 @@ fn check_and_lower(
                     help: d.help.as_deref()
                 })
             );
+        }
+        // The configuration files, against the program's configuration
+        // types (24.3).
+        if let Some(root) = &unit.root {
+            let srcs: Vec<config::meta::Source> =
+                parses.iter().map(|p| config::meta::Source { root: p.syntax() }).collect();
+            let meta = config::meta::collect(&hir, &srcs);
+            if config_problems(&config::check_project(&meta, root), root) > 0 {
+                return Err(Failure::Reported);
+            }
         }
         // Lowering asks for the position of every expression: each file's
         // line starts are found once, then searched.
@@ -1019,12 +1053,39 @@ fn check_and_lower(
             .map(|f| dovy_mir::SourceFile { display: f.display.clone(), path: f.path.display().to_string() })
             .chain([dovy_mir::SourceFile { display: PRELUDE_NAME.into(), path: PRELUDE_NAME.into() }])
             .collect();
-        // Native targets are 64-bit; WebAssembly (4-byte pointers) arrives in Phase 9.
+        // Native targets are 64-bit; WebAssembly (4-byte pointers) arrives in Phase 7.
         let program = timings::time("lower", || dovy_mir::lower::lower(&hir, &[unit.name.as_str()], 8, files, &locate));
         if std::env::var_os("DOVY_DUMP_MIR").is_some() {
             eprintln!("{program}");
         }
-        return Ok(program);
+        // `@NoAlloc` and `@NoFail` (chapter 11.6), proved on the lowered
+        // program.
+        let breaches = dovy_mir::effects::check(&program);
+        if breaches.is_empty() {
+            return Ok(program);
+        }
+        for b in &breaches {
+            let f = &program.functions[b.func.0 as usize];
+            let file = (f.loc.file as usize).min(sources.len() - 1);
+            let text = sources[file].text;
+            // The function's name, where its position is.
+            let start = offset_of(text, f.loc.line as usize, f.loc.col as usize);
+            let short = f.name.rsplit('.').next().unwrap_or(&f.name);
+            let end = (start + short.len()).min(text.len());
+            let end = if text.get(start..end) == Some(short) { end } else { start };
+            eprint!(
+                "{}",
+                diag::render(&diag::Diagnostic {
+                    source: &sources[file],
+                    range: dovy_syntax::TextRange::new((start as u32).into(), (end as u32).into()),
+                    message: &b.message,
+                    help: Some(&b.help)
+                })
+            );
+        }
+        let errors = breaches.len();
+        eprintln!("error: could not compile `{}`: {errors} error{}", unit.name, if errors == 1 { "" } else { "s" });
+        return Err(Failure::Reported);
     }
     let errors = diags.len();
     for d in diags.iter().take(SHOWN_ERRORS) {
@@ -1045,6 +1106,28 @@ fn check_and_lower(
     Err(Failure::Reported)
 }
 
+/// Print the problems of configuration files; the number of errors.
+fn config_problems(found: &[(PathBuf, String, Vec<config::Problem>)], root: &Path) -> usize {
+    let mut errors = 0;
+    for (path, text, problems) in found {
+        let shown = path.strip_prefix(root).unwrap_or(path).display().to_string();
+        let source = diag::Source { path: &shown, text };
+        for p in problems {
+            let d = diag::Diagnostic { source: &source, range: p.range, message: &p.message, help: p.help.as_deref() };
+            if p.severity == config::Severity::Error {
+                errors += 1;
+                eprint!("{}", diag::render(&d));
+            } else {
+                eprint!("{}", diag::render_warning(&d));
+            }
+        }
+    }
+    if errors > 0 {
+        eprintln!("error: the configuration files have {errors} error{}", if errors == 1 { "" } else { "s" });
+    }
+    errors
+}
+
 #[derive(clap::Subcommand, Debug)]
 enum ClusterAction {
     /// Print the cluster manifest of a project or file: its remote methods
@@ -1056,6 +1139,9 @@ enum ClusterAction {
 }
 
 thread_local! {
+    /// Whether this build printed a warning: such a build records no
+    /// fingerprint, so that the next one runs and prints it again.
+    static WARNED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The cluster manifest of the last program checked (chapter 29.8).
     static MANIFEST: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
@@ -1113,7 +1199,7 @@ fn watch(path: Option<&Path>) -> Result<ExitCode, Failure> {
             session.library = unit.library || unit.package_only;
             let (_, diags) = session.check(&refs);
             let took = start.elapsed();
-            let mut sources: Vec<diag::Source<'_>> =
+            let mut sources: Vec<diag::Source> =
                 unit.files.iter().map(|f| diag::Source { path: &f.display, text: &f.text }).collect();
             sources.push(diag::Source { path: PRELUDE_NAME, text: dovy_hir::PRELUDE });
             for d in diags.iter().take(SHOWN_ERRORS) {
@@ -1254,10 +1340,12 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
         None => std::env::current_dir().map_err(|e| e.to_string())?,
     };
     dovy_hir::foreign::set_vector_bytes(vector_bytes(targets::current(), args.cpu.as_deref()));
-    let (mut unit, program) = frontend(args.path.as_deref(), &single_out)?;
+    let mut unit =
+        timings::time("load", || project::load(args.path.as_deref(), targets::current(), &single_out, &deps_options()))?;
     // A package without `src/main.dovy` is checked: it has nothing to
     // link (chapter 12.5).
     if unit.package_only {
+        check_and_lower(&unit, None)?;
         if for_run {
             return Err(format!("`{}` is a package without src/main.dovy, which has nothing to run", unit.name).into());
         }
@@ -1267,6 +1355,15 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     if args.release {
         release_paths(&mut unit);
     }
+    // The whole build is skipped when nothing it is made from changed.
+    let planned = args.output.clone().unwrap_or(unit.executable.clone());
+    let stamp = fingerprint::of(args, &unit, &planned);
+    if let Some(stamp) = &stamp
+        && stamp.fresh(&planned)
+    {
+        return Ok(vec![planned]);
+    }
+    let program = check_and_lower(&unit, None)?;
     if args.cpu.as_deref() == Some("native") && targets::cross() {
         return Err("`--cpu native` is this machine's processor; name one for another target".to_string().into());
     }
@@ -1317,6 +1414,11 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     }
     if !for_run {
         record(args, &unit, &program, &exe)?;
+    }
+    if let Some(stamp) = &stamp
+        && !WARNED.with(|w| w.get())
+    {
+        stamp.write(&exe);
     }
     eprint!("{}", timings::report(&unit.name));
     if let Some(path) = &extra.explain {

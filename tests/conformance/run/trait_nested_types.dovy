@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Types declared inside a trait (5.2): named by their short name in the
+// trait's own members and in the types nested in it, `Trait.Inner`
+// elsewhere, in types, constructor calls, variants and patterns.
+
+trait Shape {
+    pub enum Kind { Round, Angular }
+    pub value Box(pub w: f64, pub h: f64) {
+        pub fun grow(by: f64): Box = Box(w + by, h + by)
+    }
+    value Scale(pub factor: f64)
+
+    fun kind(): Kind
+    fun area(): f64
+
+    fun bounds(): Box {
+        let s = Scale(2.0)
+        return if kind() == Kind.Round { Box(area(), s.factor) } else { Box(area(), 1.0) }
+    }
+
+    fun describe(): String = match kind() {
+        Round -> "round"
+        Kind.Angular -> "angular"
+    }
+}
+
+class Circle(r: f64) : Shape {
+    fun kind(): Shape.Kind = Shape.Kind.Round
+    fun area(): f64 = 3.0 * r * r
+}
+
+class Square(side: f64) : Shape {
+    fun kind(): Shape.Kind = Shape.Kind.Angular
+    fun area(): f64 = side * side
+}
+
+fun label(k: Shape.Kind): String = match k {
+    Shape.Kind.Round -> "a round shape"
+    Shape.Kind.Angular -> "an angular shape"
+}
+
+fun main() {
+    let shapes: List<any Shape> = [Circle(1.0), Square(2.0)]
+    for s in shapes {
+        print("${s.describe()} ${label(s.kind())} ${s.bounds()}")
+    }
+    let b: Shape.Box = Shape.Box(1.0, 2.0)
+    print(b.grow(0.5))
+    let k: Shape.Kind = Shape.Kind.Angular
+    print(k == Square(1.0).kind())
+}

@@ -9,7 +9,8 @@
 // What went wrong, whatever the operating system calls it.
 pub enum IoErrorKind {
     NotFound, PermissionDenied, AlreadyExists, NotADirectory, IsADirectory,
-    DirectoryNotEmpty, InvalidData, Unsupported, Other, Closed, Misaligned, LinkLoop
+    DirectoryNotEmpty, InvalidData, Unsupported, Other, Closed, Misaligned, LinkLoop,
+    BrokenPipe
 }
 
 // A failed file operation: its kind, the path, and the system's error
@@ -26,9 +27,10 @@ pub value IoError(pub kind: IoErrorKind, pub path: String, pub code: Int = 0) : 
             IoErrorKind.InvalidData       -> "not valid UTF-8 text"
             IoErrorKind.Unsupported       -> "not supported on this system"
             IoErrorKind.Other             -> "error $code"
-            IoErrorKind.Closed            -> "file already closed"
+            IoErrorKind.Closed            -> "already closed"
             IoErrorKind.Misaligned        -> "direct I/O needs offsets and counts in multiples of $DIRECT_ALIGNMENT bytes"
             IoErrorKind.LinkLoop          -> "a link leads back to a directory being walked"
+            IoErrorKind.BrokenPipe        -> "the other end of the pipe is closed"
         }
         return "$path: $what"
     }
@@ -63,6 +65,9 @@ const BINARY: Int = 1000
 const DIRECT: Int = 2000
 const ALLOCATE: Int = 22
 const STAT: Int = 23
+const READ_LINK: Int = 20
+const SYMLINK: Int = 32
+const SET_MODE: Int = 33
 
 // What offsets and counts of direct I/O are multiples of.
 pub const DIRECT_ALIGNMENT: Int = 4096
@@ -435,6 +440,50 @@ pub fun info(path: String): Result<FileInfo, IoError> {
     return Ok(FileInfo(false, text.__slice(1, text.byteCount).toInt() ?? 0))
 }
 
+/// A symbolic link at `path` that leads to `target`, which is kept as
+/// written: a relative `target` is read from the link's directory. Fails
+/// when something is already at `path`. Windows makes links only for
+/// administrators and in developer mode: elsewhere this is
+/// `PermissionDenied` there.
+pub fun symlink(target: String, path: String): Result<Unit, IoError> {
+    // Windows makes links to directories and links to files differently.
+    var slash = -1
+    var i = 0
+    while i < path.byteCount {
+        if path.__byte(i) == 47 or path.__byte(i) == 92 {
+            slash = i
+        }
+        i += 1
+    }
+    let absolute = target.startsWith("/") or target.startsWith("\\") or (target.byteCount > 1 and target.__byte(1) == 58)
+    let from = if absolute or slash < 0 { target } else { join(path.__slice(0, slash + 1), target) }
+    return done(SYMLINK, path, "${if isDirectory(from) { "d" } else { "f" }}$target")
+}
+
+/// Where the symbolic link at `path` leads, as it was written.
+pub fun readLink(path: String): Result<String, IoError> = answer(READ_LINK, path, "", path)
+
+/// Whether `path` is a symbolic link, wherever it leads.
+pub fun isLink(path: String): Bool = match statOf(path, false) {
+    Ok(s)  -> s.0 == EntryKind.Link
+    Err(_) -> false
+}
+
+/// The permission bits of what `path` names, as Unix writes them
+/// (`0o755`: the owner reads, writes and runs it, the others read and
+/// run it). Windows keeps one of them, whether the file may be written:
+/// it gives `0o666` or `0o444` for a file, `0o777` or `0o555` for a
+/// directory.
+pub fun mode(path: String): Result<Int, IoError> {
+    let text = answer(STAT, path, "", path)?
+    let parts = text.split(" ")
+    return Ok(if parts.count > 5 { parts[5].toInt() ?? 0 } else { 0 })
+}
+
+/// Set the permission bits of what `path` names. On Windows only the
+/// owner's write bit (`0o200`) counts: without it the file is read-only.
+pub fun setMode(path: String, mode: Int): Result<Unit, IoError> = done(SET_MODE, path, "$mode")
+
 // Whether the path names a directory.
 pub fun isDirectory(path: String): Bool = info(path).ok()?.isDirectory ?? false
 
@@ -442,6 +491,18 @@ pub fun isDirectory(path: String): Bool = info(path).ok()?.isDirectory ?? false
 pub fun size(path: String): Result<Int, IoError> {
     let i = info(path)?
     return Ok(i.size)
+}
+
+// When the file (or what a link leads to) was last changed, in
+// nanoseconds since 1970-01-01T00:00:00Z: a file whose time and size are
+// those seen before can be taken as unchanged without reading it.
+pub fun modified(path: String): Result<Int, IoError> {
+    let text = answer(STAT, path, "", path)?
+    let parts = text.split(" ")
+    if parts.count < 5 {
+        return Err(IoError(IoErrorKind.Other, path))
+    }
+    return Ok(parts[4].toInt() ?? 0)
 }
 
 // Delete a file.

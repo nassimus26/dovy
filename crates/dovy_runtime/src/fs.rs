@@ -71,6 +71,12 @@ const TARGET: i64 = 29;
 const CPU_COUNT: i64 = 30;
 /// The process's working directory (`os.currentDir()`).
 const CURRENT_DIR: i64 = 31;
+/// A symbolic link at `a` to the path in `b` after its first byte, which is
+/// `d` when the link leads to a directory (Windows needs to be told).
+const SYMLINK: i64 = 32;
+/// The permission bits of `a` set to the number in `b`. Windows has only
+/// the owner's write bit: without it the file is read-only.
+const SET_MODE: i64 = 33;
 
 /// Flags added to an operation, in thousands: bytes rather than text, and
 /// direct I/O, whose transfers go through a buffer aligned to
@@ -419,6 +425,8 @@ mod imp {
         fn mkdir(path: *const c_char, mode: u32) -> c_int;
         fn rmdir(path: *const c_char) -> c_int;
         fn readlink(path: *const c_char, buf: *mut c_char, size: usize) -> isize;
+        fn symlink(target: *const c_char, path: *const c_char) -> c_int;
+        fn chmod(path: *const c_char, mode: u32) -> c_int;
         fn getcwd(buf: *mut c_char, size: usize) -> *mut c_char;
         fn getenv(name: *const c_char) -> *const c_char;
         fn isatty(fd: c_int) -> c_int;
@@ -485,21 +493,22 @@ mod imp {
     }
     const EINTR: i32 = 4;
 
-    /// Where `struct stat` keeps the device, the inode, the mode and the
-    /// size, and their widths: (device, device bytes, inode, mode, mode
-    /// bytes, size), or `None` where the layout is not known here.
+    /// Where `struct stat` keeps the device, the inode, the mode, the
+    /// size and the time of the last change, and their widths: (device,
+    /// device bytes, inode, mode, mode bytes, size, modified as seconds
+    /// then nanoseconds), or `None` where the layout is not known here.
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize)> = Some((0, 4, 8, 4, 2, 96));
+    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize, usize)> = Some((0, 4, 8, 4, 2, 96, 48));
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize)> = Some((0, 8, 8, 24, 4, 48));
+    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize, usize)> = Some((0, 8, 8, 24, 4, 48, 88));
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize)> = Some((0, 8, 8, 16, 4, 48));
+    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize, usize)> = Some((0, 8, 8, 16, 4, 48, 88));
     #[cfg(not(any(
         target_os = "macos",
         target_os = "ios",
         all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
     )))]
-    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize)> = None;
+    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize, usize)> = None;
 
     /// A little-endian unsigned number of `n` bytes at `at`.
     fn field(buf: &[u8], at: usize, n: usize) -> u64 {
@@ -720,6 +729,17 @@ mod imp {
                         job.status = failed();
                     }
                 }
+                SYMLINK => {
+                    if job.b_len == 0 || symlink(b.add(1), a) != 0 {
+                        job.status = if job.b_len == 0 { INVALID_DATA * 10000 } else { failed() };
+                    }
+                }
+                SET_MODE => {
+                    let [mode] = numbers::<1>(job.b);
+                    if mode < 0 || chmod(a, (mode & 0o7777) as u32) != 0 {
+                        job.status = if mode < 0 { INVALID_DATA * 10000 } else { failed() };
+                    }
+                }
                 LIST => {
                     let dir = opendir(a);
                     if dir.is_null() {
@@ -804,7 +824,7 @@ mod imp {
                     close(fd);
                 }
                 STAT => {
-                    let Some((dev, dev_n, ino, mode, mode_n, size)) = STAT_LAYOUT else {
+                    let Some((dev, dev_n, ino, mode, mode_n, size, mtime)) = STAT_LAYOUT else {
                         job.status = UNSUPPORTED * 10000;
                         return;
                     };
@@ -825,6 +845,14 @@ mod imp {
                         job.push(b" ");
                         job.push_int(v as i64);
                     }
+                    // The last change, in nanoseconds since 1970.
+                    let secs = field(&buf, mtime, 8) as i64;
+                    let nanos = field(&buf, mtime + 8, 8) as i64;
+                    job.push(b" ");
+                    job.push_int(secs.saturating_mul(1_000_000_000).saturating_add(nanos));
+                    // The permission bits.
+                    job.push(b" ");
+                    job.push_int((field(&buf, mode, mode_n) & 0o7777) as i64);
                 }
                 READ_LINK => {
                     let mut buf = [0u8; 4096];
@@ -1070,6 +1098,11 @@ mod imp {
     const CREATE_ALWAYS: u32 = 2;
     const OPEN_EXISTING: u32 = 3;
     const OPEN_ALWAYS: u32 = 4;
+    const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
+    const FSCTL_GET_REPARSE_POINT: u32 = 0x000900A8;
+    const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
+    const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+    const SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE: u32 = 0x2;
     const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
@@ -1119,11 +1152,23 @@ mod imp {
         fn CreateDirectoryW(name: *const u16, security: *mut c_void) -> i32;
         fn RemoveDirectoryW(name: *const u16) -> i32;
         fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+        fn CreateSymbolicLinkW(link: *const u16, target: *const u16, flags: u32) -> u8;
+        fn SetFileAttributesW(name: *const u16, attributes: u32) -> i32;
         fn FindFirstFileW(pattern: *const u16, data: *mut u8) -> Handle;
         fn FindNextFileW(find: Handle, data: *mut u8) -> i32;
         fn FindClose(find: Handle) -> i32;
         fn GetFileInformationByHandle(h: Handle, info: *mut u32) -> i32;
         fn GetFinalPathNameByHandleW(h: Handle, buf: *mut u16, len: u32, flags: u32) -> u32;
+        fn DeviceIoControl(
+            h: Handle,
+            code: u32,
+            input: *mut c_void,
+            input_len: u32,
+            output: *mut c_void,
+            output_len: u32,
+            returned: *mut u32,
+            overlapped: *mut c_void,
+        ) -> i32;
         fn GetEnvironmentVariableW(name: *const u16, buf: *mut u16, len: u32) -> u32;
         fn GetModuleFileNameW(module: Handle, buf: *mut u16, len: u32) -> u32;
         fn GetCurrentDirectoryW(len: u32, buf: *mut u16) -> u32;
@@ -1133,6 +1178,7 @@ mod imp {
         fn GetLastError() -> u32;
         fn SetLastError(code: u32);
         fn SetFileInformationByHandle(h: Handle, class: u32, info: *const u32, size: u32) -> i32;
+        fn GetFullPathNameW(name: *const u16, len: u32, buf: *mut u16, part: *mut *mut u16) -> u32;
     }
 
     /// `OVERLAPPED` for a transfer at an offset of a file opened for
@@ -1227,7 +1273,8 @@ mod imp {
         let kind = match e {
             ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_INVALID_DRIVE | ERROR_INVALID_NAME => NOT_FOUND,
             ERROR_ACCESS_DENIED if path.is_some_and(is_dir) => IS_A_DIRECTORY,
-            ERROR_ACCESS_DENIED | 32 | 33 => PERMISSION_DENIED,
+            // 1314: a privilege is not held, as for a symbolic link.
+            ERROR_ACCESS_DENIED | 32 | 33 | 1314 => PERMISSION_DENIED,
             ERROR_FILE_EXISTS | ERROR_ALREADY_EXISTS => ALREADY_EXISTS,
             ERROR_DIRECTORY => NOT_A_DIRECTORY,
             ERROR_DIR_NOT_EMPTY => DIRECTORY_NOT_EMPTY,
@@ -1273,6 +1320,72 @@ mod imp {
         let ok = unsafe { SetFileInformationByHandle(h, DISPOSITION_EX, &flags, 4) } != 0;
         // SAFETY: `h` is open.
         unsafe { CloseHandle(h) };
+        ok
+    }
+
+    /// Rename `from` to `to`, replacing `to`, as `rename` does on other
+    /// systems: with POSIX semantics, a file that is open elsewhere can be
+    /// replaced (its open handles go on reading the old file), which a
+    /// plain `MoveFileExW` refuses. Windows 10 1709 and later, on NTFS;
+    /// false where the system refuses, with nothing changed.
+    fn posix_rename(from: &Wide, to: &Wide) -> bool {
+        const DELETE: u32 = 0x0001_0000;
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        // FileRenameInfoEx, with FILE_RENAME_FLAG_REPLACE_IF_EXISTS and
+        // FILE_RENAME_FLAG_POSIX_SEMANTICS.
+        const RENAME_INFO_EX: u32 = 22;
+        let flags: u32 = 1 | 2;
+        // The new name, absolute: a relative one would be taken from the
+        // directory of the file, not the process's.
+        const ROOM: usize = 32768;
+        // FILE_RENAME_INFO: the flags, padding, the root directory handle
+        // (none), the name's length in bytes, then the name, `\\?\`
+        // first so that a long path is taken whole.
+        let size = 20 + (4 + ROOM) * 2;
+        let info = crate::raw_alloc(size).cast::<u8>();
+        if info.is_null() {
+            return false;
+        }
+        // SAFETY: `info` holds `size` bytes, 8-aligned; `to` is
+        // NUL-terminated and the name gets `ROOM` units.
+        let len = unsafe {
+            core::ptr::write_bytes(info, 0, 20);
+            info.cast::<u32>().write(flags);
+            let name = info.add(20).cast::<u16>();
+            for (k, c) in [b'\\', b'\\', b'?', b'\\'].into_iter().enumerate() {
+                name.add(k).write(u16::from(c));
+            }
+            let n = GetFullPathNameW(to.0, ROOM as u32, name.add(4), core::ptr::null_mut()) as usize;
+            if n == 0 || n >= ROOM {
+                0
+            } else if name.add(4).read() == u16::from(b'\\') {
+                // A UNC or device path keeps its own form.
+                core::ptr::copy(name.add(4), name, n);
+                n
+            } else {
+                n + 4
+            }
+        };
+        if len == 0 {
+            // SAFETY: from `raw_alloc` above.
+            unsafe { crate::raw_free(info.cast()) };
+            return false;
+        }
+        // SAFETY: as above.
+        unsafe { info.add(16).cast::<u32>().write((len * 2) as u32) };
+        let size = 20 + (len + 1) * 2;
+        let h =
+            open(from, DELETE | SYNCHRONIZE, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+        let ok = h != INVALID && {
+            // SAFETY: `h` is open; `info` is a FILE_RENAME_INFO of `size`
+            // bytes.
+            let ok = unsafe { SetFileInformationByHandle(h, RENAME_INFO_EX, info.cast(), size as u32) } != 0;
+            // SAFETY: `h` is open.
+            unsafe { CloseHandle(h) };
+            ok
+        };
+        // SAFETY: from `raw_alloc` above.
+        unsafe { crate::raw_free(info.cast()) };
         ok
     }
 
@@ -1445,8 +1558,40 @@ mod imp {
                         job.status = INVALID_DATA * 10000;
                         return;
                     };
-                    // Replacing the target, as `rename` does.
-                    if MoveFileExW(a.0, b.0, MOVEFILE_REPLACE_EXISTING) == 0 {
+                    // Replacing the target, as `rename` does, even while it
+                    // is open; where POSIX semantics are refused (an older
+                    // system, a FAT volume, another volume), a plain move,
+                    // which also gives the error the caller sees.
+                    if !posix_rename(&a, &b) && MoveFileExW(a.0, b.0, MOVEFILE_REPLACE_EXISTING) == 0 {
+                        job.status = failed();
+                    }
+                }
+                SYMLINK => {
+                    if job.b_len == 0 {
+                        job.status = INVALID_DATA * 10000;
+                        return;
+                    }
+                    let Some(target) = Wide::new(job.b.add(1)) else {
+                        job.status = INVALID_DATA * 10000;
+                        return;
+                    };
+                    // Without administrator rights, where developer mode
+                    // allows it.
+                    let dir = u32::from(job.b.read() == b'd');
+                    if CreateSymbolicLinkW(a.0, target.0, dir | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE) == 0 {
+                        job.status = failed();
+                    }
+                }
+                SET_MODE => {
+                    let [mode] = numbers::<1>(job.b);
+                    let old = attributes(&a);
+                    if mode < 0 || old == INVALID_ATTRIBUTES {
+                        job.status = if mode < 0 { INVALID_DATA * 10000 } else { failed() };
+                        return;
+                    }
+                    let new =
+                        if mode & 0o200 == 0 { old | FILE_ATTRIBUTE_READONLY } else { old & !FILE_ATTRIBUTE_READONLY };
+                    if new != old && SetFileAttributesW(a.0, new) == 0 {
                         job.status = failed();
                     }
                 }
@@ -1568,10 +1713,25 @@ mod imp {
                     job.push(kind);
                     let index = (u64::from(info[11]) << 32 | u64::from(info[12])) & (i64::MAX as u64);
                     let size = (u64::from(info[8]) << 32 | u64::from(info[9])) & (i64::MAX as u64);
+                    // Windows keeps one permission: whether it may be written.
+                    let bits: u64 = match (attrs & FILE_ATTRIBUTE_DIRECTORY != 0, attrs & FILE_ATTRIBUTE_READONLY != 0)
+                    {
+                        (true, false) => 0o777,
+                        (true, true) => 0o555,
+                        (false, false) => 0o666,
+                        (false, true) => 0o444,
+                    };
                     for v in [u64::from(info[7]), index, size] {
                         job.push(b" ");
                         job.push_int(v as i64);
                     }
+                    // The last write, in 100 ns ticks since 1601, as
+                    // nanoseconds since 1970.
+                    let ticks = (u64::from(info[6]) << 32 | u64::from(info[5])) as i64;
+                    job.push(b" ");
+                    job.push_int(ticks.saturating_sub(116_444_736_000_000_000).saturating_mul(100));
+                    job.push(b" ");
+                    job.push_int(bits as i64);
                 }
                 READ_LINK => {
                     // Where the link leads, as the system resolves it.
@@ -1588,10 +1748,42 @@ mod imp {
                     let mut info = [0u32; 13];
                     let is_link = GetFileInformationByHandle(h, info.as_mut_ptr()) != 0
                         && info[0] & FILE_ATTRIBUTE_REPARSE_POINT != 0;
-                    CloseHandle(h);
                     if !is_link {
+                        CloseHandle(h);
                         job.status = OTHER * 10000 + i64::from(ERROR_NOT_A_REPARSE_POINT % 10000);
                         return;
+                    }
+                    // The target as the link holds it, which a link that
+                    // leads nowhere has too: the name to show of a
+                    // symbolic link or a junction.
+                    let mut data = [0u16; 8192 + 16];
+                    let mut got = 0u32;
+                    let read = DeviceIoControl(
+                        h,
+                        FSCTL_GET_REPARSE_POINT,
+                        core::ptr::null_mut(),
+                        0,
+                        data.as_mut_ptr().cast(),
+                        (data.len() * 2) as u32,
+                        &mut got,
+                        core::ptr::null_mut(),
+                    ) != 0;
+                    CloseHandle(h);
+                    let tag = u32::from(data[0]) | u32::from(data[1]) << 16;
+                    // After the tag and two lengths: the offsets and
+                    // lengths, in bytes, of the two names, then for a
+                    // symbolic link its flags, then the names.
+                    let names = match tag {
+                        IO_REPARSE_TAG_SYMLINK => Some(10),
+                        IO_REPARSE_TAG_MOUNT_POINT => Some(8),
+                        _ => None,
+                    };
+                    if let (true, Some(names)) = (read, names) {
+                        let (from, len) = (names + usize::from(data[6]) / 2, usize::from(data[7]) / 2);
+                        if len > 0 && from + len <= data.len() && (from + len) * 2 <= got as usize {
+                            push_wide(job, &data[from..from + len]);
+                            return;
+                        }
                     }
                     let h = open(&a, FILE_READ_ATTRIBUTES, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS);
                     if h == INVALID {

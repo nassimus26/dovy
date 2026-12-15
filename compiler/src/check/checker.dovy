@@ -278,10 +278,19 @@ pub class Checker(pub cx: Collected) {
             }
             f += 1
         }
+        // The static properties of traits, which `T.name` may read (5.2).
+        var props: Map<String, Bool> = [:]
+        for t in program.traits {
+            for m in t.members {
+                if m.getter and m.isStatic {
+                    props[m.name] = true
+                }
+            }
+        }
         var i = 0
         while i < candidates.count {
             let src = cx.source(candidates[i])
-            if reflects(src.tree, src.node, names[i]) {
+            if reflects(src.tree, src.node, names[i], props) {
                 reflective[candidates[i]] = true
             }
             i += 1
@@ -332,19 +341,32 @@ pub class Checker(pub cx: Collected) {
     }
 
     // `comptime for`, `comptime if`, or a type parameter used as a value.
-    internal fun reflects(tree: Tree, decl: Int, params: List<String>): Bool {
+    internal fun reflects(tree: Tree, decl: Int, params: List<String>, props: Map<String, Bool>): Bool {
         var at = decl + 1
         // `T` in a call `T.name(...)` other than a reflection call: a
         // static function of a bound of `T` (chapter 5.2).
         var skip: List<Int> = []
+        var callees: List<Int> = []
         while at < tree.afters[decl] {
             if not tree.isToken(at) {
                 let k = tree.kinds[at]
                 if k == Kind.CALL_EXPR {
                     let field = tree.firstNode(at)
+                    if field >= 0 and tree.kinds[field] == Kind.FIELD_EXPR {
+                        callees.add(field)
+                    }
                     let base = if field >= 0 and tree.kinds[field] == Kind.FIELD_EXPR then tree.firstNode(field) else -1
                     let nameN = if base >= 0 then tree.child(field, Kind.NAME_REF) else -1
                     if base >= 0 and tree.kinds[base] == Kind.PATH_EXPR and nameN >= 0 and not ["annotation", "implements", "construct"].contains(tree.textOf(nameN)) {
+                        skip.add(base)
+                    }
+                }
+                if k == Kind.FIELD_EXPR and not callees.contains(at) {
+                    // `T.name` where `name` is a static property of a
+                    // trait, which reflection does not read (chapter 5.2).
+                    let base = tree.firstNode(at)
+                    let nameN = tree.child(at, Kind.NAME_REF)
+                    if base >= 0 and tree.kinds[base] == Kind.PATH_EXPR and nameN >= 0 and props.containsKey(tree.textOf(nameN)) {
                         skip.add(base)
                     }
                 }
@@ -441,6 +463,8 @@ pub class Checker(pub cx: Collected) {
         let ck = BodyCk(self, f)
         let outerGenerated = cx.inGenerated
         let outerTest = cx.inTestBody
+        let outerTrait = cx.inTrait()
+        cx.setInTrait(if program.funcs[f].kind == FuncKind.Member then program.funcs[f].owner else -1)
         cx.inGenerated = cx.source(f).kind == SOURCE_GENERATED
         cx.inTestBody = cx.source(f).kind == SOURCE_TEST
         let errorsBefore = errors.count
@@ -452,6 +476,7 @@ pub class Checker(pub cx: Collected) {
         bodyStart = outerStart
         cx.inGenerated = outerGenerated
         cx.inTestBody = outerTest
+        cx.setInTrait(outerTrait)
         // Generated code has the position of what asked for it.
         let at = self.generatedAt(f)
         if at >= 0 {
@@ -3133,7 +3158,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             for b in program.params[p].bounds {
                 for m in program.traits[b.id].members {
                     if m.name == name {
-                        let kind = if m.getter then MEMBER_GETTER else if m.isStatic then MEMBER_STATIC else MEMBER_METHOD
+                        let kind = if m.getter and m.isStatic then MEMBER_STATIC_GETTER else if m.getter then MEMBER_GETTER else if m.isStatic then MEMBER_STATIC else MEMBER_METHOD
                         return MemberRef(kind, m.func)
                     }
                 }
@@ -3233,9 +3258,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // A top-level declaration named here, reporting it when it is private
     // to another file.
     internal fun itemHere(name: String, at: Int): ItemRef? {
-        let nested = ck.cx.nestedHere(selfAdt, name)
-        if nested >= 0 {
-            return ItemRef(ITEM_ADT, nested)
+        let nested = ck.cx.nestedItemHere(selfAdt, name)
+        if nested != null {
+            return nested
         }
         let found = ck.cx.lookup(file, name) ?? return null
         let why = ck.cx.privateWhy(file, name)
@@ -3353,6 +3378,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return finishCall(m.id, base, [], start, end, INFER)
         }
         if m.kind == MEMBER_STATIC_GETTER {
+            // A trait's static property (5.2), read on the type at hand.
+            let on = if selfTrait >= 0 then paramType(program.traits[selfTrait].selfParam) else if selfAdt >= 0 then selfTy(selfAdt) else ERROR
+            typeTargs = self.staticTargs(m.id, on)
             return finishCall(m.id, -1, [], start, end, INFER)
         }
         if m.kind == MEMBER_VARIANT {
@@ -5972,40 +6000,87 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     // A type named as the base of `Type.member`, or -1.
     internal fun staticBase(base: Int): Int {
+        let found = self.staticScope(base) ?? return -1
+        return if found.kind == ITEM_ADT then found.id else -1
+    }
+
+    // The type or trait named as the base of `X.member`: a type, or a
+    // type or trait declared inside one (4.6, 5.2), or null.
+    internal fun staticScope(base: Int): ItemRef? {
         if tree.kinds[base] == Kind.FIELD_EXPR {
             // `pkg.Type`, with `pkg` an imported package.
             let first = tree.firstNode(base)
             let nameN = tree.child(base, Kind.NAME_REF)
             if first < 0 or nameN < 0 {
-                return -1
+                return null
             }
-            // `Outer.Inner`, a type declared inside a type (4.6).
+            // `Outer.Inner`, a type or trait declared inside a type or a
+            // trait (4.6, 5.2).
             let fk = tree.kinds[first]
             if (fk == Kind.PATH_EXPR or fk == Kind.FIELD_EXPR) and packageBase(first) < 0 {
-                let outer = staticBase(first)
-                if outer >= 0 and ck.cx.nestedOf(outer, tree.textOf(nameN)) >= 0 {
-                    return self.nestedPath(outer, nameN)
+                let outer = self.staticScope(first)
+                if outer != null and ck.cx.nestedItemOf(outer, tree.textOf(nameN)) != null {
+                    if outer.kind == ITEM_TRAIT {
+                        self.usedTrait(first, outer.id)
+                    }
+                    return self.nestedItemPath(outer, nameN)
                 }
             }
             let pkg = packageBase(first)
             if pkg < 0 {
-                return -1
+                return null
             }
-            let found = ck.cx.qualifiedItem(file, pkg, tree.textOf(nameN)) ?? return -1
-            return if found.kind == ITEM_ADT then found.id else -1
+            let found = ck.cx.qualifiedItem(file, pkg, tree.textOf(nameN)) ?? return null
+            return if found.kind == ITEM_ADT then found else null
         }
         if tree.kinds[base] != Kind.PATH_EXPR {
-            return -1
+            return null
         }
         let name = tree.textOf(base)
         if lookupLocal(name) >= 0 {
-            return -1
+            return null
         }
         if selfAdt >= 0 and ck.cx.member(selfAdt, name) != null {
+            return null
+        }
+        let found = ck.cx.lookupScoped(file, name, selfAdt) ?? return null
+        return if found.kind == ITEM_ADT or found.kind == ITEM_TRAIT then found else null
+    }
+
+    // A trait declared at the top level, named at `base`, is used there.
+    internal fun usedTrait(base: Int, t: Int) {
+        if tree.kinds[base] == Kind.PATH_EXPR and not ck.cx.isNestedTrait(t) {
+            itemHere(tree.textOf(base), tree.starts[base])
+        }
+    }
+
+    // `Trait.name` with `base` naming a trait that declares a type `name`
+    // at `node` (5.2): that type, or -1.
+    internal fun traitNestedBase(base: Int, node: Int): Int {
+        let bk = tree.kinds[base]
+        if (bk != Kind.PATH_EXPR and bk != Kind.FIELD_EXPR) or packageBase(base) >= 0 {
             return -1
         }
-        let found = ck.cx.lookupScoped(file, name, selfAdt) ?? return -1
-        return if found.kind == ITEM_ADT then found.id else -1
+        let outer = self.staticScope(base) ?? return -1
+        if outer.kind != ITEM_TRAIT or ck.cx.traitNestedOf(outer.id, tree.textOf(node)) < 0 {
+            return -1
+        }
+        self.usedTrait(base, outer.id)
+        let inner = self.nestedItemPath(outer, node) ?? return -1
+        return if inner.kind == ITEM_ADT then inner.id else -1
+    }
+
+    // `Outer.name` at `node`, with `outer` a type or a trait: the type or
+    // trait declared there, reporting one private to `outer` named
+    // outside it.
+    internal fun nestedItemPath(outer: ItemRef, node: Int): ItemRef? {
+        let name = tree.textOf(node)
+        let inner = ck.cx.nestedItemOf(outer, name) ?? return null
+        if not ck.cx.nestedItemVisible(inner, selfAdt, file) {
+            let o = ck.cx.itemName(outer)
+            errorAt(node, "`$o.$name` is private to `$o`", "mark it `pub` to use it outside `$o`")
+        }
+        return inner
     }
 
     // `Outer.name` at `node`: the type `name` declared in `outer`, or -1,
@@ -6035,7 +6110,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if lookupLocal(name) >= 0 or member(name) != null {
             return -1
         }
-        let found = ck.cx.lookup(file, name) ?? return -1
+        let found = ck.cx.lookupScoped(file, name, selfAdt) ?? return -1
         return if found.kind == ITEM_TRAIT then found.id else -1
     }
 
@@ -6090,6 +6165,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if pkg >= 0 {
             let found = qualified(pkg, name, nameAt) ?? return errorExpr(start, end)
             return itemCall(found, name, nameAt, args, start, end, expect)
+        }
+        // `Trait.Inner(...)`: a type declared inside a trait (5.2).
+        let traitInner = self.traitNestedBase(base, nameN)
+        if traitInner >= 0 {
+            return itemCall(ItemRef(ITEM_ADT, traitInner), name, nameAt, args, start, end, expect)
         }
         if bk == Kind.PATH_EXPR and tree.textOf(base) == "String" and name == "fromC" and lookupLocal("String") < 0 {
             return self.textFromC(args, start, end)
@@ -6875,6 +6955,21 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return errorExpr(start, end)
             }
         }
+        // `T.name`, a static property of a bound of `T` (5.2).
+        let tp = typeParamBase(base)
+        if tp >= 0 {
+            let f = boundMember(tp, name)
+            let pname = program.params[tp].name
+            if f < 0 {
+                error(nameAt, "`$pname` has no member `$name`", help = if program.params[tp].bounds.count == 0 then "`$pname` can be any type; a bound names a trait that has `$name`: `<$pname: Trait>`" else "")
+            } else if boundGetter and isStaticMember(f) {
+                typeTargs = staticTargs(f, paramType(tp))
+                return finishCall(f, -1, [], start, end, expect)
+            } else {
+                error(nameAt, "`$name` belongs to each `$pname`, not to the type")
+            }
+            return errorExpr(start, end)
+        }
         let adt = staticBase(base)
         if adt >= 0 {
             let m = ck.cx.member(adt, name) ?? {
@@ -6886,6 +6981,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             if m.kind == MEMBER_STATIC_GETTER {
                 checkVis(adt, name, nameAt)
+                typeTargs = staticTargs(m.id, selfTy(adt))
                 return finishCall(m.id, -1, [], start, end, expect)
             }
             if m.kind == MEMBER_STATIC {
@@ -6975,6 +7071,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             if not boundGetter {
                 error(nameAt, "`$name` is a function", help = "call it: `$name(...)`")
+                return errorExpr(start, end)
+            }
+            if isStaticMember(f2) {
+                error(nameAt, "`$name` is a static property, read on the type", help = "write `${program.params[bt.id].name}.$name`")
                 return errorExpr(start, end)
             }
             return finishCall(f2, base, [], start, end, INFER)

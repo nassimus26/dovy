@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! `dovyc test` (`compiler/src/test.dovy`, roadmap Phase 3 step 5) is
+//! `dovyc test` (`compiler/src/test.dovy`, roadmap Phase 4 step 5) is
 //! checked against `dovy test`. Both run the tests of copies of the same
 //! projects: one written here, with tests that pass, fail an assertion,
 //! return an error, fail outright, run out of time, are ignored, tagged
@@ -430,6 +430,8 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
     ] {
         assert!(docs.contains(expected), "`{expected}` is not in the report:\n{docs}");
     }
+    // `PI` is imported for an example only.
+    assert!(!docs.contains("is imported but never used"), "{docs}");
     let only = sides.same("docs", &["--doc"]);
     assert!(only.contains("test result: FAILED. 2 passed, 1 failed, 1 ignored, 1 filtered out;"), "{only}");
     let one = sides.same("docs", &["doc: bump"]);

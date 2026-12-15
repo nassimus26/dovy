@@ -265,6 +265,12 @@ extend FnLower {
             term(Terminator.Return)
             return true
         }
+        if free and name == "__errorTrace" {
+            let out = retPlace() ?? return false
+            runtimeCall(null, RuntimeFn.ErrTrace, [Operand.Addr(out)])
+            term(Terminator.Return)
+            return true
+        }
         if free and name == "__printError" {
             runtimeCall(null, RuntimeFn.PrintError, [Operand.Addr(paramPlace(0))])
             term(Terminator.Return)

@@ -3,6 +3,7 @@
 
 import fs
 import json.{JsonValue}
+import os
 
 test "paths are normalized, joined and split as Rust's Path does" {
     if WINDOWS {
@@ -56,7 +57,11 @@ test "versions and requirements match as in dovy_pkg" {
 }
 
 test "dependencies are read as manifest.rs reads them" {
-    let git = parseDep("http", JsonValue.Str("github.com/Owner/Http.git@1.4"), "/p").orFail("a dependency")
+    let git = parseDep(
+        "http",
+        JsonValue.Str("github.com/Owner/Http.git@1.4"),
+        "/p",
+    ).orFail("a dependency")
     match git.source {
         Source.Git(url, id, dir, pick) -> {
             assert url == "https://github.com/Owner/Http"
@@ -64,7 +69,7 @@ test "dependencies are read as manifest.rs reads them" {
             assert dir == ""
             assert selectText(pick) == "1.4"
         }
-        else -> fail("a Git dependency")
+        else                           -> fail("a Git dependency")
     }
     let reg = parseDep("json5", JsonValue.Str("2.1"), "/p").orFail("a dependency")
     match reg.source {
@@ -72,7 +77,7 @@ test "dependencies are read as manifest.rs reads them" {
             assert package == "json5"
             assert req.text == "2.1"
         }
-        else -> fail("a registry dependency")
+        else                                -> fail("a registry dependency")
     }
     let bad = parseDep("Http", JsonValue.Str("1.0"), "/p")
     assert bad.ok() == null
@@ -103,7 +108,9 @@ test "names and imports are read as project.rs and stdlib.rs read them" {
     assert isPackageName("order_items")
     assert not isPackageName("Orders")
     assert not isPackageName("__x")
-    let paths = importedPaths("import time.{Date}\npub import net.tls.{TlsConfig}\nimport py \"numpy\"\n  import json\n")
+    let paths = importedPaths(
+        "import time.{Date}\npub import net.tls.{TlsConfig}\nimport py \"numpy\"\n  import json\n",
+    )
     assert paths == ["time", "net.tls", "python", "json"]
     assert (stdPackageOf("net.tls.TlsConfig") ?? "") == "net.tls"
     assert stdPackageOf("orders") == null
@@ -112,7 +119,8 @@ test "names and imports are read as project.rs and stdlib.rs read them" {
 }
 
 test "OpenAPI documents in YAML and JSON read the same tree" {
-    let yaml = "openapi: 3.1.0\ninfo:\n  title: Todos # a comment\n  description: |\n    Line one\n    Line two\npaths:\n  /todos:\n    get:\n      tags: [a, \"b c\"]\n      parameters:\n        - name: q\n          in: query\n          required: true\n        - {name: limit, in: query}\n"
+    let yaml =
+        "openapi: 3.1.0\ninfo:\n  title: Todos # a comment\n  description: |\n    Line one\n    Line two\npaths:\n  /todos:\n    get:\n      tags: [a, \"b c\"]\n      parameters:\n        - name: q\n          in: query\n          required: true\n        - {name: limit, in: query}\n"
     let doc = "{\"openapi\": \"3.1.0\", \"info\": {\"title\": \"Todos\", \"description\": \"Line one\\nLine two\\n\"}, \"paths\": {\"/todos\": {\"get\": {\"tags\": [\"a\", \"b c\"], \"parameters\": [{\"name\": \"q\", \"in\": \"query\", \"required\": true}, {\"name\": \"limit\", \"in\": \"query\"}]}}}}"
     let a = oaParseDocument(yaml).orFail("yaml")
     let b = oaParseDocument(doc).orFail("json")
@@ -136,7 +144,7 @@ test "an OpenAPI document becomes types and traits" {
     assert out.contains("@Get(\"/todos/{todoId}\")\n    fun findTodo(todoId: Int): Result<Todo?>")
     assert out.contains("fun findTodo(todoId: Int): Todo? = service.findTodo(todoId)")
     let swagger = match oaGenerate("swagger: \"2.0\"\n", "s.yaml") {
-        Ok(t) -> t
+        Ok(t)  -> t
         Err(e) -> e
     }
     assert swagger == "Swagger 2.0 documents are not read; Dovy reads OpenAPI 3.0 and 3.1"
@@ -162,7 +170,7 @@ test "C function pointers become C function types" {
 test "C literals become constants" {
     let show = { v: String -> match cLiteral(v) {
         null -> "none"
-        l -> "${l.0} ${l.1}"
+        l    -> "${l.0} ${l.1}"
     } }
     assert show("42") == "c.Int 42"
     assert show("(-1)") == "c.Int -1"
@@ -179,6 +187,16 @@ test "C literals become constants" {
     assert rustDebugFloat(123456789012345680000.0) == "1.2345678901234568e20"
 }
 
+test "C's long has the width of the system the bindings are for" {
+    let big = cint(3000000000)
+    // 64 bits everywhere but on Windows, whatever system builds.
+    assert fits("c.Long", big, windows = false)
+    assert not fits("c.Long", big, windows = true)
+    assert fits("c.ULong", big, windows = true)
+    assert not fits("c.ULong", cint(5000000000), windows = true)
+    assert fits("c.LongLong", big, windows = true)
+}
+
 fun wsProject(root: String, path: String, name: String) {
     let dir = joinPath(root, path)
     fs.createDir(dir, parents = true).orFail("a directory")
@@ -188,7 +206,7 @@ fun wsProject(root: String, path: String, name: String) {
 fun relTo(root: String, v: List<String>): List<String> = v.map { underRoot(it, root) }
 
 fun errorOf(r: Result<List<String>, String>): String = match r {
-    Ok(_) -> ""
+    Ok(_)  -> ""
     Err(e) -> e
 }
 
@@ -221,7 +239,7 @@ test "groups select members as workspace.rs selects them" {
     let ow = parseWorkspace(outside, root).orFail("") ?? fail("")
     assert errorOf(selectMembers(ow, "k", null)).contains("not a member")
     match parseWorkspace("[workspace]\nmembers = [\"../x\"]\n", root) {
-        Ok(_) -> fail("`../x` is outside the workspace")
+        Ok(_)  -> fail("`../x` is outside the workspace")
         Err(e) -> {
             assert e == "[workspace]: `../x` must be a path inside the workspace"
         }
@@ -238,4 +256,38 @@ test "foreign lock entries of C, Python and interpreters round trip" {
     assert (entries[2].artifact("macos-arm64")?.file ?? "") == "g.whl"
     assert otherForeign(text).startsWith("\n[[foreign]]\nkind     = \"interpreter\"")
     assert pyNormalize("Foo__Bar.baz") == "foo-bar-baz"
+}
+
+test "MSVC's linker and libraries are found without a Visual Studio prompt" {
+    let root = fs.join(os.tempDir(), "dovyc-msvc-${__wallNanos()}")
+    let install = joinWin(root, "VS\\2022\\BuildTools")
+    let kits = joinWin(root, "Windows Kits\\10")
+    let files = [
+        joinWin(install, "VC\\Auxiliary\\Build\\Microsoft.VCToolsVersion.default.txt"),
+        joinWin(install, "VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64\\link.exe"),
+        joinWin(install, "VC\\Tools\\MSVC\\14.44.35207\\lib\\x64\\msvcrt.lib"),
+        joinWin(install, "VC\\Tools\\MSVC\\14.9.1\\lib\\x64\\msvcrt.lib"),
+        joinWin(kits, "Lib\\10.0.22621.0\\um\\x64\\kernel32.lib"),
+        joinWin(kits, "Lib\\10.0.26100.0\\um\\x64\\kernel32.lib"),
+        joinWin(kits, "Lib\\10.0.99999.0\\um\\arm64\\kernel32.lib"),
+    ]
+    for f in files {
+        let dir = parentOf(f) ?? fail("a folder")
+        fs.createDir(dir, parents = true)?
+        fs.writeText(f, "")?
+    }
+    // No default version named: the newest with the target's libraries.
+    let made = msvcIn(install, kits, "x64", "x64") ?? fail("found")
+    assert made.program == joinWin(install, "VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64\\link.exe")
+    assert made.libPaths == [
+        "/LIBPATH:${joinWin(install, "VC\\Tools\\MSVC\\14.44.35207\\lib\\x64")}",
+        "/LIBPATH:${joinWin(kits, "Lib\\10.0.26100.0\\ucrt\\x64")}",
+        "/LIBPATH:${joinWin(kits, "Lib\\10.0.26100.0\\um\\x64")}",
+    ]
+    // The default version, when named, wins; no Arm64 linker, none found.
+    fs.writeText(files[0], "14.9.1\n")?
+    assert msvcIn(install, kits, "x64", "x64") == null
+    assert msvcIn(install, kits, "x64", "arm64") == null
+    assert knownInstalls([joinWin(root, "nowhere")]).isEmpty
+    assert newestVersion(["10.0.9.0", "10.0.10.0", "latest"], { _ -> true }) == "10.0.10.0"
 }
