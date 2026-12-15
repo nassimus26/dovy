@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! `dovyc test` (`compiler/src/test.dovy`, roadmap Phase 3 step 5) is
+//! `dovyc test` (`compiler/src/test.dovy`, roadmap Phase 4 step 5) is
 //! checked against `dovy test`. Both run the tests of copies of the same
 //! projects: one written here, with tests that pass, fail an assertion,
 //! return an error, fail outright, run out of time, are ignored, tagged

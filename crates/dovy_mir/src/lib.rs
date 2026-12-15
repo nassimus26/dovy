@@ -1530,12 +1530,15 @@ impl RuntimeFn {
 }
 
 /// A linker symbol for a Dovy function: `_DV`, then each component of the
-/// package path and the name, each preceded by its length in bytes.
+/// package path and the name, each preceded by its length in bytes. The
+/// `@` of an annotation's name is written `$A`: linkers read what follows
+/// an `@` in a symbol as a version of it.
 pub fn mangle(package: &[&str], name: &str) -> String {
     let mut out = String::from("_DV");
     for part in package.iter().copied().chain(name.split('.')) {
+        let part = part.replace('@', "$A");
         out.push_str(&part.len().to_string());
-        out.push_str(part);
+        out.push_str(&part);
     }
     out
 }
@@ -1662,5 +1665,6 @@ mod tests {
         assert_eq!(super::mangle(&["hello"], "main"), "_DV5hello4main");
         assert_eq!(super::mangle(&["a", "bc"], "θ"), "_DV1a2bc2θ");
         assert_eq!(super::mangle(&["app"], "Point.scale"), "_DV3app5Point5scale");
+        assert_eq!(super::mangle(&["app"], "@Export.name$7"), "_DV3app8$AExport6name$7");
     }
 }

@@ -40,6 +40,36 @@ internal const A_LT: Int = 11
 internal const A_GT: Int = 12
 internal const A_LE: Int = 13
 
+// Word `w` once a word follows each of `relaxed` (sorted) that comes
+// before it.
+fun shiftedWord(relaxed: List<Int>, w: Int): Int {
+    var n = 0
+    for at in relaxed {
+        if at >= w {
+            break
+        }
+        n += 1
+    }
+    return w + n
+}
+
+// `list` (sorted) with `x` in its place.
+fun insertSorted(list: List<Int>, x: Int): List<Int> {
+    var out: List<Int> = []
+    var put = false
+    for v in list {
+        if not put and x < v {
+            out.add(x)
+            put = true
+        }
+        out.add(v)
+    }
+    if not put {
+        out.add(x)
+    }
+    return out
+}
+
 // The relocation kinds of Mach-O on Arm64.
 internal const ARM64_RELOC_UNSIGNED: Int = 0
 internal const ARM64_RELOC_BRANCH26: Int = 2
@@ -75,26 +105,107 @@ internal class A64 {
         labels[label] = size
     }
 
+    // The words after which `finish` put a branch of its own, in order:
+    // `moved` maps an offset taken before it to the code as it is now.
+    var grown: List<Int> = []
+
     // Write each branch's displacement, now that every label is bound.
+    // A conditional branch reaches 1 MiB each way; one whose label is
+    // farther is relaxed: the inverted condition skips over a `b` to the
+    // label, which reaches 128 MiB. Each relaxed branch moves the code
+    // after it by a word, so offsets taken before (relocations, labels,
+    // the callers' rows through `moved`) move with it.
     pub fun finish(): Result<Unit, String> {
-        for (at, label, kind) in jumps {
-            let target = labels[label]
-            if target < 0 {
+        for (_, label, _) in jumps {
+            if labels[label] < 0 {
                 return Err("a branch to a label never placed")
             }
-            let delta = (target - at * 4) / 4
-            if kind == 0 {
-                words[at] = words[at] | (delta & 0x3FFFFFF)
-            } else {
-                if delta < -262144 or delta >= 262144 {
-                    return Err("a conditional branch too far for its 19 bits")
+        }
+        // Which branches are relaxed, found again until none is added:
+        // each one relaxed only lengthens the others.
+        var far: List<Bool> = []
+        for _ in jumps {
+            far.add(false)
+        }
+        var relaxed: List<Int> = []
+        var changed = true
+        while changed {
+            changed = false
+            var j = 0
+            while j < jumps.count {
+                let (at, label, kind) = jumps[j]
+                if kind == 1 and not far[j] {
+                    let delta = shiftedWord(relaxed, labels[label] / 4) - shiftedWord(relaxed, at)
+                    if delta < -262144 or delta >= 262144 {
+                        far[j] = true
+                        relaxed = insertSorted(relaxed, at)
+                        changed = true
+                    }
                 }
+                j += 1
+            }
+        }
+        grown = relaxed
+        if not relaxed.isEmpty {
+            var spread: List<Int> = []
+            var next = 0
+            var w = 0
+            while w < words.count {
+                spread.add(words[w])
+                if next < relaxed.count and relaxed[next] == w {
+                    // The second word, `b`, filled in below.
+                    spread.add(0x14000000)
+                    next += 1
+                }
+                w += 1
+            }
+            words = spread
+            var l = 0
+            while l < labels.count {
+                labels[l] = shiftedWord(relaxed, labels[l] / 4) * 4
+                l += 1
+            }
+            var r = 0
+            while r < relocs.count {
+                let x = relocs[r]
+                relocs[r] = NativeReloc(shiftedWord(relaxed, x.offset / 4) * 4 + x.offset % 4, x.symbol, x.kind, x.addend)
+                r += 1
+            }
+        }
+        var j = 0
+        while j < jumps.count {
+            let (oldAt, label, kind) = jumps[j]
+            let at = shiftedWord(relaxed, oldAt)
+            let target = labels[label] / 4
+            if kind == 0 {
+                let delta = target - at
+                if delta < -33554432 or delta >= 33554432 {
+                    return Err("a branch too far for its 26 bits")
+                }
+                words[at] = words[at] | (delta & 0x3FFFFFF)
+            } else if far[j] {
+                // b.cond -> b.!cond, cbz <-> cbnz: over the next word.
+                let w = words[at]
+                let inverted = if (w & 0xFF000000) == 0x54000000 then w ^ 1 else w ^ 0x01000000
+                words[at] = inverted | (2 << 5)
+                let delta = target - (at + 1)
+                if delta < -33554432 or delta >= 33554432 {
+                    return Err("a branch too far for its 26 bits")
+                }
+                words[at + 1] = 0x14000000 | (delta & 0x3FFFFFF)
+            } else {
+                let delta = target - at
                 words[at] = words[at] | ((delta & 0x7FFFF) << 5)
             }
+            j += 1
         }
         jumps = []
         return Ok(())
     }
+
+    // Where the byte offset `offset`, taken before the last `finish`, is
+    // now.
+    pub fun moved(offset: Int): Int = shiftedWord(grown, offset / 4) * 4 + offset % 4
 
     // The code as bytes.
     pub fun bytes(): ByteBuffer {

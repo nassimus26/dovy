@@ -90,9 +90,16 @@ pub(crate) fn detect(cx: &mut Cx) {
             candidates.push((FuncId(i as u32), node.clone(), names, *file));
         }
     }
+    // The static properties of traits, which `T.name` may read (5.2).
+    let props: HashSet<String> = cx
+        .hir
+        .traits
+        .iter()
+        .flat_map(|t| t.members.iter().filter(|m| m.getter && m.is_static).map(|m| m.name.clone()))
+        .collect();
     let mut found: HashSet<FuncId> = HashSet::new();
     for (f, node, names, _) in &candidates {
-        if reflects(node, names) {
+        if reflects(node, names, &props) {
             found.insert(*f);
         }
     }
@@ -165,12 +172,29 @@ fn short(name: &str) -> String {
 
 /// `comptime for`, `comptime if`, or a type parameter used as a value
 /// (`T.fields`, `T.name`).
-fn reflects(decl: &SyntaxNode, params: &[String]) -> bool {
+fn reflects(decl: &SyntaxNode, params: &[String], props: &HashSet<String>) -> bool {
     decl.descendants().any(|n| match n.kind() {
         COMPTIME_EXPR => n.children().any(|c| matches!(c.kind(), FOR_STMT | IF_EXPR)),
-        PATH_EXPR => params.contains(&n.text().to_string()) && !static_call_base(&n),
+        PATH_EXPR => {
+            params.contains(&n.text().to_string()) && !static_call_base(&n) && !static_property_base(&n, props)
+        }
         _ => false,
     })
+}
+
+/// What reflection reads on a type, `T.name` (13.4).
+pub(crate) const META_PROPS: [&str; 8] =
+    ["name", "qualifiedName", "kind", "inner", "constructor", "fields", "variants", "typeArgs"];
+
+/// Whether `n` is `T` in `T.name` where `name` is a static property of a
+/// trait, which reflection does not read (chapter 5.2).
+fn static_property_base(n: &SyntaxNode, props: &HashSet<String>) -> bool {
+    let Some(field) = n.parent().filter(|f| f.kind() == FIELD_EXPR) else { return false };
+    if field.parent().is_some_and(|c| c.kind() == CALL_EXPR && c.children().next().as_ref() == Some(&field)) {
+        return false;
+    }
+    field.children().next().as_ref() == Some(n)
+        && child(&field, NAME_REF).is_some_and(|r| props.contains(&r.text().to_string()))
 }
 
 /// The calls reflection answers on a type, `T.annotation<A>()`, and
