@@ -6398,6 +6398,34 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             explicitTargs = null
             return self.operatorByName(opk, recv, given[0], args, start, end)
         }
+        if opk >= 0 and self.operatorChoices(opk, rt).count > 1 and args.count == 1 and tree.child(args[0], Kind.NAME) < 0 {
+            // `x.matmul(y)`: a right operand that is not a number literal
+            // picks the implementation by its own type, as the operator
+            // would; a literal could take several and stays ambiguous.
+            let node = tree.firstNode(args[0])
+            if node >= 0 and not isNumberLiteral(node) {
+                let r = expr(node, INFER)
+                let rhs = ty(r)
+                if rhs.kind == TypeKind.Error {
+                    return errorExpr(start, end)
+                }
+                let choices = self.operatorChoices(opk, rt)
+                if choices.contains(rhs) {
+                    operatorRhs = rhs
+                    let found = self.operatorImpl(opk, rt)
+                    operatorRhs = null
+                    let o = found ?? return errorExpr(start, end)
+                    return self.operatorCall(o, recv, r, start, end)
+                }
+                let tn = self.operatorTrait(opk) ?? ""
+                var offered: List<String> = []
+                for c in choices {
+                    offered.add("`$tn<${show(c)}>`")
+                }
+                error(start, "`${show(rt)}` does not implement `$tn<${show(rhs)}>`", end, "`${show(rt)}` implements ${offered.join(" and ")}")
+                return errorExpr(start, end)
+            }
+        }
         if opk >= 0 and self.operatorChoices(opk, rt).count > 1 {
             let first = show(self.operatorChoices(opk, rt)[0])
             let tn = self.operatorTrait(opk) ?? ""

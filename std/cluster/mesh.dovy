@@ -700,7 +700,19 @@ pub class Mesh(internal on: Cluster, pub devices: List<Device>, internal id: Str
 
 /// A tensor split along `axis` over the devices of a mesh, a shard on
 /// each, `sizes` long along the axis.
-pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: List<Int>, pub axis: Int, pub sizes: List<Int>, pub wide: Bool = false) {
+pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: List<Int>, pub axis: Int, pub sizes: List<Int>, pub wide: Bool = false) :
+    MatMul<ShardedTensor, Planned>, MatMul<Tensor<f32>, Result<ShardedTensor, MeshError>>
+{
+    /// `x @ y` of two sharded matrices records the product in a new plan
+    /// (`Plan`) instead of running it: the operators of the `Planned`
+    /// result go on recording, and `run()` chooses the shardings of the
+    /// whole expression and computes it, so `((x @ w1).relu() @ w2).run()`
+    /// is planned as a whole wherever it is written.
+    pub fun matmul(other: ShardedTensor): Planned {
+        let p = mesh.plan()
+        return p.matmul(p.input(self), p.input(other))
+    }
+
     /// The whole tensor, its shards fetched here and joined.
     pub fun gather(): Result<Tensor<f32>, MeshError> {
         if wide {
