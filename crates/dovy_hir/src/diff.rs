@@ -1450,6 +1450,7 @@ fn derivatives(
     f: &SyntaxNode,
     sigs: &HashMap<String, Signature>,
     returns: &HashMap<String, bool>,
+    wrts: &[Vec<usize>],
 ) -> Result<String, Fail> {
     use SyntaxKind::*;
     let name = name_of(f).unwrap_or_default();
@@ -1535,35 +1536,195 @@ fn derivatives(
     let sig = params.iter().map(|(p, t)| format!("{p}: {}", t.text())).collect::<Vec<_>>().join(", ");
     let args = params.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>().join(", ");
     let tys: Vec<Ty> = params.iter().map(|(_, t)| t.clone()).collect();
-    let grads_ty = grads_type(&tys);
+    let all: Vec<usize> = (0..params.len()).filter(|&i| !params[i].1.constant()).collect();
     let mut out = String::new();
-    writeln!(out, "\n{vis} fun {name}__vjp({sig}): ({ret_ty}, ({ret_ty}) -> {grads_ty}) {{").unwrap();
-    for l in w.hoisted.iter().chain(&w.forward) {
-        writeln!(out, "    {l}").unwrap();
+    // The whole gradient, then one variant for each `wrt` asked for.
+    let variants = std::iter::once(None).chain(wrts.iter().map(Some));
+    for wrt in variants {
+        let wanted: &[usize] = wrt.map_or(all.as_slice(), Vec::as_slice);
+        let suffix = wrt.map_or(String::new(), |m| wrt_suffix(m));
+        let chosen: Vec<Ty> = wanted.iter().map(|&i| tys[i].clone()).collect();
+        let grads_ty = grads_type(&chosen);
+        writeln!(out, "\n{vis} fun {name}__vjp{suffix}({sig}): ({ret_ty}, ({ret_ty}) -> {grads_ty}) {{").unwrap();
+        for l in w.hoisted.iter().chain(&w.forward) {
+            writeln!(out, "    {l}").unwrap();
+        }
+        // The pullback's statements in the order they run.
+        let mut steps: Vec<String> = Vec::new();
+        if result.var {
+            steps.push(format!("{} += __seed", Writer::adj(result.text())));
+        }
+        steps.extend(w.backward.iter().rev().cloned());
+        let mut adjoints: Vec<(String, bool)> =
+            params.iter().filter(|(_, t)| !t.constant()).map(|(p, t)| (p.clone(), t.tensor)).collect();
+        adjoints.extend(w.vars.iter().cloned());
+        let wanted_names: Vec<String> = wanted.iter().map(|&i| params[i].0.clone()).collect();
+        let steps = &mut needed_steps(&adjoints, &wanted_names, steps);
+        adjoints.retain(|(v, _)| wanted_names.contains(v) || steps.iter().any(|l| mentions(l, &Writer::adj(v))));
+        let started = w.first_writes(&adjoints, steps);
+        for l in w.shapes_kept(steps, &started) {
+            writeln!(out, "    {l}").unwrap();
+        }
+        writeln!(out, "    return ({}, {{ __seed: {ret_ty} ->", result.text()).unwrap();
+        for (v, tensor) in &adjoints {
+            if !started.contains(v) {
+                writeln!(out, "        {}", w.zero(v, *tensor)).unwrap();
+            }
+        }
+        for l in steps.iter() {
+            writeln!(out, "        {l}").unwrap();
+        }
+        let diff: Vec<String> = wanted_names.iter().map(|p| Writer::adj(p)).collect();
+        let grads = diff.join(", ");
+        if diff.len() == 1 {
+            writeln!(out, "        {grads}").unwrap();
+        } else {
+            writeln!(out, "        ({grads})").unwrap();
+        }
+        writeln!(out, "    }})\n}}").unwrap();
+        if wrt.is_none() {
+            gradients(&mut out, vis, &name, &sig, &args, &ret, &tys);
+        } else if !ret.tensor {
+            writeln!(out, "\n{vis} fun {name}__grad{suffix}({sig}): {grads_ty} {{").unwrap();
+            writeln!(out, "    let (_, pullback) = {name}__vjp{suffix}({args})\n    return pullback(1.0)\n}}").unwrap();
+            writeln!(out, "\n{vis} fun {name}__valueAndGrad{suffix}({sig}): ({ret_ty}, {grads_ty}) {{").unwrap();
+            writeln!(
+                out,
+                "    let (value, pullback) = {name}__vjp{suffix}({args})\n    return (value, pullback(1.0))\n}}"
+            )
+            .unwrap();
+        }
     }
-    writeln!(out, "    return ({}, {{ __seed: {ret_ty} ->", result.text()).unwrap();
-    for (p, t) in params.iter().filter(|(_, t)| !t.constant()) {
-        writeln!(out, "        {}", w.zero(p, t.tensor)).unwrap();
-    }
-    for (v, tensor) in &w.vars {
-        writeln!(out, "        {}", w.zero(v, *tensor)).unwrap();
-    }
-    if result.var {
-        writeln!(out, "        {} += __seed", Writer::adj(result.text())).unwrap();
-    }
-    for l in w.backward.iter().rev() {
-        writeln!(out, "        {l}").unwrap();
-    }
-    let diff: Vec<String> = params.iter().filter(|(_, t)| !t.constant()).map(|(p, _)| Writer::adj(p)).collect();
-    let grads = diff.join(", ");
-    if diff.len() == 1 {
-        writeln!(out, "        {grads}").unwrap();
-    } else {
-        writeln!(out, "        ({grads})").unwrap();
-    }
-    writeln!(out, "    }})\n}}").unwrap();
-    gradients(&mut out, vis, &name, &sig, &args, &ret, &tys);
     Ok(out)
+}
+
+/// The name suffix of the derivatives taken with respect to the
+/// parameters at `wrt`: `_0_2`.
+fn wrt_suffix(wrt: &[usize]) -> String {
+    wrt.iter().map(|i| format!("_{i}")).collect()
+}
+
+/// The pullback's statements that lead to the gradients of `wanted`,
+/// in the order they run: a statement adding to an adjoint no wanted
+/// gradient reads is left out, so frozen parameters and inputs cost
+/// nothing in the backward pass (27.8). A statement of several lines (a
+/// loop's pullback) is kept whole, and so is every adjoint it names.
+fn needed_steps(adjoints: &[(String, bool)], wanted: &[String], steps: Vec<String>) -> Vec<String> {
+    let names: Vec<String> = adjoints.iter().map(|(v, _)| Writer::adj(v)).collect();
+    let mut needed: std::collections::HashSet<String> = wanted.iter().map(|p| Writer::adj(p)).collect();
+    let mut kept = Vec::new();
+    for step in steps.into_iter().rev() {
+        let target = (!step.contains('\n')).then(|| assigned(&step)).flatten();
+        match target {
+            Some((d, amount)) if names.iter().any(|n| *n == d) => {
+                if !needed.contains(&d) {
+                    continue;
+                }
+                for n in &names {
+                    if mentions(amount, n) {
+                        needed.insert(n.clone());
+                    }
+                }
+            }
+            _ => {
+                for n in &names {
+                    if mentions(&step, n) {
+                        needed.insert(n.clone());
+                    }
+                }
+            }
+        }
+        kept.push(step);
+    }
+    kept.reverse();
+    kept
+}
+
+/// `d += amount`, `d -= amount` or `d = amount`: the variable assigned
+/// and the amount.
+fn assigned(step: &str) -> Option<(String, &str)> {
+    let end = step.find(|c: char| !(c.is_alphanumeric() || c == '_'))?;
+    let (d, rest) = step.split_at(end);
+    let amount =
+        rest.strip_prefix(" += ").or_else(|| rest.strip_prefix(" -= ")).or_else(|| rest.strip_prefix(" = "))?;
+    Some((d.to_string(), amount))
+}
+
+/// Whether `text` names `name` as a whole identifier.
+fn mentions(text: &str, name: &str) -> bool {
+    word_at(text, name).is_some()
+}
+
+/// The first place `text` names `name` as a whole identifier.
+fn word_at(text: &str, name: &str) -> Option<usize> {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut from = 0;
+    while let Some(i) = text[from..].find(name) {
+        let at = from + i;
+        let end = at + name.len();
+        let before = text[..at].chars().next_back().is_some_and(ident);
+        let after = text[end..].chars().next().is_some_and(ident);
+        if !before && !after {
+            return Some(at);
+        }
+        from = end;
+    }
+    None
+}
+
+impl Writer<'_> {
+    /// Each adjoint starts at its first contribution instead of at zeros
+    /// of its value's shape, when that contribution is a statement of the
+    /// pullback's own level, `adj += amount`, and nothing before it reads
+    /// the adjoint: no zeros are made and added to, and the forward value
+    /// is not kept only to give its shape (27.8). The adjoints started so.
+    fn first_writes(&self, adjoints: &[(String, bool)], steps: &mut [String]) -> std::collections::HashSet<String> {
+        let mut started = std::collections::HashSet::new();
+        for (v, tensor) in adjoints {
+            if self.meshes.contains(v) {
+                continue;
+            }
+            let d = Self::adj(v);
+            let Some(i) = steps.iter().position(|l| mentions(l, &d)) else { continue };
+            let (amount, negated) = match steps[i].strip_prefix(&format!("{d} += ")) {
+                Some(a) => (a, false),
+                None => match steps[i].strip_prefix(&format!("{d} -= ")) {
+                    Some(a) => (a, true),
+                    None => continue,
+                },
+            };
+            if steps[i].contains('\n') || mentions(amount, &d) {
+                continue;
+            }
+            let ty = self.ty(*tensor);
+            steps[i] =
+                if negated { format!("var {d}: {ty} = -({amount})") } else { format!("var {d}: {ty} = {amount}") };
+            started.insert(v.clone());
+        }
+        started
+    }
+
+    /// The forward values the pullback reads only for their shapes: each
+    /// shape is kept in a `let` of its own and read from there, so the
+    /// value itself is freed when the forward pass ends (27.8).
+    fn shapes_kept(&self, steps: &mut [String], started: &std::collections::HashSet<String>) -> Vec<String> {
+        let mut kept = Vec::new();
+        for (v, tensor) in &self.vars {
+            if !*tensor || self.meshes.contains(v) || !started.contains(v) {
+                continue;
+            }
+            let shape = format!("{v}.shape");
+            if !steps.iter().any(|l| l.contains(&shape)) {
+                continue;
+            }
+            let s = format!("__shape{}", v.trim_start_matches("__t"));
+            for l in steps.iter_mut() {
+                *l = l.replace(&shape, &s);
+            }
+            kept.push(format!("let {s} = {shape}"));
+        }
+        kept
+    }
 }
 
 /// `f__grad` and `f__valueAndGrad` over `f__vjp`, for a scalar result,
@@ -1642,6 +1803,8 @@ fn call_sites(
     p: &dovy_syntax::Parse,
     sigs: &HashMap<String, Signature>,
     no_jvp: &HashMap<String, String>,
+    local: &std::collections::HashSet<String>,
+    wrts: &mut HashMap<String, Vec<Vec<usize>>>,
     errors: &mut Vec<Fail>,
 ) -> Vec<(TextRange, String)> {
     use SyntaxKind::*;
@@ -1660,10 +1823,59 @@ fn call_sites(
             .find(|c| c.kind() == ARG_LIST)
             .map(|l| l.children().filter(|a| a.kind() == ARG).collect())
             .unwrap_or_default();
-        let [arg] = args.as_slice() else { continue };
+        let (arg, wrt_arg) = match args.as_slice() {
+            [arg] => (arg, None),
+            [arg, w] if w.children().find(|c| c.kind() == NAME).is_some_and(|n| n.text() == "wrt") => (arg, Some(w)),
+            _ => continue,
+        };
         let name = arg.text().to_string().trim().to_string();
         let last = name.rsplit('.').next().unwrap_or(&name);
         let Some(sig) = sigs.get(&name).or_else(|| sigs.get(last)) else { continue };
+        let mut suffix = String::new();
+        if let Some(w) = wrt_arg {
+            // `grad(f, wrt = (0, 2))`: the gradients of those parameters
+            // only, from a pullback that computes no other (27.8).
+            // A wrong `wrt` is told, and the call written without it.
+            if !matches!(which, "grad" | "valueAndGrad" | "vjp") {
+                errors.push((w.text_range(), format!("`{which}` takes no `wrt`")));
+            } else if !local.contains(&name) {
+                let why = format!(
+                    "`wrt` is taken for the @Differentiable functions of this package only yet; `{name}` is imported"
+                );
+                errors.push((w.text_range(), why));
+            } else {
+                let value = w.children().find(|c| c.kind() != NAME).map(|e| e.text().to_string()).unwrap_or_default();
+                let mut picked = Vec::new();
+                for part in value.trim().trim_start_matches('(').trim_end_matches(')').split(',') {
+                    let part = part.trim();
+                    if part.is_empty() {
+                        continue;
+                    }
+                    match part.parse::<usize>() {
+                        Ok(i) if i < sig.params.len() && !sig.params[i].constant() => picked.push(i),
+                        _ => {
+                            picked.clear();
+                            break;
+                        }
+                    }
+                }
+                picked.sort_unstable();
+                picked.dedup();
+                if picked.is_empty() {
+                    let why = format!(
+                        "`wrt` lists the positions of `{name}`'s parameters to differentiate, as `wrt = (0, 2)`; \
+                         each must be a parameter with a gradient"
+                    );
+                    errors.push((w.text_range(), why));
+                } else {
+                    suffix = wrt_suffix(&picked);
+                    let known = wrts.entry(name.clone()).or_default();
+                    if !known.contains(&picked) {
+                        known.push(picked);
+                    }
+                }
+            }
+        }
         if let Some(why) = no_jvp.get(last).filter(|_| which == "jvp") {
             errors.push((call.text_range(), format!("`jvp({name})`: {why}")));
             continue;
@@ -1686,7 +1898,7 @@ fn call_sites(
             continue;
         }
         let range = call.text_range();
-        let generated = format!("{name}__{which}");
+        let generated = format!("{name}__{which}{suffix}");
         let len = usize::from(range.len());
         if generated.len() > len {
             continue;
@@ -1737,16 +1949,32 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
             }
         }
     }
-    let out = files
+    // Every call site first: the `wrt`s asked for decide which variants
+    // of each function's derivatives are written.
+    let mut wrts: HashMap<String, Vec<Vec<usize>>> = HashMap::new();
+    let all_sites: Vec<Vec<(TextRange, String)>> = files
         .iter()
         .enumerate()
         .map(|(i, p)| {
             let mut wrong = Vec::new();
-            let sites = call_sites(p, &sigs, &no_jvp, &mut wrong);
+            let sites = call_sites(p, &sigs, &no_jvp, &forwardable, &mut wrts, &mut wrong);
             errors.extend(wrong.into_iter().map(|e| (i, e)));
+            sites
+        })
+        .collect();
+    let out = files
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let sites = &all_sites[i];
             let mut extra = String::new();
             for f in p.syntax().children().filter(|n| n.kind() == SyntaxKind::FUN_DECL && differentiable(n)) {
-                match derivatives(&f, &sigs, &returns) {
+                match derivatives(
+                    &f,
+                    &sigs,
+                    &returns,
+                    wrts.get(&name_of(&f).unwrap_or_default()).map_or(&[][..], Vec::as_slice),
+                ) {
                     Ok(text) => extra.push_str(&text),
                     Err(e) => errors.push((i, e)),
                 }
@@ -1773,4 +2001,55 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
         })
         .collect();
     Some((out, errors))
+}
+
+#[cfg(test)]
+mod tests {
+    /// The text of the function `name` in the derivatives written for `source`.
+    fn written(source: &str, name: &str) -> String {
+        let (files, errors) = super::with_derivatives(&[dovy_syntax::parse(source)]).expect("derivatives");
+        assert!(errors.is_empty(), "{:?}", errors.iter().map(|e| &e.1.1).collect::<Vec<_>>());
+        let text = files[0].syntax().text().to_string();
+        let start = text.find(&format!("fun {name}(")).expect("the function is written");
+        let end = text[start..].find("\n}\n").map_or(text.len(), |e| start + e);
+        text[start..end].to_string()
+    }
+
+    const LAYER: &str = "
+@Differentiable
+fun layer(w: Tensor<f64>, b: Tensor<f64>, x: Tensor<f64>, y: Tensor<f64>): f64 {
+    let h = (x @ w + b).relu()
+    let d = h.tanh() - y
+    return (d * d).mean().item()
+}
+
+fun main() {
+    print(grad(layer, wrt = (0, 1))(w, b, x, y))
+}
+";
+
+    /// The pullback reads the values its derivatives need and the shapes
+    /// of the others, so those are freed when the forward pass ends.
+    #[test]
+    fn the_pullback_keeps_only_what_it_reads() {
+        let f = written(LAYER, "layer__vjp");
+        let pullback = &f[f.find("__seed").unwrap()..];
+        // `x @ w` and `relu` are read for their shapes only, `d * d` not at all.
+        assert!(f.contains("let __shape1 = __t1.shape"), "{f}");
+        for gone in ["__t1", "__t3", "__t6"] {
+            assert!(!super::mentions(pullback, gone), "{gone} is kept:\n{f}");
+        }
+        assert!(!pullback.contains("zerosLike()\n"), "no adjoint starts at zeros:\n{f}");
+        assert!(pullback.contains("var __dy: Tensor<f64> = -("), "{f}");
+    }
+
+    /// With `wrt`, no gradient of another parameter is computed.
+    #[test]
+    fn gradients_not_asked_for_are_not_computed() {
+        let f = written(LAYER, "layer__vjp_0_1");
+        assert!(!f.contains("__dx") && !f.contains("__dy"), "{f}");
+        assert!(f.contains("(__dw, __db)"), "{f}");
+        let whole = written(LAYER, "layer__vjp");
+        assert!(whole.contains("__dx") && whole.contains("__dy"), "{whole}");
+    }
 }
