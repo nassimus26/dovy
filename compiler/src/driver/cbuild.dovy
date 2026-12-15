@@ -64,7 +64,18 @@ internal fun buildCLibs(
 ): Result<BuiltLibs, String> {
     let out = BuiltLibs()
     let cache = joinPath(dovyHome(), "cache")
-    let triple = os.target()
+    var needed = false
+    for d in deps {
+        if d.kind != "system" {
+            needed = true
+        }
+    }
+    if not needed {
+        return Ok(out)
+    }
+    // Libraries are built for the target, with its toolchain (chapter 23.4).
+    let tc = toolchainFor(how.triple)?
+    let triple = tc.triple
     for d in deps {
         if d.kind == "conan" {
             let reference = d.lib
@@ -77,7 +88,7 @@ internal fun buildCLibs(
             if pinned == null and how.offline {
                 return Err("C dependency `${d.key}`: $reference is not in dovy.lock and --offline forbids fetching it")
             }
-            let got = conanInstall(d, reference, pinned, cache, triple)?
+            let got = conanInstall(d, reference, pinned, cache, tc)?
             for f in got.cflags {
                 out.cflags.add(f)
             }
@@ -96,7 +107,7 @@ internal fun buildCLibs(
             if baseline == null and how.offline {
                 return Err("C dependency `${d.key}`: ${d.lib} is not in dovy.lock and --offline forbids fetching it")
             }
-            let got = vcpkgInstall(d, d.lib, baseline, cache, triple)?
+            let got = vcpkgInstall(d, d.lib, baseline, cache, tc)?
             addFlags(d, got.prefix, out)?
             let entry = Foreign("c", d.key, "vcpkg")
             entry.version = got.version
@@ -119,7 +130,7 @@ internal fun buildCLibs(
                     "C dependency `${d.key}`: $url has the checksum $sum, but $want is required; the archive changed",
                 )
             }
-            let prefix = buildOne(d, url, sum, cache, triple, { src -> unpackArchive(url, fetched.0, src) })?
+            let prefix = buildOne(d, url, sum, cache, tc, { src -> unpackArchive(url, fetched.0, src) })?
             addFlags(d, prefix, out)?
             let entry = Foreign("c", d.key, source)
             entry.sha256 = sum
@@ -168,7 +179,7 @@ internal fun buildCLibs(
         entry.branch = if d.select == "branch" then d.selectValue else null
         entry.commit = commit
         let at = commit
-        let prefix = buildOne(d, url, commit, cache, triple, { src -> checkoutInto(url, at, cache, src) })?
+        let prefix = buildOne(d, url, commit, cache, tc, { src -> checkoutInto(url, at, cache, src) })?
         addFlags(d, prefix, out)?
         out.lock.add(entry)
     }
@@ -283,17 +294,58 @@ fun lastLines(text: String, n: Int): String {
 // was resolved against and the port's version.
 value VcpkgBuilt(prefix: String, baseline: String, version: String)
 
+// A vcpkg triplet that builds static libraries for the target with
+// `clang` and `lld`: the triplet, and the CMake toolchain it chains to
+// (`write_triplet`).
+fun writeTriplet(dir: String, name: String, tc: Toolchain): Result<Unit, String> {
+    match fs.createDir(dir, parents = true) {
+        Err(e) -> return Err("cannot create $dir: ${e.message}")
+        else   -> {}
+    }
+    let toolchain = joinPath(dir, "$name.toolchain.cmake")
+    var text = StringBuilder()
+    text.append("# Written by dovy: the target's LLVM toolchain (chapter 23.4).\n")
+    for d in tc.cmakeDefines() {
+        let body = if d.startsWith("-D") then d.__slice(2, d.byteCount) else d
+        let eq = body.__find("=", 0)
+        if eq >= 0 {
+            text.append("set(${body.__slice(0, eq)} \"${body.__slice(eq + 1, body.byteCount)}\")\n")
+        }
+    }
+    // The flags stay for every try-compile too.
+    text.append("set(CMAKE_TRY_COMPILE_PLATFORM_VARIABLES CMAKE_C_COMPILER_TARGET CMAKE_CXX_COMPILER_TARGET CMAKE_SYSROOT)\n")
+    match fs.writeText(toolchain, text.build()) {
+        Err(e) -> return Err("cannot write $toolchain: ${e.message}")
+        else   -> {}
+    }
+    let arch = if tc.triple.startsWith("aarch64") then "arm64" else "x64"
+    let system = if tc.triple.contains("windows") then "MinGW" else if tc.triple.contains("apple") then "Darwin" else "Linux"
+    let triplet = "set(VCPKG_TARGET_ARCHITECTURE $arch)\nset(VCPKG_CRT_LINKAGE dynamic)\nset(VCPKG_LIBRARY_LINKAGE static)\nset(VCPKG_CMAKE_SYSTEM_NAME $system)\nset(VCPKG_CHAINLOAD_TOOLCHAIN_FILE \"$toolchain\")\nset(VCPKG_BUILD_TYPE release)\n"
+    let path = joinPath(dir, "$name.cmake")
+    match fs.writeText(path, triplet) {
+        Err(e) -> return Err("cannot write $path: ${e.message}")
+        else   -> {}
+    }
+    return Ok(())
+}
+
 // Install a vcpkg port in manifest mode, against `baseline` or the
 // registry's newest commit (`vcpkg`).
-fun vcpkgInstall(d: CDep, port: String, pinned: String?, cache: String, triple: String): Result<VcpkgBuilt, String> {
+fun vcpkgInstall(d: CDep, port: String, pinned: String?, cache: String, tc: Toolchain): Result<VcpkgBuilt, String> {
     let ctx = "C dependency `${d.key}`"
     let root = match vcpkgRoot() {
         Ok(r)  -> r
         Err(e) -> return Err("$ctx: $e")
     }
-    let triplet = match vcpkgTriplet(triple) {
-        Ok(t)  -> t
-        Err(e) -> return Err("$ctx: $e")
+    // A cross build has a triplet of its own, which builds every port
+    // with the target's LLVM toolchain (vcpkg's own cross triplets want
+    // GCC cross compilers).
+    var triplet = "dovy-${targetNameOf(tc.triple)}"
+    if not tc.cross {
+        triplet = match vcpkgTriplet(tc.triple) {
+            Ok(t)  -> t
+            Err(e) -> return Err("$ctx: $e")
+        }
     }
     var baseline = pinned ?? ""
     if baseline == "" {
@@ -359,9 +411,19 @@ fun vcpkgInstall(d: CDep, port: String, pinned: String?, cache: String, triple: 
             Err(e) -> return Err("cannot write the cache: ${e.message}")
             else   -> {}
         }
+        if tc.cross {
+            match writeTriplet(joinPath(dir, "triplets"), triplet, tc) {
+                Err(e) -> return Err("$ctx: $e")
+                else   -> {}
+            }
+        }
         printError("   Building C library ${d.key} (vcpkg, $port)")
         let exe = joinPath(root, if WINDOWS then "vcpkg.exe" else "vcpkg")
-        let args = ["install", "--x-manifest-root=$dir", "--x-install-root=$installed", "--triplet=$triplet", "--disable-metrics"]
+        var args = ["install", "--x-manifest-root=$dir", "--x-install-root=$installed", "--triplet=$triplet"]
+        if tc.cross {
+            args.add("--overlay-triplets=${joinPath(dir, "triplets")}")
+        }
+        args.add("--disable-metrics")
         let o = match os.run(exe, args, env = ["VCPKG_ROOT": root, "VCPKG_DISABLE_METRICS": "1"]) {
             Ok(o)  -> o
             Err(e) -> return Err("$ctx: cannot run vcpkg: ${e.message}")
@@ -457,7 +519,8 @@ fun conanDir(d: CDep, reference: String, pinned: List<String>?, cache: String, t
 
 // Install a Conan reference and its dependencies, static and of the
 // release build type, into a directory of the cache (`conan`).
-fun conanInstall(d: CDep, reference: String, pinned: List<String>?, cache: String, triple: String): Result<ConanBuilt, String> {
+fun conanInstall(d: CDep, reference: String, pinned: List<String>?, cache: String, tc: Toolchain): Result<ConanBuilt, String> {
+    let triple = tc.triple
     let ctx = "C dependency `${d.key}`"
     let conan = match conanTool() {
         Ok(c)  -> c
@@ -489,6 +552,7 @@ fun conanInstall(d: CDep, reference: String, pinned: List<String>?, cache: Strin
             args.add("-o")
             args.add("$name/*:${o.0}=$v")
         }
+        args.addAll(tc.conanHostArgs())
         if pinned != null {
             let pinnedLock = joinPath(dir, "pinned.lock")
             var list: List<String> = []
@@ -710,7 +774,9 @@ value Step(args: List<String>, dir: String)
 // Build `d` at `commit` (a Git commit, or an archive's checksum) unless
 // the cache has it, with `fetch` writing its sources; its install prefix
 // (`build_one`).
-fun buildOne(d: CDep, url: String, commit: String, cache: String, triple: String, fetch: (String) -> Result<Unit, String>): Result<String, String> {
+fun buildOne(d: CDep, url: String, commit: String, cache: String, tc: Toolchain, fetch: (String) -> Result<Unit, String>): Result<String, String> {
+    let triple = tc.triple
+    let msvc = triple.contains("windows-msvc")
     let dir = buildDir(cache, d, commit, triple)
     let prefix = joinPath(dir, "prefix")
     if isFile(joinPath(dir, "built")) {
@@ -741,16 +807,18 @@ fun buildOne(d: CDep, url: String, commit: String, cache: String, triple: String
             return Err("C dependency `${d.key}`: $url has no CMakeLists.txt, meson.build, configure or Makefile at its root; say how to build it with `build`")
         }
     }
-    if WINDOWS and (system == "configure" or system == "make") {
+    if msvc and (system == "configure" or system == "make") {
         return Err("C dependency `${d.key}`: $system builds need a Unix shell and compiler, which MSVC targets do not have; use the library's CMake or Meson build (`build = \"cmake\"`), or vcpkg")
     }
     let shown = if commit.startsWith("sha256:") then commit.__slice(7, commit.byteCount) else commit
-    printError("   Building C library ${d.key} ($system, ${shown.__slice(0, 12)})")
+    let target = if tc.cross then ", for ${targetNameOf(triple)}" else ""
+    printError("   Building C library ${d.key} ($system, ${shown.__slice(0, 12)}$target)")
     let p = prefix
     let jobs = "${os.cpuCount()}"
     var steps: List<Step> = []
     if system == "cmake" {
         var configure = ["cmake", "-S", src, "-B", work, "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_INSTALL_PREFIX=$p", "-DCMAKE_INSTALL_LIBDIR=lib", "-DBUILD_SHARED_LIBS=OFF", "-DBUILD_TESTING=OFF", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", "-DCMAKE_EXPORT_NO_PACKAGE_REGISTRY=ON"]
+        configure.addAll(tc.cmakeDefines())
         for o in d.options {
             configure.add("-D${o.0}=${o.1}")
         }
@@ -759,6 +827,10 @@ fun buildOne(d: CDep, url: String, commit: String, cache: String, triple: String
         steps.add(Step(["cmake", "--install", work, "--config", "Release"], work))
     } else if system == "meson" {
         var setup = ["meson", "setup", work, src, "--prefix=$p", "--libdir=lib", "--buildtype=release", "--default-library=static", "-Db_staticpic=true"]
+        let cross = tc.mesonCrossFile(dir)?
+        if cross != null {
+            setup.add("--cross-file=$cross")
+        }
         for o in d.options {
             setup.add("-D${o.0}=${o.1}")
         }
@@ -767,6 +839,10 @@ fun buildOne(d: CDep, url: String, commit: String, cache: String, triple: String
         steps.add(Step(["meson", "install", "-C", work], work))
     } else if system == "configure" {
         var configure = ["sh", joinPath(src, "configure"), "--prefix=$p", "--libdir=$p/lib", "--disable-shared", "--enable-static", "--with-pic"]
+        let host = tc.configureHost()
+        if host != null {
+            configure.add("--host=$host")
+        }
         for o in d.options {
             configure.add("--${o.0}=${o.1}")
         }
@@ -776,6 +852,13 @@ fun buildOne(d: CDep, url: String, commit: String, cache: String, triple: String
     } else {
         // Make builds in its source directory.
         var all = ["make", "-j$jobs", "PREFIX=$p"]
+        // On the command line, the target's tools win over a
+        // Makefile's own `CC = gcc`.
+        for kv in tc.buildEnv() {
+            if kv.0 == "CC" or kv.0 == "AR" {
+                all.add("${kv.0}=${kv.1}")
+            }
+        }
         var install = ["make", "install", "PREFIX=$p"]
         for o in d.options {
             all.add("${o.0}=${o.1}")
@@ -787,9 +870,12 @@ fun buildOne(d: CDep, url: String, commit: String, cache: String, triple: String
     let logPath = joinPath(dir, "build.log")
     var log = StringBuilder()
     var env: Map<String, String?> = [:]
-    if not WINDOWS {
+    if not msvc {
         env["CFLAGS"] = appendEnv("CFLAGS", "-fPIC")
         env["CXXFLAGS"] = appendEnv("CXXFLAGS", "-fPIC")
+    }
+    for kv in tc.buildEnv() {
+        env[kv.0] = kv.1
     }
     for step in steps {
         let cmd = sandboxed(step.args, dir)

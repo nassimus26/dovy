@@ -25,10 +25,6 @@ const STEP_LIMIT: Int = 100000000
 // How deeply calls may nest.
 const DEPTH_LIMIT: Int = 1000
 
-// What this compiler was built for, which it builds for too.
-const BUILD_OS: String = Target.os()
-const BUILD_ARCH: String = Target.arch()
-
 const MAX_INT: Int = 9223372036854775807
 const MIN_INT: Int = -9223372036854775807 - 1
 
@@ -1004,10 +1000,10 @@ internal class Interp(internal ck: Checker) {
                 return vBool(cx.featureEnabled(args[0].text))
             }
             if owner == "Target" and short == "os" {
-                return vStr(BUILD_OS)
+                return vStr(cx.targetOs)
             }
             if owner == "Target" and short == "arch" {
-                return vStr(BUILD_ARCH)
+                return vStr(cx.targetArch)
             }
         }
         var why = "it is built into the runtime"

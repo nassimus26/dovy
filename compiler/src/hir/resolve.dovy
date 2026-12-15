@@ -17,7 +17,6 @@ internal const MAX_TUPLE: Int = 8
 // C's `long` has 32 bits: those of the target, here the defaults of the
 // compiler written in Rust (`long` has 32 bits on Windows).
 const VECTOR_BYTES: Int = 16
-const LONG_IS_32: Bool = Target.os() == "windows"
 
 // The type written after `:` among the children of `node`, or -1; none
 // once `=` is met.
@@ -65,33 +64,35 @@ internal fun typeArgs(tree: Tree, node: Int): TypeArgs {
 
 // The Dovy type of the C type `c.name`.
 fun cType(c: Collector, name: String): Type {
-    let long = if LONG_IS_32 then I32 else I64
-    let ulong = if LONG_IS_32 then U32 else U64
+    // C's `long` has 32 bits on Windows.
+    let narrow = c.layout.targetOs == "windows"
+    let long = if narrow then I32 else I64
+    let ulong = if narrow then U32 else U64
     return match name {
-        "Char" -> Type(TypeKind.Int, I8)
-        "SChar" -> Type(TypeKind.Int, I8)
-        "UChar" -> Type(TypeKind.Int, U8)
-        "Short" -> Type(TypeKind.Int, I16)
-        "UShort" -> Type(TypeKind.Int, U16)
-        "Int" -> Type(TypeKind.Int, I32)
-        "UInt" -> Type(TypeKind.Int, U32)
-        "Long" -> Type(TypeKind.Int, long)
-        "ULong" -> Type(TypeKind.Int, ulong)
-        "LongLong" -> Type(TypeKind.Int, I64)
+        "Char"      -> Type(TypeKind.Int, I8)
+        "SChar"     -> Type(TypeKind.Int, I8)
+        "UChar"     -> Type(TypeKind.Int, U8)
+        "Short"     -> Type(TypeKind.Int, I16)
+        "UShort"    -> Type(TypeKind.Int, U16)
+        "Int"       -> Type(TypeKind.Int, I32)
+        "UInt"      -> Type(TypeKind.Int, U32)
+        "Long"      -> Type(TypeKind.Int, long)
+        "ULong"     -> Type(TypeKind.Int, ulong)
+        "LongLong"  -> Type(TypeKind.Int, I64)
         "ULongLong" -> Type(TypeKind.Int, U64)
-        "Size" -> Type(TypeKind.Int, U64)
-        "UIntPtr" -> Type(TypeKind.Int, U64)
-        "SSize" -> Type(TypeKind.Int, I64)
-        "IntPtr" -> Type(TypeKind.Int, I64)
-        "PtrDiff" -> Type(TypeKind.Int, I64)
-        "Float" -> Type(TypeKind.Float, F32)
-        "Double" -> Type(TypeKind.Float, F64)
-        "Bool" -> BOOL
-        "Str" -> {
+        "Size"      -> Type(TypeKind.Int, U64)
+        "UIntPtr"   -> Type(TypeKind.Int, U64)
+        "SSize"     -> Type(TypeKind.Int, I64)
+        "IntPtr"    -> Type(TypeKind.Int, I64)
+        "PtrDiff"   -> Type(TypeKind.Int, I64)
+        "Float"     -> Type(TypeKind.Float, F32)
+        "Double"    -> Type(TypeKind.Float, F64)
+        "Bool"      -> BOOL
+        "Str"       -> {
             let str = c.preludeAdt("CStr")
             if str >= 0 then adtType(str) else ERROR
         }
-        _ -> ERROR
+        _           -> ERROR
     }
 }
 
@@ -155,7 +156,12 @@ extend Collector {
             let t = resolveType(file, tree, inner, selfAdt)
             afterAny = false
             if t.kind != TypeKind.Error and program.types.dynOf(t) == null {
-                problem(file, tree, node, "`any` is written before a trait, and `${program.types.show(t, program.names())}` is not one")
+                problem(
+                    file,
+                    tree,
+                    node,
+                    "`any` is written before a trait, and `${program.types.show(t, program.names())}` is not one",
+                )
                 return ERROR
             }
             return t
@@ -920,4 +926,3 @@ internal fun Collector.checkDyn() {
         }
     }
 }
-
