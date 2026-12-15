@@ -190,6 +190,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var resolving: List<Int> = []
     // `any` was just read: the trait that follows is used as a type.
     internal var afterAny: Bool = false
+    // Inside an expansion of a reflective function (chapter 13.5): the
+    // types named through reflection (`f.type`, `T.inner`), found by
+    // their path wherever a type is written, as `meta_type` of
+    // collect.rs finds them.
+    internal var metaHook: ((Tree, Int) -> Type?)? = null
     // Inside a function's parameters: `some Trait` makes a type
     // parameter, kept here.
     internal var someOpen: Bool = false
@@ -2077,7 +2082,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                         problem(file, mt, at, "a trait has no `static` variables: its state is computed once with `static lazy let`")
                         continue
                     }
-                    if hasOtherToken3(mt, sm, Kind.STATIC_KW, Kind.LAZY_KW, Kind.LAZY_KW) {
+                    let other = firstOtherToken(mt, sm, Kind.STATIC_KW, Kind.LAZY_KW)
+                    if other >= 0 {
+                        problem(file, mt, other, "`${mt.textOf(other)}` on a static value of a trait is not compiled yet")
                         continue
                     }
                     if isLazy and initializer(mt, m) < 0 {

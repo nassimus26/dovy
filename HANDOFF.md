@@ -51,7 +51,7 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
 
 - `spec/roadmap.md`, "Implementation status": the source of truth. It has
   one row per step, with a percentage and what is left. Overall on
-  2026-12-15: about 47% (58.5 of 124.4 units). Phase 4 is at about 99%.
+  2026-12-15: about 47% (59.0 of 124.4 units). Phase 4 is done (100%); its quiet-machine gate run is in Phase 7's "Performance in depth" row.
   Since 2026-12-15, Phase 5 "Ecosystem" (named "Proofs of concept"
   until the rename that day) holds every product as a step (5.1 Dovy-DB, 5.2 Dovy-Cache, 5.3 Dovy-Stream,
   5.4 Dovy-AI, 5.5 Dovy-UI); the migration demo is Phase 6, Usable 0.x
@@ -510,19 +510,16 @@ that compares their dumps.
    `-p` (`buildSelected` in build.dovy; `dovyc run -p` too), with
    `--cluster-manifest` and the `Built PATH` lines; a single file's
    program goes to the working directory, its release build to
-   `release/`. `dovyc cluster manifest|check` is
-   `compiler/src/clustercmd.dovy` with `compiler/src/check/manifestcmp.dovy`
-   (`compare` of manifest.rs). Test:
-   `dovyc_builds_libraries_and_members_as_dovy_does` in selfhost_unit.
+   `release/`. Test:
+   `dovyc_builds_libraries_and_members_as_dovy_does` in selfhost_unit
+   (it also compares `cluster manifest|check`, which the code
+   generation lane ported in `compiler/src/clustercmd.dovy`).
    Fixed in `dovy` on the way: `build --group ... --cluster-manifest`
    gave every member the manifest of the last one built.
-   `selfhost_llvm`'s byte comparison of objects failed wherever
-   libLLVM is found (Linux with llvm-18): through LLVM's C API `dovyc`
-   writes the same code into an object laid out otherwise (no
-   `.llvm_addrsig`, the trace table before the debug lines), so that
-   test now runs `dovyc object` with `DOVY_LLVM=clang`; and at `-O1`
-   the C API path unrolled and interleaved loops, which clang does not
-   (`llvmc.dovy` now turns both off there). Still only in `dovy`: `db`, `migrate`, `jupyter`, `dap`.
+   Still only in `dovy`: `migrate`, `jupyter`, `dap`, and `db`
+   (CLAIMED 15 Dec by the thread on branch
+   `claude/project-thread-sv90ll`, with the check of repositories
+   against `migrations/`, which `dovyc build` does not make yet).
    Idea beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against

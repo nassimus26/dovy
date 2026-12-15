@@ -311,3 +311,39 @@ test "many transactions locking rows in random orders all finish, one owner per 
     assert locks.waitingCount == 0
     assert (done ?? 0) == locks.deadlockCount
 }
+
+test "a wait that closes two cycles at once breaks both" {
+    // Found by the lock storm of db/stress: transactions 2 and 3 share
+    // row x and each waits for a row 1 holds; when 1 asks for x in a
+    // mode that conflicts with both, it closes two cycles. Breaking only
+    // the first left the other waiting for ever.
+    let locks = Locks()
+    _ = locks.lockRow(1, "t", key("a"), RowLock.Update).held()
+    _ = locks.lockRow(1, "t", key("b"), RowLock.Update).held()
+    _ = locks.lockRow(2, "t", key("x"), RowLock.KeyShare).held()
+    _ = locks.lockRow(3, "t", key("x"), RowLock.KeyShare).held()
+    let two = async {
+        let r = locks.lockRow(2, "t", key("a"), RowLock.Update)
+        locks.releaseAll(2)
+        r
+    }
+    let three = async {
+        let r = locks.lockRow(3, "t", key("b"), RowLock.Update)
+        locks.releaseAll(3)
+        r
+    }
+    parked(locks, 2)
+    let got = timeout(10s) { locks.lockRow(1, "t", key("x"), RowLock.Update) }
+    assert got != null
+    assert (got ?? fail("hung")).held()
+    for r in [await two, await three] {
+        match r {
+            Ok(_) -> fail("a victim was granted its lock")
+            Err(e) -> {
+                assert e.kind == LockErrorKind.Deadlock
+            }
+        }
+    }
+    assert locks.deadlockCount == 2
+    assert locks.waitingCount == 0
+}

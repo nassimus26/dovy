@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import dovydb.*
+
+test "the checker's conflict tables are PostgreSQL's, and symmetric" {
+    let rows = [RowLock.KeyShare, RowLock.Share, RowLock.NoKeyUpdate, RowLock.Update]
+    var count = 0
+    for a in rows {
+        for b in rows {
+            assert rowClash(a, b) == rowClash(b, a)
+            if rowClash(a, b) {
+                count += 1
+            }
+        }
+    }
+    // Of 16 pairs, PostgreSQL's table marks 10 as conflicts; of the 64
+    // table pairs, 38.
+    assert count == 10
+    let tables = [TableLock.AccessShare, TableLock.RowShare, TableLock.RowExclusive, TableLock.ShareUpdateExclusive, TableLock.Share, TableLock.ShareRowExclusive, TableLock.Exclusive, TableLock.AccessExclusive]
+    var t = 0
+    for a in tables {
+        for b in tables {
+            assert tableClash(a, b) == tableClash(b, a)
+            if tableClash(a, b) {
+                t += 1
+            }
+        }
+    }
+    assert t == 38
+}
+
+test "a lock storm grants no two conflicting locks, breaks every deadlock and leaves nothing behind" {
+    let r = lockStorm(LockConfig(clients = 48, rows = 8, duration = 1500ms, seed = 31))
+    print(r.line())
+    for f in r.failures {
+        print("  $f")
+    }
+    assert r.ok
+    assert r.counters["deadlocks"] ?? 0 > 0
+    assert r.counters["transactions"] ?? 0 > 100
+}
+
+test "a lock storm of blocking waits only: every cycle is found when the wait that closes it starts" {
+    let r = lockStorm(LockConfig(clients = 48, rows = 8, duration = 1500ms, seed = 32, timeouts = false, skips = false))
+    print(r.line())
+    for f in r.failures {
+        print("  $f")
+    }
+    assert r.ok
+    assert r.counters["deadlocks"] ?? 0 > 0
+}

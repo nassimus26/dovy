@@ -266,15 +266,15 @@ internal value LlvmC(
         }
         fit(module, tm, triple)
         let options = unsafe { createPassOptions() }
-        // clang's choices at -O2 and above, which LLVM leaves off.
+        // clang's choices: vectorizing at -O2 and above, which LLVM
+        // leaves off, and unrolling and interleaving loops only there,
+        // which LLVM leaves on (clang's `-O1` turns them off).
         if release {
             unsafe {
                 loopVectorize(options, i32(1))
                 slpVectorize(options, i32(1))
             }
         } else {
-            // And at -O1 clang unrolls and interleaves no loop, which
-            // LLVM leaves on.
             unsafe {
                 loopUnrolling(options, i32(0))
                 loopInterleaving(options, i32(0))

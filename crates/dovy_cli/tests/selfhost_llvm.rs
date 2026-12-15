@@ -213,12 +213,6 @@ fn compare_object(
     let got = dir.join("got.o");
     let mut command = Command::new(exe);
     command.arg("object").arg(&path).arg(&triple).args(&dot).arg(&got);
-    // Bytes are compared, so `dovyc` runs clang as this compiler does:
-    // LLVM's C API, which it takes where libLLVM is found, writes the
-    // same code into an object laid out otherwise (no assembly text in
-    // between). `the_dovy_compiler_builds_programs_that_run` runs what
-    // that path builds.
-    command.env("DOVY_LLVM", "clang");
     command.arg(mode);
     if let Some(n) = parts {
         command.arg(n.to_string());

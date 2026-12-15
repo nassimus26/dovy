@@ -3,7 +3,7 @@
 // expansion of a reflective function for the types of a call
 // (check/reflect.rs of the compiler written in Rust).
 
-import syntax.{Kind}
+import syntax.{Kind, Tree}
 import types.{Type, TypeKind, Bind, TraitRef, BOOL, STR, INT, UNIT, NEVER, ERROR, adtType, paramType, U64}
 import hir.{FuncDef, FuncKind, FuncSource, Param, AdtKind, Vis, TraitMember, ITEM_TRAIT, ITEM_ANNOTATION, SOURCE_NONE, SOURCE_CONST}
 
@@ -359,7 +359,8 @@ extend BodyCk {
                 return self.typeKind(t, start, end)
             }
             if name == "constructor" or name == "methods" or name == "traits" or name == "supertype" {
-                return notPorted("reflection's `$name`")
+                notYetSaid(nameAt, tree.ends[nameN], "reflection's `$name`")
+                return errorExpr(start, end)
             }
             error(nameAt, "a type has no `$name` at compile time (here `${show(t)}`)", help = "a type gives `name`, `qualifiedName`, `kind`, `fields`, `variants`, `typeArgs` and `inner`")
             return errorExpr(start, end)
@@ -396,7 +397,8 @@ extend BodyCk {
                 return body.exprs.count - 1
             }
             if name == "visibility" or name == "annotations" {
-                return notPorted("reflection's `$name`")
+                notYetSaid(nameAt, tree.ends[nameN], "reflection's `$name`")
+                return errorExpr(start, end)
             }
             error(nameAt, "a field has no `$name` at compile time", help = "a field gives `name`, `type`, `isVar`, `hasDefault` and `default`; read its value with `x.get(field)`")
             return errorExpr(start, end)
@@ -411,7 +413,7 @@ extend BodyCk {
             }
             if name == "value" {
                 if vd.fields.count > 0 {
-                    return notPorted("the value of a variant with fields")
+                    return notYetAt(start, end, "the value of the variant `${vd.name}`, which has fields")
                 }
                 let e = alloc(E_VARIANT, meta.owner, start, end)
                 e.a = meta.adt
@@ -551,8 +553,9 @@ extend BodyCk {
     // `x.annotation<A>()` alone: a `Unit?`, null when the declaration does
     // not have it, so `!= null` asks whether it does.
     internal fun reflectAnnotation(call: Int, start: Int, end: Int): Int {
+        // Not an annotation of what reflection gives: an ordinary call.
         if not self.annotationCall(call) {
-            return notPorted("reflection's `annotation` on this")
+            return -2
         }
         if annId < 0 {
             return errorExpr(start, end)
@@ -655,7 +658,8 @@ extend BodyCk {
                 return self.reflectAnnotation(call, start, end)
             }
             if meta.kind == META_FIELD and name == "call" {
-                return notPorted("reflection's `$name`")
+                notYetSaid(nameAt, tree.ends[nameN], "reflection's `$name`")
+                return errorExpr(start, end)
             }
             error(nameAt, "`$name` cannot be called on what reflection gives")
             return errorExpr(start, end)
@@ -681,7 +685,8 @@ extend BodyCk {
             return -2
         }
         if name == "set" {
-            return notPorted("reflection's `set`")
+            notYetSaid(nameAt, tree.ends[nameN], "reflection's `set`")
+            return errorExpr(start, end)
         }
         if args.count != 1 {
             error(start, "`get` takes the field only", end)
@@ -791,7 +796,7 @@ extend BodyCk {
             if program.traits[found.id].generics.count == 0 {
                 return TraitRef(found.id, [])
             }
-            notPorted("`implements` with a generic trait")
+            notYetSaid(start, tree.ends[call], "`implements` with a generic trait")
             return null
         }
         error(start, "`$name` is not a trait")
@@ -818,7 +823,7 @@ extend BodyCk {
             }
         }
         if name == "" or list < 0 or blk < 0 {
-            return notPorted("this form of `comptime for`")
+            return notYetAt(start, end, "this form of `comptime for`")
         }
         let items = self.metaList(list) ?? {
             errorAt(list, "`comptime for` goes over what reflection lists", "use `T.fields`, `T.variants` or `T.typeArgs` of a type parameter; a list known only at run time needs a plain `for`")
@@ -1090,7 +1095,7 @@ extend BodyCk {
         // A default that depends on the types would differ per expansion.
         for p in fd.params {
             if p.fallback >= 0 and types.hasParams(p.ty) {
-                notPorted("a default argument in a function that reflects on its types")
+                notYetSaid(start, end, "a default argument in a function that reflects on its types")
                 return -1
             }
         }
@@ -1219,31 +1224,28 @@ extend BodyCk {
     // A type written through reflection in an expansion: `T.inner`,
     // `f.type` for a field `f` of `comptime for`, or `a` for a type of
     // `T.typeArgs`; null when `node` is not one.
-    internal fun metaType(node: Int): Type? {
-        if tree.kinds[node] != Kind.PATH_TYPE {
-            // A type that holds one, such as `List<f.type>`, is not
-            // resolved here yet.
-            var at = node + 1
-            while at < tree.afters[node] {
-                if not tree.isToken(at) and tree.kinds[at] == Kind.PATH_TYPE and self.metaType(at) != null {
-                    notPorted("a type named through reflection inside another type")
-                    return ERROR
-                }
-                at += 1
-            }
+    internal fun metaType(node: Int): Type? = self.metaTypeIn(tree, node)
+
+    // What the type resolver asks for each path it meets, so that one
+    // inside another type, such as `List<f.type>`, is found too.
+    internal fun metaHook(): (Tree, Int) -> Type? = { t: Tree, n: Int -> self.metaTypeIn(t, n) }
+
+    // As `metaType`, for a type written in `tree`.
+    internal fun metaTypeIn(tr: Tree, node: Int): Type? {
+        if tr.kinds[node] != Kind.PATH_TYPE {
             return null
         }
-        if tree.child(node, Kind.TYPE_ARGS) >= 0 {
+        if tr.child(node, Kind.TYPE_ARGS) >= 0 {
             return null
         }
-        let path = tree.child(node, Kind.PATH)
+        let path = tr.child(node, Kind.PATH)
         if path < 0 {
             return null
         }
         var names: List<String> = []
-        for n in tree.nodes(path) {
-            if tree.kinds[n] == Kind.NAME_REF {
-                names.add(tree.textOf(n))
+        for n in tr.nodes(path) {
+            if tr.kinds[n] == Kind.NAME_REF {
+                names.add(tr.textOf(n))
             }
         }
         if names.count == 0 {
@@ -1309,7 +1311,7 @@ extend BodyCk {
                 return m
             }
         }
-        let t = ck.cx.resolveTarg(file, tree, node, scope, selfAdt)
+        let t = if metaTypes.count > 0 or bindings.count > 0 then ck.cx.resolveTarg(file, tree, node, scope, selfAdt, self.metaHook()) else ck.cx.resolveTarg(file, tree, node, scope, selfAdt)
         return if bindings.count > 0 then types.subst(t, bindings) else t
     }
 }
@@ -1429,7 +1431,7 @@ extend BodyCk {
                 i += 1
             }
             if index < 0 {
-                return notPorted("`construct` on a type whose constructor takes a parameter that is not a field")
+                return notYetAt(start, end, "`construct` on a type whose constructor takes a parameter that is not a field")
             }
             let pt = types.subst(p.ty, subst)
             metas.add(MetaVar(name, Meta(META_FIELD, t, adt, index, 0)))
