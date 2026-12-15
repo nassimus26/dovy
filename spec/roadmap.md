@@ -51,7 +51,7 @@ Status of `main` on 2026-12-10, read from the compiler's code, its conformance t
 
 **Keeping the summaries short.** The phase summaries in the README table and on dovy.cc's "Where it stands" stay one or two short sentences: the goal, and at most a brief note of what is left. When progress moves, change only their percentages; the detail of what is done goes in the item rows of the status tables below.
 
-**Overall: about 48%** (55.9 of 115.7 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 33% (38.3 of 115.7).
+**Overall: about 49%** (56.3 of 115.7 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 33% (37.8 of 115.7).
 
 ### Phase 0. Foundation: 100%
 
@@ -211,7 +211,7 @@ Dovy-UI is the `ui` package of [chapter 30](30-user-interfaces.md). It follows W
 | ⬜ | Themes, the standard design system and its components, animation; live reload, `@Preview`, `ui.test` with golden images and accessibility checks, the inspector; the frame-rate, start-up and size targets met | 0% | 14% |
 | ⬜ | Second stage, mobile: the iOS and Android application targets and shells, the Gradle plugin for Android Studio (18.5), touch, safe areas and the keyboard | 0% | 14% |
 
-### Phase 11. Stable release: every platform: 4%
+### Phase 11. Stable release: every platform: 5%
 
 | | Item | Done | Weight |
 |---|---|---|---|
