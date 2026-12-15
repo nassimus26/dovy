@@ -3201,6 +3201,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // A top-level declaration named here, reporting it when it is private
     // to another file.
     internal fun itemHere(name: String, at: Int): ItemRef? {
+        let nested = ck.cx.nestedHere(selfAdt, name)
+        if nested >= 0 {
+            return ItemRef(ITEM_ADT, nested)
+        }
         let found = ck.cx.lookup(file, name) ?? return null
         let why = ck.cx.privateWhy(file, name)
         if why != "" {
@@ -5904,6 +5908,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if first < 0 or nameN < 0 {
                 return -1
             }
+            // `Outer.Inner`, a type declared inside a type (4.6).
+            let fk = tree.kinds[first]
+            if (fk == Kind.PATH_EXPR or fk == Kind.FIELD_EXPR) and packageBase(first) < 0 {
+                let outer = staticBase(first)
+                if outer >= 0 and ck.cx.nestedOf(outer, tree.textOf(nameN)) >= 0 {
+                    return self.nestedPath(outer, nameN)
+                }
+            }
             let pkg = packageBase(first)
             if pkg < 0 {
                 return -1
@@ -5921,8 +5933,23 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if selfAdt >= 0 and ck.cx.member(selfAdt, name) != null {
             return -1
         }
-        let found = ck.cx.lookup(file, name) ?? return -1
+        let found = ck.cx.lookupScoped(file, name, selfAdt) ?? return -1
         return if found.kind == ITEM_ADT then found.id else -1
+    }
+
+    // `Outer.name` at `node`: the type `name` declared in `outer`, or -1,
+    // reporting one private to `outer` named outside it.
+    internal fun nestedPath(outer: Int, node: Int): Int {
+        let name = tree.textOf(node)
+        let inner = ck.cx.nestedOf(outer, name)
+        if inner < 0 {
+            return -1
+        }
+        if not ck.cx.nestedVisible(inner, selfAdt, file) {
+            let o = program.adts[outer].name
+            errorAt(node, "`$o.$name` is private to `$o`", "mark it `pub` to use it outside `$o`")
+        }
+        return inner
     }
 
     // `base` names an imported package, as in `pg.connect()`: a local, a
@@ -5989,6 +6016,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let adt = staticBase(base)
         if adt >= 0 and bk == Kind.PATH_EXPR {
             itemHere(program.adts[adt].name, tree.starts[base])
+        }
+        // `Outer.Inner(...)`: a nested type's constructor (4.6).
+        if adt >= 0 and ck.cx.member(adt, name) == null and ck.cx.nestedOf(adt, name) >= 0 {
+            let inner = self.nestedPath(adt, nameN)
+            return itemCall(if inner >= 0 then ItemRef(ITEM_ADT, inner) else null, name, nameAt, args, start, end, expect)
         }
         if adt >= 0 {
             let m = ck.cx.member(adt, name) ?? {
