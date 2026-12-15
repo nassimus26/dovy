@@ -1,0 +1,49 @@
+port = "x"
+mode = "Fast"
+prot = 1
+hosts = ["a", "${nope}", "${env:}", "${random.nope}", "${port}", "${other.key}", "${missing:dflt}"]
+weights = [1, "x", 2.5]
+name = "${env:NAME}"
+listen = 0x1F
+"quoted.key" = 1
+
+[pool]
+max-sise = 3
+max-size = 900
+min_idle = 1
+percent = 100
+idle-timeout = "5 parsecs"
+ratio = true
+verbose = "yes"
+
+[mail]
+smtp_host = ["a"]
+password = "hunter2"
+old-token = 5
+legacy_key = "k"
+older = 3
+region = "eu"
+cache = 1
+
+[limits]
+a = 1
+b = "two"
+[limits.c]
+d = 1
+
+[audit.log]
+enabled = "maybe"
+level = "readonly"
+size = 3
+
+[dovy]
+import = ["other.toml"]
+ignore = ["unknown.*", "prot2"]
+bogus = 1
+[dovy.profiles.groups]
+dev = ["a"]
+
+[unknown]
+a = 1
+[stranger.deep]
+b = 2

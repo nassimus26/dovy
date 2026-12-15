@@ -372,10 +372,25 @@ that compares their dumps.
    import warning in `dovyc`.
    Phase 4 step 5 is at 100%. Ideas beyond it: `dovyc test --target`
    (`dovy` has none either), `dovyc build` through the query session.
-   CLAIMED 15 Dec 14:40Z (thread "Port MIR and ownership (Fable)", branch
-   `claude/project-thread-sv90ll`): the configuration files of 24.3 in
-   `dovyc build`, `dovyc test` and `dovyc lsp` (a port of
-   `crates/dovy_cli/src/config`), which the roadmap leaves to Phase 4.
+   Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
+   `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
+   the program's `@Derive(Config)` types and `dovyc lsp` publishes their
+   problems and answers completion, hover and go to definition in them.
+   `compiler/src/configfiles` is the port of `crates/dovy_cli/src/config`
+   (`files.dovy` the readers, `meta.dovy` the settings, `check.dovy` the
+   problems, `editor.dovy` completion and hover) and
+   `compiler/src/hir/configmeta.dovy` reads the settings from the first
+   pass (`Collected.configMeta()`). Fixtures in
+   `crates/dovy_cli/tests/settings`; the last test of `selfhost_test` and
+   `configuration_files_are_checked_and_completed` of `selfhost_lsp`
+   compare with `dovy`. The build cache's key holds the files' texts, and
+   their warnings are shown again with a cached build. Known difference:
+   a TOML or JSON file that does not parse is reported in the words of
+   the standard library's parser, not the Rust crates' (`toml`,
+   `serde_json`). `dovyc config metadata` and `dovyc config schema`
+   (`compiler/src/configcmd.dovy`, `configfiles/describe.dovy`) write
+   the same JSON, compared at the end of the same `selfhost_test`. Fixed in `dovy` with it: the place of a problem on a line
+   longer than 160 characters named the column in the shortened line.
 4. **CI and Windows** (this file's author). Done: CI is split. Pushes to lane
    branches run only linux-x64; main and manual runs run all 12 jobs. A manual run
    can take a `probe` input that runs one command on one runner (see

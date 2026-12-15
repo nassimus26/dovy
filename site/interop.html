@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Interoperability: C, Python and Rust libraries in Dovy</title>
+<meta name="description" content="Dovy uses the libraries of other languages directly: C headers imported with no glue code, Python packages with typed bindings, Rust crates added by name, native Dovy rewrites taken first, and Dovy code exported to C, Rust and Python.">
+<meta property="og:title" content="Dovy interoperability: every library, one import">
+<meta property="og:description" content="C, Python and Rust libraries in Dovy with types the compiler checks, and Dovy exported back through the C ABI, as Python modules and, planned, as Java libraries.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:url" content="https://dovy.cc/interop.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<link rel="canonical" href="https://dovy.cc/interop.html">
+<link rel="icon" href="img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  // Dark by default; the reader's choice is remembered.
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="style.css?v=20261215ix">
+<link rel="stylesheet" href="ecosystem.css?v=20261215k">
+<link rel="stylesheet" href="interop.css?v=20261215d">
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
+</head>
+<body class="ix">
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="docs/index.html">Documentation</a>
+      <a href="tutorials/index.html">Tutorials</a>
+      <a href="ecosystem.html">Ecosystem</a>
+      <a href="interop.html" aria-current="page">Interop</a>
+      <a href="index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+
+<main id="top">
+  <section class="poc-hero ix-hero">
+    <div class="wrap">
+      <p class="eyebrow">Interoperability</p>
+      <h1>Every library you rely on.<br><span class="grad">One import away.</span></h1>
+      <p class="lead">Dovy does not ask you to wait for its ecosystem. A C library is called straight from its header, a Python package is imported with types the compiler checks, and Rust crates are next. Where Dovy has its own rewrite of a library, your program will take it by itself, and the original stays as the fallback. And it goes the other way: Dovy code becomes a C library or a Python module.</p>
+      <p class="poc-chips">
+        <a class="poc-chip" href="interop/c.html">C <span>works</span></a>
+        <a class="poc-chip" href="interop/python.html">Python <span>works</span></a>
+        <a class="poc-chip" href="interop/rust.html">Rust <span>planned</span></a>
+        <a class="poc-chip" href="#native">Native first <span>planned</span></a>
+        <a class="poc-chip" href="#export">Export to C, Rust, Python <span>works</span></a>
+        <a class="poc-chip" href="interop/java.html">Java, both ways <span>planned</span></a>
+      </p>
+    </div>
+  </section>
+
+  <section class="poc-why" id="glance">
+    <div class="wrap">
+      <h2>One command, one import, for every language</h2>
+      <p class="section-lead">The same two steps everywhere: <code>dovy add</code> fetches the library from the place its own community publishes it and pins it in <code>dovy.lock</code>; <code>import</code> gives it to your program with types. No glue code, no hand-written C layer, no stub files. Statuses come from the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>, which counts only what is on <code>main</code> with its tests passing.</p>
+      <div class="lang-grid">
+        <div class="lang">
+          <div class="lang-top"><strong>C</strong><span class="tag done">Works</span></div>
+          <code>import c "sqlite3.h"</code>
+          <p>Call any C library straight from its header. No glue code.</p>
+          <a class="more" href="interop/c.html">Learn more →</a>
+        </div>
+        <div class="lang">
+          <div class="lang-top"><strong>Python</strong><span class="tag done">Works</span></div>
+          <code>import python.pandas</code>
+          <p>Any Python package, with types the compiler checks. Shipped with your program.</p>
+          <a class="more" href="interop/python.html">Learn more →</a>
+        </div>
+        <div class="lang">
+          <div class="lang-top"><strong>Rust</strong><span class="tag plan">Planned</span></div>
+          <code>import rust "serde_json"</code>
+          <p>Add a crate by name and call it safely. No C layer.</p>
+          <a class="more" href="interop/rust.html">Learn more →</a>
+        </div>
+        <div class="lang">
+          <div class="lang-top"><strong>Java</strong><span class="tag plan">Planned</span></div>
+          <code>import java "org.apache.pdfbox.pdmodel"</code>
+          <p>Java libraries compiled to native code. No JVM to install.</p>
+          <a class="more" href="interop/java.html">Learn more →</a>
+        </div>
+        <div class="lang">
+          <div class="lang-top"><strong>C++</strong><span class="tag plan">Planned</span></div>
+          <code>import cpp "shapes.hpp"</code>
+          <p>Classes, strings, vectors and smart pointers, bound from headers.</p>
+          <a class="more" href="interop/cpp.html">Learn more →</a>
+        </div>
+        <div class="lang">
+          <div class="lang-top"><strong>JavaScript</strong><span class="tag plan">Planned</span></div>
+          <code>import js "./chart.js"</code>
+          <p>Browser APIs and JavaScript modules, from the WebAssembly target.</p>
+          <a class="more" href="interop/javascript.html">Learn more →</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Native first -->
+  <section class="ix-sec" id="native">
+    <div class="wrap">
+      <span class="kicker">Native first</span>
+      <h2>Native rewrites take over by themselves <span class="tag plan">Planned</span></h2>
+      <p class="pitch">Dovy is rewriting in Dovy the libraries its users rely on most. When one exists, adding or importing the foreign library will give you the native one, with the same names, and no interpreter to ship. Anything the rewrite does not cover yet goes to the original library, with a <code>native-gap</code> warning so you know, and data passed without a copy.</p>
+      <div class="split">
+        <div class="code-card">
+          <div class="code-head"><span></span><span></span><span></span><em>terminal (planned)</em></div>
+<pre><code class="sh">$ dovy add --python scikit-learn
+  native   learn 0.4 replaces scikit-learn for the names it covers
+  use      import py "sklearn"    # the native facade, learn.compat.sklearn
+           import learn           # or Dovy's own API</code></pre>
+          <div class="code-out"><span class="prompt"># keep the foreign library:  scikit-learn = { version = "1.6", native = false }</span>
+<span class="prompt"># see what goes where:       dovy tree --native</span></div>
+        </div>
+        <ul class="swap" style="margin-top:0">
+          <li><span><code>torch</code></span><span class="arrow">→</span><span><b>tensor</b>, <b>ml</b>, <b>gpu</b></span></li>
+          <li><span><code>numpy</code></span><span class="arrow">→</span><span><b>tensor</b></span></li>
+          <li><span><code>scikit-learn</code></span><span class="arrow">→</span><span><b>learn</b></span></li>
+          <li><span>psycopg, PyMySQL</span><span class="arrow">→</span><span><b>postgres</b>, <b>mysql</b> drivers</span></li>
+          <li><span><code>requests</code>, <code>reqwest</code></span><span class="arrow">→</span><span><b>http</b></span></li>
+          <li><span><code>re</code>, Rust's <code>regex</code></span><span class="arrow">→</span><span><b>regex</b></span></li>
+          <li><span>H2, SQLite</span><span class="arrow">→</span><span><b>Dovy-DB</b>, embedded</span></li>
+        </ul>
+      </div>
+      <p class="note"><strong>Status:</strong> the automatic switch and per-name fallback are planned for Phase 7. Several of the native libraries exist already: the PostgreSQL, MySQL, SQLite and MongoDB drivers, <code>http</code>, <code>json</code>, regular expressions and <a href="ecosystem.html#db">Dovy-DB</a>; <code>tensor</code> and <code>ml</code> are being built with <a href="ecosystem.html#ai">Dovy-AI</a>, and <code>learn</code> is planned.</p>
+    </div>
+  </section>
+
+  <!-- Export -->
+  <section class="ix-sec" id="export">
+    <div class="wrap">
+      <span class="kicker">The other way round</span>
+      <h2>Dovy as a library for C, Rust and Python <span class="tag done">Works</span></h2>
+      <p class="pitch">Write the fast part in Dovy and keep the rest of your system. <code>[lib] type = "c"</code> builds a static and a shared library with a generated C header, callable from C, C++, Rust, Go, Java or anything with a C FFI. <code>[lib] type = "python"</code> builds a Python extension module. A typed jar for Java and Kotlin is planned: see <a href="interop/java.html">Java, both ways</a>.</p>
+      <div class="split">
+        <div>
+          <div class="code-card">
+            <div class="code-head"><span></span><span></span><span></span><em>src/lib.dovy</em></div>
+<pre><code class="dovy">// dovy.toml: [lib] type = "c"
+@Export("mathlib_add")
+pub fun add(a: i64, b: i64): i64 = a + b</code></pre>
+          </div>
+          <div class="code-card">
+            <div class="code-head"><span></span><span></span><span></span><em>include/mathlib.h (generated)</em></div>
+<pre><code>int64_t mathlib_add(int64_t a, int64_t b);</code></pre>
+          </div>
+          <div class="code-card">
+            <div class="code-head"><span></span><span></span><span></span><em>main.rs</em></div>
+<pre><code>#[link(name = "mathlib")]
+extern "C" {
+    fn mathlib_add(a: i64, b: i64) -&gt; i64;
+}
+
+fn main() {
+    println!("{}", unsafe { mathlib_add(40, 2) });
+}</code></pre>
+          </div>
+        </div>
+        <div>
+          <div class="code-card">
+            <div class="code-head"><span></span><span></span><span></span><em>src/lib.dovy, for Python</em></div>
+<pre><code class="dovy">// dovy.toml: [lib] type = "python"
+@Export
+pub fun tokenize(text: String): List&lt;String&gt; = text.split(" ")
+
+@Export
+pub value Span(start: Int, end: Int)
+
+@Export
+pub fun widen(s: Span, by: Int): Span = Span(s.start - by, s.end + by)</code></pre>
+          </div>
+          <ul class="caps" style="grid-template-columns:1fr;margin-top:14px">
+            <li class="done"><strong>C libraries</strong><span><code>lib&lt;name&gt;.a</code>, a <code>.so</code>, <code>.dylib</code> or DLL, and the header. The runtime starts at the first call and runs on threads of its own.</span></li>
+            <li class="done"><strong>Python extension modules</strong><span>Keyword and default arguments, values as Python classes, errors raised as exceptions, and the interpreter lock released while Dovy runs, on macOS, Linux and Windows.</span></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="foundation band">
+    <div class="wrap">
+      <h2>Read more</h2>
+      <p class="section-lead">The guide has complete programs for each bridge, run by the compiler's test suite, and the pitfalls of each. The specification has every rule and the exact status.</p>
+      <div class="cta">
+        <a class="btn primary" href="docs/15-interoperability.html">Interoperability guide</a>
+        <a class="btn" href="docs/23-data-science-libraries.html">Data science libraries</a>
+        <a class="btn" href="https://github.com/nassimus26/dovy/blob/main/spec/15-interop.md">Specification, chapter 15</a>
+        <a class="btn ghost" href="ecosystem.html">The Dovy ecosystem</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <img class="foot-icon" src="img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="index.html">Home</a>
+      <a href="ecosystem.html">Ecosystem</a>
+      <a href="interop.html">Interoperability</a>
+      <a href="index.html#newsletter">Newsletter</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+    </div>
+  </div>
+</footer>
+<script src="common.js?v=20261215poc" defer></script>
+</body>
+</html>
