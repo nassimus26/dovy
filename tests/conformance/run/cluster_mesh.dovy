@@ -50,6 +50,7 @@ fun main() {
     attention(mesh)
     halves(mesh)
     planned(mesh)
+    integers(mesh)
     mesh.close()
     sim.close()
 }
@@ -700,6 +701,35 @@ fun planned(mesh: Mesh) {
     let three = two.matmulSharded(w2).ok() ?? fail("matmul")
     print(farthest((three.gather().ok() ?? fail("gather")).toList(), want.toList()) < f32(1e-4))
     for t in [x, w1, w2, got, one, two, three] {
+        t.free()
+    }
+}
+
+// `Int` tensors sharded: exact on the nodes, even past `f64`'s 53 bits.
+fun integers(mesh: Mesh) {
+    var vs: List<Int> = []
+    for i in 0..<24 {
+        vs.add((i * 7) % 11 - 5)
+    }
+    let a = tensor(vs, [6, 4])
+    let r = tensor([1, -2, 3, 0, 2, 5, -1, 4], [4, 2])
+    let s = a.shard(mesh).ok() ?? fail("shard")
+    let twice = s.add(s).ok() ?? fail("add")
+    let sq = twice.mul(s).ok() ?? fail("mul")
+    let pos = sq.relu().ok() ?? fail("relu")
+    let tripled = pos.scaled(f32(3)).ok() ?? fail("scaled")
+    let prod = tripled.matmulInt(r).ok() ?? fail("matmul")
+    let want = ((a + a) * a).relu() * 3
+    print((prod.gatherInt().ok() ?? fail("gather")).toList() == want.matmul(r).toList())
+    let moved = prod.resharded(1).ok() ?? fail("reshard")
+    print((moved.gatherInt().ok() ?? fail("gather")).toList() == want.matmul(r).toList())
+    let big = tensor([9007199254740993, 1, 9007199254740993, 1, 2, 3], [6, 1]).shard(mesh).ok() ?? fail("shard")
+    print(big.sumInt().ok() ?? fail("sum"))
+    print(match s.exp() {
+        Ok(_) -> "exp"
+        Err(e) -> "${e.kind}"
+    })
+    for t in [s, twice, sq, pos, tripled, prod, moved, big] {
         t.free()
     }
 }
