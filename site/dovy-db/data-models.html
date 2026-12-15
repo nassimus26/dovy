@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Data models · Dovy-DB documentation</title>
+<meta name="description" content="Every model keeps its data in the same transactional key-value store, so one transaction can change a table, a collection, a vector index and a graph together, and a backup holds them all. A model is a package: a program links only the models it imports, and the catalog (Catalog([...])) names the…">
+<link rel="canonical" href="https://dovy.cc/dovy-db/data-models.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/data-models.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-DB documentation, Data models">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Data models · Dovy-DB documentation">
+<meta property="og:description" content="Every model keeps its data in the same transactional key-value store, so one transaction can change a table, a collection, a vector index and a graph together, and a backup holds them all. A model is a package: a program links only the models it imports, and the catalog (Catalog([...])) names the…">
+<meta property="og:url" content="https://dovy.cc/dovy-db/data-models.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Data models",
+  "description": "Every model keeps its data in the same transactional key-value store, so one transaction can change a table, a collection, a vector index and a graph together, and a backup holds them all. A model is a package: a program links only the models it imports, and the catalog (Catalog([...])) names the…",
+  "url": "https://dovy.cc/dovy-db/data-models.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-DB", "url": "https://dovy.cc/dovy-db/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-DB documentation", "item": "https://dovy.cc/dovy-db/index.html"}, {"@type": "ListItem", "position": 3, "name": "Data models", "item": "https://dovy.cc/dovy-db/data-models.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-DB documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-DB</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+<li><a href="building.html">Building</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-models.html" aria-current="page">Data models</a></li>
+<li><a href="transactions.html">Transactions</a></li>
+<li><a href="storage-format.html">Storage format</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="reactive.html">Reactive API</a></li>
+<li><a href="backup-and-restore.html">Backup and restore</a></li>
+<li><a href="security.html">Security: encryption at rest</a></li>
+<li><a href="replication.html">Replication and distribution</a></li>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="sql-reference.html">SQL reference</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-DB documentation</a></p>
+<h1>Data models</h1>
+<p class="hero-lead">Every model keeps its data in the same transactional key-value store, so one transaction can change a table, a collection, a vector index and a graph together, and a backup holds them all. A model is a package: a program links only the models it imports, and the catalog (<code>Catalog([...])</code>) names the ones it uses. Asking for an object whose model is not linked fails with SQLSTATE <code>42704</code>.</p>
+</header>
+<p>Each model's calls take the transaction as their first argument (<code>any Kv</code>: a <code>Transaction</code>, or the engine's own <code>Txn</code> when embedded without the actor).</p>
+<div class="table"><table>
+<tr><th>Model</th><th>Package</th><th>Catalog model</th><th>Create, then open</th></tr>
+<tr><td>Tables, row or column storage</td><td><code>dovydb</code> (db/core)</td><td><code>Tables()</code></td><td><code>catalog.createTable</code>, <code>catalog.table</code></td></tr>
+<tr><td>Buckets (plain key-value)</td><td><code>dovydb</code></td><td><code>Buckets()</code></td><td><code>createBucket</code>, <code>bucket</code></td></tr>
+<tr><td>Documents</td><td><code>dovydb_documents</code></td><td><code>Documents()</code></td><td><code>createCollection</code>, <code>collection</code></td></tr>
+<tr><td>Vectors</td><td><code>dovydb_vectors</code></td><td><code>Vectors()</code></td><td><code>createVectorIndex</code>, <code>vectorIndex</code></td></tr>
+<tr><td>Places (points)</td><td><code>dovydb_geo</code></td><td><code>Places()</code></td><td><code>createGeoIndex</code>, <code>geoIndex</code></td></tr>
+<tr><td>Shapes (R-tree)</td><td><code>dovydb_geo</code></td><td><code>Shapes()</code></td><td><code>createShapeIndex</code>, <code>shapeIndex</code></td></tr>
+<tr><td>Graphs</td><td><code>dovydb_graph</code></td><td><code>Graphs()</code></td><td><code>createGraph</code>, <code>graph</code></td></tr>
+<tr><td>Time series</td><td><code>dovydb_timeseries</code></td><td><code>TimeSeriesModel()</code></td><td><code>createTimeSeries</code>, <code>timeSeries</code></td></tr>
+</table></div>
+<h2 id="tables-rows-or-columns">Tables: rows or columns</h2>
+<p>A table has typed columns (<code>Integer</code>, <code>Float</code>, <code>Text</code>, <code>Boolean</code>) and a storage:</p>
+<ul>
+<li><code>Storage.Rows</code> keeps each row under its own key. It suits short transactions that read and write a few rows.</li>
+<li><code>Storage.Columns</code> keeps each column in compressed chunks of 65,536 rows, with each chunk's minimum and maximum, so a scan reads only the columns it selects and skips the chunks a range rules out. New rows land in a row-shaped delta first; <code>moveRows</code> folds them into chunks.</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let t = db.begin()
+let sales = catalog.createTable(t, "sales", [Column("day", ColumnType.Integer), Column("amount", ColumnType.Float)], Storage.Columns)?
+sales.insert(t, [Datum.I(20261210), Datum.F(12.5)])?
+let (rows, stats) = sales.scan(t, select = [1], ranges = [Range(0, low = Datum.I(20261201))])?
+t.commit()?</code></pre></div>
+<p><code>catalog.setStorage(t, "sales", Storage.Rows)</code> converts a table in one transaction. In SQL: <code>create table ... with (storage = columns)</code> and <code>alter table ... set storage = rows</code>.</p>
+<h2 id="documents">Documents</h2>
+<p>A collection holds JSON documents keyed by <code>_id</code> (one is made up when a document has none). Filters and updates follow the familiar document-database shape:</p>
+<ul>
+<li>Filters: equality on a path (<code>"address.city"</code>), <code>$eq $ne $gt $gte $lt $lte $in $nin $exists</code>, <code>$and</code>, <code>$or</code>.</li>
+<li>Updates: <code>$set</code>, <code>$unset</code>, <code>$inc</code>, <code>$push</code>.</li>
+<li><code>find(t, filter, sort, skip, limit)</code>, <code>count</code>, <code>update</code>, <code>deleteWhere</code>, <code>replace</code>, <code>delete</code>, and <code>explain</code>, which says which index a filter would use.</li>
+<li><code>createIndex(t, "path", unique = true)</code>: path indexes keep values in an order-preserving encoding; a unique index is checked before anything is written.</li>
+</ul>
+<p>In SQL a collection is a relation with two columns, <code>id</code> and <code>doc</code>. <code>doc-&gt;'a'</code> reads a member as JSON, <code>doc-&gt;&gt;'a'</code> as text, <code>-&gt;&gt;1</code> reads an array element, and <code>::int</code>, <code>::float</code>, <code>::text</code>, <code>::boolean</code> cast:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">select id, doc-&gt;&gt;'name' from people where (doc-&gt;&gt;'age')::int &gt; 40 order by id</code></pre></div>
+<h2 id="vectors">Vectors</h2>
+<p><code>createVectorIndex(catalog, t, "products_v", VectorConfig(dims = 3, metric = Metric.Cosine))</code> makes an HNSW index (<code>m</code>, <code>efConstruction</code> tunable). <code>add(t, id, vector, payload)</code>, <code>search(t, query, k, ef, filter)</code> for approximate nearest neighbours, <code>exact(...)</code> for a full scan. Metrics: <code>L2</code> (squared Euclidean), <code>Cosine</code>, <code>Dot</code>.</p>
+<h2 id="places-and-shapes">Places and shapes</h2>
+<p>A place index keeps points (<code>GeoPoint(lat, lng)</code>) under Z-order cell ids: <code>within(t, center, meters)</code>, <code>inBox</code>, <code>inPolygon</code>, <code>nearest(t, center, k)</code>. Distances are in metres on a sphere.</p>
+<p>A shape index is an R-tree of points, lines, polygons and boxes: <code>intersecting(t, shape)</code>, <code>within(t, area)</code>, <code>containing(t, point)</code>, and <code>stats</code> for the tree's height and size.</p>
+<h2 id="graphs">Graphs</h2>
+<p>Nodes have labels and JSON properties; edges have a type, a direction and properties. <code>neighbours</code>, <code>edges</code>, <code>withLabel</code>, <code>reachable(t, start, depth)</code>, <code>shortestPath(t, from, to)</code>, and <code>follow(t, start, steps)</code> for patterns of typed steps (each <code>Step</code> names a type, a direction, labels and an optional test).</p>
+<h2 id="time-series">Time series</h2>
+<p><code>append</code> or <code>appendAll</code> points <code>(ts, value)</code> to a named series. Points are kept in a head, then sealed into compressed chunks of 1,024 points. <code>range(t, series, from, to)</code> returns <code>[from, to)</code>. <code>aggregate(..., bucket, Aggregate.Avg)</code> (also <code>Min Max Sum Count First Last</code>), <code>downsample</code> into another series, and <code>dropBefore(t, ts)</code> for retention.</p>
+<h2 id="mixing-models-in-sql">Mixing models in SQL</h2>
+<p>A program hands the SQL session the table functions it wants, and a query joins them with tables and collections:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let s = Session(db, functions = [VectorSearch(), GeoWithin(), GraphMatch(), SeriesRange()])</code></pre></div>
+<div class="table"><table>
+<tr><th>Function</th><th>Columns</th><th>Arguments</th></tr>
+<tr><td><code>vector_search(index, '[x, y, ...]', k [, exact])</code></td><td><code>id</code>, <code>distance</code></td><td><code>exact = true</code> scans every vector</td></tr>
+<tr><td><code>geo_within(index, lat, lng, meters)</code></td><td><code>id</code>, <code>lat</code>, <code>lng</code>, <code>distance</code></td><td></td></tr>
+<tr><td><code>geo_nearest(index, lat, lng, k)</code></td><td><code>id</code>, <code>lat</code>, <code>lng</code>, <code>distance</code></td><td></td></tr>
+<tr><td><code>shapes_containing(index, lat, lng)</code></td><td><code>id</code></td><td></td></tr>
+<tr><td><code>shapes_in_box(index, minLat, minLng, maxLat, maxLng)</code></td><td><code>id</code></td><td></td></tr>
+<tr><td><code>graph_neighbours(graph, node [, type [, out \| in \| both]])</code></td><td><code>id</code></td><td></td></tr>
+<tr><td><code>graph_match(graph, start, 'knows&gt;, works_at&gt;:Company')</code></td><td><code>start</code>, <code>end</code>, <code>path</code>, <code>length</code></td><td><code>&gt;</code> follows an edge out, <code>&lt;</code> in; <code>:Label</code> tests the node reached</td></tr>
+<tr><td><code>series_range(store, series, from, to)</code></td><td><code>ts</code>, <code>value</code></td><td><code>to</code> is excluded</td></tr>
+<tr><td><code>series_buckets(store, series, from, to, bucket, 'avg')</code></td><td><code>ts</code>, <code>value</code></td><td><code>avg min max sum count first last</code></td></tr>
+</table></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">select p.name, g.id
+from vector_search('products_v', '[1, 0, 0]', 3) v
+join products p on p.id = v.id
+join geo_within('stores', 48.8606, 2.3376, 5000) g on g.id = p.store
+order by v.distance</code></pre></div>
+<p>An unknown function or a wrong number of arguments fails with <code>42883</code>, a bad argument with <code>22023</code>, and <code>for update</code> on a function with <code>0A000</code>. A program can add its own function by implementing the <code>TableFunction</code> trait (<code>functionName</code>, <code>functionColumns</code>, <code>functionRows</code>).</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="building.html"><small>Previous</small>Building</a><a class="next" href="transactions.html"><small>Next</small>Transactions</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#tables-rows-or-columns">Tables: rows or columns</a></li>
+<li><a href="#documents">Documents</a></li>
+<li><a href="#vectors">Vectors</a></li>
+<li><a href="#places-and-shapes">Places and shapes</a></li>
+<li><a href="#graphs">Graphs</a></li>
+<li><a href="#time-series">Time series</a></li>
+<li><a href="#mixing-models-in-sql">Mixing models in SQL</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

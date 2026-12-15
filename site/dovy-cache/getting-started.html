@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Getting started · Dovy-Cache documentation</title>
+<meta name="description" content="This page starts with what works today, a cache inside a Dovy program, and then shows how the Dovy-Cache server will be run and reached once it is built.">
+<link rel="canonical" href="https://dovy.cc/dovy-cache/getting-started.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-cache/getting-started.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Cache documentation, Getting started">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Getting started · Dovy-Cache documentation">
+<meta property="og:description" content="This page starts with what works today, a cache inside a Dovy program, and then shows how the Dovy-Cache server will be run and reached once it is built.">
+<meta property="og:url" content="https://dovy.cc/dovy-cache/getting-started.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Getting started",
+  "description": "This page starts with what works today, a cache inside a Dovy program, and then shows how the Dovy-Cache server will be run and reached once it is built.",
+  "url": "https://dovy.cc/dovy-cache/getting-started.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-Cache", "url": "https://dovy.cc/dovy-cache/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Cache documentation", "item": "https://dovy.cc/dovy-cache/index.html"}, {"@type": "ListItem", "position": 3, "name": "Getting started", "item": "https://dovy.cc/dovy-cache/getting-started.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-Cache documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-Cache</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html" aria-current="page">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-types.html">Data types</a></li>
+<li><a href="expiry-and-eviction.html">Expiry and eviction</a></li>
+<li><a href="transactions-and-scripts.html">Transactions and scripts</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="persistence.html">Persistence</a></li>
+<li><a href="caching-in-services.html">Caching in services</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="commands.html">Commands</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Cache documentation</a></p>
+<h1>Getting started</h1>
+<p class="hero-lead">This page starts with what works today, a cache inside a Dovy program, and then shows how the Dovy-Cache server will be run and reached once it is built.</p>
+</header>
+<h2 id="a-cache-in-a-program-works-today">A cache in a program (works today)</h2>
+<p>The <code>cache</code> package is part of the standard library: import it and make a <code>Cache</code>. This program is one of the compiler's conformance tests (<code>tests/conformance/run/cache.dovy</code>):</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cache.{Cache}
+
+fun main() {
+    let c = Cache&lt;String, Int&gt;(size = 3)
+    c["a"] = 1
+    c["b"] = 2
+    c["c"] = 3
+    print(c.get("a"))
+    c["d"] = 4
+    print("${c.keys} ${c.get("b")} ${c.count}")
+    print(c.stats())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+1
+[c, a, d] null 3
+CacheStats(hits=1, misses=1, evictions=1, expirations=0, size=3)</div></div>
+<p>Reading <code>a</code> made it recently used, so adding <code>d</code> past the size of 3 evicted <code>b</code>, the least recently used entry.</p>
+<p>Load a missing value with <code>getOrLoad</code>. The load runs outside the cache's lock, and once per key at a time: a fiber that misses a key another fiber is loading waits for that load instead of loading it again.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let squares = Cache&lt;Int, Int&gt;()
+let n = squares.getOrLoad(12) { 12 * 12 }</code></pre></div>
+<p>Cache a whole function with <code>@Cached</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cache.{Cached}
+
+@Cached(size = 10_000, ttl = 10min)
+fun exchangeRate(from: String, to: String): Result&lt;Decimal&gt; = ratesApi.get(from, to)</code></pre></div>
+<p>Only <code>Ok</code> results of a <code>Result</code> are kept, so a failed call is tried again next time.</p>
+<h2 id="the-server-planned">The server (planned)</h2>
+<div class="note"><strong>Planned.</strong> The commands below describe the server as it is specified; they do not run yet.</div>
+<p>Start a node, then a cluster of three:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-cache --port 6379
+dovy-cache --port 6379 --cluster --join node1:7000,node2:7000,node3:7000</code></pre></div>
+<p>Any Redis client connects:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">redis-cli -p 6379 set greeting hello
+redis-cli -p 6379 get greeting</code></pre></div>
+<p>A Redis client for Dovy programs comes with the server, as the <code>@Cached</code> store of <a href="caching-in-services.html">Caching in services</a>; a Dovy program will also be able to run a node in-process for its tests.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="overview.html"><small>Previous</small>Overview</a><a class="next" href="data-types.html"><small>Next</small>Data types</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#a-cache-in-a-program-works-today">A cache in a program (works today)</a></li>
+<li><a href="#the-server-planned">The server (planned)</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>
