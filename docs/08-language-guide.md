@@ -297,6 +297,36 @@ fun main() {
 Graph.Edge(from=3, to=4)
 ```
 
+A trait can be declared there too, and goes by the same rules: `Visitor` inside, `Parser.Visitor` outside, as a parent, a bound or `any Parser.Visitor`.
+
+```kotlin dovy
+class Parser(source: String) {
+    pub trait Visitor {
+        fun visit(c: Char): String
+    }
+
+    pub fun walk(v: any Visitor): List<String> {
+        var out: List<String> = []
+        for c in source.chars() {
+            out.add(v.visit(c))
+        }
+        return out
+    }
+}
+
+class Upper : Parser.Visitor {
+    fun visit(c: Char): String = "$c".upper()
+}
+
+fun main() {
+    print(Parser("ab").walk(Upper()))
+}
+```
+
+```text
+[A, B]
+```
+
 `static` members belong to the type, not to each value. A `static const` is computed by the compiler; a `static lazy let` is computed the first time it is read, once. A type has no `static var`: state that changes lives in a `shared class` or an `Atomic` held by a `static lazy let`.
 
 ```kotlin dovy
@@ -451,6 +481,55 @@ fun main() {
 ```text
 7
 0
+```
+
+A `static get` works the same way, read without parentheses: `Celsius.symbol`, or `T.symbol` on a type parameter.
+
+```kotlin dovy
+trait Temperature {
+    static get symbol: String
+    get degrees: Float
+}
+
+value Celsius(degrees: Float) : Temperature {
+    pub static get symbol: String = "C"
+}
+
+fun show<T: Temperature>(t: T): String = "${t.degrees} ${T.symbol}"
+
+fun main() {
+    print(Celsius.symbol)
+    print(show(Celsius(21.5)))
+}
+```
+
+```text
+C
+21.5 C
+```
+
+A trait can declare types too. Its own members name them by their short name; everywhere else, implementing types included, they are `Trait.Name`, and one without `pub` is private to the trait.
+
+```kotlin dovy
+trait Shape {
+    pub enum Kind { Round, Angular }
+    fun kind(): Kind
+    fun describe(): String = if kind() == Kind.Round { "round" } else { "angular" }
+}
+
+class Circle(r: Float) : Shape {
+    fun kind(): Shape.Kind = Shape.Kind.Round
+}
+
+fun main() {
+    print(Circle(1.0).describe())
+    print(Circle(1.0).kind())
+}
+```
+
+```text
+round
+Round
 ```
 
 A trait may hold constants too, one value for the trait whatever implements it: `static const` computed by the compiler, `static lazy let` on first read. Its members name them by their short name; elsewhere they are read through the trait, and only the `pub` ones.

@@ -1,0 +1,29 @@
+// A server that closes ends its idle kept-alive connections: `serve`
+// returns although a client still holds its connection open.
+
+import http.{Client, Server, Router, Response}
+
+fun main() {
+    let router = Router().get("/hello") { req -> Response.text("hello") }
+    let listening = match Server(host = "127.0.0.1", port = 0, workers = 2).bind() {
+        Ok(l) -> l
+        Err(e) -> fail(e.message)
+    }
+    let serving = async { listening.serve(router) }
+    // A client that keeps its connection for the next request.
+    let client = Client()
+    for _ in 0..<3 {
+        match client.get("http://127.0.0.1:${listening.port}/hello") {
+            Ok(r) -> print("${r.status} ${r.body.decodeUtf8() ?? ""}")
+            Err(e) -> print("failed: ${e.message}")
+        }
+    }
+    listening.close()
+    match await serving {
+        Ok(_) -> print("the server stopped")
+        Err(e) -> print("the server stopped: ${e.message}")
+    }
+    // The next request finds no server.
+    print(client.get("http://127.0.0.1:${listening.port}/hello").ok() == null)
+    client.close()
+}

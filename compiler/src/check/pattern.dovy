@@ -1226,14 +1226,22 @@ extend BodyCk {
                 }
                 return variantOf(t, found.id, tname, tree.starts[segs[0]], tree.textOf(segs[2]), tree.starts[segs[2]])
             }
-            // `Outer.Inner.Variant` (4.6).
+        }
+        // `Outer.Inner.Variant` (4.6), and deeper.
+        if segs.count >= 3 {
             let outer = ck.cx.lookupScoped(file, tree.textOf(segs[0]), selfAdt)
-            if outer != null and outer.kind == ITEM_ADT and ck.cx.nestedOf(outer.id, tree.textOf(segs[1])) >= 0 {
-                let id = self.nestedPath(outer.id, segs[1])
-                if id < 0 {
+            if outer != null and (outer.kind == ITEM_ADT or outer.kind == ITEM_TRAIT) and ck.cx.nestedItemOf(outer, tree.textOf(segs[1])) != null {
+                var at = outer
+                var k = 1
+                while k < segs.count - 1 {
+                    at = self.nestedItemPath(at, segs[k]) ?? return null
+                    k += 1
+                }
+                if at.kind != ITEM_ADT {
                     return null
                 }
-                return variantOf(t, id, tree.textOf(segs[1]), tree.starts[segs[0]], tree.textOf(segs[2]), tree.starts[segs[2]])
+                let last = segs.count - 1
+                return variantOf(t, at.id, tree.textOf(segs[last - 1]), tree.starts[segs[0]], tree.textOf(segs[last]), tree.starts[segs[last]])
             }
         }
         if segs.count == 2 {

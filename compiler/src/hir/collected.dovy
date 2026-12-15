@@ -181,6 +181,21 @@ pub class Collected(c: Collector) {
                 }
             }
         }
+        // The default properties of traits declared inside a type (4.6).
+        for t in c.traitSyntax {
+            if not c.traitOuter.containsKey(t.id) {
+                continue
+            }
+            let body = t.tree.child(t.node, Kind.BODY)
+            if body < 0 {
+                continue
+            }
+            for m in t.tree.nodes(body) {
+                if t.tree.kinds[m] == Kind.PROPERTY {
+                    self.traitPropertyOf(t.id, t.file, t.tree, m)
+                }
+            }
+        }
         // Default values, under the function or the type that has them.
         i = 0
         while i < funcs.count {
@@ -875,12 +890,16 @@ pub class Collected(c: Collector) {
     // A property of the trait declared by `decl`.
     fun traitProperty(file: Int, tree: Tree, decl: Int, m: Int) {
         let traitName = boundName(tree, decl) ?? return
-        let name = boundName(tree, m) ?? return
         let found = c.lookup(file, traitName) ?? return
         if found.kind != TRAIT {
             return
         }
-        for member in c.program.traits[found.id].members {
+        self.traitPropertyOf(found.id, file, tree, m)
+    }
+
+    fun traitPropertyOf(t: Int, file: Int, tree: Tree, m: Int) {
+        let name = boundName(tree, m) ?? return
+        for member in c.program.traits[t].members {
             if member.name == name and member.getter and sources[member.func].kind == SOURCE_NONE {
                 sources[member.func] = FuncSource(SOURCE_FUN, file, tree, m)
             }
@@ -915,11 +934,32 @@ pub class Collected(c: Collector) {
     // it (chapter 4.6), or -1.
     pub fun nestedHere(selfAdt: Int, name: String): Int = c.nestedHere(selfAdt, name)
 
-    // `name` as seen inside `selfAdt`: a nested type, else an item.
-    pub fun lookupScoped(file: Int, name: String, selfAdt: Int): ItemRef? {
-        let n = c.nestedHere(selfAdt, name)
-        return if n >= 0 then ItemRef(ITEM_ADT, n) else self.lookup(file, name)
+    // The type or trait named `name` declared inside `selfAdt` (or the
+    // trait being checked) or around it (chapter 4.6), or null.
+    pub fun nestedItemHere(selfAdt: Int, name: String): ItemRef? {
+        let n = c.nestedItemHere(selfAdt, name) ?? return null
+        return ItemRef(n.kind, n.id)
     }
+
+    // `name` as seen inside `selfAdt`: a nested type or trait, else an
+    // item.
+    pub fun lookupScoped(file: Int, name: String, selfAdt: Int): ItemRef? = self.nestedItemHere(selfAdt, name) ?? self.lookup(file, name)
+
+    // What `outer`, a type or a trait, declares under `name`, or null.
+    pub fun nestedItemOf(outer: ItemRef, name: String): ItemRef? {
+        let n = c.nestedOfItem(Item(outer.kind, outer.id), name) ?? return null
+        return ItemRef(n.kind, n.id)
+    }
+
+    // Whether code of `file` inside `selfAdt` may name the nested type or
+    // trait `inner`.
+    pub fun nestedItemVisible(inner: ItemRef, selfAdt: Int, file: Int): Bool = c.nestedItemVisible(Item(inner.kind, inner.id), selfAdt, self.testAccess(file))
+
+    // Whether the trait `t` is declared inside a type.
+    pub fun isNestedTrait(t: Int): Bool = c.traitOuter.containsKey(t)
+
+    // The name of a type or a trait.
+    pub fun itemName(i: ItemRef): String = c.outerName(Item(i.kind, i.id))
 
     // A `static const` or `static lazy let` of trait `t` (5.2), or of a
     // trait it extends where it is not private, or -1. `own`: read inside
@@ -949,6 +989,19 @@ pub class Collected(c: Collector) {
 
     // The type `name` declared inside `outer`, or -1.
     pub fun nestedOf(outer: Int, name: String): Int = c.nested["$outer.$name"] ?? -1
+
+    // The type `name` declared inside the trait `t` (5.2), or -1.
+    pub fun traitNestedOf(t: Int, name: String): Int = c.traitNested["$t.$name"] ?? -1
+
+    // Whether `adt` is declared inside a type or a trait.
+    pub fun isNested(adt: Int): Bool = c.nestedIn.containsKey(adt) or c.traitNestedIn.containsKey(adt)
+
+    // The trait whose members are being checked, or -1.
+    pub fun inTrait(): Int = c.inTrait
+
+    pub fun setInTrait(t: Int) {
+        c.inTrait = t
+    }
 
     // Whether code of `file` inside `selfAdt` may name the nested `inner`.
     pub fun nestedVisible(inner: Int, selfAdt: Int, file: Int): Bool = c.nestedVisible(inner, selfAdt, self.testAccess(file))

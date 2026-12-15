@@ -136,7 +136,7 @@ if command -v lftp >/dev/null 2>&1; then
     fi
     lftp "${auth[@]}" -p "$port" "sftp://$DOVY_DEPLOY_HOST" -e "
         set sftp:auto-confirm yes;
-        mirror --reverse --delete --verbose --exclude-glob .DS_Store '$stage' '$dir';
+        mirror --reverse --verbose --exclude-glob .DS_Store '$stage' '$dir';
         bye"
 else
     # OpenSSH sftp uploads and overwrites, but does not remove files the

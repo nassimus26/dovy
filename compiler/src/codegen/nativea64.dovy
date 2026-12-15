@@ -23,9 +23,9 @@
 import mir.{TableEntry, GLOBAL_BYTES, Abi, BinOp, Callee, Const, Foreign, Function, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, runtimeRaises, runtimeSignature, textOf}
 
 // What in `func` the Arm64 code generator does not compile yet, or null.
-internal fun nativeGapA64(program: Program, func: Function): String? {
+internal fun nativeGapA64(program: Program, func: Function, apple: Bool = true): String? {
     if func.abi == Abi.C {
-        let gap = cGapA64(program, funcParams(func), func.ret, false)
+        let gap = cGapA64(program, funcParams(func), func.ret, false, apple)
         if gap != null {
             return gap
         }
@@ -42,7 +42,7 @@ internal fun nativeGapA64(program: Program, func: Function): String? {
     }
     for b in func.blocks {
         for s in b.stmts {
-            let gap = stmtGapA64(program, s.kind)
+            let gap = stmtGapA64(program, s.kind, apple)
             if gap != null {
                 return gap
             }
@@ -65,7 +65,7 @@ internal fun nativeGapA64(program: Program, func: Function): String? {
 }
 
 // Why a C signature cannot be passed yet on Arm64, or null.
-fun cGapA64(program: Program, params: List<MTy>, ret: MTy?, variadic: Bool): String? {
+fun cGapA64(program: Program, params: List<MTy>, ret: MTy?, variadic: Bool, apple: Bool): String? {
     for t in params {
         if not scalarOrAgg(t) {
             return "vector"
@@ -74,7 +74,7 @@ fun cGapA64(program: Program, params: List<MTy>, ret: MTy?, variadic: Bool): Str
     if ret != null and not scalarOrAgg(ret) {
         return "vector"
     }
-    let made = match plan(Arch.Aapcs64(true), program, params, ret) {
+    let made = match plan(Arch.Aapcs64(apple), program, params, ret) {
         Ok(p)  -> p
         Err(e) -> return e
     }
@@ -111,10 +111,11 @@ fun sizeOfTy(t: MTy): Int = match t {
     else    -> 8
 }
 
-// Where each scalar of types `types` goes, on Darwin: (0, n) in xN, (1,
-// n) in vN, (2, offset) on the stack, at its size; from `variadic` on,
-// on the stack in 8 bytes each. `ints` registers are taken already.
-fun assignA64(types: List<MTy>, variadic: Int?, ints0: Int): List<(Int, Int)> {
+// Where each scalar of types `types` goes: (0, n) in xN, (1, n) in vN,
+// (2, offset) on the stack, at its size on Darwin and in 8 bytes
+// elsewhere (AAPCS64); from `variadic` on (Darwin only), on the stack in
+// 8 bytes each. `ints` registers are taken already.
+fun assignA64(types: List<MTy>, variadic: Int?, ints0: Int, apple: Bool): List<(Int, Int)> {
     var out: List<(Int, Int)> = []
     var ints = ints0
     var floats = 0
@@ -133,17 +134,20 @@ fun assignA64(types: List<MTy>, variadic: Int?, ints0: Int): List<(Int, Int)> {
         } else if not isFloatA64(t) and ints < 8 {
             out.add((0, ints))
             ints += 1
-        } else {
+        } else if apple {
             stack = (stack + size - 1) / size * size
             out.add((2, stack))
             stack += size
+        } else {
+            out.add((2, stack))
+            stack += 8
         }
         i += 1
     }
     return out
 }
 
-fun foreignGapA64(program: Program, c: Foreign): String? {
+fun foreignGapA64(program: Program, c: Foreign, apple: Bool): String? {
     let r = c.ret
     let fixed = c.variadic ?? c.params.count
     var ps: List<MTy> = []
@@ -152,10 +156,10 @@ fun foreignGapA64(program: Program, c: Foreign): String? {
         ps.add(c.params[i].ty)
         i += 1
     }
-    return cGapA64(program, ps, if r != null then r.ty else null, c.variadic != null)
+    return cGapA64(program, ps, if r != null then r.ty else null, c.variadic != null, apple)
 }
 
-fun stmtGapA64(program: Program, s: Stmt): String? {
+fun stmtGapA64(program: Program, s: Stmt, apple: Bool): String? {
     match s {
         Stmt.Assign(dst, rv) -> {
             if not placeSupported(dst) {
@@ -194,8 +198,8 @@ fun stmtGapA64(program: Program, s: Stmt): String? {
                 Callee.Indirect(p)       -> if placeSupported(p) then null else "vector callee"
                 Callee.Runtime(symbol)   -> if symbol == "dovy_rt_preempt_poll" or runtimeSignature(symbol) != null then null else "runtime $symbol"
                 Callee.IndirectC(p)      -> if placeSupported(p) then null else "vector callee"
-                Callee.Foreign(id)       -> foreignGapA64(program, program.foreigns[id])
-                Callee.ForeignPtr(id, _) -> foreignGapA64(program, program.foreigns[id])
+                Callee.Foreign(id)       -> foreignGapA64(program, program.foreigns[id], apple)
+                Callee.ForeignPtr(id, _) -> foreignGapA64(program, program.foreigns[id], apple)
             }
         }
     }
@@ -204,12 +208,15 @@ fun stmtGapA64(program: Program, s: Stmt): String? {
 // What the generator gives for a program: the code, its read-only data
 // and the local symbols naming it, its functions, and each function's
 // rows for the trace table.
-internal class A64Output {
+internal class A64Output(pub apple: Bool) {
     pub var asm = A64()
+    // As `NativeOutput.indexBySymbol`.
+    pub var indexBySymbol = false
     pub var rodata = ByteBuffer()
     pub var dataSymbols: List<(String, Int)> = []
     pub var functions: List<DefinedFunction> = []
     pub var codes: List<Code> = []
+    pub var debug: List<NativeDebug> = []
     var dataAt: Map<Int, String> = [:]
 
     // The local symbol of the program's data `d`, placed in `rodata` the
@@ -236,11 +243,12 @@ internal class A64Output {
     }
 }
 
-// The Mach-O object of the functions `chosen` marks, and the trace
-// information of each, for Arm64 macOS.
-internal fun nativeObjectA64(program: Program, chosen: List<Bool>, primary: Bool = false): Result<(Bytes, DebugInfo), String> {
+// The object of the functions `chosen` marks, and the trace information
+// of each: Mach-O for Arm64 macOS (`apple`), ELF for Arm64 Linux.
+internal fun nativeObjectA64(program: Program, chosen: List<Bool>, primary: Bool = false, apple: Bool = true, indexBySymbol: Bool = false): Result<(Bytes, DebugInfo), String> {
     let t0 = __monotonicNanos()
-    var out = A64Output()
+    var out = A64Output(apple)
+    out.indexBySymbol = indexBySymbol
     var i = 0
     while i < program.functions.count {
         if chosen[i] {
@@ -262,6 +270,16 @@ internal fun nativeObjectA64(program: Program, chosen: List<Bool>, primary: Bool
                 code.rows.add(Row(r.offset - start, r.file, r.line, 0))
             }
             out.codes.add(code)
+            var d = NativeDebug(i, start, out.asm.size - start)
+            var lines: List<(Int, Loc)> = []
+            for (offset, loc) in g.lines {
+                lines.add((offset - start, loc))
+            }
+            d.rows = debugRows(f, lines)
+            for v in f.vars {
+                d.varOffsets.add(g.slotOf(v.local))
+            }
+            out.debug.add(d)
             // Functions start on 16 bytes.
             while out.asm.size % 16 != 0 {
                 out.asm.brk()
@@ -270,15 +288,30 @@ internal fun nativeObjectA64(program: Program, chosen: List<Bool>, primary: Bool
         i += 1
     }
     var extra: List<MachSection> = []
+    var more: List<(Int, Int)> = []
     if primary {
-        entryPointsA64(program, out)
+        more = entryPointsA64(program, out)
         extra = programDataA64(program)
     }
     lapNative("native code", t0)
     var info = DebugInfo()
     info.codes = out.codes
     out.asm.finish()?
+    let d = __monotonicNanos()
+    let debug = nativeDebugSections(program, out.debug, out.asm.size, more, arm = true)
+    lapNative("debug information", d)
     let t = __monotonicNanos()
+    if not apple {
+        let bytes = writeElfA64(out.asm.bytes(), out.rodata, out.asm.relocs, out.functions, out.dataSymbols, extra, debug)
+        lapNative("ELF", t)
+        return Ok((bytes, info))
+    }
+    extra.addAll(machDebugSections(debug))
+    var ranges: List<(Int, Int)> = []
+    for f in out.functions {
+        ranges.add((f.offset, f.size))
+    }
+    extra.add(compactUnwind(ranges))
     let bytes = writeMachO(out.asm.bytes(), out.rodata, out.asm.relocs, out.functions, out.dataSymbols, extra)
     lapNative("Mach-O", t)
     return Ok((bytes, info))
@@ -287,11 +320,12 @@ internal fun nativeObjectA64(program: Program, chosen: List<Bool>, primary: Bool
 // `dovy_entry`, which the runtime calls to run `fun main`, and the
 // process's `main`, which calls the runtime's, as the LLVM backend's first
 // part writes them.
-fun entryPointsA64(program: Program, out: A64Output) {
+fun entryPointsA64(program: Program, out: A64Output): List<(Int, Int)> {
     let e = program.entry
     if e == null {
-        return
+        return []
     }
+    var ranges: List<(Int, Int)> = []
     var asm = out.asm
     // dovy_entry: main's failure, if any, is uncaught.
     var start = asm.size
@@ -305,6 +339,7 @@ fun entryPointsA64(program: Program, out: A64Output) {
     asm.leave()
     out.functions.add(DefinedFunction(ENTRY_SYMBOL, start, asm.size - start, true, false))
     out.codes.add(Code(ENTRY_SYMBOL, asm.size - start))
+    ranges.add((start, asm.size - start))
     while asm.size % 16 != 0 {
         asm.brk()
     }
@@ -319,9 +354,11 @@ fun entryPointsA64(program: Program, out: A64Output) {
     asm.leave()
     out.functions.add(DefinedFunction("main", start, asm.size - start, true, false))
     out.codes.add(Code("main", asm.size - start))
+    ranges.add((start, asm.size - start))
     while asm.size % 16 != 0 {
         asm.brk()
     }
+    return ranges
 }
 
 // The program's globals, method tables and type information, as the
@@ -404,6 +441,8 @@ const RB: Int = 12
 // The machine code of one function.
 class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
     pub var rows: List<Row> = []
+    // Where each source position starts, for debug information.
+    pub var lines: List<(Int, Loc)> = []
     var asm: A64 = out.asm
     // Each local's place in the frame, below the frame pointer.
     var slots: List<Int> = []
@@ -614,14 +653,23 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
             rows[k2] = Row(asm.moved(r.offset), r.file, r.line, r.frame)
             k2 += 1
         }
+        k2 = 0
+        while k2 < lines.count {
+            let (offset, loc) = lines[k2]
+            lines[k2] = (asm.moved(offset), loc)
+            k2 += 1
+        }
         return Ok(())
     }
 
     fun row(loc: Loc) {
         if loc.line != 0 {
             rows.add(Row(asm.size, loc.file, loc.line, 0))
+            lines.add((asm.size, loc))
         }
     }
+
+    pub fun slotOf(local: Int): Int = slots[local]
 
     // The offset from the stack pointer of the frame's `off`, below the
     // frame pointer.
@@ -632,7 +680,7 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
         if func.abi != Abi.C {
             return null
         }
-        let made = match plan(Arch.Aapcs64(true), program, funcParams(func), func.ret) {
+        let made = match plan(Arch.Aapcs64(out.apple), program, funcParams(func), func.ret) {
             Ok(p)  -> p
             Err(_) -> return null    // nativeGapA64 keeps those out
         }
@@ -701,7 +749,7 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
             }
             k += 1
         }
-        let locs = assignA64(types, null, ints)
+        let locs = assignA64(types, null, ints, out.apple)
         var i = 0
         while i < types.count {
             let (at, size) = dests[i]
@@ -836,7 +884,12 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
         asm.leaSymbol(X1, out.dataSymbol(program, site), 0)
         asm.movImm(X2, len)
         asm.mov(X3, XFP)
-        asm.movImm(4, index)
+        if out.indexBySymbol {
+            asm.leaSymbol(4, "$INDEX_SYMBOL_PREFIX${textOf(func.symbol)}", 0)
+            asm.load(4, 4, 0, 4)
+        } else {
+            asm.movImm(4, index)
+        }
     }
 
     fun trap(kind: TrapKind, site: Int) {
@@ -965,7 +1018,7 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
         for item in items {
             types.add(item.ty)
         }
-        let locs = assignA64(types, variadic, if first != null then 1 else 0)
+        let locs = assignA64(types, if out.apple then variadic else null, if first != null then 1 else 0, out.apple)
         if first != null {
             addrInto(X0, first)
         }
@@ -984,7 +1037,7 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
             } else {
                 loadItem(RA, item)
                 let v = variadic
-                asm.store(RA, XSP, n, if v != null and i - 1 >= v then 8 else sizeOfTy(item.ty))
+                asm.store(RA, XSP, n, if not out.apple or (v != null and i - 1 >= v) then 8 else sizeOfTy(item.ty))
             }
         }
     }
@@ -1050,7 +1103,7 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
             ps.add(c.params[k].ty)
             k += 1
         }
-        let made = match plan(Arch.Aapcs64(true), program, ps, if r != null then r.ty else null) {
+        let made = match plan(Arch.Aapcs64(out.apple), program, ps, if r != null then r.ty else null) {
             Ok(p)  -> p
             Err(_) -> Plan([], Ret.None)    // nativeGapA64 keeps those out
         }
