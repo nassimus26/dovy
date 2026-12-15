@@ -422,8 +422,11 @@ that compares their dumps.
    `tests/conformance/errors/generic_grows_without_end`. `shareable` of
    `compiler/src/lower/lists.dovy` took exponential time on deep types:
    it is a search with one `seen` list now.
-   Phase 4 step 5 is at 100%. Ideas beyond it: `dovyc test --target`
-   (`dovy` has none either), `dovyc build` through the query session.
+   Phase 4 step 5 is at 100%. CLAIMED 15 Dec 17:50Z by the thread on
+   branch `claude/project-thread-sv90ll`: `dovy test --target NAME` in
+   both compilers (the runner built for the target and run through the
+   target's runner program, such as qemu or wine). Idea beyond it:
+   `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
    the program's `@Derive(Config)` types and `dovyc lsp` publishes their
