@@ -39,6 +39,7 @@ fun main() {
     communication(mesh)
     wide(mesh)
     tensorParallel(mesh)
+    pipelined(mesh)
     mesh.close()
     sim.close()
 }
@@ -196,4 +197,29 @@ fun tensorParallel(mesh: Mesh) {
         Ok(_) -> print("multiplied?")
         Err(e) -> print(e.kind == MeshErrorKind.Shape)
     }
+}
+
+// Three layers on three devices, run as a pipeline of micro-batches.
+fun pipelined(mesh: Mesh) {
+    let x = tensor(counting(40), [10, 4])
+    let w1 = tensor(counting(24), [4, 6])
+    let w2 = tensor(counting(30), [6, 5])
+    let w3 = tensor(counting(10), [5, 2])
+    let pipe = mesh.pipeline([w1, w2, w3]).ok() ?? fail("pipeline")
+    print(pipe.stages)
+    let expected = x.matmul(w1).relu().matmul(w2).relu().matmul(w3)
+    let out = pipe.forward(x, micro = 4).ok() ?? fail("forward")
+    print(out.shape)
+    print(out.toList() == expected.toList())
+    // Again, one micro-batch per row.
+    print((pipe.forward(x, micro = 10).ok() ?? fail("forward")).toList() == expected.toList())
+    match pipe.forward(tensor(counting(6), [2, 3])) {
+        Ok(_) -> print("ran?")
+        Err(e) -> print(e.kind == MeshErrorKind.Shape)
+    }
+    match mesh.pipeline([w1, w3]) {
+        Ok(_) -> print("built?")
+        Err(e) -> print(e.kind == MeshErrorKind.Shape)
+    }
+    pipe.free()
 }
