@@ -250,12 +250,17 @@ extend Collector {
     // `A.B.C` naming a type declared inside a type, or -1.
     fun nestedTypePath(file: Int, tree: Tree, names: List<Int>, selfAdt: Int): Int {
         let first = self.lookupScoped(file, tree.textOf(names[0]), selfAdt) ?? return -1
-        if first.kind != ADT or not nested.containsKey("${first.id}.${tree.textOf(names[1])}") {
+        if (first.kind != ADT and first.kind != TRAIT) or self.nestedOfItem(first, tree.textOf(names[1])) < 0 {
             return -1
         }
-        var at = first.id
-        var i = 1
-        while i < names.count {
+        var at = -1
+        if first.kind == TRAIT {
+            at = self.nestedPathAtItem(file, tree, first, names[1], selfAdt)
+        } else {
+            at = self.nestedPathAt(file, tree, first.id, names[1], selfAdt)
+        }
+        var i = 2
+        while at >= 0 and i < names.count {
             at = self.nestedPathAt(file, tree, at, names[i], selfAdt)
             if at < 0 {
                 return -1
@@ -277,24 +282,39 @@ extend Collector {
         return inner
     }
 
+    // `Trait.name` at `node`, or `Outer.name` when `outer` is a type: the
+    // type declared there, or -1, reporting one private to it.
+    internal fun nestedPathAtItem(file: Int, tree: Tree, outer: Item, node: Int, selfAdt: Int): Int {
+        if outer.kind != TRAIT {
+            return self.nestedPathAt(file, tree, outer.id, node, selfAdt)
+        }
+        let name = tree.textOf(node)
+        let inner = traitNested["${outer.id}.$name"] ?? return -1
+        if not self.nestedVisible(inner, selfAdt, self.testFile(file)) {
+            let o = program.traits[outer.id].name
+            problem(file, tree, node, "`$o.$name` is private to `$o`", "mark it `pub` to use it outside `$o`")
+        }
+        return inner
+    }
+
     // `A.B` names no type: `A` is a type declaring no `B`, or unknown.
     fun noNestedType(file: Int, tree: Tree, names: List<Int>, selfAdt: Int) {
         let first = tree.textOf(names[0])
         let found = self.lookupScoped(file, first, selfAdt)
-        if found == null or found.kind != ADT {
+        if found == null or (found.kind != ADT and found.kind != TRAIT) {
             problem(file, tree, names[0], "unknown type `$first`")
             return
         }
-        var at = found.id
+        var at = found
         var i = 1
         while i < names.count {
             let name = tree.textOf(names[i])
-            let inner = nested["$at.$name"]
-            if inner == null {
-                problem(file, tree, names[i], "`${program.adts[at].name}` declares no type `$name`")
+            let inner = self.nestedOfItem(at, name)
+            if inner < 0 {
+                problem(file, tree, names[i], "`${self.outerName(at)}` declares no type `$name`")
                 return
             }
-            at = inner
+            at = Item(ADT, inner)
             i += 1
         }
     }

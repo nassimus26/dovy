@@ -463,6 +463,8 @@ pub class Checker(pub cx: Collected) {
         let ck = BodyCk(self, f)
         let outerGenerated = cx.inGenerated
         let outerTest = cx.inTestBody
+        let outerTrait = cx.inTrait()
+        cx.setInTrait(if program.funcs[f].kind == FuncKind.Member then program.funcs[f].owner else -1)
         cx.inGenerated = cx.source(f).kind == SOURCE_GENERATED
         cx.inTestBody = cx.source(f).kind == SOURCE_TEST
         let errorsBefore = errors.count
@@ -474,6 +476,7 @@ pub class Checker(pub cx: Collected) {
         bodyStart = outerStart
         cx.inGenerated = outerGenerated
         cx.inTestBody = outerTest
+        cx.setInTrait(outerTrait)
         // Generated code has the position of what asked for it.
         let at = self.generatedAt(f)
         if at >= 0 {
@@ -5995,6 +5998,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if first < 0 or nameN < 0 {
                 return -1
             }
+            // `Trait.Inner`, a type declared inside a trait (5.2).
+            let inTrait = self.traitNestedBase(first, nameN)
+            if inTrait >= 0 {
+                return inTrait
+            }
             // `Outer.Inner`, a type declared inside a type (4.6).
             let fk = tree.kinds[first]
             if (fk == Kind.PATH_EXPR or fk == Kind.FIELD_EXPR) and packageBase(first) < 0 {
@@ -6022,6 +6030,34 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let found = ck.cx.lookupScoped(file, name, selfAdt) ?? return -1
         return if found.kind == ITEM_ADT then found.id else -1
+    }
+
+    // `Trait.name` with `base` naming a trait that declares a type `name`
+    // at `node` (5.2): that type, or -1.
+    internal fun traitNestedBase(base: Int, node: Int): Int {
+        let t = self.traitBase(base)
+        if t < 0 {
+            return -1
+        }
+        let name = tree.textOf(node)
+        let inner = ck.cx.traitNestedOf(t, name)
+        if inner < 0 {
+            return -1
+        }
+        itemHere(tree.textOf(base), tree.starts[base])
+        return self.traitNestedPath(t, node)
+    }
+
+    // `Trait.name` at `node`: the type `name` declared in the trait `t`,
+    // reporting one private to `t` named outside it.
+    internal fun traitNestedPath(t: Int, node: Int): Int {
+        let name = tree.textOf(node)
+        let inner = ck.cx.traitNestedOf(t, name)
+        if inner >= 0 and not ck.cx.nestedVisible(inner, selfAdt, file) {
+            let o = program.traits[t].name
+            errorAt(node, "`$o.$name` is private to `$o`", "mark it `pub` to use it outside `$o`")
+        }
+        return inner
     }
 
     // `Outer.name` at `node`: the type `name` declared in `outer`, or -1,
@@ -6106,6 +6142,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if pkg >= 0 {
             let found = qualified(pkg, name, nameAt) ?? return errorExpr(start, end)
             return itemCall(found, name, nameAt, args, start, end, expect)
+        }
+        // `Trait.Inner(...)`: a type declared inside a trait (5.2).
+        let traitInner = self.traitNestedBase(base, nameN)
+        if traitInner >= 0 {
+            return itemCall(ItemRef(ITEM_ADT, traitInner), name, nameAt, args, start, end, expect)
         }
         if bk == Kind.PATH_EXPR and tree.textOf(base) == "String" and name == "fromC" and lookupLocal("String") < 0 {
             return self.textFromC(args, start, end)

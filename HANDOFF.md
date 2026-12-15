@@ -163,8 +163,12 @@ that compares their dumps.
    Then static properties in a trait (5.2, `run/trait_static_properties`:
    `static get`; `T.x` is not a reflection when `x` names some trait's
    static property; `reflect::META_PROPS` names what it cannot be called).
-   Left: traits with fields (5.3, other session) and nested types in a
-   trait (5.2).
+   Then types nested in a trait (5.2, `run/trait_nested_types`:
+   `Cx::trait_nested`, `in_trait` set while a trait's members are read and
+   checked; Dovy `traitNested`, `inTrait`). The branch `claude/type-checking`
+   is merged into main and kept.
+   Left: traits with fields (5.3, other session) and traits nested in a
+   type (4.6).
    Each addition: both checkers (Rust `crates/dovy_hir/src/check.rs`, Dovy
    `compiler/src/check/`), `dovy bodies|evaluated F` equal to `dovyc bodies|evaluated
    crates/dovy_hir/src F`, a `tests/conformance/run/` program agreeing in `run`,
