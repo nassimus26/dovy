@@ -175,7 +175,9 @@ fn short(name: &str) -> String {
 fn reflects(decl: &SyntaxNode, params: &[String], props: &HashSet<String>) -> bool {
     decl.descendants().any(|n| match n.kind() {
         COMPTIME_EXPR => n.children().any(|c| matches!(c.kind(), FOR_STMT | IF_EXPR)),
-        PATH_EXPR => params.contains(&n.text().to_string()) && !static_call_base(&n) && !static_property_base(&n, props),
+        PATH_EXPR => {
+            params.contains(&n.text().to_string()) && !static_call_base(&n) && !static_property_base(&n, props)
+        }
         _ => false,
     })
 }

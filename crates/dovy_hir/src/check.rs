@@ -688,6 +688,7 @@ impl<'a> BodyCk<'a> {
         };
         let outer_test = std::mem::replace(&mut cx.in_test_body, matches!(source, Source::Test { .. }));
         let outer_generated = std::mem::replace(&mut cx.in_generated_body, matches!(source, Source::Generated { .. }));
+        let outer_trait = std::mem::replace(&mut cx.in_trait, self_trait);
         let mut ck = BodyCk {
             cx,
             file,
@@ -829,6 +830,7 @@ impl<'a> BodyCk<'a> {
         }
         ck.cx.in_test_body = outer_test;
         ck.cx.in_generated_body = outer_generated;
+        ck.cx.in_trait = outer_trait;
         // Generated code has the position of what asked for it.
         if let Some(at) = generated_at {
             for e in &mut ck.body.exprs {
@@ -6750,6 +6752,10 @@ impl<'a> BodyCk<'a> {
             let found = self.cx.qualified_item(self.file, pkg, &name, name_range);
             return self.item_call(found, &name, name_range, args, range, expect, true);
         }
+        // `Trait.Inner(...)`: a type declared inside a trait (5.2).
+        if let Some(inner) = self.trait_nested_base(&base, &name, name_range) {
+            return self.item_call(Some(Item::Adt(inner)), &name, name_range, args, range, expect, true);
+        }
         if base.kind() == PATH_EXPR
             && base.text() == "String"
             && name == "fromC"
@@ -6773,7 +6779,7 @@ impl<'a> BodyCk<'a> {
         }
         if let Some(adt) = self.static_base(&base) {
             let adt_name = self.cx.hir.adts[adt.0 as usize].name.clone();
-            if base.kind() == PATH_EXPR && !self.cx.nested_in.contains_key(&adt) {
+            if base.kind() == PATH_EXPR && !self.cx.is_nested(adt) {
                 self.cx.item(self.file, &adt_name, base.text_range());
             }
             // `Outer.Inner(...)`: a nested type's constructor (4.6).
@@ -7197,6 +7203,22 @@ impl<'a> BodyCk<'a> {
         }
     }
 
+    /// `Trait.name` with `base` naming a trait that declares a type `name`
+    /// (chapter 5.2): that type.
+    fn trait_nested_base(&mut self, base: &SyntaxNode, name: &str, range: TextRange) -> Option<AdtId> {
+        if base.kind() != PATH_EXPR {
+            return None;
+        }
+        let tname = base.text().to_string();
+        if self.lookup_local(&tname).is_some() || self.member(&tname).is_some() {
+            return None;
+        }
+        let Some(Item::Trait(t)) = self.cx.lookup(self.file, &tname) else { return None };
+        self.cx.trait_nested.get(&(t, name.to_string()))?;
+        self.cx.item(self.file, &tname, base.text_range());
+        self.cx.nested_item_path(self.file, Item::Trait(t), name, range, self.self_adt)
+    }
+
     fn static_base(&mut self, base: &SyntaxNode) -> Option<AdtId> {
         self.static_base_within(base, 0)
     }
@@ -7210,6 +7232,10 @@ impl<'a> BodyCk<'a> {
             let first = base.children().next()?;
             let name_node = child(base, NAME_REF)?;
             let name = name_node.text().to_string();
+            // `Trait.Inner`, a type declared inside a trait (5.2).
+            if let Some(inner) = self.trait_nested_base(&first, &name, name_node.text_range()) {
+                return Some(inner);
+            }
             // `Outer.Inner`, a type declared inside a type (4.6).
             if matches!(first.kind(), PATH_EXPR | FIELD_EXPR)
                 && depth < Self::NESTED_TYPE_DEPTH

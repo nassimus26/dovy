@@ -155,6 +155,14 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var nested: Map<String, Int> = [:]
     internal var nestedIn: Map<Int, Int> = [:]
     internal var nestedPub: Map<Int, Bool> = [:]
+    // The types declared inside a trait (5.2), by "trait.name"; each
+    // one's trait, and whether it is `pub` rather than private to it.
+    internal var traitNested: Map<String, Int> = [:]
+    internal var traitNestedIn: Map<Int, Int> = [:]
+    internal var traitNestedPub: Map<Int, Bool> = [:]
+    // The trait whose members are being read or checked, whose nested
+    // types are named by their short name there (5.2), or -1.
+    internal var inTrait = -1
     internal var setters: Map<Int, Map<String, Int>> = [:]
     // The getter of each `lazy let` field of a class (chapter 4.1): where
     // it is declared, and its hidden field.
@@ -784,18 +792,76 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
     }
 
+    // The types declared in the body of the trait `decl` (chapter 5.2),
+    // and theirs: each is named `Trait.Name`, and seen by its short name
+    // in the trait's own members.
+    fun declareTraitNested(file: Int, tree: Tree, decl: Int, outer: Int) {
+        let body = tree.child(decl, Kind.BODY)
+        if body < 0 {
+            return
+        }
+        for m in tree.nodes(body) {
+            let kind = match tree.kinds[m] {
+                Kind.VALUE_DECL -> AdtKind.Value
+                Kind.CLASS_DECL -> AdtKind.Class
+                Kind.ENUM_DECL -> AdtKind.Enum
+                _ -> continue
+            }
+            let at = tree.child(m, Kind.NAME)
+            if at < 0 {
+                continue
+            }
+            let name = tree.textOf(at)
+            let outerName = program.traits[outer].name
+            let key = "$outer.$name"
+            if traitNested.containsKey(key) {
+                problem(file, tree, at, "`$name` is declared twice in `$outerName`")
+                continue
+            }
+            let id = self.pushAdt(file, tree, m, kind, "$outerName.$name")
+            traitNested[key] = id
+            traitNestedIn[id] = outer
+            traitNestedPub[id] = visOf(tree, m) != Vis.Private
+            self.declareNested(file, tree, m, id)
+        }
+    }
+
     // The type named `name` declared inside `selfAdt` or a type around
-    // it, the nearest first (chapter 4.6), or -1.
+    // it, the nearest first (chapter 4.6), then inside the trait around
+    // them or whose members are being checked (5.2), or -1.
     internal fun nestedHere(selfAdt: Int, name: String): Int {
         var at = selfAdt
+        var t = inTrait
         while at >= 0 {
             let found = nested["$at.$name"]
             if found != null {
                 return found
             }
+            let o = traitNestedIn[at]
+            if o != null {
+                t = o
+                break
+            }
             at = nestedIn[at] ?? -1
         }
-        return -1
+        return if t >= 0 then traitNested["$t.$name"] ?? -1 else -1
+    }
+
+    // Whether code in `selfAdt`, or in the members of the trait being
+    // checked, is inside the trait `t`.
+    internal fun insideTrait(selfAdt: Int, t: Int): Bool {
+        if inTrait == t {
+            return true
+        }
+        var at = selfAdt
+        while at >= 0 {
+            let o = traitNestedIn[at]
+            if o != null {
+                return o == t
+            }
+            at = nestedIn[at] ?? -1
+        }
+        return false
     }
 
     // `name` as seen inside `selfAdt`: a nested type, else an item.
@@ -818,8 +884,27 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
 
     // Whether code inside `selfAdt`, in test code when `tests`, may name
     // the nested type `inner`.
-    internal fun nestedVisible(inner: Int, selfAdt: Int, tests: Bool): Bool =
-        (nestedPub[inner] ?? true) or self.inside(selfAdt, nestedIn[inner] ?? -1) or tests
+    internal fun nestedVisible(inner: Int, selfAdt: Int, tests: Bool): Bool {
+        let t = traitNestedIn[inner]
+        if t != null {
+            return (traitNestedPub[inner] ?? true) or self.insideTrait(selfAdt, t) or tests
+        }
+        return (nestedPub[inner] ?? true) or self.inside(selfAdt, nestedIn[inner] ?? -1) or tests
+    }
+
+    // The type `name` declared inside `outer`, a type or a trait, or -1.
+    internal fun nestedOfItem(outer: Item, name: String): Int {
+        if outer.kind == ADT {
+            return nested["${outer.id}.$name"] ?? -1
+        }
+        if outer.kind == TRAIT {
+            return traitNested["${outer.id}.$name"] ?? -1
+        }
+        return -1
+    }
+
+    // The name of the type or trait `outer`.
+    internal fun outerName(outer: Item): String = if outer.kind == TRAIT then program.traits[outer.id].name else program.adts[outer.id].name
 
     // Whether `file` is test code of a `dovy test` run.
     internal fun testFile(file: Int): Bool = layout.tests and file >= 0 and file < layout.testFiles.count and layout.testFiles[file]
@@ -1763,6 +1848,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         self.note(file, tree, node, ON_TRAIT, id, 0, "Type")
         scope = def.generics
         scope.add(def.selfParam)
+        inTrait = id
         // A repository's parent gives its members, written out (24.6).
         let fromParent = inheritedTree(file, def.name)
         let parents = tree.child(node, Kind.PARENTS)
@@ -1920,6 +2006,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         def.members = members
         scope = []
+        inTrait = -1
     }
 
     // The class an entry of a parent list names, or -1.
@@ -3408,6 +3495,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         self.readImports()
         declareTraits()
         declareAdts()
+        // The types declared inside a trait (5.2), after every other type.
+        for t in traitSyntax {
+            self.declareTraitNested(t.file, t.tree, t.node, t.id)
+        }
         declareAliases()
         topLevel()
         for t in traitSyntax {

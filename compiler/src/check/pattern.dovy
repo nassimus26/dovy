@@ -1228,6 +1228,10 @@ extend BodyCk {
             }
             // `Outer.Inner.Variant` (4.6).
             let outer = ck.cx.lookupScoped(file, tree.textOf(segs[0]), selfAdt)
+            if outer != null and outer.kind == ITEM_TRAIT and ck.cx.traitNestedOf(outer.id, tree.textOf(segs[1])) >= 0 {
+                let id = self.traitNestedPath(outer.id, segs[1])
+                return variantOf(t, id, tree.textOf(segs[1]), tree.starts[segs[0]], tree.textOf(segs[2]), tree.starts[segs[2]])
+            }
             if outer != null and outer.kind == ITEM_ADT and ck.cx.nestedOf(outer.id, tree.textOf(segs[1])) >= 0 {
                 let id = self.nestedPath(outer.id, segs[1])
                 if id < 0 {

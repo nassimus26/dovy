@@ -458,6 +458,23 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 C
 21.5 C</div></div>
+<p>A trait can declare types too. Its own members name them by their short name; everywhere else, implementing types included, they are <code>Trait.Name</code>, and one without <code>pub</code> is private to the trait.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Shape {
+    pub enum Kind { Round, Angular }
+    fun kind(): Kind
+    fun describe(): String = if kind() == Kind.Round { "round" } else { "angular" }
+}
+
+class Circle(r: Float) : Shape {
+    fun kind(): Shape.Kind = Shape.Kind.Round
+}
+
+fun main() {
+    print(Circle(1.0).describe())
+    print(Circle(1.0).kind())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+round
+Round</div></div>
 <p>A trait may hold constants too, one value for the trait whatever implements it: <code>static const</code> computed by the compiler, <code>static lazy let</code> on first read. Its members name them by their short name; elsewhere they are read through the trait, and only the <code>pub</code> ones.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Shape {
     pub static const MAX_SIDES: Int = 12
