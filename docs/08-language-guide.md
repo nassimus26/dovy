@@ -581,6 +581,35 @@ V(a=4, b=6)
 ```
 
 - **Extensions** add functions and properties to any type, including built-in ones; `extend T : Trait { }` implements a trait for a type you did not write.
+
+A trait of your own can be implemented for a built-in type too, and then works everywhere the trait does: on a value, through a bound, and as `any Trait`.
+
+```kotlin dovy
+trait Describe {
+    fun describe(): String
+    fun loud(): String = describe() + "!"
+}
+
+extend Int : Describe {
+    fun describe(): String = "the number ${self}"
+}
+
+fun both<T: Describe>(a: T, b: T): String = a.describe() + ", " + b.describe()
+
+fun main() {
+    print(7.loud())
+    print(both(1, 2))
+    let things: List<any Describe> = [3, 4]
+    print(things[1].describe())
+}
+```
+
+```text
+the number 7!
+the number 1, the number 2
+the number 4
+```
+
 - **Operators** come from traits: `Add`, `Mul` and the others, and one type can implement `Mul<f64, V>` beside `Mul` to take another right operand; called by name, the right operand's type picks it: `v.mul<f64>(2.0)` or `Mul<f64>.mul(v, 2.0)`.
 
 ## Compile-time code

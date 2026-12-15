@@ -151,6 +151,11 @@ pub value Written(adt: Int, text: String)
 // built-in type, by the extension `func`, generic over `own`.
 pub value PrimitiveImpl(pub recv: Type, pub traitRef: TraitRef, pub func: Int, pub own: List<Int>)
 
+// A trait implemented for a built-in type in an `extend` block
+// (`extend Int : Describe`, 4.7): per member of the trait, the function
+// that implements it, the trait's default when the block writes none.
+pub value BuiltinImpl(pub ty: Type, pub imp: Impl)
+
 // `at` and `end`: where the first call is written, which the generated
 // function is placed at.
 pub value WireUse(pub file: Int, pub ty: Type, pub call: Int, pub closing: Bool, pub func: Int, pub at: Int, pub end: Int)
@@ -169,6 +174,7 @@ pub class Program {
     pub var wires: List<WireUse> = []
     // The operator traits implemented for built-in types.
     pub var primitiveImpls: List<PrimitiveImpl> = []
+    pub var builtinImpls: List<BuiltinImpl> = []
     // For a method that replaces one of its superclass: that one.
     pub var overrides: Map<Int, Int> = [:]
     // The methods a subclass may replace, or that replace one.
@@ -381,4 +387,16 @@ pub class Program {
         }
         return out.build()
     }
+
+    // The implementation of the trait `tr` for the built-in type `t`,
+    // written in an `extend` block.
+    pub fun builtinImpl(t: Type, tr: Int): Impl? {
+        for b in builtinImpls {
+            if b.ty == t and b.imp.traitRef.id == tr {
+                return b.imp
+            }
+        }
+        return null
+    }
 }
+
