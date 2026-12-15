@@ -153,7 +153,8 @@ fun foreignParams(c: Foreign): List<MTy> {
 }
 
 // Why the quick code generator cannot pass a C signature yet, or null:
-// vectors, and structs by value to a variadic function.
+// vectors, and structs by value to a variadic function (which the Rust
+// compiler's dev backend refuses too).
 fun cPlanGap(program: Program, params: List<MTy>, ret: MTy?, variadic: Bool, win: Bool = false): String? {
     for t in params {
         if not scalarOrAgg(t) {
@@ -163,20 +164,22 @@ fun cPlanGap(program: Program, params: List<MTy>, ret: MTy?, variadic: Bool, win
     if ret != null and not scalarOrAgg(ret) {
         return "vector"
     }
-    let made = match plan(Arch.SysV64, program, params, ret) {
+    let made = match plan(if win then Arch.Win64 else Arch.SysV64, program, params, ret) {
         Ok(p)  -> p
         Err(e) -> return e
     }
     if variadic and made.hasStructs() {
         return "variadic with structs"
     }
-    // On Windows, C structs and enums go through LLVM for now.
-    if win and made.hasStructs() {
-        return "C structs on Windows"
-    }
+    // A copy passed by its address: the Windows convention's larger
+    // structs, never on System V.
     for pass in made.params {
         match pass {
-            Pass.Ref -> return "by reference"
+            Pass.Ref -> {
+                if not win {
+                    return "by reference"
+                }
+            }
             else     -> {}
         }
     }
@@ -526,6 +529,9 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
     var sretSlot = 0
     var vecTemp = 0
     var scratch = 0
+    // Windows: where the structs passed by the address of a copy are
+    // copied before a C call.
+    var refCopies = 0
     var frame = 0
     var exit = 0
     var blockLabels: List<Int> = []
@@ -637,6 +643,13 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
         }
         cursor = align(cursor + align(widest, 8), 16)
         vecTemp = -cursor
+        if win {
+            let copies = refCopyBytes()
+            if copies > 0 {
+                cursor = align(cursor + copies, 16)
+                refCopies = -cursor
+            }
+        }
         // Enough slots for the arguments of any call (and its result's
         // address), the incoming aggregate pointers, and the three the
         // operations keep values in.
@@ -761,8 +774,63 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
         }
     }
 
-    // The System V plan of a C-convention function.
-    fun cPlan(): Plan = match plan(Arch.SysV64, program, funcParams(func), func.ret) {
+    // The bytes the copies of the structs a C call of this function passes
+    // by address take, on Windows: the most any one call needs.
+    fun refCopyBytes(): Int {
+        var most = 0
+        for b in func.blocks {
+            for s in b.stmts {
+                match s.kind {
+                    Stmt.Call(_, callee, _) -> {
+                        var c: Foreign? = null
+                        match callee {
+                            Callee.Foreign(id)       -> { c = program.foreigns[id] }
+                            Callee.ForeignPtr(id, _) -> { c = program.foreigns[id] }
+                            else                     -> {}
+                        }
+                        let f = c
+                        if f != null {
+                            let made = foreignPlan(f)
+                            var n = 0
+                            var i = 0
+                            while i < made.params.count {
+                                match made.params[i] {
+                                    Pass.Ref -> { n += align(program.sizeOf(f.params[i].ty), 16) }
+                                    else     -> {}
+                                }
+                                i += 1
+                            }
+                            if n > most {
+                                most = n
+                            }
+                        }
+                    }
+                    else -> {}
+                }
+            }
+        }
+        return most
+    }
+
+    // The plan of a C function's declared parameters and result, by this
+    // platform's convention.
+    fun foreignPlan(c: Foreign): Plan {
+        let r = c.ret
+        let fixed = c.variadic ?? c.params.count
+        var ps: List<MTy> = []
+        var k = 0
+        while k < fixed and k < c.params.count {
+            ps.add(c.params[k].ty)
+            k += 1
+        }
+        return match plan(if win then Arch.Win64 else Arch.SysV64, program, ps, if r != null then r.ty else null) {
+            Ok(p)  -> p
+            Err(_) -> Plan([], Ret.None)    // nativeGap keeps those out
+        }
+    }
+
+    // The plan of a C-convention function, by this platform's convention.
+    fun cPlan(): Plan = match plan(if win then Arch.Win64 else Arch.SysV64, program, funcParams(func), func.ret) {
         Ok(p)  -> p
         Err(_) -> Plan([], Ret.None)    // nativeGap keeps those out
     }
@@ -852,7 +920,11 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
     // Take the arguments from their registers and the stack.
     fun params() {
         if win {
-            winParams()
+            if func.abi == Abi.C and cPlan().hasStructs() {
+                winCParams()
+            } else {
+                winParams()
+            }
             return
         }
         if func.abi == Abi.C {
@@ -965,6 +1037,56 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
             }
             if isAggTy(t) {
                 copies.add((p, slot))
+            }
+            j += 1
+            k += 1
+        }
+        for (p, slot) in copies {
+            asm.lea(RDI, RBP, slots[p])
+            asm.load(RSI, RBP, slot, 8)
+            memmove(program.sizeOf(func.locals[p]))
+        }
+    }
+
+    // Take the arguments of a C-convention function on Windows, with
+    // structs or enums among them: each by its position, a struct of 1, 2,
+    // 4 or 8 bytes as that integer, a larger one as the address of a copy
+    // (copied once every register is saved), an enum as its integer.
+    fun winCParams() {
+        let made = cPlan()
+        let regs = winRegs()
+        var j = 0
+        if isSret(made.ret) {
+            asm.store(RCX, RBP, sretSlot, 8)
+            j = 1
+        }
+        var copies: List<(Int, Int)> = []
+        var k = 0
+        for p in func.params {
+            let t = func.locals[p]
+            let pass = made.params[k]
+            var fp = false
+            match pass {
+                Pass.Scalar -> { fp = isFloat(t) }
+                else        -> {}
+            }
+            if j < 4 {
+                if fp {
+                    asm.movqFromXmm(RAX, j)
+                } else {
+                    asm.mov(RAX, regs[j])
+                }
+            } else {
+                asm.load(RAX, RBP, 48 + (j - 4) * 8, 8)
+            }
+            match pass {
+                Pass.Parts(_, parts) -> asm.store(RAX, RBP, slots[p], bytesOf(parts[0].ty))
+                Pass.Enum(et, _)     -> asm.store(RAX, RBP, slots[p], bytesOf(et))
+                Pass.Ref             -> {
+                    asm.store(RAX, RBP, scratch + k * 8, 8)
+                    copies.add((p, scratch + k * 8))
+                }
+                else                 -> asm.store(RAX, RBP, slots[p], bytesOf(t))
             }
             j += 1
             k += 1
@@ -1269,19 +1391,13 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
     // plan passes them, or scalars only.
     fun cCallAny(c: Foreign, through: Place?, dest: Place?, args: List<Operand>) {
         let r = c.ret
-        let fixed = c.variadic ?? c.params.count
-        var ps: List<MTy> = []
-        var k = 0
-        while k < fixed and k < c.params.count {
-            ps.add(c.params[k].ty)
-            k += 1
-        }
-        let made = match plan(Arch.SysV64, program, ps, if r != null then r.ty else null) {
-            Ok(p)  -> p
-            Err(_) -> Plan([], Ret.None)    // nativeGap keeps those out
-        }
+        let made = foreignPlan(c)
         if not made.hasStructs() {
             cCall(c, through, dest, args)
+            return
+        }
+        if win {
+            winStructCall(c, made, through, dest, args)
             return
         }
         // Each word to pass, in the scratch slots: an integer (0), an SSE
@@ -1404,6 +1520,100 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
                 memmove(program.sizeOf(d.ty))
             }
             else -> {}
+        }
+    }
+
+    // A call of a C function with structs or enums on Windows: every
+    // argument by its position, a struct of 1, 2, 4 or 8 bytes as that
+    // integer, a larger one as the address of a copy, an enum as its
+    // integer, and the address of the result first when it comes back
+    // through one.
+    fun winStructCall(c: Foreign, made: Plan, through: Place?, dest: Place?, args: List<Operand>) {
+        let r = c.ret
+        // Whether each word, gathered in the scratch slots, is a float.
+        var fps: List<Bool> = []
+        if isSret(made.ret) {
+            let d = dest
+            if d != null {
+                addrInto(RAX, d)
+            } else {
+                asm.lea(RAX, RBP, vecTemp)
+            }
+            asm.store(RAX, RBP, scratch, 8)
+            fps.add(false)
+        }
+        var copied = 0
+        var i = 0
+        while i < args.count {
+            let pass = if i < made.params.count then made.params[i] else Pass.Scalar
+            let t = if i < c.params.count then c.params[i].ty else (if operandIsFloat(args[i]) then MTy.F64 else MTy.I64)
+            let signed = i < c.params.count and c.params[i].signed
+            var fp = false
+            match pass {
+                Pass.Enum(et, es) -> {
+                    structAddr(RAX, args[i])
+                    asm.load(RAX, RAX, 0, bytesOf(et))
+                    if bytesOf(et) < 8 {
+                        asm.widen(RAX, bytesOf(et) * 8, es)
+                    }
+                }
+                Pass.Parts(_, parts) -> {
+                    structAddr(RAX, args[i])
+                    asm.load(RAX, RAX, 0, bytesOf(parts[0].ty))
+                }
+                Pass.Ref -> {
+                    let size = program.sizeOf(t)
+                    structAddr(RSI, args[i])
+                    asm.lea(RDI, RBP, refCopies + copied)
+                    memmove(size)
+                    asm.lea(RAX, RBP, refCopies + copied)
+                    copied += align(size, 16)
+                }
+                else -> {
+                    operand(RAX, args[i])
+                    if not isFloat(t) and bytesOf(t) < 8 {
+                        asm.widen(RAX, bytesOf(t) * 8, signed)
+                    }
+                    fp = isFloat(t)
+                }
+            }
+            asm.store(RAX, RBP, scratch + fps.count * 8, 8)
+            fps.add(fp)
+            i += 1
+        }
+        // The first four in rcx, rdx, r8 and r9 (a float in its SSE
+        // register too), the others above the callee's 32 bytes.
+        let regs = winRegs()
+        var j = 0
+        while j < fps.count {
+            let reg = if j < 4 then regs[j] else RAX
+            asm.load(reg, RBP, scratch + j * 8, 8)
+            if j < 4 {
+                if fps[j] {
+                    asm.movqToXmm(j, reg)
+                }
+            } else {
+                asm.store(RAX, RSP, 32 + (j - 4) * 8, 8)
+            }
+            j += 1
+        }
+        if through != null {
+            loadPlace(R11, through)
+            asm.callReg(R11)
+        } else {
+            asm.call(textOf(c.symbol))
+        }
+        let d = dest ?? return
+        match made.ret {
+            Ret.Enum(et, _) -> storePlace(RAX, d.field(0, et))
+            Ret.Parts(_) -> {
+                asm.store(RAX, RBP, vecTemp, 8)
+                addrInto(RDI, d)
+                asm.lea(RSI, RBP, vecTemp)
+                memmove(program.sizeOf(d.ty))
+            }
+            Ret.Sret -> {}
+            else -> cResult(dest, if r != null then r.ty else null)
         }
     }
 

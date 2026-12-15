@@ -1,0 +1,171 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What every workload shares: a seeded random source, latency
+// histograms, counters, the report each workload ends with, and places
+// for its databases.
+
+import fs
+import os
+
+// A Lehmer generator: the same seed gives the same choices.
+pub class Rng(var state: Int) {
+    pub static fun seeded(seed: Int): Rng = Rng(1 + ((seed % 2147483646) + 2147483646) % 2147483646)
+
+    pub fun next(bound: Int): Int {
+        state = (state * 48271) % 2147483647
+        return state % bound
+    }
+
+    // True once in `n`.
+    pub fun chance(n: Int): Bool = next(n) == 0
+}
+
+// The upper bounds of the latency buckets, in microseconds: each 1/8 of
+// a doubling wider than the one before, from 1 us to about 70 s.
+internal fun bucketBounds(): List<Int> {
+    var out = List<Int>()
+    var b = 1.0
+    while b < 70000000.0 {
+        out.add(Int(b.floor()) + 1)
+        b = b * 1.0905077326652577
+    }
+    return out
+}
+
+const BUCKETS: Int = 210
+
+// Counters and a latency histogram that many fibers add to.
+pub shared class Stats() {
+    var counts: Map<String, Int> = Map()
+    var buckets: List<Int> = (0..<BUCKETS).toList().map { _ -> 0 }
+    var samples = 0
+    var maxNanos = 0
+    var failures: List<String> = []
+    let bounds = bucketBounds()
+
+    pub fun count(name: String, n: Int = 1) {
+        counts[name] = (counts[name] ?? 0) + n
+    }
+
+    pub fun get(name: String): Int = counts[name] ?? 0
+
+    // One operation that took `nanos`.
+    pub fun latency(nanos: Int) {
+        let us = nanos / 1000
+        var low = 0
+        var high = min(bounds.count, BUCKETS) - 1
+        while low < high {
+            let mid = (low + high) / 2
+            if bounds[mid] >= us {
+                high = mid
+            } else {
+                low = mid + 1
+            }
+        }
+        buckets[low] += 1
+        samples += 1
+        if nanos > maxNanos {
+            maxNanos = nanos
+        }
+    }
+
+    // A broken guarantee: the workload fails with it.
+    pub fun failure(what: String) {
+        if failures.count < 50 {
+            failures.add(what)
+        }
+        counts["failures"] = (counts["failures"] ?? 0) + 1
+    }
+
+    pub get failed: Bool = (counts["failures"] ?? 0) > 0
+
+    pub fun failureList(): List<String> = failures
+
+    pub fun counters(): Map<String, Int> = counts
+
+    // The latency below which `fraction` of the operations fell, in
+    // microseconds.
+    pub fun percentile(fraction: f64): Int {
+        if samples == 0 {
+            return 0
+        }
+        let target = Int((f64(samples) * fraction).floor())
+        var seen = 0
+        for i in 0..<BUCKETS {
+            seen += buckets[i]
+            if seen > target {
+                return if i < bounds.count { bounds[i] } else { maxNanos / 1000 }
+            }
+        }
+        return maxNanos / 1000
+    }
+
+    pub get operations: Int = samples
+
+    pub get maxMicros: Int = maxNanos / 1000
+}
+
+// What a workload did and whether it kept its guarantees.
+pub value Report(
+    pub workload: String,
+    pub settings: String,
+    pub seconds: f64,
+    pub operations: Int,
+    pub p50: Int,
+    pub p99: Int,
+    pub p999: Int,
+    pub maxMicros: Int,
+    pub counters: Map<String, Int>,
+    pub failures: List<String>,
+) {
+    pub get ok: Bool = failures.isEmpty and (counters["failures"] ?? 0) == 0
+
+    pub get rate: Int = if seconds <= 0.0 { 0 } else { Int((f64(operations) / seconds).floor()) }
+
+    pub fun line(): String {
+        var extra = List<String>()
+        for (k, v) in counters {
+            extra.add("$k=$v")
+        }
+        let verdict = if ok { "PASS" } else { "FAIL" }
+        return "$verdict $workload [$settings] ${operations} ops in ${Int((seconds * 10.0).floor()) / 10}.${Int((seconds * 10.0).floor()) % 10} s, $rate/s, p50 ${p50} us, p99 ${p99} us, p99.9 ${p999} us, max ${maxMicros} us; ${extra.join(", ")}"
+    }
+
+    pub fun json(): String {
+        var extra = List<String>()
+        for (k, v) in counters {
+            extra.add("\"$k\": $v")
+        }
+        var fails = List<String>()
+        for f in failures {
+            fails.add("\"${f.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
+        }
+        return "{\"workload\": \"$workload\", \"settings\": \"$settings\", \"ok\": $ok, \"seconds\": $seconds, \"operations\": $operations, \"rate\": $rate, \"p50_us\": $p50, \"p99_us\": $p99, \"p999_us\": $p999, \"max_us\": $maxMicros, \"counters\": {${extra.join(", ")}}, \"failures\": [${fails.join(", ")}]}"
+    }
+}
+
+pub fun reportOf(workload: String, settings: String, stats: Stats, startNanos: Int): Report =
+    Report(workload, settings, f64(__monotonicNanos() - startNanos) / 1e9, stats.operations,
+        stats.percentile(0.5), stats.percentile(0.99), stats.percentile(0.999), stats.maxMicros,
+        stats.counters(), stats.failureList())
+
+// A new empty directory for a workload's database: under
+// `DOVYDB_STRESS_DIR` when set, else under the build directory.
+pub fun freshDir(name: String): String {
+    let root = os.env("DOVYDB_STRESS_DIR") ?? ".dovy-build/stress"
+    let dir = "$root/$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return dir
+}
+
+pub fun now(): Int = __monotonicNanos()
+
+// The key of account or element `i`, fixed width so keys sort by number.
+pub fun numbered(prefix: String, i: Int): Bytes {
+    var digits = "$i"
+    while digits.byteCount < 8 {
+        digits = "0$digits"
+    }
+    return "$prefix$digits".bytes()
+}

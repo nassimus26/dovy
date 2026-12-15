@@ -17,8 +17,10 @@
 // function's failure comes back in x0 and its result in x1 or v0; the
 // variable arguments of a C function go on the stack, 8 bytes each.
 //
-// What it does not compile yet (C structs by value, vectors as arguments,
-// half floats) is left to clang, whose objects it is linked with.
+// What it does not compile yet (structs passed to variadic C functions,
+// vectors as arguments, half floats) is left to clang, whose objects it is
+// linked with. On Windows a variadic C function takes every argument, its
+// floats too, in x0..x7 and then the stack.
 
 import mir.{TableEntry, GLOBAL_BYTES, Abi, BinOp, Callee, Const, Foreign, Function, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, runtimeRaises, runtimeSignature, textOf}
 
@@ -81,11 +83,6 @@ fun cGapA64(program: Program, params: List<MTy>, ret: MTy?, variadic: Bool, appl
     if variadic and made.hasStructs() {
         return "variadic with structs"
     }
-    // On Windows, C structs and variadic calls (whose floats go in
-    // general registers there) go through LLVM for now.
-    if win and (variadic or made.hasStructs()) {
-        return "C structs or variadic on Windows"
-    }
     for pass in made.params {
         match pass {
             Pass.Stack(_) -> return "C struct on the stack"
@@ -147,6 +144,21 @@ fun assignA64(types: List<MTy>, variadic: Int?, ints0: Int, apple: Bool): List<(
             out.add((2, stack))
             stack += 8
         }
+        i += 1
+    }
+    return out
+}
+
+// Where each argument of a call of a variadic C function goes on Windows,
+// as `assignA64` gives it: every one, the declared ones too, in an 8-byte
+// slot of an imaginary stack whose first 64 bytes are x0..x7, floats
+// included, and whose rest is the stack (no structs: those are refused).
+fun assignWinVariadic(count: Int, ints0: Int): List<(Int, Int)> {
+    var out: List<(Int, Int)> = []
+    var i = 0
+    while i < count {
+        let slot = ints0 + i
+        out.add(if slot < 8 then (0, slot) else (2, (slot - 8) * 8))
         i += 1
     }
     return out
@@ -1056,7 +1068,8 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
         for item in items {
             types.add(item.ty)
         }
-        let locs = assignA64(types, if out.apple then variadic else null, if first != null then 1 else 0, out.apple)
+        let ints0 = if first != null then 1 else 0
+        let locs = if out.win and variadic != null then assignWinVariadic(types.count, ints0) else assignA64(types, if out.apple then variadic else null, ints0, out.apple)
         if first != null {
             addrInto(X0, first)
         }

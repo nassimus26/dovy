@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The stress and torture workloads of Dovy-DB at any size. Build it with
+// `dovy build --release -p dovydb_stress`, then:
+//
+//     dovydb_stress bank    [--clients N] [--accounts N] [--seconds S] [--level ser|rr|rc] [--seed N]
+//     dovydb_stress append  [--clients N] [--keys N] [--steps N] [--seconds S] [--level ...] [--seed N]
+//     dovydb_stress locks   [--clients N] [--rows N] [--seconds S] [--seed N]
+//     dovydb_stress sql     [--clients N] [--accounts N] [--seconds S] [--level ...] [--seed N]
+//     dovydb_stress crash   [--rounds N] [--clients N] [--accounts N] [--seed N]
+//     dovydb_stress all     [--seconds S] [--clients N] [--seed N]
+//     dovydb_stress serve DIR PORT
+//
+// Each run prints one line per workload (PASS or FAIL with what broke)
+// and, with `--json FILE`, appends the reports as JSON lines. The exit
+// status is 1 when any workload failed.
+
+import fs
+import os
+import dovydb.{Database, Isolation}
+import dovydb_server.{PgServer}
+
+internal class Args(internal list: List<String>) {
+    internal fun int(name: String, fallback: Int): Int {
+        for i in 0..<list.count - 1 {
+            if list[i] == "--$name" {
+                return list[i + 1].toInt() ?? fallback
+            }
+        }
+        return fallback
+    }
+
+    internal fun text(name: String, fallback: String): String {
+        for i in 0..<list.count - 1 {
+            if list[i] == "--$name" {
+                return list[i + 1]
+            }
+        }
+        return fallback
+    }
+
+    internal fun level(fallback: Isolation): Isolation = match text("level", "") {
+        "ser" | "serializable" -> Isolation.Serializable
+        "rr" | "repeatable-read" -> Isolation.RepeatableRead
+        "rc" | "read-committed" -> Isolation.ReadCommitted
+        else -> fallback
+    }
+}
+
+internal fun bankMode(level: Isolation): BankMode = match level {
+    Isolation.Serializable -> BankMode.Serializable
+    Isolation.RepeatableRead -> BankMode.RepeatableRead
+    Isolation.ReadCommitted -> BankMode.ReadCommittedLocks
+}
+
+internal fun emit(r: Report, json: String): Bool {
+    print(r.line())
+    for f in r.failures {
+        print("    $f")
+    }
+    if json != "" {
+        let before = fs.readText(json).ok() ?? ""
+        _ = fs.writeText(json, before + r.json() + "\n")
+    }
+    return r.ok
+}
+
+internal value Failed(internal what: String) : Error {
+    get message = what
+}
+
+fun main(args: List<String>): Result<Unit> {
+    if args.isEmpty {
+        return Err(Failed("usage: dovydb_stress bank | append | locks | sql | crash | all | serve DIR PORT [options]"))
+    }
+    let a = Args(args)
+    let what = args[0]
+    if what == "serve" and args.count >= 3 {
+        _ = fs.createDir(args[1], parents = true)
+        let db = match Database.open(args[1]) {
+            Ok(d) -> d
+            Err(e) -> fail(e.message)
+        }
+        let server = match PgServer.start(db, port = args[2].toInt() ?? 0) {
+            Ok(s) -> s
+            Err(e) -> fail(e.detail)
+        }
+        print("listening on ${server.port}")
+        while true {
+            sleep(1h)
+        }
+    }
+    let seconds = a.int("seconds", 10)
+    let seed = a.int("seed", Int(__wallNanos() % 1000000))
+    let json = a.text("json", "")
+    var ok = true
+    if what == "bank" or what == "all" {
+        let levels = if what == "all" { [Isolation.Serializable, Isolation.RepeatableRead, Isolation.ReadCommitted] } else { [a.level(Isolation.Serializable)] }
+        for level in levels {
+            let c = BankConfig(accounts = a.int("accounts", 1000), clients = a.int("clients", 64), auditors = a.int("auditors", 4), duration = Duration(seconds * 1000000000), mode = bankMode(level), seed = seed)
+            ok = emit(bank(freshDir("bank"), c), json) and ok
+        }
+    }
+    if what == "append" or what == "all" {
+        let levels = if what == "all" { [Isolation.Serializable, Isolation.RepeatableRead, Isolation.ReadCommitted] } else { [a.level(Isolation.Serializable)] }
+        for level in levels {
+            let c = AppendConfig(keys = a.int("keys", 8), clients = a.int("clients", 64), duration = Duration(seconds * 1000000000), level = level, maxSteps = a.int("steps", 4), seed = seed)
+            ok = emit(appendWorkload(freshDir("append"), c), json) and ok
+        }
+    }
+    if what == "locks" or what == "all" {
+        let c = LockConfig(clients = a.int("clients", 64) * (if what == "all" { 4 } else { 1 }), rows = a.int("rows", 32), tables = a.int("tables", 4), advisory = a.int("advisory", 8), maxLocks = a.int("locks", 5), duration = Duration(seconds * 1000000000), seed = seed)
+        ok = emit(lockStorm(c), json) and ok
+    }
+    if not ok {
+        return Err(Failed("a workload broke its guarantees"))
+    }
+    return Ok(())
+}

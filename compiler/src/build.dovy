@@ -983,6 +983,9 @@ fun link(objects: List<String>, runtime: String, output: String, triple: String,
             "msvcrt.lib",
             "ucrt.lib",
             "vcruntime.lib",
+            // `printf` and the rest of stdio as functions, for C headers
+            // read without the CRT's inline definitions.
+            "legacy_stdio_definitions.lib",
         ])
     } else {
         program = linker ?? "cc"
@@ -1136,7 +1139,7 @@ fun printErrorText(text: String) {
 
 // Check `unit` without lowering it, printing what checking found, as
 // `dovy test` checks the program without its tests first.
-internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = false): Result<Unit, String> {
+internal fun checkProgram(request: BuildRequest, unit: BuildUnit): Result<Unit, String> {
     var texts: List<String> = []
     for f in unit.files {
         texts.add(f.text)
@@ -1144,7 +1147,7 @@ internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = 
     let saved = savedUnit(request.prelude, unitLayout(unit), texts)
     // `@When(profile = "release")` (chapter 12.7).
     saved.layout.release = request.release
-    let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name, lower)
+    let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name, false)
     // The warnings shown are kept with the cache's record of the build,
     // to be shown again when it is linked again unchanged.
     var warned = StringBuilder()
@@ -1153,10 +1156,6 @@ internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = 
     }
     if not configReported(checked, unit, warned) {
         return Err("")
-    }
-    let checker = checked.checker
-    if checker != null {
-        request.manifest = clusterManifest(checker)
     }
     let warnings = warned.build()
     return Ok(Unit)

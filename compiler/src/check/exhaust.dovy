@@ -45,6 +45,24 @@ const INT_MIN: Int = -9223372036854775807 - 1
 
 fun xwild(): XP = XP(XW)
 
+// A `u64` kept as its 64 bits, moved so that the order of `Int` is the
+// order of the numbers: 0 is the least `Int`, the largest `u64` the
+// greatest. Its own inverse.
+internal fun flipU64(v: Int): Int = if v < 0 then v - INT_MIN else v + INT_MIN
+
+internal fun isU64(ty: Type): Bool = ty.kind == TypeKind.Int and not intSigned(ty.id) and intBits(ty.id) == 64
+
+// A `u64` kept as its 64 bits, as text.
+fun showU64(v: Int): String {
+    if v >= 0 {
+        return "$v"
+    }
+    // 2^63 + u, with u = v - INT_MIN: 9223372036854775808 + u.
+    let u = v - INT_MIN
+    let low = 8 + u % 10
+    return "${922337203685477580 + u / 10 + low / 10}${low % 10}"
+}
+
 fun wilds(n: Int): List<XP> {
     var out: List<XP> = []
     var i = 0
@@ -151,7 +169,8 @@ fun domain(ty: Type): List<List<Int>>? {
             return [[0 - half, half - 1]]
         }
         if bits == 64 {
-            return [[0, INT_MAX]]
+            // Every `Int`, as the flipped `u64` values (`flipU64`).
+            return [[INT_MIN, INT_MAX]]
         }
         return [[0, (1 << bits) - 1]]
     }
@@ -312,9 +331,10 @@ extend BodyCk {
                 return xwild()
             }
             if l.kind == L_INT or l.kind == L_CHAR {
+                let v = if isU64(pat.ty) then flipU64(l.int) else l.int
                 let r = XP(XR)
-                r.lo = l.int
-                r.hi = l.int
+                r.lo = v
+                r.hi = v
                 return r
             }
             return XP(XS)
@@ -323,9 +343,16 @@ extend BodyCk {
             let lo = pat.lit
             let hi = pat.hi
             if (lo.kind == L_INT or lo.kind == L_CHAR) and (hi.kind == L_INT or hi.kind == L_CHAR) {
+                let u = isU64(pat.ty)
+                let a = if u then flipU64(lo.int) else lo.int
+                let b = if u then flipU64(hi.int) else hi.int
+                if not pat.flag and b == INT_MIN {
+                    // `..<0` of a `u64`: empty, which is reported.
+                    return XP(XS)
+                }
                 let r = XP(XR)
-                r.lo = lo.int
-                r.hi = if pat.flag then hi.int else hi.int - 1
+                r.lo = a
+                r.hi = if pat.flag then b else b - 1
                 return r
             }
             return XP(XS)
@@ -627,6 +654,9 @@ extend BodyCk {
                     return "'${Char(n)}'"
                 }
                 return "'\\u{${hexUpper(n)}}'"
+            }
+            if isU64(ty) {
+                return showU64(flipU64(w.n))
             }
             return "${w.n}"
         }
