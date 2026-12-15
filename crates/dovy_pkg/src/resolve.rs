@@ -597,7 +597,17 @@ impl Resolver<'_> {
                     )?,
                     (Select::Branch(b), Some(l)) => {
                         let commit = l.commit.clone().unwrap_or_default();
-                        self.choice(g, &commit, None, None, Some(b.clone()), None, l.checksum.as_deref())?
+                        // The locked commit goes with the cached source, so the lock
+                        // file keeps it.
+                        self.choice(
+                            g,
+                            &commit,
+                            None,
+                            None,
+                            Some(b.clone()),
+                            l.commit.as_deref(),
+                            l.checksum.as_deref(),
+                        )?
                     }
                     (Select::Branch(b), None) => {
                         self.network(&format!("following the branch {b} of {}", g.url))?;
@@ -619,7 +629,15 @@ impl Resolver<'_> {
                                 git::resolve_prefix(&g.url, r, &self.opts.cache)?
                             }
                         };
-                        self.choice(g, &full, None, None, None, None, l.as_ref().and_then(|l| l.checksum.as_deref()))?
+                        self.choice(
+                            g,
+                            &full,
+                            None,
+                            None,
+                            None,
+                            l.as_ref().and_then(|l| l.commit.as_deref()),
+                            l.as_ref().and_then(|l| l.checksum.as_deref()),
+                        )?
                     }
                     _ => unreachable!("a fixed node has a tag, branch or commit"),
                 };

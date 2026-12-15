@@ -25,7 +25,11 @@ internal class Package(pub name: String, pub root: String, pub manifest: Manifes
     pub var locked: Locked? = null
 }
 
-internal class Graph(pub packages: List<Package>, pub lock: List<Locked>, pub warnings: List<String>)
+internal class Graph(
+    pub packages: List<Package>,
+    pub lock: List<Locked>,
+    pub warnings: List<String>,
+)
 
 // `~/.dovy`, or `DOVY_HOME`.
 internal fun dovyHome(): String {
@@ -38,8 +42,12 @@ internal fun dovyHome(): String {
 
 // Where the cache keeps a package's source by its checksum (`src_dir`).
 internal fun srcDir(cache: String, checksum: String): String {
-    let sum = if checksum.startsWith("sha256:") then checksum.__slice(7, checksum.byteCount) else checksum
-    return joinPath(joinPath(cache, "src"), if sum.byteCount >= 32 then sum.__slice(0, 32) else checksum)
+    let sum =
+        if checksum.startsWith("sha256:") then checksum.__slice(7, checksum.byteCount) else checksum
+    return joinPath(
+        joinPath(cache, "src"),
+        if sum.byteCount >= 32 then sum.__slice(0, 32) else checksum,
+    )
 }
 
 // The packages `vendor/<dir>/.dovy-checksum` names, by checksum.
@@ -74,8 +82,8 @@ internal class ResolveOptions {
 // Rust compiler's `BTreeMap` does: paths, then lines, then fixed ones.
 class Node(pub kind: Int, pub id: String, pub line: (Int, Int), pub fixed: String) {
     pub fun key(): String = match kind {
-        0 -> "0${id.replace("/", "\u{1}")}"
-        1 -> "1$id\u{0}${lineDigits(line.0)}${lineDigits(line.1)}"
+        0    -> "0${id.replace("/", "\u{1}")}"
+        1    -> "1$id\u{0}${lineDigits(line.0)}${lineDigits(line.1)}"
         else -> "2$id\u{0}$fixed"
     }
 
@@ -137,7 +145,12 @@ class Needs {
 // solution whenever one exists. The lock file's choices are tried first,
 // and kept unless a requirement no longer accepts them or `dovy update`
 // asks for newer ones.
-class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, pub opts: ResolveOptions) {
+class Resolver(
+    pub rootDir: String,
+    pub root: Manifest,
+    pub lock: List<Locked>,
+    pub opts: ResolveOptions,
+) {
     pub var vendor: Map<String, String> = [:]
     pub var warnings: List<String> = []
     pub var nodes: Map<String, Node> = [:]
@@ -174,7 +187,9 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
 
     pub fun network(what: String): Result<Unit, String> {
         if opts.offline {
-            return Err("$what needs the network, and this is an offline build; run `dovy fetch` while online")
+            return Err(
+                "$what needs the network, and this is an offline build; run `dovy fetch` while online",
+            )
         }
         return Ok(Unit)
     }
@@ -188,7 +203,7 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
                     }
                 }
             }
-            else -> {}
+            else                    -> {}
         }
         return s
     }
@@ -257,7 +272,7 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
         let shown = if refname.startsWith("refs/tags/") then refname.drop(10) else refname
         match network("fetching $shown of $url") {
             Err(e) -> return Err("$e (it is in neither the cache nor `vendor/`)")
-            else -> {}
+            else   -> {}
         }
         let got = gitFetch(url, refname, opts.cache)?
         if commit != null and commit != got {
@@ -270,7 +285,7 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
     pub fun manifestIn(dir: String, what: String): Result<Manifest, String> {
         let text = fs.readText(joinPath(dir, "dovy.toml")).ok() ?? return Err("$what has no dovy.toml")
         return match parseManifest(text, dir) {
-            Ok(m) -> Ok(m)
+            Ok(m)  -> Ok(m)
             Err(e) -> Err("$what: $e")
         }
     }
@@ -279,14 +294,14 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
     // line of its newest matching version (`node_of`).
     pub fun nodeOf(need: Need): Result<String, String> {
         match need.source {
-            Source.Path(p) -> {
+            Source.Path(p)                    -> {
                 let dir = canonical(p)
                 if not fs.isDirectory(dir) {
                     return Err("`${need.from}` needs the path dependency $p: ${notFound(dir)}")
                 }
                 return Ok(node(pathNode(dir)))
             }
-            Source.Git(url, id, dir, pick) -> {
+            Source.Git(url, id, dir, pick)    -> {
                 var req: Req? = null
                 match pick {
                     Select.Version(r) -> {
@@ -295,8 +310,8 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
                         }
                         req = r
                     }
-                    Select.Newest -> {}
-                    else -> return Ok(node(fixedNode(id, selectText(pick))))
+                    Select.Newest     -> {}
+                    else              -> return Ok(node(fixedNode(id, selectText(pick))))
                 }
                 let wanted = req
                 // A locked version that still matches, without the network.
@@ -437,7 +452,7 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
                 let url = if written != null then (normalizeUrl(written)?).0 else indexUrl(registry, root.registries, home)?
                 let isUpdating = updating(d.key)
                 var entries = match index(url, isUpdating) {
-                    Ok(i) -> i.versions(package)?
+                    Ok(i)  -> i.versions(package)?
                     Err(e) -> {
                         // Offline without the index: the lock file knows
                         // where it was.
@@ -462,7 +477,7 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
                 published[src.1] = Published(url, package, entries)
                 return Ok(patched(Source.Git(src.0, src.1, newest.dir, Select.Version(req))))
             }
-            else -> return Ok(patched(d.source))
+            else                                             -> return Ok(patched(d.source))
         }
     }
 
@@ -477,10 +492,10 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
                                 return false
                             }
                         }
-                        else -> {}
+                        else              -> {}
                     }
                 }
-                else -> {}
+                else                      -> {}
             }
         }
         return true
@@ -504,7 +519,7 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
                 gdir = d
                 pick = p
             }
-            else -> return Err("a version or fixed node comes from Git")
+            else                   -> return Err("a version or fixed node comes from Git")
         }
         var anyUpdating = false
         for x in needs {
@@ -542,10 +557,10 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
                                     wantsPre = true
                                 }
                             }
-                            else -> {}
+                            else              -> {}
                         }
                     }
-                    else -> {}
+                    else                   -> {}
                 }
             }
             for t in all {
@@ -572,10 +587,10 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
         if not anyUpdating {
             for l in lockedFor(n.id) {
                 let fits = match pick {
-                    Select.Tag(t) -> (l.tag ?? "\u{0}") == t
+                    Select.Tag(t)    -> (l.tag ?? "\u{0}") == t
                     Select.Branch(b) -> (l.branch ?? "\u{0}") == b
-                    Select.Rev(r) -> l.commit != null and (l.commit ?? "").startsWith(r)
-                    else -> false
+                    Select.Rev(r)    -> l.commit != null and (l.commit ?? "").startsWith(r)
+                    else             -> false
                 }
                 if fits {
                     keep = l
@@ -585,10 +600,10 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
         }
         let l = keep
         let c = match pick {
-            Select.Tag(t) -> choice(url, gdir, "refs/tags/$t", null, t, null, l?.commit, l?.checksum)?
+            Select.Tag(t)    -> choice(url, gdir, "refs/tags/$t", null, t, null, l?.commit, l?.checksum)?
             Select.Branch(b) -> {
                 if l != null {
-                    choice(url, gdir, l.commit ?? "", null, null, b, null, l.checksum)?
+                    choice(url, gdir, l.commit ?? "", null, null, b, l.commit, l.checksum)?
                 } else {
                     network("following the branch $b of $url")?
                     var head: String? = null
@@ -602,7 +617,7 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
                     choice(url, gdir, h, null, null, b, null, null)?
                 }
             }
-            Select.Rev(r) -> {
+            Select.Rev(r)    -> {
                 var full = ""
                 if l != null {
                     full = l.commit ?? ""
@@ -612,9 +627,9 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
                     network("finding commit $r of $url")?
                     full = resolvePrefix(url, r, opts.cache)?
                 }
-                choice(url, gdir, full, null, null, null, null, l?.checksum)?
+                choice(url, gdir, full, null, null, null, l?.commit, l?.checksum)?
             }
-            else -> return Err("a fixed node has a tag, branch or commit")
+            else             -> return Err("a fixed node has a tag, branch or commit")
         }
         c.version = c.manifest.version
         return Ok([c])
@@ -639,7 +654,7 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
         for d in m.dependencies {
             match d.source {
                 Source.Path(_) -> return Err("$url has a `path` dependency, which only works on its author's machine")
-                else -> {}
+                else           -> {}
             }
         }
         let c = Choice(got.2, m)
@@ -689,7 +704,7 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
             next[node] = c
             match solve(Assign(next), depth + 1) {
                 Ok(done) -> return Ok(done)
-                Err(e) -> {
+                Err(e)   -> {
                     last = e
                 }
             }
@@ -743,14 +758,14 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
                     Source.Git(_, _, _, pick) -> {
                         let loose = match pick {
                             Select.Branch(_) -> true
-                            Select.Rev(_) -> true
-                            else -> false
+                            Select.Rev(_)    -> true
+                            else             -> false
                         }
                         if loose {
                             warnings.add("`${p.name}` depends on `${d.key}` by branch or commit, so its users cannot share a version of it")
                         }
                     }
-                    else -> {}
+                    else                      -> {}
                 }
             }
             i += 1
@@ -771,10 +786,10 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
 // A package's entry in the lock file (`lock_entry`).
 fun lockEntry(name: String, source: Source, c: Choice, root: String): Locked = match source {
     // Relative to the project, so the lock file is the same on every machine.
-    Source.Path(p) -> Locked(name, "path+${relativePath(root, p)}")
+    Source.Path(p)                    -> Locked(name, "path+${relativePath(root, p)}")
     // Resolution turns registry packages into their repositories first.
     Source.Registry(package, _, _, _) -> Locked(name, "registry+$package")
-    Source.Git(url, _, dir, _) -> {
+    Source.Git(url, _, dir, _)        -> {
         let l = Locked(name, "git+$url")
         l.dir = dir
         l.version = c.version?.text()
@@ -791,8 +806,8 @@ fun explain(needs: List<Need>): String {
     var parts: List<String> = []
     for n in needs {
         parts.add(match n.source {
-            Source.Git(_, _, _, pick) -> "`${n.from}` needs `${n.key}` ${selectText(pick)}"
-            Source.Path(p) -> "`${n.from}` needs `${n.key}` from $p"
+            Source.Git(_, _, _, pick)     -> "`${n.from}` needs `${n.key}` ${selectText(pick)}"
+            Source.Path(p)                -> "`${n.from}` needs `${n.key}` from $p"
             Source.Registry(_, _, _, req) -> "`${n.from}` needs `${n.key}` ${req.text}"
         })
     }
@@ -863,9 +878,11 @@ class CycleSearch(pub packages: List<Package>) {
 
 // What the lock file holds of a project: its graph with the
 // dev-dependencies.
-fun wholeLock(root: String, manifest: Manifest, locked: List<Locked>): Result<List<Locked>, String> {
+fun wholeLock(root: String, manifest: Manifest, locked: List<Locked>, how: Fetching): Result<List<Locked>, String> {
     let opts = ResolveOptions()
     opts.dev = true
+    opts.offline = how.offline
+    opts.update = how.update
     let r = Resolver(root, manifest, locked, opts)
     r.vendor = readVendor(joinPath(root, "vendor"))
     let assign = r.solve(Assign([:]), 0)?
@@ -875,7 +892,7 @@ fun wholeLock(root: String, manifest: Manifest, locked: List<Locked>): Result<Li
 
 // Read the manifest and resolve the graph against the lock file, writing
 // the lock file when it changes (`project::graph`). Warnings are printed.
-internal fun resolveGraph(root: String, dev: Bool): Result<Graph, String> {
+internal fun resolveGraph(root: String, dev: Bool, how: Fetching = Fetching()): Result<Graph, String> {
     let tomlPath = joinPath(root, "dovy.toml")
     let text = fs.readText(tomlPath).ok() ?? return Err("cannot read dovy.toml: ${notFound(tomlPath)}")
     if isVirtual(root) {
@@ -893,6 +910,8 @@ internal fun resolveGraph(root: String, dev: Bool): Result<Graph, String> {
     let foreign = if old != null then foreignPart(old) else ""
     let opts = ResolveOptions()
     opts.dev = dev
+    opts.offline = how.offline
+    opts.update = how.update
     let r = Resolver(root, manifest, locked, opts)
     r.vendor = readVendor(joinPath(root, "vendor"))
     let assign = r.solve(Assign([:]), 0)?
@@ -908,12 +927,12 @@ internal fun resolveGraph(root: String, dev: Bool): Result<Graph, String> {
     var lock = g.lock
     var whole = false
     if not dev and manifest.devDependencies.count > 0 {
-        match wholeLock(root, manifest, locked) {
+        match wholeLock(root, manifest, locked, how) {
             Ok(all) -> {
                 lock = all
                 whole = true
             }
-            else -> {}
+            else    -> {}
         }
     }
     if not whole and (dev or manifest.devDependencies.count > 0) {
@@ -934,7 +953,7 @@ internal fun resolveGraph(root: String, dev: Bool): Result<Graph, String> {
     if wanted and (old ?? "\u{0}") != new {
         match fs.writeText(lockPath, new) {
             Err(e) -> return Err("cannot write dovy.lock: ${e.message}")
-            else -> {}
+            else   -> {}
         }
     }
     return Ok(g)

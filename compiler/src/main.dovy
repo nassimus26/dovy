@@ -200,6 +200,9 @@ fun main(args: List<String>): Int {
     if args.count >= 1 and args[0] == "build" {
         return buildCommand(args)
     }
+    if args.count >= 1 and args[0] == "update" {
+        return updateCommand(args)
+    }
     if args.count >= 1 and args[0] == "test" {
         return testCommand(args)
     }
@@ -308,7 +311,7 @@ fun main(args: List<String>): Int {
                 }
                 show(out.build())
             }
-            Err(e) -> show("error: $e\n")
+            Err(e)    -> show("error: $e\n")
         }
         return 0
     }
@@ -324,7 +327,7 @@ fun main(args: List<String>): Int {
     if args.count == 4 and args[0] == "project-signatures" {
         match projectSignatures(args[1], parse(preludeText(args[2])), args[3]) {
             Ok(text) -> show(text)
-            Err(e) -> {
+            Err(e)   -> {
                 print("error: $e")
                 return 1
             }
@@ -333,7 +336,7 @@ fun main(args: List<String>): Int {
     }
     if args.count == 4 and args[0] == "unit" {
         match writeUnit(args[1], args[2], args[3]) {
-            Ok(_) -> return 0
+            Ok(_)  -> return 0
             Err(e) -> {
                 print("error: $e")
                 return 1
@@ -402,7 +405,7 @@ fun main(args: List<String>): Int {
         let program = readMir(fs.readText(args[1]).ok() ?? "")
         match emitIr(program, args[2], DotFeatures(args[3] == "1", args[4] == "1", args[5] == "1")) {
             Ok(text) -> show(text)
-            Err(e) -> {
+            Err(e)   -> {
                 print("error: $e")
                 return 1
             }
@@ -415,7 +418,7 @@ fun main(args: List<String>): Int {
         let bytes = fs.readBytes(args[2]).ok() ?? Bytes.zeros(0)
         match objectTraceTable(program, bytes, args[3]) {
             Ok(text) -> show(text)
-            Err(e) -> {
+            Err(e)   -> {
                 print("error: $e")
                 return 1
             }
@@ -471,7 +474,7 @@ fun main(args: List<String>): Int {
                 path = if mixed then out else "$out.$index"
                 ir = match emitPart(program, args[2], dot, SplitPart(index, functions, not mixed)) {
                     Ok(text) -> text
-                    Err(e) -> {
+                    Err(e)   -> {
                         print("error: $e")
                         return 1
                     }
@@ -479,7 +482,7 @@ fun main(args: List<String>): Int {
             } else {
                 ir = match emitIr(program, args[2], dot) {
                     Ok(text) -> text
-                    Err(e) -> {
+                    Err(e)   -> {
                         print("error: $e")
                         return 1
                     }
@@ -492,7 +495,7 @@ fun main(args: List<String>): Int {
                         return 1
                     }
                 }
-                Err(e) -> {
+                Err(e)    -> {
                     print("error: $e")
                     return 1
                 }
@@ -514,7 +517,7 @@ fun main(args: List<String>): Int {
                     out.append("; part $index\n")
                     out.append(text)
                 }
-                Err(e) -> {
+                Err(e)   -> {
                     print("error: $e")
                     return 1
                 }
