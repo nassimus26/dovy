@@ -79,3 +79,5 @@ reshard 4 to rows
 matmul 5 by the inner dimension, partial products added by rows
 true
 true
+true
+true
