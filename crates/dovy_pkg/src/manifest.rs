@@ -56,6 +56,9 @@ pub struct Manifest {
     /// `[registries]`: registries other than the default, by name, with
     /// the repository of each one's index.
     pub registries: Vec<(String, String)>,
+    /// `[target.NAME] runner` (chapter 19.12): the program that runs the
+    /// tests built for another target, with its arguments, by target.
+    pub runners: Vec<(String, Vec<String>)>,
 }
 
 /// `[python]`: which interpreter, and whether packages may be built from
@@ -543,6 +546,33 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
             }
         }
     };
+    let mut runners = Vec::new();
+    if let Some(t) = table.get("target") {
+        let t = t.as_table().ok_or("[target] holds a table for each target, like `[target.linux-arm64]`")?;
+        for (name, v) in t {
+            let t = v.as_table().ok_or_else(|| {
+                format!("[target] {name} must be a table, like `[target.{name}]` then `runner = \"...\"`")
+            })?;
+            if let Some(k) = t.keys().find(|k| *k != "runner") {
+                return Err(format!("[target.{name}]: unknown key `{k}`; [target.{name}] takes `runner`"));
+            }
+            let words: Option<Vec<String>> = match t.get("runner") {
+                None => continue,
+                Some(toml::Value::String(s)) => Some(s.split_whitespace().map(str::to_string).collect()),
+                Some(toml::Value::Array(a)) => a.iter().map(|w| w.as_str().map(str::to_string)).collect(),
+                Some(_) => None,
+            };
+            match words {
+                Some(w) if !w.is_empty() => runners.push((name.clone(), w)),
+                _ => {
+                    return Err(format!(
+                        "[target.{name}] runner is the program that runs what is built for {name}: \
+                         a string such as \"qemu-aarch64\", or a list of the program and its arguments"
+                    ));
+                }
+            }
+        }
+    }
     let embed_sbom = match table.get("build") {
         None => false,
         Some(t) => {
@@ -620,6 +650,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         repository,
         keywords,
         registries,
+        runners,
     })
 }
 
@@ -890,6 +921,28 @@ mod tests {
         assert_eq!(m("[profile.release]\nsize-budget = \"600 KB\"").unwrap().size_budget, Some(600 * 1024));
         assert_eq!(m("[profile.release]\nsize-budget = \"1.5 MB\"").unwrap().size_budget, Some(1572864));
         assert!(m("[profile.release]\nsize-budget = \"big\"").unwrap_err().contains("size-budget"));
+    }
+
+    #[test]
+    fn target_runners_parse() {
+        let m = |s: &str| parse(&format!("[package]\nname = \"a\"\n{s}\n"), Path::new("/p"));
+        let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let both = m("[target.linux-arm64]\nrunner = \"qemu-aarch64  -L /usr/aarch64-linux-gnu\"\n[target.windows-x64]\nrunner = [\"wine64\"]").unwrap();
+        assert_eq!(
+            both.runners,
+            vec![
+                ("linux-arm64".to_string(), words(&["qemu-aarch64", "-L", "/usr/aarch64-linux-gnu"])),
+                ("windows-x64".to_string(), words(&["wine64"])),
+            ]
+        );
+        assert!(m("").unwrap().runners.is_empty());
+        assert!(m("[target.linux-arm64]").unwrap().runners.is_empty());
+        for bad in ["runner = 5", "runner = \"\"", "runner = []", "runner = [\"qemu\", 1]"] {
+            let e = m(&format!("[target.linux-arm64]\n{bad}")).unwrap_err();
+            assert!(e.contains("[target.linux-arm64] runner is the program that runs"), "{bad}: {e}");
+        }
+        assert!(m("[target.linux-arm64]\nlinker = \"ld\"").unwrap_err().contains("unknown key `linker`"));
+        assert!(m("[target]\nlinux-arm64 = 1").unwrap_err().contains("[target] linux-arm64 must be a table"));
     }
 
     #[test]

@@ -15,7 +15,7 @@
 // while the tests run, through a pipe from the runner (`os.start`), so
 // `--format teamcity` fills an IDE's tree live.
 
-import driver.{loadUnit, shownOf, workspaceMembers, BuildUnit, SourceFile, changedTests, docExamples}
+import driver.{loadUnit, shownOf, workspaceMembers, BuildUnit, SourceFile, changedTests, docExamples, onPath, targetName, targetOs, toolchainFor, blankSeparated}
 import fs
 import hir.{testsIn, testFnName, TestDecl, DEFAULT_TEST_TIMEOUT}
 import os
@@ -43,6 +43,8 @@ class TestRequest {
     internal var changed = false
     // `--release`: the tests run against the optimized build (19.12).
     internal var release = false
+    // `--no-run`: the runner is built and its path printed.
+    internal var noRun = false
     // An option that is not there yet, which stops the run.
     internal var later = ""
     // `--group NAME[,NAME]` and `-p MEMBER`: the members of a workspace.
@@ -71,6 +73,8 @@ fun testRequest(args: List<String>): Result<TestRequest, String> {
             r.changed = true
         } else if a == "--doc" {
             r.doc = true
+        } else if a == "--no-run" {
+            r.noRun = true
         } else if a == "--race" {
             // The number of schedules is optional: 20 without one.
             let n = value.toInt(10)
@@ -89,7 +93,7 @@ fun testRequest(args: List<String>): Result<TestRequest, String> {
                 r.seeds.add(seed)
                 seed += 1
             }
-        } else if a == "--jobs" or a == "--group" or a == "-p" or a == "--package" or a == "--tag" or a == "--skip-tag" or a == "--coverage-min" or a == "--format" or a == "--schedule" or a == "--std" or a == "--prelude" or a == "--runtime" {
+        } else if a == "--jobs" or a == "--group" or a == "-p" or a == "--package" or a == "--tag" or a == "--skip-tag" or a == "--coverage-min" or a == "--format" or a == "--schedule" or a == "--std" or a == "--prelude" or a == "--runtime" or a == "--target" {
             if i + 1 >= args.count {
                 return Err("`$a` needs a value")
             }
@@ -204,6 +208,71 @@ fun testSelected(args: TestRequest): Result<Int, String> {
     return Ok(status)
 }
 
+// The program, with its arguments, that runs what is built for the
+// unit's target (19.12): `DOVY_TEST_RUNNER`, then `[target.NAME] runner`
+// of the manifest, then an emulator known for the pair of machines and
+// found on the `PATH`. Empty when this machine runs it itself.
+fun runnerProgram(unit: BuildUnit): Result<List<String>, String> {
+    let name = targetName(unit.target)
+    let host = targetName(os.target())
+    let given = os.env("DOVY_TEST_RUNNER") ?? ""
+    if not blankSeparated(given).isEmpty {
+        return Ok(blankSeparated(given))
+    }
+    for r in unit.runners {
+        if r.0 == name {
+            return Ok(r.1)
+        }
+    }
+    let known = knownRunners(host, name) ?? return Ok([])
+    for words in known {
+        if onPath(words[0]) {
+            return Ok(words)
+        }
+    }
+    var tried: List<String> = []
+    for words in known {
+        if tried.isEmpty or tried[tried.count - 1] != words[0] {
+            tried.add(words[0])
+        }
+    }
+    let missing = if tried.isEmpty then "" else " (${tried.join(" or ")} is not installed)"
+    return Err("the tests built for $name do not run on this machine ($host), and no program that runs them was found$missing; name one in dovy.toml, `[target.$name]` then `runner = \"...\"`, or build them without running: `--no-run`")
+}
+
+// The emulators that run programs of `target` on `host`, best first,
+// each with its arguments: null when `host` runs them itself (the same
+// system and processor), an empty list when nothing known does.
+internal fun knownRunners(host: String, target: String): List<List<String>>? {
+    let h = host.split("-")
+    let t = target.split("-")
+    let hostOs = h[0]
+    let hostArch = if h.count > 1 then h[1] else ""
+    let targetSystem = t[0]
+    let arch = if t.count > 1 then t[1] else ""
+    if targetSystem == hostOs and arch == hostArch {
+        return null
+    }
+    // Rosetta runs Intel programs on Apple silicon.
+    if targetSystem == "macos" and hostOs == "macos" and hostArch == "arm64" {
+        return null
+    }
+    if targetSystem == "windows" and hostOs != "windows" and arch == hostArch {
+        return [["wine64"], ["wine"]]
+    }
+    if targetSystem == "linux" and hostOs == "linux" {
+        let cpu = if arch == "arm64" then "aarch64" else "x86_64"
+        // The C library of the other processor, which qemu is pointed at.
+        let root = "/usr/$cpu-linux-gnu"
+        var known: List<List<String>> = []
+        for q in ["qemu-$cpu", "qemu-$cpu-static"] {
+            known.add(if fs.isDirectory(root) then [q, "-L", root] else [q])
+        }
+        return known
+    }
+    return []
+}
+
 // `dovyc test` in the project around `dir`.
 fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     if args.later != "" {
@@ -219,11 +288,17 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
         return Err("no standard library in ${request.std}: give its directory with --std DIR or DOVY_STD")
     }
     let times = Timings()
-    let unit = loadUnit(dir, request.std, true, fetching(request.offline))?
+    if request.target != "" {
+        toolchainFor(request.target)?
+    }
+    let unit = loadUnit(dir, request.std, true, fetching(request.offline, request.target))?
     times.mark("load")
     if unit.root == "" {
         return Err("`dovy test` runs in a project")
     }
+    // What runs the tests of another target, found before anything is built.
+    let cross = unit.target != os.target()
+    let through = if args.noRun or not cross then [] else runnerProgram(unit)?
     let root = unit.root
     // The examples in the documentation of the project's own files are
     // tests too (18.6): one generated file for each file that has some,
@@ -333,15 +408,24 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
             view.cover[o] = true
         }
     }
-    let outDir = fs.join(fs.join(root, "target"), "test")
+    // Another target's runner, objects and reports have a directory of
+    // their own, `target/test/NAME`.
+    var outDir = fs.join(fs.join(root, "target"), "test")
+    if cross {
+        outDir = fs.join(outDir, targetName(unit.target))
+    }
     let _ = fs.createDir(outDir, parents = true)
     // The optimized runner and its objects go beside the dev ones; the
     // reports stay in `target/test`.
     let buildDir = if args.release then fs.join(outDir, "release") else outDir
     let _ = fs.createDir(buildDir, parents = true)
-    let exe = fs.join(buildDir, "${unit.name}_test${if WINDOWS then ".exe" else ""}")
+    let exe = fs.join(buildDir, "${unit.name}_test${if targetOs(unit.target) == "windows" then ".exe" else ""}")
     request.output = exe
     buildUnit(request, unit, view, times)?
+    if args.noRun {
+        printError("Built $exe")
+        return Ok(0)
+    }
 
     let tree = if args.teamcity then TeamCity(unit, tests) else null
     if tree != null {
@@ -357,9 +441,16 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     // The runner's results come through a pipe, read as the tests end so
     // a test tree fills in live; what the tests write to standard error
     // goes straight through.
-    let program = match os.start(exe, [], dir = root, env = env, stdin = os.Stdio.Null, stdout = os.Stdio.Pipe, stderr = os.Stdio.Inherit) {
+    var started0 = exe
+    var arguments: List<String> = []
+    if not through.isEmpty {
+        started0 = through[0]
+        arguments = through.drop(1)
+        arguments.add(exe)
+    }
+    let program = match os.start(started0, arguments, dir = root, env = env, stdin = os.Stdio.Null, stdout = os.Stdio.Pipe, stderr = os.Stdio.Inherit) {
         Ok(p)  -> p
-        Err(e) -> return Err("cannot run $exe: ${e.message}")
+        Err(e) -> return Err(if through.isEmpty then "cannot run $exe: ${e.message}" else "cannot run ${through[0]}, which runs the tests built for another target: ${e.message}")
     }
     var collected = StringBuilder()
     var rest = Bytes.empty()
@@ -417,7 +508,10 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
             notRun.add(k)
         }
     }
-    let crashed = (status != 0 and not args.failFast) or (status != 0 and failed.count == 0)
+    // A runner that ends well without running every test did not run
+    // them: another target's runner program that is not one, for example.
+    let unfinished = notRun.count > 0 and (failed.count == 0 or not args.failFast)
+    let crashed = (status != 0 and not args.failFast) or (status != 0 and failed.count == 0) or unfinished
 
     let other = testOutput(stdout)
     for r in failed {

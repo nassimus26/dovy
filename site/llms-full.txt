@@ -241,7 +241,7 @@ language
 - Extensions: `fun String.shout(): String = self + "!"` adds a method to any type; `extend T : Trait { ... }` implements a trait for a type you did not write, built-in types included (`extend Int : Describe { fun describe(): String = ... }`, then `5.describe()`, `T: Describe` and `any Describe` all work). `Show`, `Hash`, `Eq` and `Ord` of built-in types cannot be replaced.
 - Traits are interfaces and abstract classes at once (they may carry fields); there is no `interface` or `abstract`. `any Trait` is a boxed value of any implementing type; generics `fun f<T: Ord>(x: T)` are compiled per type. A trait's `static fun empty(): Self` is called on a type: `Total.empty()`, `T.empty()` in a generic function, `Self.empty()` inside the trait; never on a value, and such a trait cannot be used with `any`. A trait's `static get symbol: String` is read the same way without parentheses (`Celsius.symbol`, `T.symbol`); it cannot be named like what reflection reads on a type (`name`, `kind`, `fields`...). A trait's `pub static const MAX: Int = 12` (or `static lazy let`) is one value for the trait: `MAX` inside it, `Shape.MAX` outside; never on an implementing type. Types declared in a trait work the same way: `Kind` in the trait's members, `Shape.Kind` everywhere else (implementing types included), private unless `pub`. Delegation: `class Car(engine: Engine) : Drivable by engine` forwards every member of `Drivable` that `Car` does not write to `engine` (a field, not `var`); replacing a forwarded member takes `override`.
 - Imports name packages: `import http.{Server, Router}`, `import json`. The prelude (`List`, `Map`, `Set`, `String`, `Result`, `Duration`, `print`...) needs no import.
-- Tests sit beside the code: `test "name" { assert 1 + 1 == 2 }`, run with `dovy test`. A ` ```dovy ` block in a `///` comment is a test too, named `doc: NAME` (`dovy test --doc` runs only those). `dovy test --changed` runs the tests uncommitted changes can affect, `--release` tests the optimized build.
+- Tests sit beside the code: `test "name" { assert 1 + 1 == 2 }`, run with `dovy test`. A ` ```dovy ` block in a `///` comment is a test too, named `doc: NAME` (`dovy test --doc` runs only those). `dovy test --changed` runs the tests uncommitted changes can affect, `--release` tests the optimized build, `--target linux-arm64` builds the tests for another target and runs them through qemu, wine or the `runner` of `[target.NAME]` in `dovy.toml`.
 
 ## Concurrency
 
@@ -1499,6 +1499,7 @@ The standard library adds `BigInt` (unbounded integer) and `Decimal` (128-bit de
 - `s[i]` is not defined, because no unit makes it O(1) and correct at once. Iterate with `s.chars()`, `s.graphemes()` or `s.bytes()`. Code that reads bytes (parsers, protocols, byte-level distances) uses `s.byteAt(i)`, a `u8` read in O(1) without copying the string, where `s.bytes()` copies it.
 - Searching returns a `StrIndex`, a byte position that is always on a character boundary: `s.indexOf("@")`, `s.find(regex)`. Slicing takes a range of them and is O(1): `s[start..<end]`. `s.take(n)`, `s.drop(n)` and `s.prefix(n)` count characters and say so in their documentation.
 - `+` concatenates. `StringBuilder` is for loops.
+- A string of at most 7 bytes (3 on a 32-bit target) is stored inline, in the value itself, with no heap block and no reference count: making, copying and dropping one allocates nothing. Longer strings share an immutable heap buffer counted by reference (10.1). The choice is invisible to programs: `byteCount`, `byteAt`, `==`, hashing and every other operation give the same results either way, and a string passed to C is copied as before (15.2).
 - `==` compares the code points, so it is exact and O(n) in the worst case. It does not normalize: text from outside the program is compared after `s.normalized(NFC)`, or with `s.equalsIgnoringCase(other)`, which uses Unicode case folding.
 - Ordering with `<` is by code point, which is also UTF-8 byte order, so it is fast and stable. `s.compare(other, locale)` is the locale-aware collation for text shown to people.
 - Case mapping, `upper()` and `lower()`, follows the Unicode default rules and never depends on the machine's locale; `upper(locale = tr)` is the explicit form. `reversed()` reverses grapheme clusters, so accents stay on their letters.
@@ -1622,7 +1623,7 @@ pair.0                // 1
 A tuple is an anonymous value type. Tuples of more than three elements draw a lint that suggests a named `value`.
 
 - A tuple has two to eight elements. `()` is `Unit`, and `(x)` is `x` in parentheses.
-- `t.0`, `t.1` read the elements; `t.0.1` reads into a nested tuple, and `t?.0` reads through a nullable tuple.
+- `t.0`, `t.1` read the elements; `t.0.1` reads into a nested tuple, and `t?.0` reads through a nullable tuple. An element that is a function is called in place: `handlers.0(x)`.
 - Tuples compare with `==`, hash, and show as `(1, one)`, so they serve as map keys. They have no order.
 - A tuple's type is written `(Int, String)` everywhere, in messages and in `T.name` too; `T.kind` is `Tuple`.
 - A tuple pattern `(a, b)` takes apart a tuple, a value by its fields in order, or a `@Data` class by its header fields, in `let`, `for` and `match` ([3.1](https://dovy.cc/spec/03-bindings-and-functions.md#31-local-bindings), [8.2](https://dovy.cc/spec/08-control-flow.md#82-match)). In `let` and `for` the pattern must always match.
@@ -1727,7 +1728,7 @@ fun index<K, V>(items: List<V>, key: (V) -> K): Map<K, V>
 ```
 
 - Type parameters may have trait bounds, joined with `+`, either inline or in a `where` clause.
-- Type arguments are inferred at call sites. They can be given explicitly: `parse<Int>(text)`.
+- Type arguments are inferred at call sites. They can be given explicitly: `parse<Int>(text)`. A method's own type arguments are given the same way, after its name: `box.map<String>(f)`, and `m.go<Int>(1)` for a method of a trait called through a bound; the type's or the trait's own parameters are not repeated there.
 - A type parameter may have a default: `Result<T, E = any Error>`.
 - Generic code is specialized per type in every build, so `List<Point>` is flat and calls are direct ([21.5](https://dovy.cc/spec/21-implementation.md#215-generics)).
 - Because each type gets its own copy, a generic function cannot call itself with a larger type each time: `fun grow<T>(x: T, n: Int): Int = if n == 0 then 0 else grow(Wrap(x), n - 1)` would need a copy for `Wrap<T>`, `Wrap<Wrap<T>>` and so on without end. The compiler reports it once the type arguments nest 64 types deep, which no other program reaches; the growing value is passed as a `dyn` trait value or a class instead.

@@ -1,0 +1,24 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The emulators `dovyc test --target` knows for a pair of machines, as
+// `known_runners` of crates/dovy_cli/src/test.rs.
+
+test "the same system and processor runs the tests itself" {
+    assert knownRunners("linux-x64", "linux-x64-musl") == null
+    assert knownRunners("windows-x64", "windows-x64-gnu") == null
+    assert knownRunners("macos-arm64", "macos-x64") == null
+}
+
+test "qemu and wine are known, and nothing is for the rest" {
+    let arm = knownRunners("linux-x64", "linux-arm64") ?? fail("runs directly")
+    assert arm.count == 2
+    assert arm[0][0] == "qemu-aarch64"
+    assert arm[1][0] == "qemu-aarch64-static"
+    let x64 = knownRunners("linux-arm64", "linux-x64-musl") ?? fail("runs directly")
+    assert x64[0][0] == "qemu-x86_64"
+    assert knownRunners("linux-x64", "windows-x64") == [["wine64"], ["wine"]]
+    assert knownRunners("linux-x64", "windows-arm64") == []
+    assert knownRunners("linux-x64", "macos-arm64") == []
+    assert knownRunners("macos-x64", "macos-arm64") == []
+}

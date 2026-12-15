@@ -182,7 +182,7 @@ extend BodyCk {
         }
         let base = kids[0]
         if not quiet(base) {
-            self.notYet(tree.starts[base], "changing a field of an element of a computed collection")
+            self.notYetSaid(tree.starts[base], tree.ends[base], "changing a field of an element of a computed collection")
             return null
         }
         let local = temp(t)
@@ -286,7 +286,7 @@ extend BodyCk {
         }
         let base = kids[0]
         if not quiet(base) {
-            self.notYet(tree.starts[base], "`${tree.textOf(op)}` on an element of a computed collection")
+            self.notYetSaid(tree.starts[base], tree.ends[base], "`${tree.textOf(op)}` on an element of a computed collection")
             return null
         }
         // A map's `m[key]` is `null` for an absent key: there is nothing
@@ -329,7 +329,7 @@ extend BodyCk {
         }
         let base = kids[0]
         if not quiet(base) {
-            self.notYet(tree.starts[base], "`??=` on an element of a computed collection")
+            self.notYetSaid(tree.starts[base], tree.ends[base], "`??=` on an element of a computed collection")
             return null
         }
         let start = ck.errors.count

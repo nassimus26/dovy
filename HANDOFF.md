@@ -399,10 +399,26 @@ that compares their dumps.
    `integer_literals_too_large`, `main_result_unwritten`. How they were
    found: `compiler/tools/missing_diagnostics.py` lists the messages of
    `crates/dovy_hir` whose words are not in `compiler/src`; each
-   candidate is then a small program both compilers build. Still
-   `notPorted` (no message of its own) in the Dovy checker: calling a
-   tuple's element, type arguments on a trait member, and the
+   candidate is then a small program both compilers build. A third
+   round of 50 programs (15 Dec) found six more, now the same: type
+   arguments on a trait's method (`m.go<Int>(1)`, refused by `dovyc`),
+   a tuple's element called in place (`t.0(x)`; `dovy` accepted an
+   element that is not a function without a word), a modifier a method
+   does not take, the range of an unmet bound, a type that takes no
+   type arguments, a field read on the type. Programs:
+   `run/method_type_arguments`, `errors/call_mistakes`. Still
+   `notPorted` (no message of its own) in the Dovy checker: the
    reflection forms listed by `grep notPorted compiler/src/check`.
+   A fourth round (warnings, concurrency, annotations, compile-time
+   code, a project with packages and tests) found only ranges: an
+   `error(start, message)` of the Dovy checker without an end takes the
+   widest node that starts there, so a message about the first part of
+   a statement underlined all of it; the ten sites found pass the end
+   now (`notYetSaid`, `indexCall`, `itemHere`). Two tests of one file
+   with the same name are an error in both compilers (spec 19.1).
+   A single file's `.dovy-build` is beside its executable in both
+   compilers now (`Fetching.singleOut`; `dovyc` used one in the
+   temporary directory for every single file).
    A generic function called with types that grow without end
    (`fun grow<T>(x: T, n: Int) = ... grow(Wrap(x), n - 1)`) made both
    compilers run without end; it is an error now (spec 2.13): lowering
@@ -413,8 +429,20 @@ that compares their dumps.
    `tests/conformance/errors/generic_grows_without_end`. `shareable` of
    `compiler/src/lower/lists.dovy` took exponential time on deep types:
    it is a search with one `seen` list now.
-   Phase 4 step 5 is at 100%. Ideas beyond it: `dovyc test --target`
-   (`dovy` has none either), `dovyc build` through the query session.
+   Phase 4 step 5 is at 100%. `dovy test --target NAME` and `--no-run`
+   are in both compilers (15 Dec, spec 19.12): the tests are built for
+   the target into `target/test/NAME` and run through a runner program,
+   which is `DOVY_TEST_RUNNER`, then `[target.NAME] runner` of dovy.toml
+   (`Manifest.runners` in `crates/dovy_pkg` and
+   `compiler/src/driver/manifest.dovy`), then qemu or wine found on the
+   `PATH` (`known_runners` in `crates/dovy_cli/src/test.rs`,
+   `knownRunners` in `compiler/src/test.dovy`). A run whose runner ends
+   without running every test fails. Test: the third of
+   `selfhost_cross` (needs a `dovy` built with
+   `DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu`, and qemu-aarch64
+   for the part that runs). Windows tests were run by hand under wine
+   in a container, through a runner script. Idea beyond it: `dovyc
+   build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
    the program's `@Derive(Config)` types and `dovyc lsp` publishes their

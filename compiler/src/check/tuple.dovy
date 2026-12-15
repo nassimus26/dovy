@@ -38,7 +38,7 @@ extend BodyCk {
             return errorExpr(start, end)
         }
         if elems.count > MAX_TUPLE {
-            error(start, "a tuple has at most $MAX_TUPLE elements, and this one has ${elems.count}", help = "declare a `value` with named fields")
+            error(start, "a tuple has at most $MAX_TUPLE elements, and this one has ${elems.count}", end, "declare a `value` with named fields")
             return errorExpr(start, end)
         }
         ck.cx.lintTuple(file, start, end, elems.count)
@@ -382,7 +382,7 @@ extend BodyCk {
         }
         let n = self.tupleArity(t)
         if n != shape.parts.count {
-            self.error(shape.start, "this takes apart ${shape.parts.count} values, and the right side is `${self.show(t)}`")
+            self.error(shape.start, "this takes apart ${shape.parts.count} values, and the right side is `${self.show(t)}`", shape.end)
             return
         }
         let adt = self.types.adtOf(t)
