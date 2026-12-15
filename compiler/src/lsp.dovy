@@ -18,6 +18,8 @@
 // Not yet: an incremental check (each check checks the whole unit again),
 // and Windows, where standard input is not read as a file.
 
+import configfiles
+import configfiles.{Meta, Severity, formatOf, isConfigFile, projectFiles, keysOf}
 import driver.{loadUnit, unitLayout, findRoot, restd, BuildUnit, SourceFile, shownOf}
 import fs
 import fs.File
@@ -81,6 +83,10 @@ internal class Project(internal key: String, internal single: Bool, internal var
     internal var dirty: Bool = true
     // The documents given diagnostics last time.
     internal var published: Map<String, Bool> = [:]
+    // The settings the program's configuration types read (24.3), and
+    // whether its configuration files are to be checked again.
+    internal var meta: Meta = Meta()
+    internal var configDirty: Bool = true
 }
 
 // Whether a file of the unit is the program's own, written on disk.
@@ -375,6 +381,10 @@ internal class Server(internal std: String, internal prelude: String) {
             var reload: List<String> = []
             for change in asList(params.get("changes")) {
                 let path = uriToPath(asStr(change.get("uri")) ?? "") ?? continue
+                if isConfigFile(path) {
+                    markConfigs(path)
+                    continue
+                }
                 let createdOrDeleted = (asInt(change.get("type")) ?? 0) != 2
                 let manifest = path.endsWith("/dovy.toml") or path == "dovy.toml"
                 for p in projects {
@@ -431,6 +441,12 @@ internal class Server(internal std: String, internal prelude: String) {
     }
 
     internal fun request(method: String, params: JsonValue): Reply {
+        if method == "textDocument/completion" or method == "textDocument/hover" or method == "textDocument/definition" {
+            let key = docKey(params)
+            if key != null and isConfigFile(key) {
+                return replied(configRequest(method, params, key) ?? JsonValue.Null)
+            }
+        }
         if method == "initialize" {
             initialized = true
             watch = asBool(jpath(params, ["capabilities", "workspace", "didChangeWatchedFiles", "dynamicRegistration"])) ?? false
@@ -501,6 +517,25 @@ internal class Server(internal std: String, internal prelude: String) {
 
     // Find or load the project of an opened document.
     internal fun attach(key: String) {
+        // A configuration file: checked against its project's types.
+        if isConfigFile(key) {
+            let root = findRoot(dirOf(dirOf(key))).ok()
+            if root != null {
+                for p in projects {
+                    if p.key == root {
+                        p.configDirty = true
+                        return
+                    }
+                }
+                match load(root, false) {
+                    Ok(p) -> {
+                        projects.add(p)
+                        return
+                    }
+                    else  -> {}
+                }
+            }
+        }
         let h = holder(key)
         if h >= 0 {
             projects[h].dirty = true
@@ -569,6 +604,9 @@ internal class Server(internal std: String, internal prelude: String) {
 
     // A document changed.
     internal fun touch(key: String) {
+        if isConfigFile(key) {
+            markConfigs(key)
+        }
         for p in projects {
             if p.paths.contains(key) {
                 p.dirty = true
@@ -586,6 +624,9 @@ internal class Server(internal std: String, internal prelude: String) {
         while i < projects.count {
             if projects[i].dirty or projects[i].analysis == null {
                 check(i)
+            }
+            if projects[i].configDirty {
+                checkConfigs(i)
             }
             i += 1
         }
@@ -677,6 +718,14 @@ internal class Server(internal std: String, internal prelude: String) {
         let ck = checked.checker ?? fail("the unit was not checked")
         let a = Analysis(files, ck, saved.layout.packages).build()
         p.dirty = false
+        if not p.single {
+            let meta = ck.cx.configMeta()
+            // A program with errors keeps the settings it had.
+            if not meta.isEmpty or checked.errors.isEmpty {
+                p.meta = meta
+            }
+            p.configDirty = true
+        }
 
         // Diagnostics, by document: every file of the program, open or not.
         let problems = problemsOf(a, checked)
@@ -721,6 +770,105 @@ internal class Server(internal std: String, internal prelude: String) {
         for m in messages {
             notify("textDocument/publishDiagnostics", m)
         }
+    }
+
+    // The configuration files of the projects `path` is in are checked
+    // again.
+    internal fun markConfigs(path: String) {
+        for p in projects {
+            if path.startsWith(p.key + "/") {
+                p.configDirty = true
+            }
+        }
+    }
+
+    // Check the configuration files of project `i` and publish their
+    // problems: the open ones as the editor has them, the others as saved.
+    internal fun checkConfigs(i: Int) {
+        let p = projects[i]
+        p.configDirty = false
+        if p.single {
+            return
+        }
+        var paths = projectFiles(p.key)
+        for k in docs.keys {
+            if isConfigFile(k) and k.startsWith(p.key + "/") and not paths.contains(k) {
+                paths.add(k)
+            }
+        }
+        var texts: List<(String, String)> = []
+        for k in paths {
+            let d = docs[k]
+            if d != null {
+                texts.add((k, d.text))
+            } else {
+                let text = fs.readText(k).ok() ?? continue
+                texts.add((k, text))
+            }
+        }
+        let known = keysOf(texts)
+        var messages: List<JsonValue> = []
+        for t in texts {
+            let format = formatOf(t.0) ?? continue
+            let ix = lineIndex(t.1)
+            var diags: List<JsonValue> = []
+            if not p.meta.isEmpty {
+                for pr in configfiles.check(p.meta, t.1, format, known) {
+                    diags.add(diagnostic(ix, pr.start, pr.end, pr.message, if pr.help == "" then null else pr.help, if pr.severity == Severity.Error then 1 else 2))
+                }
+            }
+            let d = docs[t.0]
+            if diags.count == 0 and d == null {
+                continue
+            }
+            let version = if d != null then jint(d.version) else JsonValue.Null
+            messages.add(jobj([("uri", jstr(uris[t.0] ?? pathToUri(t.0))), ("version", version), ("diagnostics", jarr(diags))]))
+        }
+        for m in messages {
+            notify("textDocument/publishDiagnostics", m)
+        }
+    }
+
+    // Completion, hover and the declaration of a key in the open
+    // configuration file `key`.
+    internal fun configRequest(method: String, params: JsonValue, key: String): JsonValue? {
+        refresh()
+        var pi = -1
+        var i = 0
+        while i < projects.count and pi < 0 {
+            if not projects[i].single and key.startsWith(projects[i].key + "/") {
+                pi = i
+            }
+            i += 1
+        }
+        if pi < 0 {
+            return null
+        }
+        let d = docs[key]
+        let text = if d != null then d.text else fs.readText(key).ok() ?? return null
+        let format = formatOf(key) ?? return null
+        let ix = lineIndex(text)
+        let pos = params.get("position")
+        let offset = if isNullish(pos) then 0 else offsetOf(ix, pos)
+        let meta = projects[pi].meta
+        if method == "textDocument/completion" {
+            var items: List<JsonValue> = []
+            for item in configfiles.complete(meta, text, offset, format) {
+                var members = [("label", jstr(item.label)), ("kind", jint(item.kind)), ("detail", jstr(item.detail)), ("insertText", jstr(item.insert))]
+                if item.doc != "" {
+                    members.add(("documentation", jobj([("kind", jstr("markdown")), ("value", jstr(item.doc))])))
+                }
+                items.add(jobj(members))
+            }
+            return jobj([("isIncomplete", JsonValue.Bool(false)), ("items", jarr(items))])
+        }
+        if method == "textDocument/hover" {
+            let h = configfiles.hover(meta, text, offset, format) ?? return null
+            return jobj([("contents", jobj([("kind", jstr("markdown")), ("value", jstr(h.text))])), ("range", plainRange(ix, h.start, h.end))])
+        }
+        let found = configfiles.definition(meta, text, offset, format) ?? return null
+        let a = projects[pi].analysis ?? return null
+        return location(a, found.file, found.start, found.end)
     }
 
     // ------------------------------------------------------- requests

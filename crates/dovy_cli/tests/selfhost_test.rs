@@ -330,6 +330,34 @@ impl Sides {
         (want, got)
     }
 
+    /// `config ARGS` of both compilers in `project`: the same output and
+    /// status. What the Rust one printed.
+    fn config(&self, project: &str, args: &[&str]) -> String {
+        let want = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .arg("config")
+            .args(args)
+            .current_dir(self.rust.join(project))
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("runs dovy");
+        let got = Command::new(&self.dovyc)
+            .arg("config")
+            .args(args)
+            .arg("--std")
+            .arg(root().join("std"))
+            .arg("--prelude")
+            .arg(root().join("crates/dovy_hir/src"))
+            .current_dir(self.dovy.join(project))
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("runs dovyc");
+        let what = format!("`config {}` in {project}", args.join(" "));
+        assert_eq!(plain(&want.stderr, &self.rust), plain(&got.stderr, &self.dovy), "{what}: the report");
+        assert_eq!(plain(&want.stdout, &self.rust), plain(&got.stdout, &self.dovy), "{what}: what is printed");
+        assert_eq!(want.status.code(), got.status.code(), "{what}: the status");
+        String::from_utf8_lossy(&want.stdout).into_owned()
+    }
+
     /// Both commands on `project` with `args`: the same output, status
     /// and reports, the compiler's warnings and errors included.
     fn same(&self, project: &str, args: &[&str]) -> String {
@@ -538,7 +566,8 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
 /// `dovyc build`: every program of tests/conformance/errors and the
 /// warnings of tests/warnings, the source line underlined and the help
 /// under it (crates/dovy_cli/src/diag.rs, compiler/src/driver/diag.dovy).
-/// A project whose tests do not compile is reported the same by `dovyc test`.
+/// A project whose tests do not compile is reported the same by `dovyc test`,
+/// and so are the problems of a project's configuration files (24.3).
 #[test]
 fn the_dovy_compiler_reports_errors_and_warnings_as_the_rust_one_does() {
     let dir = tempfile::tempdir().unwrap();
@@ -639,4 +668,54 @@ fn the_dovy_compiler_reports_errors_and_warnings_as_the_rust_one_does() {
     }
     let report = sides.same("broken", &[]);
     assert!(report.contains("error: expected `Int`, found `String`"), "{report}");
+    // `config` on a program with errors.
+    sides.config("broken", &["metadata"]);
+
+    // Configuration files (24.3): every kind of problem, then warnings
+    // alone, which do not stop the tests.
+    let fixtures = root().join("crates/dovy_cli/tests/settings");
+    for kind in ["errors", "warnings"] {
+        for side in [&sides.rust, &sides.dovy] {
+            let project = side.join(kind);
+            std::fs::create_dir_all(project.join("src")).unwrap();
+            std::fs::create_dir_all(project.join("config")).unwrap();
+            std::fs::write(project.join("dovy.toml"), format!("[package]\nname = \"{kind}\"\n")).unwrap();
+            std::fs::copy(fixtures.join("main.dovy"), project.join("src/main.dovy")).unwrap();
+            std::fs::write(project.join("src/main_test.dovy"), "test \"one\" {\n    assert 1 + 1 == 2\n}\n").unwrap();
+            for e in std::fs::read_dir(fixtures.join(kind).join("config")).unwrap().flatten() {
+                std::fs::copy(e.path(), project.join("config").join(e.file_name())).unwrap();
+            }
+        }
+        let report = sides.same(kind, &[]);
+        if kind == "errors" {
+            for expected in [
+                "error: app.properties and app.toml are the same configuration in two formats",
+                "error: no setting `pool.max-sise` in the program's configuration types",
+                "help: did you mean `max-size`?",
+                "error: must be at most 500",
+                "error: `${nope}` names no setting",
+                "error: `mail.region` cannot be null",
+                "error: the configuration files have ",
+            ] {
+                assert!(report.contains(expected), "{expected} is missing:\n{report}");
+            }
+        } else {
+            assert!(report.contains("warning: `mail.legacy_key` is deprecated: use token"), "{report}");
+            assert!(!report.contains("error"), "{report}");
+        }
+
+        // `config metadata` and `config schema`: the same JSON, printed
+        // and written.
+        let settings = sides.config(kind, &["metadata"]);
+        for expected in ["\"renamedFrom\": [", "\"deprecation\": {", "\"values\": [", "\"option\": \"--"] {
+            assert!(settings.contains(expected), "{expected} is missing:\n{settings}");
+        }
+        let schema = sides.config(kind, &["schema", "--print"]);
+        assert!(schema.contains("\"$schema\": \"https://json-schema.org/draft/2020-12/schema\""), "{schema}");
+        assert!(schema.contains("\"deprecated\": true"), "{schema}");
+        assert_eq!(sides.config(kind, &["schema"]), "wrote target/config/app.schema.json\n");
+        let written = |side: &Path| std::fs::read_to_string(side.join(kind).join("target/config/app.schema.json"));
+        assert_eq!(written(&sides.rust).unwrap(), written(&sides.dovy).unwrap());
+        assert_eq!(written(&sides.dovy).unwrap(), schema);
+    }
 }

@@ -569,7 +569,10 @@ pub(crate) fn builder_decl(cx: &mut Cx, file: usize, decl: &SyntaxNode) -> Optio
 /// per field, each a public column, read and written as a list of `Name`
 /// is (`xs[i]`, `xs[i] = v`, `add`, `for`). `Err` with why when the type
 /// cannot have one.
-pub(crate) fn soa_decl(decl: &SyntaxNode, kind: crate::AdtKind) -> Option<Result<SyntaxNode, (TextRange, String, String)>> {
+pub(crate) fn soa_decl(
+    decl: &SyntaxNode,
+    kind: crate::AdtKind,
+) -> Option<Result<SyntaxNode, (TextRange, String, String)>> {
     let marked = decl
         .children()
         .filter(|n| n.kind() == ANNOTATION)
