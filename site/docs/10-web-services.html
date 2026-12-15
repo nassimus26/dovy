@@ -745,12 +745,14 @@ fun main(): Result&lt;Unit, HttpError&gt; {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 placed-1 Placed [OrderLine(sku=tea, quantity=2)]
 gRPC status 3: an order needs lines — at least one
-[ana-1 Unspecified, ana-2 Shipped]
+[ana-1 Unspecified, ana-2 Shipped, ana-3 Unspecified, ana-4 Unspecified]
 collected [OrderLine(sku=tea, quantity=1), OrderLine(sku=milk, quantity=3)]
 [10, 20, 30]
 Err(GrpcStatus(code=12, details=HTTP status 404))
 200 application/grpc-web+proto 46
 grpc-status:0
+200 34
+reflection: 2 answers, 23 and 903 bytes
 0801
 opened 1</div></div>
 <h2 id="graphql">GraphQL</h2>
