@@ -705,6 +705,8 @@ open class Animal {
     pub fun speak(): String = "..."
 }
 
+class Dog : Animal() {}
+
 class Node(pub name: String) {
     pub var parent: Node? = null
 }
@@ -720,7 +722,7 @@ fun main() {
     print(area(4, 5, 0))
     print(User("Ada", 36).show())
     print(Node("root").name)
-    print(Animal().speak())
+    print(Dog().speak())
 }
 "#;
 
@@ -774,6 +776,117 @@ fn deeper_lints_signatures_and_generated_code() {
         .request("dovy/generatedCode", json!({ "textDocument": { "uri": doc }, "position": at(DEEPER, "User", 0, 0) }));
     assert_eq!(generated["type"], "User");
     assert!(generated["code"].as_str().unwrap().contains("fun __eq(other: User): Bool"), "{generated}");
+
+    c.request("shutdown", Value::Null);
+    c.notify("exit", Value::Null);
+    assert!(c.child.wait().unwrap().success());
+}
+
+/// Two files of one package: the lints about a class's kind look at the
+/// whole program, so a use in another file keeps a class a class.
+const KINDS_MAIN: &str = r#"internal class Node(pub id: Int)
+
+class Leaf(pub id: Int)
+
+internal open class Shape {
+    fun area(): Int = 0
+}
+
+open class Marker {
+    fun tag(): Int = 1
+}
+
+class Square(pub side: Int) : Shape() {}
+
+class Dot : Marker() {}
+
+fun main() {
+    print(Leaf(1).id + Square(2).side + Dot().tag())
+    print(same(Node(1), Node(2)))
+}
+"#;
+
+const KINDS_OTHER: &str = r#"internal fun same(a: Node, b: Node): Bool = a === b
+
+internal fun plain(): Shape = Shape()
+"#;
+
+#[test]
+fn lints_about_a_class_kind_read_the_whole_program() {
+    let (_dir, root) = project();
+    let main = root.join("src/main.dovy");
+    std::fs::write(&main, KINDS_MAIN).unwrap();
+    std::fs::write(root.join("src/other.dovy"), KINDS_OTHER).unwrap();
+    let doc = uri(&main);
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    c.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": KINDS_MAIN } }),
+    );
+    let diags = c.diagnostics(&doc);
+    let messages: Vec<&str> = diags.iter().map(|d| d["message"].as_str().unwrap()).collect();
+    let has = |part: &str| messages.iter().any(|m| m.contains(part));
+    assert!(!messages.iter().any(|m| m.contains("cannot") || m.contains("expected")), "{messages:?}");
+    // `Leaf` has no identity anywhere; `Node` is compared with `===` in the other file.
+    assert!(has("`Leaf` could be a `value`"), "{messages:?}");
+    assert!(!has("`Node` could be a `value`"), "{messages:?}");
+    // `Marker` is only extended; the other file constructs a `Shape` itself.
+    let trait_like: Vec<&str> = diags
+        .iter()
+        .filter(|d| d["code"] == "open-class-could-be-trait")
+        .map(|d| d["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(trait_like.len(), 1, "{trait_like:?}");
+    assert!(trait_like[0].contains("`Marker`"), "{trait_like:?}");
+
+    // Once the other file no longer compares nodes, `Node` could be a value.
+    let other = root.join("src/other.dovy");
+    std::fs::write(&other, KINDS_OTHER.replace("a === b", "a.id == b.id")).unwrap();
+    c.notify("workspace/didChangeWatchedFiles", json!({ "changes": [{ "uri": uri(&other), "type": 2 }] }));
+    let diags = c.diagnostics(&doc);
+    let messages: Vec<&str> = diags.iter().map(|d| d["message"].as_str().unwrap()).collect();
+    assert!(messages.iter().any(|m| m.contains("`Node` could be a `value`")), "{messages:?}");
+
+    c.request("shutdown", Value::Null);
+    c.notify("exit", Value::Null);
+    assert!(c.child.wait().unwrap().success());
+}
+
+/// A file `dovy migrate` wrote: each part's source-map comment leads to
+/// the original's lines (chapters 16.8 and 18.5).
+#[test]
+fn migrated_code_shows_its_original() {
+    let (dir, root) = project();
+    std::fs::write(dir.path().join("shop.py"), "RATE = 2\n\ndef price(n):\n    return n * RATE\n").unwrap();
+    let text = "// Translated by `dovy migrate` from shop.py; each part names its original lines.\n\n\
+                // ../shop.py:3-4\nfun price(n: Int): Int = n * 2\n\nfun main() {\n    print(price(21))\n}\n";
+    let main = root.join("src/main.dovy");
+    std::fs::write(&main, text).unwrap();
+    let doc = uri(&main);
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    c.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": text } }),
+    );
+    assert_eq!(c.diagnostics(&doc), Vec::<Value>::new());
+    let original = c.request("dovy/originalSource", json!({ "textDocument": { "uri": doc }, "position": pos(3, 4) }));
+    assert_eq!(original["uri"], uri(&std::fs::canonicalize(dir.path().join("shop.py")).unwrap()));
+    assert_eq!(original["range"], json!({ "start": pos(2, 0), "end": pos(4, 0) }));
+    assert_eq!(original["language"], "python");
+    assert_eq!(original["code"], "def price(n):\n    return n * RATE");
+    let none = c.request("dovy/originalSource", json!({ "textDocument": { "uri": doc }, "position": pos(0, 0) }));
+    assert_eq!(none, Value::Null);
+    let hover = c.request("textDocument/hover", json!({ "textDocument": { "uri": doc }, "position": pos(2, 5) }));
+    let shown = hover["contents"]["value"].as_str().unwrap();
+    assert!(shown.starts_with("Migrated from `shop.py`, lines 3-4"), "{shown}");
+    assert!(shown.contains("```python\ndef price(n):"), "{shown}");
+    let d = c.request("textDocument/definition", json!({ "textDocument": { "uri": doc }, "position": pos(2, 5) }));
+    assert_eq!(d["uri"], original["uri"]);
+    // Elsewhere, hover and definition answer as for any code.
+    let hover = c.request("textDocument/hover", json!({ "textDocument": { "uri": doc }, "position": pos(6, 11) }));
+    assert!(hover["contents"]["value"].as_str().unwrap().contains("fun price"), "{hover}");
 
     c.request("shutdown", Value::Null);
     c.notify("exit", Value::Null);

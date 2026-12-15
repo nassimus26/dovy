@@ -65,7 +65,7 @@ fun main() {
 1
 ```
 
-- Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too.
+- Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too. When another behaviour is wanted, say so: `h.wrappingMul(p)` wraps around (hashes, checksums), `a.checkedAdd(b)` gives null when the sum does not fit, `level.saturatingSub(1)` stops at the end of the type; each also for `Add`, `Sub` and `Mul`, on every integer type.
 - `String` is UTF-8; `"$x"` and `"${expr}"` interpolate, and a format specification after a colon pads, aligns, rounds and groups: `"${price:.2}"`, `"${total:>12,.2}"`, `"${name:<10}"`, `"${n:08b}"`.
 
 ```kotlin dovy
@@ -81,6 +81,27 @@ fun main() {
 tea       3.50
 cake     12.25
 1,234,567 ff 007
+```
+
+`type` gives a type another name, which is the same type under it. It may take type parameters, and calling it makes the type it names:
+
+```kotlin dovy
+type Headers = Map<String, List<String>>
+type Pair<T> = (T, T)
+
+fun swap<T>(p: Pair<T>): Pair<T> = (p.1, p.0)
+
+fun main() {
+    var headers = Headers()
+    headers["accept"] = ["json"]
+    print(headers)
+    print(swap((1, 2)))
+}
+```
+
+```text
+[accept: [json]]
+(2, 1)
 ```
 
 ## Functions
@@ -144,6 +165,23 @@ pass
 1,1
 ```
 
+A range is also a value, `Range<Int>` or `Range<Char>`, to keep, pass and step through:
+
+```kotlin dovy
+fun main() {
+    let hours = 9..<17
+    print("$hours ${12 in hours} ${hours.size()}")
+    print((0..<100).step(25).toList())
+    print(('a'..'e').toList())
+}
+```
+
+```text
+9..<17 true 8
+[0, 25, 50, 75]
+[a, b, c, d, e]
+```
+
 ## Classes, values and enums
 
 A `value` is copied like a number and compared by its fields. A `class` is shared by reference. An `enum` lists cases, which can carry data, and `match` must cover every case.
@@ -204,6 +242,33 @@ class Square(pub length: Int) : Shape(4) {
 }
 ```
 
+A `get` property is computed on each read; `set name(v) { }` makes it assignable. A `set` named like a `var` field guards it: it runs on every write, the constructor's included, and `field` is the storage. A `lazy let` field is computed the first time it is read:
+
+```kotlin dovy
+class Person(pub name: String, pub var age: Int) {
+    pub get decade: Int = age / 10
+    set decade(d) {
+        age = d * 10
+    }
+    set age(v) {
+        require(v in 0..150, "age out of range: $v")
+        field = v
+    }
+    pub lazy let greeting: String = "Hello, $name"
+}
+
+fun main() {
+    let p = Person("Ada", 36)
+    p.decade = 4
+    p.age += 1
+    print("${p.age} ${p.greeting}")
+}
+```
+
+```text
+41 Hello, Ada
+```
+
 ## Nullable types and errors
 
 `T?` may be `null`. `?.` reads through it and `??` gives a fallback. Errors are values of `Result<T, E>`, and `?` returns the error to the caller.
@@ -232,6 +297,10 @@ fun main() {
     print(config())
     print(parsePort("http"))
     print(parsePort("99999").ok() ?? 80)
+    var cache = ["a": 1]
+    cache["b"] ??= 2
+    cache["a"] ??= 10
+    print(cache)
 }
 ```
 
@@ -240,7 +309,10 @@ no nickname
 Ok(8081)
 Err(BadPort(text=http))
 80
+[a: 1, b: 2]
 ```
+
+`x ??= v` sets `x` only when it is null, and on a map adds a key only when it is absent.
 
 A bug, such as an index out of range, is not an error to handle: it is a *failure*, which stops the program with a stack trace. `catchFailure` catches one at a boundary, such as a request handler. When an index may be out of range on purpose, `?[` reads the element as a `T?` instead:
 
@@ -290,6 +362,66 @@ fun main() {
 a shape of area 4
 a shape of area 3
 9
+```
+
+A trait may also require a `static fun`, called on the type rather than on a value: on the type itself, `Total.empty()`, or on a type parameter, `T.empty()`.
+
+```kotlin dovy
+trait Monoid {
+    static fun empty(): Self
+    fun combine(other: Self): Self
+}
+
+value Total(n: Int) : Monoid {
+    static fun empty() = Total(0)
+    fun combine(other: Total) = Total(n + other.n)
+}
+
+fun sum<T: Monoid>(items: List<T>): T {
+    var acc = T.empty()
+    for x in items {
+        acc = acc.combine(x)
+    }
+    return acc
+}
+
+fun main() {
+    print(sum([Total(2), Total(5)]).n)
+    print(sum<Total>([]).n)
+}
+```
+
+```text
+7
+0
+```
+
+A type can also implement a trait by handing it to a part it holds: `Drivable by engine` forwards every member of `Drivable` that the type does not write itself, and `override` replaces one.
+
+```kotlin dovy
+trait Drivable {
+    fun speed(): Int
+    fun status() = "moving at ${speed()}"
+}
+
+class Engine(var rpm: Int) : Drivable {
+    fun speed() = rpm / 40
+}
+
+class Car(engine: Engine, name: String) : Drivable by engine {
+    override fun status() = "$name: ${engine.status()}"
+}
+
+fun main() {
+    let car = Car(Engine(800), "red car")
+    print(car.speed())
+    print(car.status())
+}
+```
+
+```text
+20
+red car: moving at 20
 ```
 
 ## Closures and collections

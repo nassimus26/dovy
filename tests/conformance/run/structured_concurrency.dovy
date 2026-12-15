@@ -1,0 +1,254 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Structured concurrency (chapter 11.3), case by case: `await` in a loop
+// is sequential and the code after it waits; tasks a block did not await
+// are awaited at its end; leaving a block early cancels them; the first
+// failure of a call's tasks cancels the others and fails the owner, with
+// later failures attached; a catch region keeps a handled failure from
+// cancelling work outside it; `Result` errors are values, not failures.
+
+shared class Log {
+    var lines: List<String> = []
+    pub fun add(line: String) {
+        lines.add(line)
+    }
+    pub fun take(): List<String> {
+        let out = lines
+        lines = []
+        return out
+    }
+}
+
+lazy let log: Log = Log()
+
+fun work(label: String, ms: Int): String {
+    use done = Done(label)
+    sleep(ms * 1ms)
+    log.add("$label finished")
+    return label
+}
+
+// Says when a task's cleanup ran, finished or cancelled.
+class Done(label: String) : Closeable {
+    pub fun close() {
+        log.add("$label cleaned up")
+    }
+}
+
+fun show() {
+    for line in log.take() {
+        print("  $line")
+    }
+}
+
+fun sequential(): List<String> {
+    var out: List<String> = []
+    for i in 0..<3 {
+        out.add(await async { work("seq$i", 5) })
+    }
+    log.add("after the loop")
+    return out
+}
+
+fun concurrent(): List<String> {
+    var tasks: List<Task<String>> = []
+    for i in 0..<3 {
+        tasks.add(async { work("par$i", 30 - 10 * i) })
+    }
+    var out: List<String> = []
+    for t in tasks {
+        out.add(await t)
+    }
+    return out
+}
+
+fun notAwaited(): Int {
+    let a = async { work("background", 20) }
+    log.add("block body done")
+    return 1
+}
+
+fun earlyReturn(stop: Bool): Int {
+    let a = async { work("early", 50) }
+    if stop {
+        return 0
+    }
+    return (await a).byteCount
+}
+
+fun cancelled(): String {
+    let a = async { work("cancelled early", 50) }
+    let b = async { work("kept", 10) }
+    a.cancel()
+    return await b
+}
+
+fun firstFailure(): Int {
+    let slow = async { work("sibling", 200) }
+    let bad = async {
+        sleep(10ms)
+        fail("boom")
+    }
+    let worse = async {
+        sleep(20ms)
+        fail("bang: cancelled at its sleep before it gets here")
+    }
+    sleep(100ms)
+    log.add("not reached: the owner fails at its next wait")
+    return 1
+}
+
+// Two tasks that fail before either reaches a cancellation point: one
+// failure is raised, the other attached to it.
+fun twoFailures(): Int {
+    let a = async { fail("one") }
+    let b = async { fail("two") }
+    return 0
+}
+
+fun awaitedCancelled(): String {
+    let slow = async { work("cancelled sibling", 200) }
+    let bad = async {
+        sleep(10ms)
+        fail("broken")
+        ""
+    }
+    // `slow` is cancelled by `bad`'s failure: awaiting it gives that failure.
+    return await slow
+}
+
+fun failureAtBlockEnd(): Int {
+    let bad = async {
+        sleep(5ms)
+        fail("found at the end")
+    }
+    var n = 0
+    for i in 0..<1000 {
+        n += i
+    }
+    return n
+}
+
+fun handledInside(): String {
+    let outer = async { work("outer", 40) }
+    let r = catchFailure({
+        let inner = async {
+            sleep(5ms)
+            fail("inner")
+        }
+        sleep(50ms)
+    })
+    match r {
+        Ok(_) -> log.add("inner not caught")
+        Err(f) -> log.add("caught: ${f.message}")
+    }
+    return await outer
+}
+
+fun parse(text: String): Result<Int, String> {
+    if text.byteCount > 3 {
+        return Err("too long: $text")
+    }
+    return Ok(text.byteCount)
+}
+
+fun results(): Result<Int, String> {
+    let a = async { parse("abc") }
+    let b = async { parse("abcdef") }
+    let c = async { work("unaffected", 10).byteCount }
+    let x = (await a)?
+    let y = (await b)?
+    return Ok(x + y + await c)
+}
+
+// How many tasks run at once, at most.
+shared class Peak {
+    var now = 0
+    var most = 0
+    pub fun enter() {
+        now += 1
+        if now > most {
+            most = now
+        }
+    }
+    pub fun leave() {
+        now -= 1
+    }
+    pub get highest: Int = most
+}
+
+// A task kept in a list as well as in a variable is waited for when the
+// list goes, so the loop still starts them all at once.
+fun keptInList(): Int {
+    let peak = Peak()
+    var tasks: List<Task<Unit>> = []
+    for i in 0..<4 {
+        let t = async {
+            peak.enter()
+            sleep(5ms)
+            peak.leave()
+        }
+        tasks.add(t)
+    }
+    for t in tasks {
+        await t
+    }
+    return peak.highest
+}
+
+// Backpressure: a scope with a limit parks `spawn` until a task ends.
+fun limited(): Int {
+    let peak = Peak()
+    let scope = TaskScope(limit = 3)
+    for i in 0..<10 {
+        scope.spawn {
+            peak.enter()
+            sleep(5ms)
+            peak.leave()
+        }
+    }
+    scope.join()
+    return peak.highest
+}
+
+fun main() {
+    print("sequential: ${sequential()}")
+    show()
+    print("concurrent: ${concurrent()}")
+    show()
+    print("not awaited: ${notAwaited()}")
+    show()
+    print("early return: ${earlyReturn(true)}")
+    show()
+    print("no early return: ${earlyReturn(false)}")
+    show()
+    print("cancel: ${cancelled()}")
+    show()
+    match catchFailure({ firstFailure() }) {
+        Ok(n) -> print("first failure: $n")
+        Err(f) -> print("first failure: ${f.message}")
+    }
+    show()
+    match catchFailure({ twoFailures() }) {
+        Ok(n) -> print("two failures: $n")
+        Err(f) -> print("two failures: ${f.trace.contains("also failed in a sibling task: ")}")
+    }
+    match catchFailure({ awaitedCancelled() }) {
+        Ok(s) -> print("awaited cancelled: $s")
+        Err(f) -> print("awaited cancelled: ${f.message}")
+    }
+    show()
+    match catchFailure({ failureAtBlockEnd() }) {
+        Ok(n) -> print("block end: $n")
+        Err(f) -> print("block end: ${f.message}")
+    }
+    print("handled inside: ${handledInside()}")
+    show()
+    print("results: ${results()}")
+    show()
+    print("kept in a list: ${keptInList()} at once")
+    print("scope limit: ${limited()} at once")
+    print("timeout: ${timeout(15ms) { notAwaited() } ?? -1}")
+    show()
+}

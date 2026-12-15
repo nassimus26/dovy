@@ -1,0 +1,92 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Integer arithmetic that says what happens past the ends of the type
+// (2.2): wrappingAdd, wrappingSub and wrappingMul wrap around, checkedAdd,
+// checkedSub and checkedMul give null, saturatingAdd, saturatingSub and
+// saturatingMul hold at the nearest end; every integer type. The plain
+// operators still fail.
+fun main() {
+    let big = 9223372036854775807
+    let low = -big - 1
+    print(big.wrappingAdd(1) == low)
+    print(low.wrappingSub(1) == big)
+    print(big.wrappingMul(2))
+    print(big.checkedAdd(1) == null)
+    print(big.checkedAdd(-1))
+    print(low.checkedSub(1) == null)
+    print(low.checkedMul(-1) == null)
+    print((-1).checkedMul(low) == null)
+    print((-1).checkedMul(big))
+    print(3037000500.checkedMul(3037000500) == null)
+    print(3037000499.checkedMul(3037000499))
+    print(big.saturatingAdd(5) == big)
+    print(low.saturatingAdd(-5) == low)
+    print(low.saturatingSub(5) == low)
+    print(big.saturatingSub(-5) == big)
+    print(low.saturatingMul(2) == low)
+    print(low.saturatingMul(-2) == big)
+    print(40.saturatingAdd(2))
+
+    let a: i8 = 100
+    let b: i8 = 50
+    print(a.wrappingAdd(b))
+    print(a.checkedAdd(b) == null)
+    print(a.saturatingAdd(b))
+    print(i8(-100).saturatingSub(b))
+    print(a.wrappingMul(b))
+    print(i8(-128).checkedMul(-1) == null)
+    print(i8(-8).saturatingMul(20))
+    print(i8(11).checkedMul(11))
+
+    let s: i16 = 30000
+    print(s.wrappingAdd(s))
+    print(s.saturatingMul(3))
+    print(s.checkedSub(i16(-3000)) == null)
+
+    let w: i32 = 2000000000
+    print(w.wrappingAdd(w))
+    print(w.checkedAdd(w) == null)
+    print(w.saturatingAdd(w))
+    print(i32(-2000000000).saturatingAdd(i32(-2000000000)))
+    print(w.wrappingMul(3))
+
+    let x: u8 = 200
+    let y: u8 = 100
+    print(x.wrappingAdd(y))
+    print(y.wrappingSub(x))
+    print(x.checkedAdd(y) == null)
+    print(y.checkedSub(x) == null)
+    print(x.checkedSub(y))
+    print(x.saturatingAdd(y))
+    print(y.saturatingSub(x))
+    print(x.wrappingMul(2))
+    print(u8(16).saturatingMul(16))
+    print(u8(15).checkedMul(17))
+
+    let h: u16 = 65000
+    print(h.wrappingAdd(u16(1000)))
+    print(h.saturatingAdd(u16(1000)))
+
+    let z: u32 = 4000000000
+    print(z.wrappingAdd(z))
+    print(z.checkedMul(2) == null)
+    print(u32(0).saturatingSub(z))
+
+    let top: u64 = 18446744073709551615
+    print(top.wrappingAdd(2))
+    print(u64(0).wrappingSub(1) == top)
+    print(top.checkedAdd(1) == null)
+    print(top.saturatingAdd(7) == top)
+    print(top.wrappingMul(top))
+    print(u64(4294967296).checkedMul(u64(4294967296)) == null)
+    print(u64(4294967295).checkedMul(u64(4294967297)) == top)
+    print(u64(4294967296).saturatingMul(u64(4294967296)) == top)
+
+    // The hash of the FNV-1a kind, which needs the wrapping product.
+    var hash: u64 = 14695981039346656037
+    for c in "dovy".bytes() {
+        hash = (hash ^ u64(c)).wrappingMul(1099511628211)
+    }
+    print(hash)
+}

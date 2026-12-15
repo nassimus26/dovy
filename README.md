@@ -24,7 +24,7 @@ Dovy is a statically typed, compiled language for code that has to be quick to w
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/mknassim)
 
-> Throughout this page, ✅ means it works today, 🔄 that it is being finished, and 🎯 that it is planned. Measured results are in [Measured](#measured-the-same-programs-in-nine-languages) and in full in [bench/README.md](bench/README.md); the [performance targets](#performance-targets) are the bar every release must meet.
+> Throughout this page, ✅ means it works today, 🔄 that it is being finished, and 🎯 that it is planned. Measured results are in [Measured](#measured-the-same-programs-in-eleven-languages) and in full in [bench/README.md](bench/README.md); the [performance targets](#performance-targets) are the bar every release must meet.
 >
 > **Licence:** the compiler and tools are MIT or Apache 2.0; the specification and documentation are CC BY-NC-SA 4.0 ([details](#licence)).
 
@@ -253,9 +253,9 @@ A service is declared in a few lines ([a complete service](#a-complete-service))
 
 `dovy migrate` has the language model of your choice translate whole projects from **Java, Python, PHP and Rust**, guided by a porting kit that ships with the compiler, then runs the projects' own tests and differential runs against the result and keeps only what passes ([chapter 16](spec/16-migration.md)).
 
-## Measured: the same programs in nine languages
+## Measured: the same programs in eleven languages
 
-Twenty-four programs written the same way in Dovy, C, Rust, Go, Java, C#, JavaScript, PHP and Python: on average Dovy is ahead of C and Rust (they take 1.16x and 1.23x its time), level with them on the three whole programs, and uses the least memory of the nine with C and Rust. The charts, every number and how they are measured: [bench/README.md](bench/README.md) and [dovy.cc](https://dovy.cc/#benchmarks).
+Thirty programs written the same way in Dovy, C, Rust, Go, Zig, Mk, Java, C#, JavaScript, PHP and Python, on the latest release of each (14 December 2026), eight of them whole programs that use many parts of a language at once (JSON, graph search, half a million lightweight tasks, a map-reduce over four threads, an order book over maps, lists and sets, an interpreter, a ray tracer, a log report). On the twenty-two kernels Dovy is level with Mk and ahead of Zig, C and Rust (1.10x, 1.18x and 1.19x its time); on the whole programs it is behind C, Zig, Mk, Rust and Go, mostly because its lightweight tasks are slow to start and its string-keyed maps cost more; over all thirty, Mk, Zig, C and Rust are 2% to 14% ahead of it, and Go, C#, Java, JavaScript, PHP and Python behind. The charts, every number and how they are measured: [bench/README.md](bench/README.md) and [dovy.cc](https://dovy.cc/#benchmarks).
 
 ## Performance targets
 
@@ -299,17 +299,17 @@ Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hour
 |---|---|---|---|
 | 0. Foundation | Done | ✅ 100% | Native "hello world" on macOS, Linux and Windows |
 | 1. Core language | Done | ✅ 100% | The whole language compiles and runs natively, with a debugger |
-| 2. Services | 3 to 5 days | 🔄 96% | A real web service in one binary at its performance targets, with release builds, SIMD and conveniences |
-| 3. A Dovy compiler written in Dovy | 3 to 5 weeks | 🔄 88% | The compiler rewritten in Dovy in place of today's Rust one: it compiles itself, passes the whole conformance suite and builds programs faster than the Rust-written compiler |
-| 4. Tools and plugins | 1 to 2 days | 🔄 97% | The language server and the IDE plugins for Android Studio, IntelliJ IDEA and VS Code |
+| 2. Services | 3 to 5 days | 🔄 95% | A real web service in one binary at its performance targets, with release builds, SIMD and conveniences |
+| 3. A Dovy compiler written in Dovy | 3 to 5 weeks | 🔄 95% | The compiler rewritten in Dovy in place of today's Rust one: it compiles itself, passes the whole conformance suite and builds programs faster than the Rust-written compiler |
+| 4. Tools and plugins | 1 to 2 days | 🔄 99% | The language server and the IDE plugins for Android Studio, IntelliJ IDEA and VS Code |
 | 5. Database proof of concept: Dovy-DB | 2 to 3 weeks | 🔄 98% | A multi-model transactional database written in Dovy, with row and column tables, isolation levels, row and table locks and deadlock detection, on one node and on a cluster |
 | 6. Distributed cache and message broker: Dovy-Cache and Dovy-Stream | 1.5 to 2.5 weeks, after Phase 3 | ⬜ 0% | A distributed cache compatible with Redis clients and a message broker compatible with Kafka clients, written in Dovy on the database's cluster runtime, rebalancing when a node joins or is lost, benchmarked against Redis and Kafka |
 | 7. AI proof of concept: Dovy-AI | 2 to 4 weeks | 🔄 27% | Dovy's own deep-learning stack, with native tensors, CUDA and Metal kernels and compiled autodiff, benchmarked against PyTorch |
 | 8. Migration demo | 4 to 7 days | ⬜ 0% | A real Java service migrated, tests passing, benchmarks published |
-| 9. Usable 0.x | 2 to 4 weeks | 🔄 12% | WebAssembly, embedded targets, Rust and JavaScript interop, stable APIs, outside users. Done: the package registry, serverless on Git (the package manager itself came with Phase 1) |
+| 9. Usable 0.x | 2 to 4 weeks | 🔄 11% | WebAssembly, embedded targets, Rust crates and Python packages added in one step, native Dovy libraries first, JavaScript interop, stable APIs, outside users. Done: the package registry, serverless on Git (the package manager itself came with Phase 1) |
 | 10. User interfaces: Dovy-UI | 3 to 5 weeks | ⬜ 0% | One UI toolkit drawing the same responsive interface on macOS, Windows, Linux, iOS, Android and the web ([chapter 30](spec/30-user-interfaces.md)) |
-| 11. Stable release: every platform | 2 to 4 weeks | 🔄 4% | Every GPU backend, distributed pipelines and training, migration from PHP and Rust, full conformance suite, long-term support |
-| **Total to 1.0, code complete** | **about 5.5 to 6.5 months** | **about 44%** | Outside users and an outside security review set the final date |
+| 11. Stable release: every platform | 2 to 4 weeks | 🔄 8% | Every GPU backend, distributed pipelines and training, migration from PHP and Rust, full conformance suite, long-term support |
+| **Total to 1.0, code complete** | **about 5.5 to 6.5 months** | **about 49%** | Outside users and an outside security review set the final date |
 
 Phase 1 so far: the type checker, the Cranelift backend and `dovy run`; debug information and a debug adapter on every OS; enums, `match`, nullable types, `Result`, generics and traits; reference counting, strings, lists, maps, sets, weak references and a cycle collector; the runtime, with fibers on a multi-threaded scheduler, `async`/`await` with cancellation and timeouts, channels and `select`, `shared class`, failures that unwind, and console input; lambdas and closures. Percentages are weighted by each phase's estimated effort, and work counts only once it is on `main` with its tests passing.
 

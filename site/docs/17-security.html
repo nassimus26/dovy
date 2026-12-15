@@ -85,7 +85,7 @@
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
-<li><a href="15-interoperability.html">Interoperability: Python and C</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python, Rust and C</a></li>
 <li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html">Distributed systems</a></li>
 <li><a href="17-security.html" aria-current="page">Security and cryptography</a></li>
@@ -111,7 +111,7 @@
 <div class="table"><table>
 <tr><th>Threat</th><th>In C, C++ or unchecked code</th><th>In Dovy</th></tr>
 <tr><td>Buffer overflow, use after free, double free</td><td>Memory corruption, remote code execution</td><td>Cannot happen in safe code: bounds are checked, memory is reference counted, <code>unsafe</code> blocks are explicit and searchable</td></tr>
-<tr><td>Integer overflow</td><td>Wraps silently, often into a too-small allocation</td><td>Stops the computation with a failure; <code>wrappingAdd</code>, <code>checkedAdd</code> and <code>saturatingAdd</code> say so when another behaviour is wanted</td></tr>
+<tr><td>Integer overflow</td><td>Wraps silently, often into a too-small allocation</td><td>Stops the computation with a failure; <code>wrappingAdd</code>, <code>checkedAdd</code> and <code>saturatingAdd</code> (and the same for <code>Sub</code> and <code>Mul</code>) say so when another behaviour is wanted</td></tr>
 <tr><td>Data race</td><td>Corrupted state, broken invariants</td><td>Does not compile (<a href="09-concurrency.html">concurrency</a>)</td></tr>
 <tr><td>SQL injection</td><td>String concatenation into queries</td><td>Parameters are sent apart from the SQL text; repositories generate parameterized queries</td></tr>
 <tr><td>Secrets in logs</td><td>A <code>toString</code> that prints a password</td><td><code>@Hidden</code> fields are left out of <code>show</code>, logs, error messages and <code>config.explain</code></td></tr>

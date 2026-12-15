@@ -9,7 +9,7 @@
 // into a temporary.
 
 import syntax.{Kind}
-import types.{Type, TypeKind, Bind, INT, UNIT}
+import types.{Type, TypeKind, Bind, INT, UNIT, BOOL, ERROR}
 import hir.{AdtKind, FuncKind, MEMBER_METHOD}
 
 // An expression the checker already made for a node it reaches later.
@@ -268,6 +268,9 @@ extend BodyCk {
     // `xs[i] op= v`: `xs[i] = xs[i] op v`, with an index that is more than
     // names, literals and operators computed once.
     internal fun indexCompound(node: Int, lhs: Int, rhs: Int, op: Int): Stmt? {
+        if tree.kinds[op] == Kind.QUESTION2_EQ {
+            return self.indexNullAssign(node, lhs, rhs)
+        }
         let kind = compoundOp(tree.kinds[op])
         if kind < 0 {
             self.notYet(tree.starts[op], "`${tree.textOf(op)}`")
@@ -294,7 +297,7 @@ extend BodyCk {
             ck.errors.removeLast()
         }
         if types.adtOf(held) >= 0 and types.adtOf(held) == preludeAdt("Map") {
-            error(tree.starts[node], "`${tree.textOf(op)}` on a map's entry: `map[key]` is `null` when the map has no such key")
+            errorAt(node, "`${tree.textOf(op)}` on a map's entry: `map[key]` is `null` when the map has no such key", "say what an absent key counts as: `map[key] = (map[key] ?? 0) + 1`, which finds the entry once")
             return null
         }
         let start = ck.errors.count
@@ -310,6 +313,125 @@ extend BodyCk {
         }
         stmts.add(exprStmt(store))
         return exprStmt(unitBlock(stmts, node))
+    }
+
+    // `m[k] ??= v` (7.6): `m[k] = v` when `m[k]` is null, a map's absent
+    // key or a null element; an index that is more than names, literals
+    // and operators is computed once.
+    internal fun indexNullAssign(node: Int, lhs: Int, rhs: Int): Stmt? {
+        if tree.token(lhs, Kind.QUESTION_BRACK) >= 0 {
+            self.optionalTarget(lhs)
+            return null
+        }
+        let kids = tree.nodes(lhs)
+        if kids.count == 0 {
+            return null
+        }
+        let base = kids[0]
+        if not quiet(base) {
+            self.notYet(tree.starts[base], "`??=` on an element of a computed collection")
+            return null
+        }
+        let start = ck.errors.count
+        let mark = givenLocals.count
+        var stmts = self.indexTemps(lhs, quiet(rhs))
+        let read = expr(lhs, INFER)
+        let rt = ty(read)
+        let inner = types.inner(rt) ?? {
+            if rt.kind != TypeKind.Error {
+                errorAt(lhs, "`??=` sets what may be null, and this element is ${articled(show(rt))}, never null", "assign it with `=`")
+            }
+            dropGivenLocals(mark)
+            return null
+        }
+        let value = expr(rhs, want(inner))
+        let store = self.storeElement(lhs, value, start)
+        dropGivenLocals(mark)
+        let cond = alloc(E_IS_NULL, BOOL, tree.starts[node], tree.ends[node])
+        cond.a = read
+        cond.flag = false
+        let condId = body.exprs.count - 1
+        let thenId = unitBlock([exprStmt(store)], node)
+        let e = alloc(E_IF, UNIT, tree.starts[node], tree.ends[node])
+        e.a = condId
+        e.b = thenId
+        e.c = -1
+        stmts.add(exprStmt(body.exprs.count - 1))
+        return exprStmt(unitBlock(stmts, node))
+    }
+
+    // `a..b`, `a..<b`, `a..`, `..<b`, `..b` and `..` as a value (7.8): the
+    // prelude's `Range<T>`, a bound left out being null.
+    internal fun rangeValue(node: Int, expect: Expect): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let adt = preludeAdt("Range")
+        if adt < 0 {
+            return errorExpr(start, end)
+        }
+        let ends = tree.nodes(node)
+        var lower = -1
+        var upper = -1
+        for e in ends {
+            if lower < 0 and upper < 0 and tree.starts[e] == start {
+                lower = e
+            } else if upper < 0 {
+                upper = e
+            }
+        }
+        var hint: Type? = null
+        let h = expect.hint
+        if h != null and types.adtOf(h) == adt and types.argsOf(h).count == 1 {
+            hint = types.argsOf(h)[0]
+        }
+        let first = hint
+        let lo = if lower >= 0 then expr(lower, if first != null then hintOf(first) else INFER) else -1
+        var next = hint
+        if next == null and lo >= 0 {
+            next = ty(lo)
+        }
+        let second = next
+        let hi = if upper >= 0 then expr(upper, if second != null then hintOf(second) else INFER) else -1
+        var t = ERROR
+        if lo >= 0 and hi >= 0 {
+            t = sameType(lo, hi, "..", start)
+        } else if lo >= 0 {
+            t = ty(lo)
+        } else if hi >= 0 {
+            t = ty(hi)
+        } else {
+            let known = hint ?? {
+                error(start, "the type of the values of `..` is not known here", end, "write the type: `let all: Range<Int> = ..`, or use `..` as an index")
+                return errorExpr(start, end)
+            }
+            t = known
+        }
+        if t.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        let bound = types.nullable(t)
+        var bounds: List<Int> = []
+        for e in [lo, hi] {
+            if e >= 0 {
+                coerce(e, bound)
+                bounds.add(e)
+            } else {
+                let n = alloc(E_LIT, bound, start, end)
+                n.lit = NULL_LIT
+                bounds.add(body.exprs.count - 1)
+            }
+        }
+        let inclusive = tree.token(node, Kind.DOT2) >= 0 or hi < 0
+        let flag = alloc(E_LIT, BOOL, start, end)
+        flag.lit = boolLit(inclusive)
+        let flagId = body.exprs.count - 1
+        let c = alloc(E_CALL, types.app(adt, [t]), start, end)
+        c.a = program.adts[adt].ctor
+        c.b = -1
+        c.items = [bounds[0], bounds[1], flagId]
+        c.places = [0, 1, 2]
+        c.tys = [t]
+        return body.exprs.count - 1
     }
 
     // The receiver of `func`, seen as the class that declares it.
@@ -343,7 +465,7 @@ extend BodyCk {
             let m = ck.cx.member(adt, "slice")
             if m != null and m.kind == MEMBER_METHOD and program.funcs[m.id].params.count == 2 {
                 func = m.id
-                checkVis(adt, "slice", start)
+                checkVis(adt, "slice", start, -1)
                 targs = types.argsOf(rt)
                 binds = adtSubst(rt)
             }
@@ -355,7 +477,7 @@ extend BodyCk {
             }
             if ext < 0 or program.funcs[ext].params.count != 2 or program.funcs[ext].generics.count != 0 {
                 if rt.kind != TypeKind.Error {
-                    error(start, "${articled(show(rt))} cannot be sliced by a range")
+                    error(start, "${articled(show(rt))} cannot be sliced by a range", end, "a type is sliced by its `slice(from, until)`")
                 }
                 return errorExpr(start, end)
             }
@@ -385,13 +507,13 @@ extend BodyCk {
             alloc(E_LIT, INT, tree.starts[bounds], tree.ends[bounds]).lit = Lit(L_INT, 0, "")
             from = body.exprs.count - 1
         } else {
-            error(tree.starts[bounds], "a slice of ${articled(show(rt))} says where it starts")
+            errorAt(bounds, "a slice of ${articled(show(rt))} says where it starts")
             return errorExpr(start, end)
         }
         var until = -1
         if last >= 0 and inclusive {
             if (types.inner(untilTy) ?? untilTy) != INT {
-                error(tree.starts[bounds], "`..` counts its end in, which only integer positions can")
+                errorAt(bounds, "`..` counts its end in, which only integer positions can", "write `..<` with the position after the last")
                 return errorExpr(start, end)
             }
             let l = expr(last, want(INT))
@@ -409,7 +531,7 @@ extend BodyCk {
             alloc(E_LIT, untilTy, tree.starts[bounds], tree.ends[bounds]).lit = NULL_LIT
             until = body.exprs.count - 1
         } else {
-            error(tree.starts[bounds], "a slice of ${articled(show(rt))} says where it ends")
+            errorAt(bounds, "a slice of ${articled(show(rt))} says where it ends")
             return errorExpr(start, end)
         }
         let receiver = receiverFor(func, recv)

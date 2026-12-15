@@ -30,6 +30,13 @@ writeFileSync(
   "@Data\nclass User(pub name: String, pub age: Int)\n\nfun main() {\n    print(User(\"Ada\", 36).name)\n}\n",
 );
 writeFileSync(path.join(project, "src", "broken.dovy"), "fun broken(): Int = missing\n");
+// A file `dovy migrate` wrote, whose source map leads to its original.
+mkdirSync(path.join(project, "original"));
+writeFileSync(path.join(project, "original", "rates.py"), "def rate():\n    return 2\n");
+writeFileSync(
+  path.join(project, "src", "rates.dovy"),
+  "// Translated by `dovy migrate` from rates.py; each part names its original lines.\n\n// original/rates.py:1-2\ninternal fun rate(): Int = 2\n",
+);
 // A second project in the folder, with tests for the Test Explorer.
 mkdirSync(path.join(project, "calc", "src"), { recursive: true });
 writeFileSync(path.join(project, "calc", "dovy.toml"), '[package]\nname = "calc"\nversion = "0.1.0"\n');

@@ -9,7 +9,7 @@ extend BodyCk {
         let adt = selfAdt
         let me = selfLocal
         if adt < 0 or me < 0 {
-            error(tree.starts[base], "`super` is available only in methods")
+            errorAt(base, "`super` is available only in methods")
             return errorExpr(start, end)
         }
         let selfT = body.locals[me].ty
@@ -20,7 +20,7 @@ extend BodyCk {
         }
         let getter = program.funcs[g].params.count == 0 and not call
         if not call and not getter {
-            error(nameAt, "`$name` is a function")
+            error(nameAt, "`$name` is a function", help = "call it: `super.$name(...)`")
             return errorExpr(start, end)
         }
         let recv = localExpr(me, tree.starts[base], tree.ends[base])
@@ -63,14 +63,14 @@ extend BodyCk {
             return funcs[0]
         }
         if funcs.count == 0 {
-            error(at, "`$name` replaces nothing in `${def.name}`, so `super.$name` has nothing to call")
+            error(at, "`$name` replaces nothing in `${def.name}`, so `super.$name` has nothing to call", help = "`super` calls the implementation an `override` replaces")
             return -1
         }
         var names: List<String> = []
         for t in traits {
             names.add("`${program.traits[t].name}`")
         }
-        error(at, "${names.join(" and ")} each give a default `$name`")
+        error(at, "${names.join(" and ")} each give a default `$name`", help = "say which one: `super<${program.traits[traits[0]].name}>.$name(...)`")
         return -1
     }
 
@@ -86,7 +86,7 @@ extend BodyCk {
             }
         }
         if not implemented {
-            error(tree.starts[tnode], "`${def.name}` does not implement `$tname`")
+            errorAt(tnode, "`${def.name}` does not implement `$tname`")
             return -1
         }
         for m in program.traits[tr.id].members {

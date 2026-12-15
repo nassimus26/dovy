@@ -346,7 +346,7 @@ extend BodyCk {
             if name == "constructor" or name == "methods" or name == "traits" or name == "supertype" {
                 return notPorted("reflection's `$name`")
             }
-            error(nameAt, "a type has no `$name` at compile time (here `${show(t)}`)")
+            error(nameAt, "a type has no `$name` at compile time (here `${show(t)}`)", help = "a type gives `name`, `qualifiedName`, `kind`, `fields`, `variants`, `typeArgs` and `inner`")
             return errorExpr(start, end)
         }
         if k == META_FIELD {
@@ -363,7 +363,7 @@ extend BodyCk {
             if name == "default" {
                 let thunk = self.fieldDefault(meta.adt, meta.index)
                 if thunk < 0 {
-                    error(start, "the field `${fd.name}` has no default")
+                    error(start, "the field `${fd.name}` has no default", end, "ask first with `comptime if field.hasDefault`")
                     return errorExpr(start, end)
                 }
                 let n = program.funcs[thunk].generics.count
@@ -383,7 +383,7 @@ extend BodyCk {
             if name == "visibility" or name == "annotations" {
                 return notPorted("reflection's `$name`")
             }
-            error(nameAt, "a field has no `$name` at compile time")
+            error(nameAt, "a field has no `$name` at compile time", help = "a field gives `name`, `type`, `isVar`, `hasDefault` and `default`; read its value with `x.get(field)`")
             return errorExpr(start, end)
         }
         if k == META_VARIANT {
@@ -403,19 +403,19 @@ extend BodyCk {
                 e.b = meta.index
                 return body.exprs.count - 1
             }
-            error(nameAt, "a variant has no `$name` at compile time")
+            error(nameAt, "a variant has no `$name` at compile time", help = "a variant gives `name`, `hasFields`, `fields` and, without fields, `value`")
             return errorExpr(start, end)
         }
         if name == "name" {
             return self.strExpr(program.adts[meta.adt].variants[meta.variant].fields[meta.index].name, start, end)
         }
-        error(nameAt, "a field of a variant has no `$name` at compile time")
+        error(nameAt, "a field of a variant has no `$name` at compile time", help = "a field of a variant gives `name` and `type`")
         return errorExpr(start, end)
     }
 
     // A meta-object where a value is needed.
     internal fun metaAsValue(node: Int): Int {
-        error(tree.starts[node], "`${tree.textOf(node)}` exists only while the program is compiled, so it has no value at run time")
+        errorAt(node, "`${tree.textOf(node)}` exists only while the program is compiled, so it has no value at run time", "use what it tells, such as `.name`, or go over it with `comptime for`")
         return errorAtNode(node)
     }
 
@@ -521,14 +521,14 @@ extend BodyCk {
         }
         annId = -1
         if name == "" {
-            error(start, "`annotation` needs the annotation")
+            error(start, "`annotation` needs the annotation", tree.ends[call], "write it as a type argument: `field.annotation<Name>()`")
             return true
         }
-        let found = ck.cx.lookup(file, name)
+        let found = ck.cx.lookup(file, "@$name")
         if found != null and found.kind == ITEM_ANNOTATION {
             annId = found.id
         } else {
-            error(start, "`$name` is not an annotation")
+            error(start, "`$name` is not an annotation", tree.ends[call])
         }
         return true
     }
@@ -589,7 +589,7 @@ extend BodyCk {
             i += 1
         }
         if k < 0 {
-            error(tree.starts[nameN], "the annotation `${ck.cx.annotationName(annId)}` has no `$pname`")
+            errorAt(nameN, "the annotation `${ck.cx.annotationName(annId)}` has no `$pname`")
             return errorExpr(start, end)
         }
         let t = ck.cx.annotationParamType(annId, k)
@@ -677,7 +677,7 @@ extend BodyCk {
             return errorExpr(start, end)
         }
         if rt != fm.owner {
-            error(body.exprs[recv].start, "this field belongs to `${show(fm.owner)}`, and this is ${articled("`${show(rt)}`")}")
+            error(body.exprs[recv].start, "this field belongs to `${show(fm.owner)}`, and this is ${articled("`${show(rt)}`")}", body.exprs[recv].end, "read a field from the type it was listed from")
             return errorExpr(start, end)
         }
         let e = alloc(E_FIELD, self.reflectedFieldTy(fm.owner, fm.adt, fm.index), start, end)
@@ -695,7 +695,7 @@ extend BodyCk {
             return -1
         }
         if rt != owner {
-            error(body.exprs[recv].start, "this variant belongs to `${show(owner)}`, and this is ${articled("`${show(rt)}`")}")
+            error(body.exprs[recv].start, "this variant belongs to `${show(owner)}`, and this is ${articled("`${show(rt)}`")}", body.exprs[recv].end, "ask about a variant of the type it was listed from")
             return -1
         }
         return recv
@@ -768,7 +768,7 @@ extend BodyCk {
             }
         }
         if name == "" {
-            error(start, "`implements` needs the trait")
+            error(start, "`implements` needs the trait", help = "write it as a type argument: `T.implements<Show>()`")
             return null
         }
         let found = ck.cx.lookup(file, name)
@@ -806,7 +806,7 @@ extend BodyCk {
             return notPorted("this form of `comptime for`")
         }
         let items = self.metaList(list) ?? {
-            error(tree.starts[list], "`comptime for` goes over what reflection lists")
+            errorAt(list, "`comptime for` goes over what reflection lists", "use `T.fields`, `T.variants` or `T.typeArgs` of a type parameter; a list known only at run time needs a plain `for`")
             return errorExpr(start, end)
         }
         var stmts: List<Stmt> = []
@@ -920,7 +920,7 @@ extend BodyCk {
             return self.comptimeIf(chosen, expect)
         }
         if elseNode < 0 and expect.kind == X_TY and expect.ty != UNIT and expect.ty.kind != TypeKind.Error {
-            error(start, "an `if` without `else` has no value, and a `${show(expect.ty)}` is expected here")
+            error(start, "an `if` without `else` has no value, and a `${show(expect.ty)}` is expected here", end, "add an `else` branch")
         }
         let inner = if elseNode < 0 then DISCARD else expect
         let e = branch(chosen, [], inner)
@@ -960,7 +960,7 @@ extend BodyCk {
             ck.bodies.remove(func)
         }
         if why != null {
-            error(body.exprs[cond].start, "the condition of `comptime if` cannot be computed at compile time: ${why.message}")
+            error(body.exprs[cond].start, "the condition of `comptime if` cannot be computed at compile time: ${why.message}", body.exprs[cond].end, "it may use reflection (`T.kind`, `field.name`), constants and functions without effects")
             return -1
         }
         let v = it.returned
@@ -1057,7 +1057,7 @@ extend BodyCk {
         }
         for t in targs {
             if types.hasParams(t) {
-                error(start, "`$fname` is expanded for each type it is called with, and here the type is not known yet")
+                error(start, "`$fname` is expanded for each type it is called with, and here the type is not known yet", end, "call it from a function without type parameters, or from another reflective function")
                 return -1
             }
         }
@@ -1070,7 +1070,7 @@ extend BodyCk {
         let key = "$typesKey|${site.pkg}|${site.adt}|${site.test}"
         let found = ck.made[key]
         if found != null {
-            return self.reportFailed(found, fname, targs, start)
+            return self.reportFailed(found, fname, targs, start, end)
         }
         // A default that depends on the types would differ per expansion.
         for p in fd.params {
@@ -1086,7 +1086,7 @@ extend BodyCk {
             }
         }
         if count >= EXPANSION_LIMIT or ck.nesting >= NESTING_LIMIT {
-            error(start, "`$fname` is expanded for too many types")
+            error(start, "`$fname` is expanded for too many types", end, "a reflective function that calls itself with ever larger types never ends; stop the recursion with `comptime if`")
             return -1
         }
         var binds: List<Bind> = []
@@ -1175,10 +1175,10 @@ extend BodyCk {
                 ck.errors.add(d)
             }
         }
-        return self.reportFailed(id, fname, targs, start)
+        return self.reportFailed(id, fname, targs, start, end)
     }
 
-    internal fun reportFailed(x: Int, fname: String, targs: List<Type>, start: Int): Int {
+    internal fun reportFailed(x: Int, fname: String, targs: List<Type>, start: Int, end: Int): Int {
         let e = ck.expansions[x] ?? return x
         if not e.failed {
             return x
@@ -1191,7 +1191,7 @@ extend BodyCk {
         for t in targs {
             shown.add("`${show(t)}`")
         }
-        error(start, "`$fname` does not compile for ${shown.join(", ")}")
+        error(start, "`$fname` does not compile for ${shown.join(", ")}", end, "its body, expanded for these types, has the errors reported with it")
         return -1
     }
 }
@@ -1302,7 +1302,7 @@ extend BodyCk {
 extend BodyCk {
     // The name a block of `construct` gives its field, or "" after an
     // error.
-    internal fun constructVar(lambda: Int, start: Int): String {
+    internal fun constructVar(lambda: Int, start: Int, help: String): String {
         var written: List<Int> = []
         let ps = tree.child(lambda, Kind.LAMBDA_PARAMS)
         if ps >= 0 {
@@ -1313,7 +1313,7 @@ extend BodyCk {
             }
         }
         if written.count != 1 {
-            error(tree.starts[lambda], "the block of `construct` names the field it gives a value for")
+            errorAt(lambda, "the block of `construct` names the field it gives a value for", help)
             return ""
         }
         return tree.textOf(written[0])
@@ -1332,10 +1332,10 @@ extend BodyCk {
         if meta.kind == META_VARIANT {
             explicitTargs = null
             if trailing < 0 or args.count > 0 {
-                error(start, "a variant is built from a block for each field")
+                error(start, "a variant is built from a block for each field", end, "write `variant.construct { field -> value }`")
                 return errorExpr(start, end)
             }
-            let name = self.constructVar(trailing, start)
+            let name = self.constructVar(trailing, start, "write `variant.construct { field -> value }`")
             if name == "" {
                 return errorExpr(start, end)
             }
@@ -1368,17 +1368,17 @@ extend BodyCk {
         explicitTargs = null
         let adt = types.adtOf(t)
         if adt < 0 {
-            error(start, "`${show(t)}` has no constructor to call")
+            error(start, "`${show(t)}` has no constructor to call", end, "`construct` makes a value or a class")
             return errorExpr(start, end)
         }
         let targs = types.argsOf(t)
         let def = program.adts[adt]
         if def.kind == AdtKind.Enum or self.tupleArity(t) >= 0 {
-            error(start, "`${show(t)}` has no constructor to call")
+            error(start, "`${show(t)}` has no constructor to call", end, "`construct` makes a value or a class")
             return errorExpr(start, end)
         }
         if ck.cx.isReadOnly(adt) and self.reflectSite().adt != adt {
-            error(start, "`${def.name}` is `pub(read)`, so only `${def.name}` itself can make one")
+            error(start, "`${def.name}` is `pub(read)`, so only `${def.name}` itself can make one", end, "use one of its static functions")
             return errorExpr(start, end)
         }
         if trailing < 0 {
@@ -1392,10 +1392,10 @@ extend BodyCk {
             return e
         }
         if args.count > 0 {
-            error(start, "`construct` takes either the arguments or a block for each field, not both")
+            error(start, "`construct` takes either the arguments or a block for each field, not both", end, "write `T.construct { field -> value }`")
             return errorExpr(start, end)
         }
-        let name = self.constructVar(trailing, start)
+        let name = self.constructVar(trailing, start, "write `T.construct { field -> value }`")
         if name == "" {
             return errorExpr(start, end)
         }
@@ -1529,9 +1529,23 @@ extend Checker {
         let nameN = src.tree.child(src.node, Kind.NAME)
         let at = src.tree.starts[if nameN >= 0 then nameN else src.node]
         if not matches {
-            error(src.file, at, "`$name` does not match its declaration in `$tname`")
+            var shown = ""
+            if member.getter {
+                shown = "get $name: ${types.show(wantRet, names)}"
+            } else {
+                var ps: List<String> = []
+                var k = 0
+                while k < want.count {
+                    let io = if md.params[k].isInout then "inout " else ""
+                    ps.add("${md.params[k].name}: $io${types.show(want[k], names)}")
+                    k += 1
+                }
+                let r = if wantRet == UNIT then "" else ": ${types.show(wantRet, names)}"
+                shown = "fun $name(${ps.join(", ")})$r"
+            }
+            error(src.file, at, "`$name` does not match its declaration in `$tname`", help = "for `${types.show(selfT, names)}` it is `$shown`")
         } else if fd.kind == FuncKind.MutMethod and not member.mutates {
-            error(src.file, at, "`$name` changes `self`, and `$tname` declares it without `mut`")
+            error(src.file, at, "`$name` changes `self`, and `$tname` declares it without `mut`", help = "code holding a `$tname` may call it on a `let`: change nothing in it, or declare it `mut fun` in `$tname`")
         }
     }
 
@@ -1604,7 +1618,7 @@ extend BodyCk {
             return null
         }
         if not fits(cty, t) {
-            error(at, "the constant `$name` is ${articled(show(cty))}, but the value matched is ${articled(show(t))}")
+            error(at, "the constant `$name` is ${articled(show(cty))}, but the value matched is ${articled(show(t))}", at + name.byteCount)
             return null
         }
         let cb = ck.bodies[f] ?? return null
@@ -1643,7 +1657,7 @@ extend BodyCk {
         if k == V_STR {
             return strLit(v.text)
         }
-        error(at, "the constant `$name` is not a number, character, `Bool` or string, so it cannot be a pattern")
+        error(at, "the constant `$name` is not a number, character, `Bool` or string, so it cannot be a pattern", at + name.byteCount, help = "match on its fields, or compare in a guard: `x if x == $name ->`")
         return null
     }
 }

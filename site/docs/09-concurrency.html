@@ -85,7 +85,7 @@
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
-<li><a href="15-interoperability.html">Interoperability: Python and C</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python, Rust and C</a></li>
 <li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html">Distributed systems</a></li>
 <li><a href="17-security.html">Security and cryptography</a></li>
@@ -168,8 +168,239 @@ background done</div></div>
 <ul>
 <li>An <code>async</code> block may capture only <strong>shareable</strong> values: numbers, strings, values, immutable collections of them, and <code>shared class</code> instances. A plain <code>class</code> instance belongs to the fiber that made it. This is how a data race becomes a compile error.</li>
 <li>A <code>Task</code> cannot be stored in a field, returned, or captured by another task, so it cannot outlive its block. A local <code>List&lt;Task&lt;T&gt;&gt;</code> is fine, as the examples below show.</li>
-<li>A failure inside a task reaches whoever awaits it, as if the call had failed there. A task that fails and is never awaited ends the program with its failure, so failures are never lost.</li>
+<li>A failure inside a task reaches whoever awaits it, as if the call had failed there, and cancels the other tasks of the same call. A task that fails and is never awaited fails its block, so failures are never lost (<a href="#every-way-a-task-can-end">every way a task can end</a>).</li>
 </ul>
+<h2 id="every-way-a-task-can-end">Every way a task can end</h2>
+<p>Structured concurrency is only as good as its edge cases. Java's <code>StructuredTaskScope</code>, Python's <code>TaskGroup</code> and Dart's <code>Future.wait</code> each answer them differently; Dovy answers every one in the language, with no scope object to forget (<a href="https://github.com/nassimus26/dovy/blob/main/spec/11-concurrency.md#113-structured-concurrency">spec 11.3</a>). Each example below is compiled and run by the documentation's tests.</p>
+<h3 id="await-in-a-loop-and-running-iterations-at-once"><code>await</code> in a loop, and running iterations at once</h3>
+<p><code>await</code> inside a loop waits for each task before the next turn starts, exactly as a plain call does, and the code after the loop runs once every turn has finished. To run the turns at once, start every task first and await them afterwards:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun fetch(page: Int, ms: Int): String {
+    sleep(ms * 1ms)
+    print("  page $page arrived")
+    return "page $page"
+}
+
+fun main() {
+    // `await` in a loop: one at a time, and the line after waits for all.
+    print("sequential")
+    for i in 1..3 {
+        let page = await async { fetch(i, 40 - 10 * i) }
+        print("  got $page")
+    }
+    print("after the loop")
+
+    // Start them all first, then await: they run at once, so the
+    // quickest arrives first, and the results still come in order.
+    print("concurrent")
+    var tasks: List&lt;Task&lt;String&gt;&gt; = []
+    for i in 1..3 {
+        tasks.add(async { fetch(i, 40 - 10 * i) })
+    }
+    for t in tasks {
+        print("  got ${await t}")
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+sequential
+  page 1 arrived
+  got page 1
+  page 2 arrived
+  got page 2
+  page 3 arrived
+  got page 3
+after the loop
+concurrent
+  page 3 arrived
+  page 2 arrived
+  page 1 arrived
+  got page 1
+  got page 2
+  got page 3</div></div>
+<p>A task written as a statement of a loop's body, and not kept, is awaited at the end of that turn, so such a loop is sequential too; the compiler warns of it.</p>
+<h3 id="limits-and-backpressure">Limits and backpressure</h3>
+<p><code>parMap(limit = n)</code> runs at most <code>n</code> elements at once and keeps the results in order. Code that spawns one task per item uses a <code>TaskScope(limit = n)</code>: <code>spawn</code> parks until a task ends, so a fast producer is held back instead of piling up work.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">shared class Gauge {
+    var now = 0
+    var most = 0
+    pub fun enter() {
+        now += 1
+        if now &gt; most {
+            most = now
+        }
+    }
+    pub fun leave() {
+        now -= 1
+    }
+    pub get highest: Int = most
+}
+
+fun main() {
+    // parMap: one task per element, results in order, at most 3 at a time.
+    let gauge = Gauge()
+    let sizes = [1, 2, 3, 4, 5, 6, 7, 8].parMap(limit = 3) {
+        gauge.enter()
+        sleep(10ms)
+        gauge.leave()
+        it * 100
+    }
+    print("$sizes, at most ${gauge.highest} at once")
+
+    // A producer that spawns per item is held back by the scope's limit.
+    let busy = Gauge()
+    let scope = TaskScope(limit = 2)
+    for job in 1..6 {
+        scope.spawn {
+            busy.enter()
+            sleep(10ms)
+            busy.leave()
+        }
+    }
+    scope.join()
+    print("6 jobs, at most ${busy.highest} at once")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[100, 200, 300, 400, 500, 600, 700, 800], at most 3 at once
+6 jobs, at most 2 at once</div></div>
+<h3 id="leaving-a-block-early-and-cancelling-one-task">Leaving a block early, and cancelling one task</h3>
+<p>Every way out of a block that is not a failure (its end, <code>return</code>, <code>break</code>, <code>continue</code>, <code>?</code>) waits for the tasks it started, so a jump never leaves work running and never drops a failure. To stop a task early, cancel it: it fails with <code>cancelled</code> at its next wait, running its cleanups.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun work(label: String, ms: Int): String {
+    sleep(ms * 1ms)
+    print("$label finished")
+    return label
+}
+
+fun firstOnly(stop: Bool): String {
+    let audit = async { work("audit log", 30) }
+    if stop {
+        return "stopped early"      // still waits for `audit`
+    }
+    return "went on"
+}
+
+fun withCancel(): String {
+    let slow = async { work("slow report", 500) }
+    let quick = async { work("quick check", 10) }
+    slow.cancel()                   // stop it now; its cleanups run
+    return await quick
+}
+
+fun main() {
+    print(firstOnly(true))
+    print(withCancel())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+audit log finished
+stopped early
+quick check finished
+quick check</div></div>
+<h3 id="the-first-failure-cancels-the-others">The first failure cancels the others</h3>
+<p>A failure is a bug. The first one among the tasks a call started cancels the others at once, and the call fails with it at its next wait. Awaiting a task that was cancelled because of a sibling gives that sibling's failure, the real cause, not <code>cancelled</code>. A second failure that happens before its cancellation arrives is attached to the first one's trace, never lost.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun fetchUser(): String {
+    sleep(200ms)
+    print("not printed: cancelled")
+    return "ada"
+}
+
+fun fetchOrders(): Int {
+    sleep(10ms)
+    fail("orders service returned garbage")
+}
+
+fun dashboard(): String {
+    let user = async { fetchUser() }
+    let orders = async { fetchOrders() }
+    // `orders` fails at 10 ms: `user` is cancelled at once, and awaiting
+    // it gives the real cause, not "cancelled".
+    return "${await user}: ${await orders} orders"
+}
+
+fun twoBugs(): Int {
+    let a = async { fail("first bug") }
+    let b = async { fail("second bug") }
+    return 0
+}
+
+fun main() {
+    match catchFailure({ dashboard() }) {
+        Ok(text) -&gt; print(text)
+        Err(f) -&gt; print("dashboard failed: ${f.message}")
+    }
+    // Two failures at once: one is raised, the other attached to it.
+    match catchFailure({ twoBugs() }) {
+        Ok(_) -&gt; print("no failure")
+        Err(f) -&gt; print("also attached: ${f.trace.contains("also failed in a sibling task:")}")
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+dashboard failed: orders service returned garbage
+also attached: true</div></div>
+<h3 id="expected-errors-are-values">Expected errors are values</h3>
+<p>A task that returns a <code>Result</code> succeeded, whatever the <code>Result</code> holds: an <code>Err</code> cancels nothing, and <code>?</code> after <code>await</code> passes it on. <code>tryParMap</code> is the loop that stops the others on the first <code>Err</code> (<a href="https://github.com/nassimus26/dovy/blob/main/spec/11-concurrency.md#errors-from-work-run-at-once">Errors from work run at once</a>).</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun parse(text: String): Result&lt;Int, String&gt; {
+    if text.byteCount &gt; 3 {
+        return Err("too long: $text")
+    }
+    return Ok(text.byteCount)
+}
+
+fun total(first: String, second: String): Result&lt;Int, String&gt; {
+    let a = async { parse(first) }
+    let b = async { parse(second) }
+    // An `Err` is a value: it cancels nothing, and `?` returns it.
+    return Ok((await a)? + (await b)?)
+}
+
+fun main() {
+    print(total("ab", "abc"))
+    print(total("abcdef", "abc"))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Ok(5)
+Err(too long: abcdef)</div></div>
+<h3 id="timeouts-cleanup-and-catch-boundaries">Timeouts, cleanup, and catch boundaries</h3>
+<p><code>timeout</code> cancels its block and every task in it, down the tree, and their <code>use</code> cleanups run to the end. A failure handled inside <code>catchFailure</code> stays there: it cancels the tasks started inside, and nothing outside.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Connection(name: String) : Closeable {
+    pub fun close() {
+        print("$name closed")
+    }
+}
+
+fun query(name: String, ms: Int): String {
+    use c = Connection(name)
+    sleep(ms * 1ms)
+    return "$name answered"
+}
+
+fun main() {
+    // The timeout cancels the block and every task in it; their cleanups run.
+    let r = timeout(30ms) {
+        let a = async { query("primary", 500) }
+        let b = async { query("replica", 500) }
+        "${await a} / ${await b}"
+    }
+    print(r ?? "timed out")
+
+    // A failure handled inside catchFailure cancels nothing outside it.
+    let outside = async { query("outside", 50) }
+    let caught = catchFailure({
+        let inside = async { fail("inside only") }
+        sleep(100ms)
+    })
+    match caught {
+        Ok(_) -&gt; print("nothing failed")
+        Err(f) -&gt; print("caught: ${f.message}")
+    }
+    print(await outside)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+replica closed
+primary closed
+timed out
+caught: inside only
+outside closed
+outside answered</div></div>
+<div class="table"><table>
+<tr><th>Case</th><th>Java 28</th><th>Python 3.15</th><th>Dart 3</th><th>Dovy</th></tr>
+<tr><td>Forgetting to await</td><td>Error at <code>close()</code></td><td>Waits</td><td>Runs on, unowned</td><td>Awaited at the block's end</td></tr>
+<tr><td>Several failures</td><td>Which one is unspecified</td><td><code>ExceptionGroup</code></td><td>First only</td><td>First, others attached</td></tr>
+<tr><td>Awaiting a cancelled sibling</td><td><code>UNAVAILABLE</code> state</td><td><code>CancelledError</code></td><td>Not cancellable</td><td>The real cause</td></tr>
+<tr><td>A child outliving its owner</td><td>Run-time exception</td><td>Prevented by <code>async with</code></td><td>Allowed</td><td>Compile error</td></tr>
+<tr><td>Bounded parallelism</td><td><code>Semaphore</code> by hand</td><td><code>Semaphore</code> by hand</td><td>Pool by hand</td><td><code>parMap(limit)</code>, <code>TaskScope(limit)</code></td></tr>
+</table></div>
 <h2 id="structured-concurrency-and-task-scopes">Structured concurrency and task scopes</h2>
 <p>Some work has no natural block to wait for it: a background flusher, a timer, a connection handler. A <code>TaskScope</code> owns such tasks. <code>spawn</code> starts one, <code>after</code> and <code>every</code> start delayed and periodic ones, <code>join</code> waits for all of them, and <code>close</code> cancels them and waits until they have stopped. A failing task in a scope is counted and reported on the standard error, and does not stop the others.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">shared class Log {
@@ -232,6 +463,7 @@ a task of a scope failed: disk full</div></div>
 <tr><th><code>TaskScope</code></th><th>Does</th></tr>
 <tr><td><code>spawn { }</code></td><td>Starts a task owned by the scope; the context values around the call go with it</td></tr>
 <tr><td><code>after(d) { }</code>, <code>every(d) { }</code></td><td>Runs once after <code>d</code>, or every <code>d</code> until the scope closes</td></tr>
+<tr><td><code>TaskScope(limit = n)</code></td><td>At most <code>n</code> tasks at once: <code>spawn</code> parks until one ends</td></tr>
 <tr><td><code>join()</code></td><td>Waits for every task started so far, cancelling none</td></tr>
 <tr><td><code>close()</code></td><td>Cancels every task and waits for them; nothing can start in the scope afterwards</td></tr>
 <tr><td><code>active</code>, <code>failed</code>, <code>lastFailure</code></td><td>How many run, how many failed, and the last failure's message</td></tr>
@@ -417,6 +649,9 @@ fun main() {
 [page for /a, page for /b, page for /a, page for /a]
 page for /b</div></div>
 <p>A method that must wait under its lock, for a reason the author has weighed, is marked <code>@ParksLocked</code>.</p>
+<p>The same inference answers for any function. Mark one <code>@NoSuspend</code> and the compiler proves it never parks, through every call it makes; otherwise the error names the path:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">error: `bad` is `@NoSuspend`, but may park: bad → middle → slow → `sleep`</code></pre></div>
+<p><code>dovy check --effects NAME</code> prints what the functions called <code>NAME</code> may do, each effect with the call that brings it: whether it parks, the lock it holds, and the locks of other classes it may take.</p>
 <p><strong>No lock-order cycles.</strong> While one object's lock is held, calling a method that takes another object's lock adds an edge between their classes. A cycle in that graph is a compile error, with both call paths:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">error: lock-order cycle: `Account` → `Ledger` → `Account`
   --&gt; ledger.dovy:30:9
@@ -730,6 +965,7 @@ true
 <li><a href="#choosing-a-model">Choosing a model</a></li>
 <li><a href="#fibers-and-threads">Fibers and threads</a></li>
 <li><a href="#tasks-async-and-await">Tasks: async and await</a></li>
+<li><a href="#every-way-a-task-can-end">Every way a task can end</a></li>
 <li><a href="#structured-concurrency-and-task-scopes">Structured concurrency and task scopes</a></li>
 <li><a href="#cancellation-timeouts-and-races">Cancellation, timeouts and races</a></li>
 <li><a href="#parallel-work-on-every-core">Parallel work on every core</a></li>

@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What delegation with `by` (5.5) refuses.
+
+trait Drivable {
+    fun start()
+    fun status() = "moving"
+}
+
+trait Playable {
+    fun play(station: String)
+    fun status() = "radio on"
+}
+
+class Engine : Drivable {
+    fun start() {}
+}
+
+class Radio : Playable {
+    fun play(station: String) {}
+}
+
+class NoField(engine: Engine) : Drivable by motor {
+}
+
+class Varying(var engine: Engine) : Drivable by engine {
+}
+
+class Call(engine: Engine) : Drivable by engine.copy() {
+}
+
+class Unmarked(engine: Engine) : Drivable by engine {
+    fun start() {}
+}
+
+class Both(engine: Engine, radio: Radio) : Drivable by engine, Playable by radio {
+}
+
+class WrongPart(radio: Radio) : Drivable by radio {
+}
+
+fun main() {
+}

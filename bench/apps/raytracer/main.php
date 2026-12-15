@@ -86,7 +86,8 @@ function scene(): Scene {
     return new Scene($spheres, (new Vec(-0.5, 1.0, -0.6))->unit());
 }
 
-function clamp(float $v): float { return $v < 0.0 ? 0.0 : ($v > 1.0 ? 1.0 : $v); }
+// Not clamp(): PHP 8.6 has a built-in clamp() of its own.
+function clamp_unit(float $v): float { return $v < 0.0 ? 0.0 : ($v > 1.0 ? 1.0 : $v); }
 
 $n = $argc > 1 ? (int)$argv[1] : 100;
 $world = scene();
@@ -103,9 +104,9 @@ for ($py = 0; $py < $n; $py++) {
             $dy = 0.5 - ($py + 0.25 + 0.5 * intdiv($sub, 2)) / $size;
             $color = $color->add($world->trace($eye, (new Vec($dx, $dy - 0.1, 1.0))->unit(), 0));
         }
-        $red += clamp($color->x * 0.25);
-        $green += clamp($color->y * 0.25);
-        $blue += clamp($color->z * 0.25);
+        $red += clamp_unit($color->x * 0.25);
+        $green += clamp_unit($color->y * 0.25);
+        $blue += clamp_unit($color->z * 0.25);
     }
 }
 ini_set('precision', '17');

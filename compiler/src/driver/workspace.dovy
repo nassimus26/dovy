@@ -1,0 +1,322 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Workspaces and their groups (chapter 12.6), as
+// crates/dovy_pkg/src/workspace.rs reads them, with the same messages:
+// `[workspace] members` names the projects of a repository, and
+// `[workspace.groups]` names sets of them, so one repository can hold a
+// core and packages built only when asked for.
+
+import fs
+import json.{JsonValue}
+import toml
+
+// A `[workspace]` table.
+internal class Workspace(pub root: String) {
+    // Paths relative to the root; a path may end in `*`.
+    pub var members: List<String> = []
+    // Each group with what it lists: member paths (which may end in `*`)
+    // or the names of other groups.
+    pub var groups: List<(String, List<String>)> = []
+}
+
+fun pathStrings(v: JsonValue, what: String): Result<List<String>, String> {
+    let items = match v {
+        JsonValue.Array(xs) -> xs
+        else -> return Err("$what is a list of paths, like [\"packages/*\"]")
+    }
+    var out: List<String> = []
+    for x in items {
+        out.add(stringOf(x) ?? return Err("$what lists paths, as strings"))
+    }
+    return Ok(out)
+}
+
+// The `[workspace]` of a manifest, if it has one (`workspace::parse`).
+internal fun parseWorkspace(text: String, root: String): Result<Workspace?, String> {
+    let tree = match toml.parse(text) {
+        Ok(t) -> t
+        Err(e) -> return Err("dovy.toml is not valid TOML: ${e.message}")
+    }
+    let table = tableOf(tree) ?? return Err("dovy.toml is not valid TOML")
+    let wsValue = memberOf(table, "workspace") ?? return Ok(null)
+    let ws = tableOf(wsValue) ?? return Err("[workspace] must be a table")
+    for m in sortedMembers(ws) {
+        if m.key != "members" and m.key != "groups" {
+            return Err("[workspace]: unknown key `${m.key}`; [workspace] takes `members` and `groups`")
+        }
+    }
+    let w = Workspace(root)
+    let members = memberOf(ws, "members") ?? return Err("[workspace] needs `members`, the paths of its projects")
+    w.members = pathStrings(members, "[workspace] members")?
+    let groups = memberOf(ws, "groups")
+    if groups != null {
+        let g = tableOf(groups) ?? return Err("[workspace.groups] must be a table")
+        for m in sortedMembers(g) {
+            if m.key == "all" {
+                return Err("[workspace.groups]: `all` is every member, and cannot be declared")
+            }
+            w.groups.add((m.key, pathStrings(m.value, "[workspace.groups] ${m.key}")?))
+        }
+    }
+    var all = w.members
+    for (_, list) in w.groups {
+        for p in list {
+            all.add(p)
+        }
+    }
+    for m in all {
+        if m.startsWith("/") or m.split("/").contains("..") {
+            return Err("[workspace]: `$m` must be a path inside the workspace")
+        }
+    }
+    return Ok(w)
+}
+
+// The nearest workspace at or above `dir` (`workspace::find`).
+internal fun findWorkspace(dir: String): Result<Workspace?, String> {
+    var at = dir
+    while true {
+        let manifest = joinPath(at, "dovy.toml")
+        if isFile(manifest) {
+            let text = match fs.readText(manifest) {
+                Ok(t) -> t
+                Err(e) -> return Err("cannot read $manifest: ${e.message}")
+            }
+            let ws = parseWorkspace(text, at)?
+            if ws != null {
+                return Ok(ws)
+            }
+        }
+        at = parentOf(at) ?? break
+    }
+    return Ok(null)
+}
+
+// Whether two paths have the same parts, as Rust compares `PathBuf`s.
+internal fun samePath(a: String, b: String): Bool = comparePaths(a, b) == 0
+
+fun hasPath(list: List<String>, p: String): Bool {
+    for x in list {
+        if samePath(x, p) {
+            return true
+        }
+    }
+    return false
+}
+
+fun addNew(out: inout List<String>, found: List<String>) {
+    for p in found {
+        if not hasPath(out, p) {
+            out.add(p)
+        }
+    }
+}
+
+// `path` without the leading `root`, as `strip_prefix` shows it; `path`
+// itself when it is not under `root`.
+internal fun underRoot(path: String, root: String): String {
+    if path.startsWith(root) and path.byteCount > root.byteCount {
+        if isSep(path.__byte(root.byteCount)) {
+            return path.__slice(root.byteCount + 1, path.byteCount)
+        }
+        if root.byteCount > 0 and isSep(root.__byte(root.byteCount - 1)) {
+            return path.__slice(root.byteCount, path.byteCount)
+        }
+    }
+    return path
+}
+
+// The projects a path names: itself, or with a final `*` every directory
+// beside it that holds a `dovy.toml`. A path without `*` must be a
+// project; a pattern may match nothing yet.
+fun expandPattern(w: Workspace, given: String): Result<List<String>, String> {
+    var pattern = given
+    while pattern.endsWith("/") {
+        pattern = pattern.__slice(0, pattern.byteCount - 1)
+    }
+    if not pattern.endsWith("*") {
+        let dir = joinPath(w.root, pattern)
+        if not isFile(joinPath(dir, "dovy.toml")) {
+            return Err("[workspace]: `$pattern` has no dovy.toml")
+        }
+        return Ok([dir])
+    }
+    let prefix = pattern.__slice(0, pattern.byteCount - 1)
+    var cut = -1
+    var i = 0
+    while i < prefix.byteCount {
+        if prefix.__byte(i) == 47 {
+            cut = i
+        }
+        i += 1
+    }
+    let parent = if cut >= 0 then prefix.__slice(0, cut) else ""
+    let start = if cut >= 0 then prefix.__slice(cut + 1, prefix.byteCount) else prefix
+    let dir = joinPath(w.root, parent)
+    var out: List<String> = []
+    for name in fs.list(dir).ok() ?? [] {
+        let p = joinPath(dir, name)
+        if name.startsWith(start) and not name.startsWith(".") and isFile(joinPath(p, "dovy.toml")) {
+            out.add(p)
+        }
+    }
+    return Ok(out.sortedWith { a, b -> comparePaths(a, b) })
+}
+
+// Every member, in a fixed order.
+internal fun workspaceMemberList(w: Workspace): Result<List<String>, String> {
+    var out: List<String> = []
+    for m in w.members {
+        addNew(&out, expandPattern(w, m)?)
+    }
+    return Ok(out)
+}
+
+fun hasGroup(w: Workspace, name: String): Bool {
+    for (n, _) in w.groups {
+        if n == name {
+            return true
+        }
+    }
+    return false
+}
+
+fun groupMembers(w: Workspace, name: String, members: List<String>, seen: inout List<String>): Result<List<String>, String> {
+    if name == "all" {
+        return Ok(members)
+    }
+    var list: List<String>? = null
+    for (n, l) in w.groups {
+        if n == name {
+            list = l
+            break
+        }
+    }
+    let entries = list
+    if entries == null {
+        var known: List<String> = []
+        for (n, _) in w.groups {
+            known.add(n)
+        }
+        known.add("all")
+        return Err("the workspace has no group `$name`; its groups are ${known.join(", ")}")
+    }
+    if seen.contains(name) {
+        return Err("[workspace.groups]: `$name` includes itself")
+    }
+    seen.add(name)
+    var out: List<String> = []
+    for entry in entries {
+        var found: List<String> = []
+        if hasGroup(w, entry) {
+            found = groupMembers(w, entry, members, &seen)?
+        } else {
+            found = expandPattern(w, entry)?
+            for p in found {
+                if not hasPath(members, p) {
+                    return Err("[workspace.groups] $name: ${underRoot(p, w.root)} is not a member of the workspace")
+                }
+            }
+        }
+        addNew(&out, found)
+    }
+    seen.removeLast()
+    return Ok(out)
+}
+
+// `[package] name` of the project at `dir`.
+fun packageNameAt(dir: String): String? {
+    let text = fs.readText(joinPath(dir, "dovy.toml")).ok() ?? return null
+    let tree = toml.parse(text).ok() ?? return null
+    let t = tableOf(tree) ?? return null
+    let package = tableOf(memberOf(t, "package")) ?? return null
+    return stringOf(memberOf(package, "name"))
+}
+
+fun samePartsAs(a: String, b: String): Bool {
+    var pa: List<String> = []
+    for p in partsOf(a) {
+        if p != "." {
+            pa.add(p)
+        }
+    }
+    var pb: List<String> = []
+    for p in partsOf(b) {
+        if p != "." {
+            pb.add(p)
+        }
+    }
+    return pa == pb and isAbsolute(a) == isAbsolute(b)
+}
+
+// What a command covers: the groups of `groups` (`a,b`, or `all`), the
+// one member `package` (by directory, path or package name), or without
+// either the `default` group if declared and every member otherwise
+// (`Workspace::select`).
+internal fun selectMembers(w: Workspace, groups: String?, package: String?): Result<List<String>, String> {
+    let members = workspaceMemberList(w)?
+    if package != null {
+        for m in members {
+            let rel = underRoot(m, w.root)
+            if (rel != m and samePartsAs(rel, package)) or fileName(m) == package or packageNameAt(m) == package {
+                return Ok([m])
+            }
+        }
+        var names: List<String> = []
+        for m in members {
+            names.add(underRoot(m, w.root))
+        }
+        return Err("the workspace has no member `$package`; its members are ${names.join(", ")}")
+    }
+    var names: List<String> = []
+    if groups != null {
+        for g in groups.split(",") {
+            let t = g.trim()
+            if t != "" {
+                names.add(t)
+            }
+        }
+    } else if hasGroup(w, "default") {
+        names = ["default"]
+    } else {
+        names = ["all"]
+    }
+    var out: List<String> = []
+    for n in names {
+        var seen: List<String> = []
+        addNew(&out, groupMembers(w, n, members, &seen)?)
+    }
+    return Ok(out)
+}
+
+// The workspace members `--group` or `-p` select, or that a command run
+// in a workspace without a package of its own covers (chapter 12.6);
+// null for one project (`workspace_members` of crates/dovy_cli/src/main.rs).
+pub fun workspaceMembers(path: String, group: String?, package: String?): Result<List<String>?, String> {
+    if extensionOf(path) == "dovy" {
+        if group != null or package != null {
+            return Err("`--group` and `-p` choose members of a workspace, not a file")
+        }
+        return Ok(null)
+    }
+    let dir = absolute(path)
+    var virtualRoot = false
+    var at = dir
+    while true {
+        if isFile(joinPath(at, "dovy.toml")) {
+            virtualRoot = isVirtual(at)
+            break
+        }
+        at = parentOf(at) ?? break
+    }
+    if group == null and package == null and not virtualRoot {
+        return Ok(null)
+    }
+    let w = findWorkspace(dir)? ?? return Err("`--group` and `-p` choose members of a workspace, and $dir is in none")
+    let members = selectMembers(w, group, package)?
+    if members.isEmpty {
+        printError("warning: ${if group != null then "`--group $group`" else "the workspace"} has no members yet")
+    }
+    return Ok(members)
+}

@@ -11,6 +11,8 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <AssemblyName>bench</AssemblyName>
+    <!-- Run on the newest runtime installed (.NET 11 on 14 December 2026). -->
+    <RollForward>LatestMajor</RollForward>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="$(Src)" />
