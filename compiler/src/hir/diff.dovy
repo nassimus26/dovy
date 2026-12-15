@@ -61,7 +61,9 @@ fun gradsType(params: List<DTy>): String {
 }
 
 // What a differentiable function looks like from outside.
-internal value DSig(params: List<DTy>, ret: DTy)
+// `checkpoint`: marked `@Checkpoint`, a call to it keeps only its result
+// and the backward pass runs it again for its pullback (27.8).
+internal value DSig(params: List<DTy>, ret: DTy, checkpoint: Bool = false)
 
 // A value in the forward pass: a variable with an adjoint, or a constant
 // without one; a scalar or a tensor.
@@ -185,6 +187,16 @@ fun listName(v: String): String {
         t = t.drop(2)
     }
     return "__l$t"
+}
+
+// Marked `@Checkpoint`.
+fun isCheckpointed(tree: Tree, f: Int): Bool {
+    for a in tree.nodes(f) {
+        if tree.kinds[a] == Kind.ANNOTATION and tree.textOf(a).trim() == "@Checkpoint" {
+            return true
+        }
+    }
+    return false
 }
 
 // The `@Differentiable` functions and the declarations of a file.
@@ -1781,7 +1793,13 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
                 texts.add(o.text)
             }
             let list = texts.join(", ")
-            if frame != null and depth == 0 {
+            // `@Checkpoint`: the forward pass keeps the call's result only,
+            // and the backward pass runs it again for its pullback, so what
+            // it computed inside is not held between the two (27.8).
+            let recompute = s.checkpoint and frame == null and depth == 0
+            if recompute {
+                forward.add("let $t = $path($list)")
+            } else if frame != null and depth == 0 {
                 let grads = gradsType(s.params)
                 let ret = dtyText(s.ret)
                 forward.add("let ($t, $pb) = ${path}__vjp($list)")
@@ -1832,6 +1850,9 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
                 i += 1
             }
             backward.add("let $g = $pb(${adj(t)})")
+            if recompute {
+                backward.add("let (_, $pb) = ${path}__vjp($list)")
+            }
             return dvar(t, s.ret.tensor)
         }
         var allConstant = true
@@ -2715,7 +2736,7 @@ internal fun withDerivatives(files: List<Tree>, sink: DiffErrors): List<Tree> {
             }
             let ret = dtyParse(retOf(tree, f))
             if ok and ret != null {
-                sigs[name] = DSig(params, ret)
+                sigs[name] = DSig(params, ret, isCheckpointed(tree, f))
             }
         }
     }

@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Checkpoint` (27.8): a call to a function marked so keeps only its
+// result in the forward pass, and the backward pass runs the function
+// again to get its pullback, so what it computes inside is not held
+// between the two passes. The gradients equal those without it.
+
+import math.diff.{grad, valueAndGrad}
+import tensor.{Tensor, randn}
+
+@Differentiable
+fun block(x: Tensor<f64>, w: Tensor<f64>): Tensor<f64> = ((x @ w).tanh() @ w.t).relu()
+
+@Checkpoint
+@Differentiable
+fun saved(x: Tensor<f64>, w: Tensor<f64>): Tensor<f64> = ((x @ w).tanh() @ w.t).relu()
+
+@Differentiable
+fun stored(x: Tensor<f64>, w1: Tensor<f64>, w2: Tensor<f64>): f64 {
+    let h = block(block(x, w1), w2)
+    return (h * h).mean().item()
+}
+
+@Differentiable
+fun recomputed(x: Tensor<f64>, w1: Tensor<f64>, w2: Tensor<f64>): f64 {
+    let h = saved(saved(x, w1), w2)
+    return (h * h).mean().item()
+}
+
+// In a loop, the call keeps what it computes, as without `@Checkpoint`.
+@Differentiable
+fun looped(x: Tensor<f64>, w: Tensor<f64>, n: Int): f64 {
+    var h = x
+    for i in 0..<n {
+        h = saved(h, w)
+    }
+    return h.sum().item()
+}
+
+@Differentiable
+fun loopedPlain(x: Tensor<f64>, w: Tensor<f64>, n: Int): f64 {
+    var h = x
+    for i in 0..<n {
+        h = block(h, w)
+    }
+    return h.sum().item()
+}
+
+fun main() {
+    let x: Tensor<f64> = randn([4, 3], seed = 1)
+    let w1: Tensor<f64> = randn([3, 5], seed = 2)
+    let w2: Tensor<f64> = randn([3, 5], seed = 3)
+    let (v, g) = valueAndGrad(stored)(x, w1, w2)
+    let (v2, g2) = valueAndGrad(recomputed)(x, w1, w2)
+    print(v == v2)
+    print(
+        g.0.toList() == g2.0.toList() and g.1.toList() == g2.1.toList() and g.2.toList() == g2.2.toList(),
+    )
+    let (dx, dw) = grad(looped)(x, w1, 3)
+    let (dx2, dw2) = grad(loopedPlain)(x, w1, 3)
+    print(dx.toList() == dx2.toList() and dw.toList() == dw2.toList())
+}

@@ -1,0 +1,6 @@
+error: `@Checkpoint` is written on a function
+ --> autodiff_checkpoint.dovy:6:1
+  |
+6 | @Checkpoint
+  | ^^^^^^^^^^^
+error: could not compile `autodiff_checkpoint`: 1 error
