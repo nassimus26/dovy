@@ -96,7 +96,13 @@ fn placeholders(v: &Value) -> Vec<(String, TextRange)> {
         // whole value.
         let vlen = u32::from(v.range.len()) as usize;
         let start = u32::from(v.range.start()) as usize;
-        let base = if vlen == s.len() + 2 { Some(start + 1) } else if vlen == s.len() { Some(start) } else { None };
+        let base = if vlen == s.len() + 2 {
+            Some(start + 1)
+        } else if vlen == s.len() {
+            Some(start)
+        } else {
+            None
+        };
         let r = base.map_or(v.range, |b| {
             TextRange::new(TextSize::from((b + st) as u32), TextSize::from((b + st + len + 1) as u32))
         });
@@ -172,10 +178,20 @@ fn check_value(kind: &Kind, v: &Value, p: Option<&Prop>, out: &mut Vec<Problem>)
                 Some(n) => {
                     if let Some(p) = p {
                         if p.min.is_some_and(|m| n < m) {
-                            out.push(problem(v.range, format!("must be at least {}", p.min.unwrap()), None, Severity::Error));
+                            out.push(problem(
+                                v.range,
+                                format!("must be at least {}", p.min.unwrap()),
+                                None,
+                                Severity::Error,
+                            ));
                         }
                         if p.max.is_some_and(|m| n > m) {
-                            out.push(problem(v.range, format!("must be at most {}", p.max.unwrap()), None, Severity::Error));
+                            out.push(problem(
+                                v.range,
+                                format!("must be at most {}", p.max.unwrap()),
+                                None,
+                                Severity::Error,
+                            ));
                         }
                     }
                 }
@@ -197,7 +213,11 @@ fn check_value(kind: &Kind, v: &Value, p: Option<&Prop>, out: &mut Vec<Problem>)
             if !ok {
                 out.push(problem(
                     v.range,
-                    format!("expected {}, found {}", kind.describe(), if found.is_empty() { format!("`{}`", v.text) } else { found.into() }),
+                    format!(
+                        "expected {}, found {}",
+                        kind.describe(),
+                        if found.is_empty() { format!("`{}`", v.text) } else { found.into() }
+                    ),
                     None,
                     Severity::Error,
                 ));
@@ -206,7 +226,8 @@ fn check_value(kind: &Kind, v: &Value, p: Option<&Prop>, out: &mut Vec<Problem>)
         Kind::Enum(names) => {
             let ok = matches!(v.kind, VKind::Str | VKind::Plain) && names.iter().any(|n| norm(n) == norm(&v.text));
             if !ok {
-                let what = if matches!(v.kind, VKind::Str | VKind::Plain) { format!("`{}`", v.text) } else { found.into() };
+                let what =
+                    if matches!(v.kind, VKind::Str | VKind::Plain) { format!("`{}`", v.text) } else { found.into() };
                 out.push(problem(
                     v.range,
                     format!("expected {}, found {what}", kind.describe()),
@@ -245,11 +266,8 @@ pub type Known = Vec<Vec<String>>;
 /// The problems of one configuration file.
 pub fn check(meta: &Meta, text: &str, format: Format, other_keys: &Known) -> Vec<Problem> {
     let read = files::read(text, format);
-    let mut out: Vec<Problem> = read
-        .errors
-        .iter()
-        .map(|e| problem(e.range, e.message.clone(), None, Severity::Error))
-        .collect();
+    let mut out: Vec<Problem> =
+        read.errors.iter().map(|e| problem(e.range, e.message.clone(), None, Severity::Error)).collect();
     let ignore: Vec<String> = read
         .entries
         .iter()
@@ -278,7 +296,12 @@ pub fn check(meta: &Meta, text: &str, format: Format, other_keys: &Known) -> Vec
                 && format != Format::Toml
             {
                 let _ = first;
-                out.push(problem(e.key_range, format!("`{}` is set twice in this file", e.path.join(".")), None, Severity::Warning));
+                out.push(problem(
+                    e.key_range,
+                    format!("`{}` is set twice in this file", e.path.join(".")),
+                    None,
+                    Severity::Warning,
+                ));
             }
             seen.push((n, e.key_range));
         }
@@ -344,11 +367,19 @@ fn check_entry(meta: &Meta, e: &Entry, ignored: &dyn Fn(&[String]) -> bool, out:
             };
             out.push(problem(e.key_range, msg, None, Severity::Warning));
         }
-        if p.hidden && matches!(e.value.kind, VKind::Str | VKind::Plain) && !e.value.text.is_empty() && !e.value.text.contains("${") {
+        if p.hidden
+            && matches!(e.value.kind, VKind::Str | VKind::Plain)
+            && !e.value.text.is_empty()
+            && !e.value.text.contains("${")
+        {
             out.push(problem(
                 e.value.range,
                 format!("`{}` is a secret (`@Hidden`), written here in plain text", p.kebab()),
-                Some(format!("read it from the environment or a file: \"${{env:{}}}\" or \"${{file:/run/secrets/{}}}\"", p.env, p.kebab())),
+                Some(format!(
+                    "read it from the environment or a file: \"${{env:{}}}\" or \"${{file:/run/secrets/{}}}\"",
+                    p.env,
+                    p.kebab()
+                )),
                 Severity::Warning,
             ));
         }
@@ -366,7 +397,12 @@ fn check_entry(meta: &Meta, e: &Entry, ignored: &dyn Fn(&[String]) -> bool, out:
     }
     if meta.group(&e.path).is_some() {
         if !matches!(e.value.kind, VKind::Table) {
-            out.push(problem(e.key_range, format!("`{}` is a table of settings, not a value", e.path.join(".")), None, Severity::Error));
+            out.push(problem(
+                e.key_range,
+                format!("`{}` is a table of settings, not a value", e.path.join(".")),
+                None,
+                Severity::Error,
+            ));
         }
         return;
     }
@@ -382,7 +418,12 @@ fn check_entry(meta: &Meta, e: &Entry, ignored: &dyn Fn(&[String]) -> bool, out:
     if let Some(p) = meta.scalar_above(&e.path) {
         out.push(problem(
             e.key_range,
-            format!("`{}` is {}, so it has no key `{}`", p.kebab(), p.kind.describe(), e.path[p.path.len()..].join(".")),
+            format!(
+                "`{}` is {}, so it has no key `{}`",
+                p.kebab(),
+                p.kind.describe(),
+                e.path[p.path.len()..].join(".")
+            ),
             None,
             Severity::Error,
         ));
@@ -390,20 +431,30 @@ fn check_entry(meta: &Meta, e: &Entry, ignored: &dyn Fn(&[String]) -> bool, out:
     }
     // A table on the way to known keys (`a` of `a.b.c`).
     let n = norm_path(&e.path);
-    if e.value.kind == VKind::Table && meta.props.iter().any(|p| p.path.len() > n.len() && norm_path(&p.path[..n.len()]) == n) {
+    if e.value.kind == VKind::Table
+        && meta.props.iter().any(|p| p.path.len() > n.len() && norm_path(&p.path[..n.len()]) == n)
+    {
         return;
     }
     // Only the first unknown key of a path is reported.
     if e.path.len() > 1 && meta.prop(&e.path[..e.path.len() - 1]).is_none() {
         let parent = &e.path[..e.path.len() - 1];
         let parent_known = meta.group(parent).is_some()
-            || meta.props.iter().any(|p| p.path.len() > parent.len() && norm_path(&p.path[..parent.len()]) == norm_path(parent));
+            || meta
+                .props
+                .iter()
+                .any(|p| p.path.len() > parent.len() && norm_path(&p.path[..parent.len()]) == norm_path(parent));
         if !parent_known {
             return;
         }
     }
     let help = suggest(meta, &e.path).map(|s| format!("did you mean `{s}`?"));
-    out.push(problem(e.key_range, format!("no setting `{}` in the program's configuration types", e.path.join(".")), help, Severity::Error));
+    out.push(problem(
+        e.key_range,
+        format!("no setting `{}` in the program's configuration types", e.path.join(".")),
+        help,
+        Severity::Error,
+    ));
 }
 
 fn check_placeholders(meta: &Meta, v: &Value, entries: &[Entry], other_keys: &Known, out: &mut Vec<Problem>) {
@@ -414,13 +465,25 @@ fn check_placeholders(meta: &Meta, v: &Value, entries: &[Entry], other_keys: &Kn
         };
         if matches!(name, "env" | "file") {
             if default.is_none_or(|d| d.trim().is_empty()) {
-                out.push(problem(r, format!("`${{{name}:...}}` names a {}", if name == "env" { "variable" } else { "file" }), None, Severity::Error));
+                out.push(problem(
+                    r,
+                    format!("`${{{name}:...}}` names a {}", if name == "env" { "variable" } else { "file" }),
+                    None,
+                    Severity::Error,
+                ));
             }
             continue;
         }
         if name.starts_with("random.") {
-            if !matches!(name, "random.uuid" | "random.int" | "random.long" | "random.value") && !name.starts_with("random.int(") {
-                out.push(problem(r, format!("`{name}` is not a random value: `random.uuid`, `random.int`, `random.int(a,b)`"), None, Severity::Error));
+            if !matches!(name, "random.uuid" | "random.int" | "random.long" | "random.value")
+                && !name.starts_with("random.int(")
+            {
+                out.push(problem(
+                    r,
+                    format!("`{name}` is not a random value: `random.uuid`, `random.int`, `random.int(a,b)`"),
+                    None,
+                    Severity::Error,
+                ));
             }
             continue;
         }
@@ -433,7 +496,12 @@ fn check_placeholders(meta: &Meta, v: &Value, entries: &[Entry], other_keys: &Kn
             || entries.iter().any(|e| norm_path(&e.path) == n)
             || other_keys.iter().any(|k| norm_path(k) == n);
         if !known {
-            out.push(problem(r, format!("`${{{name}}}` names no setting"), Some(format!("give a default: `${{{name}:value}}`")), Severity::Error));
+            out.push(problem(
+                r,
+                format!("`${{{name}}}` names no setting"),
+                Some(format!("give a default: `${{{name}:value}}`")),
+                Severity::Error,
+            ));
         }
     }
 }
@@ -502,13 +570,18 @@ fn place(text: &str, offset: usize, format: Format) -> Place {
     let offset = offset.min(text.len());
     let line_start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
     let before = &text[line_start..offset];
-    let split_path = |s: &str| -> Vec<String> { s.split('.').map(|k| k.trim().trim_matches('"').to_string()).collect() };
+    let split_path =
+        |s: &str| -> Vec<String> { s.split('.').map(|k| k.trim().trim_matches('"').to_string()).collect() };
     match format {
         Format::Toml => {
             let mut table = Vec::new();
             for l in text[..line_start].lines() {
                 let t = l.trim();
-                if let Some(h) = t.strip_prefix("[[").and_then(|h| h.split("]]").next()).or_else(|| t.strip_prefix('[').and_then(|h| h.split(']').next())) {
+                if let Some(h) = t
+                    .strip_prefix("[[")
+                    .and_then(|h| h.split("]]").next())
+                    .or_else(|| t.strip_prefix('[').and_then(|h| h.split(']').next()))
+                {
                     table = split_path(h);
                 }
             }
@@ -540,7 +613,11 @@ fn place(text: &str, offset: usize, format: Format) -> Place {
                 while stack.last().is_some_and(|(i, _)| *i >= li) {
                     stack.pop();
                 }
-                if let Some(k) = t.strip_suffix(':').or_else(|| t.split_once(": ").filter(|(_, v)| v.trim().is_empty() || v.trim_start().starts_with('#')).map(|(k, _)| k)) {
+                if let Some(k) = t.strip_suffix(':').or_else(|| {
+                    t.split_once(": ")
+                        .filter(|(_, v)| v.trim().is_empty() || v.trim_start().starts_with('#'))
+                        .map(|(k, _)| k)
+                }) {
                     stack.push((li, k.trim().to_string()));
                 }
             }
@@ -650,7 +727,13 @@ pub fn complete(meta: &Meta, text: &str, offset: usize, format: Format) -> Vec<I
             }
             Kind::Duration => {
                 for v in ["30s", "5min", "1h", "250ms"] {
-                    out.push(Item { label: v.into(), insert: quote(v), detail: "Duration".into(), doc: None, kind: 12 });
+                    out.push(Item {
+                        label: v.into(),
+                        insert: quote(v),
+                        detail: "Duration".into(),
+                        doc: None,
+                        kind: 12,
+                    });
                 }
             }
             _ => {}
@@ -658,7 +741,13 @@ pub fn complete(meta: &Meta, text: &str, offset: usize, format: Format) -> Vec<I
         if let Some(d) = &p.default
             && !matches!(p.kind, Kind::Enum(_) | Kind::Bool)
         {
-            out.push(Item { label: d.to_string(), insert: d.to_string(), detail: "the default".into(), doc: None, kind: 12 });
+            out.push(Item {
+                label: d.to_string(),
+                insert: d.to_string(),
+                detail: "the default".into(),
+                doc: None,
+                kind: 12,
+            });
         }
         if p.hidden {
             out.push(Item {
@@ -673,7 +762,8 @@ pub fn complete(meta: &Meta, text: &str, offset: usize, format: Format) -> Vec<I
     }
     let mut table = at.table.clone();
     table.extend(at.typed.iter().filter(|k| !k.is_empty()).cloned());
-    let in_header = format == Format::Toml && text[..offset.min(text.len())].rsplit('\n').next().is_some_and(|l| l.trim_start().starts_with('['));
+    let in_header = format == Format::Toml
+        && text[..offset.min(text.len())].rsplit('\n').next().is_some_and(|l| l.trim_start().starts_with('['));
     let mut out = Vec::new();
     for (name, prop, group) in meta.children(&table) {
         let key = key_name(&name, format);
@@ -716,7 +806,9 @@ pub fn complete(meta: &Meta, text: &str, offset: usize, format: Format) -> Vec<I
             label: "dovy.import".into(),
             insert,
             detail: "files read after this one".into(),
-            doc: Some("Other configuration files, relative to this one; a name starting with `?` may be missing.".into()),
+            doc: Some(
+                "Other configuration files, relative to this one; a name starting with `?` may be missing.".into(),
+            ),
             kind: 9,
         });
     }
@@ -727,7 +819,9 @@ pub fn complete(meta: &Meta, text: &str, offset: usize, format: Format) -> Vec<I
 pub fn entry_at(text: &str, offset: usize, format: Format) -> Option<Entry> {
     let read = files::read(text, format);
     let o = TextSize::from(offset as u32);
-    read.entries.into_iter().find(|e| e.key_range.contains_inclusive(o) || e.value.range.contains_inclusive(o) && e.value.kind != VKind::Table)
+    read.entries.into_iter().find(|e| {
+        e.key_range.contains_inclusive(o) || e.value.range.contains_inclusive(o) && e.value.kind != VKind::Table
+    })
 }
 
 /// The hover text of the key at `offset`.
@@ -747,7 +841,10 @@ pub fn hover(meta: &Meta, text: &str, offset: usize, format: Format) -> Option<(
 /// Where the field of the key at `offset` is declared.
 pub fn definition(meta: &Meta, text: &str, offset: usize, format: Format) -> Option<(usize, TextRange)> {
     let e = entry_at(text, offset, format)?;
-    meta.prop(&e.path).or_else(|| meta.renamed(&e.path)).and_then(|p| p.def).or_else(|| meta.group(&e.path).and_then(|g| g.def))
+    meta.prop(&e.path)
+        .or_else(|| meta.renamed(&e.path))
+        .and_then(|p| p.def)
+        .or_else(|| meta.group(&e.path).and_then(|g| g.def))
 }
 
 /// The keys every configuration file of a project sets.
@@ -777,7 +874,11 @@ pub fn check_project(meta: &Meta, root: &Path) -> Vec<(PathBuf, String, Vec<Prob
                 q.file_name().unwrap_or_default().to_string_lossy(),
                 p.file_name().unwrap_or_default().to_string_lossy()
             );
-            out.push((p.clone(), texts[i].1.clone(), vec![problem(TextRange::empty(0.into()), msg, Some("keep one of them".into()), Severity::Error)]));
+            out.push((
+                p.clone(),
+                texts[i].1.clone(),
+                vec![problem(TextRange::empty(0.into()), msg, Some("keep one of them".into()), Severity::Error)],
+            ));
         }
     }
     if meta.is_empty() {
@@ -816,17 +917,23 @@ pub enum ConfigAction {
 
 /// The metadata of the project at or above `path`, and its root.
 pub fn project_meta(path: Option<&Path>) -> Result<(Meta, PathBuf, Vec<String>), String> {
-    let unit = crate::project::load(path, crate::targets::host_triple(), &std::env::temp_dir(), &crate::deps_options())?;
+    let unit =
+        crate::project::load(path, crate::targets::host_triple(), &std::env::temp_dir(), &crate::deps_options())?;
     let root = unit.root.clone().ok_or("`dovy config` works on a project: no `dovy.toml` was found")?;
     let parses: Vec<_> = unit.files.iter().map(|f| f.parse()).collect();
     let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
-    let (hir, diags) =
-        dovy_hir::check_view(&parses, &packages, &unit.file_scope, &unit.scopes, None, unit.library || unit.package_only);
+    let (hir, diags) = dovy_hir::check_view(
+        &parses,
+        &packages,
+        &unit.file_scope,
+        &unit.scopes,
+        None,
+        unit.library || unit.package_only,
+    );
     if !diags.is_empty() {
         return Err(format!("the program has {} error(s): `dovy check` shows them", diags.len()));
     }
-    let srcs: Vec<meta::Source<'_>> =
-        parses.iter().zip(&unit.files).map(|(p, f)| meta::Source { text: &f.text, root: p.syntax() }).collect();
+    let srcs: Vec<meta::Source> = parses.iter().map(|p| meta::Source { root: p.syntax() }).collect();
     let names = unit.files.iter().map(|f| f.display.clone()).collect();
     Ok((meta::collect(&hir, &srcs), root, names))
 }
@@ -913,7 +1020,10 @@ mod tests {
     #[test]
     fn yaml_and_completion() {
         let m = messages("pool:\n  max-size: big\n  nope: 1\nmode: read-only\n", Format::Yaml);
-        assert_eq!(m, vec!["expected a whole number, found `big`", "no setting `pool.nope` in the program's configuration types"]);
+        assert_eq!(
+            m,
+            vec!["expected a whole number, found `big`", "no setting `pool.nope` in the program's configuration types"]
+        );
         let items = complete(&meta(), "pool:\n  ", 8, Format::Yaml);
         let labels: Vec<_> = items.iter().map(|i| i.label.as_str()).collect();
         assert_eq!(labels, ["max-size", "min-idle"]);

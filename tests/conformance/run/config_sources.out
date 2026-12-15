@@ -1,4 +1,5 @@
 [base, prod, eu, metrics]
+[base, test, eu]
 Ok(Shop(port=9000, url=postgres://localhost/shop, mode=ReadOnly, hosts=[x, y], greeting=hi from 50, pool=Pool(maxSize=50, minIdle=4, idleTimeout=PT1M30S)))
 port = 9000  (<dir>/app.yaml)
 url = "postgres://localhost/shop"  (<dir>/app.yaml)

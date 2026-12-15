@@ -14,8 +14,7 @@ use dovy_syntax::{NodeOrToken, SyntaxNode, TextRange};
 use serde_json::{Value, json};
 
 /// A source file as the metadata reads it.
-pub struct Source<'a> {
-    pub text: &'a str,
+pub struct Source {
     pub root: SyntaxNode,
 }
 
@@ -267,7 +266,9 @@ impl Meta {
                 Kind::Int => json!({ "type": "integer" }),
                 Kind::Float => json!({ "type": "number" }),
                 Kind::Str | Kind::Other => json!({ "type": "string" }),
-                Kind::Duration => json!({ "type": ["string", "integer"], "pattern": "^\\s*(\\d+(\\.\\d+)?\\s*(ns|us|µs|ms|s|min|h|d))+\\s*$" }),
+                Kind::Duration => {
+                    json!({ "type": ["string", "integer"], "pattern": "^\\s*(\\d+(\\.\\d+)?\\s*(ns|us|µs|ms|s|min|h|d))+\\s*$" })
+                }
                 Kind::Enum(v) => json!({ "enum": v }),
                 Kind::List(e) => json!({ "type": "array", "items": kind_schema(e) }),
                 Kind::Map(e) => json!({ "type": "object", "additionalProperties": kind_schema(e) }),
@@ -399,7 +400,7 @@ fn doc_before(node: &SyntaxNode) -> Option<String> {
 
 struct Collect<'a> {
     hir: &'a Hir,
-    files: &'a [Source<'a>],
+    files: &'a [Source],
     meta: Meta,
 }
 
@@ -408,7 +409,8 @@ impl Collect<'_> {
     fn decl(&self, adt: AdtId) -> Option<(usize, SyntaxNode)> {
         let def = self.hir.adt(adt);
         let name = crate::lsp::short_type_name(&def.name);
-        let near = (def.kind != AdtKind::Enum).then(|| self.hir.funcs.get(def.ctor.0 as usize).map(|f| f.span)).flatten();
+        let near =
+            (def.kind != AdtKind::Enum).then(|| self.hir.funcs.get(def.ctor.0 as usize).map(|f| f.span)).flatten();
         let kinds = if def.kind == AdtKind::Enum { &[ENUM_DECL][..] } else { &[VALUE_DECL, CLASS_DECL][..] };
         let mut found = Vec::new();
         for (fi, f) in self.files.iter().enumerate() {
@@ -445,7 +447,9 @@ impl Collect<'_> {
                         ("Duration", _) => Kind::Duration,
                         ("List" | "Set", [t]) => Kind::List(Box::new(self.kind_of(*t).0)),
                         ("Map", [_, t]) => Kind::Map(Box::new(self.kind_of(*t).0)),
-                        _ if def.kind == AdtKind::Enum => Kind::Enum(def.variants.iter().map(|v| v.name.clone()).collect()),
+                        _ if def.kind == AdtKind::Enum => {
+                            Kind::Enum(def.variants.iter().map(|v| v.name.clone()).collect())
+                        }
                         _ if def.kind == AdtKind::Value && def.fields.len() == 1 && !self.is_config(adt) => {
                             self.kind_of(def.fields[0].ty).0
                         }
@@ -513,7 +517,12 @@ impl Collect<'_> {
             if let Some(inner) = self.nested(fdef.ty) {
                 if self.meta.group(&path).is_none() {
                     let gdoc = doc.clone().or_else(|| self.decl(inner).and_then(|(_, n)| doc_before(&n)));
-                    self.meta.groups.push(Group { path: path.clone(), ty: self.hir.show(fdef.ty), doc: gdoc, def: place });
+                    self.meta.groups.push(Group {
+                        path: path.clone(),
+                        ty: self.hir.show(fdef.ty),
+                        doc: gdoc,
+                        def: place,
+                    });
                 }
                 self.walk(inner, path, env, depth + 1);
                 continue;
@@ -571,10 +580,9 @@ impl Collect<'_> {
 }
 
 /// The metadata of every configuration type of `hir`.
-pub fn collect(hir: &Hir, files: &[Source<'_>]) -> Meta {
+pub fn collect(hir: &Hir, files: &[Source]) -> Meta {
     let mut c = Collect { hir, files, meta: Meta::default() };
-    let configs: Vec<AdtId> =
-        hir.derive_formats.iter().filter(|(_, n)| n == "Config").map(|(a, _)| *a).collect();
+    let configs: Vec<AdtId> = hir.derive_formats.iter().filter(|(_, n)| n == "Config").map(|(a, _)| *a).collect();
     // A configuration type held in a field of another is read there, unless
     // it names its own root.
     let mut held = std::collections::HashSet::new();

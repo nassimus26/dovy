@@ -9,8 +9,8 @@ mod cbom;
 mod cbuild;
 mod changed;
 mod cimport;
-mod config;
 mod clib;
+mod config;
 mod coverage;
 mod dap;
 mod db;
@@ -980,7 +980,7 @@ fn check_and_lower(
     tests: Option<&dovy_hir::testing::TestView>,
 ) -> Result<dovy_mir::Program, Failure> {
     // The prelude comes after the package's files (see `check_package`).
-    let mut sources: Vec<diag::Source<'_>> =
+    let mut sources: Vec<diag::Source> =
         unit.files.iter().map(|f| diag::Source { path: &f.display, text: &f.text }).collect();
     sources.push(diag::Source { path: PRELUDE_NAME, text: dovy_hir::PRELUDE });
     let parses: Vec<_> = unit.files.iter().map(|f| f.parse()).collect();
@@ -1023,11 +1023,8 @@ fn check_and_lower(
         // The configuration files, against the program's configuration
         // types (24.3).
         if let Some(root) = &unit.root {
-            let srcs: Vec<config::meta::Source<'_>> = parses
-                .iter()
-                .zip(&unit.files)
-                .map(|(p, f)| config::meta::Source { text: &f.text, root: p.syntax() })
-                .collect();
+            let srcs: Vec<config::meta::Source> =
+                parses.iter().map(|p| config::meta::Source { root: p.syntax() }).collect();
             let meta = config::meta::collect(&hir, &srcs);
             if config_problems(&config::check_project(&meta, root), root) > 0 {
                 return Err(Failure::Reported);
@@ -1162,7 +1159,7 @@ fn watch(path: Option<&Path>) -> Result<ExitCode, Failure> {
             session.library = unit.library || unit.package_only;
             let (_, diags) = session.check(&refs);
             let took = start.elapsed();
-            let mut sources: Vec<diag::Source<'_>> =
+            let mut sources: Vec<diag::Source> =
                 unit.files.iter().map(|f| diag::Source { path: &f.display, text: &f.text }).collect();
             sources.push(diag::Source { path: PRELUDE_NAME, text: dovy_hir::PRELUDE });
             for d in diags.iter().take(SHOWN_ERRORS) {
