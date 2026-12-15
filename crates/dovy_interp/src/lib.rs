@@ -2775,7 +2775,9 @@ fn run_process(a: &str, b: &[u8]) -> (i64, Vec<u8>) {
     };
     let parsed = (|| {
         let millis: i64 = field()?.parse().ok()?;
-        let clear = field()? == "1";
+        // 1: an empty environment; 2: a group of its own.
+        let flags: i64 = field()?.parse().ok()?;
+        let (clear, group) = (flags & 1 != 0, flags & 2 != 0);
         let streams: i64 = field()?.parse().ok()?;
         let dir = field()?;
         let program = field()?;
@@ -2795,9 +2797,9 @@ fn run_process(a: &str, b: &[u8]) -> (i64, Vec<u8>) {
         if (out == 2 && paths.0.is_empty()) || (err == 2 && paths.1.is_empty()) {
             return None;
         }
-        Some((millis, clear, (out, err), paths, dir, program, args, env))
+        Some((millis, clear, group, (out, err), paths, dir, program, args, env))
     })();
-    let Some((millis, clear, streams, paths, dir, program, args, env)) = parsed else {
+    let Some((millis, clear, group, streams, paths, dir, program, args, env)) = parsed else {
         return (7 * 10000, Vec::new());
     };
     let mut cmd = Command::new(&program);
@@ -2805,6 +2807,7 @@ fn run_process(a: &str, b: &[u8]) -> (i64, Vec<u8>) {
     if clear {
         cmd.env_clear();
     }
+    child::own_group(&mut cmd, group);
     for e in &env {
         match e.split_once('=') {
             Some((k, v)) => cmd.env(k, v),
@@ -2882,6 +2885,7 @@ fn run_process(a: &str, b: &[u8]) -> (i64, Vec<u8>) {
             Err(_) => break None,
         }
         if deadline.is_some_and(|d| Instant::now() >= d) {
+            child::kill_group(child.id(), group);
             let _ = child.kill();
             timed_out = true;
             break child.wait().ok();

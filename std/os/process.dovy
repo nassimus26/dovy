@@ -65,6 +65,8 @@ pub enum Redirect {
 /// - `out`, `err`: where each of the two goes by itself, over `inherit`:
 ///   collected, this process's own, or a file (`Redirect`). What is not
 ///   collected is empty in the result.
+/// - `group`: the program starts a group of its own, and the deadline
+///   ends every program of it: those the program started too.
 ///
 /// The error is `NotFound` when the program (or the directory) does not
 /// exist, `PermissionDenied` when it may not be run, and `InvalidData` for
@@ -81,13 +83,14 @@ pub fun run(
     inherit: Bool = false,
     out: Redirect? = null,
     err: Redirect? = null,
+    group: Bool = false,
 ): Result<Output, IoError> {
     var millis = -1
     if timeout != null {
         millis = if timeout.nanos <= 0 { 0 } else { (timeout.nanos + 999999) / 1000000 }
     }
     var request = ""
-    request = request + field("$millis") + field(if clearEnv { "1" } else { "0" })
+    request = request + field("$millis") + field(startFlags(clearEnv, group))
     // Both collected, both inherited, or each by itself (the runtime's
     // `10 + out + 3 * err`, with the files' paths ending the request).
     let both = if inherit { Redirect.Inherit } else { Redirect.Collect }
@@ -166,6 +169,11 @@ pub enum Stdio {
 /// is; the default is a pipe for the input and the output, and this
 /// process's own standard error.
 ///
+/// With `group` the program starts a group of its own (a process group
+/// on Unix, a job on Windows) that holds every program it starts: `kill`,
+/// `signal` and `close` then reach them all. A terminal's Ctrl-C reaches
+/// only the programs of its own group, so not these.
+///
 /// A started program is given up with `close()` (which ends it if it
 /// still runs) or `detach()` (which lets it run): until then the runtime
 /// keeps its pipes open and its exit status.
@@ -178,13 +186,14 @@ pub fun start(
     stdin: Stdio = Stdio.Pipe,
     stdout: Stdio = Stdio.Pipe,
     stderr: Stdio = Stdio.Inherit,
+    group: Bool = false,
 ): Result<Process, IoError> {
     for s in [stdin, stdout, stderr] {
         if s.code == 2 and s.file == "" {
             return Err(IoError(IoErrorKind.InvalidData, program))
         }
     }
-    var request = field("-1") + field(if clearEnv { "1" } else { "0" })
+    var request = field("-1") + field(startFlags(clearEnv, group))
     request = request + field("${100 + stdin.code + 4 * stdout.code + 16 * stderr.code}")
     request = request + field(dir) + field(program) + field("${args.count}")
     for a in args {
@@ -370,6 +379,10 @@ class LineReader(from: ProcessOutput) {
         return Ok(null)
     }
 }
+
+// The second field of a request: 1 an empty environment, 2 a group.
+fun startFlags(clearEnv: Bool, group: Bool): String =
+    "${(if clearEnv { 1 } else { 0 }) + (if group { 2 } else { 0 })}"
 
 // One operation on a started program.
 fun child(op: Int, a: String, b: String, program: String): Result<String, IoError> {

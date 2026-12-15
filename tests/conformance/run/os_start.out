@@ -13,6 +13,9 @@ still runs: null null
 killed: true twice: ok
 closed while it ran: reader ended, Closed
 let go: Closed
+group runs: null
+group killed: reader ended, at once: true
+group deadline: true, at once: true
 missing: NotFound
 unnamed file: InvalidData
 no such input: NotFound

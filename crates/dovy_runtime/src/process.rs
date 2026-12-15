@@ -10,7 +10,8 @@
 //!
 //! The package calls `dovy_rt_fs` with [`RUN`]: `a` holds the request as
 //! fields, each `LENGTH:BYTES`, in this order: the deadline in
-//! milliseconds (`-1` for none), `1` to start from an empty environment,
+//! milliseconds (`-1` for none), `1` to start from an empty environment
+//! plus `2` to start the program in a group of its own,
 //! `1` to let the program write to this process's standard output and
 //! error instead of collecting them, the working directory (empty to keep the caller's), the program, the
 //! count of arguments and the arguments, the count of environment changes
@@ -73,6 +74,9 @@ const GRACE_NS: u64 = 2_000_000_000;
 struct Request<'a> {
     deadline_ms: i64,
     clear_env: bool,
+    /// The program starts a group of its own, ended as a whole: the
+    /// programs it starts are in it.
+    group: bool,
     /// Where the program's standard input comes from.
     input: To<'a>,
     /// Where the program's standard output and error go.
@@ -173,7 +177,12 @@ impl<'a> Fields<'a> {
 fn parse(bytes: &[u8]) -> Option<Request<'_>> {
     let mut f = Fields { bytes, at: 0 };
     let deadline_ms = f.number()?;
-    let clear_env = f.number()? == 1;
+    // 1: an empty environment; 2: a group of its own.
+    let flags = f.number()?;
+    if !(0..=3).contains(&flags) {
+        return None;
+    }
+    let (clear_env, group) = (flags & 1 != 0, flags & 2 != 0);
     // 0: both collected; 1: both inherited; otherwise 10 + out + 3 * err
     // with 0 collected, 1 inherited and 2 a file, whose paths end the
     // request.
@@ -220,7 +229,7 @@ fn parse(bytes: &[u8]) -> Option<Request<'_>> {
             return None;
         }
     }
-    let r = Request { deadline_ms, clear_env, input, out, err, dir, program, args, env };
+    let r = Request { deadline_ms, clear_env, group, input, out, err, dir, program, args, env };
     let names_ok = env.iter().all(|e| !name_of(e).is_empty() && !e.contains(&0));
     (f.at == bytes.len() && !program.is_empty() && names_ok).then_some(r)
 }
@@ -339,6 +348,10 @@ mod children {
         generation: u32,
         /// The process: its id on Unix, its handle on Windows.
         process: isize,
+        /// Its group, when it has one of its own: 1 on Unix, where the
+        /// group has the process's number, the job's handle on Windows; 0
+        /// for none.
+        group: isize,
         /// Its exit status, once it has ended and was waited for.
         status: Option<i64>,
         /// This side's ends of the pipes of the three streams, -1 for
@@ -412,6 +425,7 @@ mod children {
                         live: false,
                         generation: 0,
                         process: 0,
+                        group: 0,
                         status: None,
                         ends: [-1; 3],
                         busy: [0; 3],
@@ -448,7 +462,7 @@ mod children {
                         c.ends[k] = -1;
                     }
                 }
-                imp::forget(c.process, c.status.is_some());
+                imp::forget(c.process, c.group, c.status.is_some());
                 c.live = false;
             }
         }
@@ -487,7 +501,7 @@ mod children {
 
     pub fn start(job: &mut Job, request: &Request<'_>) {
         imp::reap_orphans();
-        let Some((process, pid, ends)) = imp::start(job, request) else { return };
+        let Some((process, pid, ends, group)) = imp::start(job, request) else { return };
         let mut table = Table::take();
         let Some(index) = table.free_slot() else {
             drop(table);
@@ -496,7 +510,7 @@ mod children {
                     imp::close_end(e);
                 }
             }
-            imp::forget(process, false);
+            imp::forget(process, group, false);
             job.status = OTHER * 10000;
             return;
         };
@@ -504,6 +518,7 @@ mod children {
         c.generation = if c.generation >= 0x7fff_ffff { 1 } else { c.generation + 1 };
         c.live = true;
         c.process = process;
+        c.group = group;
         c.status = None;
         c.ends = ends;
         c.busy = [0; 3];
@@ -710,9 +725,10 @@ mod children {
             return;
         };
         // A program that has ended and was waited for has no process any
-        // more: its number may be another program's by now.
-        if c.status.is_none()
-            && let Err(status) = imp::signal(c.process, number)
+        // more: its number may be another program's by now. Its group
+        // lives as long as a program in it.
+        if (c.status.is_none() || c.group != 0)
+            && let Err(status) = imp::signal(c.process, c.group, number)
         {
             job.status = status;
         }
@@ -736,8 +752,8 @@ mod children {
             }
         }
         let kill = !detach && c.status.is_none();
-        if kill {
-            let _ = imp::signal(c.process, 0);
+        if !detach && (kill || c.group != 0) {
+            let _ = imp::signal(c.process, c.group, 0);
         }
         drop(table);
         if kill {
@@ -828,6 +844,7 @@ mod imp {
         fn posix_spawnattr_init(attr: *mut c_void) -> c_int;
         fn posix_spawnattr_destroy(attr: *mut c_void) -> c_int;
         fn posix_spawnattr_setflags(attr: *mut c_void, flags: c_short) -> c_int;
+        fn posix_spawnattr_setpgroup(attr: *mut c_void, group: c_int) -> c_int;
         fn posix_spawnattr_setsigmask(attr: *mut c_void, mask: *const c_void) -> c_int;
         fn posix_spawnattr_setsigdefault(attr: *mut c_void, set: *const c_void) -> c_int;
         fn sigemptyset(set: *mut c_void) -> c_int;
@@ -1135,7 +1152,13 @@ mod imp {
                 posix_spawn_file_actions_addchdir_np(actions.as_mut_ptr().cast(), d.cast());
             }
             posix_spawnattr_init(attr.as_mut_ptr().cast());
-            posix_spawnattr_setflags(attr.as_mut_ptr().cast(), c::SPAWN_FLAGS);
+            // `POSIX_SPAWN_SETPGROUP` with 0: a group of its own, whose
+            // number is the process's.
+            let flags = if request.group { c::SPAWN_FLAGS | 0x02 } else { c::SPAWN_FLAGS };
+            posix_spawnattr_setflags(attr.as_mut_ptr().cast(), flags);
+            if request.group {
+                posix_spawnattr_setpgroup(attr.as_mut_ptr().cast(), 0);
+            }
             sigemptyset(empty.as_mut_ptr().cast());
             posix_spawnattr_setsigmask(attr.as_mut_ptr().cast(), empty.as_ptr().cast());
             posix_spawnattr_setsigdefault(attr.as_mut_ptr().cast(), set.as_ptr().cast());
@@ -1213,7 +1236,7 @@ mod imp {
                     break;
                 }
                 // SAFETY: `pid` is our child, not yet waited for.
-                unsafe { kill(pid, SIGKILL) };
+                unsafe { kill(if request.group { -pid } else { pid }, SIGKILL) };
                 timed_out = true;
                 close_all(&[stdin]);
                 stdin = -1;
@@ -1267,9 +1290,11 @@ mod imp {
     pub const LONGEST_PAUSE: u64 = 5_000_000;
 
     /// `os.start`: the process, its number, and this side's pipe ends.
-    pub fn start(job: &mut Job, request: &Request<'_>) -> Option<(isize, i64, [isize; 3])> {
+    pub fn start(job: &mut Job, request: &Request<'_>) -> Option<(isize, i64, [isize; 3], isize)> {
         match prepared(request, |program, argv, envp, dir| spawn(request, program, argv, envp, dir)) {
-            Ok((pid, ends)) => Some((pid as isize, i64::from(pid), ends.map(|e| e as isize))),
+            Ok((pid, ends)) => {
+                Some((pid as isize, i64::from(pid), ends.map(|e| e as isize), isize::from(request.group)))
+            }
             Err(status) => {
                 job.status = status;
                 None
@@ -1358,14 +1383,17 @@ mod imp {
         unsafe { nanosleep(&request, core::ptr::null_mut()) };
     }
 
-    /// Send signal `number` to the process, SIGKILL for 0.
-    pub fn signal(process: isize, number: i64) -> Result<(), i64> {
+    /// Send signal `number` to the process, or to its whole group when it
+    /// has one; SIGKILL for 0.
+    pub fn signal(process: isize, group: isize, number: i64) -> Result<(), i64> {
         if !(0..=64).contains(&number) {
             return Err(INVALID_DATA * 10000);
         }
         let number = if number == 0 { SIGKILL } else { number as c_int };
-        // SAFETY: our child, not yet waited for, so the number is its own.
-        if unsafe { kill(process as c_int, number) } != 0 && errno() != ESRCH {
+        let to = if group != 0 { -(process as c_int) } else { process as c_int };
+        // SAFETY: our child, not yet waited for, so the number is its own;
+        // a group's number is not given to another while it has a member.
+        if unsafe { kill(to, number) } != 0 && errno() != ESRCH {
             return Err(failed(errno()));
         }
         Ok(())
@@ -1376,7 +1404,7 @@ mod imp {
     static ORPHANS: [core::sync::atomic::AtomicI32; 64] = [const { core::sync::atomic::AtomicI32::new(0) }; 64];
 
     /// The process is no longer in the table.
-    pub fn forget(process: isize, waited: bool) {
+    pub fn forget(process: isize, _group: isize, waited: bool) {
         use core::sync::atomic::Ordering;
         if waited || exited(process).is_some() {
             return;
@@ -1473,6 +1501,10 @@ mod imp {
         fn WaitForSingleObject(h: Handle, ms: u32) -> u32;
         fn GetExitCodeProcess(h: Handle, code: *mut u32) -> i32;
         fn TerminateProcess(h: Handle, code: u32) -> i32;
+        fn CreateJobObjectW(attrs: *const c_void, name: *const u16) -> Handle;
+        fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
+        fn TerminateJobObject(job: Handle, code: u32) -> i32;
+        fn ResumeThread(thread: Handle) -> u32;
         fn CreateThread(
             attrs: *const c_void,
             stack: usize,
@@ -1540,6 +1572,7 @@ mod imp {
     const STARTF_USESTDHANDLES: u32 = 0x100;
     const CREATE_UNICODE_ENVIRONMENT: u32 = 0x400;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CREATE_SUSPENDED: u32 = 4;
     const INFINITE: u32 = 0xFFFF_FFFF;
     const WAIT_TIMEOUT: u32 = 0x102;
     const CP_UTF8: u32 = 65001;
@@ -1684,7 +1717,7 @@ mod imp {
     /// Start the program with its three streams as the request says: its
     /// process, and this side's end of each stream that is a pipe (null
     /// for the others). The error is the job's status.
-    fn spawn(request: &Request<'_>) -> Result<(ProcessInformation, [Handle; 3]), i64> {
+    fn spawn(request: &Request<'_>) -> Result<(ProcessInformation, [Handle; 3], Handle), i64> {
         // The command line: the program, then the arguments.
         let mut cmd = Wide::new();
         push_arg(&mut cmd, request.program);
@@ -1862,7 +1895,7 @@ mod imp {
                 core::ptr::null(),
                 core::ptr::null(),
                 1,
-                CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
+                CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | if request.group { CREATE_SUSPENDED } else { 0 },
                 if changed { env.p.cast() } else { core::ptr::null() },
                 if dir.len > 0 { dir.p } else { core::ptr::null() },
                 &startup,
@@ -1886,11 +1919,25 @@ mod imp {
             }
             return Err(failed(error));
         }
-        Ok((info, ours))
+        // A group of its own is a job: the program is put in it before
+        // its first instruction, so every program it starts is in it too.
+        let mut job: Handle = core::ptr::null_mut();
+        if request.group {
+            // SAFETY: the process and its first thread are ours.
+            unsafe {
+                job = CreateJobObjectW(core::ptr::null(), core::ptr::null());
+                if !job.is_null() && AssignProcessToJobObject(job, info.process) == 0 {
+                    CloseHandle(job);
+                    job = core::ptr::null_mut();
+                }
+                ResumeThread(info.thread);
+            }
+        }
+        Ok((info, ours, job))
     }
 
     pub fn run(job: &mut Job, request: &Request<'_>, input: &[u8]) {
-        let (info, h) = match spawn(request) {
+        let (info, h, group) = match spawn(request) {
             Ok(started) => started,
             Err(status) => {
                 job.status = status;
@@ -1926,7 +1973,11 @@ mod imp {
                 ms => ms as u32,
             };
             if WaitForSingleObject(info.process, wait) == WAIT_TIMEOUT {
-                TerminateProcess(info.process, 1);
+                if group.is_null() {
+                    TerminateProcess(info.process, 1);
+                } else {
+                    TerminateJobObject(group, 1);
+                }
                 timed_out = true;
                 WaitForSingleObject(info.process, INFINITE);
             }
@@ -1952,6 +2003,9 @@ mod imp {
             GetExitCodeProcess(info.process, &mut code);
             CloseHandle(info.process);
             CloseHandle(info.thread);
+            if !group.is_null() {
+                CloseHandle(group);
+            }
             for t in threads.iter().filter(|t| !t.is_null()) {
                 CloseHandle(*t);
             }
@@ -1971,13 +2025,13 @@ mod imp {
 
     /// `os.start`: the process's handle, its number, and this side's pipe
     /// ends.
-    pub fn start(job: &mut Job, request: &Request<'_>) -> Option<(isize, i64, [isize; 3])> {
+    pub fn start(job: &mut Job, request: &Request<'_>) -> Option<(isize, i64, [isize; 3], isize)> {
         match spawn(request) {
-            Ok((info, ends)) => {
+            Ok((info, ends, group)) => {
                 // SAFETY: the first thread's handle is not used.
                 unsafe { CloseHandle(info.thread) };
                 let ends = ends.map(|e| if e.is_null() { -1 } else { e as isize });
-                Some((info.process as isize, i64::from(info.process_id), ends))
+                Some((info.process as isize, i64::from(info.process_id), ends, group as isize))
             }
             Err(status) => {
                 job.status = status;
@@ -2052,13 +2106,17 @@ mod imp {
         unsafe { WaitForSingleObject(process as Handle, ms) };
     }
 
-    /// End the process: Windows has no other signal.
-    pub fn signal(process: isize, number: i64) -> Result<(), i64> {
+    /// End the process, or every process of its job when it has one:
+    /// Windows has no other signal.
+    pub fn signal(process: isize, group: isize, number: i64) -> Result<(), i64> {
         if number != 0 {
             return Err(UNSUPPORTED * 10000);
         }
-        // SAFETY: the process's handle is the table's, still open.
+        // SAFETY: the handles are the table's, still open.
         unsafe {
+            if group != 0 && TerminateJobObject(group as Handle, 1) != 0 {
+                return Ok(());
+            }
             // A process that has ended refuses: no failure.
             if TerminateProcess(process as Handle, 1) == 0 && WaitForSingleObject(process as Handle, 0) == WAIT_TIMEOUT
             {
@@ -2069,9 +2127,15 @@ mod imp {
     }
 
     /// The process is no longer in the table.
-    pub fn forget(process: isize, _waited: bool) {
-        // SAFETY: the table's handle, closed once.
-        unsafe { CloseHandle(process as Handle) };
+    pub fn forget(process: isize, group: isize, _waited: bool) {
+        // SAFETY: the table's handles, closed once. A job that is closed
+        // lets its programs run on.
+        unsafe {
+            CloseHandle(process as Handle);
+            if group != 0 {
+                CloseHandle(group as Handle);
+            }
+        }
     }
 
     pub fn reap_orphans() {}

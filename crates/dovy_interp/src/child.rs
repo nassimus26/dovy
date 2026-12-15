@@ -36,6 +36,8 @@ struct Fed {
 
 struct Started {
     child: Child,
+    /// It has a group of its own, signalled as a whole.
+    group: bool,
     /// To the thread that writes the input; none once it is closed.
     input: Option<Sender<Vec<u8>>>,
     /// The chunks given to that thread.
@@ -166,10 +168,12 @@ pub(crate) fn op(op: i64, a: &str, b: &[u8], attempt: u32, ticket: &mut usize, w
                 3 | 4 => {
                     if let Some(mut c) = t.started.remove(&id)
                         && which == 3
-                        && c.status.is_none()
                     {
-                        let _ = c.child.kill();
-                        let _ = c.child.wait();
+                        kill_group(c.child.id(), c.group);
+                        if c.status.is_none() {
+                            let _ = c.child.kill();
+                            let _ = c.child.wait();
+                        }
                     }
                     ok("")
                 }
@@ -202,14 +206,17 @@ pub(crate) fn op(op: i64, a: &str, b: &[u8], attempt: u32, ticket: &mut usize, w
             };
             with(|t| {
                 let Some(c) = t.started.get_mut(&id) else { return fail(CLOSED) };
-                if c.status.is_some() {
+                if c.status.is_some() && !c.group {
                     return ok("");
                 }
                 if number == 0 {
-                    let _ = c.child.kill();
+                    kill_group(c.child.id(), c.group);
+                    if c.status.is_none() {
+                        let _ = c.child.kill();
+                    }
                     return ok("");
                 }
-                signal(c.child.id(), number)
+                signal(c.child.id(), c.group, number)
             })
         }
         _ => fail(UNSUPPORTED),
@@ -217,16 +224,44 @@ pub(crate) fn op(op: i64, a: &str, b: &[u8], attempt: u32, ticket: &mut usize, w
 }
 
 #[cfg(unix)]
-fn signal(pid: u32, number: i64) -> Option<Answer> {
-    unsafe extern "C" {
-        fn kill(pid: i32, sig: i32) -> i32;
+unsafe extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+/// `cmd` starts its program in a group of its own (a process group on
+/// Unix; the interpreter has no job for it on Windows, where only the
+/// program itself is ended).
+pub(crate) fn own_group(cmd: &mut Command, group: bool) {
+    #[cfg(unix)]
+    if group {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
     }
+    #[cfg(not(unix))]
+    let _ = (cmd, group);
+}
+
+/// End every program of the group of process `pid`, when it has one.
+pub(crate) fn kill_group(pid: u32, group: bool) {
+    #[cfg(unix)]
+    if group {
+        // SAFETY: the group has the number of its first process, which no
+        // other gets while the group has a member.
+        unsafe { kill(-(pid as i32), 9) };
+    }
+    #[cfg(not(unix))]
+    let _ = (pid, group);
+}
+
+#[cfg(unix)]
+fn signal(pid: u32, group: bool, number: i64) -> Option<Answer> {
     if !(1..=64).contains(&number) {
         return fail(INVALID_DATA);
     }
+    let to = if group { -(pid as i32) } else { pid as i32 };
     // SAFETY: the process is this one's child and was not waited for, so
-    // the number is still its own.
-    if unsafe { kill(pid as i32, number as i32) } != 0 {
+    // the number is still its own; so is a group's while it has a member.
+    if unsafe { kill(to, number as i32) } != 0 {
         let e = std::io::Error::last_os_error();
         // It has ended: nothing to tell.
         if e.raw_os_error() != Some(3) {
@@ -237,7 +272,7 @@ fn signal(pid: u32, number: i64) -> Option<Answer> {
 }
 
 #[cfg(not(unix))]
-fn signal(_pid: u32, _number: i64) -> Option<Answer> {
+fn signal(_pid: u32, _group: bool, _number: i64) -> Option<Answer> {
     fail(UNSUPPORTED)
 }
 
@@ -302,7 +337,9 @@ fn start(a: &str) -> Answer {
     };
     let parsed = (|| {
         let _deadline: i64 = field()?.parse().ok()?;
-        let clear = field()? == "1";
+        // 1: an empty environment; 2: a group of its own.
+        let flags: i64 = field()?.parse().ok()?;
+        let (clear, group) = (flags & 1 != 0, flags & 2 != 0);
         let streams: i64 = field()?.parse().ok()?;
         let dir = field()?;
         let program = field()?;
@@ -318,9 +355,9 @@ fn start(a: &str) -> Answer {
         if (0..3).any(|k| modes[k] == 2 && paths[k].is_empty()) || env.iter().any(|e| e.starts_with('=')) {
             return None;
         }
-        Some((clear, modes, paths, dir, program, args, env))
+        Some((clear, group, modes, paths, dir, program, args, env))
     })();
-    let Some((clear, modes, paths, dir, program, args, env)) = parsed else {
+    let Some((clear, group, modes, paths, dir, program, args, env)) = parsed else {
         return (INVALID_DATA * 10000, Vec::new());
     };
     let mut cmd = Command::new(&program);
@@ -337,6 +374,7 @@ fn start(a: &str) -> Answer {
     if !dir.is_empty() {
         cmd.current_dir(&dir);
     }
+    own_group(&mut cmd, group);
     let mut stdio = Vec::new();
     for k in 0..3 {
         stdio.push(match modes[k] {
@@ -400,6 +438,7 @@ fn start(a: &str) -> Answer {
             id,
             Started {
                 child,
+                group,
                 input,
                 sent: 0,
                 fed,
