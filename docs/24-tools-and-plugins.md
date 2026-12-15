@@ -17,7 +17,7 @@ Install the `dovy` command with [a package manager](#install-the-dovy-command), 
 | `dovy` for Debian and Ubuntu, Fedora and RHEL | `dovy_VERSION_amd64.deb`, `dovy_VERSION_arm64.deb`, `dovy-VERSION-1.x86_64.rpm`, `dovy-VERSION-1.aarch64.rpm` on the [release page](https://github.com/nassimus26/dovy/releases/latest) | glibc 2.35 or newer; prefer the [repositories](#debian-and-ubuntu-apt), which update |
 | Checksums | [SHA256SUMS](https://github.com/nassimus26/dovy/releases/latest/download/SHA256SUMS) | `shasum -a 256 -c SHA256SUMS --ignore-missing` |
 
-Older versions, and the notes of each release, are on the [releases page](https://github.com/nassimus26/dovy/releases). The plugins are not yet listed on the VS Code Marketplace, Open VSX or the JetBrains Marketplace (each release publishes them there as soon as the repository holds their tokens); until then, install them from these files as below.
+Older versions, and the notes of each release, are on the [releases page](https://github.com/nassimus26/dovy/releases). The plugins are not yet listed on the VS Code Marketplace, Open VSX or the JetBrains Marketplace (the next release publishes them there: the VS Code extension as `nmoualek.dovy`); until then, install them from these files as below.
 
 ## Install the dovy command
 

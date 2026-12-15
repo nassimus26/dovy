@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The driver of the compiler written in Dovy (`compiler/src/driver/`,
-//! roadmap Phase 3 step 5) is checked against this one: `dovyc unit` must
+//! roadmap Phase 4 step 5) is checked against this one: `dovyc unit` must
 //! lay out the unit of every project of the repository as `dovy unit`
 //! does (the projects, their dependencies, the standard library's
 //! packages pulled in by imports, every file with its package), write
