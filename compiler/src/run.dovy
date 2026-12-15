@@ -6,12 +6,12 @@
 // after `--` going to the program; and a new project that prints a
 // greeting.
 
-import driver.{dependencyPaths, dependencyTree, packageName, removeAll, targetName, targetsReport}
+import driver.{dependencyPaths, dependencyTree, packageName, removeAll, targetName, targetsReport, workspaceMembers}
 import fs
 import os
 
 // The options of a build that take a value.
-const VALUED: List<String> = ["-o", "--std", "--prelude", "--runtime", "--target", "--pgo"]
+const VALUED: List<String> = ["-o", "--std", "--prelude", "--runtime", "--target", "--pgo", "--cpu", "--group", "-p", "--package"]
 
 // `dovyc run [PATH] [OPTIONS] [-- ARGS]`: the program's exit status, or
 // 1 when it does not build or does not start.
@@ -46,6 +46,25 @@ internal fun runCommand(args: List<String>): Int {
                 "error: ${e.replace("usage: dovyc build PATH -o OUT", "usage: dovyc run [PATH] [-o OUT]")}",
             )
             return 2
+        }
+    }
+    if request.group != null {
+        printError("error: `dovy run` runs one program; choose it with `-p`")
+        return 1
+    }
+    // `-p`: the one member of the workspace to run (12.6).
+    if request.package != null {
+        match workspaceMembers(request.path, null, request.package) {
+            Ok(members) -> {
+                if members != null and members.count > 0 {
+                    request.path = members[0]
+                }
+                request.package = null
+            }
+            Err(e)      -> {
+                printError("error: $e")
+                return 1
+            }
         }
     }
     if request.target != "" and request.target != os.target() {

@@ -84,9 +84,12 @@ fn the_dovy_compiler_compares_builds_as_the_rust_one_does() {
         ("old.dovy", OLD.to_string()),
         (
             "new.dovy",
-            OLD.replace("value Order(item: String, quantity: Int)", "value Order(item: String, quantity: Int, rush: Bool)")
-                .replace("Shipped(at: Int) }", "Shipped(at: Int), Lost }")
-                .replace("pub fun total(): Int = orders.count", "pub fun count(): Int = orders.count"),
+            OLD.replace(
+                "value Order(item: String, quantity: Int)",
+                "value Order(item: String, quantity: Int, rush: Bool)",
+            )
+            .replace("Shipped(at: Int) }", "Shipped(at: Int), Lost }")
+            .replace("pub fun total(): Int = orders.count", "pub fun count(): Int = orders.count"),
         ),
         (
             "retyped.dovy",
