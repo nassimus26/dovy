@@ -120,12 +120,20 @@ pub class Checker(pub cx: Collected) {
 
     // Ready the state every body shares.
     pub fun start() {
+        // The functions of traits implemented for built-in types are
+        // reached through their trait, not as extensions.
+        var implementing: Set<Int> = Set()
+        for b in program.builtinImpls {
+            for f in b.imp.funcs {
+                implementing.add(f)
+            }
+        }
         var i = 0
         while i < program.funcs.count {
             checked.add(NOT_STARTED)
             retState.add(if program.funcs[i].known then RET_KNOWN else RET_INFER)
             let f = program.funcs[i]
-            if f.kind == FuncKind.Extension or f.kind == FuncKind.Getter {
+            if (f.kind == FuncKind.Extension or f.kind == FuncKind.Getter) and not implementing.contains(i) {
                 let src = cx.source(i)
                 if src.kind == SOURCE_FUN {
                     let vis = visOf(src.tree, src.node)
@@ -6656,6 +6664,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if rt.kind == TypeKind.Nullable {
             maybeNull(recv, rt, nameAt)
             return errorExpr(start, end)
+        }
+        // A member of a trait some built-in type implements.
+        for b in program.builtinImpls {
+            let tr = program.traits[b.imp.traitRef.id]
+            for m in tr.members {
+                if m.name == name and not m.getter and not m.isStatic {
+                    error(nameAt, "`${show(rt)}` does not implement `${tr.name}`, which has `$name`", help = "implement it: `extend ${show(rt)} : ${tr.name} { ... }`")
+                    return errorExpr(start, end)
+                }
+            }
         }
         return notPorted("the method `$name` of `${show(rt)}`")
     }

@@ -567,6 +567,15 @@ impl<'a> Lower<'a> {
     fn resolve(&mut self, f: hir::FuncId, targs: Vec<Ty>) -> (hir::FuncId, Vec<Ty>) {
         let FuncKind::Trait { trait_, index } = self.hir.func(f).kind else { return (f, targs) };
         let g = self.hir.trait_def(trait_).generics.len();
+        // A trait implemented for a built-in type in an `extend` block: the
+        // block's function, or the trait's default for this `Self`.
+        if let Some(imp) = self.hir.builtin_impl(targs[g], trait_) {
+            let target = imp.funcs[index];
+            if target == f {
+                return (f, targs);
+            }
+            return (target, targs[g + 1..].to_vec());
+        }
         // A generated `Hash` (on a primitive, or a type that does not write
         // its own) is the trait's default, made for this `Self`.
         let Some((adt, args)) = self.tys.adt_of(targs[g]) else { return (f, targs) };

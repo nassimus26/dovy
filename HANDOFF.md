@@ -140,8 +140,9 @@ that compares their dumps.
    Then conditional compilation `@When` (12.7, `run/conditional_compilation`;
    `crates/dovy_hir/src/when.rs`, `compiler/src/hir/when.dovy`: excluded
    declarations are blanked before the first pass).
-   In progress: any trait implemented for a built-in type in an `extend`
-   block (`extend Int : Describe`, 4.7), same thread, since 2026-12-15 10:05Z.
+   Then any trait implemented for a built-in type (`extend Int : Describe`,
+   4.7, `run/builtin_traits`: `Hir::builtin_impls`, resolved in MIR
+   `resolve`; Dovy `Program.builtinImpls`, `lower/program.dovy resolve`).
    Left, in that order: traits with fields (5.3),
    `show()` naming the dynamic class (MIR/runtime), wrapping `mut fun`s (13).
    Each addition: both checkers (Rust `crates/dovy_hir/src/check.rs`, Dovy

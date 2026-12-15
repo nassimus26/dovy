@@ -1,0 +1,73 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Any trait implemented for a built-in type in an `extend` block (4.7):
+// called on a value, through a bound, as `any Trait`, with the trait's
+// defaults and with type arguments of the trait.
+
+trait Describe {
+    fun describe(): String
+    fun loud(): String = describe() + "!"
+}
+
+trait Convert<T> {
+    fun convert(): T
+}
+
+trait Area {
+    fun area(): f64
+    fun double(): f64 = area() * 2.0
+}
+
+extend Int : Describe, Convert<String> {
+    fun describe(): String = "int ${self}"
+    fun convert(): String = "#${self}"
+    // Not a member of either trait: an extension of `Int`.
+    fun next(): Int = self + 1
+}
+
+extend String : Describe {
+    fun describe(): String = "text ${self}"
+    fun loud(): String = self.upper() + "!!"
+}
+
+extend Bool : Convert<Int> {
+    fun convert(): Int = if self then 1 else 0
+}
+
+extend f64 : Area {
+    fun area(): f64 = self * self
+}
+
+fun show<T: Describe>(x: T): String = x.describe()
+
+fun conv<T: Convert<String>>(x: T): String = x.convert()
+
+fun total<T: Area>(xs: List<T>): f64 {
+    var sum = 0.0
+    for x in xs {
+        sum += x.double()
+    }
+    return sum
+}
+
+fun main() {
+    print(5.describe())
+    print(7.loud())
+    print("hi".loud())
+    print(show("a"))
+    print(show(3))
+    print(5.convert())
+    print(conv(9))
+    print(5.next())
+    print(true.convert() + false.convert())
+    print(total([1.0, 2.0]))
+    let items: List<any Describe> = [1, "b"]
+    for i in items {
+        print(i.loud())
+    }
+    let shapes: List<any Area> = [3.0, 0.5]
+    for s in shapes {
+        print(s.area())
+    }
+}

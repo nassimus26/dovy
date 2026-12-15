@@ -110,6 +110,14 @@ impl Scopes {
 }
 
 fn check_impls(cx: &mut Cx) {
+    for (ty, imp) in cx.hir.builtin_impls.clone() {
+        let members: Vec<FuncId> = cx.hir.trait_def(imp.trait_ref.trait_).members.iter().map(|m| m.func).collect();
+        for (m, f) in members.into_iter().zip(imp.funcs.iter().copied()) {
+            if m != f {
+                check_impl(cx, ty, &imp.trait_ref, m, f);
+            }
+        }
+    }
     for a in 0..cx.hir.adts.len() {
         let self_ty = cx.hir.self_ty(AdtId(a as u32));
         for imp in cx.hir.adts[a].impls.clone() {
@@ -1817,7 +1825,20 @@ impl<'a> BodyCk<'a> {
                 return Some(func);
             }
         }
-        None
+        // A trait implemented for a built-in type in an `extend` block: its
+        // member, resolved for the type when lowered.
+        let found: Vec<FuncId> = self
+            .cx
+            .hir
+            .builtin_impls
+            .iter()
+            .filter(|(t, _)| *t == ty)
+            .filter_map(|(_, i)| {
+                let def = self.cx.hir.trait_def(i.trait_ref.trait_);
+                def.members.iter().find(|m| m.name == name && !m.getter && !m.is_static).map(|m| m.func)
+            })
+            .collect();
+        found.first().copied()
     }
 
     /// A member of a trait type.
@@ -7047,8 +7068,21 @@ impl<'a> BodyCk<'a> {
                 self.error_expr(range)
             }
             t => {
-                let t = self.show(t);
-                self.not_yet(name_range, &format!("the method `{name}` of `{t}`"));
+                let shown = self.show(t);
+                // A member of a trait some built-in type implements.
+                let owner = self.cx.hir.builtin_impls.iter().map(|(_, i)| i.trait_ref.trait_).find(|tr| {
+                    self.cx.hir.trait_def(*tr).members.iter().any(|m| m.name == name && !m.getter && !m.is_static)
+                });
+                if let Some(tr) = owner {
+                    let tname = self.cx.hir.trait_def(tr).name.clone();
+                    self.error_help(
+                        name_range,
+                        format!("`{shown}` does not implement `{tname}`, which has `{name}`"),
+                        format!("implement it: `extend {shown} : {tname} {{ ... }}`"),
+                    );
+                    return self.error_expr(range);
+                }
+                self.not_yet(name_range, &format!("the method `{name}` of `{shown}`"));
                 self.error_expr(range)
             }
         }

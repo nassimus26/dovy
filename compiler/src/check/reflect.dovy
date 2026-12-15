@@ -1441,6 +1441,16 @@ extend Checker {
     // member has the member's signature, with the trait's type arguments
     // and `Self` put in (chapter 5.4).
     internal fun checkImpls() {
+        for b in program.builtinImpls {
+            let members = program.traits[b.imp.traitRef.id].members
+            var i = 0
+            while i < members.count and i < b.imp.funcs.count {
+                if members[i].func != b.imp.funcs[i] {
+                    self.checkImpl(b.ty, b.imp.traitRef, members[i], b.imp.funcs[i])
+                }
+                i += 1
+            }
+        }
         var a = 0
         while a < program.adts.count {
             let gs = program.adts[a].generics
@@ -1557,6 +1567,16 @@ extend Checker {
         let tr = program.types.dynOf(want) ?? return false
         if program.types.dynOf(got) != null {
             return false
+        }
+        let builtin = program.builtinImpl(got, tr.id)
+        if builtin != null {
+            var same = builtin.traitRef.args.count == tr.args.count
+            var k = 0
+            while same and k < tr.args.count {
+                same = builtin.traitRef.args[k] == tr.args[k]
+                k += 1
+            }
+            return same
         }
         let adt = program.types.adtOf(got)
         if adt < 0 {
