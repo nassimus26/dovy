@@ -1,0 +1,363 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@When` (chapter 12.7): a declaration, an import or a member whose
+// condition does not hold in this build is left out before the first
+// pass. Its text is parsed with the rest, and its syntax errors are
+// reported, so it cannot rot; then it is blanked out (offsets kept) and
+// the file parsed again, so no later pass sees it.
+//
+// A condition is a list of arguments that must all hold. Each is named,
+// `os = "linux"`, `arch = "arm64"`, `profile = "release"`,
+// `feature = "tracing"`, or an expression over `os`, `arch`, `profile`
+// (text), `test` (a `Bool`: tests are compiled) and `feature("name")`,
+// with `==`, `!=`, `and`, `or`, `not` and parentheses.
+//
+// `crates/dovy_hir/src/when.rs` is the same in the Rust compiler.
+
+import syntax.{Tree, Kind, parse}
+
+// The operating systems a target may have (`Target.os()`).
+const WHEN_OSES: List<String> = ["linux", "macos", "windows", "wasi", "web"]
+// The architectures a target may have (`Target.arch()`).
+const WHEN_ARCHES: List<String> = ["x64", "arm64", "wasm32"]
+// The build profiles.
+const WHEN_PROFILES: List<String> = ["dev", "release"]
+
+// The target this compiler builds for.
+const WHEN_OS: String = Target.os()
+const WHEN_ARCH: String = Target.arch()
+
+// What a build is for, as `@When` reads it.
+internal class WhenBuild(internal os: String, internal arch: String, internal profile: String, internal test: Bool, internal features: List<String>)
+
+// The build `layout` describes.
+internal fun buildOf(layout: Layout): WhenBuild = WhenBuild(WHEN_OS, WHEN_ARCH, if layout.release then "release" else "dev", layout.tests, layout.features)
+
+// The files without what `@When` leaves out, and the errors found reading
+// the conditions, with the syntax errors of the code left out.
+internal class WhenExcluded(internal var files: List<Tree>) {
+    internal var errors: List<GenError> = []
+    internal var errorFiles: List<Int> = []
+}
+
+// A value of a condition expression: a `Bool`, or text (`key` names the
+// fact it is, `os`, `arch` or `profile`, or is empty for a literal).
+internal value WhenValue(isText: Bool, flag: Bool, text: String, key: String)
+
+// `files` without what `@When` leaves out in `build`.
+internal fun withoutExcluded(files: List<Tree>, build: WhenBuild): WhenExcluded {
+    let out = WhenExcluded(files)
+    var file = 0
+    while file < files.count {
+        let tree = files[file]
+        if tree.text.contains("@When") {
+            let w = WhenReader(tree, file, build, out)
+            w.visit(0)
+            if w.cutStarts.count > 0 {
+                for e in tree.errors {
+                    var inside = false
+                    var i = 0
+                    while i < w.cutStarts.count {
+                        if w.cutStarts[i] <= e.start and e.end <= w.cutEnds[i] {
+                            inside = true
+                        }
+                        i += 1
+                    }
+                    if inside {
+                        out.errors.add(GenError(e.start, e.end, e.message))
+                        out.errorFiles.add(file)
+                    }
+                }
+                out.files[file] = parse(whenBlanked(tree.text, w.cutStarts, w.cutEnds))
+            }
+        }
+        file += 1
+    }
+    return out
+}
+
+internal class WhenReader(tree: Tree, file: Int, build: WhenBuild, out: WhenExcluded) {
+    internal var cutStarts: List<Int> = []
+    internal var cutEnds: List<Int> = []
+
+    // The nodes under `node` that `@When` leaves out, outermost first.
+    internal fun visit(node: Int) {
+        for n in tree.nodes(node) {
+            var keep = true
+            for a in tree.nodes(n) {
+                if tree.kinds[a] == Kind.ANNOTATION and self.annotationName(a) == "When" and not self.holds(a) {
+                    keep = false
+                }
+            }
+            if keep {
+                self.visit(n)
+            } else {
+                cutStarts.add(tree.starts[n])
+                cutEnds.add(tree.ends[n])
+            }
+        }
+    }
+
+    internal fun annotationName(a: Int): String {
+        let p = tree.child(a, Kind.PATH)
+        return if p >= 0 then tree.textOf(p) else ""
+    }
+
+    internal fun error(node: Int, message: String) {
+        out.errors.add(GenError(tree.starts[node], tree.ends[node], message))
+        out.errorFiles.add(file)
+    }
+
+    internal fun args(node: Int): List<Int> {
+        var found: List<Int> = []
+        let list = tree.child(node, Kind.ARG_LIST)
+        if list >= 0 {
+            for n in tree.nodes(list) {
+                if tree.kinds[n] == Kind.ARG {
+                    found.add(n)
+                }
+            }
+        }
+        return found
+    }
+
+    internal fun argValue(arg: Int): Int {
+        for n in tree.nodes(arg) {
+            if tree.kinds[n] != Kind.NAME {
+                return n
+            }
+        }
+        return -1
+    }
+
+    // Whether the condition of the `@When` annotation `a` holds: every
+    // argument does. An error counts as holding, so the declaration is
+    // kept and checked.
+    internal fun holds(a: Int): Bool {
+        let all = self.args(a)
+        if all.isEmpty {
+            self.error(a, "`@When` needs a condition, such as `@When(os = \"linux\")` or `@When(feature(\"tracing\"))`")
+            return true
+        }
+        var result = true
+        for arg in all {
+            let value = self.argValue(arg)
+            if value < 0 {
+                continue
+            }
+            let name = tree.child(arg, Kind.NAME)
+            let got = if name >= 0 then self.named(name, value) else self.condition(value)
+            if got != null and not got {
+                result = false
+            }
+        }
+        return result
+    }
+
+    // `os = "linux"` and the like.
+    internal fun named(name: Int, value: Int): Bool? {
+        let key = tree.textOf(name)
+        if key != "os" and key != "arch" and key != "profile" and key != "feature" {
+            self.error(name, "`@When` has no condition `$key`: it reads `os`, `arch`, `profile`, `feature` and `test`")
+            return null
+        }
+        let text = self.textOf(value) ?? return null
+        if key == "feature" {
+            return build.features.contains(text)
+        }
+        if not self.known(key, text, value) {
+            return null
+        }
+        return self.fact(key) == text
+    }
+
+    // The value of `os`, `arch` or `profile` in the build.
+    internal fun fact(key: String): String = if key == "os" then build.os else if key == "arch" then build.arch else build.profile
+
+    // Whether `text` is a value `key` can have, so a misspelt target is an
+    // error rather than code that is never compiled.
+    internal fun known(key: String, text: String, node: Int): Bool {
+        let values = if key == "os" then WHEN_OSES else if key == "arch" then WHEN_ARCHES else WHEN_PROFILES
+        let what = if key == "os" then "an operating system" else if key == "arch" then "an architecture" else "a profile"
+        if values.contains(text) {
+            return true
+        }
+        var shown: List<String> = []
+        for v in values {
+            shown.add("`$v`")
+        }
+        self.error(node, "`$text` is not $what: it is one of ${shown.join(", ")}")
+        return false
+    }
+
+    // The text of a plain string literal, or null after an error.
+    internal fun textOf(node: Int): String? {
+        if tree.kinds[node] == Kind.LITERAL {
+            let s = tree.child(node, Kind.STRING_LIT)
+            if s >= 0 {
+                return self.textOf(s)
+            }
+        }
+        if tree.kinds[node] == Kind.STRING_LIT {
+            var text = ""
+            var plain = true
+            var at = tree.first(node)
+            while at >= 0 {
+                let k = tree.kinds[at]
+                if tree.isToken(at) and k == Kind.STR_TEXT {
+                    text = text + tree.textOf(at)
+                } else if not (tree.isToken(at) and (k == Kind.STR_OPEN or k == Kind.STR_CLOSE)) {
+                    plain = false
+                }
+                at = tree.next(at)
+            }
+            if plain and not text.contains("\\") {
+                return text
+            }
+        }
+        self.error(node, "a condition of `@When` compares with plain text, such as `\"linux\"`")
+        return null
+    }
+
+    // A condition written as an expression.
+    internal fun condition(node: Int): Bool? {
+        let v = self.value(node) ?? return null
+        if v.isText {
+            self.error(node, "a condition of `@When` is true or false: compare it, `os == \"linux\"`")
+            return null
+        }
+        return v.flag
+    }
+
+    internal fun bad(node: Int): WhenValue? {
+        self.error(node, "`@When` reads `os`, `arch`, `profile`, `test` and `feature(\"name\")`, with `==`, `!=`, `and`, `or` and `not`")
+        return null
+    }
+
+    internal fun value(node: Int): WhenValue? {
+        let k = tree.kinds[node]
+        if k == Kind.PAREN_EXPR {
+            let inner = tree.firstNode(node)
+            if inner < 0 {
+                return null
+            }
+            let b = self.condition(inner) ?? return null
+            return WhenValue(false, b, "", "")
+        }
+        if k == Kind.LITERAL and tree.child(node, Kind.STRING_LIT) >= 0 or k == Kind.STRING_LIT {
+            let t = self.textOf(node) ?? return null
+            return WhenValue(true, false, t, "")
+        }
+        if k == Kind.LITERAL {
+            let t = tree.textOf(node)
+            if t == "true" or t == "false" {
+                return WhenValue(false, t == "true", "", "")
+            }
+            return self.bad(node)
+        }
+        if k == Kind.PATH_EXPR {
+            let t = tree.textOf(node)
+            if t == "test" {
+                return WhenValue(false, build.test, "", "")
+            }
+            if t == "os" or t == "arch" or t == "profile" {
+                return WhenValue(true, false, self.fact(t), t)
+            }
+            return self.bad(node)
+        }
+        if k == Kind.CALL_EXPR {
+            let callee = tree.firstNode(node)
+            let list = self.args(node)
+            if callee < 0 or tree.kinds[callee] != Kind.PATH_EXPR or tree.textOf(callee) != "feature" or list.count != 1 {
+                return self.bad(node)
+            }
+            let inner = self.argValue(list[0])
+            if inner < 0 {
+                return null
+            }
+            let name = self.textOf(inner) ?? return null
+            return WhenValue(false, build.features.contains(name), "", "")
+        }
+        if k == Kind.PREFIX_EXPR and tree.token(node, Kind.NOT_KW) >= 0 {
+            let inner = tree.firstNode(node)
+            if inner < 0 {
+                return null
+            }
+            let b = self.condition(inner) ?? return null
+            return WhenValue(false, not b, "", "")
+        }
+        if k == Kind.BIN_EXPR {
+            let sides = tree.nodes(node)
+            var op = Kind.ERROR
+            var at = tree.first(node)
+            while at >= 0 {
+                let t = tree.kinds[at]
+                if tree.isToken(at) and op == Kind.ERROR and (t == Kind.AND_KW or t == Kind.OR_KW or t == Kind.EQ2 or t == Kind.NEQ) {
+                    op = t
+                }
+                at = tree.next(at)
+            }
+            if op == Kind.ERROR or sides.count != 2 {
+                return self.bad(node)
+            }
+            let l = sides[0]
+            let r = sides[1]
+            if op == Kind.AND_KW or op == Kind.OR_KW {
+                let a = self.condition(l)
+                let b = self.condition(r)
+                if a == null or b == null {
+                    return null
+                }
+                return WhenValue(false, if op == Kind.AND_KW then a and b else a or b, "", "")
+            }
+            let a = self.value(l) ?? return null
+            let b = self.value(r) ?? return null
+            var same = false
+            if a.isText and b.isText {
+                if a.key != "" or b.key != "" {
+                    let key = if a.key != "" then a.key else b.key
+                    let shown = if a.key != "" then b.text else a.text
+                    let at2 = if a.key != "" then r else l
+                    if not self.known(key, shown, at2) {
+                        return null
+                    }
+                }
+                same = a.text == b.text
+            } else if not a.isText and not b.isText {
+                same = a.flag == b.flag
+            } else {
+                return self.bad(node)
+            }
+            return WhenValue(false, if op == Kind.EQ2 then same else not same, "", "")
+        }
+        return self.bad(node)
+    }
+}
+
+// `text` with every byte of the cut ranges a space, line breaks kept, so
+// offsets and line numbers stay where they were.
+fun whenBlanked(text: String, starts: List<Int>, ends: List<Int>): String {
+    var out = ""
+    var from = 0
+    var i = 0
+    while i < starts.count {
+        out = out + text.__slice(from, starts[i])
+        var run = 0
+        var b = starts[i]
+        while b < ends[i] {
+            let c = text.__byte(b)
+            if c == 0x0A or c == 0x0D {
+                out = out + " ".repeat(run) + text.__slice(b, b + 1)
+                run = 0
+            } else {
+                run += 1
+            }
+            b += 1
+        }
+        out = out + " ".repeat(run)
+        from = ends[i]
+        i += 1
+    }
+    return out + text.__slice(from, text.byteCount)
+}

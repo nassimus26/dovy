@@ -125,7 +125,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 12.4 Dependencies, versions and resolution | none |
 | 12.5 Kinds of output | none |
 | 12.6 Workspaces | none |
-| 12.7 Features and conditional compilation | run/comptime_if_build.dovy, errors/build_facts.dovy |
+| 12.7 Features and conditional compilation | run/comptime_if_build.dovy, run/conditional_compilation.dovy, errors/build_facts.dovy, errors/conditional_compilation.dovy |
 | 12.8 Editions | none |
 | 12.9 Build profiles | none |
 | 12.10 Cross-compilation | none |
@@ -275,7 +275,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 27.1 The rule | none |
 | 27.2 Targets | none |
 | 27.3 The release backend | run/int_sum_blocks.dovy |
-| 27.4 Checks that cost nothing in hot loops | run/bounded_counters.dovy, run/carried_elements.dovy, run/counted_while.dovy, run/generic_for.dovy, run/index_helpers.dovy, run/list_add_moves.dovy, run/list_element_ranges.dovy, run/loop_index_proven.dovy, run/map_update.dovy, run/small_loops.dovy, run/string_append.dovy, run/sum_blocks.dovy |
+| 27.4 Checks that cost nothing in hot loops | run/bounded_counters.dovy, run/carried_elements.dovy, run/counted_while.dovy, run/generic_for.dovy, run/index_helpers.dovy, run/list_add_moves.dovy, run/list_element_ranges.dovy, run/loop_index_proven.dovy, run/map_update.dovy, run/small_loops.dovy, run/string_append.dovy, run/sum_blocks.dovy, run/swap_moves.dovy |
 | 27.5 SIMD: portable vectors, first class from the first release | run/extend_traits.dovy, run/simd.dovy, run/simd_auto.dovy, run/simd_bits.dovy, run/simd_compare.dovy, run/simd_convert_lossy.dovy, run/simd_dot_exact.dovy, run/simd_dot_width.dovy, run/simd_fma.dovy, run/simd_gather.dovy, run/simd_gather_outside.dovy, run/simd_lanes.dovy, run/simd_live_lanes.dovy, run/simd_scalar.dovy, run/simd_shuffle_outside.dovy, errors/simd.dovy |
 | 27.6 Tensors | none |
 | 27.7 GPU programming | none |

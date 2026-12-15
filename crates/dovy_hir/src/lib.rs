@@ -47,6 +47,7 @@ mod tx;
 pub mod ty;
 pub mod uses;
 mod web;
+mod when;
 mod wrap;
 
 use dovy_syntax::Parse;
