@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>From PyTorch and Python · Dovy-AI documentation</title>
+<meta name="description" content="Most models and most data work start in Python. Dovy-AI meets them in three ways: it reads PyTorch's checkpoints and keeps its names, it maps PyTorch's API to its own so code translates line by line, and it binds the Python data-science libraries with types.">
+<link rel="canonical" href="https://dovy.cc/dovy-ai/from-pytorch-and-python.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-ai/from-pytorch-and-python.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-AI documentation, From PyTorch and Python">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="From PyTorch and Python · Dovy-AI documentation">
+<meta property="og:description" content="Most models and most data work start in Python. Dovy-AI meets them in three ways: it reads PyTorch's checkpoints and keeps its names, it maps PyTorch's API to its own so code translates line by line, and it binds the Python data-science libraries with types.">
+<meta property="og:url" content="https://dovy.cc/dovy-ai/from-pytorch-and-python.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "From PyTorch and Python",
+  "description": "Most models and most data work start in Python. Dovy-AI meets them in three ways: it reads PyTorch's checkpoints and keeps its names, it maps PyTorch's API to its own so code translates line by line, and it binds the Python data-science libraries with types.",
+  "url": "https://dovy.cc/dovy-ai/from-pytorch-and-python.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-AI", "url": "https://dovy.cc/dovy-ai/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-AI documentation", "item": "https://dovy.cc/dovy-ai/index.html"}, {"@type": "ListItem", "position": 3, "name": "From PyTorch and Python", "item": "https://dovy.cc/dovy-ai/from-pytorch-and-python.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-AI documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-AI</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="tensors.html">Tensors</a></li>
+<li><a href="automatic-differentiation.html">Automatic differentiation</a></li>
+<li><a href="layers-and-models.html">Layers and models</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="training.html">Training</a></li>
+<li><a href="memory.html">Memory</a></li>
+<li><a href="parallel-and-distributed.html">Parallel and distributed</a></li>
+<li><a href="from-pytorch-and-python.html" aria-current="page">From PyTorch and Python</a></li>
+<li><a href="gpu.html">GPU</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-AI documentation</a></p>
+<h1>From PyTorch and Python</h1>
+<p class="hero-lead">Most models and most data work start in Python. Dovy-AI meets them in three ways: it reads PyTorch's checkpoints and keeps its names, it maps PyTorch's API to its own so code translates line by line, and it binds the Python data-science libraries with types.</p>
+</header>
+<h2 id="pytorch-checkpoints">PyTorch checkpoints</h2>
+<p>Weights saved by PyTorch load into a Dovy model with <code>ml.loadTorch(model, "model.safetensors")</code>, which maps PyTorch's parameter names to the layers'. Names that do not line up one to one are mapped too: <code>nn.MultiheadAttention</code> packs query, key and value into one <code>in_proj_weight</code>, which <code>loadTorch</code> splits:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, randn}
+import ml.{MultiHeadAttention, saveTensors, loadTorch, fromTorch}
+import fs
+
+fun main() {
+    let packed = randn&lt;f32&gt;([12, 4], seed = 1)
+    let bias = randn&lt;f32&gt;([12], seed = 2)
+    let out = randn&lt;f32&gt;([4, 4], seed = 3)
+    let outBias = randn&lt;f32&gt;([4], seed = 4)
+    let tensors: List&lt;(String, Tensor&lt;f32&gt;)&gt; = [
+        ("in_proj_weight", packed),
+        ("in_proj_bias", bias),
+        ("out_proj.weight", out),
+        ("out_proj.bias", outBias),
+    ]
+    let path = "torch_names_test.safetensors"
+    saveTensors(tensors, path).ok() ?? fail("save")
+    let attention = MultiHeadAttention(4, 2, seed = 9)
+    match loadTorch(attention, path) {
+        Ok(_) -&gt; print("loaded")
+        Err(e) -&gt; print(e.message)
+    }
+    print(attention.key.weight.value.toList() == packed.slice(0, 4, 8).contiguous().toList())
+    print(attention.value.bias.value.toList() == bias.slice(0, 8, 12).contiguous().toList())
+    print(attention.output.weight.value.toList() == out.toList())
+    let names = fromTorch(["layers.0.self_attn.in_proj_bias": bias]).keys.sorted()
+    print(names)
+    _ = fs.remove(path)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+loaded
+true
+true
+true
+[layers.0.self_attn.key.bias, layers.0.self_attn.query.bias, layers.0.self_attn.value.bias]</div></div>
+<h2 id="the-pytorch-to-dovy-mapping">The PyTorch-to-Dovy mapping</h2>
+<div class="table"><table>
+<tr><th>PyTorch</th><th>Dovy</th></tr>
+<tr><td><code>torch.tensor</code>, <code>zeros</code>, <code>ones</code>, <code>arange</code>, <code>eye</code>, <code>randn</code>, <code>rand</code></td><td><code>tensor.tensor</code>, <code>zeros</code>, <code>ones</code>, <code>arange</code>, <code>eye</code>, <code>randn</code>, <code>uniform</code> (seeded)</td></tr>
+<tr><td><code>x @ y</code>, <code>x.T</code>, <code>x.transpose(a, b)</code>, <code>x.reshape</code>, <code>x.view</code>, <code>x[i]</code>, <code>x[idx]</code></td><td><code>x @ y</code>, <code>x.t</code>, <code>x.transposed(a, b)</code>, <code>x.reshaped</code>, <code>x.reshaped</code>, <code>x.row(i)</code>, <code>x.rows(idx)</code></td></tr>
+<tr><td><code>x.sum(dim, keepdim)</code>, <code>mean</code>, <code>max</code>, <code>argmax</code>, <code>softmax</code></td><td><code>x.sum(axis, keep)</code>, <code>mean</code>, <code>max</code>, <code>argmax</code>, <code>softmax</code></td></tr>
+<tr><td><code>numpy.load</code>, <code>numpy.save</code>, <code>np.memmap</code> rows</td><td><code>loadNpy</code>, <code>saveNpy</code>, <code>openNpy(path).rows</code></td></tr>
+<tr><td><code>nn.Linear</code>, <code>Embedding</code>, <code>LayerNorm</code>, <code>Dropout</code>, <code>Conv2d</code>, <code>BatchNorm2d</code>, <code>MaxPool2d</code>, <code>AvgPool2d</code>, <code>AdaptiveAvgPool2d(1)</code>, <code>Flatten</code>, <code>MultiheadAttention</code>, <code>ReLU</code>, <code>Tanh</code>, <code>GELU(approximate="tanh")</code>, <code>Sigmoid</code>, <code>Sequential</code></td><td><code>ml.Linear</code>, <code>Embedding</code>, <code>LayerNorm</code>, <code>Dropout</code>, <code>Conv2d</code>, <code>BatchNorm2d</code>, <code>MaxPool2d</code>, <code>AvgPool2d</code>, <code>GlobalAvgPool</code>, <code>Flatten</code>, <code>MultiHeadAttention</code>, <code>ReLU</code>, <code>Tanh</code>, <code>GELU</code>, <code>Sigmoid</code>, <code>Sequential</code></td></tr>
+<tr><td><code>F.mse_loss</code>, <code>F.cross_entropy</code>, <code>F.binary_cross_entropy_with_logits</code></td><td><code>ml.mse</code>, <code>crossEntropy</code>, <code>binaryCrossEntropy</code></td></tr>
+<tr><td><code>optim.SGD(momentum)</code>, <code>Adam</code>, <code>AdamW</code>, <code>clip_grad_norm_</code>, <code>CosineAnnealingLR</code> with warm-up</td><td><code>ml.SGD</code>, <code>Adam</code>, <code>Adam(weightDecay = ...)</code>, <code>clipGradients</code>, <code>cosineRate</code></td></tr>
+<tr><td><code>loss.backward()</code>, <code>opt.step()</code>, <code>opt.zero_grad()</code></td><td><code>model.backward(loss.grad)</code>, <code>opt.step()</code> (which clears the gradients)</td></tr>
+<tr><td><code>model.train()</code>, <code>model.eval()</code>, <code>state_dict</code></td><td><code>model.train(true)</code>, <code>model.train(false)</code>, <code>save</code> and <code>load</code></td></tr>
+<tr><td><code>DataLoader(shuffle=True)</code>, <code>GradScaler</code>, <code>torch.autocast(dtype=torch.bfloat16)</code></td><td><code>Batches.each(prefetch)</code> or <code>FileBatches</code>, <code>LossScaler</code>, <code>model.autocast(Precision.Bf16)</code></td></tr>
+</table></div>
+<h2 id="migrating-python-code">Migrating Python code</h2>
+<p><code>dovy migrate --from python</code> translates a Python program into Dovy, unit by unit in dependency order, with a language model of your choice. Each unit is checked by compiling it, by tests recorded from the original's running calls (<code>dovy migrate profile --from python --tests</code>), and by the original's own output; a unit that fails is translated again with its failure. <code>compat.py</code> gives Python's exact semantics where they differ from Dovy's (truthiness, floor division and modulo, rounding, slices, float printing, <code>super()</code>), checked against CPython. See <a href="../docs/05-dovy-for-python-developers.html">Dovy for Python developers</a>.</p>
+<h2 id="python-libraries-typed">Python libraries, typed</h2>
+<p>When a library exists only in Python, Dovy calls it with a pinned interpreter, and the most used ones are bound with types so the compiler checks each call: NumPy (<code>python.numpy</code>, with Dovy tensors lent without a copy), pandas, Polars, matplotlib, SciPy, ONNX and ONNX Runtime, OpenCV, and in part XGBoost, LightGBM, Hugging Face and a Jupyter kernel. See <a href="../docs/23-data-science-libraries.html">Data science libraries</a>.</p>
+<h2 id="planned">Planned</h2>
+<div class="note"><strong>Planned.</strong> A native <code>learn</code> package for scikit-learn users (scalers, encoders, linear, ridge and logistic regression, k-means, trees and random forests, metrics, cross-validation, <code>Pipeline</code>), each model checked against scikit-learn's results, and a typed <code>python.sklearn</code> binding.</div>
+<p>The complete program on this page is also in the <a href="../docs/13-ai-and-numbers.html">AI and numerical computing guide</a>, where the compiler's test suite runs it and checks its output.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="parallel-and-distributed.html"><small>Previous</small>Parallel and distributed</a><a class="next" href="gpu.html"><small>Next</small>GPU</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#pytorch-checkpoints">PyTorch checkpoints</a></li>
+<li><a href="#the-pytorch-to-dovy-mapping">The PyTorch-to-Dovy mapping</a></li>
+<li><a href="#migrating-python-code">Migrating Python code</a></li>
+<li><a href="#python-libraries-typed">Python libraries, typed</a></li>
+<li><a href="#planned">Planned</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

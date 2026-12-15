@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GPU · Dovy-AI documentation</title>
+<meta name="description" content="Kernels for the GPU written in Dovy, compiled by the same compiler for CUDA and Metal first, then ROCm, Vulkan and WebGPU, with Dovy's own matrix-product, attention and normalization kernels fused with what surrounds them.">
+<link rel="canonical" href="https://dovy.cc/dovy-ai/gpu.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-ai/gpu.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-AI documentation, GPU">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="GPU · Dovy-AI documentation">
+<meta property="og:description" content="Kernels for the GPU written in Dovy, compiled by the same compiler for CUDA and Metal first, then ROCm, Vulkan and WebGPU, with Dovy's own matrix-product, attention and normalization kernels fused with what surrounds them.">
+<meta property="og:url" content="https://dovy.cc/dovy-ai/gpu.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "GPU",
+  "description": "Kernels for the GPU written in Dovy, compiled by the same compiler for CUDA and Metal first, then ROCm, Vulkan and WebGPU, with Dovy's own matrix-product, attention and normalization kernels fused with what surrounds them.",
+  "url": "https://dovy.cc/dovy-ai/gpu.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-AI", "url": "https://dovy.cc/dovy-ai/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-AI documentation", "item": "https://dovy.cc/dovy-ai/index.html"}, {"@type": "ListItem", "position": 3, "name": "GPU", "item": "https://dovy.cc/dovy-ai/gpu.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-AI documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-AI</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="tensors.html">Tensors</a></li>
+<li><a href="automatic-differentiation.html">Automatic differentiation</a></li>
+<li><a href="layers-and-models.html">Layers and models</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="training.html">Training</a></li>
+<li><a href="memory.html">Memory</a></li>
+<li><a href="parallel-and-distributed.html">Parallel and distributed</a></li>
+<li><a href="from-pytorch-and-python.html">From PyTorch and Python</a></li>
+<li><a href="gpu.html" aria-current="page">GPU</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-AI documentation</a></p>
+<h1>GPU</h1>
+<p class="hero-lead">Kernels for the GPU written in Dovy, compiled by the same compiler for CUDA and Metal first, then ROCm, Vulkan and WebGPU, with Dovy's own matrix-product, attention and normalization kernels fused with what surrounds them.</p>
+</header>
+<div class="note"><strong>Planned.</strong> The <code>gpu</code> package and <code>@Kernel</code> are specified (chapters 14.9 and 27.7 of the specification) and not built yet. Dovy-AI trains on the CPU today. The examples below show the design.</div>
+<h2 id="a-kernel">A kernel</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.*
+
+@Kernel
+fun saxpy(a: f32, x: GpuSlice&lt;f32&gt;, y: inout GpuSlice&lt;f32&gt;) {
+    let i = thread.global.x
+    if i &lt; x.count { y[i] = a * x[i] + y[i] }
+}
+
+fun main(): Result&lt;Unit&gt; {
+    let dev = Device.best()?                         // CUDA, ROCm, Metal, Vulkan or WebGPU
+    let x = dev.upload(xs)?
+    var y = dev.upload(ys)?
+    saxpy.launch(on = dev, threads = xs.count)(2.0, x, &amp;y)?
+    print(y.download()?.take(4))
+    Ok(())
+}</code></pre></div>
+<h2 id="how-it-is-built">How it is built</h2>
+<ul>
+<li><strong>One kernel language, every vendor.</strong> A <code>@Kernel</code> function is compiled through MLIR, to PTX for CUDA, AMDGPU code for ROCm and SPIR-V for Vulkan; for Metal and WebGPU, the SPIR-V is translated to Metal Shading Language and WGSL at build time. The kernel is embedded in the binary for every enabled backend, and <code>Device.best()</code> chooses at run time.</li>
+<li><strong>No hidden slow path.</strong> A kernel may use value types, <code>Simd</code>, <code>Array</code>, <code>math</code> functions, <code>GpuSlice</code> and shared memory; allocation, class references, fibers and I/O are compile errors inside it.</li>
+<li><strong>Control.</strong> Thread, block and grid indices, <code>gpu.sync()</code>, atomics, warp and subgroup operations, tensor-core matrix operations where the device has them, streams.</li>
+<li><strong>Launch graphs.</strong> <code>dev.capture { step(batch) }</code> records a training step's kernels, copies and collectives once, and <code>graph.replay(...)</code> runs them again with one call, through CUDA graphs or Metal indirect command buffers.</li>
+<li><strong>Vendor libraries where they are faster.</strong> cuBLAS, cuDNN and Metal Performance Shaders are bound and used where they beat Dovy's own kernels; NCCL for collectives across GPUs.</li>
+</ul>
+<h2 id="targets">Targets</h2>
+<div class="table"><table>
+<tr><th>Measure</th><th>Target</th></tr>
+<tr><td>A <code>@Kernel</code> against the same kernel hand-written in CUDA C++ or Metal Shading Language</td><td>Within 1.15 times</td></tr>
+<tr><td>Step time on the reference models</td><td>At least equal to the leading eager frameworks on the same GPU</td></tr>
+<tr><td>Peak memory of a training step</td><td>At most 70% of the leading eager frameworks, without checkpointing</td></tr>
+</table></div>
+<h2 id="order-of-work">Order of work</h2>
+<p>1. The MLIR backend for tensors, with fusion and CPU kernels. 2. <code>@Kernel</code> for CUDA and Metal; matrix-product, attention and normalization kernels. 3. The reference models trained on CUDA and Metal and benchmarked against PyTorch.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="from-pytorch-and-python.html"><small>Previous</small>From PyTorch and Python</a><a class="next" href="api-reference.html"><small>Next</small>API reference</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#a-kernel">A kernel</a></li>
+<li><a href="#how-it-is-built">How it is built</a></li>
+<li><a href="#targets">Targets</a></li>
+<li><a href="#order-of-work">Order of work</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

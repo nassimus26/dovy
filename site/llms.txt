@@ -56,6 +56,81 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Artificial intelligence](https://dovy.cc/tutorials/13-artificial-intelligence.md): Tensors, gradients the compiler writes, and training a network.
 - [User interfaces with Dovy-UI](https://dovy.cc/tutorials/14-user-interfaces.md): One interface for macOS, Windows, Linux, iOS, Android and the web, adapting from a phone to a wide desktop window.
 
+## Dovy-DB documentation
+
+- [Overview](https://dovy.cc/dovy-db/overview.md): Dovy-DB is a transactional, multi-model database written in Dovy.
+- [Getting started](https://dovy.cc/dovy-db/getting-started.md): This page takes Dovy-DB from nothing to a running database: embedded in a Dovy program, then served over PostgreSQL's protocol, then reached from psql or any PostgreSQL driver.
+- [Building](https://dovy.cc/dovy-db/building.md): Dovy-DB is a set of packages.
+- [Data models](https://dovy.cc/dovy-db/data-models.md): Every model keeps its data in the same transactional key-value store, so one transaction can change a table, a collection, a vector index and a graph together, and a backup holds them all.
+- [Transactions](https://dovy.cc/dovy-db/transactions.md): Every read and write runs in a transaction.
+- [Storage format](https://dovy.cc/dovy-db/storage-format.md): How Dovy-DB keeps data on disk, why it is built this way, what else was considered, and when the choice should be looked at again.
+- [Reactive API](https://dovy.cc/dovy-db/reactive.md): Dovy-DB pushes what changes to the programs that read it.
+- [Backup and restore](https://dovy.cc/dovy-db/backup-and-restore.md): Backups are taken while the database runs, without stopping writers.
+- [Security: encryption at rest](https://dovy.cc/dovy-db/security.md): Blind indexes.
+- [Replication and distribution](https://dovy.cc/dovy-db/replication.md): How a commit is replicated: the transaction runs on the leader's copy as on one node; at commit the leader validates it (Transaction.prepare), proposes its writes to the group, and once a majority holds them every replica applies them in log order (Database.applyWrites).
+- [Clusters](https://dovy.cc/dovy-db/clusters.md): A Dovy-DB cluster keeps one database on several nodes.
+- [Operations](https://dovy.cc/dovy-db/operations.md): What there is to set, watch and plan for when Dovy-DB runs for real, on one node or a cluster.
+- [SQL reference](https://dovy.cc/dovy-db/sql-reference.md): Dovy-DB speaks a subset of PostgreSQL's SQL, through Session(db).execute(sql, params) when embedded and through the PostgreSQL wire protocol when run as a server.
+- [API reference](https://dovy.cc/dovy-db/api-reference.md): The types and calls a Dovy program uses to work with Dovy-DB, package by package.
+- [Status](https://dovy.cc/dovy-db/status.md): Dovy-DB is about 98% done (step 5.1 of the roadmap, checked on 2026-12-15).
+
+## Dovy-Cache documentation
+
+- [Overview](https://dovy.cc/dovy-cache/overview.md): Dovy-Cache is an in-memory data store written in Dovy.
+- [Getting started](https://dovy.cc/dovy-cache/getting-started.md): This page starts with what works today, a cache inside a Dovy program, and then shows how the Dovy-Cache server will be run and reached once it is built.
+- [Data types](https://dovy.cc/dovy-cache/data-types.md): Dovy-Cache keeps the data types of Redis, with the same commands and the same semantics, so a client written for Redis gets the answers it expects.
+- [Expiry and eviction](https://dovy.cc/dovy-cache/expiry-and-eviction.md): A cache forgets on purpose: entries expire after a time to live, and when memory runs short the least useful entries are evicted.
+- [Transactions and scripts](https://dovy.cc/dovy-cache/transactions-and-scripts.md): Dovy-Cache runs several commands as one step in two ways: Redis's transactions, MULTI and EXEC with optimistic WATCH, and scripts, which are Dovy functions instead of Lua.
+- [Clusters](https://dovy.cc/dovy-cache/clusters.md): A Dovy-Cache cluster spreads its keys over its nodes by hash slot, keeps each slot range on several nodes with Raft, and moves slots by itself when a node joins or is lost.
+- [Persistence](https://dovy.cc/dovy-cache/persistence.md): A cache can lose its data on a restart, and most do.
+- [Caching in services](https://dovy.cc/dovy-cache/caching-in-services.md): Most caching in an application is a function whose results are worth keeping.
+- [Commands](https://dovy.cc/dovy-cache/commands.md): The Redis commands Dovy-Cache answers, by group.
+- [API reference](https://dovy.cc/dovy-cache/api-reference.md): The cache package of the standard library, which works today.
+- [Status](https://dovy.cc/dovy-cache/status.md): Dovy-Cache, step 5.2 of the roadmap, is planned: 0% of its server is built (checked on 2026-12-15).
+
+## Dovy-Stream documentation
+
+- [Overview](https://dovy.cc/dovy-stream/overview.md): Dovy-Stream is an event-streaming broker written in Dovy.
+- [Getting started](https://dovy.cc/dovy-stream/getting-started.md): This page starts with what works today, producing and consuming from a Dovy program with the kafka package, and then shows how the Dovy-Stream broker will be run.
+- [Topics and partitions](https://dovy.cc/dovy-stream/topics-and-partitions.md): A topic is a named stream of records.
+- [Consumer groups](https://dovy.cc/dovy-stream/consumer-groups.md): Consumers that share a group.id share the work of reading a topic: each partition is read by one member of the group at a time, and the group remembers how far it has read in committed offsets, so a member that restarts, or another that takes its place, resumes where the group stopped.
+- [Delivery guarantees](https://dovy.cc/dovy-stream/delivery-guarantees.md): What happens to a record when a producer retries, a broker fails or a consumer crashes, and how to get each of Kafka's guarantees.
+- [Clusters](https://dovy.cc/dovy-stream/clusters.md): A Dovy-Stream cluster is a set of identical nodes running one binary.
+- [Retention and tiered storage](https://dovy.cc/dovy-stream/retention-and-tiered-storage.md): A log grows forever unless something removes old records.
+- [Operations](https://dovy.cc/dovy-stream/operations.md): What there will be to set, watch and plan for when Dovy-Stream runs in production.
+- [Compatibility](https://dovy.cc/dovy-stream/compatibility.md): The Kafka protocol APIs the broker answers.
+- [API reference](https://dovy.cc/dovy-stream/api-reference.md): The kafka package, which works today.
+- [Status](https://dovy.cc/dovy-stream/status.md): Dovy-Stream, step 5.3 of the roadmap, is planned: 0% of its broker is built (checked on 2026-12-15).
+
+## Dovy-AI documentation
+
+- [Overview](https://dovy.cc/dovy-ai/overview.md): Dovy-AI is a deep-learning stack written in Dovy and compiled ahead of time.
+- [Getting started](https://dovy.cc/dovy-ai/getting-started.md): This page trains a first network with Dovy-AI.
+- [Tensors](https://dovy.cc/dovy-ai/tensors.md): Tensor<T> is an n-dimensional array of f32, f64, f16, bf16 or Int, in the tensor package.
+- [Automatic differentiation](https://dovy.cc/dovy-ai/automatic-differentiation.md): @Differentiable asks the compiler to write a function's reverse-mode derivative, as Dovy code generated at compile time and optimized with the rest of the program.
+- [Layers and models](https://dovy.cc/dovy-ai/layers-and-models.md): The ml package gives the building blocks of a model, on the CPU today: layers with their backward passes, losses, optimizers, schedules and checkpoints.
+- [Training](https://dovy.cc/dovy-ai/training.md): How to feed a model and run its training loop well: batches loaded on fibers, learning-rate schedules, gradient clipping and mixed precision.
+- [Memory](https://dovy.cc/dovy-ai/memory.md): A training step's peak memory decides the largest batch and model that fit.
+- [Parallel and distributed](https://dovy.cc/dovy-ai/parallel-and-distributed.md): Dovy-AI trains on every core of a machine and on the machines of a cluster, with the same result as training on the whole batch at once.
+- [From PyTorch and Python](https://dovy.cc/dovy-ai/from-pytorch-and-python.md): Most models and most data work start in Python.
+- [GPU](https://dovy.cc/dovy-ai/gpu.md): Kernels for the GPU written in Dovy, compiled by the same compiler for CUDA and Metal first, then ROCm, Vulkan and WebGPU, with Dovy's own matrix-product, attention and normalization kernels fused with what surrounds them.
+- [API reference](https://dovy.cc/dovy-ai/api-reference.md): The packages of Dovy-AI that work today, with their main declarations.
+- [Status](https://dovy.cc/dovy-ai/status.md): Dovy-AI, step 5.4 of the roadmap, is about 35% done (checked on 2026-12-15).
+
+## Dovy-UI documentation
+
+- [Overview](https://dovy.cc/dovy-ui/overview.md): Dovy-UI is the ui package: one declarative toolkit that lays out and draws the same interface, pixel for pixel, on macOS, Windows, Linux, the web, iOS and Android, and adapts it to every screen, from a phone held upright to a desktop window on a wide monitor.
+- [Getting started](https://dovy.cc/dovy-ui/getting-started.md): How a first Dovy-UI application will be written, run and built for each platform.
+- [Components and state](https://dovy.cc/dovy-ui/components-and-state.md): A component is a function marked @View.
+- [Layout](https://dovy.cc/dovy-ui/layout.md): Responsiveness is part of layout, not a separate mechanism: every component lays itself out from the space its parent gives it, so the same component works on a phone, in a side panel of a desktop window, or in a split view.
+- [Styling and animation](https://dovy.cc/dovy-ui/styling-and-animation.md): Styles are values: a theme is a set of typed tokens, components read tokens and never raw values, and a change of theme restyles an application at once.
+- [Rendering](https://dovy.cc/dovy-ui/rendering.md): Dovy-UI owns the whole path from the component tree to the pixels, so layout, text and pixels are the same on every platform and tested once.
+- [Platforms](https://dovy.cc/dovy-ui/platforms.md): One interface, drawn the same everywhere, with what users expect from their system kept native on each.
+- [The web](https://dovy.cc/dovy-ui/the-web.md): On the web, a Dovy-UI application compiles to WebAssembly and draws into a canvas with the same renderer as every other platform.
+- [Testing and tools](https://dovy.cc/dovy-ui/testing-and-tools.md): A fast loop while building an interface, and tests that check the same pixels on every platform.
+- [API reference](https://dovy.cc/dovy-ui/api-reference.md): The ui package as it is specified in chapter 30 of the specification and used in the user interfaces guide.
+- [Status](https://dovy.cc/dovy-ui/status.md): Dovy-UI, step 5.5 of the roadmap, is planned: 0% is built (checked on 2026-12-15).
+
 ## Specification
 
 - [The specification's index](https://dovy.cc/SPEC.md): how to read it, its goals and its rules

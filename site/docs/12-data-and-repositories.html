@@ -8,7 +8,7 @@
 <link rel="canonical" href="https://dovy.cc/docs/12-data-and-repositories.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/docs/12-data-and-repositories.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
-<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, documentation, Data: repositories, SQL and Dovy-DB">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy documentation, Data: repositories, SQL and Dovy-DB">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Data: repositories, SQL and Dovy-DB · Dovy documentation">
@@ -52,6 +52,7 @@
     <div class="links">
       <a href="../docs/index.html" aria-current="page">Documentation</a>
       <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
       <a href="../index.html#benchmarks">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
@@ -60,8 +61,8 @@
   </nav>
 </header>
 <div class="docs-shell">
-<aside class="side" aria-label="documentation">
-<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a></nav>
+<aside class="side" aria-label="Dovy documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html">Products</a></nav>
 <details class="side-menu" open>
 <summary>Documentation</summary>
 <a class="side-home" href="index.html">Overview</a>
@@ -97,6 +98,14 @@
 <li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
 <li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
 <li><a href="03-building-by-module.html">Building by module</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
 </ul>
 </details>
 </aside>
@@ -698,7 +707,7 @@ user/43 = Bob</code></pre></div>
 <p>Every watch takes a commit token, so a reader that stops (a cache that restarts, a search indexer that crashed) goes on later from the last token it handled. As a <code>Seq</code>, the events combine with the stream stages (<code>map</code>, <code>filter</code>, <code>batch</code>, <code>debounce</code>, <code>throttle</code>), for example to update a search index in batches of 100 or at most once a second. A live SQL query reads one table with a conjunction of <code>=</code>, <code>&lt;=</code>, <code>&gt;=</code>, <code>between</code> and <code>in</code>; joins, aggregates and <code>order by ... limit</code> are not live yet.</p>
 <p>Uses: caches that invalidate themselves, dashboards and user interfaces that update as data changes, notifications, search indexes, and event pipelines that must not lose a change.</p>
 <h3 id="its-own-documentation">Its own documentation</h3>
-<p><a href="https://github.com/nassimus26/dovy/blob/main/db/docs/README.md">db/docs</a> covers getting started, data models, transactions and isolation, the <a href="https://github.com/nassimus26/dovy/blob/main/db/docs/reactive.md">reactive API</a>, the storage format and why it was chosen, replication, clusters, backups, security and operations.</p>
+<p><a href="../dovy-db/index.html">db/docs</a> covers getting started, data models, transactions and isolation, the <a href="../dovy-db/reactive.html">reactive API</a>, the storage format and why it was chosen, replication, clusters, backups, security and operations.</p>
 <h2 id="pitfalls">Pitfalls</h2>
 <ul>
 <li><strong>One query per row (N+1).</strong> Reading orders and then each order's customer in a loop is one query per order. Load relations with <code>@Load</code> or <code>load(x, path)</code>, which batch them.</li>

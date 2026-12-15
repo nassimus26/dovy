@@ -1,0 +1,37 @@
+# Status
+
+Dovy-DB is about 98% done (step 5.1 of the [roadmap](../../spec/roadmap.md), checked on 2026-12-15). Everything marked done below is on `main` with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.
+
+## Done
+
+| Area | What works | Page |
+|---|---|---|
+| Storage | Write-ahead log with group commit and checksums, MVCC over an LSM tree, compaction, block cache, direct I/O for the log, crash recovery tested at every byte offset | [Storage format](storage-format.md) |
+| Transactions | ACID transactions over every data model; serializable, repeatable read and read committed on one node; PostgreSQL's row, table and advisory locks with `nowait`, `skip locked` and lock timeouts; deadlock detection; savepoints | [Transactions](transactions.md) |
+| Distributed transactions | Serializable transactions across ranges and nodes, by two-phase commit over Raft-replicated ranges; intents of a lost coordinator resolved once | [Clusters](clusters.md) |
+| Data models | Row and column tables, documents, key-value, vectors (exact and HNSW), geospatial points and shapes, graphs, time series, mixed in one transaction and one SQL statement | [Data models](data-models.md) |
+| SQL and the wire protocol | A SQL subset with joins, aggregates, indexes, constraints and locking clauses; PostgreSQL's wire protocol with TLS and SCRAM-SHA-256 | [SQL reference](sql-reference.md) |
+| Replication | The full-copy case on 3 or 5 nodes, read replicas as Raft learners, online changes of the replication factor, the change feed | [Replication](replication.md) |
+| Clusters | Ranges with a Raft group each, automatic splits by size and load, rebalancing as nodes join or are lost, gateway nodes, distributed joins and aggregates | [Clusters](clusters.md) |
+| Backups | Hot, incremental and scheduled backups, point-in-time recovery, one object restored, backups in S3, cluster backups consistent at one point | [Backup and restore](backup-and-restore.md) |
+| Encryption at rest | Per database, per table or collection, per column or field; key rotation, blind indexes, crypto-erase | [Security](security.md) |
+| Reactive | Key, row, graph and vector watches; live SQL, live documents, live aggregates, live geo regions and time-series windows; `LISTEN`/`NOTIFY` and `SUBSCRIBE` over the wire protocol | [Reactive API](reactive.md) |
+| Fault tests | Crash and disk-fault tests on one node; partitions, leader loss and restarts on replicated databases and clusters; deterministic simulations replayable from a seed | [Replication](replication.md) |
+
+## Left
+
+| Item | Status |
+|---|---|
+| Live top-n queries and live queries over a cluster | Planned, the last part of the reactive API |
+| The remaining long simulated fault runs and the full published benchmark set | In progress |
+| A prebuilt server binary that chooses its data models with `--features` | Planned ([Building](building.md)) |
+| Metrics and traces export | Planned ([Operations](operations.md)) |
+| Reference pages for configuration keys, command-line tools and every error code | Planned; the [SQL reference](sql-reference.md) and [API reference](api-reference.md) are written |
+
+## Measured
+
+The first benchmarks are in the [storage guide](storage-format.md) and the [replication guide](replication.md): with 16 concurrent writers, durable commits run at 2.4 times SQLite's rate on the same machine, thanks to group commit. Point reads, bulk loads and scans are still slower than SQLite's today; the figures are published as they are.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the rest of Dovy-DB's documentation.
