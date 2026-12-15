@@ -86,6 +86,9 @@ fn grads_type(params: &[Ty]) -> String {
 struct Signature {
     params: Vec<Ty>,
     ret: Ty,
+    /// Marked `@Checkpoint`: a call to it keeps only its result, and the
+    /// backward pass runs it again for its pullback (27.8).
+    checkpoint: bool,
 }
 
 /// The `@Differentiable` functions of all files, and those a
@@ -101,10 +104,15 @@ fn signatures(files: &[dovy_syntax::Parse]) -> HashMap<String, Signature> {
             let Some(name) = name_of(&f) else { continue };
             let params: Option<Vec<Ty>> = params_of(&f).iter().map(|(_, t)| Ty::parse(t)).collect();
             let (Some(params), Some(ret)) = (params, Ty::parse(&ret_of(&f))) else { continue };
-            out.insert(name, Signature { params, ret });
+            out.insert(name, Signature { params, ret, checkpoint: checkpointed(&f) });
         }
     }
     out
+}
+
+/// Marked `@Checkpoint`.
+fn checkpointed(f: &SyntaxNode) -> bool {
+    f.children().filter(|a| a.kind() == SyntaxKind::ANNOTATION).any(|a| a.text().to_string().trim() == "@Checkpoint")
 }
 
 pub(crate) fn differentiable(f: &SyntaxNode) -> bool {
@@ -1357,7 +1365,13 @@ impl Writer<'_> {
             self.next += 1;
             let (t, pb) = (format!("__t{}", self.next), format!("__pb{}", self.next));
             let list = ops.iter().map(|o| o.text().to_string()).collect::<Vec<_>>().join(", ");
-            if self.frame.is_some() && self.depth == 0 {
+            // `@Checkpoint`: the forward pass keeps the call's result only,
+            // and the backward pass runs it again for its pullback, so what
+            // it computed inside is not held between the two (27.8).
+            let recompute = sig.checkpoint && self.frame.is_none() && self.depth == 0;
+            if recompute {
+                self.forward.push(format!("let {t} = {path}({list})"));
+            } else if self.frame.is_some() && self.depth == 0 {
                 let grads = grads_type(&sig.params);
                 let ret = sig.ret.text();
                 self.forward.push(format!("let ({t}, {pb}) = {path}__vjp({list})"));
@@ -1389,6 +1403,9 @@ impl Writer<'_> {
                 self.add(o, part);
             }
             self.backward.push(format!("let {g} = {pb}({})", Self::adj(&t)));
+            if recompute {
+                self.backward.push(format!("let (_, {pb}) = {path}__vjp({list})"));
+            }
             return Ok(Operand::var(t, sig.ret.tensor));
         }
         if let Some(&tensor) = self.returns.get(&path).filter(|_| ops.iter().all(|o| !o.var)) {
