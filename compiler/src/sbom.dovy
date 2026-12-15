@@ -1,0 +1,300 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The bill of materials of a build and `dovyc sbom` (chapter 18.12), as
+// `dovy` writes them (crates/dovy_cli/src/sbom.rs and cbom.rs): the
+// entries and the documents are made by driver/bill.dovy, and what the
+// program reaches, its packages and its cryptography, is found here in
+// its MIR.
+//
+// The cryptography: the `crypto` package names each algorithm by a string
+// it passes to the runtime, and each `tls` handshake does the same. An
+// algorithm is listed when its name is a string of code the program
+// reaches in those packages: the program can use it. Choosing by an
+// enum's value reaches every name of the enum, so the list is what the
+// program can use, which may be more than what it does use, never less.
+
+import driver.{besideProgram, billSection, collectBill, cyclonedx, embeddedBill, hexDigest, showBill, spdx, writeProvenance, writeRecord, Bill, BillOptions, BuildUnit, JsonFields}
+import fs
+import json.JsonValue
+import mir.{reach, textOf, Const, Operand, Program, Rvalue, Stmt}
+
+// An algorithm as the bill lists it: the name `crypto` gives the runtime,
+// the name in the bill, CycloneDX's primitive, the OID, the bits of
+// classical security, NIST's quantum security category (0 when a quantum
+// computer breaks it) and what it is used for.
+value Algorithm(key: String, name: String, primitive: String, oid: String, classical: Int, quantum: Int, functions: List<String>)
+
+fun algorithms(): List<Algorithm> = [
+    Algorithm("sha256", "SHA-256", "hash", "2.16.840.1.101.3.4.2.1", 128, 2, ["digest"]),
+    Algorithm("sha384", "SHA-384", "hash", "2.16.840.1.101.3.4.2.2", 192, 4, ["digest"]),
+    Algorithm("sha512", "SHA-512", "hash", "2.16.840.1.101.3.4.2.3", 256, 5, ["digest"]),
+    Algorithm("sha3-256", "SHA3-256", "hash", "2.16.840.1.101.3.4.2.8", 128, 2, ["digest"]),
+    Algorithm("sha3-512", "SHA3-512", "hash", "2.16.840.1.101.3.4.2.10", 256, 5, ["digest"]),
+    Algorithm("sha1", "SHA-1", "hash", "1.3.14.3.2.26", 63, 0, ["digest"]),
+    Algorithm("md5", "MD5", "hash", "1.2.840.113549.2.5", 18, 0, ["digest"]),
+    Algorithm("aes-128-gcm", "AES-128-GCM", "ae", "2.16.840.1.101.3.4.1.6", 128, 1, ["encrypt", "decrypt"]),
+    Algorithm("aes-256-gcm", "AES-256-GCM", "ae", "2.16.840.1.101.3.4.1.46", 256, 5, ["encrypt", "decrypt"]),
+    Algorithm("chacha20-poly1305", "ChaCha20-Poly1305", "ae", "1.2.840.113549.1.9.16.3.18", 256, 5, ["encrypt", "decrypt"]),
+    Algorithm("aes-128-cbc", "AES-128-CBC", "block-cipher", "2.16.840.1.101.3.4.1.2", 128, 1, ["encrypt", "decrypt"]),
+    Algorithm("aes-192-cbc", "AES-192-CBC", "block-cipher", "2.16.840.1.101.3.4.1.22", 192, 3, ["encrypt", "decrypt"]),
+    Algorithm("aes-256-cbc", "AES-256-CBC", "block-cipher", "2.16.840.1.101.3.4.1.42", 256, 5, ["encrypt", "decrypt"]),
+    // QUIC's header protection: one block of AES, or the ChaCha20 stream.
+    Algorithm("aes-128", "AES-128-ECB", "block-cipher", "2.16.840.1.101.3.4.1.1", 128, 1, ["encrypt"]),
+    Algorithm("aes-256", "AES-256-ECB", "block-cipher", "2.16.840.1.101.3.4.1.41", 256, 5, ["encrypt"]),
+    Algorithm("chacha20", "ChaCha20", "stream-cipher", "", 256, 5, ["encrypt"]),
+    Algorithm("des-ede3-cbc", "3DES-CBC", "block-cipher", "1.2.840.113549.3.7", 112, 0, ["encrypt", "decrypt"]),
+    Algorithm("x25519", "X25519", "key-agree", "1.3.101.110", 128, 0, ["keygen", "keyderive"]),
+    Algorithm("p-256", "ECDH-P-256", "key-agree", "1.2.840.10045.3.1.7", 128, 0, ["keygen", "keyderive"]),
+    Algorithm("ml-kem-768", "ML-KEM-768", "kem", "2.16.840.1.101.3.4.4.2", 192, 3, ["keygen", "encapsulate", "decapsulate"]),
+    Algorithm("ml-kem-1024", "ML-KEM-1024", "kem", "2.16.840.1.101.3.4.4.3", 256, 5, ["keygen", "encapsulate", "decapsulate"]),
+    Algorithm("ed25519", "Ed25519", "signature", "1.3.101.112", 128, 0, ["sign", "verify"]),
+    Algorithm("ml-dsa-65", "ML-DSA-65", "signature", "2.16.840.1.101.3.4.3.18", 192, 3, ["keygen", "sign", "verify"]),
+    Algorithm("ecdsa-sha256", "ECDSA-SHA-256", "signature", "1.2.840.10045.4.3.2", 128, 0, ["sign", "verify"]),
+    Algorithm("ecdsa-sha384", "ECDSA-SHA-384", "signature", "1.2.840.10045.4.3.3", 192, 0, ["sign", "verify"]),
+    Algorithm("ecdsa-sha512", "ECDSA-SHA-512", "signature", "1.2.840.10045.4.3.4", 256, 0, ["sign", "verify"]),
+    Algorithm("rsa-pss-sha256", "RSASSA-PSS-SHA-256", "signature", "1.2.840.113549.1.1.10", 112, 0, ["sign", "verify"]),
+    Algorithm("rsa-pss-sha384", "RSASSA-PSS-SHA-384", "signature", "1.2.840.113549.1.1.10", 112, 0, ["sign", "verify"]),
+    Algorithm("rsa-pss-sha512", "RSASSA-PSS-SHA-512", "signature", "1.2.840.113549.1.1.10", 112, 0, ["sign", "verify"]),
+    Algorithm("rsa-pkcs1-sha256", "RSASSA-PKCS1-v1_5-SHA-256", "signature", "1.2.840.113549.1.1.11", 112, 0, ["sign", "verify"]),
+    Algorithm("rsa-pkcs1-sha384", "RSASSA-PKCS1-v1_5-SHA-384", "signature", "1.2.840.113549.1.1.12", 112, 0, ["sign", "verify"]),
+    Algorithm("rsa-pkcs1-sha512", "RSASSA-PKCS1-v1_5-SHA-512", "signature", "1.2.840.113549.1.1.13", 112, 0, ["sign", "verify"]),
+    Algorithm("rsa-oaep-sha1", "RSAES-OAEP-SHA-1", "pke", "1.2.840.113549.1.1.7", 112, 0, ["encrypt", "decrypt"]),
+    Algorithm("rsa-oaep-sha256", "RSAES-OAEP-SHA-256", "pke", "1.2.840.113549.1.1.7", 112, 0, ["encrypt", "decrypt"]),
+]
+
+// What the program reaches of `crypto` and `tls`: the strings of their
+// code and the names of their functions.
+class ReachedCrypto {
+    internal var strings: Set<String> = Set()
+    internal var functions: Set<String> = Set()
+    internal var tls = false
+}
+
+// The text of the data `hex` after the 16 bytes of a string's header, or
+// null when it is shorter or not UTF-8.
+fun stringOfData(hex: String): String? {
+    if hex.byteCount <= 1 + 32 {
+        return null
+    }
+    var bytes: List<u8> = []
+    var i = 33
+    while i + 1 < hex.byteCount {
+        bytes.add(u8(hex.__slice(i, i + 2).toInt(16) ?? 0))
+        i += 2
+    }
+    return bytes.decodeUtf8()
+}
+
+fun noteOperand(program: Program, o: Operand, out: ReachedCrypto) {
+    match o {
+        Operand.Const(c) -> match c {
+            Const.DataAt(d, _) -> {
+                if d >= 0 and d < program.data.count {
+                    let text = stringOfData(program.data[d])
+                    if text != null {
+                        out.strings.add(text)
+                    }
+                }
+            }
+            else               -> {}
+        }
+        else             -> {}
+    }
+}
+
+fun reachedCrypto(program: Program, functions: List<Int>, packages: List<String>): ReachedCrypto {
+    let out = ReachedCrypto()
+    for f in functions {
+        let func = program.functions[f]
+        if func.loc.file < 0 or func.loc.file >= packages.count {
+            continue
+        }
+        let package = packages[func.loc.file]
+        let crypto = package == "std.crypto" or package.startsWith("std.crypto.")
+        let tls = package == "std.net.tls" or package.startsWith("std.net.tls.")
+        if not crypto and not tls {
+            continue
+        }
+        if tls {
+            out.tls = true
+        }
+        let name = textOf(func.name)
+        var dot = -1
+        var at = name.__find(".", 0)
+        while at >= 0 {
+            dot = at
+            at = name.__find(".", at + 1)
+        }
+        out.functions.add(name.__slice(dot + 1, name.byteCount))
+        for block in func.blocks {
+            for s in block.stmts {
+                match s.kind {
+                    Stmt.Assign(_, r)     -> match r {
+                        Rvalue.Use(o)             -> noteOperand(program, o, out)
+                        Rvalue.Bin(_, _, a, b, _) -> {
+                            noteOperand(program, a, out)
+                            noteOperand(program, b, out)
+                        }
+                        else                      -> {}
+                    }
+                    Stmt.Call(_, _, args) -> {
+                        for o in args {
+                            noteOperand(program, o, out)
+                        }
+                    }
+                    else                  -> {}
+                }
+            }
+        }
+    }
+    return out
+}
+
+fun texts(items: List<String>): JsonValue {
+    var out: List<JsonValue> = []
+    for s in items {
+        out.add(JsonValue.Str(s))
+    }
+    return JsonValue.Array(out)
+}
+
+fun cryptoComponent(name: String, primitive: String, oid: String, classical: Int, quantum: Int, functions: List<String>): JsonValue {
+    let algorithm = JsonFields().text("primitive", primitive).text("executionEnvironment", "software-plain-ram").text("implementationPlatform", "generic")
+    algorithm.put("cryptoFunctions", texts(functions)).put("classicalSecurityLevel", JsonValue.Integer(classical)).put("nistQuantumSecurityLevel", JsonValue.Integer(quantum))
+    let props = JsonFields().text("assetType", "algorithm").put("algorithmProperties", algorithm.build())
+    if oid != "" {
+        props.text("oid", oid)
+    }
+    return JsonFields().text("type", "cryptographic-asset").text("bom-ref", "crypto-$name").text("name", name).put("cryptoProperties", props.build()).build()
+}
+
+// What is built on a hash: the functions of `crypto` that use it, its
+// name before the hash's, its primitive and what it is used for.
+value BuiltOnHash(uses: List<String>, label: String, primitive: String, functions: List<String>)
+
+// The cryptographic assets of the program, as CycloneDX components.
+fun cryptoAssets(program: Program, functions: List<Int>, packages: List<String>): List<JsonValue> {
+    let r = reachedCrypto(program, functions, packages)
+    var out: List<JsonValue> = []
+    let built = [
+        BuiltOnHash(["hmac", "hmacSha1"], "HMAC", "mac", ["tag"]),
+        BuiltOnHash(["hkdfExtract", "hkdfExpand"], "HKDF", "kdf", ["keyderive"]),
+        BuiltOnHash(["pbkdf2"], "PBKDF2-HMAC", "kdf", ["keyderive"]),
+    ]
+    for alg in algorithms() {
+        if not r.strings.contains(alg.key) {
+            continue
+        }
+        out.add(cryptoComponent(alg.name, alg.primitive, alg.oid, alg.classical, alg.quantum, alg.functions))
+        // A hash is also the base of the MACs and key derivations reached.
+        if alg.primitive == "hash" {
+            for b in built {
+                var used = false
+                for name in b.uses {
+                    if r.functions.contains(name) {
+                        used = true
+                    }
+                }
+                if used {
+                    out.add(cryptoComponent("${b.label}-${alg.name}", b.primitive, "", alg.classical, alg.quantum, b.functions))
+                }
+            }
+        }
+    }
+    if r.tls {
+        let protocol = JsonFields().text("assetType", "protocol").put("protocolProperties", JsonFields().text("type", "tls").text("version", "1.3").build()).text("oid", "")
+        out.add(JsonFields().text("type", "cryptographic-asset").text("bom-ref", "crypto-TLS-1.3").text("name", "TLS 1.3").put("cryptoProperties", protocol.build()).build())
+    }
+    return out
+}
+
+// The bill of `exe`, the program `program` of `unit` as linked.
+fun billOf(unit: BuildUnit, program: Program, exe: String, opts: BillOptions): Result<Bill, String> {
+    var functions: List<Int> = []
+    for f in reach(program).parent.keys {
+        functions.add(f)
+    }
+    // The packages with a function the program reaches.
+    var used: List<Bool> = []
+    for _ in unit.scopes {
+        used.add(false)
+    }
+    for f in functions {
+        let file = program.functions[f].loc.file
+        if file >= 0 and file < unit.fileScope.count {
+            let scope = unit.fileScope[file]
+            if scope >= 0 and scope < used.count {
+                used[scope] = true
+            }
+        }
+    }
+    let bill = collectBill(unit, used, exe, opts)?
+    var packages: List<String> = []
+    for f in unit.files {
+        packages.add(f.package)
+    }
+    bill.crypto = cryptoAssets(program, functions, packages)
+    return Ok(bill)
+}
+
+// `--sbom FORMAT`: whether `format` is one of the three.
+internal fun billFormat(format: String): Result<String, String> {
+    if format == "cyclonedx" or format == "spdx" or format == "none" {
+        return Ok(format)
+    }
+    return Err("--sbom $format: write `cyclonedx`, `spdx` or `none`")
+}
+
+// Write `<exe>.sbom.json` in `format` (`cyclonedx`, `spdx` or `none`),
+// and `<exe>.provenance.json` when `command`, the words of the build's
+// command, is given.
+internal fun recordBuild(unit: BuildUnit, program: Program, exe: String, format: String, opts: BillOptions, command: List<String>?): Result<Unit, String> {
+    if format != "none" {
+        let bill = billOf(unit, program, exe, opts)?
+        writeRecord(besideProgram(exe, "sbom.json"), if format == "spdx" then spdx(bill) else cyclonedx(bill))?
+    }
+    if command != null {
+        writeProvenance(unit, exe, opts, command)?
+    }
+    return Ok(Unit)
+}
+
+// `[build] embed-sbom`: an object file holding the bill of `exe`, the
+// program as linked, to link it again with. Its files are named `base`
+// and an ending.
+internal fun billObject(unit: BuildUnit, program: Program, exe: String, opts: BillOptions, base: String): Result<String, String> {
+    let bill = billOf(unit, program, exe, opts)?
+    return billSection(embeddedBill(bill), base, unit.target)
+}
+
+// Whether the records a build writes beside `exe` are there and name the
+// program as it is: its hash is in each.
+internal fun recordsCurrent(exe: String, format: String, provenance: Bool): Bool {
+    if format == "none" and not provenance {
+        return true
+    }
+    let hash = hexDigest(fs.readBytes(exe).ok() ?? return false)
+    if format != "none" and not (fs.readText(besideProgram(exe, "sbom.json")).ok() ?? "").contains(hash) {
+        return false
+    }
+    return not provenance or (fs.readText(besideProgram(exe, "provenance.json")).ok() ?? "").contains(hash)
+}
+
+// `dovyc sbom BINARY`: the bill of materials of a built program.
+internal fun sbomCommand(args: List<String>): Int {
+    if args.count != 2 or args[1].startsWith("-") {
+        printError("usage: dovyc sbom BINARY")
+        return 2
+    }
+    match showBill(args[1]) {
+        Ok(text) -> {
+            let _ = fs.stdout().write(text)
+            return 0
+        }
+        Err(e)   -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+}

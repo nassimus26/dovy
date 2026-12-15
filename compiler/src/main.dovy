@@ -246,6 +246,9 @@ fun main(given: List<String>): Int {
     if args.count >= 1 and (args[0] == "sign" or args[0] == "verify") {
         return signCommand(args)
     }
+    if args.count >= 1 and args[0] == "sbom" {
+        return sbomCommand(args)
+    }
     if args.count >= 1 and args[0] == "new" {
         return newCommand(args)
     }
@@ -582,7 +585,7 @@ fun main(given: List<String>): Int {
         show(out.build())
         return 0
     }
-    print("usage: dovyc build PATH -o OUT [--release] [--target T] [--offline] [--std DIR] [--prelude DIR] [--runtime DIR]")
+    print("usage: dovyc build [PATH] [-o OUT] [--release] [--target T] [--offline] [--sbom [FORMAT]] [--provenance] [--std DIR] [--prelude DIR] [--runtime DIR]")
     print("       dovyc run [PATH] [-o OUT] [--release] [-- ARGS]")
     print("       dovyc new NAME")
     print("       dovyc tree [--json] [--offline]")
@@ -597,6 +600,7 @@ fun main(given: List<String>): Int {
     print("       dovyc publish [--registry NAME] [--index CLONE]")
     print("       dovyc sign OUTPUT (--key FILE | --key-command COMMAND) | --new-key FILE")
     print("       dovyc verify OUTPUT --key FILE")
+    print("       dovyc sbom BINARY")
     print("       dovyc update [NAME...] [--offline]")
     print("       dovyc fetch [--target T]... [--offline]")
     print("       dovyc fmt [--check] [PATH...]")

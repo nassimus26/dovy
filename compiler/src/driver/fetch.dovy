@@ -30,7 +30,7 @@ fun hexOfBytes(b: Bytes): String {
 }
 
 // The SHA-256 of `bytes`, in lowercase hexadecimal (`hex_digest`).
-internal fun hexDigest(bytes: Bytes): String = hexOfBytes(crypto.sha256(bytes))
+pub fun hexDigest(bytes: Bytes): String = hexOfBytes(crypto.sha256(bytes))
 
 // A package's file: its path relative to the package, with `/`.
 internal value PkgFile(path: String, bytes: Bytes)

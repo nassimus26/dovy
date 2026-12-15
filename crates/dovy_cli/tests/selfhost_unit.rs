@@ -1696,6 +1696,208 @@ fn dovyc_signs_and_verifies_as_dovy_does() {
     both(&["verify", "app", "--key", "key-dovy.pub"]);
 }
 
+/// The bill of materials, the provenance and the bill inside a program
+/// (chapter 18.12) are the same documents from both compilers, but for
+/// the hash of the program each built.
+#[test]
+fn dovyc_writes_the_bill_of_materials_as_dovy_does() {
+    if cfg!(windows) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    let rust = PathBuf::from(env!("CARGO_BIN_EXE_dovy"));
+    // The runtime library with `crypto`, which the program uses.
+    let hello = base.join("runtime");
+    write(
+        &hello,
+        "hello.dovy",
+        "import crypto\n\nfun main() {\n    print(crypto.sha256(Bytes.of([u8(1)])).count)\n}\n",
+    );
+    let built = Command::new(&rust).args(["build", "hello.dovy"]).current_dir(&hello).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    write(&base, "util/dovy.toml", "[package]\nname = \"util\"\nversion = \"0.3.1\"\nlicense = \"MIT\"\n");
+    write(&base, "util/src/lib.dovy", "pub fun twice(x: Int): Int = x * 2\n");
+    write(&base, "unused/dovy.toml", "[package]\nname = \"unused\"\nversion = \"1.0.0\"\n");
+    write(&base, "unused/src/lib.dovy", "pub fun nothing(): Int = 0\n");
+    let app = base.join("app");
+    let manifest = "[package]\nname = \"app\"\nversion = \"2.0.0\"\nlicense = \"Apache-2.0\"\n\n[dependencies]\nutil = { path = \"../util\" }\nunused = { path = \"../unused\" }\n";
+    write(&app, "dovy.toml", manifest);
+    write(
+        &app,
+        "src/main.dovy",
+        "import util.twice\nimport crypto\n\nfun main() {\n    print(twice(21))\n    print(crypto.hmac(\"k\".bytes(), \"a\".bytes()).hex())\n}\n",
+    );
+    // `who` runs its compiler in the project; the outputs of the two go
+    // side by side, in `out-rust` and `out-dovy`.
+    let run = |who: &str, args: &[&str]| -> (Option<i32>, String, String) {
+        let mut cmd = if who == "rust" {
+            Command::new(&rust)
+        } else {
+            let mut c = Command::new(&exe);
+            c.env("DOVY_STD", root().join("std"))
+                .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+                .env("DOVY_RUNTIME_DIR", hello.join(".dovy-build"));
+            c
+        };
+        let out = cmd
+            .args(args)
+            .current_dir(&app)
+            .env("PWD", &app)
+            .env("NO_COLOR", "1")
+            .env("SOURCE_DATE_EPOCH", "1765324800")
+            .output()
+            .expect("runs");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        )
+    };
+    let build = |who: &str, name: &str, more: &[&str]| {
+        let output = format!("out-{who}/{name}");
+        let mut args = vec!["build", "-o", &output];
+        args.extend_from_slice(more);
+        let (code, _, err) = run(who, &args);
+        assert_eq!(code, Some(0), "{who} {args:?}: {err}");
+    };
+    // A record without what names one compiler's program: its hash, the
+    // numbers made from it, and the folder it went to.
+    let record = |who: &str, file: &str| -> serde_json::Value {
+        let path = app.join(format!("out-{who}/{file}"));
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert!(text.ends_with("}\n"), "{file} of {who}");
+        let mut v: serde_json::Value = serde_json::from_str(&text.replace(&format!("out-{who}/"), "out/")).unwrap();
+        if let Some(root) = v.pointer_mut("/metadata/component").and_then(|c| c.as_object_mut()) {
+            assert_eq!(root["hashes"][0]["content"].as_str().map(str::len), Some(64), "{file} of {who}");
+            root.remove("hashes");
+        }
+        if let Some(root) = v.pointer_mut("/packages/0").and_then(|c| c.as_object_mut()) {
+            assert!(root.remove("checksums").is_some(), "{file} of {who}");
+        }
+        if let Some(subject) = v.pointer_mut("/subject/0").and_then(|c| c.as_object_mut()) {
+            assert!(subject.remove("digest").is_some(), "{file} of {who}");
+        }
+        let doc = v.as_object_mut().unwrap();
+        doc.remove("serialNumber");
+        doc.remove("documentNamespace");
+        v
+    };
+    let same = |file: &str| -> serde_json::Value {
+        let (a, b) = (record("rust", file), record("dovy", file));
+        assert_eq!(a, b, "{file}: `dovy` (left) and `dovyc` (right) differ");
+        b
+    };
+    // CycloneDX and the provenance of a dev build.
+    for who in ["rust", "dovy"] {
+        build(who, "app", &["--sbom", "--provenance"]);
+    }
+    let bom = same("app.sbom.json");
+    let names: Vec<&str> = bom["components"].as_array().unwrap().iter().filter_map(|c| c["name"].as_str()).collect();
+    for wanted in ["util", "dovy-std", "dovy-runtime", "SHA-256", "HMAC-SHA-256"] {
+        assert!(names.contains(&wanted), "{wanted} in {names:?}");
+    }
+    assert!(!names.contains(&"unused"), "{names:?}");
+    assert_eq!(bom["metadata"]["timestamp"], "2025-12-10T00:00:00Z");
+    let provenance = same("app.provenance.json");
+    let sources = provenance["predicate"]["buildDefinition"]["resolvedDependencies"].as_array().unwrap();
+    assert!(sources.iter().any(|d| d["uri"] == "src/main.dovy") && sources.iter().any(|d| d["uri"] == "dovy.toml"));
+    // The hash each wrote is its program's.
+    for who in ["rust", "dovy"] {
+        let program = std::fs::read(app.join(format!("out-{who}/app"))).unwrap();
+        let hash = dovy_pkg::hex_digest(&program);
+        for file in ["app.sbom.json", "app.provenance.json"] {
+            let text = std::fs::read_to_string(app.join(format!("out-{who}/{file}"))).unwrap();
+            assert!(text.contains(&hash), "{file} of {who} names another program");
+        }
+    }
+    // The same build again leaves `dovyc`'s records as they are, and a
+    // record taken away is written again.
+    let first = std::fs::read_to_string(app.join("out-dovy/app.sbom.json")).unwrap();
+    build("dovy", "app", &["--sbom", "--provenance"]);
+    assert_eq!(std::fs::read_to_string(app.join("out-dovy/app.sbom.json")).unwrap(), first);
+    std::fs::remove_file(app.join("out-dovy/app.sbom.json")).unwrap();
+    build("dovy", "app", &["--sbom", "--provenance"]);
+    assert_eq!(std::fs::read_to_string(app.join("out-dovy/app.sbom.json")).unwrap(), first);
+    // SPDX, and a dev build that is not asked writes none.
+    for who in ["rust", "dovy"] {
+        build(who, "spdx", &["--sbom", "spdx"]);
+        build(who, "plain", &[]);
+        assert!(!app.join(format!("out-{who}/plain.sbom.json")).exists(), "{who}");
+        assert!(!app.join(format!("out-{who}/spdx.provenance.json")).exists(), "{who}");
+    }
+    assert_eq!(same("spdx.sbom.json")["spdxVersion"], "SPDX-2.3");
+    // A release build writes CycloneDX unasked, and none when told so.
+    for who in ["rust", "dovy"] {
+        build(who, "released", &["--release"]);
+        build(who, "bare", &["--release", "--sbom", "none"]);
+        assert!(!app.join(format!("out-{who}/bare.sbom.json")).exists(), "{who}");
+    }
+    let released = same("released.sbom.json");
+    let mode = released["metadata"]["properties"].as_array().unwrap().iter().find(|p| p["name"] == "dovy:mode");
+    assert_eq!(mode.map(|p| p["value"].clone()), Some(serde_json::json!("release")));
+    // `sbom` prints the file beside a program, and says the same when
+    // there is none.
+    for who in ["rust", "dovy"] {
+        let shown = run(who, &["sbom", &format!("out-{who}/app")]);
+        assert_eq!(shown.0, Some(0), "{shown:?}");
+        assert_eq!(shown.1, std::fs::read_to_string(app.join(format!("out-{who}/app.sbom.json"))).unwrap());
+    }
+    let none = run("rust", &["sbom", "out-rust/plain"]);
+    assert_eq!(none.0, Some(1));
+    assert_eq!(run("dovy", &["sbom", "out-rust/plain"]), none);
+    let wrong = run("dovy", &["build", "--sbom", "xml"]);
+    assert_eq!((wrong.0, wrong.2.as_str()), (Some(2), "error: --sbom xml: write `cyclonedx`, `spdx` or `none`\n"));
+    // `[build] embed-sbom`: the bill inside the program, which each reads
+    // in the other's program, and the program still runs.
+    if cfg!(target_os = "linux") || cfg!(target_os = "macos") {
+        write(&app, "dovy.toml", &format!("{manifest}\n[build]\nembed-sbom = true\n"));
+        let mut shown = Vec::new();
+        for who in ["rust", "dovy"] {
+            build(who, "held", &[]);
+            assert!(!app.join(format!("out-{who}/held.sbom.json")).exists(), "{who}");
+            let ran = Command::new(app.join(format!("out-{who}/held"))).output().expect("runs");
+            assert!(String::from_utf8_lossy(&ran.stdout).starts_with("42\n"), "{who}: {ran:?}");
+            for reader in ["rust", "dovy"] {
+                let out = run(reader, &["sbom", &format!("out-{who}/held")]);
+                assert_eq!(out.0, Some(0), "{reader} reads {who}: {}", out.2);
+                shown.push(out.1);
+            }
+        }
+        assert!(shown[0].contains("\"bomFormat\": \"CycloneDX\"") && !shown[0].contains("\"hashes\""), "{}", shown[0]);
+        assert!(shown.iter().all(|s| *s == shown[0]), "the four readings differ");
+    }
+}
+
+/// The table of the runtime's components `dovyc` reads the symbols of a
+/// program with is the one written from the runtime's sources.
+#[test]
+fn the_runtime_components_of_dovyc_are_current() {
+    let src = root().join("crates/dovy_runtime/src");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&src).unwrap().flatten().map(|e| e.path()).collect();
+    files.sort();
+    let mut wanted = Vec::new();
+    for file in files {
+        let Some(stem) = file.file_stem().and_then(|s| s.to_str()) else { continue };
+        let component = if stem == "lib" { "core" } else { stem };
+        for line in std::fs::read_to_string(&file).unwrap_or_default().lines() {
+            let Some(at) = line.find("fn dovy_rt_") else { continue };
+            if !line.contains("extern \"C\"") {
+                continue;
+            }
+            let name: String = line[at + 3..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            wanted.push(format!("    \"{name} {component}\","));
+        }
+    }
+    let table = std::fs::read_to_string(root().join("compiler/src/driver/rtparts.dovy")).unwrap();
+    let listed: Vec<&str> = table.lines().filter(|l| l.starts_with("    \"")).collect();
+    assert_eq!(
+        listed, wanted,
+        "compiler/src/driver/rtparts.dovy is out of date: run `python3 compiler/tools/components.py`"
+    );
+}
+
 /// The files under `dir` with their texts, sorted.
 fn tree_of(dir: &Path) -> Vec<(String, String)> {
     fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, String)>) {

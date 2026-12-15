@@ -34,7 +34,7 @@
 // (driver/msvc.dovy).
 
 import codegen.{buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
-import driver.{msvcLinker, loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, updateProject, fetchProject, targetTriple, targetName, toolchainFor, BuildUnit, Fetching, Toolchain}
+import driver.{BillOptions, msvcLinker, loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, updateProject, fetchProject, targetTriple, targetName, toolchainFor, BuildUnit, Fetching, Toolchain}
 import fs
 import lower.{checkUnitProgram, Checked}
 import configfiles.{checkProject, projectFiles, Severity}
@@ -63,6 +63,16 @@ internal class BuildRequest(pub path: String) {
     pub var explain = false
     // `--pgo record` or `--pgo PATH` (release builds, chapter 27.3).
     pub var pgo: String = ""
+    // `--sbom FORMAT` (chapter 18.12): `cyclonedx`, `spdx` or `none`;
+    // empty when not given, and release builds then write CycloneDX.
+    pub var sbom: String = ""
+    // `--provenance`: `<output>.provenance.json`.
+    pub var provenance = false
+    // The words of the command, as the provenance records them.
+    pub var command: List<String> = []
+    // Whether the build writes its records: `dovyc build` does, a build
+    // made to run or to test does not.
+    pub var record = false
     pub var std: String = ""
     pub var prelude: String = ""
     pub var runtime: String = ""
@@ -76,6 +86,8 @@ internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
     var offline = false
     var explain = false
     var pgo = ""
+    var sbom = ""
+    var provenance = false
     var target = ""
     var std = os.env("DOVY_STD") ?? ""
     var prelude = os.env("DOVY_PRELUDE") ?? ""
@@ -90,6 +102,18 @@ internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
             offline = true
         } else if a == "--explain" {
             explain = true
+        } else if a == "--provenance" {
+            provenance = true
+        } else if a.startsWith("--sbom=") {
+            sbom = billFormat(a.drop(7))?
+        } else if a == "--sbom" {
+            // The format may follow; alone, it is CycloneDX.
+            if i + 1 < args.count and not value.startsWith("-") {
+                sbom = billFormat(value)?
+                i += 1
+            } else {
+                sbom = "cyclonedx"
+            }
         } else if a == "-o" or a == "--std" or a == "--prelude" or a == "--runtime" or a == "--target" or a == "--pgo" {
             if i + 1 >= args.count {
                 return Err("`$a` needs a value")
@@ -117,10 +141,8 @@ internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
         }
         i += 1
     }
-    let p = path
-    if p == null {
-        return Err("usage: dovyc build PATH -o OUT [--release] [--offline] [--target NAME] [--explain] [--pgo record|PATH] [--std DIR] [--prelude DIR] [--runtime DIR]")
-    }
+    // Without a path, the project of the working directory, as `dovy build`.
+    let p = path ?? "."
     // The repository around the executable: compiler/... beside std/ and crates/.
     let home = repositoryHome()
     var r = BuildRequest(p)
@@ -131,6 +153,9 @@ internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
     r.target = target
     r.explain = explain
     r.pgo = pgo
+    r.sbom = sbom
+    r.provenance = provenance
+    r.command = args
     r.std = if std != "" then std else fs.join(home, "std")
     r.prelude = if prelude != "" then prelude else fs.join(home, "crates/dovy_hir/src")
     r.runtime = runtime
@@ -254,6 +279,7 @@ internal fun buildCommand(args: List<String>): Int {
             return 2
         }
     }
+    request.record = true
     match buildProgram(request) {
         Ok(_)  -> return 0
         Err(e) -> {
@@ -311,7 +337,9 @@ internal fun buildProgram(request: BuildRequest, runDir: String = ""): Result<St
     }
     let unit = loadUnit(request.path, request.std, false, how)?
     times.mark("load")
-    if placed and unit.root != "" {
+    // A project's executable goes into its `target` directory, as
+    // `dovy build` puts it.
+    if not request.outputGiven and unit.root != "" {
         request.output = fs.join(releaseDir(unit.outDir, request.release), if WINDOWS then "${unit.name}.exe" else unit.name)
     }
     buildUnit(request, unit, null, times)?
@@ -391,6 +419,15 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
             printError("pgo: each run writes its profile into $recording; then build with `--release --pgo $recording`")
         }
     }
+    // The records of the build (chapter 18.12): a program's bill of
+    // materials, written by release builds unless `--sbom` says otherwise,
+    // its provenance, and the bill inside it (`[build] embed-sbom`).
+    let program_ = tests == null and not unit.library and extension == ""
+    let billed = if not request.record or not program_ then "none" else if request.sbom != "" then request.sbom else if request.release then "cyclonedx" else "none"
+    let provenance = request.record and program_ and request.provenance
+    let embed = program_ and unit.embedSbom and recording == null
+    let billOptions = BillOptions(request.release, triple)
+    billOptions.pgo = request.pgo
     // The build cache: a build whose inputs are those of the last build
     // of the same output links that build's objects again, and nothing
     // else is done.
@@ -414,8 +451,18 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
             settings.insert(0, fingerprint)
             fingerprint = cacheKey(settings)
         }
+        // The records name what the bill lists of each package, the lock
+        // file, the command and the date given.
+        if billed != "none" or provenance {
+            var recorded = [fingerprint, billed, "$provenance", request.command.join("\n"), os.env("SOURCE_DATE_EPOCH") ?? "-", fs.readText(fs.join(unit.root, "dovy.lock")).ok() ?? "-"]
+            for scope in unit.scopes {
+                recorded.add("${scope.declared} ${scope.version} ${scope.source} ${scope.commit} ${scope.checksum} ${scope.license}")
+            }
+            fingerprint = cacheKey(recorded)
+        }
         stampPath = cache.path(cacheKey(["output", absolutePath(request.output), "${request.release}"]) + ".stamp")
-        let again = linkedAgain(cache, stampPath, fingerprint, runtime, request.output, triple, libs)
+        // A program that holds its bill is linked twice, by the build.
+        let again = not embed and linkedAgain(cache, stampPath, fingerprint, runtime, request.output, triple, libs) and recordsCurrent(request.output, billed, provenance)
         if again {
             // The warnings of the build that made the objects.
             printErrorText(fs.readText("$stampPath.warnings.stamp").ok() ?? "")
@@ -485,6 +532,12 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         cover(program, tests.cover)
     }
     times.mark("optimize")
+    let made = program
+    // Link, then link again with the bill inside when asked, and write
+    // the records beside the program.
+    let finishAll = { objects: List<String> ->
+        finishRecorded(finish, objects, unit, made, request, base, embed, billed, billOptions, provenance)
+    }
     if not request.release {
         // Dev builds: the native code generator, and clang without
         // optimization on every core for what it leaves (which asks clang
@@ -498,7 +551,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         }
         let quick = buildQuick(program, triple, null, unit.name, os.cpuCount(), optimized, cache, explain)?
         times.mark("objects")
-        let linked = finish(quick.objects)
+        let linked = finishAll(quick.objects)
         times.mark("link")
         if linked.isOk() {
             remember(cache, stampPath, fingerprint, quick.objects, warnings)
@@ -531,7 +584,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
             paths.add(path)
             index += 1
         }
-        let linked = finish(paths)
+        let linked = finishAll(paths)
         times.mark("link")
         if linked.ok() != null {
             remember(cache, stampPath, fingerprint, paths, warnings)
@@ -568,7 +621,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     if fs.writeBytes(objectPath, object).ok() == null {
         return Err("cannot write $objectPath")
     }
-    let linked = finish([objectPath])
+    let linked = finishAll([objectPath])
     times.mark("link")
     if linked.ok() != null {
         remember(cache, stampPath, fingerprint, [objectPath], warnings)
@@ -581,6 +634,27 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         let _ = fs.remove(objectPath)
     }
     return linked
+}
+
+// Link `objects` with `finish`; with `embed`, link them again with the
+// bill of the program as linked in a section of its own; then write the
+// bill `billed` names and the provenance beside the program.
+fun finishRecorded(finish: (List<String>) -> Result<Unit, String>, objects: List<String>, unit: BuildUnit, program: Program, request: BuildRequest, base: String, embed: Bool, billed: String, opts: BillOptions, provenance: Bool): Result<Unit, String> {
+    finish(objects)?
+    if embed {
+        let section = billObject(unit, program, request.output, opts, base)?
+        var all: List<String> = []
+        all.addAll(objects)
+        all.add(section)
+        let linked = finish(all)
+        if os.env("DOVY_KEEP_LLVM") == null {
+            for ending in ["gz", "s", "o"] {
+                let _ = fs.remove("$base.sbom.$ending")
+            }
+        }
+        linked?
+    }
+    return recordBuild(unit, program, request.output, billed, opts, if provenance then request.command else null)
 }
 
 // Link `objects` into the executable `output`, or into the Python
