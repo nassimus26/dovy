@@ -394,10 +394,16 @@ that compares their dumps.
    `notPorted` (no message of its own) in the Dovy checker: calling a
    tuple's element, type arguments on a trait member, and the
    reflection forms listed by `grep notPorted compiler/src/check`.
-   Seen, not fixed: both compilers hang, using memory without end, on a
-   generic function that calls itself with a growing type
-   (`fun grow<T>(x: T, n: Int) = ... grow(Wrap(x), n - 1)`); lowering's
-   limit of 100,000 instances is never reached in practice.
+   A generic function called with types that grow without end
+   (`fun grow<T>(x: T, n: Int) = ... grow(Wrap(x), n - 1)`) made both
+   compilers run without end; it is an error now (spec 2.13): lowering
+   stops at type arguments nested 64 deep (`MAX_TYPE_DEPTH`, `func_id`
+   of `crates/dovy_mir/src/lower.rs`, `Program.endless`, reported in
+   `check_and_lower`; `funcId` and `Lower.endless` in
+   `compiler/src/lower`). Program
+   `tests/conformance/errors/generic_grows_without_end`. `shareable` of
+   `compiler/src/lower/lists.dovy` took exponential time on deep types:
+   it is a search with one `seen` list now.
    Phase 4 step 5 is at 100%. Ideas beyond it: `dovyc test --target`
    (`dovy` has none either), `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and

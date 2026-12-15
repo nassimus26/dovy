@@ -47,12 +47,17 @@ internal fun lastName(name: String): String {
 extend Lower {
     // Whether values of `t` can be used from two fibers at once without
     // a data race (chapter 11.5).
-    internal fun shareable(t: Type): Bool = shareableIn(t, [])
+    internal fun shareable(t: Type): Bool {
+        var seen: List<Type> = []
+        return shareableIn(t, &seen)
+    }
 
-    fun shareableIn(t: Type, seen: List<Type>): Bool {
+    // A search of every type `t` holds: `seen` are the types looked at,
+    // each once, so a deeply nested type costs its size.
+    fun shareableIn(t: Type, seen: inout List<Type>): Bool {
         if t.kind == TypeKind.Nullable {
             let inner = tys.inner(t) ?? return true
-            return shareableIn(inner, seen)
+            return shareableIn(inner, &seen)
         }
         if t.kind == TypeKind.Dyn {
             return false
@@ -66,8 +71,7 @@ extend Lower {
         if seen.contains(t) {
             return true
         }
-        var now = seen
-        now.add(t)
+        seen.add(t)
         let id = tys.adtOf(t)
         if id < 0 {
             return true
@@ -86,18 +90,18 @@ extend Lower {
         let args = tys.argsOf(t)
         let subst = adtSubst(t)
         for a in args {
-            if not shareableIn(a, now) {
+            if not shareableIn(a, &seen) {
                 return false
             }
         }
         for f in def.fields {
-            if not shareableIn(tys.subst(f.ty, subst), now) {
+            if not shareableIn(tys.subst(f.ty, subst), &seen) {
                 return false
             }
         }
         for v in def.variants {
             for f in v.fields {
-                if not shareableIn(tys.subst(f.ty, subst), now) {
+                if not shareableIn(tys.subst(f.ty, subst), &seen) {
                     return false
                 }
             }

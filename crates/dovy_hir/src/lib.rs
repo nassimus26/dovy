@@ -544,6 +544,21 @@ impl TyTable {
         }
     }
 
+    /// How deep `ty` nests types in types: 0 for `Int`, 1 for
+    /// `List<Int>`, 2 for `List<List<Int>>`.
+    pub fn depth(&self, ty: Ty) -> u32 {
+        match ty {
+            Ty::Nullable(_) => self.depth(self.inner(ty).unwrap()),
+            Ty::App(_) => 1 + self.adt_of(ty).unwrap().1.iter().map(|a| self.depth(*a)).max().unwrap_or(0),
+            Ty::Dyn(_) => 1 + self.dyn_of(ty).unwrap().args.iter().map(|a| self.depth(*a)).max().unwrap_or(0),
+            Ty::Fn(_) => {
+                let (params, ret) = self.fn_of(ty).unwrap();
+                1 + params.iter().map(|p| self.depth(*p)).max().unwrap_or(0).max(self.depth(ret))
+            }
+            _ => 0,
+        }
+    }
+
     /// Whether `ty` mentions a type parameter.
     pub fn has_params(&self, ty: Ty) -> bool {
         match ty {

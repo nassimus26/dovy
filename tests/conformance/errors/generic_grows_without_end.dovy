@@ -1,0 +1,16 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Generic code is compiled once for each type, so a function that calls
+// itself with a larger type each time has no last copy (2.13): it is
+// reported, here through a second function, instead of compiled forever.
+
+value Wrap<T>(pub v: T)
+
+fun ping<T>(x: T, n: Int): Int = if n == 0 then 0 else pong([x], n - 1)
+
+fun pong<T>(x: T, n: Int): Int = ping(Wrap(x), n)
+
+fun main() {
+    print(ping(1, 3))
+}
