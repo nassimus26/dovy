@@ -37,6 +37,7 @@ fun main() {
     sharding(mesh)
     collectives(mesh)
     communication(mesh)
+    wide(mesh)
     mesh.close()
     sim.close()
 }
@@ -126,6 +127,50 @@ fun communication(mesh: Mesh) {
     print((product.gather().ok() ?? fail("gather")).toList() == x.matmul(w).toList())
     match byRows.matmulSharded(byRows) {
         Ok(_) -> print("multiplied?")
+        Err(e) -> print(e.kind == MeshErrorKind.Shape)
+    }
+}
+
+// `f64` tensors: the same operations, in `f64` on the nodes.
+fun wide(mesh: Mesh) {
+    var values: List<f64> = []
+    for i in 0..<42 {
+        values.add(f64(i) * 0.1 + 1e-12)
+    }
+    let x = tensor(values, [7, 6])
+    let s = x.shard(mesh).ok() ?? fail("shard64")
+    print(s.wide)
+    print((s.gather64().ok() ?? fail("gather64")).toList() == x.toList())
+    let twice = s.add(s).ok() ?? fail("add")
+    print((twice.gather64().ok() ?? fail("gather64")).toList() == (x + x).toList())
+    let third = (s.scaled64(1.0 / 3.0).ok() ?? fail("scale")).gather64().ok() ?? fail("gather64")
+    print(third.toList() == (x * (1.0 / 3.0)).toList())
+    print(s.sum64().ok() ?? f64(-1))
+    var ws: List<f64> = []
+    for i in 0..<12 {
+        ws.add(f64(i) * 0.01)
+    }
+    let w = tensor(ws, [6, 2])
+    let p1 = (s.matmul64(w).ok() ?? fail("matmul64")).gather64().ok() ?? fail("gather64")
+    print(p1.toList() == x.matmul(w).toList())
+    let right = w.shard(mesh, axis = 1).ok() ?? fail("w")
+    let cols = s.resharded(1).ok() ?? fail("reshard")
+    let p2 = (cols.matmulSharded(right).ok() ?? fail("matmulSharded")).gather64().ok() ?? fail("gather64")
+    print(p2.toList() == x.matmul(w).toList())
+    // Collectives on f64 tensors.
+    let each = mesh.replicate64(x).ok() ?? fail("replicate64")
+    let all = each.allReduce().ok() ?? fail("allReduce")
+    let sums = all.tensors64().ok() ?? fail("tensors64")
+    let six = x + x + x + x + x + x
+    print(sums.all { it.toList() == six.toList() })
+    // Element types do not mix.
+    let narrow = mesh.shard(tensor(counting(42), [7, 6])).ok() ?? fail("shard")
+    match s.add(narrow) {
+        Ok(_) -> print("added?")
+        Err(e) -> print(e.kind == MeshErrorKind.Shape)
+    }
+    match s.gather() {
+        Ok(_) -> print("gathered?")
         Err(e) -> print(e.kind == MeshErrorKind.Shape)
     }
 }
