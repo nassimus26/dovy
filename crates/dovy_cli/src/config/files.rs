@@ -221,8 +221,7 @@ fn toml_value(text: &str, at: usize, path: &[String], out: &mut Vec<Entry>) -> (
             let mut i = at + 1;
             loop {
                 let rest = &text[i..];
-                let skip = rest.len()
-                    - rest.trim_start_matches(|c: char| c.is_whitespace() || c == ',').len();
+                let skip = rest.len() - rest.trim_start_matches(|c: char| c.is_whitespace() || c == ',').len();
                 i += skip;
                 let rest = &text[i..];
                 if rest.starts_with('#') {
@@ -302,7 +301,11 @@ fn push_tables(out: &mut Vec<Entry>, path: &[String], parts: &[(String, TextRang
     let mut p = path.to_vec();
     for (k, r) in &parts[..parts.len().saturating_sub(1)] {
         p.push(k.clone());
-        out.push(Entry { path: p.clone(), key_range: *r, value: Value { kind: Kind::Table, text: String::new(), range: *r } });
+        out.push(Entry {
+            path: p.clone(),
+            key_range: *r,
+            value: Value { kind: Kind::Table, text: String::new(), range: *r },
+        });
     }
 }
 
@@ -660,7 +663,10 @@ mod tests {
 
     #[test]
     fn toml_tables_and_dotted_keys() {
-        let r = read("port = 1\n[pool]\nmax-size = 50 # c\nidle.timeout = \"5s\"\nhosts = [\"a\",\n \"b\"]\n", Format::Toml);
+        let r = read(
+            "port = 1\n[pool]\nmax-size = 50 # c\nidle.timeout = \"5s\"\nhosts = [\"a\",\n \"b\"]\n",
+            Format::Toml,
+        );
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         let p = paths(&r);
         assert!(p.contains(&"port=Int".to_string()), "{p:?}");
@@ -673,7 +679,8 @@ mod tests {
 
     #[test]
     fn yaml_nesting_and_lists() {
-        let r = read("server:\n  port: 80\n  hosts:\n    - a\n    - b\npool.max-size: 3\nname: \"x\" # c\n", Format::Yaml);
+        let r =
+            read("server:\n  port: 80\n  hosts:\n    - a\n    - b\npool.max-size: 3\nname: \"x\" # c\n", Format::Yaml);
         let p = paths(&r);
         assert!(p.contains(&"server.port=Plain".to_string()), "{p:?}");
         assert!(p.iter().any(|x| x.starts_with("server.hosts=Array")), "{p:?}");

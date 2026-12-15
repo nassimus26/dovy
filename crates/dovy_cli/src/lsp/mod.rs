@@ -614,11 +614,8 @@ impl Server {
         let analysis = Analysis::new(files, hir, diags);
         p.dirty = false;
         if !p.single {
-            let srcs: Vec<crate::config::meta::Source<'_>> = analysis
-                .files
-                .iter()
-                .map(|f| crate::config::meta::Source { text: &f.text, root: f.parse.syntax() })
-                .collect();
+            let srcs: Vec<crate::config::meta::Source> =
+                analysis.files.iter().map(|f| crate::config::meta::Source { root: f.parse.syntax() }).collect();
             let meta = crate::config::meta::collect(&analysis.hir, &srcs);
             // A program with errors keeps the settings it had.
             if !meta.is_empty() || analysis.diags.is_empty() {
@@ -685,7 +682,8 @@ impl Server {
         let mut messages = Vec::new();
         for (k, text) in &texts {
             let Some(format) = crate::config::Format::of(k) else { continue };
-            let problems = if p.meta.is_empty() { Vec::new() } else { crate::config::check(&p.meta, text, format, &known) };
+            let problems =
+                if p.meta.is_empty() { Vec::new() } else { crate::config::check(&p.meta, text, format, &known) };
             let ix = LineIndex::new(text);
             let diags: Vec<Value> = problems
                 .iter()
@@ -738,7 +736,8 @@ impl Server {
                 let items: Vec<Value> = crate::config::complete(meta, &text, offset, format)
                     .into_iter()
                     .map(|i| {
-                        let mut v = json!({ "label": i.label, "kind": i.kind, "detail": i.detail, "insertText": i.insert });
+                        let mut v =
+                            json!({ "label": i.label, "kind": i.kind, "detail": i.detail, "insertText": i.insert });
                         if let Some(d) = i.doc {
                             v["documentation"] = json!({ "kind": "markdown", "value": d });
                         }
@@ -752,7 +751,9 @@ impl Server {
                 None => Value::Null,
             },
             "textDocument/definition" => {
-                let Some((file, r)) = crate::config::definition(meta, &text, offset, format) else { return Some(Value::Null) };
+                let Some((file, r)) = crate::config::definition(meta, &text, offset, format) else {
+                    return Some(Value::Null);
+                };
                 let a = self.projects[pi].analysis.as_ref()?;
                 match self.location(a, file, r) {
                     Some(l) => l,
