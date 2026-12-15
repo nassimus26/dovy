@@ -109,9 +109,11 @@ extend BodyCk {
                 }
             } else if sty != null {
                 if kids.count > 0 and isPattern(tree.kinds[kids[0]]) {
-                    let errors = ck.errors.count
+                    // A pattern naming an unknown type is reported
+                    // while its type is resolved.
+                    let errors = ck.errors.count + ck.cx.problemCount()
                     pat = topPattern(kids[0], sty, nullSeen)
-                    if ck.errors.count > errors {
+                    if ck.errors.count + ck.cx.problemCount() > errors {
                         bad.add(arms.count)
                     }
                     next = 1
@@ -897,7 +899,7 @@ extend BodyCk {
             return simplePat(P_WILD, ERROR, node)
         }
         if lo.int > hiv.int or (not inclusive and lo.int == hiv.int) {
-            error(start, "this range is empty, so the arm never matches")
+            error(start, "this range is empty, so the arm never matches", end)
         }
         let p = allocPat(P_RANGE, t, start, end)
         p.lit = lo
@@ -956,7 +958,7 @@ extend BodyCk {
         let a = types.adtOf(s)
         if a < 0 or a != preludeAdt("List") {
             if t.kind != TypeKind.Error {
-                error(start, "a list pattern matches a `List`, and this value is ${articled(show(t))}")
+                error(start, "a list pattern matches a `List`, and this value is ${articled(show(t))}", end)
             }
             for c in patterns(node) {
                 pattern(c, ERROR, binds)
@@ -1249,7 +1251,7 @@ extend BodyCk {
             let tat = tree.starts[segs[0]]
             let found = ck.cx.lookupScoped(file, tname, selfAdt)
             if found == null or found.kind != ITEM_ADT {
-                error(tat, "cannot find the type `$tname`")
+                error(tat, "cannot find the type `$tname`", tree.ends[segs[0]])
                 return null
             }
             return variantOf(t, found.id, tname, tat, tree.textOf(segs[1]), tree.starts[segs[1]])

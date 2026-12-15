@@ -75,9 +75,9 @@ extend BodyCk {
     // `s.toC()`.
     internal fun textToC(recv: Int, args: List<Int>, start: Int, end: Int): Int {
         if args.count > 0 {
-            self.error(start, "`toC` takes no arguments")
+            self.error(start, "`toC` takes no arguments", end)
         }
-        self.needsUnsafe("`toC()` gives memory that C reads, so it is used", start)
+        self.needsUnsafe("`toC()` gives memory that C reads, so it is used", start, end)
         if unsafeStrings.count > 0 {
             unsafeStrings[unsafeStrings.count - 1] = true
         }
@@ -105,7 +105,7 @@ extend BodyCk {
         if node < 0 {
             return self.errorExpr(start, end)
         }
-        self.needsUnsafe("`String.fromC` reads C memory, so it is used", start)
+        self.needsUnsafe("`String.fromC` reads C memory, so it is used", start, end)
         let p = self.expr(node, hintOf(adtType(cstr)))
         let t = self.ty(p)
         var bytes = false
@@ -123,15 +123,15 @@ extend BodyCk {
         return body.exprs.count - 1
     }
 
-    internal fun needsUnsafe(what: String, at: Int) {
+    internal fun needsUnsafe(what: String, at: Int, end: Int = -1) {
         if unsafeDepth == 0 {
-            self.error(at, "$what only inside `unsafe { ... }`", help = "the compiler cannot check what C does with memory; wrap the call in `unsafe`, once, in a safe function")
+            self.error(at, "$what only inside `unsafe { ... }`", end, "the compiler cannot check what C does with memory; wrap the call in `unsafe`, once, in a safe function")
         }
     }
 
     // A call of an `unsafe fun` or a C function; false when it is not
     // ported.
-    internal fun checkUnsafeCall(f: Int, at: Int): Bool {
+    internal fun checkUnsafeCall(f: Int, at: Int, end: Int = -1): Bool {
         let src = self.ck.cx.source(f)
         if src.kind != SOURCE_FUN and src.kind != SOURCE_GENERATED {
             return true
@@ -143,14 +143,14 @@ extend BodyCk {
         if foreignDecl(t, src.node) {
             // `args: c.Arg...`, C's `...`.
             let pl = t.child(src.node, Kind.PARAM_LIST)
-            self.needsUnsafe("`${program.funcs[f].name}` is a C function, which can be called", at)
+            self.needsUnsafe("`${program.funcs[f].name}` is a C function, which can be called", at, end)
             return true
         }
         let mods = t.child(src.node, Kind.MODIFIERS)
         if mods < 0 or t.token(mods, Kind.UNSAFE_KW) < 0 {
             return true
         }
-        self.needsUnsafe("`${program.funcs[f].name}` is `unsafe`, so it can be called", at)
+        self.needsUnsafe("`${program.funcs[f].name}` is `unsafe`, so it can be called", at, end)
         return true
     }
 

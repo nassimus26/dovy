@@ -4,7 +4,7 @@
 // A call that cannot be made says why, at the call alone: a type
 // argument that does not meet its bound, too many type arguments for a
 // method of a trait (2.13), a type that takes none (2.1), a tuple's
-// element that is not a function (2.6), a field read on the type (4.5),
+// element that is not a function (2.7), a field read on the type (4.5),
 // and a modifier a method does not take (4.2).
 trait Maker {
     static fun make<T>(seed: T): Self

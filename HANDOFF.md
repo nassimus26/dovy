@@ -416,9 +416,9 @@ that compares their dumps.
    a statement underlined all of it; the ten sites found pass the end
    now (`notYetSaid`, `indexCall`, `itemHere`). Two tests of one file
    with the same name are an error in both compilers (spec 19.1).
-   A single file's `.dovy-build` is beside the file with `dovy` and in
-   the temporary directory with `dovyc`, which shows in clang's message
-   for a C header that is not found.
+   A single file's `.dovy-build` is beside its executable in both
+   compilers now (`Fetching.singleOut`; `dovyc` used one in the
+   temporary directory for every single file).
    A generic function called with types that grow without end
    (`fun grow<T>(x: T, n: Int) = ... grow(Wrap(x), n - 1)`) made both
    compilers run without end; it is an error now (spec 2.13): lowering

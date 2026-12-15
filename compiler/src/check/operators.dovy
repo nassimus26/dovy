@@ -65,7 +65,7 @@ extend BodyCk {
         let traitName = self.operatorTrait(op) ?? ""
         let method = operatorMethod(op)
         if args.count != 1 {
-            error(start, "`$method` takes one argument, the right operand")
+            error(start, "`$method` takes one argument, the right operand", end)
             return errorExpr(start, end)
         }
         let node = tree.firstNode(args[0])
@@ -131,7 +131,7 @@ extend BodyCk {
         }
         let rhs = self.resolveTargBound(given[0])
         if args.count == 0 {
-            error(start, "`$traitName<...>.$name` takes the left operand, then the right one")
+            error(start, "`$traitName<...>.$name` takes the left operand, then the right one", end)
             return errorExpr(start, end)
         }
         let first = tree.firstNode(args[0])

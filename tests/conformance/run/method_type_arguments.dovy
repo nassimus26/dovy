@@ -4,7 +4,7 @@
 // A method's own type arguments are written after its name, also for a
 // method of a trait called through a bound or on a type parameter
 // (2.13), and a tuple's element that is a function is called in place
-// (2.6).
+// (2.7).
 trait Maker {
     static fun make<T>(seed: T): Self
     fun tag<U>(u: U): String
