@@ -173,6 +173,29 @@ extend FnLower {
         termTo(Terminator.Trap(kind, here), good)
     }
 
+    // Where the bytes of the string at `s` are: its first word, when the
+    // low bit of its first byte is set, holds them itself after that byte
+    // (an inline string, chapter 2.3); otherwise it points to them.
+    internal fun strData(s: Place): Operand {
+        let byte = Num.Int(8, false)
+        let inline = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, Operand.Copy(s.field(0, MTy.I8)), intOp(1, MTy.I8), l.noSite()))
+        let out = temp(MTy.Ptr)
+        let yes = newBlock()
+        let no = newBlock()
+        let join = newBlock()
+        termTo(Terminator.Branch(inline, yes, no), yes)
+        // The word is copied, so that the string itself never has its
+        // address taken: its fields stay in registers.
+        let wty = if l.program.ptrBytes == 8 { MTy.I64 } else { MTy.I32 }
+        let word = temp(wty)
+        assign(word, Rvalue.Use(Operand.Copy(s.field(0, wty))))
+        assign(out, Rvalue.Offset(Operand.Addr(word), intOp(1, MTy.I64), 1))
+        termTo(Terminator.Goto(join), no)
+        assign(out, Rvalue.Use(Operand.Copy(s.field(0, MTy.Ptr))))
+        termTo(Terminator.Goto(join), join)
+        return Operand.Copy(out)
+    }
+
     fun runtimeCall(dest: Place?, f: RuntimeFn, args: List<Operand>) {
         push(Stmt.Call(dest, Callee.Runtime(runtimeSymbol(f)), args))
     }
@@ -419,7 +442,7 @@ extend FnLower {
             let index = Operand.Copy(paramPlace(1))
             let ok = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, unsigned, index, Operand.Copy(str.field(pb, MTy.I64)), s))
             failUnless(ok, TrapKind.IndexOutOfRange)
-            let addr = compute(MTy.Ptr, Rvalue.Offset(Operand.Copy(str.field(0, MTy.Ptr)), index, 1))
+            let addr = compute(MTy.Ptr, Rvalue.Offset(strData(str), index, 1))
             let local = self.ptrLocal(addr)
             let v = compute(MTy.I64, Rvalue.Cast(byte, signed, Operand.Copy(Place(true, local, 0, MTy.I8)), s))
             assign(ret, Rvalue.Use(v))

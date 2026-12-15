@@ -1266,7 +1266,7 @@ extend FnLower {
             // checked (`StringBuilder.append(s.slice(...))`, 17.4).
             let str = params[0]
             let pb = l.program.ptrBytes
-            var sptr = Operand.Copy(str.field(0, MTy.Ptr))
+            var sptr = strData(str)
             var slen = Operand.Copy(str.field(pb, MTy.I64))
             if name == "__appendStringPart" {
                 let from = Operand.Copy(params[1])
