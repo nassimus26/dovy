@@ -1924,7 +1924,7 @@ fun reversed(lines: List<String>): List<String> {
 internal value DText(text: String, error: String, start: Int = 0, end: Int = 0)
 
 // The derivatives of one function, or why it has none.
-fun derivatives(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String, Bool>, wrts: List<List<Int>>): DText {
+fun derivatives(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String, Bool>, wrts: List<List<Int>>, stepped: List<Stepped>): DText {
     let name = nameOf(tree, f) ?? ""
     var pnames: List<String> = []
     var ptys: List<DTy> = []
@@ -2033,57 +2033,15 @@ fun derivatives(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String
         for l in w.forward {
             out.append("    $l\n")
         }
-        // The pullback's statements in the order they run.
-        var steps: List<String> = []
-        if result.isVar {
-            steps.add("${adj(result.text)} += __seed")
-        }
-        var b = w.backward.count - 1
-        while b >= 0 {
-            steps.add(w.backward[b])
-            b -= 1
-        }
-        var adjNames: List<String> = []
-        var adjTensors: List<Bool> = []
-        i = 0
-        while i < pnames.count {
-            if not dtyConstant(ptys[i]) {
-                adjNames.add(pnames[i])
-                adjTensors.add(ptys[i].tensor)
-            }
-            i += 1
-        }
-        i = 0
-        while i < w.vars.count {
-            adjNames.add(w.vars[i])
-            adjTensors.add(w.varTensors[i])
-            i += 1
-        }
-        steps = neededSteps(adjNames, wantedNames, steps)
-        var keptNames: List<String> = []
-        var keptTensors: List<Bool> = []
-        i = 0
-        while i < adjNames.count {
-            if wantedNames.contains(adjNames[i]) or anyMentions(steps, adj(adjNames[i])) {
-                keptNames.add(adjNames[i])
-                keptTensors.add(adjTensors[i])
-            }
-            i += 1
-        }
-        let pb = Steps(steps)
-        let started = firstWrites(keptNames, keptTensors, pb, w.meshes, w.elem)
-        for l in shapesKept(w.vars, w.varTensors, pb, started, w.meshes) {
+        let parts = pullbackParts(w, pnames, ptys, result, wantedNames)
+        for l in parts.shapes {
             out.append("    $l\n")
         }
-        steps = pb.lines
         out.append("    return (${result.text}, { __seed: $retTy ->\n")
-        i = 0
-        while i < keptNames.count {
-            if not started.contains(keptNames[i]) {
-                out.append("        ${w.zero(keptNames[i], keptTensors[i])}\n")
-            }
-            i += 1
+        for l in parts.zeros {
+            out.append("        $l\n")
         }
+        let steps = parts.steps
         for l in steps {
             out.append("        $l\n")
         }
@@ -2104,7 +2062,129 @@ fun derivatives(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String
         }
         vi += 1
     }
+    // `valueAndStep(f, optimizer)`: one training step, the optimizer given
+    // each parameter's gradient as soon as it is complete.
+    for st in stepped {
+        var wantedNames: List<String> = []
+        for k in st.wanted {
+            wantedNames.add(pnames[k])
+        }
+        let parts = pullbackParts(w, pnames, ptys, result, wantedNames)
+        var steps = parts.steps
+        // After the last statement naming a gradient, it is complete.
+        var k = wantedNames.count - 1
+        while k >= 0 {
+            let p = wantedNames[k]
+            let d = adj(p)
+            var last = -1
+            var j = 0
+            while j < steps.count {
+                if mentions(steps[j], d) {
+                    last = j
+                }
+                j += 1
+            }
+            var next: List<String> = []
+            if last < 0 {
+                next.add("__opt.update($k, $p.zerosLike())")
+            }
+            j = 0
+            while j < steps.count {
+                next.add(steps[j])
+                if j == last {
+                    next.add("__opt.update($k, $d)")
+                }
+                j += 1
+            }
+            steps = next
+            k -= 1
+        }
+        let updater = "ParameterUpdater<Tensor<${ret.elem}>>"
+        var types: List<String> = []
+        for t in ptys {
+            types.add(dtyText(t))
+        }
+        out.append("\n$vis fun ${name}__valueAndStep${st.suffix}(__opt: any $updater): (${types.join(", ")}) -> $retTy {\n")
+        out.append("    return { $sig ->\n")
+        for l in w.hoisted {
+            out.append("        $l\n")
+        }
+        for l in w.forward {
+            out.append("        $l\n")
+        }
+        for l in parts.shapes {
+            out.append("        $l\n")
+        }
+        out.append("        __opt.begin()\n")
+        out.append("        let __seed: $retTy = 1.0\n")
+        for l in parts.zeros {
+            out.append("        $l\n")
+        }
+        for l in steps {
+            out.append("        $l\n")
+        }
+        out.append("        ${result.text}\n    }\n}\n")
+    }
     return DText(out.build(), "")
+}
+
+// The pullback giving the gradients of `wanted`: the `let`s of the shapes
+// it keeps, written at the end of the forward pass, the adjoints that
+// start at zeros, and its statements in the order they run.
+internal value PullbackParts(shapes: List<String>, zeros: List<String>, steps: List<String>)
+
+// A `valueAndStep` asked for: the name suffix and the parameters trained.
+internal value Stepped(suffix: String, wanted: List<Int>)
+
+fun pullbackParts(w: DiffWriter, pnames: List<String>, ptys: List<DTy>, result: DOp, wantedNames: List<String>): PullbackParts {
+    var steps: List<String> = []
+    if result.isVar {
+        steps.add("${adj(result.text)} += __seed")
+    }
+    var b = w.backward.count - 1
+    while b >= 0 {
+        steps.add(w.backward[b])
+        b -= 1
+    }
+    var adjNames: List<String> = []
+    var adjTensors: List<Bool> = []
+    var i = 0
+    while i < pnames.count {
+        if not dtyConstant(ptys[i]) {
+            adjNames.add(pnames[i])
+            adjTensors.add(ptys[i].tensor)
+        }
+        i += 1
+    }
+    i = 0
+    while i < w.vars.count {
+        adjNames.add(w.vars[i])
+        adjTensors.add(w.varTensors[i])
+        i += 1
+    }
+    steps = neededSteps(adjNames, wantedNames, steps)
+    var keptNames: List<String> = []
+    var keptTensors: List<Bool> = []
+    i = 0
+    while i < adjNames.count {
+        if wantedNames.contains(adjNames[i]) or anyMentions(steps, adj(adjNames[i])) {
+            keptNames.add(adjNames[i])
+            keptTensors.add(adjTensors[i])
+        }
+        i += 1
+    }
+    let pb = Steps(steps)
+    let started = firstWrites(keptNames, keptTensors, pb, w.meshes, w.elem)
+    let shapes = shapesKept(w.vars, w.varTensors, pb, started, w.meshes)
+    var zeros: List<String> = []
+    i = 0
+    while i < keptNames.count {
+        if not started.contains(keptNames[i]) {
+            zeros.add(w.zero(keptNames[i], keptTensors[i]))
+        }
+        i += 1
+    }
+    return PullbackParts(shapes, zeros, pb.lines)
 }
 
 // The name suffix of the derivatives taken with respect to the
@@ -2368,7 +2448,7 @@ fun supplied(of: String, gTree: Tree, g: Int, files: List<Tree>): DText {
 internal value Site(start: Int, end: Int, with: String)
 
 // The `wrt`s asked for of each function, by name.
-internal class Wrts(internal var lists: Map<String, List<List<Int>>> = [:])
+internal class Wrts(internal var lists: Map<String, List<List<Int>>> = [:], internal var steps: Map<String, List<Stepped>> = [:])
 
 // `grad(f)`, `valueAndGrad(f)`, `vjp(f)`, `jacobian(f)` and `jvp(f)`
 // where `f` names a differentiable function.
@@ -2382,7 +2462,7 @@ fun callSites(tree: Tree, sigs: Map<String, DSig>, noJvp: Map<String, String>, l
         let path = tree.textOf(callee)
         let dot = lastIndexOfDot(path)
         let which = (if dot >= 0 then path.__slice(dot + 1, path.byteCount) else path).trim()
-        if not ["grad", "valueAndGrad", "vjp", "jacobian", "jvp"].contains(which) or (tree.kinds[callee] != Kind.PATH_EXPR and tree.kinds[callee] != Kind.FIELD_EXPR) {
+        if not ["grad", "valueAndGrad", "vjp", "jacobian", "jvp", "valueAndStep"].contains(which) or (tree.kinds[callee] != Kind.PATH_EXPR and tree.kinds[callee] != Kind.FIELD_EXPR) {
             continue
         }
         var args: List<Int> = []
@@ -2393,6 +2473,22 @@ fun callSites(tree: Tree, sigs: Map<String, DSig>, noJvp: Map<String, String>, l
                     args.add(a)
                 }
             }
+        }
+        // `valueAndStep(f, optimizer)`: the optimizer is passed on.
+        let stepping = which == "valueAndStep"
+        var optimizer = ""
+        if stepping {
+            if args.count < 2 or tree.child(args[1], Kind.NAME) >= 0 {
+                continue
+            }
+            optimizer = tree.textOf(args[1]).trim()
+            var rest: List<Int> = [args[0]]
+            var q = 2
+            while q < args.count {
+                rest.add(args[q])
+                q += 1
+            }
+            args = rest
         }
         var wrtArg = -1
         if args.count == 2 {
@@ -2409,13 +2505,15 @@ fun callSites(tree: Tree, sigs: Map<String, DSig>, noJvp: Map<String, String>, l
         let last = if nd >= 0 then name.__slice(nd + 1, name.byteCount) else name
         let sig = sigs[name] ?? sigs[last] ?? continue
         var suffix = ""
+        var chosen: List<Int> = []
+        var hasChosen = false
         if wrtArg >= 0 {
             // `grad(f, wrt = (0, 2))`: the gradients of those parameters
             // only, from a pullback that computes no other (27.8). A wrong
             // `wrt` is told, and the call written without it.
             let ws = tree.starts[wrtArg]
             let we = tree.ends[wrtArg]
-            if which != "grad" and which != "valueAndGrad" and which != "vjp" {
+            if which != "grad" and which != "valueAndGrad" and which != "vjp" and which != "valueAndStep" {
                 sink.add(file, ws, we, "`$which` takes no `wrt`")
             } else if not local.contains(name) {
                 sink.add(file, ws, we, "`wrt` is taken for the @Differentiable functions of this package only yet; `$name` is imported")
@@ -2476,14 +2574,19 @@ fun callSites(tree: Tree, sigs: Map<String, DSig>, noJvp: Map<String, String>, l
                     sink.add(file, ws, we, "`wrt` lists the positions of `$name`'s parameters to differentiate, as `wrt = (0, 2)`; each must be a parameter with a gradient")
                 } else {
                     suffix = wrtSuffix(sorted)
-                    var known = wrts.lists[name] ?? []
-                    var seen = false
-                    for k in known {
-                        seen = seen or k == sorted
-                    }
-                    if not seen {
-                        known.add(sorted)
-                        wrts.lists[name] = known
+                    if stepping {
+                        chosen = sorted
+                        hasChosen = true
+                    } else {
+                        var known = wrts.lists[name] ?? []
+                        var seen = false
+                        for k in known {
+                            seen = seen or k == sorted
+                        }
+                        if not seen {
+                            known.add(sorted)
+                            wrts.lists[name] = known
+                        }
                     }
                 }
             }
@@ -2512,7 +2615,47 @@ fun callSites(tree: Tree, sigs: Map<String, DSig>, noJvp: Map<String, String>, l
             sink.add(file, tree.starts[call], tree.ends[call], "`$which` needs a scalar result; `$name` returns a tensor: use `vjp($name)` with a seed")
             continue
         }
-        let generated = "${name}__$which$suffix"
+        var generated = "${name}__$which$suffix"
+        if stepping {
+            var wanted = chosen
+            if not hasChosen {
+                var q = 0
+                while q < sig.params.count {
+                    if not dtyConstant(sig.params[q]) {
+                        wanted.add(q)
+                    }
+                    q += 1
+                }
+            }
+            if not local.contains(name) {
+                sink.add(file, tree.starts[call], tree.ends[call], "`valueAndStep` takes the @Differentiable functions of this package only yet; `$name` is imported")
+                continue
+            }
+            if sig.ret.tensor {
+                sink.add(file, tree.starts[call], tree.ends[call], "`valueAndStep` needs a scalar result; `$name` returns a tensor")
+                continue
+            }
+            var bad = -1
+            for q in wanted {
+                if bad < 0 and (not sig.params[q].tensor or sig.params[q].mesh != "") {
+                    bad = q
+                }
+            }
+            if bad >= 0 {
+                sink.add(file, tree.starts[call], tree.ends[call], "`valueAndStep` updates `Tensor` parameters; parameter $bad of `$name` is not one: leave it out with `wrt`")
+                continue
+            }
+            var known = wrts.steps[name] ?? []
+            var seen = false
+            for k in known {
+                seen = seen or k.wanted == wanted
+            }
+            if not seen {
+                known.add(Stepped(suffix, wanted))
+                wrts.steps[name] = known
+            }
+            generated = "$generated($optimizer)"
+        }
         let len = tree.ends[call] - tree.starts[call]
         if generated.byteCount > len {
             continue
@@ -2625,7 +2768,7 @@ internal fun withDerivatives(files: List<Tree>, sink: DiffErrors): List<Tree> {
         var extra = StringBuilder()
         for f in funsOf(tree) {
             if isDifferentiable(tree, f) {
-                let made = derivatives(tree, f, sigs, returns, wrts.lists[nameOf(tree, f) ?? ""] ?? [])
+                let made = derivatives(tree, f, sigs, returns, wrts.lists[nameOf(tree, f) ?? ""] ?? [], wrts.steps[nameOf(tree, f) ?? ""] ?? [])
                 if made.error == "" {
                     extra.append(made.text)
                 } else {

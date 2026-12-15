@@ -1451,6 +1451,7 @@ fn derivatives(
     sigs: &HashMap<String, Signature>,
     returns: &HashMap<String, bool>,
     wrts: &[Vec<usize>],
+    stepped: &[(String, Vec<usize>)],
 ) -> Result<String, Fail> {
     use SyntaxKind::*;
     let name = name_of(f).unwrap_or_default();
@@ -1549,27 +1550,14 @@ fn derivatives(
         for l in w.hoisted.iter().chain(&w.forward) {
             writeln!(out, "    {l}").unwrap();
         }
-        // The pullback's statements in the order they run.
-        let mut steps: Vec<String> = Vec::new();
-        if result.var {
-            steps.push(format!("{} += __seed", Writer::adj(result.text())));
-        }
-        steps.extend(w.backward.iter().rev().cloned());
-        let mut adjoints: Vec<(String, bool)> =
-            params.iter().filter(|(_, t)| !t.constant()).map(|(p, t)| (p.clone(), t.tensor)).collect();
-        adjoints.extend(w.vars.iter().cloned());
         let wanted_names: Vec<String> = wanted.iter().map(|&i| params[i].0.clone()).collect();
-        let steps = &mut needed_steps(&adjoints, &wanted_names, steps);
-        adjoints.retain(|(v, _)| wanted_names.contains(v) || steps.iter().any(|l| mentions(l, &Writer::adj(v))));
-        let started = w.first_writes(&adjoints, steps);
-        for l in w.shapes_kept(steps, &started) {
+        let (shapes, zeros, steps) = w.pullback(&params, &result, &wanted_names);
+        for l in &shapes {
             writeln!(out, "    {l}").unwrap();
         }
         writeln!(out, "    return ({}, {{ __seed: {ret_ty} ->", result.text()).unwrap();
-        for (v, tensor) in &adjoints {
-            if !started.contains(v) {
-                writeln!(out, "        {}", w.zero(v, *tensor)).unwrap();
-            }
+        for l in &zeros {
+            writeln!(out, "        {l}").unwrap();
         }
         for l in steps.iter() {
             writeln!(out, "        {l}").unwrap();
@@ -1595,7 +1583,64 @@ fn derivatives(
             .unwrap();
         }
     }
+    // `valueAndStep(f, optimizer)`: one training step, the optimizer
+    // given each parameter's gradient as soon as it is complete.
+    for (suffix, wanted) in stepped {
+        let wanted_names: Vec<String> = wanted.iter().map(|&i| params[i].0.clone()).collect();
+        let (shapes, zeros, mut steps) = w.pullback(&params, &result, &wanted_names);
+        // After the last statement naming a gradient, it is complete.
+        for (k, p) in wanted_names.iter().enumerate().rev() {
+            let d = Writer::adj(p);
+            let give = format!("__opt.update({k}, {d})");
+            match steps.iter().rposition(|l| mentions(l, &d)) {
+                Some(i) => steps.insert(i + 1, give),
+                None => steps.insert(0, format!("__opt.update({k}, {p}.zerosLike())")),
+            }
+        }
+        let updater = format!("ParameterUpdater<Tensor<{}>>", ret.elem);
+        let types = params.iter().map(|(_, t)| t.text()).collect::<Vec<_>>().join(", ");
+        writeln!(out, "\n{vis} fun {name}__valueAndStep{suffix}(__opt: any {updater}): ({types}) -> {ret_ty} {{")
+            .unwrap();
+        writeln!(out, "    return {{ {sig} ->").unwrap();
+        for l in w.hoisted.iter().chain(&w.forward).chain(&shapes) {
+            writeln!(out, "        {l}").unwrap();
+        }
+        writeln!(out, "        __opt.begin()").unwrap();
+        writeln!(out, "        let __seed: {ret_ty} = 1.0").unwrap();
+        for l in zeros.iter().chain(&steps) {
+            writeln!(out, "        {l}").unwrap();
+        }
+        writeln!(out, "        {}\n    }}\n}}", result.text()).unwrap();
+    }
     Ok(out)
+}
+
+impl Writer<'_> {
+    /// The pullback giving the gradients of `wanted`: the `let`s of the
+    /// shapes it keeps, written at the end of the forward pass, the
+    /// adjoints that start at zeros, and its statements in the order they
+    /// run.
+    fn pullback(
+        &self,
+        params: &[(String, Ty)],
+        result: &Operand,
+        wanted: &[String],
+    ) -> (Vec<String>, Vec<String>, Vec<String>) {
+        let mut steps: Vec<String> = Vec::new();
+        if result.var {
+            steps.push(format!("{} += __seed", Self::adj(result.text())));
+        }
+        steps.extend(self.backward.iter().rev().cloned());
+        let mut adjoints: Vec<(String, bool)> =
+            params.iter().filter(|(_, t)| !t.constant()).map(|(p, t)| (p.clone(), t.tensor)).collect();
+        adjoints.extend(self.vars.iter().cloned());
+        let mut steps = needed_steps(&adjoints, wanted, steps);
+        adjoints.retain(|(v, _)| wanted.contains(v) || steps.iter().any(|l| mentions(l, &Self::adj(v))));
+        let started = self.first_writes(&adjoints, &mut steps);
+        let shapes = self.shapes_kept(&mut steps, &started);
+        let zeros = adjoints.iter().filter(|(v, _)| !started.contains(v)).map(|(v, t)| self.zero(v, *t)).collect();
+        (shapes, zeros, steps)
+    }
 }
 
 /// The name suffix of the derivatives taken with respect to the
@@ -1805,6 +1850,7 @@ fn call_sites(
     no_jvp: &HashMap<String, String>,
     local: &std::collections::HashSet<String>,
     wrts: &mut HashMap<String, Vec<Vec<usize>>>,
+    stepped: &mut HashMap<String, Vec<(String, Vec<usize>)>>,
     errors: &mut Vec<Fail>,
 ) -> Vec<(TextRange, String)> {
     use SyntaxKind::*;
@@ -1813,16 +1859,26 @@ fn call_sites(
         let Some(callee) = call.children().next() else { continue };
         let path = callee.text().to_string();
         let which = path.rsplit('.').next().unwrap_or("").trim();
-        if !matches!(which, "grad" | "valueAndGrad" | "vjp" | "jacobian" | "jvp")
+        if !matches!(which, "grad" | "valueAndGrad" | "vjp" | "jacobian" | "jvp" | "valueAndStep")
             || !matches!(callee.kind(), PATH_EXPR | FIELD_EXPR)
         {
             continue;
         }
-        let args: Vec<SyntaxNode> = call
+        let mut args: Vec<SyntaxNode> = call
             .children()
             .find(|c| c.kind() == ARG_LIST)
             .map(|l| l.children().filter(|a| a.kind() == ARG).collect())
             .unwrap_or_default();
+        // `valueAndStep(f, optimizer)`: the optimizer is passed on.
+        let stepping = which == "valueAndStep";
+        let optimizer = if stepping {
+            if args.len() < 2 || args[1].children().any(|c| c.kind() == NAME) {
+                continue;
+            }
+            Some(args.remove(1).text().to_string().trim().to_string())
+        } else {
+            None
+        };
         let (arg, wrt_arg) = match args.as_slice() {
             [arg] => (arg, None),
             [arg, w] if w.children().find(|c| c.kind() == NAME).is_some_and(|n| n.text() == "wrt") => (arg, Some(w)),
@@ -1832,11 +1888,12 @@ fn call_sites(
         let last = name.rsplit('.').next().unwrap_or(&name);
         let Some(sig) = sigs.get(&name).or_else(|| sigs.get(last)) else { continue };
         let mut suffix = String::new();
+        let mut chosen: Option<Vec<usize>> = None;
         if let Some(w) = wrt_arg {
             // `grad(f, wrt = (0, 2))`: the gradients of those parameters
             // only, from a pullback that computes no other (27.8).
             // A wrong `wrt` is told, and the call written without it.
-            if !matches!(which, "grad" | "valueAndGrad" | "vjp") {
+            if !matches!(which, "grad" | "valueAndGrad" | "vjp" | "valueAndStep") {
                 errors.push((w.text_range(), format!("`{which}` takes no `wrt`")));
             } else if !local.contains(&name) {
                 let why = format!(
@@ -1869,9 +1926,13 @@ fn call_sites(
                     errors.push((w.text_range(), why));
                 } else {
                     suffix = wrt_suffix(&picked);
-                    let known = wrts.entry(name.clone()).or_default();
-                    if !known.contains(&picked) {
-                        known.push(picked);
+                    if stepping {
+                        chosen = Some(picked);
+                    } else {
+                        let known = wrts.entry(name.clone()).or_default();
+                        if !known.contains(&picked) {
+                            known.push(picked);
+                        }
                     }
                 }
             }
@@ -1897,8 +1958,35 @@ fn call_sites(
             ));
             continue;
         }
+        let mut generated = format!("{name}__{which}{suffix}");
+        if let Some(opt) = &optimizer {
+            let wanted =
+                chosen.unwrap_or_else(|| (0..sig.params.len()).filter(|&i| !sig.params[i].constant()).collect());
+            if !local.contains(&name) {
+                errors.push((call.text_range(), format!("`valueAndStep` takes the @Differentiable functions of this package only yet; `{name}` is imported")));
+                continue;
+            }
+            if sig.ret.tensor {
+                errors.push((
+                    call.text_range(),
+                    format!("`valueAndStep` needs a scalar result; `{name}` returns a tensor"),
+                ));
+                continue;
+            }
+            if let Some(&i) = wanted.iter().find(|&&i| !sig.params[i].tensor || sig.params[i].mesh.is_some()) {
+                errors.push((
+                    call.text_range(),
+                    format!("`valueAndStep` updates `Tensor` parameters; parameter {i} of `{name}` is not one: leave it out with `wrt`"),
+                ));
+                continue;
+            }
+            let known = stepped.entry(name.clone()).or_default();
+            if !known.iter().any(|(_, w)| *w == wanted) {
+                known.push((suffix.clone(), wanted));
+            }
+            generated = format!("{generated}({opt})");
+        }
         let range = call.text_range();
-        let generated = format!("{name}__{which}{suffix}");
         let len = usize::from(range.len());
         if generated.len() > len {
             continue;
@@ -1952,12 +2040,13 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
     // Every call site first: the `wrt`s asked for decide which variants
     // of each function's derivatives are written.
     let mut wrts: HashMap<String, Vec<Vec<usize>>> = HashMap::new();
+    let mut stepped: HashMap<String, Vec<(String, Vec<usize>)>> = HashMap::new();
     let all_sites: Vec<Vec<(TextRange, String)>> = files
         .iter()
         .enumerate()
         .map(|(i, p)| {
             let mut wrong = Vec::new();
-            let sites = call_sites(p, &sigs, &no_jvp, &forwardable, &mut wrts, &mut wrong);
+            let sites = call_sites(p, &sigs, &no_jvp, &forwardable, &mut wrts, &mut stepped, &mut wrong);
             errors.extend(wrong.into_iter().map(|e| (i, e)));
             sites
         })
@@ -1974,6 +2063,7 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
                     &sigs,
                     &returns,
                     wrts.get(&name_of(&f).unwrap_or_default()).map_or(&[][..], Vec::as_slice),
+                    stepped.get(&name_of(&f).unwrap_or_default()).map_or(&[][..], Vec::as_slice),
                 ) {
                     Ok(text) => extra.push_str(&text),
                     Err(e) => errors.push((i, e)),
@@ -2051,5 +2141,19 @@ fun main() {
         assert!(f.contains("(__dw, __db)"), "{f}");
         let whole = written(LAYER, "layer__vjp");
         assert!(whole.contains("__dx") && whole.contains("__dy"), "{whole}");
+    }
+
+    /// `valueAndStep`: each gradient goes to the optimizer right after
+    /// the statement that completes it, before the backward pass goes on.
+    #[test]
+    fn the_optimizer_takes_each_gradient_once_complete() {
+        let source = LAYER.replace("grad(layer, wrt = (0, 1))", "valueAndStep(layer, opt, wrt = (0, 1))");
+        let f = written(&source, "layer__valueAndStep_0_1");
+        let lines: Vec<&str> = f.lines().map(str::trim).collect();
+        let at = |s: &str| lines.iter().position(|l| l.starts_with(s)).unwrap_or_else(|| panic!("no `{s}`:\n{f}"));
+        assert_eq!(at("__opt.update(1, __db)"), at("var __db: ") + 1, "{f}");
+        assert_eq!(at("__opt.update(0, __dw)"), at("var __dw: ") + 1, "{f}");
+        assert!(at("__opt.update(1, __db)") < at("var __dw: "), "{f}");
+        assert!(!f.contains("__dx"), "{f}");
     }
 }
