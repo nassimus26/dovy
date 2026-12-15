@@ -236,6 +236,8 @@ def main():
                     help="a JSON of an earlier run: its benchmarks not run now are kept, and the report covers all")
     ap.add_argument("--builds", default="",
                     help="time the build of every program of this JSON of an earlier run, and write the JSON and report again")
+    ap.add_argument("--no-builds", action="store_true",
+                    help="with --json, do not time the builds after the run (they are timed by default)")
     ap.add_argument("--dovy", default=os.path.join(REPO, "target", "release", "dovy"))
     args = ap.parse_args()
 
@@ -402,6 +404,14 @@ def main():
                     for n, s, res in rows]}
         with open(args.json, "w") as f:
             json.dump(data, f, indent=1)
+        # The build times are part of every published run (the site's
+        # Build time view reads them): timed now, once the timed runs are
+        # over, so that no build competes with them.
+        if not args.no_builds and not args.only:
+            cmd = [sys.executable, os.path.abspath(__file__), "--builds", args.json, "--dovy", args.dovy]
+            if args.out:
+                cmd += ["--out", args.out]
+            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
 
 
 # Every timed run of each program: (benchmark, language) -> seconds.
