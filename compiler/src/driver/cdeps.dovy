@@ -355,7 +355,8 @@ internal fun installHint(d: CDep): String {
     return ""
 }
 
-fun onPath(program: String): Bool {
+// Whether a directory of `PATH` holds the file `program`.
+pub fun onPath(program: String): Bool {
     let path = os.env("PATH") ?? return false
     for dir in path.split(if WINDOWS then ";" else ":") {
         let p = joinPath(dir, program)

@@ -226,6 +226,8 @@ test result: ok. 1 passed, 0 failed, 4 filtered out
 | `dovy test --race` | Runs each test as a deterministic simulation under 20 schedules (or `--race 100`) |
 | `dovy test --schedule <seed>` | Replays the one schedule a `--race` failure named |
 | `dovy test --format teamcity` | Reports in the format IDE test trees read |
+| `dovy test --target linux-arm64` | Builds the tests for another target and runs them through qemu, wine or the `runner` of `[target.linux-arm64]` in `dovy.toml` |
+| `dovy test --no-run` | Builds the test runner and prints its path |
 
 Annotations on a test change how it runs:
 

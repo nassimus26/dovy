@@ -249,11 +249,28 @@ bench "parsing a large document" {
 | `dovy test --doc` | Only documentation examples ([18.6](18-tooling.md#186-documentation)) |
 | `dovy test --tag slow`, `--skip-tag slow` | Select by `@Tag` |
 | `dovy test --format teamcity` | Results as TeamCity service messages on standard output, as each test ends, for IDE test trees |
+| `dovy test --target linux-arm64` | The tests built for another target and run through its runner program, such as qemu |
+| `dovy test --no-run` | Build the test runner and print its path, without running it |
 
 **Status:** `dovy test --coverage` measures line coverage of the project's own files, outside its tests: the compiler marks the first statement of each source line in each block, the test binary records the lines that run, and a statement counts as run when any line it spans ran. It prints the share per file with the lines not run, and writes `target/test/lcov.info`; `--coverage-min` fails the run below its percentage. Branch coverage and the editor view are not done yet.
 
 - **`--release`** builds the tests and the program with the release backend, so `@When(profile = "release")` holds; the runner and its objects are in `target/test/release`, and the reports stay in `target/test`.
 - **`--changed`** reads the uncommitted changes from Git (`git status`: modified, added, renamed and untracked files), so the project must be in a Git repository. A test is affected when a changed Dovy file of the build is in the test's package or in a package that package imports, directly or through other packages; the files of path dependencies count like the project's own. Any other changed file under the project's directory (the manifest, the lock file, embedded data, schemas, a deleted source file) affects every test, except Markdown files and what is under `target/`. The tests left out count as filtered out, and a line on standard error says what was found (`--changed: 2 changed files in the build`). It combines with filters and tags.
+
+- **`--target NAME`** builds the tests and the program for another target ([23.4](23-targets-and-execution.md#234-cross-compilation)), so `Target.os()`, `@When(os = ...)` and the sizes of C types are the target's, and runs the runner there. A target with this machine's system and processor runs directly (`linux-x64-musl` on `linux-x64`; Intel macOS programs on Apple silicon). Any other runs through a *runner program*, which gets the path of the test runner as its last argument and passes on its output and exit status. It is, in this order: the words of the environment variable `DOVY_TEST_RUNNER`; the target's `runner` in `dovy.toml`, a string split at blanks or a list of the program and its arguments; an emulator `dovy` knows and finds on the `PATH`, which is `qemu-aarch64` or `qemu-x86_64` (or their `-static` builds) for Linux on the other processor, pointed with `-L` at `/usr/aarch64-linux-gnu` or `/usr/x86_64-linux-gnu` when the directory is there, and `wine64` or `wine` for Windows programs of this machine's processor. Without one the run stops before building anything and says how to name one. The runner, its objects and the reports (`junit.xml`, `lcov.info`) of another target are in `target/test/NAME`, and the tests run in the project's directory as always. A runner program can also copy the tests to a device and run them there, as long as it passes the results back on its standard output.
+
+  ```toml
+  [target.linux-arm64]
+  runner = ["qemu-aarch64", "-L", "/usr/aarch64-linux-gnu"]
+
+  [target.windows-x64]
+  runner = "wine64"
+  ```
+
+- **`--no-run`** builds the test runner and prints `Built PATH` on standard error. With `--target` it needs no runner program: the tests can be copied to the machine they are for and run there, where the runner prints the results on its standard output.
+- A run fails when the runner ends without having run every selected test, whatever its exit status, and names the tests that did not run.
+
+**Status (`--target`, `--no-run`):** implemented in `dovy test` and in the test command of the compiler written in Dovy, for the native targets; tested for `linux-arm64` under qemu (`selfhost_cross`).
 
 **Status (`--release`, `--changed`, `--doc`):** implemented in `dovy test` and in the test command of the compiler written in Dovy, with the same reports (`selfhost_test`). `--changed` works on packages, not yet on single declarations.
 

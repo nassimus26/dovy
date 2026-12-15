@@ -291,3 +291,30 @@ test "MSVC's linker and libraries are found without a Visual Studio prompt" {
     assert knownInstalls([joinWin(root, "nowhere")]).isEmpty
     assert newestVersion(["10.0.9.0", "10.0.10.0", "latest"], { _ -> true }) == "10.0.10.0"
 }
+
+test "the runners of targets are read as manifest.rs reads them" {
+    let head = "[package]\nname = \"a\"\n"
+    let m = parseManifest(
+        head + "[target.linux-arm64]\nrunner = \"qemu-aarch64  -L /usr/aarch64-linux-gnu\"\n[target.windows-x64]\nrunner = [\"wine64\"]\n",
+        "/p",
+    ).orFail("a manifest")
+    assert m.runners.count == 2
+    assert m.runners[0].0 == "linux-arm64"
+    assert m.runners[0].1 == ["qemu-aarch64", "-L", "/usr/aarch64-linux-gnu"]
+    assert m.runners[1].1 == ["wine64"]
+    assert parseManifest(head + "[target.linux-arm64]\n", "/p").orFail("a manifest").runners.isEmpty
+    for bad in ["runner = 5", "runner = \"\"", "runner = []", "runner = [\"qemu\", 1]"] {
+        match parseManifest(head + "[target.linux-arm64]\n" + bad + "\n", "/p") {
+            Ok(_)  -> fail("`$bad` is read as a runner")
+            Err(e) -> {
+                assert e.contains("[target.linux-arm64] runner is the program that runs")
+            }
+        }
+    }
+    match parseManifest(head + "[target.linux-arm64]\nlinker = \"ld\"\n", "/p") {
+        Ok(_)  -> fail("`linker` is read")
+        Err(e) -> {
+            assert e == "[target.linux-arm64]: unknown key `linker`; [target.linux-arm64] takes `runner`"
+        }
+    }
+}
