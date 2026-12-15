@@ -13,7 +13,7 @@
 // device; `allGather` gives every device the whole of a sharded tensor;
 // `allReduce` is the two in turn, so each device ends with the sum while
 // every node sends and receives about twice the tensor's size; and
-// `broadcast` copies one device's tensor to all. Values are `f32`, sent
+// `broadcast` copies one device's tensor to all. Values are `f32` or `f64`, sent
 // in the binary format of 29.3; devices are the cores of their node (the
 // vendor collective libraries between GPUs come with `@Kernel` meshes).
 
@@ -41,7 +41,7 @@ pub value MeshError(pub kind: MeshErrorKind, pub detail: String) : Error {
 }
 
 // A tensor's shape and values as they cross machines.
-internal value Piece(shape: List<Int>, values: List<f32>)
+internal value Piece(shape: List<Int>, values: List<f32>, wide: List<f64> = [], kind: Int = 0)
 
 /// The tensor split over `mesh` along `axis`, written on the tensor:
 /// `t.shard(mesh, axis = 0)` is `mesh.shard(t, axis)` (29.10). Imported by
@@ -51,6 +51,9 @@ pub fun Tensor<f32>.shard(mesh: Mesh, axis: Int = 0): Result<ShardedTensor, Mesh
 /// Each of the tensors on its device of `mesh`, in device order:
 /// `ts.perDevice(mesh)` is `mesh.perDevice(ts)`.
 pub fun List<Tensor<f32>>.perDevice(mesh: Mesh): Result<PerDevice, MeshError> = mesh.perDevice(self)
+
+/// An `f64` tensor split over `mesh` along `axis`: `mesh.shard64(t, axis)`.
+pub fun Tensor<f64>.shard(mesh: Mesh, axis: Int = 0): Result<ShardedTensor, MeshError> = mesh.shard64(self, axis)
 
 /// Devices across the nodes of a cluster, `perNode` on each, numbered in
 /// the order of the nodes. Tensors made on the mesh live until they are
@@ -78,6 +81,37 @@ pub class Mesh(internal on: Cluster, pub devices: List<Device>, internal id: Str
         }
         putAll(key, pieces)?
         return Ok(ShardedTensor(self, key, t.shape, a, sizes))
+    }
+
+    /// `shard` for an `f64` tensor: its operations run in `f64` on the
+    /// nodes, and `gather64` and `sum64` give it back.
+    pub fun shard64(t: Tensor<f64>, axis: Int = 0): Result<ShardedTensor, MeshError> {
+        let a = if axis < 0 { axis + t.rank } else { axis }
+        if a < 0 or a >= t.rank {
+            return Err(MeshError(MeshErrorKind.Shape, "axis $axis of a rank ${t.rank} tensor"))
+        }
+        let sizes = spans(t.shape[a], count)
+        let key = fresh("shard")
+        var pieces: List<Bytes> = []
+        var from = 0
+        for s in sizes {
+            pieces.add(encodeArg(piece64(t.slice(a, from, from + s))))
+            from += s
+        }
+        putAll(key, pieces)?
+        return Ok(ShardedTensor(self, key, t.shape, a, sizes, true))
+    }
+
+    /// `replicate` for an `f64` tensor.
+    pub fun replicate64(t: Tensor<f64>): Result<PerDevice, MeshError> {
+        let one = encodeArg(piece64(t))
+        var pieces: List<Bytes> = []
+        for _ in devices {
+            pieces.add(one)
+        }
+        let key = fresh("each")
+        putAll(key, pieces)?
+        return Ok(PerDevice(self, key, true))
     }
 
     /// `t` copied to every device.
@@ -126,15 +160,30 @@ pub class Mesh(internal on: Cluster, pub devices: List<Device>, internal id: Str
 
 /// A tensor split along `axis` over the devices of a mesh, a shard on
 /// each, `sizes` long along the axis.
-pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: List<Int>, pub axis: Int, pub sizes: List<Int>) {
+pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: List<Int>, pub axis: Int, pub sizes: List<Int>, pub wide: Bool = false) {
     /// The whole tensor, its shards fetched here and joined.
     pub fun gather(): Result<Tensor<f32>, MeshError> {
+        if wide {
+            return Err(MeshError(MeshErrorKind.Shape, "an f64 tensor is gathered with gather64"))
+        }
+        return Ok(unpiece(joined()?))
+    }
+
+    /// The whole of an `f64` tensor, its shards fetched here and joined.
+    pub fun gather64(): Result<Tensor<f64>, MeshError> {
+        if not wide {
+            return Err(MeshError(MeshErrorKind.Shape, "an f32 tensor is gathered with gather"))
+        }
+        return Ok(unpiece64(joined()?))
+    }
+
+    internal fun joined(): Result<Piece, MeshError> {
         let got = meshAll(mesh, eachSlot(mesh, key) { s -> [encodeArg("get"), encodeArg(s)] })?
         var pieces: List<Piece> = []
         for b in got {
             pieces.add(decodePiece(b)?)
         }
-        return Ok(unpiece(joinAlong(pieces, axis)))
+        return Ok(joinAlong(pieces, axis))
     }
 
     /// Element-wise sums with a tensor sharded the same way, on the nodes.
@@ -147,7 +196,10 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
     pub fun div(other: ShardedTensor): Result<ShardedTensor, MeshError> = binary("div", other)
 
     /// Every element times `x`, on the nodes.
-    pub fun scaled(x: f32): Result<ShardedTensor, MeshError> = unary("scale", encodeArg(x))
+    pub fun scaled(x: f32): Result<ShardedTensor, MeshError> = unary("scale", encodeArg(f64(x)))
+
+    /// Every element times `x`, for an `f64` tensor.
+    pub fun scaled64(x: f64): Result<ShardedTensor, MeshError> = unary("scale", encodeArg(x))
 
     pub fun relu(): Result<ShardedTensor, MeshError> = unary("relu", Bytes.empty())
 
@@ -158,18 +210,23 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
     /// This tensor, sharded by rows, times `right`, which is sent to every
     /// device: each device multiplies its rows, and the product is sharded
     /// by rows the same way.
-    pub fun matmul(right: Tensor<f32>): Result<ShardedTensor, MeshError> {
-        if axis != 0 or shape.count != 2 or right.rank != 2 or right.shape[0] != shape[1] {
+    pub fun matmul(right: Tensor<f32>): Result<ShardedTensor, MeshError> = matmulBy(right.shape, encodeArg(pieceOf(right)), false)
+
+    /// `matmul` of an `f64` tensor by an `f64` right side.
+    pub fun matmul64(right: Tensor<f64>): Result<ShardedTensor, MeshError> = matmulBy(right.shape, encodeArg(piece64(right)), true)
+
+    internal fun matmulBy(rightShape: List<Int>, r: Bytes, rightWide: Bool): Result<ShardedTensor, MeshError> {
+        let right = Shaped(rightShape)
+        if axis != 0 or shape.count != 2 or right.rank != 2 or right.shape[0] != shape[1] or rightWide != wide {
             return Err(MeshError(MeshErrorKind.Shape, "matmul of $shape sharded on axis $axis by ${right.shape}"))
         }
         let to = mesh.fresh("matmul")
-        let r = encodeArg(pieceOf(right))
         var args: List<List<Bytes>> = []
         for i in 0..<mesh.count {
             args.add([encodeArg("matmul"), encodeArg(slot(key, i)), r, encodeArg(slot(to, i))])
         }
         meshAll(mesh, args)?
-        return Ok(ShardedTensor(mesh, to, [shape[0], right.shape[1]], 0, sizes))
+        return Ok(ShardedTensor(mesh, to, [shape[0], right.shape[1]], 0, sizes, wide))
     }
 
     /// The sum of every element: each device sums its shard, and the
@@ -178,7 +235,18 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
         let got = meshAll(mesh, eachSlot(mesh, key) { s -> [encodeArg("sum"), encodeArg(s)] })?
         var total = f32(0)
         for b in got {
-            total += decodeMesh<f32>(b)?
+            total += f32(decodeMesh<f64>(b)?)
+        }
+        return Ok(total)
+    }
+
+    /// The sum of every element of an `f64` tensor, partial sums added
+    /// here in device order.
+    pub fun sum64(): Result<f64, MeshError> {
+        let got = meshAll(mesh, eachSlot(mesh, key) { s -> [encodeArg("sum"), encodeArg(s)] })?
+        var total = f64(0)
+        for b in got {
+            total += decodeMesh<f64>(b)?
         }
         return Ok(total)
     }
@@ -193,11 +261,11 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
             args.add([encodeArg("gather"), encodeArg(from), encodeArg(axis), encodeArg(slot(to, i))])
         }
         meshAll(mesh, args)?
-        return Ok(PerDevice(mesh, to))
+        return Ok(PerDevice(mesh, to, wide))
     }
 
     /// Every element replaced by `x`, sharded the same way.
-    pub fun filled(x: f32): Result<ShardedTensor, MeshError> = unary("fill", encodeArg(x))
+    pub fun filled(x: f32): Result<ShardedTensor, MeshError> = unary("fill", encodeArg(f64(x)))
 
     /// Zeros sharded the same way: the adjoint a compiled derivative
     /// starts from (27.8).
@@ -216,7 +284,7 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
     /// products added here in device order. The gradient of `matmul`'s
     /// right side.
     pub fun transposeTimes(other: ShardedTensor): Result<Tensor<f32>, MeshError> {
-        if axis != 0 or other.axis != 0 or sizes != other.sizes or shape.count != 2 or other.shape.count != 2 {
+        if wide or other.wide or axis != 0 or other.axis != 0 or sizes != other.sizes or shape.count != 2 or other.shape.count != 2 {
             return Err(MeshError(MeshErrorKind.Shape, "transposeTimes of $shape and ${other.shape} sharded differently"))
         }
         var args: List<List<Bytes>> = []
@@ -264,7 +332,7 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
             start = end
         }
         meshAll(mesh, args)?
-        return Ok(ShardedTensor(mesh, to, shape, a, newSizes))
+        return Ok(ShardedTensor(mesh, to, shape, a, newSizes, wide))
     }
 
     /// This tensor times `right`, both sharded: the communication comes
@@ -275,7 +343,7 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
         if right.mesh.id != mesh.id {
             return Err(MeshError(MeshErrorKind.Shape, "matmul of tensors on two meshes"))
         }
-        if shape.count != 2 or right.shape.count != 2 or right.shape[0] != shape[1] {
+        if shape.count != 2 or right.shape.count != 2 or right.shape[0] != shape[1] or right.wide != wide {
             return Err(MeshError(MeshErrorKind.Shape, "matmul of $shape by ${right.shape}"))
         }
         let rows = if axis == 0 { self } else { resharded(0)? }
@@ -291,13 +359,13 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
             rows.free()
         }
         _ = done?
-        return Ok(ShardedTensor(mesh, to, [shape[0], right.shape[1]], 0, rows.sizes))
+        return Ok(ShardedTensor(mesh, to, [shape[0], right.shape[1]], 0, rows.sizes, wide))
     }
 
     // An element-wise operation with `other`, of the same shape: when it
     // is sharded along another axis, it is resharded to this one first.
     internal fun binary(op: String, other: ShardedTensor): Result<ShardedTensor, MeshError> {
-        if other.shape != shape or other.mesh.id != mesh.id {
+        if other.shape != shape or other.mesh.id != mesh.id or other.wide != wide {
             return Err(MeshError(MeshErrorKind.Shape, "$op of $shape and ${other.shape}"))
         }
         let moved = other.axis != axis or other.sizes != sizes
@@ -312,19 +380,31 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
             same.free()
         }
         _ = done?
-        return Ok(ShardedTensor(mesh, to, shape, axis, sizes))
+        return Ok(ShardedTensor(mesh, to, shape, axis, sizes, wide))
     }
 
     internal fun unary(op: String, extra: Bytes): Result<ShardedTensor, MeshError> {
         let to = unaryAll(mesh, key, op, extra)?
-        return Ok(ShardedTensor(mesh, to, shape, axis, sizes))
+        return Ok(ShardedTensor(mesh, to, shape, axis, sizes, wide))
     }
 }
 
 /// A whole tensor on each device of a mesh, of the same shape.
-pub class PerDevice(internal mesh: Mesh, internal key: String) {
+pub class PerDevice(internal mesh: Mesh, internal key: String, pub wide: Bool = false) {
     /// The tensor of each device, fetched here, in device order.
+    pub fun tensors64(): Result<List<Tensor<f64>>, MeshError> {
+        let got = meshAll(mesh, eachSlot(mesh, key) { s -> [encodeArg("get"), encodeArg(s)] })?
+        var out: List<Tensor<f64>> = []
+        for b in got {
+            out.add(unpiece64(decodePiece(b)?))
+        }
+        return Ok(out)
+    }
+
     pub fun tensors(): Result<List<Tensor<f32>>, MeshError> {
+        if wide {
+            return Err(MeshError(MeshErrorKind.Shape, "f64 tensors are fetched with tensors64"))
+        }
         let got = meshAll(mesh, eachSlot(mesh, key) { s -> [encodeArg("get"), encodeArg(s)] })?
         var out: List<Tensor<f32>> = []
         for b in got {
@@ -353,7 +433,7 @@ pub class PerDevice(internal mesh: Mesh, internal key: String) {
             start += sizes[i]
         }
         meshAll(mesh, args)?
-        return Ok(ShardedTensor(mesh, to, shape, a, sizes))
+        return Ok(ShardedTensor(mesh, to, shape, a, sizes, wide))
     }
 
     /// The sum of the devices' tensors on every device: `reduceScatter`,
@@ -378,7 +458,7 @@ pub class PerDevice(internal mesh: Mesh, internal key: String) {
             args.add([encodeArg("gather"), encodeArg([source]), encodeArg(0), encodeArg(slot(to, i))])
         }
         meshAll(mesh, args)?
-        return Ok(PerDevice(mesh, to))
+        return Ok(PerDevice(mesh, to, wide))
     }
 
     /// Each device's tensor plus `other`'s on the same device, there.
@@ -389,14 +469,14 @@ pub class PerDevice(internal mesh: Mesh, internal key: String) {
             args.add([encodeArg("binary"), encodeArg("add"), encodeArg(slot(key, i)), encodeArg(slot(other.key, i)), encodeArg(slot(to, i))])
         }
         meshAll(mesh, args)?
-        return Ok(PerDevice(mesh, to))
+        return Ok(PerDevice(mesh, to, wide))
     }
 
     /// Zeros of each device's shape, on each device: the adjoint a
     /// compiled derivative starts from (27.8).
     pub fun zerosLike(): Result<PerDevice, MeshError> {
-        let to = unaryAll(mesh, key, "fill", encodeArg(f32(0)))?
-        return Ok(PerDevice(mesh, to))
+        let to = unaryAll(mesh, key, "fill", encodeArg(f64(0)))?
+        return Ok(PerDevice(mesh, to, wide))
     }
 
     /// The sum of the devices' tensors on device `to`, zeros on the
@@ -416,11 +496,11 @@ pub class PerDevice(internal mesh: Mesh, internal key: String) {
             if i == to {
                 args.add([encodeArg("reduce"), encodeArg(from), encodeArg(0), encodeArg(0), encodeArg(rows), encodeArg(slot(out, i))])
             } else {
-                args.add([encodeArg("unary"), encodeArg("fill"), encodeArg(slot(key, i)), encodeArg(f32(0)), encodeArg(slot(out, i))])
+                args.add([encodeArg("unary"), encodeArg("fill"), encodeArg(slot(key, i)), encodeArg(f64(0)), encodeArg(slot(out, i))])
             }
         }
         meshAll(mesh, args)?
-        return Ok(PerDevice(mesh, out))
+        return Ok(PerDevice(mesh, out, wide))
     }
 
     /// The sum of the devices' tensors, fetched here and added in device
@@ -518,6 +598,15 @@ fun pieceOf(t: Tensor<f32>): Piece = Piece(t.shape, t.contiguous().toList())
 
 fun unpiece(p: Piece): Tensor<f32> = tensor(p.values, p.shape)
 
+fun piece64(t: Tensor<f64>): Piece = Piece(t.shape, [], t.contiguous().toList(), 1)
+
+fun unpiece64(p: Piece): Tensor<f64> = tensor(p.wide, p.shape)
+
+// A shape, for checks written as for a tensor.
+value Shaped(internal shape: List<Int>) {
+    internal get rank: Int = shape.count
+}
+
 fun decodePiece(b: Bytes): Result<Piece, MeshError> = decodeMesh<Piece>(b)
 
 fun decodeMesh<A>(b: Bytes): Result<A, MeshError> = match decodeArg<A>(b) {
@@ -541,6 +630,20 @@ fun joinAlong(pieces: List<Piece>, axis: Int): Piece {
     for i in axis + 1..<shape.count {
         inner *= shape[i]
     }
+    if pieces[0].kind == 1 {
+        var wide: List<f64> = []
+        wide.reserve(outer * total * inner)
+        for o in 0..<outer {
+            for p in pieces {
+                let run = p.shape[axis] * inner
+                let at = o * run
+                for k in 0..<run {
+                    wide.add(p.wide[at + k])
+                }
+            }
+        }
+        return Piece(shape, [], wide, 1)
+    }
     var out: List<f32> = []
     out.reserve(outer * total * inner)
     for o in 0..<outer {
@@ -556,7 +659,12 @@ fun joinAlong(pieces: List<Piece>, axis: Int): Piece {
 }
 
 // Elements `from..<to` of `p` along `axis`.
-fun cutAlong(p: Piece, axis: Int, from: Int, to: Int): Piece = pieceOf(unpiece(p).slice(axis, from, to))
+fun cutAlong(p: Piece, axis: Int, from: Int, to: Int): Piece {
+    if p.kind == 1 {
+        return piece64(unpiece64(p).slice(axis, from, to))
+    }
+    return pieceOf(unpiece(p).slice(axis, from, to))
+}
 
 // Sends each device its operation, all at once, and gives the replies in
 // device order, or the first error in that order.
@@ -639,11 +747,30 @@ fun fetchPieces(me: Cluster, slots: List<SlotAt>): Result<List<Piece>, String> {
     return Ok(out)
 }
 
-fun elementwise(op: String, a: Tensor<f32>, b: Tensor<f32>): Tensor<f32> = match op {
+fun elementwise<T: Add + Sub + Mul + Div + Ord>(op: String, a: Tensor<T>, b: Tensor<T>): Tensor<T> = match op {
     "add" -> a + b
     "sub" -> a - b
     "mul" -> a * b
     else -> a / b
+}
+
+// A unary operation of `runMesh`, on either element type.
+fun unaryOf<T: Add + Sub + Mul + Div + Ord>(what: String, t: Tensor<T>, x: T, one: T): Tensor<T> = match what {
+    "scale" -> t * x
+    "fill" -> t.zerosLike() + x
+    "relu" -> t.relu()
+    "step" -> t.step()
+    "slope" -> t.zerosLike() + one - t * t
+    "exp" -> t.exp()
+    else -> t.tanh()
+}
+
+// `a` times `b`, in their element type.
+fun product(a: Piece, b: Piece): Piece {
+    if a.kind == 1 {
+        return piece64(unpiece64(a).matmul(unpiece64(b)))
+    }
+    return pieceOf(unpiece(a).matmul(unpiece(b)))
 }
 
 // The `__mesh` task on a node: one operation on the tensors it keeps.
@@ -668,44 +795,45 @@ internal fun runMesh(args: List<Bytes>): Result<Bytes, String> {
     }
     if op == "sum" {
         let p = local(me, decodeArg<String>(args[1])?)?
+        if p.kind == 1 {
+            var wide = f64(0)
+            for v in p.wide {
+                wide += v
+            }
+            return Ok(encodeArg(wide))
+        }
         var total = f32(0)
         for v in p.values {
             total += v
         }
-        return Ok(encodeArg(total))
+        return Ok(encodeArg(f64(total)))
     }
     if op == "unary" {
         let what = decodeArg<String>(args[1])?
-        let t = unpiece(local(me, decodeArg<String>(args[2])?)?)
-        let out = match what {
-            "scale" -> t * decodeArg<f32>(args[3])?
-            "fill" -> t.zerosLike() + decodeArg<f32>(args[3])?
-            "relu" -> t.relu()
-            "step" -> t.step()
-            "slope" -> t.zerosLike() + f32(1) - t * t
-            "exp" -> t.exp()
-            else -> t.tanh()
-        }
-        keep(me, decodeArg<String>(args[4])?, pieceOf(out))
+        let p = local(me, decodeArg<String>(args[2])?)?
+        let x = if what == "scale" or what == "fill" { decodeArg<f64>(args[3])? } else { f64(0) }
+        let out = if p.kind == 1 { piece64(unaryOf(what, unpiece64(p), x, f64(1))) } else { pieceOf(unaryOf(what, unpiece(p), f32(x), f32(1))) }
+        keep(me, decodeArg<String>(args[4])?, out)
         return Ok(Bytes.empty())
     }
     if op == "binary" {
         let what = decodeArg<String>(args[1])?
-        let a = unpiece(local(me, decodeArg<String>(args[2])?)?)
-        let b = unpiece(local(me, decodeArg<String>(args[3])?)?)
-        keep(me, decodeArg<String>(args[4])?, pieceOf(elementwise(what, a, b)))
+        let a = local(me, decodeArg<String>(args[2])?)?
+        let b = local(me, decodeArg<String>(args[3])?)?
+        let out = if a.kind == 1 { piece64(elementwise(what, unpiece64(a), unpiece64(b))) } else { pieceOf(elementwise(what, unpiece(a), unpiece(b))) }
+        keep(me, decodeArg<String>(args[4])?, out)
         return Ok(Bytes.empty())
     }
     if op == "matmul" {
-        let a = unpiece(local(me, decodeArg<String>(args[1])?)?)
-        let b = unpiece(decodeArg<Piece>(args[2])?)
-        keep(me, decodeArg<String>(args[3])?, pieceOf(a.matmul(b)))
+        let a = local(me, decodeArg<String>(args[1])?)?
+        let b = decodeArg<Piece>(args[2])?
+        keep(me, decodeArg<String>(args[3])?, product(a, b))
         return Ok(Bytes.empty())
     }
     if op == "matmulAt" {
-        let a = unpiece(local(me, decodeArg<String>(args[1])?)?)
-        let b = unpiece(local(me, decodeArg<String>(args[2])?)?)
-        keep(me, decodeArg<String>(args[3])?, pieceOf(a.matmul(b)))
+        let a = local(me, decodeArg<String>(args[1])?)?
+        let b = local(me, decodeArg<String>(args[2])?)?
+        keep(me, decodeArg<String>(args[3])?, product(a, b))
         return Ok(Bytes.empty())
     }
     if op == "reshard" {
@@ -734,6 +862,14 @@ internal fun runMesh(args: List<Bytes>): Result<Bytes, String> {
         let end = decodeArg<Int>(args[4])?
         // Each device's slice, cut where it is kept, then added in order.
         let pieces = fetchSlices(me, from, axis, start, end)?
+        if pieces[0].kind == 1 {
+            var wide = unpiece64(pieces[0])
+            for k in 1..<pieces.count {
+                wide = wide + unpiece64(pieces[k])
+            }
+            keep(me, decodeArg<String>(args[5])?, piece64(wide))
+            return Ok(Bytes.empty())
+        }
         var sum = unpiece(pieces[0])
         for k in 1..<pieces.count {
             sum = sum + unpiece(pieces[k])
