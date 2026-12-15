@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tensors · Dovy-AI documentation</title>
+<meta name="description" content="Tensor&lt;T&gt; is an n-dimensional array of f32, f64, f16, bf16 or Int, in the tensor package. It is written in Dovy and runs on the CPU today, with its inner loops on Dovy's SIMD lanes.">
+<link rel="canonical" href="https://dovy.cc/dovy-ai/tensors.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-ai/tensors.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-AI documentation, Tensors">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Tensors · Dovy-AI documentation">
+<meta property="og:description" content="Tensor&lt;T&gt; is an n-dimensional array of f32, f64, f16, bf16 or Int, in the tensor package. It is written in Dovy and runs on the CPU today, with its inner loops on Dovy's SIMD lanes.">
+<meta property="og:url" content="https://dovy.cc/dovy-ai/tensors.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Tensors",
+  "description": "Tensor\u003cT> is an n-dimensional array of f32, f64, f16, bf16 or Int, in the tensor package. It is written in Dovy and runs on the CPU today, with its inner loops on Dovy's SIMD lanes.",
+  "url": "https://dovy.cc/dovy-ai/tensors.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-AI", "url": "https://dovy.cc/dovy-ai/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-AI documentation", "item": "https://dovy.cc/dovy-ai/index.html"}, {"@type": "ListItem", "position": 3, "name": "Tensors", "item": "https://dovy.cc/dovy-ai/tensors.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-AI documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-AI</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="tensors.html" aria-current="page">Tensors</a></li>
+<li><a href="automatic-differentiation.html">Automatic differentiation</a></li>
+<li><a href="layers-and-models.html">Layers and models</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="training.html">Training</a></li>
+<li><a href="memory.html">Memory</a></li>
+<li><a href="parallel-and-distributed.html">Parallel and distributed</a></li>
+<li><a href="from-pytorch-and-python.html">From PyTorch and Python</a></li>
+<li><a href="gpu.html">GPU</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-AI documentation</a></p>
+<h1>Tensors</h1>
+<p class="hero-lead"><code>Tensor&lt;T&gt;</code> is an n-dimensional array of <code>f32</code>, <code>f64</code>, <code>f16</code>, <code>bf16</code> or <code>Int</code>, in the <code>tensor</code> package. It is written in Dovy and runs on the CPU today, with its inner loops on Dovy's SIMD lanes.</p>
+</header>
+<h2 id="making-tensors">Making tensors</h2>
+<div class="table"><table>
+<tr><th>Call</th><th>Gives</th></tr>
+<tr><td><code>tensor(values, shape)</code></td><td>A tensor from a flat list and a shape</td></tr>
+<tr><td><code>vector(values)</code>, <code>matrix(rows)</code>, <code>scalar(v)</code></td><td>One, two or zero dimensions</td></tr>
+<tr><td><code>zeros(shape)</code>, <code>ones(shape)</code>, <code>full(shape, v)</code>, <code>eye(n)</code></td><td>Filled tensors</td></tr>
+<tr><td><code>arange(n)</code></td><td>0 to n - 1</td></tr>
+<tr><td><code>randn(shape, seed)</code>, <code>uniform(shape, seed)</code></td><td>Random, from a seed</td></tr>
+<tr><td><code>loadNpy(path)</code>, <code>openNpy(path)</code></td><td>NumPy <code>.npy</code> files, whole or row by row</td></tr>
+</table></div>
+<h2 id="operations">Operations</h2>
+<p>Arithmetic broadcasts like NumPy's; <code>@</code> is the matrix product, batched over leading dimensions; views such as <code>.t</code>, <code>slice</code> and <code>row</code> copy nothing; reductions (<code>sum</code>, <code>mean</code>, <code>max</code>, <code>min</code>, <code>argmax</code>) work on the whole tensor or along an axis, with <code>keep</code> to keep the reduced axis; <code>softmax</code>, <code>relu</code>, <code>tanh</code> and the other activations are methods.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, matrix, vector, tensor, ones, randn, arange, eye}
+
+fun main() {
+    // f32, sizes past the lanes, with a ragged tail.
+    let a: Tensor&lt;f32&gt; = arange(30)
+    let m = a.reshaped([3, 10])
+    let w: Tensor&lt;f32&gt; = ones([10, 11])
+    let p = m @ w
+    print(p.shape)
+    print(p.row(2))
+    print(p.sum().item())
+    // Broadcasting a row and a column.
+    let col: Tensor&lt;f64&gt; = tensor([1.0, 2.0, 3.0], [3, 1])
+    let row: Tensor&lt;f64&gt; = vector([10.0, 20.0])
+    print(col + row)
+    // Views: a transpose times itself, a slice.
+    let x: Tensor&lt;f64&gt; = randn([4, 3], seed = 7)
+    let g = x.t @ x
+    print(g.shape)
+    print((g - g.t).max().item() &lt; 1e-12)
+    print(m.slice(1, 2, 5))
+    // Int tensors, argmax, mean along an axis.
+    let n: Tensor&lt;Int&gt; = matrix([[3, 9, 1], [7, 2, 8]])
+    print(n.argmax(1))
+    print(n.max(0))
+    let e: Tensor&lt;f64&gt; = eye(3)
+    let v3: Tensor&lt;f64&gt; = vector([1.0, 2.0, 3.0])
+    print(e @ v3)
+    print(vector([1.0, 2.0]) @ vector([3.0, 4.0]))
+    let s: Tensor&lt;f64&gt; = matrix([[1.0, 2.0, 3.0]]).softmax().sum(1)
+    print(s)
+    print(-n)
+    print(n.relu())
+    // Batched matrix products broadcast the leading dimension.
+    let eight: Tensor&lt;f64&gt; = arange(8)
+    let stack = eight.reshaped([2, 2, 2])
+    let i2: Tensor&lt;f64&gt; = eye(2)
+    print(stack @ i2)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[3, 11]
+Tensor[11]([245, 245, 245, 245, 245, 245, 245, 245, 245, 245, 245])
+4785
+Tensor[3, 2]([[11, 21], [12, 22], [13, 23]])
+[3, 3]
+true
+Tensor[3, 3]([[2, 3, 4], [12, 13, 14], [22, 23, 24]])
+Tensor[2]([1, 2])
+Tensor[3]([7, 9, 8])
+Tensor[3]([1, 2, 3])
+11
+Tensor[1]([0.9999999999999999])
+Tensor[2, 3]([[-3, -9, -1], [-7, -2, -8]])
+Tensor[2, 3]([[3, 9, 1], [7, 2, 8]])
+Tensor[2, 2, 2]([[[0, 1], [2, 3]], [[4, 5], [6, 7]]])</div></div>
+<h2 id="precision">Precision</h2>
+<p><code>f16</code> and <code>bf16</code> tensors store half-precision values and accumulate in <code>f32</code>. <code>toF32()</code>, <code>toBf16()</code> and <code>toF16()</code> convert. See <a href="training.html#mixed-precision">Training</a> for mixed-precision training.</p>
+<h2 id="sharing-between-fibers">Sharing between fibers</h2>
+<p>Tensors are values that cross fibers like any other: a product can run on another fiber with <code>async { a @ b }</code>, and data loaders hand batches from a loading fiber to the training one (<a href="training.html">Training</a>).</p>
+<h2 id="files">Files</h2>
+<p><code>saveNpy(t, path)</code> and <code>loadNpy&lt;f32&gt;(path)</code> write and read <code>.npy</code> files; <code>openNpy(path)</code> reads one row at a time, for datasets larger than memory. Checkpoints use safetensors (<a href="layers-and-models.html#checkpoints">Layers and models</a>).</p>
+<h2 id="planned">Planned</h2>
+<div class="note"><strong>Planned.</strong> Tensors through the MLIR backend (the <code>dovy.tensor</code> and <code>dovy.kernel</code> dialects), with fusion of element-wise chains into their producers, ragged tensors, BLAS-class CPU kernels written in Dovy, and tensors on GPU devices (<a href="gpu.html">GPU</a>). Shapes checked in types are a research item of the specification.</div>
+<p>Every complete program on this page is also in the <a href="../docs/13-ai-and-numbers.html">AI and numerical computing guide</a>, where the compiler's test suite runs it and checks its output.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="getting-started.html"><small>Previous</small>Getting started</a><a class="next" href="automatic-differentiation.html"><small>Next</small>Automatic differentiation</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#making-tensors">Making tensors</a></li>
+<li><a href="#operations">Operations</a></li>
+<li><a href="#precision">Precision</a></li>
+<li><a href="#sharing-between-fibers">Sharing between fibers</a></li>
+<li><a href="#files">Files</a></li>
+<li><a href="#planned">Planned</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rendering · Dovy-UI documentation</title>
+<meta name="description" content="Dovy-UI owns the whole path from the component tree to the pixels, so layout, text and pixels are the same on every platform and tested once.">
+<link rel="canonical" href="https://dovy.cc/dovy-ui/rendering.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-ui/rendering.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-UI documentation, Rendering">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Rendering · Dovy-UI documentation">
+<meta property="og:description" content="Dovy-UI owns the whole path from the component tree to the pixels, so layout, text and pixels are the same on every platform and tested once.">
+<meta property="og:url" content="https://dovy.cc/dovy-ui/rendering.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Rendering",
+  "description": "Dovy-UI owns the whole path from the component tree to the pixels, so layout, text and pixels are the same on every platform and tested once.",
+  "url": "https://dovy.cc/dovy-ui/rendering.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-UI", "url": "https://dovy.cc/dovy-ui/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-UI documentation", "item": "https://dovy.cc/dovy-ui/index.html"}, {"@type": "ListItem", "position": 3, "name": "Rendering", "item": "https://dovy.cc/dovy-ui/rendering.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-UI documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-UI</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="components-and-state.html">Components and state</a></li>
+<li><a href="layout.html">Layout</a></li>
+<li><a href="styling-and-animation.html">Styling and animation</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="rendering.html" aria-current="page">Rendering</a></li>
+<li><a href="platforms.html">Platforms</a></li>
+<li><a href="the-web.html">The web</a></li>
+<li><a href="testing-and-tools.html">Testing and tools</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-UI documentation</a></p>
+<h1>Rendering</h1>
+<p class="hero-lead">Dovy-UI owns the whole path from the component tree to the pixels, so layout, text and pixels are the same on every platform and tested once.</p>
+</header>
+<div class="note"><strong>Planned.</strong> Dovy-UI is specified (<a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md">chapter 30 of the specification</a>) and not built yet. The examples on this page show the toolkit as it is designed; they do not compile yet.</div>
+<h2 id="the-pipeline">The pipeline</h2>
+<div class="table"><table>
+<tr><th>Stage</th><th>What it does</th></tr>
+<tr><td>Layout</td><td>Measures and places components in one pass with constraints in, sizes out; results are cached and recomputed only below a change</td></tr>
+<tr><td>Display list</td><td>Each component records drawing commands (paths, text runs, images, shadows, clips, effects) into a list kept between frames</td></tr>
+<tr><td>Rasterization</td><td>A GPU renderer turns the lists into pixels: Metal on Apple systems, Direct3D 12 on Windows, Vulkan on Linux and Android, WebGPU on the web with WebGL 2 where WebGPU is missing; a CPU rasterizer for headless runs and tests</td></tr>
+<tr><td>Text</td><td>Shaping through HarfBuzz, bidirectional text and line breaking by the Unicode algorithms of the standard library, glyphs from system fonts with bundled fallbacks, cached in an atlas</td></tr>
+<tr><td>Composition</td><td>Layers for scrolling, animation and video, composed on the GPU at the display's refresh rate, with frame pacing that keeps work off the frame's critical path</td></tr>
+</table></div>
+<h2 id="shared-with-dovy-ai">Shared with Dovy-AI</h2>
+<p>The renderer shares its GPU layer with <code>@Kernel</code> and the <code>gpu</code> package of <a href="../dovy-ai/gpu.html">Dovy-AI</a>, so a chart or an image filter written as a kernel draws straight into the interface. Metal comes from Dovy-AI; Vulkan, Direct3D 12 and WebGPU are built for the renderer and reused by <code>@Kernel</code>.</p>
+<h2 id="performance-targets">Performance targets</h2>
+<p>Gated like the compiler's other performance targets:</p>
+<div class="table"><table>
+<tr><th>Measure</th><th>Target</th></tr>
+<tr><td>Scrolling a long list on a mid-range phone</td><td>120 frames a second</td></tr>
+<tr><td>First frame after start, desktop</td><td>Within 100 ms</td></tr>
+<tr><td>A desktop application of moderate size</td><td>Under 15 MB</td></tr>
+<tr><td>Runtime and toolkit on the web, compressed, before the application's code</td><td>Under 1.5 MB</td></tr>
+</table></div>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="styling-and-animation.html"><small>Previous</small>Styling and animation</a><a class="next" href="platforms.html"><small>Next</small>Platforms</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#the-pipeline">The pipeline</a></li>
+<li><a href="#shared-with-dovy-ai">Shared with Dovy-AI</a></li>
+<li><a href="#performance-targets">Performance targets</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

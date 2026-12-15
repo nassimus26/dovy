@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dovy-AI documentation · Dovy-AI documentation</title>
+<meta name="description" content="Dovy-AI is Dovy's own deep-learning stack: tensors, automatic differentiation, layers, losses and optimizers written in Dovy and compiled ahead of time, so a model trains and ships as one native binary with no Python behind it. CPU training works today; GPU kernels are next. Each page says what works and what is planned.">
+<link rel="canonical" href="https://dovy.cc/dovy-ai/index.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/llms.txt">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-AI documentation, Dovy-AI documentation">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Dovy-AI documentation · Dovy-AI documentation">
+<meta property="og:description" content="Dovy-AI is Dovy's own deep-learning stack: tensors, automatic differentiation, layers, losses and optimizers written in Dovy and compiled ahead of time, so a model trains and ships as one native binary with no Python behind it. CPU training works today; GPU kernels are next. Each page says what works and what is planned.">
+<meta property="og:url" content="https://dovy.cc/dovy-ai/index.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "CollectionPage",
+  "headline": "Dovy-AI documentation",
+  "description": "Dovy-AI is Dovy's own deep-learning stack: tensors, automatic differentiation, layers, losses and optimizers written in Dovy and compiled ahead of time, so a model trains and ships as one native binary with no Python behind it. CPU training works today; GPU kernels are next. Each page says what works and what is planned.",
+  "url": "https://dovy.cc/dovy-ai/index.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-AI", "url": "https://dovy.cc/dovy-ai/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-AI documentation", "item": "https://dovy.cc/dovy-ai/index.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-AI documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-AI</summary>
+<a class="side-home" href="index.html" aria-current="page">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="tensors.html">Tensors</a></li>
+<li><a href="automatic-differentiation.html">Automatic differentiation</a></li>
+<li><a href="layers-and-models.html">Layers and models</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="training.html">Training</a></li>
+<li><a href="memory.html">Memory</a></li>
+<li><a href="parallel-and-distributed.html">Parallel and distributed</a></li>
+<li><a href="from-pytorch-and-python.html">From PyTorch and Python</a></li>
+<li><a href="gpu.html">GPU</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-AI documentation</a></p>
+<h1>Dovy-AI documentation</h1>
+<p class="hero-lead">Dovy-AI is Dovy's own deep-learning stack: tensors, automatic differentiation, layers, losses and optimizers written in Dovy and compiled ahead of time, so a model trains and ships as one native binary with no Python behind it. CPU training works today; GPU kernels are next. Each page says what works and what is planned.</p>
+</header>
+<h2 id="start-here">Start here</h2>
+<div class="cards">
+<a class="card" href="overview.html"><strong>Overview</strong><span>Dovy-AI is a deep-learning stack written in Dovy and compiled ahead of time.</span></a>
+<a class="card" href="getting-started.html"><strong>Getting started</strong><span>This page trains a first network with Dovy-AI.</span></a>
+</div>
+<h2 id="concepts">Concepts</h2>
+<div class="cards">
+<a class="card" href="tensors.html"><strong>Tensors</strong><span>Tensor&lt;T&gt; is an n-dimensional array of f32, f64, f16, bf16 or Int, in the tensor package.</span></a>
+<a class="card" href="automatic-differentiation.html"><strong>Automatic differentiation</strong><span>@Differentiable asks the compiler to write a function's reverse-mode derivative, as Dovy code generated at compile time and optimized with the rest of the program.</span></a>
+<a class="card" href="layers-and-models.html"><strong>Layers and models</strong><span>The ml package gives the building blocks of a model, on the CPU today: layers with their backward passes, losses, optimizers, schedules and checkpoints.</span></a>
+</div>
+<h2 id="guides">Guides</h2>
+<div class="cards">
+<a class="card" href="training.html"><strong>Training</strong><span>How to feed a model and run its training loop well: batches loaded on fibers, learning-rate schedules, gradient clipping and mixed precision.</span></a>
+<a class="card" href="memory.html"><strong>Memory</strong><span>A training step's peak memory decides the largest batch and model that fit.</span></a>
+<a class="card" href="parallel-and-distributed.html"><strong>Parallel and distributed</strong><span>Dovy-AI trains on every core of a machine and on the machines of a cluster, with the same result as training on the whole batch at once.</span></a>
+<a class="card" href="from-pytorch-and-python.html"><strong>From PyTorch and Python</strong><span>Most models and most data work start in Python.</span></a>
+<a class="card" href="gpu.html"><strong>GPU</strong><span>Kernels for the GPU written in Dovy, compiled by the same compiler for CUDA and Metal first, then ROCm, Vulkan and WebGPU, with Dovy's own matrix-product, attention and normalization kernels fused wit</span></a>
+</div>
+<h2 id="reference">Reference</h2>
+<div class="cards">
+<a class="card" href="api-reference.html"><strong>API reference</strong><span>The packages of Dovy-AI that work today, with their main declarations.</span></a>
+<a class="card" href="status.html"><strong>Status</strong><span>Dovy-AI, step 5.4 of the roadmap, is about 35% done (checked on 2026-12-15).</span></a>
+</div>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#start-here">Start here</a></li>
+<li><a href="#concepts">Concepts</a></li>
+<li><a href="#guides">Guides</a></li>
+<li><a href="#reference">Reference</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

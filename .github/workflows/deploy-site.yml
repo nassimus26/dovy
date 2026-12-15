@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['site/**', 'assets/logo/**', 'bench/results/**', 'deploy.sh', '.github/workflows/deploy-site.yml', 'docs/**', 'tutorials/*.md', 'spec/**', 'SPEC.md', '.claude/skills/**']
+    paths: ['site/**', 'assets/logo/**', 'bench/results/**', 'deploy.sh', '.github/workflows/deploy-site.yml', 'docs/**', 'tutorials/*.md', 'spec/**', 'SPEC.md', 'db/docs/**', 'cache/docs/**', 'stream/docs/**', 'ai/docs/**', 'ui/docs/**', '.claude/skills/**']
 permissions:
   contents: read
 # One deploy at a time, and never cut short: stopping an upload half way

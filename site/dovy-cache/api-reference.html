@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API reference · Dovy-Cache documentation</title>
+<meta name="description" content="The cache package of the standard library, which works today. Its source is std/cache/cache.dovy, with a comment on every public declaration. The server's commands are on the Commands page.">
+<link rel="canonical" href="https://dovy.cc/dovy-cache/api-reference.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-cache/api-reference.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Cache documentation, API reference">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="API reference · Dovy-Cache documentation">
+<meta property="og:description" content="The cache package of the standard library, which works today. Its source is std/cache/cache.dovy, with a comment on every public declaration. The server's commands are on the Commands page.">
+<meta property="og:url" content="https://dovy.cc/dovy-cache/api-reference.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "API reference",
+  "description": "The cache package of the standard library, which works today. Its source is std/cache/cache.dovy, with a comment on every public declaration. The server's commands are on the Commands page.",
+  "url": "https://dovy.cc/dovy-cache/api-reference.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-Cache", "url": "https://dovy.cc/dovy-cache/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Cache documentation", "item": "https://dovy.cc/dovy-cache/index.html"}, {"@type": "ListItem", "position": 3, "name": "API reference", "item": "https://dovy.cc/dovy-cache/api-reference.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-Cache documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-Cache</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-types.html">Data types</a></li>
+<li><a href="expiry-and-eviction.html">Expiry and eviction</a></li>
+<li><a href="transactions-and-scripts.html">Transactions and scripts</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="persistence.html">Persistence</a></li>
+<li><a href="caching-in-services.html">Caching in services</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="commands.html">Commands</a></li>
+<li><a href="api-reference.html" aria-current="page">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Cache documentation</a></p>
+<h1>API reference</h1>
+<p class="hero-lead">The <code>cache</code> package of the standard library, which works today. Its source is <a href="https://github.com/nassimus26/dovy/blob/main/std/cache/cache.dovy">std/cache/cache.dovy</a>, with a comment on every public declaration. The server's commands are on the <a href="commands.html">Commands</a> page.</p>
+</header>
+<h2 id="cachek-hash-v">Cache&lt;K: Hash, V&gt;</h2>
+<p><code>Cache(size = 0, ttl = null)</code> makes a cache of up to <code>size</code> entries (0 for no limit), each expiring <code>ttl</code> after it was put (null for never). It is a <code>shared class</code>, safe to use from every fiber.</p>
+<div class="table"><table>
+<tr><th>Member</th><th>What it does</th></tr>
+<tr><td><code>get(key): V?</code></td><td>The value if it is there and not expired; counts a hit or a miss and marks the entry as recently used</td></tr>
+<tr><td><code>peek(key): V?</code></td><td>The value, without counting or marking it</td></tr>
+<tr><td><code>containsKey(key): Bool</code></td><td>Whether a live entry is there, without marking it</td></tr>
+<tr><td><code>cache[key] = value</code>, <code>set(key, value)</code></td><td>Puts a value with the cache's time to live</td></tr>
+<tr><td><code>put(key, value, ttl = null)</code></td><td>Puts a value with its own time to live</td></tr>
+<tr><td><code>getOrLoad(key) { ... }</code></td><td>The value, loading and keeping it when missing; the load runs outside the lock and once per key at a time</td></tr>
+<tr><td><code>getOrLoadIf(key, keep) { ... }</code></td><td>The same, keeping the loaded value only when <code>keep</code> returns true</td></tr>
+<tr><td><code>getOrTry(key) { ... }</code></td><td>For a load returning <code>Result</code>: keeps only <code>Ok</code> results and returns errors as they are</td></tr>
+<tr><td><code>invalidate(key): Bool</code></td><td>Drops an entry; true when there was one</td></tr>
+<tr><td><code>invalidateAll()</code></td><td>Drops every entry</td></tr>
+<tr><td><code>purgeExpired(): Int</code></td><td>Drops every expired entry and returns how many</td></tr>
+<tr><td><code>keys: List&lt;K&gt;</code></td><td>The keys, least recently used first</td></tr>
+<tr><td><code>count: Int</code></td><td>The number of entries</td></tr>
+<tr><td><code>stats(): CacheStats</code></td><td>What the cache has done since it was made or last reset</td></tr>
+<tr><td><code>resetStats()</code></td><td>Starts the counts again</td></tr>
+</table></div>
+<h2 id="cachestats">CacheStats</h2>
+<p><code>CacheStats(hits, misses, evictions, expirations, size)</code>, with <code>hitRate</code>, the hits over all lookups (0 before the first lookup).</p>
+<h2 id="memoize">memoize</h2>
+<p><code>memoize&lt;K: Hash, V&gt;(size = 0, ttl = null, f: shared (K) -&gt; V): shared (K) -&gt; V</code> returns <code>f</code> with its results kept in a <code>Cache</code> of its own.</p>
+<h2 id="cached">@Cached</h2>
+<p><code>@Cached(size = 0, ttl = null)</code> on a function or method keeps its results per argument tuple in a <code>Cache</code> of its own; of a function returning <code>Result</code>, only <code>Ok</code> results (<a href="caching-in-services.html">Caching in services</a>).</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="commands.html"><small>Previous</small>Commands</a><a class="next" href="status.html"><small>Next</small>Status</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#cachek-hash-v">Cache&lt;K: Hash, V&gt;</a></li>
+<li><a href="#cachestats">CacheStats</a></li>
+<li><a href="#memoize">memoize</a></li>
+<li><a href="#cached">@Cached</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

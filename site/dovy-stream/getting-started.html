@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Getting started · Dovy-Stream documentation</title>
+<meta name="description" content="This page starts with what works today, producing and consuming from a Dovy program with the kafka package, and then shows how the Dovy-Stream broker will be run.">
+<link rel="canonical" href="https://dovy.cc/dovy-stream/getting-started.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-stream/getting-started.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Stream documentation, Getting started">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Getting started · Dovy-Stream documentation">
+<meta property="og:description" content="This page starts with what works today, producing and consuming from a Dovy program with the kafka package, and then shows how the Dovy-Stream broker will be run.">
+<meta property="og:url" content="https://dovy.cc/dovy-stream/getting-started.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Getting started",
+  "description": "This page starts with what works today, producing and consuming from a Dovy program with the kafka package, and then shows how the Dovy-Stream broker will be run.",
+  "url": "https://dovy.cc/dovy-stream/getting-started.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-Stream", "url": "https://dovy.cc/dovy-stream/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Stream documentation", "item": "https://dovy.cc/dovy-stream/index.html"}, {"@type": "ListItem", "position": 3, "name": "Getting started", "item": "https://dovy.cc/dovy-stream/getting-started.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-Stream documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-Stream</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html" aria-current="page">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="topics-and-partitions.html">Topics and partitions</a></li>
+<li><a href="consumer-groups.html">Consumer groups</a></li>
+<li><a href="delivery-guarantees.html">Delivery guarantees</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="retention-and-tiered-storage.html">Retention and tiered storage</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="compatibility.html">Compatibility</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Stream documentation</a></p>
+<h1>Getting started</h1>
+<p class="hero-lead">This page starts with what works today, producing and consuming from a Dovy program with the <code>kafka</code> package, and then shows how the Dovy-Stream broker will be run.</p>
+</header>
+<h2 id="the-kafka-package-works-today">The kafka package (works today)</h2>
+<p>The package binds librdkafka, the C library Kafka clients of many languages wrap. Install it, then depend on the package:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">brew install librdkafka        # macOS
+sudo apt install librdkafka-dev   # Debian and Ubuntu</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
+kafka = { path = "packages/kafka" }</code></pre></div>
+<p>Settings are librdkafka's configuration properties, by name. Every call that waits parks its fiber, never a thread, and returns a <code>Result</code>.</p>
+<h3 id="produce">Produce</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import kafka.*
+
+fun main(): Result&lt;Unit, KafkaError&gt; {
+    var settings: Map&lt;String, String&gt; = Map()
+    settings["bootstrap.servers"] = "localhost:9092"
+    let p = Producer.open(settings)?
+    let d = p.send("orders", "tea", key = "ada")?
+    print("stored at ${d.topic}/${d.partition}@${d.offset}")
+    p.sendAll([Outgoing("orders", "cake".bytes(), "bob"), Outgoing("orders", "jam".bytes())])?
+    p.close()
+    return Ok(Unit)
+}</code></pre></div>
+<p><code>send</code> returns once the record is stored, with its partition and offset. Idempotence is on unless the settings turn it off, so a retried send is never stored twice.</p>
+<h3 id="consume">Consume</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import kafka.*
+
+fun main(): Result&lt;Unit, KafkaError&gt; {
+    var settings: Map&lt;String, String&gt; = Map()
+    settings["bootstrap.servers"] = "localhost:9092"
+    settings["group.id"] = "shop"
+    settings["auto.offset.reset"] = "earliest"
+    let c = Consumer.open(settings)?
+    c.subscribe(["orders"])?
+    while true {
+        let r = c.poll(30s)? ?? break
+        print("${r.key ?? "-"}: ${r.text ?? "?"} at ${r.offset}")
+    }
+    c.close()
+    return Ok(Unit)
+}</code></pre></div>
+<p><code>poll</code> parks the fiber until a record arrives or the timeout passes, then returns <code>null</code>. Offsets are committed automatically unless <code>enable.auto.commit</code> is <code>false</code>; then <code>commit()</code> commits them (<a href="consumer-groups.html">Consumer groups</a>).</p>
+<h3 id="test-without-a-broker">Test without a broker</h3>
+<p><code>MockCluster.start(brokers)</code> runs librdkafka's mock cluster inside the process, so tests need no broker. This is how the package's own tests run (<code>packages/kafka/src/lib_test.dovy</code>, where <code>mustOk</code> is a helper that fails the test on an error):</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">test "a producer's records reach a consumer group, keyed and in order" {
+    let cluster = MockCluster.start().mustOk()
+    cluster.createTopic("orders", 1).mustOk()
+    var s: Map&lt;String, String&gt; = Map()
+    s["bootstrap.servers"] = cluster.bootstrap
+    let p = Producer.open(s).mustOk()
+    let first = p.send("orders", "tea", key = "ada").mustOk()
+    assert first.offset == 0
+    p.close()
+    cluster.close()
+}</code></pre></div>
+<h2 id="the-broker-planned">The broker (planned)</h2>
+<div class="note"><strong>Planned.</strong> The commands below describe the broker as it is specified; they do not run yet.</div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-stream --listen 0.0.0.0:9092 --data /var/lib/dovy-stream
+dovy-stream --listen 0.0.0.0:9092 --data /var/lib/dovy-stream --join node1:7000,node2:7000,node3:7000</code></pre></div>
+<p>Kafka's own tools work against it:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">kafka-topics.sh --bootstrap-server localhost:9092 --create --topic orders --partitions 6 --replication-factor 3
+kafka-console-producer.sh --bootstrap-server localhost:9092 --topic orders</code></pre></div>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="overview.html"><small>Previous</small>Overview</a><a class="next" href="topics-and-partitions.html"><small>Next</small>Topics and partitions</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#the-kafka-package-works-today">The kafka package (works today)</a></li>
+<li><a href="#the-broker-planned">The broker (planned)</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

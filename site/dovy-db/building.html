@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Building · Dovy-DB documentation</title>
+<meta name="description" content="Dovy-DB is a set of packages. A program depends on the ones it uses and links nothing else: an embedded key-value store needs the engine alone, and only a program that serves PostgreSQL clients links the server and its TLS. How the repository builds its modules apart from the language is in Build…">
+<link rel="canonical" href="https://dovy.cc/dovy-db/building.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/building.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-DB documentation, Building">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Building · Dovy-DB documentation">
+<meta property="og:description" content="Dovy-DB is a set of packages. A program depends on the ones it uses and links nothing else: an embedded key-value store needs the engine alone, and only a program that serves PostgreSQL clients links the server and its TLS. How the repository builds its modules apart from the language is in Build…">
+<meta property="og:url" content="https://dovy.cc/dovy-db/building.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Building",
+  "description": "Dovy-DB is a set of packages. A program depends on the ones it uses and links nothing else: an embedded key-value store needs the engine alone, and only a program that serves PostgreSQL clients links the server and its TLS. How the repository builds its modules apart from the language is in Build…",
+  "url": "https://dovy.cc/dovy-db/building.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-DB", "url": "https://dovy.cc/dovy-db/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-DB documentation", "item": "https://dovy.cc/dovy-db/index.html"}, {"@type": "ListItem", "position": 3, "name": "Building", "item": "https://dovy.cc/dovy-db/building.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-DB documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-DB</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+<li><a href="building.html" aria-current="page">Building</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-models.html">Data models</a></li>
+<li><a href="transactions.html">Transactions</a></li>
+<li><a href="storage-format.html">Storage format</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="reactive.html">Reactive API</a></li>
+<li><a href="backup-and-restore.html">Backup and restore</a></li>
+<li><a href="security.html">Security: encryption at rest</a></li>
+<li><a href="replication.html">Replication and distribution</a></li>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="sql-reference.html">SQL reference</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-DB documentation</a></p>
+<h1>Building</h1>
+<p class="hero-lead">Dovy-DB is a set of packages. A program depends on the ones it uses and links nothing else: an embedded key-value store needs the engine alone, and only a program that serves PostgreSQL clients links the server and its TLS. How the repository builds its modules apart from the language is in <a href="../docs/03-building-by-module.html">Building by module</a>.</p>
+</header>
+<h2 id="the-packages">The packages</h2>
+<div class="table"><table>
+<tr><th>Package</th><th>Directory</th><th>What it is</th><th>Depends on</th></tr>
+<tr><td><code>dovydb</code></td><td><code>db/core</code></td><td>The engine: write-ahead log, LSM tables, MVCC, isolation levels, locks, catalog, backups, encryption, change feed; key-value use</td><td>nothing else</td></tr>
+<tr><td><code>dovydb_documents</code></td><td><code>db/documents</code></td><td>The document model: collections, Mongo-style filters and updates, path indexes</td><td><code>dovydb</code></td></tr>
+<tr><td><code>dovydb_sql</code></td><td><code>db/sql</code></td><td>The relational model: a SQL subset with joins, secondary indexes, documents through SQL, and table functions for the other models</td><td><code>dovydb</code>, <code>dovydb_documents</code></td></tr>
+<tr><td><code>dovydb_vectors</code>, <code>dovydb_geo</code>, <code>dovydb_graph</code>, <code>dovydb_timeseries</code></td><td><code>db/vectors</code>, <code>db/geo</code>, <code>db/graph</code>, <code>db/timeseries</code></td><td>Vector search, geospatial search, graphs and time series</td><td><code>dovydb</code></td></tr>
+<tr><td><code>dovydb_server</code></td><td><code>db/server</code></td><td>The PostgreSQL wire protocol, with TLS and SCRAM-SHA-256 passwords</td><td><code>dovydb</code>, <code>dovydb_sql</code>, <code>dovydb_documents</code></td></tr>
+<tr><td><code>dovydb_replica</code></td><td><code>db/replica</code></td><td>The whole database replicated on 3 or 5 nodes by Raft, with read replicas</td><td><code>dovydb</code></td></tr>
+<tr><td><code>dovydb_cluster</code></td><td><code>db/cluster</code></td><td>Ranges replicated by Raft across a cluster, transactions across ranges, SQL on the cluster</td><td><code>dovydb</code></td></tr>
+<tr><td><code>dovydb_s3</code></td><td><code>db/s3</code></td><td>Backups to S3 and compatible object stores</td><td><code>dovydb</code></td></tr>
+</table></div>
+<p>The cluster runtime and Raft come from the standard library (<code>cluster</code>, <code>cluster.consensus</code>), so the replicated and clustered packages add no third-party code.</p>
+<h2 id="depending-on-it">Depending on it</h2>
+<p>From another project, name the packages by the repository and their directory:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
+dovydb     = { git = "github.com/nassimus26/dovy", dir = "db/core", version = "0.1" }
+dovydb_sql = { git = "github.com/nassimus26/dovy", dir = "db/sql", version = "0.1" }</code></pre></div>
+<p>Until the first versions are tagged (<code>db/core/v0.1.0</code> and so on), depend on a commit, or on a local checkout with <code>{ path = "../dovy/db/core" }</code>.</p>
+<h2 id="in-this-repository">In this repository</h2>
+<p>The packages are the <code>db</code> group of the workspace:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy build --group db          # every Dovy-DB package
+dovy test --group db           # their tests
+dovy test -p dovydb_cluster    # one package
+dovy run --release db/bench    # the one-node benchmarks; `-- cluster` for the cluster ones
+./build.sh db                  # the language core and the db module, as CI does</code></pre></div>
+<p>The tests of <code>db/core</code> cover isolation (with a history checker), locks and deadlocks, crashes at any byte of the log, damaged files, backups and encryption. Those of <code>db/replica</code> and <code>db/cluster</code> run several nodes in one process over loopback or over the simulated network and disks.</p>
+<h2 id="a-server-binary">A server binary</h2>
+<p>A program that serves the database is a few lines over <code>dovydb_server</code> (see <a href="getting-started.html">Getting started</a>). A prebuilt <code>dovydb</code> server with the models chosen by <code>--features</code>, and a <code>full</code> build of it, come with the command-line tool listed in <a href="operations.html#not-built-yet">Operations</a>.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="getting-started.html"><small>Previous</small>Getting started</a><a class="next" href="data-models.html"><small>Next</small>Data models</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#the-packages">The packages</a></li>
+<li><a href="#depending-on-it">Depending on it</a></li>
+<li><a href="#in-this-repository">In this repository</a></li>
+<li><a href="#a-server-binary">A server binary</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

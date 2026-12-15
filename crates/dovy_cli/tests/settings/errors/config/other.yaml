@@ -1,0 +1,25 @@
+# comment
+other:
+  key: 5
+port: eighty
+port: 81
+mode: read-only
+pool:
+  max-size: 0
+  idle-timeout: 90s
+  ratio: 1e3
+  verbose: true
+  nothing: 1
+mail:
+  smtp_host: mx
+  password: ${file:/run/secrets/pw}
+  region: ~
+hosts:
+  - a
+  - b
+weights: [1, x]
+limits: 5
+pool.percent: -1
+text: |
+  ignored: here
+name: "q" # c

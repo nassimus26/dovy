@@ -1018,7 +1018,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     fun declareSoa(file: Int, tree: Tree, decl: Int, id: Int, kind: AdtKind) {
         let soa = soaOf(tree, decl, kind == AdtKind.Value) ?? return
         if soa.refused != "" {
-            problem(file, tree, soa.at, soa.refused)
+            problem(file, tree, soa.at, soa.refused, soa.help)
             return
         }
         let written = parse(soa.text)

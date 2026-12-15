@@ -1197,6 +1197,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     internal fun isFn(t: Type): Bool = t.kind == TypeKind.Fn
 
+    // Whether `t` is a C function pointer, `@Convention(C) (A) -> R`.
+    internal fun isCFn(t: Type): Bool {
+        let cf = preludeAdt("CFunction")
+        return cf >= 0 and types.adtOf(t) == cf
+    }
+
     internal fun resolve(node: Int): Type {
         if metaTypes.count > 0 or bindings.count > 0 {
             let m = self.metaType(node)
@@ -5602,7 +5608,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 }
                 if m.kind == MEMBER_FIELD {
                     let ft = fieldTy(selfAdt, m.id) ?? return errorExpr(start, end)
-                    if isFn(ft) {
+                    if isFn(ft) or isCFn(ft) {
                         let c = memberValue(m, name, nameAt, tree.ends[callee])
                         return callValue(c, args, start, end)
                     }
@@ -6758,7 +6764,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             if m.kind == MEMBER_FIELD {
                 let c = memberOf(recv, name, nameAt, nameAt, nameAt + name.byteCount)
-                if isFn(ty(c)) {
+                if isFn(ty(c)) or isCFn(ty(c)) {
                     return callValue(c, args, start, end)
                 }
                 error(nameAt, "`$name` is a field, not a function")

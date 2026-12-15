@@ -21,8 +21,7 @@ The database runs two ways:
 - **Embedded.** A Dovy program opens a directory with `Database.open` and calls the engine directly. It needs no server, no socket and no serialization. See [Getting started](getting-started.md).
 - **As a server.** `PgServer.start` serves the same database to any PostgreSQL client: drivers in any language, `psql`, and tools built on them.
 
-One node is what exists today. Sharding, replication with Raft (on the standard library's `cluster.consensus`) and distributed transactions come with the cluster module (D2 in the [design](../../docs/first-projects/01-sharded-database.md)).
-
+Both run on one node or on a cluster. A cluster cuts the key space into ranges, replicates each range with Raft (the standard library's `cluster.consensus`) and keeps every transaction serializable, even when it spans ranges on several nodes: see [Clusters](clusters.md) and [Replication](replication.md). What is done and what is left is on the [Status](status.md) page.
 
 ---
 

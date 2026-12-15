@@ -37,6 +37,7 @@ import codegen.{buildObject, buildParts, buildQuick, findClang, bytesKey, cacheK
 import driver.{msvcLinker, loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, updateProject, fetchProject, targetTriple, targetName, toolchainFor, BuildUnit, Fetching, Toolchain}
 import fs
 import lower.{checkUnitProgram, Checked}
+import configfiles.{checkProject, projectFiles, Severity}
 import driver.{render, renderWarning, colored, importForExamples, Diagnostic}
 import hir.Problem
 import syntax.Tree
@@ -390,6 +391,12 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     // an executable.
     if cache.on and extension == "" {
         fingerprint = unitFingerprint(cache, request, unit, tests, layoutText, runtime, libs, triple)
+        // The configuration files are checked by the build (24.3).
+        var settings = configTexts(unit)
+        if settings.count > 0 {
+            settings.insert(0, fingerprint)
+            fingerprint = cacheKey(settings)
+        }
         stampPath = cache.path(cacheKey(["output", absolutePath(request.output), "${request.release}"]) + ".stamp")
         let again = linkedAgain(cache, stampPath, fingerprint, runtime, request.output, triple, libs)
         if again {
@@ -417,6 +424,9 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     // to be shown again when it is linked again unchanged.
     var warned = StringBuilder()
     if not reported(checked, unit, saved.files, saved.displays, warned) {
+        return Err("")
+    }
+    if not configReported(checked, unit, warned) {
         return Err("")
     }
     let warnings = warned.build()
@@ -652,7 +662,9 @@ fun link(objects: List<String>, runtime: String, output: String, triple: String,
             }
         }
     } else if triple.contains("-windows-msvc") {
-        args = ["/NOLOGO", "/SUBSYSTEM:CONSOLE", "/DEBUG", "/INCREMENTAL:NO", "/OPT:REF", "/OUT:$output"]
+        // The same bytes from the same objects: no time stamp, and the
+        // debug file named without its folder.
+        args = ["/NOLOGO", "/SUBSYSTEM:CONSOLE", "/DEBUG", "/INCREMENTAL:NO", "/OPT:REF", "/Brepro", "/PDBALTPATH:%_PDB%", "/STACK:$MAIN_STACK", "/OUT:$output"]
         // Outside a Visual Studio prompt, the linker and the system's
         // libraries are found where Visual Studio installed them.
         if linker != null {
@@ -669,6 +681,7 @@ fun link(objects: List<String>, runtime: String, output: String, triple: String,
             "ws2_32.lib",
             "advapi32.lib",
             "bcrypt.lib",
+            "winmm.lib",
             "msvcrt.lib",
             "ucrt.lib",
             "vcruntime.lib",
@@ -838,6 +851,9 @@ internal fun checkProgram(request: BuildRequest, unit: BuildUnit): Result<Unit, 
     if not reported(checked, unit, saved.files, saved.displays, warned) {
         return Err("")
     }
+    if not configReported(checked, unit, warned) {
+        return Err("")
+    }
     let warnings = warned.build()
     return Ok(Unit)
 }
@@ -887,6 +903,50 @@ internal fun reported(checked: Checked, unit: BuildUnit, trees: List<Tree>, disp
     }
     printError("error: could not compile `${unit.name}`: $errors error${if errors == 1 then "" else "s"}")
     return false
+}
+
+// The paths and texts of the project's configuration files.
+fun configTexts(unit: BuildUnit): List<String> {
+    var out: List<String> = []
+    if unit.root != "" {
+        for path in projectFiles(unit.root) {
+            out.add(path)
+            out.add(fs.readText(path).ok() ?? "")
+        }
+    }
+    return out
+}
+
+// Check the project's configuration files against its configuration
+// types (24.3) and print their problems, as `config_problems` of
+// crates/dovy_cli/src/main.rs does; the warnings are added to `shown`.
+// Whether they have no error.
+internal fun configReported(checked: Checked, unit: BuildUnit, shown: StringBuilder = StringBuilder()): Bool {
+    let checker = checked.checker ?? return true
+    if unit.root == "" {
+        return true
+    }
+    let color = colored()
+    var errors = 0
+    for file in checkProject(checker.cx.configMeta(), unit.root) {
+        let prefix = if unit.root.endsWith("/") then unit.root else unit.root + "/"
+        let path = if file.path.startsWith(prefix) then file.path.__slice(prefix.byteCount, file.path.byteCount) else file.path
+        for p in file.problems {
+            let d = Diagnostic(path, file.text, p.start, p.end, p.message, p.help)
+            if p.severity == Severity.Error {
+                errors += 1
+                printRendered(render(d, color))
+            } else {
+                let text = renderWarning(d, color)
+                shown.append(text)
+                printRendered(text)
+            }
+        }
+    }
+    if errors > 0 {
+        printError("error: the configuration files have $errors error${if errors == 1 then "" else "s"}")
+    }
+    return errors == 0
 }
 
 // Print a rendered diagnostic, which ends its last line, on standard error.

@@ -54,6 +54,7 @@ fun getCustomer(id: Int): Customer? = repo.find(id)
 | `@Differentiable`, `@Derivative(of = f)`, `@Checkpoint`, `@MemoryBudget(bytes)` | Functions; calls | Automatic differentiation; [chapter 27](27-performance.md#278-automatic-differentiation) |
 | `@Kernel` | Functions | Compile for GPUs; [chapter 27](27-performance.md#277-gpu-programming) |
 | `@Hot` | Functions | Report every remaining check, count and allocation in its loops; [chapter 27](27-performance.md#274-checks-that-cost-nothing-in-hot-loops) |
+| `@AsWritten` | Functions | Compile the function as written, never as an algorithm the compiler recognises in it; [27.5](27-performance.md) |
 | `@NoSuspend`, `@NoAlloc`, `@NoFail` | Functions | Prove that the function never parks, never allocates, never fails, through every call it may make; [chapter 11](11-concurrency.md#116-shared-class) |
 
 ## 13.3 Declaring an annotation

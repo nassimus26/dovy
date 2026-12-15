@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Status · Dovy-DB documentation</title>
+<meta name="description" content="Dovy-DB is about 98% done (step 5.1 of the roadmap, checked on 2026-12-15). Everything marked done below is on main with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.">
+<link rel="canonical" href="https://dovy.cc/dovy-db/status.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/status.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-DB documentation, Status">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Status · Dovy-DB documentation">
+<meta property="og:description" content="Dovy-DB is about 98% done (step 5.1 of the roadmap, checked on 2026-12-15). Everything marked done below is on main with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.">
+<meta property="og:url" content="https://dovy.cc/dovy-db/status.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Status",
+  "description": "Dovy-DB is about 98% done (step 5.1 of the roadmap, checked on 2026-12-15). Everything marked done below is on main with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.",
+  "url": "https://dovy.cc/dovy-db/status.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-DB", "url": "https://dovy.cc/dovy-db/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-DB documentation", "item": "https://dovy.cc/dovy-db/index.html"}, {"@type": "ListItem", "position": 3, "name": "Status", "item": "https://dovy.cc/dovy-db/status.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-DB documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-DB</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+<li><a href="building.html">Building</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-models.html">Data models</a></li>
+<li><a href="transactions.html">Transactions</a></li>
+<li><a href="storage-format.html">Storage format</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="reactive.html">Reactive API</a></li>
+<li><a href="backup-and-restore.html">Backup and restore</a></li>
+<li><a href="security.html">Security: encryption at rest</a></li>
+<li><a href="replication.html">Replication and distribution</a></li>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="sql-reference.html">SQL reference</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html" aria-current="page">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-DB documentation</a></p>
+<h1>Status</h1>
+<p class="hero-lead">Dovy-DB is about 98% done (step 5.1 of the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>, checked on 2026-12-15). Everything marked done below is on <code>main</code> with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.</p>
+</header>
+<h2 id="done">Done</h2>
+<div class="table"><table>
+<tr><th>Area</th><th>What works</th><th>Page</th></tr>
+<tr><td>Storage</td><td>Write-ahead log with group commit and checksums, MVCC over an LSM tree, compaction, block cache, direct I/O for the log, crash recovery tested at every byte offset</td><td><a href="storage-format.html">Storage format</a></td></tr>
+<tr><td>Transactions</td><td>ACID transactions over every data model; serializable, repeatable read and read committed on one node; PostgreSQL's row, table and advisory locks with <code>nowait</code>, <code>skip locked</code> and lock timeouts; deadlock detection; savepoints</td><td><a href="transactions.html">Transactions</a></td></tr>
+<tr><td>Distributed transactions</td><td>Serializable transactions across ranges and nodes, by two-phase commit over Raft-replicated ranges; intents of a lost coordinator resolved once</td><td><a href="clusters.html">Clusters</a></td></tr>
+<tr><td>Data models</td><td>Row and column tables, documents, key-value, vectors (exact and HNSW), geospatial points and shapes, graphs, time series, mixed in one transaction and one SQL statement</td><td><a href="data-models.html">Data models</a></td></tr>
+<tr><td>SQL and the wire protocol</td><td>A SQL subset with joins, aggregates, indexes, constraints and locking clauses; PostgreSQL's wire protocol with TLS and SCRAM-SHA-256</td><td><a href="sql-reference.html">SQL reference</a></td></tr>
+<tr><td>Replication</td><td>The full-copy case on 3 or 5 nodes, read replicas as Raft learners, online changes of the replication factor, the change feed</td><td><a href="replication.html">Replication</a></td></tr>
+<tr><td>Clusters</td><td>Ranges with a Raft group each, automatic splits by size and load, rebalancing as nodes join or are lost, gateway nodes, distributed joins and aggregates</td><td><a href="clusters.html">Clusters</a></td></tr>
+<tr><td>Backups</td><td>Hot, incremental and scheduled backups, point-in-time recovery, one object restored, backups in S3, cluster backups consistent at one point</td><td><a href="backup-and-restore.html">Backup and restore</a></td></tr>
+<tr><td>Encryption at rest</td><td>Per database, per table or collection, per column or field; key rotation, blind indexes, crypto-erase</td><td><a href="security.html">Security</a></td></tr>
+<tr><td>Reactive</td><td>Key, row, graph and vector watches; live SQL, live documents, live aggregates, live geo regions and time-series windows; <code>LISTEN</code>/<code>NOTIFY</code> and <code>SUBSCRIBE</code> over the wire protocol</td><td><a href="reactive.html">Reactive API</a></td></tr>
+<tr><td>Fault tests</td><td>Crash and disk-fault tests on one node; partitions, leader loss and restarts on replicated databases and clusters; deterministic simulations replayable from a seed</td><td><a href="replication.html">Replication</a></td></tr>
+</table></div>
+<h2 id="left">Left</h2>
+<div class="table"><table>
+<tr><th>Item</th><th>Status</th></tr>
+<tr><td>Live top-n queries and live queries over a cluster</td><td>Planned, the last part of the reactive API</td></tr>
+<tr><td>The remaining long simulated fault runs and the full published benchmark set</td><td>In progress</td></tr>
+<tr><td>A prebuilt server binary that chooses its data models with <code>--features</code></td><td>Planned (<a href="building.html">Building</a>)</td></tr>
+<tr><td>Metrics and traces export</td><td>Planned (<a href="operations.html">Operations</a>)</td></tr>
+<tr><td>Reference pages for configuration keys, command-line tools and every error code</td><td>Planned; the <a href="sql-reference.html">SQL reference</a> and <a href="api-reference.html">API reference</a> are written</td></tr>
+</table></div>
+<h2 id="measured">Measured</h2>
+<p>The first benchmarks are in the <a href="storage-format.html">storage guide</a> and the <a href="replication.html">replication guide</a>: with 16 concurrent writers, durable commits run at 2.4 times SQLite's rate on the same machine, thanks to group commit. Point reads, bulk loads and scans are still slower than SQLite's today; the figures are published as they are.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="api-reference.html"><small>Previous</small>API reference</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#done">Done</a></li>
+<li><a href="#left">Left</a></li>
+<li><a href="#measured">Measured</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

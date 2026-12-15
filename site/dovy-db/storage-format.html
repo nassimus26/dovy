@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Storage format · Dovy-DB documentation</title>
+<meta name="description" content="How Dovy-DB keeps data on disk, why it is built this way, what else was considered, and when the choice should be looked at again. The decision is recorded in decisions.md (&quot;Dovy-DB storage engine&quot;).">
+<link rel="canonical" href="https://dovy.cc/dovy-db/storage-format.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/storage-format.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-DB documentation, Storage format">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Storage format · Dovy-DB documentation">
+<meta property="og:description" content="How Dovy-DB keeps data on disk, why it is built this way, what else was considered, and when the choice should be looked at again. The decision is recorded in decisions.md (&quot;Dovy-DB storage engine&quot;).">
+<meta property="og:url" content="https://dovy.cc/dovy-db/storage-format.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Storage format",
+  "description": "How Dovy-DB keeps data on disk, why it is built this way, what else was considered, and when the choice should be looked at again. The decision is recorded in decisions.md (\"Dovy-DB storage engine\").",
+  "url": "https://dovy.cc/dovy-db/storage-format.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-DB", "url": "https://dovy.cc/dovy-db/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-DB documentation", "item": "https://dovy.cc/dovy-db/index.html"}, {"@type": "ListItem", "position": 3, "name": "Storage format", "item": "https://dovy.cc/dovy-db/storage-format.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-DB documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-DB</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+<li><a href="building.html">Building</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-models.html">Data models</a></li>
+<li><a href="transactions.html">Transactions</a></li>
+<li><a href="storage-format.html" aria-current="page">Storage format</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="reactive.html">Reactive API</a></li>
+<li><a href="backup-and-restore.html">Backup and restore</a></li>
+<li><a href="security.html">Security: encryption at rest</a></li>
+<li><a href="replication.html">Replication and distribution</a></li>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="sql-reference.html">SQL reference</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-DB documentation</a></p>
+<h1>Storage format</h1>
+<p class="hero-lead">How Dovy-DB keeps data on disk, why it is built this way, what else was considered, and when the choice should be looked at again. The decision is recorded in <a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md">decisions.md</a> ("Dovy-DB storage engine").</p>
+</header>
+<h2 id="the-decision-a-log-structured-merge-tree">The decision: a log-structured merge tree</h2>
+<p>Every data model writes ordinary versioned keys into one key space, and one engine per node stores that key space as an <strong>LSM tree</strong>: commits go to a write-ahead log and an in-memory sorted table (the memtable); a full memtable is written out as an immutable sorted file (a table, often called an SSTable); background compaction merges tables.</p>
+<p>It was chosen in the database's design (<a href="https://github.com/nassimus26/dovy/blob/main/docs/first-projects/01-sharded-database.md#33-storage-engine">First projects, 3.3</a>) for four reasons, in order of weight:</p>
+<p>1. <strong>The cluster needs files it can ship.</strong> Dovy-DB's second milestone shards the key space into ranges replicated by Raft. Moving a range or catching up a replica is cheapest when the data is in immutable sorted files that can be copied whole and checked by checksum; a B-tree's pages are changed in place and must be copied at one consistent moment or rebuilt row by row. The same property makes hot backups simple: a backup pins the current tables (they never change), copies them, and copies the log written since. Incremental backups and the shared-table object store come from the same fact. 2. <strong>Writes are sequential.</strong> A commit appends to one file and syncs it once (and concurrent commits share that sync); flushes and compactions write whole files from start to end. On SSDs, sequential writes keep the drive's own write amplification low and its lifetime long; on cloud volumes they get the full bandwidth that random page writes do not. 3. <strong>MVCC fits it naturally.</strong> Each key is stored with its commit timestamp, newest first, so a snapshot read is a seek to <code>(key, snapshot timestamp)</code>; old versions are dropped by compaction once no open snapshot can see them. A B-tree must keep old versions elsewhere (an undo log, as InnoDB and Oracle do) or in the heap with a vacuum process (as PostgreSQL does). 4. <strong>It compresses.</strong> Immutable blocks can be compressed whole (planned, see below), and column chunks are already encoded per column; pages that are rewritten in place compress poorly and fragment.</p>
+<p>The costs, accepted knowingly:</p>
+<ul>
+<li><strong>Read amplification</strong>: a point read may look in the memtable and in several tables. Bloom filters (10 bits per key, about 1% false positives) skip the tables that do not hold the key, and a block index finds the one block to read.</li>
+<li><strong>Space amplification</strong> until compaction runs: overwritten and deleted keys stay in older tables for a while.</li>
+<li><strong>Write amplification from compaction</strong>: each key is rewritten each time it is merged. Today's compaction is the simplest kind (see below), so this is the first thing to improve.</li>
+</ul>
+<h2 id="alternatives-considered">Alternatives considered</h2>
+<div class="table"><table>
+<tr><th>Design</th><th>Used by</th><th>Why not, for Dovy-DB</th></tr>
+<tr><td>B+tree with pages updated in place, a WAL and a buffer pool</td><td>PostgreSQL, InnoDB, SQL Server, SQLite</td><td>Best read latency and no compaction; but pages are not shippable files, MVCC needs a separate undo or vacuum mechanism, and random page writes cost more on SSDs and cloud disks. The strongest alternative; a B+tree would be the choice for a single-node OLTP database that never moves data between machines</td></tr>
+<tr><td>Copy-on-write B-tree, no WAL</td><td>LMDB, BoltDB</td><td>Excellent reads and simple recovery, but one writer at a time, every commit rewrites the path from leaf to root (high write amplification for small transactions), and free-page reuse fragments the file</td></tr>
+<tr><td>Hybrid: LSM for writes, B-tree-like read structures</td><td>WiredTiger (both), Bw-tree, TiKV's Titan for large values</td><td>More moving parts than a first version should carry; the LSM's interface (ordered keys, snapshots, files) leaves room to add a read-optimised layer later without changing any data model</td></tr>
+<tr><td>Separate engines per model (a B-tree for rows, files for columns, a graph store)</td><td>Many multi-model products glued together</td><td>Loses the single transaction, backup and replication path that lets one transaction touch a table, a document and a vector index</td></tr>
+</table></div>
+<h2 id="on-disk-today">On disk, today</h2>
+<p>A database directory holds:</p>
+<div class="table"><table>
+<tr><th>File</th><th>Content</th></tr>
+<tr><td><code>MANIFEST</code></td><td>The next file id, the commit clock, the first log segment still needed, and the ids of the live tables. Replaced atomically: written to a staging name, synced, then renamed, then the directory synced</td></tr>
+<tr><td><code>wal-NNNNNN.log</code></td><td>Log segments. A new one starts at each open, flush and <code>rotateLog</code></td></tr>
+<tr><td><code>NNNNNN.sst</code></td><td>Tables, immutable once written</td></tr>
+</table></div>
+<p><strong>Log records.</strong> Each committed transaction is one record: its length (4 bytes) and CRC-32C (4 bytes), then the commit timestamp, wall-clock time (for point-in-time recovery) and its changes (key, and value or deletion). A commit returns after <code>fdatasync</code> of its record; commits that arrive while a sync is running are written together and share the next one (group commit).</p>
+<p><strong>Tables.</strong> Entries <code>(key, commit timestamp) -&gt; value or deletion</code> sorted by key, then newest timestamp first, in data blocks of about 4 KiB; each block ends with its CRC-32C. After the data blocks come an index block (the last key, offset and length of each data block), the Bloom filter (whole bytes, 7 probes), and a 40-byte footer with the index and filter positions and a magic number. A table is opened by reading the footer, then the index and filter, all checked.</p>
+<p><strong>Compaction.</strong> When there are more than <code>maxTables</code> tables (4 by default), all of them are merged into one, keeping of each key every version an open snapshot may still read, and dropping deletions with nothing under them. A flush applies the same rule to the memtable: versions no snapshot can read are left out, and so is a deletion that is the oldest version of its key when no table may hold the key (checked by each table's Bloom filter), so rows written and then moved to column chunks or deleted before a flush leave nothing for scans to step over. This is full compaction, which is simple and correct but rewrites everything each time; leveled compaction (bounded rewrite per level) is the planned replacement.</p>
+<p><strong>Column tables</strong> are not a separate file format. A chunk of up to 65,536 rows is stored as keys of the same engine: per column, the encoded values (run lengths, a dictionary, bit packing from the minimum, or plain, whichever is smallest) and their statistics (minimum, maximum, null count). The row-format delta store and the delete marks are keys too, so column tables get snapshots, locks, recovery and backups from the engine unchanged, and a scan reads only the keys of the columns it names.</p>
+<p><strong>Recovery.</strong> Open reads the manifest, opens the tables it names, removes files it does not name (half-written tables, staging files a crash left), then replays the log segments in order. A record that is short or fails its checksum ends the newest segment (the write a crash cut short, never acknowledged): that tail is cut off before anything new is written. A bad record in a segment that later segments follow is damage, and opening fails with <code>XX001</code> rather than replaying around a gap. A block that fails its checksum is reported, never read as data. Tested in <code>db/core/src/crash_test.dovy</code>.</p>
+<p><strong>Direct I/O for the log.</strong> With <code>Options(directLog = true)</code> log segments are opened with direct I/O (<code>O_DIRECT</code>, or <code>F_NOCACHE</code> on macOS), so commits do not fill the page cache the tables' block cache already covers. Direct writes cover whole 4096-byte blocks: each record is written with the bytes of the block it starts in, padded with zeros to the end of its last block, and the segment keeps that partial block in memory to write again with the next record. Recovery stops at a record header of length 0 whose rest of the segment is all zeros: that is padding, not a torn write, so a padded segment that later segments follow is not damage. Where the file system refuses direct I/O (tmpfs on older kernels, some network file systems) the segment is written buffered, as by default.</p>
+<h2 id="measured-and-what-is-next">Measured, and what is next</h2>
+<p>A first benchmark against SQLite (WAL journal, <code>synchronous = full</code>, same machine, same Dovy program driving both: <code>db/bench</code>) shows durable commits at about 0.7x SQLite's rate with one writer and about 2.4 times its single-writer rate with 16 concurrent writers through group commit, but bulk loads, point reads and scans one to two orders of magnitude slower. Those numbers come from the engine's present simplicity, not from the LSM design: tables are read through whole-block decoding into lists without a block cache, scans materialise every row, the engine runs on one fiber, and compaction is full. The work to close the gap, in order: a block cache and in-place block reads, streaming iterators instead of lists, leveled compaction, block compression, and the vectorised column scan.</p>
+<p>Second run (2026-12-10, after a lock table indexed by resource, merged scans, one engine call per write, a shared 32 MiB block cache and bisection inside blocks):</p>
+<div class="table"><table>
+<tr><th>Workload (rows)</th><th>Dovy-DB</th><th>SQLite</th><th>Ratio</th></tr>
+<tr><td>Durable commits, one writer (2000)</td><td>6661/s</td><td>12146/s</td><td>0.5x</td></tr>
+<tr><td>Durable commits, 16 fibers, group commit (2000)</td><td>28029/s</td><td>2.3x SQLite's single writer</td></tr>
+<tr><td>Bulk load, row table (100000)</td><td>107520 rows/s</td><td>972407 rows/s</td><td>0.1x (was 0.01x)</td></tr>
+<tr><td>Bulk load, column table (100000)</td><td>75163 rows/s</td><td>972407 rows/s</td><td>0.08x</td></tr>
+<tr><td>Point reads by key (50000)</td><td>142355/s</td><td>398214/s</td><td>0.36x (was 0.04x)</td></tr>
+<tr><td>Range scan and sum, row table (100000)</td><td>6/s</td><td>307/s</td><td>0.02x</td></tr>
+<tr><td>Range scan and sum, column table (100000)</td><td>14/s</td><td>307/s</td><td>0.05x</td></tr>
+<tr><td>SQL sum with a range, column table (100000)</td><td>14/s (under 1/s before grouping by hash)</td><td>323/s</td><td>0.04x</td></tr>
+</table></div>
+<p>What is left is mostly above the engine: a scan still builds a list of every row and decodes each into values, and the SQL path evaluates row by row. Next: streaming scans, aggregates pushed into the column scan, and a batch call for many reads in one round trip to the engine.</p>
+<p>Third run (2026-12-11, release build of main 19e6093: rows skip unused columns, integers read eight bytes at a time and packed columns unpacked through a bit buffer, flushed blocks kept in the block cache, table keys built in one buffer, and flushes that leave out deletions with nothing under them, which a column table's moved delta rows used to leave for every scan to step over):</p>
+<div class="table"><table>
+<tr><th>Workload (rows)</th><th>Dovy-DB</th><th>SQLite</th><th>Ratio</th></tr>
+<tr><td>Durable commits, one writer (2000)</td><td>6689/s</td><td>13799/s</td><td>0.5x</td></tr>
+<tr><td>Durable commits, 16 fibers, group commit (2000)</td><td>28932/s</td><td>2.1x SQLite's single writer</td></tr>
+<tr><td>Bulk load, row table (100000)</td><td>161535 rows/s</td><td>1036137 rows/s</td><td>0.16x</td></tr>
+<tr><td>Bulk load, column table (100000)</td><td>103600 rows/s</td><td>1036137 rows/s</td><td>0.1x</td></tr>
+<tr><td>Point reads by key (50000)</td><td>341124/s</td><td>437403/s</td><td>0.78x</td></tr>
+<tr><td>Range scan and sum, row table (100000)</td><td>24/s</td><td>326/s</td><td>0.07x</td></tr>
+<tr><td>Range scan and sum, column table (100000)</td><td>159/s</td><td>326/s</td><td>0.49x</td></tr>
+<tr><td>SQL sum with a range, column table (100000)</td><td>89/s</td><td>326/s</td><td>0.27x</td></tr>
+</table></div>
+<p>A point read now costs about 16,000 instructions, of which about 6,000 are the round trip to the engine's fiber and 3,800 the lookup itself. Row scans still pay for a list of entries per table and a reference count per value; streaming scans are the next step for them.</p>
+<p>Fourth run (2026-12-11 evening, release build of main e806563: table scans and aggregates run inside the engine with rows streamed from the cached blocks, aggregates folded during the scan without building rows, and column chunks with no null filtered as plain integers):</p>
+<div class="table"><table>
+<tr><th>Workload (rows)</th><th>Dovy-DB</th><th>SQLite</th><th>Ratio</th></tr>
+<tr><td>Durable commits, one writer (2000)</td><td>7407/s</td><td>12021/s</td><td>0.62x</td></tr>
+<tr><td>Durable commits, 16 fibers, group commit (2000)</td><td>32441/s</td><td>2.7x SQLite's single writer</td></tr>
+<tr><td>Bulk load, row table (100000)</td><td>156829 rows/s</td><td>1100591 rows/s</td><td>0.14x</td></tr>
+<tr><td>Bulk load, column table (100000)</td><td>111493 rows/s</td><td>1100591 rows/s</td><td>0.10x</td></tr>
+<tr><td>Point reads by key (50000)</td><td>314089/s</td><td>453796/s</td><td>0.69x</td></tr>
+<tr><td>Range scan and sum, row table (100000)</td><td>29/s</td><td>337/s</td><td>0.09x</td></tr>
+<tr><td>Range scan and sum, column table (100000)</td><td>198/s</td><td>337/s</td><td>0.59x</td></tr>
+<tr><td>SQL sum with a range, column table (100000)</td><td>208/s</td><td>337/s</td><td>0.62x</td></tr>
+</table></div>
+<p>The SQL sum is now faster than the scan through the table API, since it folds as it scans while the scan still returns every row. Point reads vary by about 10% between runs on this machine. The gaps left are bulk loads (each row goes through the engine fiber) and row scans (each row's values are decoded and counted).</p>
+<h2 id="when-to-revisit">When to revisit</h2>
+<ul>
+<li>If point-read latency stays far behind a B-tree after the block cache and leveled compaction land, add a read-optimised layer (a B-tree index over the newest level) rather than replace the engine.</li>
+<li>If a deployment is single-node, read-heavy and never moves data, a B+tree engine could be offered as a second engine behind the same key-value interface (<code>Kv</code>), since no data model depends on the LSM directly.</li>
+</ul>
+<h2 id="encryption-at-rest">Encryption at rest</h2>
+<p>Encryption is decided in <a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md">decisions.md</a> ("Dovy-DB encryption at rest") and specified in <a href="security.html">Security</a>: per database (every file), per table or collection, and per column or field, with envelope keys and rotation.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="transactions.html"><small>Previous</small>Transactions</a><a class="next" href="reactive.html"><small>Next</small>Reactive API</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#the-decision-a-log-structured-merge-tree">The decision: a log-structured merge tree</a></li>
+<li><a href="#alternatives-considered">Alternatives considered</a></li>
+<li><a href="#on-disk-today">On disk, today</a></li>
+<li><a href="#measured-and-what-is-next">Measured, and what is next</a></li>
+<li><a href="#when-to-revisit">When to revisit</a></li>
+<li><a href="#encryption-at-rest">Encryption at rest</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

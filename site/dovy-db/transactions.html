@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transactions · Dovy-DB documentation</title>
+<meta name="description" content="Every read and write runs in a transaction. Transactions see a snapshot (multi-version concurrency control), so readers never wait for writers. A transaction that only read is never refused at commit.">
+<link rel="canonical" href="https://dovy.cc/dovy-db/transactions.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/transactions.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-DB documentation, Transactions">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Transactions · Dovy-DB documentation">
+<meta property="og:description" content="Every read and write runs in a transaction. Transactions see a snapshot (multi-version concurrency control), so readers never wait for writers. A transaction that only read is never refused at commit.">
+<meta property="og:url" content="https://dovy.cc/dovy-db/transactions.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Transactions",
+  "description": "Every read and write runs in a transaction. Transactions see a snapshot (multi-version concurrency control), so readers never wait for writers. A transaction that only read is never refused at commit.",
+  "url": "https://dovy.cc/dovy-db/transactions.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-DB", "url": "https://dovy.cc/dovy-db/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-DB documentation", "item": "https://dovy.cc/dovy-db/index.html"}, {"@type": "ListItem", "position": 3, "name": "Transactions", "item": "https://dovy.cc/dovy-db/transactions.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-DB documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-DB</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+<li><a href="building.html">Building</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-models.html">Data models</a></li>
+<li><a href="transactions.html" aria-current="page">Transactions</a></li>
+<li><a href="storage-format.html">Storage format</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="reactive.html">Reactive API</a></li>
+<li><a href="backup-and-restore.html">Backup and restore</a></li>
+<li><a href="security.html">Security: encryption at rest</a></li>
+<li><a href="replication.html">Replication and distribution</a></li>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="sql-reference.html">SQL reference</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-DB documentation</a></p>
+<h1>Transactions</h1>
+<p class="hero-lead">Every read and write runs in a transaction. Transactions see a snapshot (multi-version concurrency control), so readers never wait for writers. A transaction that only read is never refused at commit.</p>
+</header>
+<h2 id="isolation">Isolation</h2>
+<p><code>db.begin(isolation)</code> or <code>begin isolation level ...</code> in SQL. The default is <code>Serializable</code>.</p>
+<div class="table"><table>
+<tr><th>Level</th><th>What a transaction sees</th><th>When its commit is refused</th></tr>
+<tr><td><code>Serializable</code></td><td>One snapshot for the whole transaction</td><td>When a later commit changed anything it read, scanned or wrote: the result is as if transactions ran one at a time</td></tr>
+<tr><td><code>RepeatableRead</code></td><td>One snapshot for the whole transaction</td><td>When a later commit wrote a key it wrote (snapshot isolation; write skew is possible)</td></tr>
+<tr><td><code>ReadCommitted</code></td><td>Each read sees what is committed when it runs</td><td>Never</td></tr>
+</table></div>
+<p>Under <code>Serializable</code> and <code>RepeatableRead</code>, writing a row that another transaction changed after the snapshot fails at once with <code>40001</code>, as PostgreSQL does.</p>
+<p>A refused transaction should be run again. <code>db.transact</code> does that, up to <code>attempts</code> times:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let total = db.transact { t -&gt;
+    let n = (t.get(key)? ?? Bytes.empty()).count
+    t.put(key, value)?
+    Ok(n)
+}?</code></pre></div>
+<p>The isolation levels are checked by a history checker in the tests (<code>history_test.dovy</code>), which builds the dependency graph of many concurrent transactions and looks for the cycles each level forbids.</p>
+<h2 id="locks">Locks</h2>
+<p>Locks follow PostgreSQL's modes and conflict tables, so code written for it behaves the same:</p>
+<ul>
+<li>Row locks: <code>KeyShare</code>, <code>Share</code>, <code>NoKeyUpdate</code>, <code>Update</code> (<code>select ... for key share | share | no key update | update</code>). <code>put</code> takes <code>NoKeyUpdate</code> on the row it writes and <code>delete</code> takes <code>Update</code>.</li>
+<li>Table locks: <code>AccessShare</code> up to <code>AccessExclusive</code> (<code>lock table t in share mode</code>).</li>
+<li>Advisory locks: <code>t.lockAdvisory(key, shared)</code>.</li>
+</ul>
+<p>Each lock call says what to do when the lock is held: <code>LockWait.Block</code> (wait, optionally up to <code>limit</code>), <code>NoWait</code> (fail with <code>55P03</code>) or <code>SkipLocked</code> (return false; <code>select ... for update skip locked</code> skips the row). A wait that runs past <code>limit</code> fails with <code>55P03</code> too.</p>
+<p>Deadlocks are found when a wait starts, by a search for a cycle in the wait graph. The youngest transaction in the cycle is refused with <code>40P01</code>.</p>
+<h2 id="savepoints">Savepoints</h2>
+<p><code>let m = t.savepoint()</code> and <code>t.rollbackTo(m)</code> undo the writes and release the locks taken since the mark. In SQL: <code>savepoint s</code>, <code>rollback to s</code>, <code>release s</code>.</p>
+<h2 id="durability">Durability</h2>
+<p>A commit returns once its log record is on disk. Commits that arrive together share one sync (group commit), so throughput grows with the number of concurrent writers.</p>
+<p>After a crash, the database opens with every acknowledged commit and no part of one that was cut short: each log record carries its length and checksum, and recovery stops at the first record a crash tore, then cuts it off before writing anything new. Damage found anywhere else (a log segment that later segments follow, a table block whose checksum fails) is reported as corruption (<code>XX001</code>) instead of being skipped or read as data. These cases are tested by cutting the log at every kind of byte offset, adding noise after the cut, and flipping bits in tables (<code>db/core/src/crash_test.dovy</code>).</p>
+<h2 id="errors">Errors</h2>
+<div class="table"><table>
+<tr><th>SQLSTATE</th><th>Meaning</th><th>What to do</th></tr>
+<tr><td><code>40001</code></td><td>Serialization failure</td><td>Run the transaction again</td></tr>
+<tr><td><code>40P01</code></td><td>Deadlock, this transaction was chosen</td><td>Run it again</td></tr>
+<tr><td><code>55P03</code></td><td>Lock not available (<code>nowait</code>, or the wait timed out)</td><td>Retry later or skip</td></tr>
+<tr><td><code>42P01</code></td><td>No such object</td><td></td></tr>
+<tr><td><code>42P07</code></td><td>The object already exists</td><td></td></tr>
+<tr><td><code>42704</code></td><td>Its data model is not linked into the program</td><td>Import the model's package and add it to the catalog</td></tr>
+</table></div>
+<p><code>DbError.code</code> gives the SQLSTATE; the PostgreSQL server sends it to clients unchanged.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="data-models.html"><small>Previous</small>Data models</a><a class="next" href="storage-format.html"><small>Next</small>Storage format</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#isolation">Isolation</a></li>
+<li><a href="#locks">Locks</a></li>
+<li><a href="#savepoints">Savepoints</a></li>
+<li><a href="#durability">Durability</a></li>
+<li><a href="#errors">Errors</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

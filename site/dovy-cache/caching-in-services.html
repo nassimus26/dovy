@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Caching in services · Dovy-Cache documentation</title>
+<meta name="description" content="Most caching in an application is a function whose results are worth keeping. Dovy does that with one annotation, @Cached, and with memoize for a function value. Both work today, in one program; the Dovy-Cache server will become their shared store.">
+<link rel="canonical" href="https://dovy.cc/dovy-cache/caching-in-services.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-cache/caching-in-services.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Cache documentation, Caching in services">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Caching in services · Dovy-Cache documentation">
+<meta property="og:description" content="Most caching in an application is a function whose results are worth keeping. Dovy does that with one annotation, @Cached, and with memoize for a function value. Both work today, in one program; the Dovy-Cache server will become their shared store.">
+<meta property="og:url" content="https://dovy.cc/dovy-cache/caching-in-services.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Caching in services",
+  "description": "Most caching in an application is a function whose results are worth keeping. Dovy does that with one annotation, @Cached, and with memoize for a function value. Both work today, in one program; the Dovy-Cache server will become their shared store.",
+  "url": "https://dovy.cc/dovy-cache/caching-in-services.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-Cache", "url": "https://dovy.cc/dovy-cache/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Cache documentation", "item": "https://dovy.cc/dovy-cache/index.html"}, {"@type": "ListItem", "position": 3, "name": "Caching in services", "item": "https://dovy.cc/dovy-cache/caching-in-services.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-Cache documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-Cache</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-types.html">Data types</a></li>
+<li><a href="expiry-and-eviction.html">Expiry and eviction</a></li>
+<li><a href="transactions-and-scripts.html">Transactions and scripts</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="persistence.html">Persistence</a></li>
+<li><a href="caching-in-services.html" aria-current="page">Caching in services</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="commands.html">Commands</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Cache documentation</a></p>
+<h1>Caching in services</h1>
+<p class="hero-lead">Most caching in an application is a function whose results are worth keeping. Dovy does that with one annotation, <code>@Cached</code>, and with <code>memoize</code> for a function value. Both work today, in one program; the Dovy-Cache server will become their shared store.</p>
+</header>
+<h2 id="cached-works-today">@Cached (works today)</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cache.{Cached}
+
+@Cached(size = 100)
+fun square(x: Int): Int {
+    print("computing $x")
+    return x * x
+}
+
+fun main() {
+    print(square(3))    // computing 3, then 9
+    print(square(3))    // 9, from the cache
+}</code></pre></div>
+<ul>
+<li>Results are kept per argument tuple; the arguments must implement <code>Hash</code>.</li>
+<li><code>size</code> bounds the number of entries (least recently used evicted first) and <code>ttl</code> gives them a time to live. Both are optional.</li>
+<li>Of a function returning <code>Result</code>, only <code>Ok</code> results are kept, so an error is not cached.</li>
+<li>The cache is safe from every fiber, and a missing key is computed once at a time: concurrent callers wait for the first call instead of repeating it.</li>
+<li>On a method, the cache belongs to the method and every instance shares it, as on a service.</li>
+<li><code>@Cached</code> nests with <code>@Retry</code>, <code>@Timeout</code>, <code>@CircuitBreaker</code> and <code>@RateLimit</code>, the first written outermost.</li>
+</ul>
+<p><code>@Cached</code> is tested by the conformance program <code>tests/conformance/run/wrapping.dovy</code>.</p>
+<h2 id="memoize-works-today">memoize (works today)</h2>
+<p><code>cache.memoize(size, ttl) { key -&gt; ... }</code> turns a function value into a cached one:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cache
+
+let slowSquare = cache.memoize(size = 10) { n: Int -&gt; n * n }
+print("${slowSquare(7)} ${slowSquare(7)}")    // 49 49, computed once</code></pre></div>
+<h2 id="a-cache-shared-by-every-instance-planned">A cache shared by every instance (planned)</h2>
+<div class="note"><strong>Planned.</strong> A pluggable store for <code>@Cached</code> and <code>cache.invalidate(f)</code> are specified (chapter 24.7 of the specification) and not built yet.</div>
+<p>A service running on several machines wants one cache, not one per process. The store behind <code>@Cached</code> is a trait, and Dovy-Cache is its first remote store:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Cached(ttl = 10min, store = "orders-cache")
+fun exchangeRate(from: Currency, to: Currency): Result&lt;Decimal&gt; = ratesApi.get(from, to)</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[cache.orders-cache]
+url = "dovy-cache://cache1:6379,cache2:6379,cache3:6379"</code></pre></div>
+<p>Values cross the network in Dovy's binary encoding, keys are derived from the function and its arguments, and <code>cache.invalidate(exchangeRate)</code> drops every entry of a function across the cluster.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="persistence.html"><small>Previous</small>Persistence</a><a class="next" href="commands.html"><small>Next</small>Commands</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#cached-works-today">@Cached (works today)</a></li>
+<li><a href="#memoize-works-today">memoize (works today)</a></li>
+<li><a href="#a-cache-shared-by-every-instance-planned">A cache shared by every instance (planned)</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>
