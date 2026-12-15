@@ -132,6 +132,7 @@ fn run_main(m: &mut Machine<'_>, options: &Options<'_>) -> Result<(), Error> {
     // `lazy let` values, again until a round releases none, then the leak
     // check.
     let finish = (|| -> Result<(), Raise> {
+        m.drop_task_failure()?;
         let scope = std::mem::take(&mut m.sched.fibers[m.sched.cur].scope);
         m.release(scope)?;
         m.epoch_depth = 0;
@@ -2469,7 +2470,8 @@ fn remove_file(path: &str) -> std::io::Result<()> {
         // read-only attribute.
         const DISPOSITION_EX: u32 = 21;
         let flags: u32 = 1 | 2 | 0x10;
-        if !std::path::Path::new(path).is_dir()
+        // A link to a directory is removed as a link, as the runtime does.
+        if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
             && let Ok(f) = std::fs::OpenOptions::new()
                 .access_mode(DELETE)
                 .share_mode(7)

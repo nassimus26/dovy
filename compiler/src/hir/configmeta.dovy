@@ -303,7 +303,9 @@ class ConfigCollect(c: Collector) {
             if cfgAnnotation(anns, "Skip") != null {
                 continue
             }
-            let given = cfgFirstString(tree, cfgAnnotation(anns, "Name")) ?? fname
+            let named = cfgFirstString(tree, cfgAnnotation(anns, "Name"))
+            let follows = named == null and naming == "Camel"
+            let given = named ?? fname
             var path: List<String> = []
             for k in prefix {
                 path.add(k)
@@ -341,6 +343,7 @@ class ConfigCollect(c: Collector) {
                         tree.starts[nameNode],
                         tree.ends[nameNode],
                     )
+                    meta.groups[meta.groups.count - 1].follows = follows
                 }
                 walk(inner, path, env, depth + 1)
                 continue
@@ -407,6 +410,7 @@ class ConfigCollect(c: Collector) {
             p.defFile = written.file
             p.defStart = tree.starts[nameNode]
             p.defEnd = tree.ends[nameNode]
+            p.follows = follows
             meta.props.add(p)
         }
     }

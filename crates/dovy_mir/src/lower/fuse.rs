@@ -842,4 +842,297 @@ impl FnLower<'_, '_> {
         }
         self.expr(body)
     }
+
+    /// A read of a `const` whose value is a literal: a call of a function
+    /// with no parameters whose body is that literal.
+    fn literal_const(&self, e: ExprId) -> bool {
+        let ExprKind::Call { func, receiver: None, args, .. } = &self.body.expr(e).kind else { return false };
+        let def = self.l.hir.func(*func);
+        if !args.is_empty() || !def.params.is_empty() || !def.generics.is_empty() || def.kind != FuncKind::Free {
+            return false;
+        }
+        let Some(body) = &def.body else { return false };
+        body.root.is_some_and(|r| matches!(body.expr(r).kind, ExprKind::Lit(_)))
+    }
+
+    /// `recv.name(args)` for a member of the prelude's `Seq` that a fused
+    /// sequence is made of, with every argument written and in order:
+    /// `map`, `filter` and `take`; the ends `fold`, `forEach` and
+    /// `countAll` of a sequence that cannot fail; and the sources
+    /// `Seq.iterate`, `Seq.of` and `List.lazy`. The receiver of a static
+    /// member is `None`.
+    fn seq_call(&self, e: ExprId) -> Option<(&'static str, Option<ExprId>, Vec<ExprId>)> {
+        let ExprKind::Call { func, receiver, args, defaults, .. } = &self.body.expr(e).kind else {
+            return None;
+        };
+        let hir = self.l.hir;
+        let def = hir.func(*func);
+        if def.span.file != hir.prelude_file || !defaults.is_empty() {
+            return None;
+        }
+        let is_seq = |a: hir::AdtId| hir.adts[a.0 as usize].name == "Seq";
+        let short = def.name.rsplit('.').next().unwrap_or(&def.name);
+        let names: &[&'static str] = match def.kind {
+            FuncKind::Method { adt, .. } if is_seq(adt) && receiver.is_some() => &["map", "filter", "take"],
+            FuncKind::Static { adt } if is_seq(adt) && receiver.is_none() => &["iterate", "of"],
+            FuncKind::Extension { recv, .. } if receiver.is_some() => match self.l.tys.adt_of(recv) {
+                // The ends of a sequence whose error type is `Never`.
+                Some((a, targs)) if is_seq(a) && targs.get(1) == Some(&Ty::Never) => &["fold", "forEach", "countAll"],
+                Some((a, _)) if Some(a) == hir.list => &["lazy"],
+                _ => &[],
+            },
+            _ => &[],
+        };
+        let name = names.iter().copied().find(|n| short == *n)?;
+        let mut args = args.clone();
+        args.sort_by_key(|(i, _)| *i);
+        Some((name, *receiver, args.into_iter().map(|(_, a)| a).collect()))
+    }
+
+    /// A chain over a `Seq` that cannot fail, made and run in the same
+    /// expression, as one loop (chapter 28.5): `Seq.iterate(seed) { .. }`,
+    /// `Seq.of(list)` or `list.lazy()`, then `map`, `filter` and `take` in
+    /// any order, ending in `fold`, `forEach` or `countAll`. A sequence
+    /// runs element by element already, so the loop does what the chain
+    /// does in the same order, failures included: each `take` is asked
+    /// before anything upstream of it is pulled, `iterate`'s step runs
+    /// only for an element that is pulled, and the arguments are computed
+    /// in the order the chain is made. The lambdas are written in place
+    /// and only compute, and every element and result is a number, a
+    /// `Bool` or a `Char`, so nothing in the loop is counted.
+    pub(super) fn seq_fused(&mut self, e: ExprId) -> Option<Val> {
+        #[derive(Clone, Copy)]
+        enum SeqStage {
+            Map(ExprId),
+            Filter(ExprId),
+            Take(ExprId),
+        }
+        if !self.stage_by_stage.is_empty() {
+            return None;
+        }
+        let (name, recv, args) = self.seq_call(e)?;
+        let end = match (name, args.as_slice()) {
+            ("fold", [init, op]) => End::Fold(*init, *op),
+            ("forEach", [f]) => End::ForEach(*f),
+            ("countAll", []) => End::Len,
+            _ => return None,
+        };
+        let mut stages = Vec::new();
+        let mut source = recv?;
+        // The source: `Seq.iterate(seed, step)`, or a list read in order.
+        let (seed, step, list) = loop {
+            let (name, r, a) = self.seq_call(source)?;
+            match (name, r, a.as_slice()) {
+                ("map", Some(_), [f]) => stages.push(SeqStage::Map(*f)),
+                ("filter", Some(_), [f]) => stages.push(SeqStage::Filter(*f)),
+                ("take", Some(_), [n]) => stages.push(SeqStage::Take(*n)),
+                ("iterate", None, [seed, step]) => break (Some(*seed), Some(*step), None),
+                ("of", None, [list]) => break (None, None, Some(*list)),
+                ("lazy", Some(r), []) => break (None, None, Some(r)),
+                _ => return None,
+            }
+            source = r.expect("a member");
+        };
+        stages.reverse();
+        let lambdas: Vec<ExprId> = stages
+            .iter()
+            .filter_map(|s| match s {
+                SeqStage::Map(f) | SeqStage::Filter(f) => Some(*f),
+                SeqStage::Take(_) => None,
+            })
+            .chain(step)
+            .chain(match end {
+                End::Fold(_, f) => Some(f),
+                _ => None,
+            })
+            .collect();
+        if !lambdas.iter().all(|&f| self.pure_lambda(f)) {
+            return None;
+        }
+        // What is computed before the loop only computes too, so the
+        // order it runs in beside the lambdas cannot be seen.
+        let counts: Vec<ExprId> = stages
+            .iter()
+            .filter_map(|s| match s {
+                SeqStage::Take(n) => Some(*n),
+                _ => None,
+            })
+            .collect();
+        let init = match end {
+            End::Fold(i, _) => Some(i),
+            _ => None,
+        };
+        if !seed.iter().chain(&counts).chain(&init).all(|&x| self.pure(x) || self.literal_const(x)) {
+            return None;
+        }
+        // An action can change a variable a stage reads.
+        if let End::ForEach(_) = end
+            && lambdas.iter().any(|&f| self.reads_variable(self.lambda_body(f)))
+        {
+            return None;
+        }
+        let (_, targs) = self.l.tys.adt_of(self.ty(recv?))?;
+        let elem = *targs.first()?;
+        let simple = |t: Ty| matches!(t, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char);
+        let mut tys = vec![elem];
+        if let Some(list) = list {
+            tys.push(self.l.list_elem(self.ty(list))?);
+        }
+        if let Some(i) = init {
+            tys.extend([self.ty(i), self.ty(e)]);
+        }
+        for &f in &lambdas {
+            let ExprKind::Lambda { params, body, .. } = &self.body.expr(f).kind else { return None };
+            tys.extend(params.iter().map(|p| self.local_tys[p.0 as usize]));
+            tys.push(self.ty(*body));
+        }
+        for &n in &counts {
+            tys.push(self.ty(n));
+        }
+        if !tys.iter().all(|&t| simple(t) && self.l.mty(t).is_some()) {
+            return None;
+        }
+        for &f in &lambdas {
+            self.give_lambda_locals(f);
+        }
+        let elem_m = self.l.mty(elem)?;
+        let num = Num::Int { bits: 64, signed: true };
+        let site = self.l.program.add_data(Vec::new());
+        // The source's state, in the order the chain is made: the seed or
+        // the list, then each `take`'s count, then what the end starts
+        // with.
+        let cur = self.temp(elem_m);
+        let started = self.temp(MTy::I8);
+        let mut walk = None;
+        if let Some(seed) = seed {
+            let v = self.expr(seed);
+            let v = self.op(v, elem_m);
+            self.assign(cur, Rvalue::Use(v));
+            let no = self.int(0, MTy::I8);
+            self.assign(started, Rvalue::Use(no));
+        }
+        if let Some(list) = list {
+            let v = self.expr(list);
+            let v = self.op(v, MTy::Ptr);
+            let block = self.ptr_local(v);
+            let n = self.list_len(Operand::Copy(Place::local(block, MTy::Ptr)));
+            let at = self.temp(MTy::I64);
+            let zero = self.int(0, MTy::I64);
+            self.assign(at, Rvalue::Use(zero));
+            walk = Some((block, n, at));
+        }
+        let mut lefts = Vec::new();
+        for &n in &counts {
+            let v = self.expr(n);
+            let v = self.op(v, MTy::I64);
+            let left = self.temp(MTy::I64);
+            self.assign(left, Rvalue::Use(v));
+            lefts.push(left);
+        }
+        let action = match end {
+            End::ForEach(f) => {
+                let v = self.expr(f);
+                Some(self.pin(v, self.ty(f)))
+            }
+            _ => None,
+        };
+        let acc_ty = match end {
+            End::Fold(..) => self.ty(e),
+            _ => Ty::INT,
+        };
+        let acc_m = self.l.mty(acc_ty)?;
+        let acc = self.temp(acc_m);
+        let first = match end {
+            End::Fold(i, _) => {
+                let v = self.expr(i);
+                self.op(v, acc_m)
+            }
+            _ => self.int(0, acc_m),
+        };
+        self.assign(acc, Rvalue::Use(first));
+
+        let (head, exit) = (self.new_block(), self.new_block());
+        let pull = self.new_block();
+        self.term_to(Terminator::Goto(head), head);
+        // Every `take` is asked before anything is pulled.
+        for &left in &lefts {
+            let zero = self.int(0, MTy::I64);
+            let more = self.compute(MTy::I8, Rvalue::Bin(BinOp::Gt, num, Operand::Copy(left), zero, site));
+            let go = self.new_block();
+            self.term_to(Terminator::Branch { cond: more, then: go, els: exit }, go);
+        }
+        self.term_to(Terminator::Goto(pull), pull);
+        let mut current = self.temp(elem_m);
+        if let Some((block, n, at)) = walk {
+            let more = self.compute(MTy::I8, Rvalue::Bin(BinOp::Lt, num, Operand::Copy(at), n, site));
+            let body = self.new_block();
+            self.term_to(Terminator::Branch { cond: more, then: body, els: exit }, body);
+            let place = self.elem_place(Operand::Copy(Place::local(block, MTy::Ptr)), Operand::Copy(at), elem)?;
+            self.assign(current, Rvalue::Use(Operand::Copy(place)));
+            let one = self.int(1, MTy::I64);
+            self.assign(at, Rvalue::Bin(BinOp::Add, num, Operand::Copy(at), one, site));
+        } else {
+            // `iterate`: the seed first, then the step of the element
+            // before, run only when the next element is pulled.
+            let (again, once, join) = (self.new_block(), self.new_block(), self.new_block());
+            self.term_to(Terminator::Branch { cond: Operand::Copy(started), then: again, els: once }, again);
+            let made = self.apply(step.expect("iterate"), &[cur]);
+            let made = self.op(made, elem_m);
+            self.assign(cur, Rvalue::Use(made));
+            self.term_to(Terminator::Goto(join), once);
+            let yes = self.int(1, MTy::I8);
+            self.assign(started, Rvalue::Use(yes));
+            self.term_to(Terminator::Goto(join), join);
+            self.assign(current, Rvalue::Use(Operand::Copy(cur)));
+        }
+        // A cancellation leaves as it is.
+        self.poll();
+        let mut lefts = lefts.into_iter();
+        let mut stage_ty = elem;
+        for stage in stages {
+            match stage {
+                SeqStage::Map(f) => {
+                    let out = self.apply(f, &[current]);
+                    let m = self.l.mty(self.ty(self.lambda_body(f)))?;
+                    let t = self.temp(m);
+                    let out = self.op(out, m);
+                    self.assign(t, Rvalue::Use(out));
+                    current = t;
+                    stage_ty = self.ty(self.lambda_body(f));
+                }
+                SeqStage::Filter(f) => {
+                    let keep = self.apply(f, &[current]);
+                    let keep = self.op(keep, MTy::I8);
+                    let go = self.new_block();
+                    self.term_to(Terminator::Branch { cond: keep, then: go, els: head }, go);
+                }
+                SeqStage::Take(_) => {
+                    // Above zero, asked at the head: one less cannot fail.
+                    let left = lefts.next().expect("one per take");
+                    let one = self.int(1, MTy::I64);
+                    self.assign(left, Rvalue::Bin(BinOp::SubWrap, num, Operand::Copy(left), one, site));
+                }
+            }
+        }
+        match end {
+            End::Fold(_, op) => {
+                let v = self.apply(op, &[acc, current]);
+                let v = self.op(v, acc_m);
+                self.assign(acc, Rvalue::Use(v));
+            }
+            End::ForEach(f) => {
+                let action = action.expect("made above");
+                self.call_closure(action, self.ty(f), Val::Op(Operand::Copy(current)), stage_ty);
+            }
+            _ => {
+                let one = self.int(1, MTy::I64);
+                self.assign(acc, Rvalue::Bin(BinOp::Add, num, Operand::Copy(acc), one, site));
+            }
+        }
+        self.term_to(Terminator::Goto(head), exit);
+        Some(match end {
+            End::ForEach(_) => Val::None,
+            _ => Val::Op(Operand::Copy(acc)),
+        })
+    }
 }

@@ -1,0 +1,30 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// list: SIZE pushes onto a growing list, reads by index in a scattered
+// order, a pass over every element, and pops back to empty. The
+// collections suite of 27.9 and 28.11: `List` push, index and iteration.
+
+const SIZE: Int = 1000
+
+fun main() {
+    var xs = List<Int>()
+    for i in 0..<SIZE {
+        xs.add(i * 7 % 1000)
+    }
+    var indexed = 0
+    var j = 0
+    for _ in 0..<SIZE {
+        j = (j + 7919) % SIZE
+        indexed += xs[j]
+    }
+    var iterated = 0
+    for x in xs {
+        iterated += x
+    }
+    var popped = 0
+    while not xs.isEmpty {
+        popped += xs.removeLast() ?? 0
+    }
+    print("$indexed $iterated $popped")
+}

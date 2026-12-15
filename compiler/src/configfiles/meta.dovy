@@ -101,6 +101,9 @@ pub class Prop(pub path: List<String>, pub kind: SettingKind, pub ty: String) {
     pub var defFile: Int = -1
     pub var defStart: Int = 0
     pub var defEnd: Int = 0
+    // Whether the key follows the field's name (no `@Name`, camel case),
+    // so renaming the field renames the key.
+    pub var follows: Bool = false
 
     // The key as files are recommended to write it: `pool.max-size`.
     pub fun kebab(): String {
@@ -118,7 +121,11 @@ pub class Group(pub path: List<String>, pub ty: String) {
     pub var defFile: Int = -1
     pub var defStart: Int = 0
     pub var defEnd: Int = 0
+    pub var follows: Bool = false
 }
+
+// A key a field is read under, and whether it follows the field's name.
+pub value FieldKey(pub path: List<String>, pub follows: Bool)
 
 // A key right under a table: a setting or a table.
 pub value Child(pub name: String, pub prop: Prop?, pub group: Group?)
@@ -184,11 +191,55 @@ pub fun rename(name: String, style: String): String {
     return out.build()
 }
 
+// A key written in another style back to the field's camel case:
+// `max-size`, `max_size` and `MAX_SIZE` give `maxSize`.
+pub fun renameBack(key: String): String {
+    var lower = false
+    for c in key.chars() {
+        let s = "$c"
+        if s.byteCount == 1 and s.__byte(0) >= 0x61 and s.__byte(0) <= 0x7A {
+            lower = true
+        }
+    }
+    let k = if lower then key else key.lower()
+    var out = StringBuilder()
+    var up = false
+    for c in k.chars() {
+        let s = "$c"
+        if s == "-" or s == "_" {
+            up = true
+        } else if up {
+            out.append(s.upper())
+            up = false
+        } else {
+            out.append(s)
+        }
+    }
+    return out.build()
+}
+
 pub class Meta {
     pub var props: List<Prop> = []
     pub var groups: List<Group> = []
 
     pub get isEmpty: Bool = props.isEmpty
+
+    // The keys the field declared at `start` of `file` is read under (one
+    // for each place its type is used).
+    pub fun keysOfField(file: Int, start: Int): List<FieldKey> {
+        var out: List<FieldKey> = []
+        for p in props {
+            if p.defFile == file and p.defStart == start {
+                out.add(FieldKey(p.path, p.follows))
+            }
+        }
+        for g in groups {
+            if g.defFile == file and g.defStart == start {
+                out.add(FieldKey(g.path, g.follows))
+            }
+        }
+        return out
+    }
 
     // The setting at `path`, however its keys are spelled.
     pub fun prop(path: List<String>): Prop? {

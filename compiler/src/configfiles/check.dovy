@@ -13,6 +13,9 @@ pub enum Severity {
     Warning
 }
 
+// A quick fix: its title, and the text that replaces a range.
+pub value Fix(pub title: String, pub start: Int, pub end: Int, pub text: String)
+
 // A problem of a configuration file; `help` is empty when there is none.
 pub value Problem(
     pub start: Int,
@@ -20,7 +23,48 @@ pub value Problem(
     pub message: String,
     pub help: String,
     pub severity: Severity,
+    pub fix: Fix? = null,
 )
+
+fun isLowerByte(b: Int): Bool = b >= 0x61 and b <= 0x7A
+
+fun isUpperByte(b: Int): Bool = b >= 0x41 and b <= 0x5A
+
+fun anyByte(s: String, test: (Int) -> Bool): Bool {
+    var i = 0
+    while i < s.byteCount {
+        if test(s.__byte(i)) {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+// `name` written in the style of `written`: kebab, snake, screaming snake
+// or as it is.
+fun styled(name: String, written: String): String {
+    let lower = anyByte(written, { b -> isLowerByte(b) })
+    let underscore = written.contains("_")
+    if written.contains("-") {
+        return rename(name, "Kebab")
+    }
+    if underscore and lower {
+        return rename(name, "Snake")
+    }
+    if underscore or (written.byteCount > 1 and not lower) {
+        return rename(name, "ScreamingSnake")
+    }
+    if anyByte(written, { b -> isUpperByte(b) }) {
+        return name
+    }
+    // One lowercase word: the recommended kebab case.
+    return rename(name, "Kebab")
+}
+
+// A string value in a file: quoted unless it was written bare.
+fun quotedLike(v: Value, text: String): String =
+    if v.kind == VKind.Plain and v.end - v.start == v.text.byteCount then text else "\"$text\""
 
 // A configuration file with its text and its problems.
 pub value Checked(pub path: String, pub text: String, pub problems: List<Problem>)
@@ -251,6 +295,12 @@ class Found {
         list.add(Problem(start, end, message, help, Severity.Warning))
     }
 
+    // Gives the last problem found a quick fix.
+    internal fun fixLast(title: String, start: Int, end: Int, text: String) {
+        let p = list[list.count - 1]
+        list[list.count - 1] = Problem(p.start, p.end, p.message, p.help, p.severity, Fix(title, start, end, text))
+    }
+
     internal fun wrong(kind: SettingKind, v: Value) {
         let what = if v.kind == VKind.Plain then "`${v.text}`" else found(v)
         error(v.start, v.end, "expected ${kind.describe()}, found $what")
@@ -441,12 +491,19 @@ fun checkEntry(meta: Meta, e: Entry, ignore: List<String>, out: Found) {
                 "`${p.kebab()}` is a secret (`@Hidden`), written here in plain text",
                 "read it from the environment or a file: \"\${env:${p.env}}\" or \"\${file:/run/secrets/${p.kebab()}}\"",
             )
+            out.fixLast("Read it from `${p.env}`", e.value.start, e.value.end, quotedLike(e.value, "\${env:${p.env}}"))
         }
         return
     }
     let old = meta.renamed(e.path)
     if old != null {
         out.warning(e.keyStart, e.keyEnd, "`$written` was renamed `${old.kebab()}`", "write `${old.kebab()}`; the old key is still read")
+        // The same table: only the last key changes.
+        let sameTable = e.path.count == old.path.count and normPath(firstKeys(e.path, e.path.count - 1)) == normPath(firstKeys(old.path, old.path.count - 1))
+        if sameTable {
+            let new = styled(old.path[old.path.count - 1], e.path[e.path.count - 1])
+            out.fixLast("Write `$new`", e.keyStart, e.keyEnd, new)
+        }
         checkValue(old.kind, e.value, old, out)
         return
     }
@@ -482,6 +539,10 @@ fun checkEntry(meta: Meta, e: Entry, ignore: List<String>, out: Found) {
     }
     let near = suggest(meta, e.path)
     out.error(e.keyStart, e.keyEnd, "no setting `$written` in the program's configuration types", if near == null then "" else "did you mean `$near`?")
+    if near != null {
+        let new = styled(renameBack(near), e.path[e.path.count - 1])
+        out.fixLast("Change to `$new`", e.keyStart, e.keyEnd, new)
+    }
 }
 
 fun knownKey(n: List<String>, keys: List<List<String>>): Bool {
@@ -591,6 +652,143 @@ pub fun keysOf(files: List<(String, String)>): List<List<String>> {
     return out
 }
 
+// The configuration files of a project ordered as they are read: each
+// base file (`app.toml`) before its profiles' files (`app.prod.toml`).
+pub fun readOrder(files: List<(String, String)>): List<(String, String)> =
+    files.sortedBy { f -> orderKey(f.0) }
+
+fun orderKey(path: String): String {
+    let stem = stemOf(path)
+    let first = stem.split(".")[0]
+    var dots = 0
+    for part in stem.split(".") {
+        dots += 1
+    }
+    return "$first\u{0}${dots - 1}\u{0}$stem"
+}
+
+fun sets(text: String, format: Format): List<List<String>> {
+    var out: List<List<String>> = []
+    for e in read(text, format).entries {
+        out.add(normPath(e.path))
+    }
+    return out
+}
+
+// A line that sets `p` from its environment variable, in `format`.
+fun settingLine(p: Prop, format: Format): String? {
+    let key = p.kebab()
+    let v = "\${env:${p.env}}"
+    return match format {
+        Format.Toml       -> "$key = \"$v\"\n"
+        Format.Yaml       -> "$key: \"$v\"\n"
+        Format.Properties -> "$key=$v\n"
+        Format.Json       -> null
+    }
+}
+
+// The problems of each file of a project, in the order given: those of
+// the file itself, and the required settings that neither the file nor
+// its base file set (a warning, since an environment variable may give
+// them).
+pub fun projectProblems(meta: Meta, files: List<(String, String)>): List<List<Problem>> {
+    let known = keysOf(files)
+    var out: List<List<Problem>> = []
+    for f in files {
+        let format = formatOf(f.0)
+        if format == null {
+            out.add([])
+            continue
+        }
+        let fmt = format
+        var problems = if meta.isEmpty then [] else check(meta, f.1, fmt, known)
+        let stem = stemOf(f.0)
+        let baseName = stem.split(".")[0]
+        let isBase = not stem.contains(".")
+        var profiles = 0
+        for q in files {
+            if stemOf(q.0).startsWith("$baseName.") {
+                profiles += 1
+            }
+        }
+        // A base file with profiles is checked through each profile's file.
+        if not (isBase and profiles > 0) {
+            var have = sets(f.1, fmt)
+            if not isBase {
+                for q in files {
+                    if stemOf(q.0) == baseName {
+                        let bf = formatOf(q.0)
+                        if bf != null {
+                            for k in sets(q.1, bf) {
+                                have.add(k)
+                            }
+                        }
+                        break
+                    }
+                }
+            }
+            for p in meta.props {
+                if not p.required {
+                    continue
+                }
+                if have.contains(normPath(p.path)) {
+                    continue
+                }
+                let line = settingLine(p, fmt)
+                let fix = if line != null then Fix("Add `${p.kebab()}`", 0, 0, line) else null
+                problems.add(Problem(
+                    0,
+                    0,
+                    "`${p.kebab()}` is required, and no configuration file of this profile sets it",
+                    "it must then come from the environment variable `${p.env}`",
+                    Severity.Warning,
+                    fix,
+                ))
+            }
+        }
+        out.add(problems)
+    }
+    return out
+}
+
+// Where a file sets a key: the file, its text and the key's range.
+pub value KeyUse(pub path: String, pub text: String, pub start: Int, pub end: Int)
+
+// Where each configuration file sets the key `path`.
+pub fun keyUses(files: List<(String, String)>, path: List<String>): List<KeyUse> {
+    let n = normPath(path)
+    var out: List<KeyUse> = []
+    for f in files {
+        let format = formatOf(f.0) ?? continue
+        for e in read(f.1, format).entries {
+            if normPath(e.path) == n {
+                out.add(KeyUse(f.0, f.1, e.keyStart, e.keyEnd))
+            }
+        }
+    }
+    return out
+}
+
+// An edit of a configuration file.
+pub value KeyEdit(pub path: String, pub text: String, pub start: Int, pub end: Int, pub new: String)
+
+// The edits that rename the last key of `path` to follow a field renamed
+// `new`, in the style each file writes it.
+pub fun renameEdits(files: List<(String, String)>, path: List<String>, new: String): List<KeyEdit> {
+    var out: List<KeyEdit> = []
+    for u in keyUses(files, path) {
+        var written = u.text.__slice(u.start, u.end)
+        while written.startsWith("\"") {
+            written = written.__slice(1, written.byteCount)
+        }
+        while written.endsWith("\"") {
+            written = written.__slice(0, written.byteCount - 1)
+        }
+        out.add(KeyEdit(u.path, u.text, u.start, u.end, styled(new, written)))
+    }
+    return out
+}
+
 // The problems of every configuration file of the project at `root`, for
 // builds: each file with its text and problems.
 pub fun checkProject(meta: Meta, root: String): List<Checked> {
@@ -599,7 +797,7 @@ pub fun checkProject(meta: Meta, root: String): List<Checked> {
         let t = fs.readText(p).ok() ?? continue
         texts.add((p, t))
     }
-    let known = keysOf(texts)
+    texts = readOrder(texts)
     var out: List<Checked> = []
     // One name in two formats.
     var i = 0
@@ -618,12 +816,13 @@ pub fun checkProject(meta: Meta, root: String): List<Checked> {
     if meta.isEmpty {
         return out
     }
-    for f in texts {
-        let format = formatOf(f.0) ?? continue
-        let problems = check(meta, f.1, format, known)
-        if not problems.isEmpty {
-            out.add(Checked(f.0, f.1, problems))
+    let all = projectProblems(meta, texts)
+    var k = 0
+    while k < texts.count {
+        if not all[k].isEmpty {
+            out.add(Checked(texts[k].0, texts[k].1, all[k]))
         }
+        k += 1
     }
     return out
 }

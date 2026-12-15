@@ -1610,6 +1610,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if self.fused(e) {
             return fusedValue
         }
+        if self.seqFused(e) {
+            return fusedValue
+        }
         let direct = body.direct.contains(e)
         return callWith(x.a, substAll(x.tys), x.b, x.items, x.places, x.more, retTy, direct)
     }
