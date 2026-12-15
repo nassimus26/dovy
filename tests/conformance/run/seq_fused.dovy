@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A chain over a `Seq`, made and run in one expression, runs as one loop
+// (chapter 28.5) and does what the chain does, in the same order.
+
+const COUNT: Int = 1000
+
+fun main() {
+    let total = Seq.iterate(0) { i -> i + 1 }
+        .take(COUNT)
+        .map { i -> i * 3 + 1 }
+        .filter { x -> x % 5 != 0 }
+        .map { x -> x % 1009 }
+        .fold(0) { acc, x -> acc + x }
+    print(total)
+    let xs = [1, 2, 3, 4, 5, 6]
+    print(xs.lazy().filter { it % 2 == 0 }.take(2).countAll())
+    print(Seq.of(xs).map { it * 10 }.take(4).filter { it > 15 }.fold(0) { a, b -> a + b })
+    // `take` after a filter counts what passes it.
+    print(Seq.iterate(1) { it + 1 }.filter { it % 3 == 0 }.take(4).fold(0) { a, b -> a + b })
+    var seen = 0
+    Seq.iterate(1) { it * 2 }.take(5).forEach { seen += it }
+    print(seen)
+    // Each `take` is asked before the step runs: the 64th power of two,
+    // which overflows, is never computed.
+    print(Seq.iterate(1) { it * 2 }.take(63).countAll())
+    print(Seq.iterate(1.5) { it * 2.0 }.take(3).fold(0.0) { a, b -> a + b })
+    let failed = catchFailure { Seq.iterate(1) { it * 2 }.take(64).countAll() }
+    print(failed is Err)
+    // An empty list, and a count of zero.
+    let none: List<Int> = []
+    print(none.lazy().map { it + 1 }.countAll())
+    print(Seq.iterate(5) { it - 1 }.take(0).fold(7) { a, b -> a * b })
+}

@@ -739,7 +739,7 @@ opened 1
 
 ## GraphQL
 
-A `@GraphQL` class's `@Query`, `@Mutation` and `@Subscription` methods are the root fields. A subscription returns a `Seq` of events, served over WebSocket (`graphql-transport-ws`) at the same path and over server-sent events at `path/stream`. The schema comes from the types, `enum`s with data become unions, `@Batch` fields load a whole level in one call, and results carry only the fields selected, through aliases, fragments, variables and directives.
+A `@GraphQL` class's `@Query`, `@Mutation` and `@Subscription` methods are the root fields. A subscription returns a `Seq` of events, served over WebSocket (`graphql-transport-ws`) at the same path and over server-sent events at `path/stream`. The schema comes from the types, `enum`s with data become unions, fields of type `any Trait` become interfaces, `@Batch` fields load a whole level in one call, and results carry only the fields selected, through aliases, fragments, variables and directives.
 
 ```kotlin dovy preview
 @GraphQL
@@ -756,6 +756,77 @@ shared class TodoGraph() {
         items.add(t)
         return t
     }
+}
+```
+
+A `@GraphQLClient` trait calls a GraphQL service: each `@Operation` is checked against the schema file while the program is compiled, its variables against the method's parameters and its selection against the result type, so a misspelt field or a nullable result read as non-null is a build error. The generated `ShelfClient(url)` implements the trait.
+
+```kotlin dovy preview
+import graphql
+import http
+import http.{Server, HttpError}
+import json
+
+value Author(pub name: String, pub born: Int)
+
+value Book(pub id: Int, pub title: String, pub author: Author)
+
+@GraphQL
+shared class Library() {
+    @Query
+    fun book(id: Int): Book? = if id == 1 { Book(1, "Dune", Author("Herbert", 1920)) } else { null }
+
+    @Query
+    fun books(): List<Book> = [Book(1, "Dune", Author("Herbert", 1920)), Book(2, "Emma", Author("Austen", 1775))]
+
+    @Query
+    fun closed(): Result<Int, graphql.GraphQLFailure> = Err(graphql.GraphQLFailure("the library is closed"))
+}
+
+// What the client reads: the fields it selects, and no others.
+value Writer(pub name: String)
+
+value Entry(pub title: String, pub author: Writer)
+
+value Title(pub title: String)
+
+@GraphQLClient(schema = "graphql_client.graphql")
+trait Shelf {
+    @Operation("query(\$id: Int!) { book(id: \$id) { title author { name } } }")
+    fun book(id: Int): Result<Entry?>
+
+    @Operation("{ books { title } }")
+    fun titles(): Result<List<Title>>
+
+    @Operation("query { closed }")
+    fun closed(): Result<Int>
+}
+
+fun main(): Result<Unit, HttpError> {
+    let library = Library()
+    // The schema file is the server's own schema.
+    print(Library.graphqlSchema() == embed("graphql_client.graphql"))
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let serving = async { server.serve(library.graphqlRouter(), connections = 4) }
+    let shelf: any Shelf = ShelfClient("http://127.0.0.1:${server.port}/graphql")
+    match shelf.book(1) {
+        Ok(e) -> print(e)
+        Err(e) -> print("error: ${e.message}")
+    }
+    match shelf.book(2) {
+        Ok(e) -> print(e)
+        Err(e) -> print("error: ${e.message}")
+    }
+    match shelf.titles() {
+        Ok(ts) -> print(ts.map { t -> t.title })
+        Err(e) -> print("error: ${e.message}")
+    }
+    match shelf.closed() {
+        Ok(n) -> print(n)
+        Err(e) -> print("error: ${e.message}")
+    }
+    (await serving)?
+    return Ok(())
 }
 ```
 

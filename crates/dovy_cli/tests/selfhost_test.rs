@@ -330,6 +330,34 @@ impl Sides {
         (want, got)
     }
 
+    /// `config ARGS` of both compilers in `project`: the same output and
+    /// status. What the Rust one printed.
+    fn config(&self, project: &str, args: &[&str]) -> String {
+        let want = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .arg("config")
+            .args(args)
+            .current_dir(self.rust.join(project))
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("runs dovy");
+        let got = Command::new(&self.dovyc)
+            .arg("config")
+            .args(args)
+            .arg("--std")
+            .arg(root().join("std"))
+            .arg("--prelude")
+            .arg(root().join("crates/dovy_hir/src"))
+            .current_dir(self.dovy.join(project))
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("runs dovyc");
+        let what = format!("`config {}` in {project}", args.join(" "));
+        assert_eq!(plain(&want.stderr, &self.rust), plain(&got.stderr, &self.dovy), "{what}: the report");
+        assert_eq!(plain(&want.stdout, &self.rust), plain(&got.stdout, &self.dovy), "{what}: what is printed");
+        assert_eq!(want.status.code(), got.status.code(), "{what}: the status");
+        String::from_utf8_lossy(&want.stdout).into_owned()
+    }
+
     /// Both commands on `project` with `args`: the same output, status
     /// and reports, the compiler's warnings and errors included.
     fn same(&self, project: &str, args: &[&str]) -> String {
@@ -640,6 +668,74 @@ fn the_dovy_compiler_reports_errors_and_warnings_as_the_rust_one_does() {
     }
     let report = sides.same("broken", &[]);
     assert!(report.contains("error: expected `Int`, found `String`"), "{report}");
+    // `config` on a program with errors.
+    sides.config("broken", &["metadata"]);
+
+    // Imports (12.2): names a package does not have or keeps to itself,
+    // names imported twice or declared too, and what test code may import.
+    for (project, test_imports) in
+        [("imports", "Hidden, inner, Secret, Nothing"), ("imported", "Hidden, inner, Secret")]
+    {
+        let main = if project == "imports" {
+            "import time.{Duration}\nimport json.{Nope, parse, pars}\n\
+             import shapes.{Circle, Hidden, Secret, Circel, doubled, tripled, inner}\nimport shapes.Circle\n\
+             import util.{area, unit}\nimport util.aera\nimport shapes.*\nimport shapes.area\n\n\
+             fun unit(): Int = 2\n\nfun main() {\n    print(area(Circle(2)))\n    print(2.doubled())\n    \
+             print(parse(\"1\").isOk())\n}\n"
+        } else {
+            "import shapes.{Circle, doubled}\nimport util.{area}\n\n\
+             fun main() {\n    print(area(Circle(2)))\n    print(2.doubled())\n}\n"
+        };
+        for side in [&sides.rust, &sides.dovy] {
+            for (name, text) in [
+                ("dovy.toml", format!("[package]\nname = \"{project}\"\n")),
+                ("src/main.dovy", main.to_string()),
+                (
+                    "src/shapes/shapes.dovy",
+                    "pub value Circle(pub r: Int)\ninternal value Hidden(pub x: Int)\nvalue Secret(pub x: Int)\n\
+                     pub fun area(c: Circle): Int = c.r * c.r * 3\ninternal fun inner(): Int = 1\n\
+                     pub fun Int.doubled(): Int = self * 2\nfun Int.tripled(): Int = self * 3\n"
+                        .to_string(),
+                ),
+                (
+                    "src/util/util.dovy",
+                    "import shapes.{Circle}\npub import shapes.{area}\n\npub fun unit(): Circle = Circle(1)\n"
+                        .to_string(),
+                ),
+                (
+                    "tests/main_test.dovy",
+                    format!(
+                        "import shapes.{{{test_imports}}}\n\ntest \"hidden\" {{\n    assert Hidden(1).x == inner()\n}}\n"
+                    ),
+                ),
+            ] {
+                let at = side.join(project).join(name);
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                std::fs::write(at, text).unwrap();
+            }
+        }
+        let report = sides.same(project, &[]);
+        let expected: &[&str] = if project == "imports" {
+            &[
+                "error: package `std.time` has no `Duration`",
+                "error: `Hidden` is `internal` to package `shapes`",
+                "error: `Secret` is private to its file in package `shapes`",
+                "error: package `shapes` has no `Circel`",
+                "help: did you mean `Circle`?",
+                "error: package `shapes` has no `tripled`",
+                "error: `Circle` is imported twice",
+                "error: `unit` is imported, and declared in this package too",
+                "error: package `util` has no `aera`",
+            ]
+        } else {
+            // Test code imports what its project does not export (19.2).
+            &["warning: `Secret` is imported but never used"]
+        };
+        for expected in expected {
+            assert!(report.contains(expected), "{expected} is missing:\n{report}");
+        }
+        assert_eq!(report.contains("error"), project == "imports", "{report}");
+    }
 
     // Configuration files (24.3): every kind of problem, then warnings
     // alone, which do not stop the tests.
@@ -673,5 +769,19 @@ fn the_dovy_compiler_reports_errors_and_warnings_as_the_rust_one_does() {
             assert!(report.contains("warning: `mail.legacy_key` is deprecated: use token"), "{report}");
             assert!(!report.contains("error"), "{report}");
         }
+
+        // `config metadata` and `config schema`: the same JSON, printed
+        // and written.
+        let settings = sides.config(kind, &["metadata"]);
+        for expected in ["\"renamedFrom\": [", "\"deprecation\": {", "\"values\": [", "\"option\": \"--"] {
+            assert!(settings.contains(expected), "{expected} is missing:\n{settings}");
+        }
+        let schema = sides.config(kind, &["schema", "--print"]);
+        assert!(schema.contains("\"$schema\": \"https://json-schema.org/draft/2020-12/schema\""), "{schema}");
+        assert!(schema.contains("\"deprecated\": true"), "{schema}");
+        assert_eq!(sides.config(kind, &["schema"]), "wrote target/config/app.schema.json\n");
+        let written = |side: &Path| std::fs::read_to_string(side.join(kind).join("target/config/app.schema.json"));
+        assert_eq!(written(&sides.rust).unwrap(), written(&sides.dovy).unwrap());
+        assert_eq!(written(&sides.dovy).unwrap(), schema);
     }
 }

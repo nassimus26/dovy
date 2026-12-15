@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// switch: two fibers pass a number back and forth SIZE times over
+// channels of one slot, each turn a switch from one fiber to the other.
+// The runtime suite of 27.9: context switch.
+
+const SIZE: Int = 1000
+
+fun main() {
+    let ping = Channel<Int>(capacity = 1)
+    let pong = Channel<Int>(capacity = 1)
+    async {
+        for v in ping {
+            pong.send(v + 1)
+        }
+        pong.close()
+    }
+    var x = 0
+    for _ in 0..<SIZE {
+        ping.send(x)
+        x = (pong.receive() ?? 0) % 1000003
+    }
+    ping.close()
+    print(x)
+}

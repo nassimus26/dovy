@@ -282,6 +282,21 @@ extend BodyCk {
             }
             return out
         }
+        // The types without parameters of their own that implement the
+        // trait of `any Trait`, in the order they are declared (13.5).
+        if name == "implementations" {
+            let tr = types.dynOf(t) ?? return out
+            var i = 0
+            while i < program.adts.count {
+                let def = program.adts[i]
+                let implemented = def.impls.any { m -> m.traitRef.id == tr.id }
+                if def.generics.count == 0 and implemented {
+                    out.add(Meta(META_TYPE, adtType(i), -1, 0, 0))
+                }
+                i += 1
+            }
+            return out
+        }
         if name == "typeArgs" {
             if types.adtOf(t) >= 0 {
                 for a in types.argsOf(t) {

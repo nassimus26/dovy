@@ -446,3 +446,112 @@ pub fun definition(meta: Meta, text: String, offset: Int, format: Format): Decla
     let g = meta.group(e.path) ?? return null
     return if g.defFile >= 0 then Declared(g.defFile, g.defStart, g.defEnd) else null
 }
+
+fun fileName(path: String): String {
+    let slash = path.lastIndexOf("/") ?? return path
+    return path.__slice(slash.byte + 1, path.byteCount)
+}
+
+// Where each file of a project sets `path`, in read order, with the value
+// as written: the lines hover shows under a setting.
+pub fun setIn(meta: Meta, files: List<(String, String)>, path: List<String>): String {
+    let n = normPath(path)
+    var lines: List<String> = []
+    let p = meta.prop(path)
+    for f in files {
+        let format = formatOf(f.0) ?? continue
+        for e in read(f.1, format).entries {
+            if normPath(e.path) == n and e.value.kind != VKind.Table {
+                let name = fileName(f.0)
+                let parts = name.split(".")
+                var shown = e.value.text
+                var count = 0
+                for c in shown.chars() {
+                    count += 1
+                }
+                if count > 60 {
+                    var cut = StringBuilder()
+                    var i = 0
+                    for c in shown.chars() {
+                        if i < 57 {
+                            cut.append("$c")
+                        }
+                        i += 1
+                    }
+                    shown = "${cut.build()}…"
+                }
+                if p != null and p.hidden {
+                    shown = "(hidden)"
+                }
+                if parts.count > 2 {
+                    lines.add("- profile `${parts[1]}` (`$name`): `$shown`")
+                } else {
+                    lines.add("- `$name`: `$shown`")
+                }
+            }
+        }
+    }
+    var out = if lines.isEmpty then "Not set in any configuration file." else "Set in:\n${lines.join("\n")}"
+    if p != null {
+        out = "$out\n\nThe environment variable `${p.env}` wins over every file."
+    }
+    return out
+}
+
+// Hover on a key, with the value each profile gives it.
+pub fun hoverIn(meta: Meta, files: List<(String, String)>, text: String, offset: Int, format: Format): Hover? {
+    let h = hover(meta, text, offset, format) ?? return null
+    let e = entryAt(text, offset, format) ?? return null
+    if meta.prop(e.path) == null {
+        return h
+    }
+    return Hover("${h.text}\n\n${setIn(meta, files, e.path)}", h.start, h.end)
+}
+
+// The setting or table the key at `offset` names: its path.
+pub fun pathAt(meta: Meta, text: String, offset: Int, format: Format): List<String>? {
+    let e = entryAt(text, offset, format) ?? return null
+    let p = meta.prop(e.path) ?? meta.renamed(e.path)
+    if p != null {
+        return p.path
+    }
+    let g = meta.group(e.path) ?? return null
+    return g.path
+}
+
+// The field a key names: where it is declared, and whether the key
+// follows its name.
+pub value KeyField(pub file: Int, pub start: Int, pub end: Int, pub follows: Bool)
+
+pub fun fieldOf(meta: Meta, path: List<String>): KeyField? {
+    let p = meta.prop(path)
+    if p != null {
+        return if p.defFile >= 0 then KeyField(p.defFile, p.defStart, p.defEnd, p.follows) else null
+    }
+    let g = meta.group(path) ?? return null
+    return if g.defFile >= 0 then KeyField(g.defFile, g.defStart, g.defEnd, g.follows) else null
+}
+
+// The key at `offset` when renaming it renames a field: its range, the
+// text written there and the field.
+pub value RenamableKey(pub start: Int, pub end: Int, pub written: String, pub field: KeyField)
+
+pub fun renamableAt(meta: Meta, text: String, offset: Int, format: Format): RenamableKey? {
+    let e = entryAt(text, offset, format) ?? return null
+    let field = fieldOf(meta, e.path) ?? return null
+    if not field.follows {
+        return null
+    }
+    return RenamableKey(e.keyStart, e.keyEnd, text.__slice(e.keyStart, e.keyEnd), field)
+}
+
+// The problems of a file that carry a fix and meet `start..end`.
+pub fun fixesIn(problems: List<Problem>, start: Int, end: Int): List<Problem> {
+    var out: List<Problem> = []
+    for p in problems {
+        if p.start <= end and start <= p.end and p.fix != null {
+            out.add(p)
+        }
+    }
+    return out
+}

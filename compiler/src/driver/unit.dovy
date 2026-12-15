@@ -188,10 +188,11 @@ internal fun embedLines(unit: BuildUnit): List<String> {
 }
 
 // The paths a source text embeds: the string literals given to `embed(`
-// and `embedBytes(`, as written between the quotes (`embed_paths`).
+// and `embedBytes(`, and the `schema` of a `@GraphQLClient` (24.5), as
+// written between the quotes (`embed_paths`).
 internal fun embedPaths(text: String): List<String> {
     var out: List<String> = []
-    for word in ["embed(\"", "embedBytes(\""] {
+    for word in ["embed(\"", "embedBytes(\"", "GraphQLClient(schema = \""] {
         var at = text.__find(word, 0)
         while at >= 0 {
             let after = at + word.byteCount

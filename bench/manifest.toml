@@ -73,6 +73,24 @@ geomean = 1.1
 single = 1.5
 phase = 2
 
+# The runtime: starting tasks, switching between fibers, JSON with the
+# standard library's derived encoder and decoder, TLS handshakes. Fiber
+# spawn and switch are measured against coroutines in C (ucontext), the
+# mechanism lightweight tasks are made of; 27.2's absolute targets (under
+# 200 ns a spawn, 50 ns a switch) are read from the same runs.
+[suites.runtime]
+geomean = 1.1
+single = 1.5
+phase = 2
+
+# Collections and streams (28.11): `List`, `Map`, `Set` and
+# `ConcurrentMap` operations against hand-written C tables, and a lazy
+# `Seq` pipeline against the loop it stands for.
+[suites.collections]
+geomean = 1.1
+single = 1.1
+phase = 2
+
 [[bench]]
 name = "nbody"
 suite = "general"
@@ -367,6 +385,7 @@ precision = { float = "f64", relative = 1e-9 }
 [[bench]]
 name = "int-sum"
 suite = "autovec"
+exception = "the decision of 2026-12-15 (spec/decisions.md): the sum keeps its overflow check"
 dir = "autovec/int_sum"
 size = 1000000
 quick_size = 1000
@@ -515,6 +534,115 @@ dir = "forms/matmul_fiber"
 size = 800
 quick_size = 20
 compare_size = 500
+metric = "wall-time"
+unit = "s"
+start = "cold"
+precision = { float = "none", relative = 0.0 }
+
+[[bench]]
+name = "spawn"
+suite = "runtime"
+dir = "runtime/spawn"
+size = 1000000
+quick_size = 1000
+compare = false
+metric = "wall-time"
+unit = "s"
+start = "cold"
+precision = { float = "none", relative = 0.0 }
+
+[[bench]]
+name = "switch"
+suite = "runtime"
+dir = "runtime/switch"
+size = 1000000
+quick_size = 1000
+compare = false
+metric = "wall-time"
+unit = "s"
+start = "cold"
+precision = { float = "none", relative = 0.0 }
+
+[[bench]]
+name = "json-std"
+suite = "runtime"
+dir = "runtime/json"
+size = 200000
+quick_size = 100
+compare = false
+metric = "wall-time"
+unit = "s"
+start = "cold"
+precision = { float = "none", relative = 0.0 }
+
+[[bench]]
+name = "tls-handshake"
+suite = "runtime"
+dir = "runtime/tls"
+size = 500
+quick_size = 3
+compare = false
+libs = ["-lssl", "-lcrypto"]
+metric = "wall-time"
+unit = "s"
+start = "cold"
+precision = { float = "none", relative = 0.0 }
+
+[[bench]]
+name = "list"
+suite = "collections"
+dir = "collections/list"
+size = 20000000
+quick_size = 1000
+compare = false
+metric = "wall-time"
+unit = "s"
+start = "cold"
+precision = { float = "none", relative = 0.0 }
+
+[[bench]]
+name = "map"
+suite = "collections"
+dir = "collections/map"
+size = 1000000
+quick_size = 1000
+compare = false
+metric = "wall-time"
+unit = "s"
+start = "cold"
+precision = { float = "none", relative = 0.0 }
+
+[[bench]]
+name = "set"
+suite = "collections"
+dir = "collections/set"
+size = 2000000
+quick_size = 1000
+compare = false
+metric = "wall-time"
+unit = "s"
+start = "cold"
+precision = { float = "none", relative = 0.0 }
+
+[[bench]]
+name = "seq"
+suite = "collections"
+dir = "collections/seq"
+size = 100000000
+quick_size = 1000
+compare = false
+metric = "wall-time"
+unit = "s"
+start = "cold"
+precision = { float = "none", relative = 0.0 }
+
+[[bench]]
+name = "concurrent-map"
+suite = "collections"
+dir = "collections/concurrent_map"
+size = 2000000
+quick_size = 1000
+compare = false
 metric = "wall-time"
 unit = "s"
 start = "cold"

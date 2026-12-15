@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A typed GraphQL client's operations are checked against the schema
+// while the program is compiled (24.5).
+
+import graphql
+
+value Writer(pub name: String)
+
+value Entry(pub title: String, pub author: Writer)
+
+@GraphQLClient(schema = "graphql_client.graphql")
+trait Shelf {
+    @Operation("query(\$id: Int!) { book(id: \$id) { title author { name } } }")
+    fun fine(id: Int): Result<Entry?>
+
+    @Operation("{ book(id: 1) { title author { nickname } } }")
+    fun unknownField(): Result<Entry?>
+
+    @Operation("query(\$id: Int!) { book(id: \$id) { title } }")
+    fun missingParameter(): Result<Entry?>
+
+    @Operation("{ book(id: 1) { title author { name } } }")
+    fun notNullable(): Result<Entry>
+
+    @Operation("{ book(id: 1) { title } }")
+    fun notSelected(): Result<Entry?>
+
+    @Operation("{ books { title author { name } } }")
+    fun notAList(): Result<Entry?>
+}
+
+fun main() {
+}

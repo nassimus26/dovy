@@ -101,6 +101,8 @@ internal class Packages {
     internal var foreignPkgs: List<Int> = []
     // The imports something uses, by their place in `imports`.
     internal var used: Set<Int> = []
+    // The files of test code, which import what is not exported too.
+    internal var relaxed: List<Bool> = []
     // The imports of each file, by index in `imports`, in order: built as
     // imports are added, so that a lookup reads only its file's.
     var byFile: Map<Int, List<Int>> = [:]
@@ -301,6 +303,19 @@ internal class Packages {
         return null
     }
 
+    // `name` of `pkg` as `file` may import it: exported, or, from test
+    // code, any declaration of its own project (19.2).
+    internal fun importItem(file: Int, pkg: Int, name: String): Item? {
+        let found = exported(pkg, name)
+        if found != null {
+            return found
+        }
+        if file >= 0 and file < relaxed.count and relaxed[file] and sameProject(file, pkg) {
+            return declared[pkg].items[name]
+        }
+        return null
+    }
+
     // Whether `pkg` belongs to the project of `file`.
     internal fun sameProject(file: Int, pkg: Int): Bool =
         pkg != prelude and (fileScope.count == 0 or scopeOf(pkg) == scopeOfFile(file))
@@ -326,20 +341,20 @@ internal class Packages {
                 continue
             }
             if i.bind == name {
-                let r = exported(i.pkg, i.name)
+                let r = importItem(file, i.pkg, i.name)
                 if r != null {
                     markUsed(k)
                     return r
                 }
             } else if name == "@${i.bind}" {
                 // `import web.{Get}` imports the annotation `@Get` too.
-                let r = exported(i.pkg, "@${i.name}")
+                let r = importItem(file, i.pkg, "@${i.name}")
                 if r != null {
                     markUsed(k - 1)
                     return r
                 }
             } else if suffix != "" and i.bind == base {
-                let r = exported(i.pkg, "${i.name}$suffix")
+                let r = importItem(file, i.pkg, "${i.name}$suffix")
                 if r != null {
                     markUsed(k)
                     return r
@@ -349,7 +364,7 @@ internal class Packages {
         for k in mine {
             let i = imports[k]
             if i.kind == IMPORT_STAR {
-                let r = exported(i.pkg, name)
+                let r = importItem(file, i.pkg, name)
                 if r != null {
                     markUsed(k)
                     return r
@@ -394,6 +409,17 @@ internal fun packagesOf(files: List<Tree>, layout: Layout): Packages {
     let p = Packages()
     p.fileScope = layout.fileScope
     p.scopes = layout.scopes
+    if layout.tests {
+        for t in layout.testFiles {
+            p.relaxed.add(t)
+        }
+        if layout.runner >= 0 {
+            while p.relaxed.count <= layout.runner {
+                p.relaxed.add(false)
+            }
+            p.relaxed[layout.runner] = true
+        }
+    }
     var file = 0
     while file < files.count {
         let name =
@@ -447,6 +473,70 @@ extend Collector {
             }
             file += 1
         }
+    }
+
+    // Once every declaration is known: each imported name exists and is
+    // `pub`, and no import clashes with a declaration or another import.
+    // Packages may import each other in a cycle: a project is checked as
+    // a whole, so a cycle costs nothing (chapter 12.2).
+    internal fun checkImports() {
+        var bound: Set<String> = Set()
+        var of = -1
+        for i in pkgs.imports {
+            if i.file != of {
+                of = i.file
+                bound = Set()
+            }
+            let own = pkgs.pkgOf(i.file)
+            if i.pkg == own {
+                program.problems.add(Problem(i.file, i.start, i.end, "this imports the file's own package", "the files of a package see each other's declarations without imports"))
+                continue
+            }
+            if i.kind == IMPORT_NAME and not exportedExtension(i.pkg, i.name) and pkgs.importItem(i.file, i.pkg, i.name) == null and pkgs.importItem(i.file, i.pkg, "@${i.name}") == null {
+                let shown = pkgs.shown(i.pkg)
+                let how = pkgs.declared[i.pkg].declared[i.name]
+                if how == null {
+                    var names: List<String> = []
+                    for n in pkgs.declared[i.pkg].items.keys {
+                        if pkgs.exported(i.pkg, n) != null {
+                            names.add(n)
+                        }
+                    }
+                    let close = closestName(i.name, names)
+                    program.problems.add(Problem(i.file, i.start, i.end, "$shown has no `${i.name}`", if close != null then "did you mean `$close`?" else ""))
+                } else if how.vis == Vis.Internal {
+                    program.problems.add(Problem(i.file, i.start, i.end, "`${i.name}` is `internal` to $shown", "mark it `pub` to use it from another package"))
+                } else {
+                    program.problems.add(Problem(i.file, i.start, i.end, "`${i.name}` is private to its file in $shown", "mark it `pub` to use it from another package"))
+                }
+                continue
+            }
+            if i.kind == IMPORT_STAR {
+                continue
+            }
+            if pkgs.declared[own].items.containsKey(i.bind) {
+                program.problems.add(Problem(i.file, i.start, i.end, "`${i.bind}` is imported, and declared in this package too", "rename one, or import it under another name: `import ... as Other${i.bind}`"))
+            } else if bound.contains(i.bind) {
+                program.problems.add(Problem(i.file, i.start, i.end, "`${i.bind}` is imported twice"))
+            } else {
+                bound.add(i.bind)
+            }
+        }
+    }
+
+    // Whether package `pkg` exports an extension named `name`.
+    fun exportedExtension(pkg: Int, name: String): Bool {
+        for e in extensionsAt {
+            if e.name != name or pkgs.pkgOf(e.file) != pkg {
+                continue
+            }
+            let decl = e.tree.parents[e.node]
+            let vis = if decl >= 0 then visOf(e.tree, decl) else Vis.Private
+            if vis == Vis.Pub or vis == Vis.PubRead {
+                return true
+            }
+        }
+        return false
     }
 
     fun pushImport(file: Int, kind: Int, pkg: Int, name: String, bind: String, public: Bool, tree: Tree, node: Int) {

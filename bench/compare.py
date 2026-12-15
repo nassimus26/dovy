@@ -281,6 +281,10 @@ def main():
         name = bench["name"]
         if only and name not in only:
             continue
+        # The runtime and collections suites are written in Dovy and C
+        # only, for the gates: they are not part of the comparison.
+        if not bench.get("compare", True):
+            continue
         size = bench["quick_size"] if args.quick else bench.get("compare_size", bench["size"])
         relative = bench["precision"]["relative"]
         src_dir = os.path.join(ROOT, bench["dir"])
@@ -316,7 +320,8 @@ def main():
                     cmd = [exe]
                 else:
                     if build:
-                        subprocess.run(fill(build), check=True, capture_output=True, cwd=out_dir)
+                        extra = bench.get("libs", []) if file.endswith(".c") else []
+                        subprocess.run(fill(build) + extra, check=True, capture_output=True, cwd=out_dir)
                     cmd = fill(run) + [str(size)]
                 # One warm-up run, which also gives the output to check.
                 _, out = run_once(cmd, out_dir)
