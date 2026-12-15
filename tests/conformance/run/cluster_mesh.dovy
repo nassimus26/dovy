@@ -44,6 +44,7 @@ fun main() {
     classifier(mesh)
     optimizers(mesh)
     checkpoints(a, mesh, nodes)
+    replicated(mesh)
     mesh.close()
     sim.close()
 }
@@ -475,4 +476,61 @@ fun checkpoints(a: Cluster, mesh: Mesh, nodes: List<Node>) {
     pipe.free()
     resumed.free()
     smaller.close()
+}
+
+// Two replicas of a three-layer pipeline over the six devices, each
+// training on half the rows: the same steps as one machine on the whole
+// batch.
+fun replicated(mesh: Mesh) {
+    let x = tensor(small(40), [10, 4])
+    let t = tensor(small(20), [10, 2])
+    let start = [tensor(small(24), [4, 6]), tensor(small(30), [6, 5]), tensor(small(10), [5, 2])]
+    let rate = f32(1) / f32(256)
+    let pipe = mesh.pipeline(start, replicas = 2).ok() ?? fail("pipeline")
+    var ws = start
+    var losses: List<Bool> = []
+    for _ in 0..<2 {
+        let loss = pipe.train(x, t, micro = 2, rate = rate).ok() ?? fail("train")
+        let err = x.matmul(ws[0]).relu().matmul(ws[1]).relu().matmul(ws[2]) - t
+        var squared = f64(0)
+        for v in err.toList() {
+            squared += f64(v) * f64(v)
+        }
+        let want = f32(squared / f64(20))
+        losses.add(farthest([loss], [want]) < f32(1e-4))
+        let gs = gradsOf(x, t, ws)
+        var next: List<Tensor<f32>> = []
+        for k in 0..<3 {
+            next.add(ws[k] - gs[k] * rate)
+        }
+        ws = next
+    }
+    print(losses)
+    let got = pipe.weights().ok() ?? fail("weights")
+    var close: List<Bool> = []
+    for k in 0..<3 {
+        close.add(farthest(got[k].toList(), ws[k].toList()) < f32(1e-5))
+    }
+    print(close)
+    pipe.free()
+    // With biases and Adam, against one pipeline on the whole batch.
+    let layers = [Layer(start[0], tensor(small(6), [6]), Activation.Tanh), Layer(start[1]), Layer(start[2], tensor(small(2), [2]), Activation.Identity)]
+    let two = mesh.layered(layers, replicas = 2).ok() ?? fail("pipeline")
+    let one = mesh.layered(layers).ok() ?? fail("pipeline")
+    for _ in 0..<2 {
+        _ = two.train(x, t, micro = 2, rate = rate, optimizer = Optimizer.adam()).ok() ?? fail("train")
+        _ = one.train(x, t, micro = 2, rate = rate, optimizer = Optimizer.adam()).ok() ?? fail("train")
+    }
+    let wa = two.weights().ok() ?? fail("weights")
+    let wb = one.weights().ok() ?? fail("weights")
+    let ba = two.biases().ok() ?? fail("biases")
+    let bb = one.biases().ok() ?? fail("biases")
+    var near: List<Bool> = []
+    for k in 0..<3 {
+        near.add(farthest(wa[k].toList(), wb[k].toList()) < f32(1e-4))
+    }
+    near.add(farthest((ba[2] ?? fail("b")).toList(), (bb[2] ?? fail("b")).toList()) < f32(1e-4))
+    print(near)
+    two.free()
+    one.free()
 }

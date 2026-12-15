@@ -213,19 +213,23 @@ pub class Mesh(internal on: Cluster, pub devices: List<Device>, internal id: Str
     /// device `i`. `forward` cuts a batch into micro-batches that flow
     /// from device to device, so every stage works at once on a different
     /// micro-batch.
-    pub fun pipeline(weights: List<Tensor<f32>>): Result<Pipeline, MeshError> {
+    pub fun pipeline(weights: List<Tensor<f32>>, replicas: Int = 1): Result<Pipeline, MeshError> {
         var layers: List<Layer> = []
         for i in 0..<weights.count {
             layers.add(Layer(weights[i], null, if i == weights.count - 1 { Activation.Identity } else { Activation.Relu }))
         }
-        return layered(layers)
+        return layered(layers, replicas)
     }
 
     /// A pipeline of any `layers`, each with its own bias and activation,
-    /// layer `i` on device `i`.
-    pub fun layered(layers: List<Layer>): Result<Pipeline, MeshError> {
-        if layers.isEmpty or layers.count > count {
-            return Err(MeshError(MeshErrorKind.Shape, "${layers.count} layers for $count devices"))
+    /// layer `i` on device `i`. With `replicas` above 1, the pipeline is
+    /// copied that many times, replica `j`'s layer `i` on device
+    /// `j * layers.count + i`: training gives each replica its share of
+    /// the batch's rows, and the copies of a layer add up their gradients
+    /// node to node before each moves, so they stay the same.
+    pub fun layered(layers: List<Layer>, replicas: Int = 1): Result<Pipeline, MeshError> {
+        if layers.isEmpty or replicas < 1 or layers.count * replicas > count {
+            return Err(MeshError(MeshErrorKind.Shape, "${layers.count} layers times $replicas replicas for $count devices"))
         }
         for i in 0..<layers.count {
             let w = layers[i].weight
@@ -241,37 +245,41 @@ pub class Mesh(internal on: Cluster, pub devices: List<Device>, internal id: Str
         var args: List<List<Bytes>> = []
         var acts: List<Int> = []
         var biased: List<Bool> = []
-        for i in 0..<layers.count {
-            args.add([encodeArg("put"), encodeArg(slot(key, i)), encodeArg(pieceOf(layers[i].weight))])
+        let stages = layers.count
+        for i in 0..<stages {
             acts.add(activationCode(layers[i].activation))
             biased.add(layers[i].bias != null)
         }
+        for d in 0..<stages * replicas {
+            args.add([encodeArg("put"), encodeArg(slot(key, d)), encodeArg(pieceOf(layers[d % stages].weight))])
+        }
         meshAll(self, args)?
-        for i in 0..<layers.count {
-            let b = layers[i].bias
+        for d in 0..<stages * replicas {
+            let b = layers[d % stages].bias
             if b != null {
-                match sendTask(on, devices[i].node, "__mesh", [encodeArg("put"), encodeArg("$key/bias$i"), encodeArg(pieceOf(b))]) {
+                match sendTask(on, devices[d].node, "__mesh", [encodeArg("put"), encodeArg("$key/bias$d"), encodeArg(pieceOf(b))]) {
                     Ok(_) -> {}
-                    Err(e) -> return Err(MeshError(MeshErrorKind.Lost, "layer $i: ${e.detail}"))
+                    Err(e) -> return Err(MeshError(MeshErrorKind.Lost, "layer ${d % stages}: ${e.detail}"))
                 }
             }
         }
-        return Ok(Pipeline(self, key, layers.count, layers[0].weight.shape[0], acts, biased))
+        return Ok(Pipeline(self, key, stages, layers[0].weight.shape[0], acts, biased, replicas))
     }
 
     /// A pipeline that goes on from `checkpoint`: its layers, biases and
     /// optimizer state laid on this mesh's devices, which may be on other
     /// nodes, or fewer, than the pipeline it was taken from. Training it
     /// gives what training the original would have.
-    pub fun resume(checkpoint: Checkpoint): Result<Pipeline, MeshError> {
-        let pipe = layered(checkpoint.layers)?
-        for i in 0..<pipe.stages {
-            let keys = optimizerKeys(slot(pipe.key, i), pipe.biasKey(i))
+    pub fun resume(checkpoint: Checkpoint, replicas: Int = 1): Result<Pipeline, MeshError> {
+        let pipe = layered(checkpoint.layers, replicas)?
+        for d in 0..<pipe.stages * replicas {
+            let i = d % pipe.stages
+            let keys = optimizerKeys(slot(pipe.key, d), pipe.biasKey(d))
             let held = checkpoint.state[i]
             for k in 0..<keys.count {
                 let t = held[k]
                 if t != null {
-                    match sendTask(on, devices[i].node, "__mesh", [encodeArg("put"), encodeArg(keys[k]), encodeArg(pieceOf(t))]) {
+                    match sendTask(on, devices[d].node, "__mesh", [encodeArg("put"), encodeArg(keys[k]), encodeArg(pieceOf(t))]) {
                         Ok(_) -> {}
                         Err(e) -> return Err(MeshError(MeshErrorKind.Lost, "layer $i: ${e.detail}"))
                     }
@@ -555,7 +563,7 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
 
 /// Layers kept on the devices of a mesh, one per device, run as a
 /// pipeline (`mesh.pipeline(weights)`).
-pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, internal inputs: Int, internal acts: List<Int>, internal biased: List<Bool>) {
+pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, internal inputs: Int, internal acts: List<Int>, internal biased: List<Bool>, pub replicas: Int = 1) {
     var runs = 0
     internal var steps = 0
     var held: List<Int> = []
@@ -630,21 +638,33 @@ pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, i
         if entropy and acts[stages - 1] != 2 {
             return Err(MeshError(MeshErrorKind.Shape, "cross-entropy takes the last layer's output as logits: its activation must be Identity"))
         }
+        if x.shape[0] < replicas {
+            return Err(MeshError(MeshErrorKind.Shape, "a batch of ${x.shape[0]} rows for $replicas replicas"))
+        }
         runs += 1
         steps += 1
         let run = "$key/run$runs"
-        let sizes = spans(x.shape[0], micro).filter { it > 0 }
-        let n = sizes.count
-        let lastNode = mesh.devices[stages - 1].node
+        // Each replica's share of the rows, cut into its micro-batches.
+        let shares = spans(x.shape[0], replicas)
+        var counts: List<Int> = []
         var from = 0
-        for m in 0..<n {
-            meshAll(mesh, [[encodeArg("put"), encodeArg("$run/in0/$m"), encodeArg(pieceOf(x.slice(0, from, from + sizes[m])))]])?
-            let t = encodeArg(pieceOf(target.slice(0, from, from + sizes[m])))
-            match sendTask(mesh.on, lastNode, "__mesh", [encodeArg("put"), encodeArg("$run/target/$m"), t]) {
-                Ok(_) -> {}
-                Err(e) -> return Err(MeshError(MeshErrorKind.Lost, "the last stage on $lastNode: ${e.detail}"))
+        for j in 0..<replicas {
+            let sizes = spans(shares[j], micro).filter { it > 0 }
+            counts.add(sizes.count)
+            let first = mesh.devices[j * stages].node
+            let lastNode = mesh.devices[j * stages + stages - 1].node
+            for m in 0..<sizes.count {
+                match sendTask(mesh.on, first, "__mesh", [encodeArg("put"), encodeArg("$run/r$j/in0/$m"), encodeArg(pieceOf(x.slice(0, from, from + sizes[m])))]) {
+                    Ok(_) -> {}
+                    Err(e) -> return Err(MeshError(MeshErrorKind.Lost, "the first stage on $first: ${e.detail}"))
+                }
+                let t = encodeArg(pieceOf(target.slice(0, from, from + sizes[m])))
+                match sendTask(mesh.on, lastNode, "__mesh", [encodeArg("put"), encodeArg("$run/r$j/target/$m"), t]) {
+                    Ok(_) -> {}
+                    Err(e) -> return Err(MeshError(MeshErrorKind.Lost, "the last stage on $lastNode: ${e.detail}"))
+                }
+                from += sizes[m]
             }
-            from += sizes[m]
         }
         // The mean squared error is over every element of the batch, the
         // cross-entropy over its rows.
@@ -652,28 +672,40 @@ pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, i
         let scale = if entropy { f32(1) / f32(per) } else { f32(2) / f32(per) }
         let at = slotsAt(mesh, key)
         var args: List<List<Bytes>> = []
-        for i in 0..<stages {
+        for d in 0..<stages * replicas {
+            let i = d % stages
+            let j = d / stages
             let last = i == stages - 1
-            let next = if last { at[i] } else { at[i + 1] }
-            let prev = if i == 0 { at[0] } else { at[i - 1] }
-            args.add([encodeArg("train"), encodeArg(slot(key, i)), encodeArg(run), encodeArg(i), encodeArg(n), encodeArg(last), encodeArg(next.node), encodeArg(prev.node), encodeArg(scale), encodeArg(rate), encodeArg(acts[i]), encodeArg(biasKey(i)), encodeArg(entropy), encodeArg(stages - i), encodeArg(optimizer.kind), encodeArg(optimizer.momentum), encodeArg(optimizer.beta1), encodeArg(optimizer.beta2), encodeArg(optimizer.epsilon), encodeArg(steps)])
+            let next = if last { at[d] } else { at[d + 1] }
+            let prev = if i == 0 { at[d] } else { at[d - 1] }
+            var peers: List<Node> = []
+            for k in 0..<replicas {
+                peers.add(at[k * stages + i].node)
+            }
+            args.add([encodeArg("train"), encodeArg(slot(key, d)), encodeArg("$run/r$j"), encodeArg(i), encodeArg(counts[j]), encodeArg(last), encodeArg(next.node), encodeArg(prev.node), encodeArg(scale), encodeArg(rate), encodeArg(acts[i]), encodeArg(biasKey(d)), encodeArg(entropy), encodeArg(stages - i), encodeArg(optimizer.kind), encodeArg(optimizer.momentum), encodeArg(optimizer.beta1), encodeArg(optimizer.beta2), encodeArg(optimizer.epsilon), encodeArg(steps), encodeArg("$run/sum$i"), encodeArg(j), encodeArg(peers)])
         }
         let done = meshAll(mesh, args)
         _ = meshAll(mesh, eachSlot(mesh, run) { s -> [encodeArg("drop"), encodeArg("$run/")] })
         let replies = done?
         var peaks: List<Int> = []
         var total = f64(0)
-        for i in 0..<stages {
-            let got = decodeMesh<List<f64>>(replies[i])?
-            peaks.add(Int(got[1]))
-            total = got[0]
+        for d in 0..<stages * replicas {
+            let got = decodeMesh<List<f64>>(replies[d])?
+            if d < stages {
+                peaks.add(Int(got[1]))
+            }
+            if d % stages == stages - 1 {
+                total += got[0]
+            }
         }
         held = peaks
         return Ok(f32(total / f64(per)))
     }
 
     // Where layer `i`'s bias is kept, or "" when it has none.
-    internal fun biasKey(i: Int): String = if biased[i] { "$key/bias$i" } else { "" }
+    // Where the bias of the layer on device `d` is kept, or "" when it has
+    // none.
+    internal fun biasKey(d: Int): String = if biased[d % stages] { "$key/bias$d" } else { "" }
 
     /// The biases of the layers, fetched here in order: null for a layer
     /// without one.
@@ -1074,6 +1106,22 @@ fun meshAll(mesh: Mesh, args: List<List<Bytes>>): Result<List<Bytes>, MeshError>
 // over the micro-batches in order. Gives the sum of squared errors (or the
 // cross-entropy) on the last stage, and the most micro-batches held.
 fun trainStage(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
+    let done = trainReplica(me, args)
+    if done.isErr() {
+        // The copies of this layer in other replicas stop waiting for its
+        // gradient.
+        let sum = decodeArg<String>(args[20])?
+        let peers = decodeArg<List<Node>>(args[22])?
+        if peers.count > 1 {
+            for peer in peers {
+                _ = handOn(me, peer, "$sum/failed", Bytes.empty())
+            }
+        }
+    }
+    return done
+}
+
+fun trainReplica(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
     let wKey = decodeArg<String>(args[1])?
     let w = unpiece(local(me, wKey)?)
     let run = decodeArg<String>(args[2])?
@@ -1090,6 +1138,9 @@ fun trainStage(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
     let room = decodeArg<Int>(args[13])?
     let opt = Optimizer(decodeArg<Int>(args[14])?, decodeArg<f32>(args[15])?, decodeArg<f32>(args[16])?, decodeArg<f32>(args[17])?, decodeArg<f32>(args[18])?)
     let steps = decodeArg<Int>(args[19])?
+    let sum = decodeArg<String>(args[20])?
+    let replica = decodeArg<Int>(args[21])?
+    let peers = decodeArg<List<Node>>(args[22])?
     let bias = biasOf(me, biasKey)?
     let here = me.node.id
     // The micro-batches gone forward and not yet back, oldest first.
@@ -1184,11 +1235,54 @@ fun trainStage(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
             }
         }
     }
+    // The copies of this layer add up their gradients, in replica order,
+    // so every copy moves the same way.
+    var db = biasGrad
+    if peers.count > 1 {
+        var mine: List<Piece> = [pieceOf(grad)]
+        let own = biasGrad
+        if own != null {
+            mine.add(pieceOf(own))
+        }
+        let sent = encodeArg(mine)
+        for k in 0..<peers.count {
+            if k != replica {
+                let put = handOn(me, peers[k], "$sum/$replica>$k", sent)
+                if put.isErr() {
+                    return Err("lost: the copy of this layer on ${peers[k]}")
+                }
+            }
+        }
+        var total = grad.zerosLike()
+        var biasTotal: Tensor<f32>? = null
+        for k in 0..<peers.count {
+            var theirs = mine
+            if k != replica {
+                let got = meshStore.whenPut("$here|$sum/$k>$replica", "$here|$sum/failed")
+                if got == null {
+                    return Err("a copy of this layer failed")
+                }
+                let b = got
+                theirs = decodeArg<List<Piece>>(b)?
+                meshStore.drop("$here|$sum/$k>$replica")
+            }
+            total = total + unpiece(theirs[0])
+            if theirs.count > 1 {
+                let part = unpiece(theirs[1])
+                biasTotal = match biasTotal {
+                    null -> part
+                    else -> (biasTotal ?? part) + part
+                }
+            }
+        }
+        grad = total
+        db = biasTotal
+    }
     keep(me, wKey, pieceOf(stepped(me, wKey, w, grad, opt, rate, steps)?))
     let b = bias
-    let db = biasGrad
-    if b != null and db != null {
-        keep(me, biasKey, pieceOf(stepped(me, biasKey, b, db, opt, rate, steps)?))
+    let dbv = db
+    if b != null and dbv != null {
+        keep(me, biasKey, pieceOf(stepped(me, biasKey, b, dbv, opt, rate, steps)?))
     }
     return Ok(encodeArg([squared, f64(peak)]))
 }
