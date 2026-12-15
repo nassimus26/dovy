@@ -5625,6 +5625,12 @@ pub annotation NoAlloc on Function
 /// the lowered program (chapter 11.6).
 pub annotation NoFail on Function
 
+/// The function is compiled as written: the compiler does not run it as an
+/// algorithm it recognises, such as the two-row edit distance of two
+/// strings' bytes, which it otherwise computes a faster way with the same
+/// result (chapter 27.5). For measuring the loop itself.
+pub annotation AsWritten on Function
+
 // `dyn` (chapter 2.15): a value of any type, with its fields and elements
 // reached by name at run time. Every type implements `Anything`, so any
 // value can be held; `is` and `as` test the value held.
@@ -6203,7 +6209,7 @@ pub fun String.editDistance(other: String): Int {
         return long.charCount()
     }
     if __isAscii(short) and __isAscii(long) {
-        return if short.byteCount <= 64 { __editDistanceBits(short, long) } else { __editDistanceBlocks(short, long) }
+        return if short.byteCount <= 64 { __editDistanceBits(short, long, 128) } else { __editDistanceBlocks(short, long, 128) }
     }
     let a = short.chars().toList()
     let b = long.chars().toList()
@@ -6232,6 +6238,20 @@ pub fun String.editDistance(other: String): Int {
     return prev[m]
 }
 
+// The Levenshtein distance of the bytes of `a` and `b`, by the
+// bit-parallel algorithm below: what a function the compiler recognises
+// as the two-row Wagner-Fischer loop over bytes runs instead, with the
+// same result (chapter 27.5).
+fun __byteEditDistance(a: String, b: String): Int {
+    let short = if a.byteCount <= b.byteCount { a } else { b }
+    let long = if a.byteCount <= b.byteCount { b } else { a }
+    if short.byteCount == 0 {
+        return long.byteCount
+    }
+    let alphabet = if __isAscii(short) and __isAscii(long) { 128 } else { 256 }
+    return if short.byteCount <= 64 { __editDistanceBits(short, long, alphabet) } else { __editDistanceBlocks(short, long, alphabet) }
+}
+
 fun __isAscii(s: String): Bool {
     for i in 0..<s.byteCount {
         if s.__byte(i) >= 0x80 {
@@ -6242,13 +6262,14 @@ fun __isAscii(s: String): Bool {
 }
 
 // Myers (1999) as Hyyrö (2001) gives it for the edit distance of the whole
-// strings: `pattern` (1 to 64 ASCII bytes) is a column of bits; each byte
-// of `text` updates the vertical deltas of the column in a few word
-// operations, and `score` follows the bottom cell.
-fun __editDistanceBits(pattern: String, text: String): Int {
+// strings: `pattern` (1 to 64 bytes) is a column of bits; each byte of
+// `text` updates the vertical deltas of the column in a few word
+// operations, and `score` follows the bottom cell. Every byte of both is
+// below `alphabet` (128 for ASCII, 256 for any).
+fun __editDistanceBits(pattern: String, text: String, alphabet: Int): Int {
     let m = pattern.byteCount
     var peq = List<u64>()
-    for _ in 0..<128 {
+    for _ in 0..<alphabet {
         peq.add(0)
     }
     let one: u64 = 1
@@ -6286,14 +6307,14 @@ fun __editDistanceBits(pattern: String, text: String): Int {
 // are updated from the first to the last, each passing the change of its
 // bottom cell's horizontal delta to the next, and `score` follows the
 // pattern's last cell.
-fun __editDistanceBlocks(pattern: String, text: String): Int {
+fun __editDistanceBlocks(pattern: String, text: String, alphabet: Int): Int {
     let m = pattern.byteCount
     let blocks = (m + 63) / 64
     let zero: u64 = 0
     let one: u64 = 1
     let high = one << 63
     var peq = List<u64>()
-    for _ in 0..<(128 * blocks) {
+    for _ in 0..<(alphabet * blocks) {
         peq.add(zero)
     }
     for i in 0..<m {

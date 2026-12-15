@@ -1340,8 +1340,9 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
         None => std::env::current_dir().map_err(|e| e.to_string())?,
     };
     dovy_hir::foreign::set_vector_bytes(vector_bytes(targets::current(), args.cpu.as_deref()));
-    let mut unit =
-        timings::time("load", || project::load(args.path.as_deref(), targets::current(), &single_out, &deps_options()))?;
+    let mut unit = timings::time("load", || {
+        project::load(args.path.as_deref(), targets::current(), &single_out, &deps_options())
+    })?;
     // A package without `src/main.dovy` is checked: it has nothing to
     // link (chapter 12.5).
     if unit.package_only {

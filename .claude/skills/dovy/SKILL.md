@@ -172,7 +172,7 @@ Err(BadPort(text=http))
 
 - `"$name"` and `"${expr}"` interpolate; `"""..."""` is multi-line with its indentation removed; `r"..."` is raw.
 - Strings are UTF-8 and have no integer index. Use `byteCount`, `charCount()`, `chars()`, `split`, `trim`, `upper`, `lower`, `contains`, `startsWith`, `replace`, `toInt()` (which gives `Int?`).
-- `s.byteAt(i)` reads one UTF-8 byte as a `u8` without copying (`s.bytes()` copies the whole string). `a.editDistance(b)` is the Levenshtein distance, bit-parallel on short ASCII strings.
+- `s.byteAt(i)` reads one UTF-8 byte as a `u8` without copying (`s.bytes()` copies the whole string). `a.editDistance(b)` is the Levenshtein distance, bit-parallel on short ASCII strings. A hand-written two-row Wagner-Fischer function over bytes is recognised and run bit-parallel; `@AsWritten` keeps it as written.
 
 ## Control flow and lambdas
 
