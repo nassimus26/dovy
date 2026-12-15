@@ -682,7 +682,9 @@ impl Hir {
                 if Some(id) == self.task {
                     return false;
                 }
-                if Some(id) == self.provider {
+                // A C function pointer is the address of code: copying
+                // it between fibers shares nothing (chapter 15.2).
+                if Some(id) == self.provider || Some(id) == self.cfn {
                     return true;
                 }
                 match def.kind {

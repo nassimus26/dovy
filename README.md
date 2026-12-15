@@ -301,7 +301,7 @@ Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hour
 | 1. Core language | Done | ✅ 100% | The whole language compiles and runs natively, with a debugger |
 | 2. Services | 3 to 5 days | 🔄 95% | A real web service in one binary at its performance targets, with release builds, SIMD and conveniences |
 | 3. Tools and plugins | 1 to 2 days | ✅ 100% | The language server and the IDE plugins for Android Studio, IntelliJ IDEA and VS Code |
-| 4. A Dovy compiler written in Dovy | 3 to 5 weeks | 🔄 97% | The compiler rewritten in Dovy in place of today's Rust one: it compiles itself, passes the whole conformance suite and builds programs faster than the Rust-written compiler |
+| 4. A Dovy compiler written in Dovy | 3 to 5 weeks | 🔄 98% | The compiler rewritten in Dovy in place of today's Rust one: it compiles itself, passes the whole conformance suite and builds programs faster than the Rust-written compiler |
 | 5. Proofs of concept | the sum of its steps | 🔄 36% | Five products written in Dovy that prove it on real workloads, each a step of this phase |
 | 5.1 Database: Dovy-DB | 2 to 3 weeks | 🔄 98% | A multi-model transactional database written in Dovy, with row and column tables, isolation levels, row and table locks and deadlock detection, on one node and on a cluster |
 | 5.2 Distributed cache: Dovy-Cache | 2 to 3 weeks, after Phase 4 | ⬜ 0% | A distributed cache compatible with Redis clients, written in Dovy on the database's cluster runtime, rebalancing when a node joins or is lost, benchmarked against Redis |

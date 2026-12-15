@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// C function pointers kept in fields (chapter 15.2): called as
+// `field(args)` inside `unsafe`, and, being addresses of code, safe to
+// share, so a value holding them can be used from `async` blocks.
+
+@Foreign("labs")
+unsafe fun labs(x: i64): i64
+
+@Foreign("llabs")
+unsafe fun llabs(x: i64): i64
+
+value Table(pub first: @Convention(C) (i64) -> i64, pub second: @Convention(C) (i64) -> i64)
+
+class Holder(f: @Convention(C) (i64) -> i64) {
+    pub fun call(x: Int): Int = unsafe { f(x) }
+}
+
+fun main() {
+    let t = Table(labs, llabs)
+    print(unsafe { t.first(-5) + t.second(-6) })
+    let tasks = [async { unsafe { t.first(-7) } }, async { unsafe { t.second(-8) } }]
+    for task in tasks {
+        print(await task)
+    }
+    print(Holder(labs).call(-3))
+}
