@@ -11,10 +11,9 @@
 // result, which this file reads back.
 //
 // Not yet: the check of the program alone, without its test code (a
-// program is assumed to check, as in `dovyc build`); and results
-// reported while the tests still run
-// (`--format teamcity` prints them when the run ends: `os.run` gives a
-// program's output once it has finished).
+// program is assumed to check, as in `dovyc build`). Results are read
+// while the tests run: the runner writes a file (`os.Redirect.File`)
+// that `Tail` follows, so `--format teamcity` fills an IDE's tree live.
 
 import driver.{loadUnit, shownOf, workspaceMembers, BuildUnit, SourceFile}
 import fs
@@ -310,19 +309,43 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     if coverage {
         env["DOVY_COVERAGE_OUT"] = keysFile
     }
-    let ran = match os.run(exe, [], dir = root, env = env) {
+    // The runner writes its results to a file, read as the tests end so
+    // a test tree fills in live; what the tests write to standard error
+    // goes straight through.
+    let written = fs.join(outDir, "runner.out")
+    let _ = fs.remove(written)
+    let watch = Watch()
+    let runnerEnv = env
+    let running = async {
+        let r = os.run(exe, [], dir = root, env = runnerEnv, out = os.Redirect.File(written), err = os.Redirect.Inherit)
+        watch.finish()
+        r
+    }
+    let tail = Tail(written)
+    var collected = StringBuilder()
+    var reading = true
+    while reading {
+        // The last pass reads what was written until the runner ended.
+        reading = not watch.finished()
+        for line in tail.lines(not reading) {
+            collected.append(line)
+            if tree != null {
+                tree.line(if line.endsWith("\n") then line.__slice(0, line.byteCount - 1) else line)
+            }
+        }
+        if reading {
+            sleep(10ms)
+        }
+    }
+    let ran = match await running {
         Ok(o)  -> o
         Err(e) -> return Err("cannot run $exe: ${e.message}")
     }
+    let _ = fs.remove(written)
     let elapsed = f64(__monotonicNanos() - started) / 1000000000.0
-    // What the tests wrote to standard error, which `dovy test` lets through.
-    if ran.stderr != "" {
-        printError(if ran.stderr.endsWith("\n") then ran.stderr.__slice(0, ran.stderr.byteCount - 1) else ran.stderr)
-    }
-    let stdout = ran.stdout
+    let stdout = collected.build()
     let results = readResults(stdout)
     if tree != null {
-        tree.replay(stdout)
         tree.finish(toRun, results)
     }
 
@@ -697,6 +720,67 @@ fun junit(unit: BuildUnit, tests: List<TestDecl>, results: List<Outcome>, ignore
     return x.build()
 }
 
+// Whether the test runner has ended, told by the fiber that waits for it.
+shared class Watch {
+    var done = false
+
+    pub fun finish() {
+        done = true
+    }
+
+    pub fun finished(): Bool = done
+}
+
+// Reads a file another program is writing, a few whole lines at a time.
+class Tail(path: String) {
+    var offset = 0
+    var rest = Bytes.empty()
+
+    // The lines written since the last call, each with its line end; with
+    // `last`, also the text after the last line end.
+    internal fun lines(last: Bool): List<String> {
+        var out: List<String> = []
+        let file = fs.File.open(path).ok() ?? return out
+        var more = true
+        while more {
+            let chunk = file.readBytesAt(offset, 65536).ok() ?? Bytes.empty()
+            offset += chunk.count
+            rest = rest + chunk
+            more = chunk.count == 65536
+        }
+        let _ = file.finish()
+        var from = 0
+        while true {
+            let at = rest.indexOf(u8(10), from) ?? break
+            out.add(textOfBytes(rest.slice(from, at + 1)))
+            from = at + 1
+        }
+        rest = rest.drop(from)
+        if last and rest.count > 0 {
+            out.add(textOfBytes(rest))
+            rest = Bytes.empty()
+        }
+        return out
+    }
+}
+
+// The text of `bytes`, each byte that is not UTF-8 replaced by U+FFFD.
+fun textOfBytes(bytes: Bytes): String {
+    let text = bytes.decodeUtf8()
+    if text != null {
+        return text
+    }
+    var out = StringBuilder()
+    for b in bytes {
+        if b < u8(128) {
+            out.append(Bytes.of([b]).decodeUtf8() ?? "")
+        } else {
+            out.append("\u{FFFD}")
+        }
+    }
+    return out.build()
+}
+
 // Escapes a value of a TeamCity service message.
 fun tc(s: String): String = s.replace("|", "||").replace("'", "|'").replace("\n", "|n").replace("\r", "|r").replace("[", "|[").replace("]", "|]").replace("\u{85}", "|x").replace("\u{2028}", "|l").replace("\u{2029}", "|p").replace(MARK, "")
 
@@ -742,22 +826,23 @@ class TeamCity(unit: BuildUnit, tests: List<TestDecl>) {
         print("##teamcity[testFinished nodeId='t${r.k}' duration='${r.ms}']")
     }
 
-    // What the runner printed, in order: each result as its test's node,
-    // and the tests' own lines as they are.
-    internal fun replay(stdout: String) {
-        var pending = ""
-        for bare in stdout.lines() {
-            if bare.startsWith(MARK) or pending != "" {
-                pending = pending + bare + "\n"
-                if bare.startsWith(MARK + "pass ") or bare == MARK + "end" {
-                    for r in readResults(pending) {
-                        result(r)
-                    }
-                    pending = ""
+    // The lines of a result that has not ended yet.
+    var pending = ""
+
+    // A line the runner printed: a result shows as its test's node once
+    // its last line is there, and the tests' own lines as they are.
+    internal fun line(text: String) {
+        let bare = if text.endsWith("\r") then text.__slice(0, text.byteCount - 1) else text
+        if bare.startsWith(MARK) or pending != "" {
+            pending = pending + bare + "\n"
+            if bare.startsWith(MARK + "pass ") or bare == MARK + "end" {
+                for r in readResults(pending) {
+                    result(r)
                 }
-            } else {
-                print(bare)
+                pending = ""
             }
+        } else {
+            print(bare)
         }
     }
 

@@ -45,13 +45,22 @@ const GRACE_NS: u64 = 2_000_000_000;
 struct Request<'a> {
     deadline_ms: i64,
     clear_env: bool,
-    /// The program writes to this process's standard output and error
-    /// instead of pipes.
-    inherit: bool,
+    /// Where the program's standard output and error go.
+    out: To<'a>,
+    err: To<'a>,
     dir: &'a [u8],
     program: &'a [u8],
     args: List<'a>,
     env: List<'a>,
+}
+
+/// Where one of the program's output streams goes: collected through a
+/// pipe, this process's own stream, or a file made or emptied for it.
+#[derive(Clone, Copy, PartialEq)]
+enum To<'a> {
+    Collect,
+    Inherit,
+    File(&'a [u8]),
 }
 
 /// A counted list of fields, read again each time it is walked.
@@ -133,12 +142,36 @@ fn parse(bytes: &[u8]) -> Option<Request<'_>> {
     let mut f = Fields { bytes, at: 0 };
     let deadline_ms = f.number()?;
     let clear_env = f.number()? == 1;
-    let inherit = f.number()? == 1;
+    // 0: both collected; 1: both inherited; otherwise 10 + out + 3 * err
+    // with 0 collected, 1 inherited and 2 a file, whose paths end the
+    // request.
+    let streams = f.number()?;
     let dir = f.next()?;
     let program = f.next()?;
     let args = f.list()?;
     let env = f.list()?;
-    let r = Request { deadline_ms, clear_env, inherit, dir, program, args, env };
+    let (mut out, mut err) = match streams {
+        0 => (To::Collect, To::Collect),
+        1 => (To::Inherit, To::Inherit),
+        10..=18 => {
+            let mode = |m: i64| if m == 0 { To::Collect } else { To::Inherit };
+            (mode((streams - 10) % 3), mode((streams - 10) / 3))
+        }
+        _ => return None,
+    };
+    if streams >= 10 {
+        let (o, e) = (f.next()?, f.next()?);
+        if (streams - 10) % 3 == 2 {
+            out = To::File(o);
+        }
+        if (streams - 10) / 3 == 2 {
+            err = To::File(e);
+        }
+        if [out, err].iter().any(|t| matches!(t, To::File(p) if p.is_empty() || p.contains(&0))) {
+            return None;
+        }
+    }
+    let r = Request { deadline_ms, clear_env, out, err, dir, program, args, env };
     let names_ok = env.iter().all(|e| !name_of(e).is_empty() && !e.contains(&0));
     (f.at == bytes.len() && !program.is_empty() && names_ok).then_some(r)
 }
@@ -281,6 +314,7 @@ mod imp {
         fn pipe2(fds: *mut c_int, flags: c_int) -> c_int;
         fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
         fn close(fd: c_int) -> c_int;
+        fn open(path: *const c_char, flags: c_int, ...) -> c_int;
         fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
         fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;
         fn poll(fds: *mut PollFd, n: u64, timeout: c_int) -> c_int;
@@ -325,6 +359,8 @@ mod imp {
     mod c {
         pub const O_NONBLOCK: i32 = 0o4000;
         pub const O_CLOEXEC: i32 = 0o2000000;
+        // O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC
+        pub const CREATE: i32 = 1 | 0o100 | 0o1000 | 0o2000000;
         pub const EAGAIN: i32 = 11;
         pub const SIG_BLOCK: i32 = 0;
         pub const SPAWN_FLAGS: i16 = 0x04 | 0x08;
@@ -334,6 +370,11 @@ mod imp {
         pub const O_NONBLOCK: i32 = 4;
         #[cfg(target_os = "freebsd")]
         pub const O_CLOEXEC: i32 = 0x100000;
+        // O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC
+        #[cfg(target_os = "freebsd")]
+        pub const CREATE: i32 = 1 | 0x200 | 0x400 | 0x100000;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        pub const CREATE: i32 = 1 | 0x200 | 0x400 | 0x1000000;
         pub const EAGAIN: i32 = 35;
         pub const SIG_BLOCK: i32 = 1;
         // POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK, and on Apple
@@ -531,6 +572,24 @@ mod imp {
             job.status = failed(err);
             return;
         };
+        // A stream that goes to a file: the file, made or emptied.
+        let mut files = [-1 as c_int; 2];
+        for (k, to) in [request.out, request.err].into_iter().enumerate() {
+            let To::File(path) = to else { continue };
+            let name = c_string(path);
+            // SAFETY: `name` is NUL-terminated.
+            let fd = unsafe { open(name.cast(), c::CREATE, 0o666 as c_int) };
+            let err = errno();
+            // SAFETY: from `c_string`.
+            unsafe { sys::dealloc(name) };
+            if fd < 0 {
+                close_all(&[i[0], i[1], o[0], o[1], e[0], e[1]]);
+                close_all(&files);
+                job.status = failed(err);
+                return;
+            }
+            files[k] = fd;
+        }
         let mut actions = [0u64; 32];
         let mut attr = [0u64; 64];
         let mut empty = [0u64; 16];
@@ -540,16 +599,22 @@ mod imp {
         let spawned = unsafe {
             posix_spawn_file_actions_init(actions.as_mut_ptr().cast());
             posix_spawn_file_actions_adddup2(actions.as_mut_ptr().cast(), i[0], 0);
-            if request.inherit {
-                // Apple systems close what is not named
-                // (`POSIX_SPAWN_CLOEXEC_DEFAULT`): 1 and 2 are named.
-                #[cfg(any(target_os = "macos", target_os = "ios"))]
-                for fd in [1, 2] {
-                    posix_spawn_file_actions_addinherit_np(actions.as_mut_ptr().cast(), fd);
+            for (k, (to, pipe)) in [(request.out, o[1]), (request.err, e[1])].into_iter().enumerate() {
+                let fd = k as c_int + 1;
+                match to {
+                    To::Collect => {
+                        posix_spawn_file_actions_adddup2(actions.as_mut_ptr().cast(), pipe, fd);
+                    }
+                    To::File(_) => {
+                        posix_spawn_file_actions_adddup2(actions.as_mut_ptr().cast(), files[k], fd);
+                    }
+                    To::Inherit => {
+                        // Apple systems close what is not named
+                        // (`POSIX_SPAWN_CLOEXEC_DEFAULT`).
+                        #[cfg(any(target_os = "macos", target_os = "ios"))]
+                        posix_spawn_file_actions_addinherit_np(actions.as_mut_ptr().cast(), fd);
+                    }
                 }
-            } else {
-                posix_spawn_file_actions_adddup2(actions.as_mut_ptr().cast(), o[1], 1);
-                posix_spawn_file_actions_adddup2(actions.as_mut_ptr().cast(), e[1], 2);
             }
             if let Some(d) = dir {
                 posix_spawn_file_actions_addchdir_np(actions.as_mut_ptr().cast(), d.cast());
@@ -565,15 +630,21 @@ mod imp {
             r
         };
         close_all(&[i[0], o[1], e[1]]);
+        close_all(&files);
         if spawned != 0 {
             close_all(&[i[1], o[0], e[0]]);
             job.status = failed(spawned);
             return;
         }
         let (mut stdin, mut stdout, mut stderr) = (i[1], o[0], e[0]);
-        if request.inherit {
-            close_all(&[stdout, stderr]);
-            (stdout, stderr) = (-1, -1);
+        // Only a collected stream is read.
+        if request.out != To::Collect {
+            close_all(&[stdout]);
+            stdout = -1;
+        }
+        if request.err != To::Collect {
+            close_all(&[stderr]);
+            stderr = -1;
         }
         for fd in [stdin, stdout, stderr] {
             if fd >= 0 {
@@ -705,6 +776,15 @@ mod imp {
 
     unsafe extern "system" {
         fn CreatePipe(read: *mut Handle, write: *mut Handle, attrs: *const SecurityAttributes, size: u32) -> i32;
+        fn CreateFileW(
+            name: *const u16,
+            access: u32,
+            share: u32,
+            attrs: *const SecurityAttributes,
+            creation: u32,
+            flags: u32,
+            template: Handle,
+        ) -> Handle;
         fn SetHandleInformation(h: Handle, mask: u32, flags: u32) -> i32;
         fn CloseHandle(h: Handle) -> i32;
         fn ReadFile(h: Handle, buf: *mut u8, n: u32, read: *mut u32, overlapped: *mut c_void) -> i32;
@@ -755,6 +835,12 @@ mod imp {
     const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
     const STD_ERROR_HANDLE: u32 = -12i32 as u32;
     const DUPLICATE_SAME_ACCESS: u32 = 2;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const FILE_SHARE_READ: u32 = 1;
+    const FILE_SHARE_WRITE: u32 = 2;
+    const FILE_SHARE_DELETE: u32 = 4;
+    const CREATE_ALWAYS: u32 = 2;
+    const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
 
     /// Held while a program is started (see `run`).
     static SPAWNING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -1014,17 +1100,48 @@ mod imp {
             SetHandleInformation(h[1], HANDLE_FLAG_INHERIT, 0);
             SetHandleInformation(h[2], HANDLE_FLAG_INHERIT, 0);
             SetHandleInformation(h[4], HANDLE_FLAG_INHERIT, 0);
-            if request.inherit {
-                // The program writes where this one does: inheritable
-                // copies of its standard handles replace the pipes'
-                // write ends, which close so the reads end at once.
-                let me = GetCurrentProcess();
-                for (k, which) in [(3usize, STD_OUTPUT_HANDLE), (5, STD_ERROR_HANDLE)] {
-                    let std = GetStdHandle(which);
-                    let mut copy: Handle = core::ptr::null_mut();
-                    if !std.is_null() && DuplicateHandle(me, std, me, &mut copy, 0, 1, DUPLICATE_SAME_ACCESS) != 0 {
+            let me = GetCurrentProcess();
+            for (k, which, to) in [(3usize, STD_OUTPUT_HANDLE, request.out), (5, STD_ERROR_HANDLE, request.err)] {
+                match to {
+                    To::Collect => {}
+                    To::Inherit => {
+                        // The program writes where this one does: an
+                        // inheritable copy of the standard handle replaces
+                        // the pipe's write end, which closes so the read
+                        // ends at once.
+                        let std = GetStdHandle(which);
+                        let mut copy: Handle = core::ptr::null_mut();
+                        if !std.is_null() && DuplicateHandle(me, std, me, &mut copy, 0, 1, DUPLICATE_SAME_ACCESS) != 0
+                        {
+                            CloseHandle(h[k]);
+                            h[k] = copy;
+                        }
+                    }
+                    To::File(path) => {
+                        // The file, made or emptied, which others may
+                        // read while the program writes it.
+                        let mut name = Wide::new();
+                        name.push_utf8(path);
+                        name.push_unit(0);
+                        let file = CreateFileW(
+                            name.p,
+                            GENERIC_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            &attrs,
+                            CREATE_ALWAYS,
+                            FILE_ATTRIBUTE_NORMAL,
+                            core::ptr::null_mut(),
+                        );
+                        if file as isize == -1 {
+                            let e = GetLastError();
+                            for x in h.iter().filter(|x| !x.is_null()) {
+                                CloseHandle(*x);
+                            }
+                            job.status = failed(e);
+                            return;
+                        }
                         CloseHandle(h[k]);
-                        h[k] = copy;
+                        h[k] = file;
                     }
                 }
             }
