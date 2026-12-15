@@ -105,7 +105,7 @@
 <h1>Overview</h1>
 <p class="hero-lead">Dovy-Stream is an event-streaming broker written in Dovy. Kafka producers and consumers, in any language, connect to it unchanged. Its topics are partitioned logs kept on Dovy-DB's write-ahead log, replicated by Raft, moved automatically when nodes come and go, and tiered to object storage when they grow old.</p>
 </header>
-<div class="note"><strong>Status.</strong> The broker runs as one node or as a cluster (step 5.3 of the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>): Kafka's clients and tools produce, consume in groups, commit offsets and manage topics against it, its partitions are stored in Dovy-DB and replicated by Raft, and a lost leader is replaced. Moving replicas when nodes come and go, transactions, compaction and tiered storage are not built yet. The Kafka client for Dovy programs, the <code>kafka</code> package, works and is tested against the broker and librdkafka's mock cluster. See <a href="status.html">Status</a>.</div>
+<div class="note"><strong>Status.</strong> The broker runs as one node or as a cluster (step 5.3 of the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>): Kafka's clients and tools produce, consume in groups, commit offsets and manage topics against it, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced, and replicas move by themselves when nodes come and go. Transactions, compaction and tiered storage are not built yet. The Kafka client for Dovy programs, the <code>kafka</code> package, works and is tested against the broker and librdkafka's mock cluster. See <a href="status.html">Status</a>.</div>
 <h2 id="two-parts">Two parts</h2>
 <div class="table"><table>
 <tr><th>Part</th><th>What it is</th><th>Status</th></tr>
@@ -116,7 +116,7 @@
 <ul>
 <li><strong>Kafka's protocol, unchanged.</strong> Producers, consumers, Kafka Connect, Kafka Streams and the command-line tools connect as they are. Kafka clients' own test suites run against it.</li>
 <li><strong>One binary, consensus built in.</strong> Each partition is a Raft group on Dovy's cluster runtime. There is no ZooKeeper, no separate controller quorum, and nothing else to run.</li>
-<li><strong>Rebalancing without an operator.</strong> Partitions and their replicas move when a node joins or is lost, through <code>cluster.rebalancing</code>, the same watch Dovy-DB uses for its ranges.</li>
+<li><strong>Rebalancing without an operator.</strong> Partitions and their replicas move when a node joins or is lost, watched through SWIM membership as Dovy-DB does for its ranges, each move a pair of Raft membership changes (<a href="clusters.html">Clusters</a>).</li>
 <li><strong>The storage of a database.</strong> Partitions are logs on Dovy-DB's write-ahead log: checksummed record by record, cut cleanly at a torn tail after a crash, with group commit, tested by crashing at every byte offset.</li>
 <li><strong>Old data on object storage.</strong> Closed segments move to S3-compatible storage and are still read by consumers that ask for them (<a href="retention-and-tiered-storage.html">Retention and tiered storage</a>).</li>
 <li><strong>Fibers, not threads.</strong> Every connection, fetch and replication stream is a fiber, so a node serves many thousands of clients without a thread each.</li>

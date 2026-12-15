@@ -18,13 +18,17 @@
 //   --cluster HOST:PORT    where the node talks to the others
 //   --seeds HOST:PORT,...  nodes already running, to join through
 //   --nodes K              how many nodes the cluster has (3)
+//   --join                 join a cluster already running, as a new node:
+//                          it gets replicas from the busiest nodes
+//   --reassign-after SECS  how long a node may be lost before its
+//                          replicas move to the others (30)
 
 import fs
 import cluster
 import cluster.{ClusterConfig}
 import cluster.consensus.{RaftPeer}
 import dovydb.{Database}
-import dovystream.{StreamServer, StreamOptions}
+import dovystream.{StreamServer, StreamOptions, streamLabels}
 
 value UsageError(text: String) : Error {
     get message = text
@@ -43,6 +47,8 @@ fun main(args: List<String>): Result<Unit> {
     var clusterPort = 7000
     var seeds = List<String>()
     var expected = 3
+    var join = false
+    var reassign = 30
     var i = 0
     while i < args.count {
         let a = args[i]
@@ -92,6 +98,13 @@ fun main(args: List<String>): Result<Unit> {
                 seeds = next.split(",")
                 i += 1
             }
+            "--join" -> {
+                join = true
+            }
+            "--reassign-after" -> {
+                reassign = next.toInt() ?? return Err(UsageError("not a number of seconds: $next"))
+                i += 1
+            }
             "--nodes" -> {
                 expected = next.toInt() ?? return Err(UsageError("not a number: $next"))
                 i += 1
@@ -103,7 +116,7 @@ fun main(args: List<String>): Result<Unit> {
     let dir = data ?? return Err(UsageError("usage: dovy-stream --data DIR [--listen HOST:PORT]"))
     _ = fs.createDir(dir, parents = true)
     let db = Database.open(dir)?
-    let options = StreamOptions(host = host, port = port, advertisedHost = advertise, autoCreateTopics = autoCreate, defaultPartitions = partitions, syncWrites = sync)
+    let options = StreamOptions(host = host, port = port, advertisedHost = advertise, autoCreateTopics = autoCreate, defaultPartitions = partitions, syncWrites = sync, reassignAfter = Duration(reassign * 1000000000), join = join)
     if nodeId == 0 {
         let server = StreamServer.start(db, options)?
         print("dovy-stream listening on ${server.bootstrap}, data in $dir")
@@ -111,8 +124,7 @@ fun main(args: List<String>): Result<Unit> {
             sleep(1h)
         }
     }
-    let label = "dovy-stream-node=$nodeId"
-    let on = match cluster.join(ClusterConfig(name = "dovy-stream-$nodeId", host = clusterHost, port = clusterPort, seeds = seeds, labels = [label])) {
+    let on = match cluster.join(ClusterConfig(name = "dovy-stream-$nodeId", host = clusterHost, port = clusterPort, seeds = seeds, labels = streamLabels(nodeId))) {
         Ok(c) -> c
         Err(e) -> return Err(UsageError("could not join the cluster: ${e.message}"))
     }
