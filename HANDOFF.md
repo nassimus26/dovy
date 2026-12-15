@@ -524,8 +524,16 @@ that compares their dumps.
    texts), so a repository naming a column or a table no migration
    makes was accepted; it is reported as by `dovy` now. Test:
    `dovyc_manages_migrations_as_dovy_does` in selfhost_unit.
-   Still only in `dovy`: `migrate`, `dap`, and `jupyter` (CLAIMED
-   15 Dec by the thread on branch `claude/project-thread-sv90ll`).
+   `dovyc jupyter install|cell|script` is done (15 Dec):
+   `compiler/src/jupytercmd.dovy` (jupyter.rs). The kernel is
+   `compiler/src/jupyter_kernel.py`, a copy of the one in
+   crates/dovy_cli/src that `embed` reads: change both together (the
+   test `dovyc_runs_notebook_cells_as_dovy_does` of selfhost_unit
+   compares what the two install). One difference, wanted: the
+   `kernel.json` of `dovyc` also carries `DOVY_STD`, `DOVY_PRELUDE` and
+   `DOVY_RUNTIME_DIR` when they are set at the install, since `dovyc`
+   finds its library through them.
+   Still only in `dovy`: `migrate`, `dap`.
    Idea beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
