@@ -27,7 +27,7 @@ function step(what) {
 async function run() {
   step("started");
   const root = vscode.workspace.workspaceFolders[0].uri.fsPath;
-  const ext = vscode.extensions.getExtension("dovy.dovy");
+  const ext = vscode.extensions.getExtension("nmoualek.dovy");
   assert.ok(ext, "the Dovy extension is installed");
 
   step("opening src/main.dovy");

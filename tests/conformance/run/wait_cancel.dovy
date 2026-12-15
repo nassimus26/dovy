@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A fiber waiting in `waitUntil` that a timeout cancels while another
+// fiber wakes it (chapters 11.4 and 11.6). Receivers wait for an item
+// under a short timeout while senders send in bursts with pauses, so
+// that timeouts fire on fibers that wait, on fibers that were just woken
+// and on fibers about to wait. Whichever comes first, every item sent is
+// received once: a cancelled receiver leaves the queue of the channel
+// without an item, and a woken one takes its item and is not cancelled
+// on the way out. The queues of an object's lock have a lock of their
+// own, which the fiber that cancels and the fiber that waits both take.
+
+shared class Tally {
+    var got = 0
+    var sum = 0
+
+    pub fun add(value: Int) {
+        got += 1
+        sum += value
+    }
+
+    pub get count: Int = got
+
+    pub get total: Int = sum
+}
+
+shared class Slow {
+    var done = 0
+
+    @ParksLocked
+    pub fun work() {
+        sleep(300us)
+        done += 1
+    }
+
+    pub get count: Int = done
+}
+
+const SENDERS: Int = 3
+const EACH: Int = 400
+const RECEIVERS: Int = 6
+
+fun main() {
+    let items = Channel<Int>(capacity = 2)
+    let tally = Tally()
+    var receivers: List<Task<Int>> = []
+    for _ in 0..<RECEIVERS {
+        receivers.add(async {
+            var mine = 0
+            while tally.count < SENDERS * EACH {
+                let value = timeout(300us) { items.receive() ?? -1 } ?? -1
+                if value >= 0 {
+                    tally.add(value)
+                    mine += 1
+                }
+            }
+            mine
+        })
+    }
+    var senders: List<Task<Unit>> = []
+    for s in 0..<SENDERS {
+        senders.add(async {
+            for i in 0..<EACH {
+                items.send(i * SENDERS + s)
+                if i % 40 == 39 {
+                    sleep(1ms)
+                }
+            }
+        })
+    }
+    for sender in senders {
+        await sender
+    }
+    var taken = 0
+    for receiver in receivers {
+        taken += await receiver
+    }
+    let all = SENDERS * EACH
+    print("$taken ${tally.count} ${tally.total == all * (all - 1) / 2}")
+
+    // Fibers that queue for a lock held a while, under timeouts shorter
+    // and longer than the wait: one that is cancelled in the queue fails
+    // at its first wait once it holds the lock, before it changes the
+    // object, and the others each change it once.
+    let slow = Slow()
+    var jobs: List<Task<Bool>> = []
+    for i in 0..<40 {
+        jobs.add(async {
+            let done = timeout(if i % 2 == 0 { 200us } else { 5s }) {
+                slow.work()
+                true
+            }
+            done ?? false
+        })
+    }
+    var finished = 0
+    for job in jobs {
+        if await job {
+            finished += 1
+        }
+    }
+    print("${finished == slow.count} ${finished >= 20}")
+}

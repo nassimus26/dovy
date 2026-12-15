@@ -1,0 +1,27 @@
+blocks: true 13
+Directory pkg/ 0 755  0
+File pkg/README 8 644  1700000000
+File pkg/bin/run 10 755  0
+File long path of 199 bytes 5 644  0
+HardLink pkg/bin/again 0 644 pkg/bin/run 0
+Directory pkg/empty/ 0 644  0
+same long path: true; through gzip: 6
+unpacked: 5
+README: read me
+run: #!/bin/sh
+runs: true; hard link: true
+long: true; empty: true
+again: 5
+the archive holds a path outside its directory: ../out.txt
+the archive holds a path outside its directory: /abs.txt
+the archive holds a link that leads outside its directory: a/b -> ../../out
+the archive links copy to missing, which it does not hold before it
+outside: false
+the archive writes through a link: t/tmp/x.txt; link: true
+the archive writes through a link: d/up/x.txt
+link kept: ..
+not a tar archive: the header at byte 0 has a wrong checksum
+the tar archive ends inside the header at byte 512
+the tar archive ends inside the entry at byte 512
+read 0
+done: true

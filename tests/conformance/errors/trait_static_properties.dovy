@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What static properties of a trait (5.2) refuse.
+
+trait Measure {
+    static get symbol: String
+
+    get amount: Float
+}
+
+trait Named {
+    static get name: String
+}
+
+value Meters(amount: Float) : Measure {
+    pub static get symbol: String = "m"
+}
+
+value Inches(amount: Float) : Measure {
+    pub get symbol: String = "in"
+}
+
+value Yards(amount: Float) : Measure
+
+fun read<T: Measure>(x: T): String = x.symbol
+
+fun boxed(m: any Measure): Float = m.amount
+
+fun main() {
+    print(read(Meters(1.0)))
+}

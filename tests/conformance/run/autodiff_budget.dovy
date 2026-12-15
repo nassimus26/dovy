@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@MemoryBudget(bytes)` (27.8): the forward pass keeps the pullbacks of
+// the calls it makes while what they keep fits the budget, and the
+// backward pass runs the other calls again for theirs. Each call's
+// pullback is measured (`block__vjpSized`), and after the first run the
+// calls to keep are those whose recomputation costs the most time per
+// byte. Whatever the budget, and on every run, the gradients are the
+// same.
+
+import math.diff.{grad, valueAndGrad}
+import tensor.{Tensor, randn}
+
+@Differentiable
+fun block(x: Tensor<f64>, w: Tensor<f64>): Tensor<f64> = ((x @ w).tanh() @ w.t).relu()
+
+@Differentiable
+fun unlimited(x: Tensor<f64>, w1: Tensor<f64>, w2: Tensor<f64>): f64 {
+    let h = block(block(block(x, w1), w2), w1)
+    return (h * h).mean().item()
+}
+
+// Room for no result: every call is run again in the backward pass.
+@MemoryBudget(bytes = 0)
+@Differentiable
+fun none(x: Tensor<f64>, w1: Tensor<f64>, w2: Tensor<f64>): f64 {
+    let h = block(block(block(x, w1), w2), w1)
+    return (h * h).mean().item()
+}
+
+// Room for two of the three blocks, each keeping 376 bytes.
+@MemoryBudget(800)
+@Differentiable
+fun some(x: Tensor<f64>, w1: Tensor<f64>, w2: Tensor<f64>): f64 {
+    let h = block(block(block(x, w1), w2), w1)
+    return (h * h).mean().item()
+}
+
+@MemoryBudget(bytes = 1 << 20)
+@Differentiable
+fun plenty(x: Tensor<f64>, w1: Tensor<f64>, w2: Tensor<f64>): f64 {
+    let h = block(block(block(x, w1), w2), w1)
+    return (h * h).mean().item()
+}
+
+fun same(
+    a: (Tensor<f64>, Tensor<f64>, Tensor<f64>),
+    b: (Tensor<f64>, Tensor<f64>, Tensor<f64>),
+): Bool =
+    a.0.toList() == b.0.toList() and a.1.toList() == b.1.toList() and a.2.toList() == b.2.toList()
+
+fun main() {
+    let x: Tensor<f64> = randn([4, 3], seed = 1)
+    let w1: Tensor<f64> = randn([3, 5], seed = 2)
+    let w2: Tensor<f64> = randn([3, 5], seed = 3)
+    let (v, g) = valueAndGrad(unlimited)(x, w1, w2)
+    let (v0, g0) = valueAndGrad(none)(x, w1, w2)
+    print(v == v0 and same(g, g0))
+    for _ in 0..<3 {
+        let (v1, g1) = valueAndGrad(some)(x, w1, w2)
+        print(v == v1 and same(g, g1))
+    }
+    let (v2, g2) = valueAndGrad(plenty)(x, w1, w2)
+    print(v == v2 and same(g, g2))
+    // The choice itself: 160 bytes for three calls, the slow one and the
+    // small one kept, the fast one recomputed.
+    let plans = BudgetPlans()
+    print(plans.choice("f", 0))
+    plans.record("f", 0, 100, 10)
+    plans.record("f", 1, 100, 500)
+    plans.record("f", 2, 50, 100)
+    plans.learn("f", 3, 160)
+    print([plans.choice("f", 0), plans.choice("f", 1), plans.choice("f", 2)])
+    // A call made four times in a loop, which does not fit whole: its
+    // first iterations keep what fits.
+    for _ in 0..<4 {
+        plans.record("g", 0, 100, 10)
+    }
+    plans.learn("g", 1, 250)
+    print(plans.choice("g", 0))
+}

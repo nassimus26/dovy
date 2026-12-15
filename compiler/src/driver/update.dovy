@@ -95,3 +95,25 @@ pub fun updateProject(start: String, names: List<String>, offline: Bool): Result
     }
     return Ok(())
 }
+
+// `dovy fetch [--target T]...` (chapter 12.4), as deps.rs `fetch` does
+// it: every package of the lock file into the cache, and the Python
+// packages of each target (this machine's when none is named) locked and
+// installed.
+pub fun fetchProject(start: String, targets: List<String>, offline: Bool): Result<Unit, String> {
+    let root = findRoot(start)?
+    let how = Fetching()
+    how.offline = offline
+    let g = resolveGraph(root, true, how)?
+    printError("Fetched ${g.packages.count - 1} package${if g.packages.count == 2 then "" else "s"}")
+    let all = if targets.isEmpty then [hostTargetName()] else targets
+    for t in all {
+        if not isTargetName(t) {
+            return Err("`$t` is not a target; `dovy targets` lists them")
+        }
+        if pyEnvironment(root, g, offline, null, t)? != null {
+            printError("Installed the Python packages for $t")
+        }
+    }
+    return Ok(Unit)
+}

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The Python environments of the compiler written in Dovy
-//! (`compiler/src/driver/pyenv.dovy`, roadmap Phase 3 step 5) against this
+//! (`compiler/src/driver/pyenv.dovy`, roadmap Phase 4 step 5) against this
 //! compiler's (`python.rs`): for a project with `[python-dependencies]`
 //! from a local index and one with a pinned `[python] version` from a local
 //! directory of interpreters, `dovyc unit` must write the same lock file,
@@ -530,5 +530,65 @@ except AttributeError:
         let want = imported(&theirs);
         assert!(want.contains("Span(start=-1, end=6) True True"), "{want}");
         assert_eq!(want, imported(&out));
+    }
+}
+
+/// `dovyc fetch --target` locks and installs the Python packages of other
+/// targets as `dovy fetch --target` does: the same lock file, the same
+/// `target/python/<version>-<target>/site`, the same messages; offline,
+/// what is installed is kept and the same refusal is given otherwise.
+#[test]
+fn python_packages_for_other_targets_are_fetched_the_same() {
+    if !python() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let exe = dovyc(&dir);
+    let made =
+        Command::new(interpreter()).arg("-I").arg("-c").arg(MAKE_WHEEL).arg(dir.join("wheels")).status().unwrap();
+    assert!(made.success());
+    let index = format!("file://{}", dir.join("wheels/greet").display());
+    let manifest = format!(
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[python-dependencies]\ngreet = {{ version = \"1.0\", index = \"{index}\" }}\n"
+    );
+    let home = dir.join("home");
+    for side in ["rust", "dovy"] {
+        write(&dir.join(side).join("dovy.toml"), &manifest);
+        write(&dir.join(side).join("src/main.dovy"), PROGRAM);
+    }
+    let fetch = |side: &str, args: &[&str]| {
+        let mut cmd = if side == "rust" { Command::new(env!("CARGO_BIN_EXE_dovy")) } else { Command::new(&exe) };
+        cmd.args(args).current_dir(dir.join(side)).env("NO_COLOR", "1").env("DOVY_HOME", &home);
+        let o = cmd.output().expect("runs the compiler");
+        let env = listing(&dir.join(side).join("target/python"), &["dovy-installed", "dovy-requirements.txt"]);
+        let lock = std::fs::read_to_string(dir.join(side).join("dovy.lock")).ok();
+        (o.status.code(), text(&o), lock, env)
+    };
+    let host = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "macos-arm64",
+        ("macos", _) => "macos-x64",
+        ("linux", "aarch64") => "linux-arm64",
+        _ => "linux-x64",
+    };
+    let other = if host == "linux-x64" { "linux-arm64" } else { "linux-x64" };
+    for args in [
+        vec!["fetch", "--target", other],
+        vec!["fetch"],
+        vec!["fetch", "--target", other, "--target", "windows-x64"],
+        vec!["--offline", "fetch", "--target", other],
+    ] {
+        let (want, got) = (fetch("rust", &args), fetch("dovy", &args));
+        assert_eq!(want, got, "{args:?}");
+        assert_eq!(want.0, Some(0), "{args:?}: {}", want.1);
+    }
+    let (_, out, _, env) = fetch("dovy", &["fetch", "--target", other]);
+    assert!(out.contains(&format!("Installed the Python packages for {other}")), "{out}");
+    assert!(env.iter().any(|(p, _)| p.contains(&format!("-{other}/site/greet/"))), "{env:?}");
+    // Offline, a target whose packages are not locked is refused alike.
+    let args = ["--offline", "fetch", "--target", "macos-x64"];
+    if host != "macos-x64" {
+        let (want, got) = (fetch("rust", &args), fetch("dovy", &args));
+        assert_eq!(want, got);
     }
 }

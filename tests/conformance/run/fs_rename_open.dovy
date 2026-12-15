@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `fs.rename` replaces its target even while the target is open (17.2),
+// on every system: a reader that has the old file open goes on reading
+// it, and the name now holds the new one. Windows refuses to move a file
+// over an open one; the runtime renames with POSIX semantics there.
+
+import fs
+import fs.{File, IoError}
+import os
+
+fun main(): Result<Unit, IoError> {
+    let root = fs.join(os.tempDir(), "dovy-rename-${__wallNanos()}")
+    fs.createDir(root)?
+    let target = fs.join(root, "log")
+    let staged = fs.join(root, "log.new")
+    fs.writeText(target, "old contents\n")?
+    fs.writeText(staged, "new contents\n")?
+    let reader = File.open(target)?
+    fs.rename(staged, target)?
+    print("renamed over an open file")
+    let old = reader.readAll()?
+    print("open reader: ${old.trim()}")
+    reader.close()
+    let now = fs.readText(target)?
+    print("the name: ${now.trim()}")
+    print("left: ${fs.list(root)?}")
+    fs.remove(target)?
+    fs.removeDir(root)?
+    return Ok(Unit)
+}
