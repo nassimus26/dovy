@@ -136,6 +136,29 @@ pub class Mesh(internal on: Cluster, pub devices: List<Device>, internal id: Str
         return Ok(PerDevice(self, key))
     }
 
+    /// A pipeline of layers over the first `weights.count` devices: layer
+    /// `i`, `relu(x @ weights[i])` (the last one without `relu`), kept on
+    /// device `i`. `forward` cuts a batch into micro-batches that flow
+    /// from device to device, so every stage works at once on a different
+    /// micro-batch.
+    pub fun pipeline(weights: List<Tensor<f32>>): Result<Pipeline, MeshError> {
+        if weights.isEmpty or weights.count > count {
+            return Err(MeshError(MeshErrorKind.Shape, "${weights.count} layers for $count devices"))
+        }
+        for i in 1..<weights.count {
+            if weights[i].rank != 2 or weights[i - 1].rank != 2 or weights[i].shape[0] != weights[i - 1].shape[1] {
+                return Err(MeshError(MeshErrorKind.Shape, "layer $i of ${weights[i].shape} after ${weights[i - 1].shape}"))
+            }
+        }
+        let key = fresh("pipeline")
+        var args: List<List<Bytes>> = []
+        for i in 0..<weights.count {
+            args.add([encodeArg("put"), encodeArg(slot(key, i)), encodeArg(pieceOf(weights[i]))])
+        }
+        meshAll(self, args)?
+        return Ok(Pipeline(self, key, weights.count, weights[0].shape[0]))
+    }
+
     /// Frees every tensor of the mesh on every node.
     pub fun close() {
         let prefix = "$id/"
@@ -404,6 +427,65 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
     internal fun unary(op: String, extra: Bytes): Result<ShardedTensor, MeshError> {
         let to = unaryAll(mesh, key, op, extra)?
         return Ok(ShardedTensor(mesh, to, shape, axis, sizes, wide))
+    }
+}
+
+/// Layers kept on the devices of a mesh, one per device, run as a
+/// pipeline (`mesh.pipeline(weights)`).
+pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, internal inputs: Int) {
+    var runs = 0
+
+    /// The layers applied to `x`, whose rows are cut into `micro`
+    /// micro-batches: device 0 takes them in turn, and each device sends
+    /// its result for a micro-batch straight to the next device's node,
+    /// then goes on with the next micro-batch. The last device's results
+    /// are joined here, in order.
+    pub fun forward(x: Tensor<f32>, micro: Int = 4): Result<Tensor<f32>, MeshError> {
+        if x.rank != 2 or x.shape[1] != inputs or micro < 1 {
+            return Err(MeshError(MeshErrorKind.Shape, "a batch of ${x.shape} into $micro micro-batches for layers taking $inputs"))
+        }
+        runs += 1
+        let run = "$key/run$runs"
+        let sizes = spans(x.shape[0], micro).filter { it > 0 }
+        let n = sizes.count
+        // The micro-batches, on device 0.
+        var feed: List<List<Bytes>> = []
+        var from = 0
+        for m in 0..<n {
+            feed.add([encodeArg("put"), encodeArg("$run/in0/$m"), encodeArg(pieceOf(x.slice(0, from, from + sizes[m])))])
+            from += sizes[m]
+        }
+        for a in feed {
+            meshAll(mesh, [a])?
+        }
+        // Every stage at once, each waiting for its micro-batches.
+        let at = slotsAt(mesh, key)
+        var args: List<List<Bytes>> = []
+        for i in 0..<stages {
+            let last = i == stages - 1
+            let next = if last { at[i] } else { at[i + 1] }
+            args.add([encodeArg("stage"), encodeArg(slot(key, i)), encodeArg("$run/in$i"), encodeArg(n), encodeArg(last), encodeArg(next.node), encodeArg(if last { "$run/out" } else { "$run/in${i + 1}" })])
+        }
+        let done = meshAll(mesh, args)
+        var pieces: List<Piece> = []
+        if done.isOk() {
+            let lastNode = mesh.devices[stages - 1].node
+            for m in 0..<n {
+                let got = match sendTask(mesh.on, lastNode, "__mesh", [encodeArg("get"), encodeArg("$run/out/$m")]) {
+                    Ok(b) -> b
+                    Err(e) -> return Err(MeshError(MeshErrorKind.Lost, "the last stage on $lastNode: ${e.detail}"))
+                }
+                pieces.add(decodePiece(got)?)
+            }
+        }
+        _ = meshAll(mesh, eachSlot(mesh, run) { s -> [encodeArg("drop"), encodeArg("$run/")] })
+        _ = done?
+        return Ok(unpiece(joinAlong(pieces, 0)))
+    }
+
+    /// Frees the layers.
+    pub fun free() {
+        _ = meshAll(mesh, eachSlot(mesh, key) { s -> [encodeArg("drop"), encodeArg(s)] })
     }
 }
 
@@ -728,12 +810,32 @@ fun meshAll(mesh: Mesh, args: List<List<Bytes>>): Result<List<Bytes>, MeshError>
     return Ok(out)
 }
 
+// `b` stored under `key` on `node`: here when it is this node.
+fun handOn(me: Cluster, node: Node, key: String, b: Bytes): Result<Bytes, String> {
+    if node.id == me.node.id {
+        meshStore.put("${me.node.id}|$key", b)
+        return Ok(Bytes.empty())
+    }
+    return match sendTask(me, node, "__mesh", [encodeArg("put"), encodeArg(key), b]) {
+        Ok(_) -> Ok(Bytes.empty())
+        Err(e) -> Err("lost: the next stage on $node: ${e.detail}")
+    }
+}
+
 // The tensors kept on the nodes of this process, by node and key.
 shared class MeshStore() {
     var kept: Map<String, Bytes> = [:]
+    var turns = 0
 
     internal fun put(key: String, b: Bytes) {
         kept[key] = b
+        turns += 1
+    }
+
+    // The bytes under `key` once they are put, or null once `failed` is.
+    internal fun whenPut(key: String, failed: String): Bytes? {
+        waitUntil { kept[key] != null or kept[failed] != null }
+        return kept[key]
     }
 
     internal fun get(key: String): Bytes? = kept[key]
@@ -912,6 +1014,26 @@ internal fun runMesh(args: List<Bytes>): Result<Bytes, String> {
             sum = sum + unpiece(pieces[k])
         }
         keep(me, decodeArg<String>(args[5])?, pieceOf(sum))
+        return Ok(Bytes.empty())
+    }
+    if op == "stage" {
+        let w = unpiece(local(me, decodeArg<String>(args[1])?)?)
+        let input = decodeArg<String>(args[2])?
+        let n = decodeArg<Int>(args[3])?
+        let last = decodeArg<Bool>(args[4])?
+        let next = decodeArg<Node>(args[5])?
+        let output = decodeArg<String>(args[6])?
+        for m in 0..<n {
+            let b = meshStore.whenPut("${me.node.id}|$input/$m", "${me.node.id}|$input/failed") ?? return Err("an earlier stage failed")
+            let y = unpiece(decodeArg<Piece>(b)?).matmul(w)
+            let out = encodeArg(pieceOf(if last { y } else { y.relu() }))
+            meshStore.drop("${me.node.id}|$input/$m")
+            let sent = handOn(me, next, "$output/$m", out)
+            if sent.isErr() {
+                _ = handOn(me, next, "$output/failed", Bytes.empty())
+                return sent
+            }
+        }
         return Ok(Bytes.empty())
     }
     if op == "slice" {
