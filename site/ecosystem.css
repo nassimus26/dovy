@@ -143,4 +143,4 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 :root:not([data-theme="light"]) .stack-row.products > div { color: #04122e; }
 
 /* A wider home header, so every link fits on one line on a laptop. */
-.home-nav { max-width: 1360px; }
+.home-nav { max-width: 1335px; }
