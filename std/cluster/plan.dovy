@@ -354,3 +354,28 @@ fun planElements(shape: List<Int>): Int {
 }
 
 fun cheaper(a: Int, b: Int): Int = if a < b { a } else { b }
+
+/// Marks a function over `ShardedTensor` parameters whose body is
+/// ordinary tensor code, such as `= (x @ w1).relu() @ w2`: the compiler
+/// records the body as a `Plan` on the tensors' mesh, which chooses the
+/// sharding of every intermediate result for the whole body before it
+/// runs. The function gives `Result<ShardedTensor, MeshError>`; its file
+/// imports `cluster`.
+pub annotation AutoShard on Function
+
+/// What an `@AutoShard` function's body becomes: `body` records the
+/// computation on planned `inputs`, and the plan runs it.
+pub fun plannedRun(inputs: List<ShardedTensor>, body: (List<Planned>) -> Planned): Result<ShardedTensor, MeshError> {
+    if inputs.isEmpty {
+        return Err(MeshError(MeshErrorKind.Shape, "an @AutoShard function without sharded tensors"))
+    }
+    let plan = inputs[0].mesh.plan()
+    var planned: List<Planned> = []
+    for t in inputs {
+        if t.mesh.id != plan.mesh.id {
+            return Err(MeshError(MeshErrorKind.Shape, "an @AutoShard function over tensors of two meshes"))
+        }
+        planned.add(plan.input(t))
+    }
+    return body(planned).run()
+}
