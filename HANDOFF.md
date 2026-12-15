@@ -641,9 +641,15 @@ that compares their dumps.
    (graphql-transport-ws and server-sent events). A subscription of a
    class with a `var` field counts as `@ParksLocked`, as do the generated
    members that serve it, because the parking proof sees `seq { }` start a
-   task. Left in Phase 3, in order: GraphQL interfaces and typed clients
-   (step 10); the JSON, runtime and collections benchmark suites and FFT
-   checks (step 2); `mir(instance)` (step 1, deferred by measurement).
+   task. Phase 3 finished on 15 Dec (decision row of that day): GraphQL
+   interfaces (`T.implementations`) and typed clients (`@GraphQLClient`),
+   the runtime and collections suites, `Seq` chains fused into one loop in
+   both compilers. Moved to Phase 7's "Performance in depth" row: the
+   suites' misses (JSON 3.5x, `Set` 1.96x, `List` 1.20x, `ConcurrentMap`
+   16x, its writes dominated by path copying of `PersistentMap` and reads
+   by retain/release per node), `mir(instance)` (lowering now 11 to 23%
+   of a dovyc build; a per-function cache needs the lowering state's ids
+   replayed or remapped), the gate machines and per-merge runs.
 
 ## Deploying dovy.cc
 
