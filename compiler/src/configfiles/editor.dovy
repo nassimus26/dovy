@@ -1,0 +1,448 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Configuration files in an editor (chapter 24.3): completion of keys
+// and values, hover and the declaration of a key. A port of the editor
+// part of crates/dovy_cli/src/config/mod.rs, with the same answers.
+
+// A completion of a key or a value. `kind` is the language server
+// protocol's: a key (property, 10), a table (module, 9) or a value (12,
+// 15, or an enum member, 20). `doc` is empty when there is none.
+pub value Item(
+    pub label: String,
+    pub insert: String,
+    pub detail: String,
+    pub doc: String,
+    pub kind: Int,
+)
+
+fun keyName(k: String, format: Format): String =
+    if format == Format.Json then k else rename(k, "Kebab")
+
+// What hover and completion say of a setting.
+fun propDoc(p: Prop): String {
+    var s = StringBuilder()
+    let doc = p.doc
+    if doc != null {
+        s.append(doc)
+        s.append("\n\n")
+    }
+    s.append("`${p.ty}`: ${p.kind.describe()}")
+    let default = p.default
+    if default != null {
+        s.append("\n\nDefault: `$default`")
+    } else if p.required {
+        s.append("\n\nRequired")
+    }
+    let min = p.min
+    let max = p.max
+    if min != null or max != null {
+        let lo = if min == null then "" else "$min"
+        let hi = if max == null then "" else "$max"
+        s.append("\n\nRange: `$lo..$hi`")
+    }
+    if p.hidden {
+        s.append("\n\nSecret: masked in `explain` and logs")
+    }
+    if p.fixed {
+        s.append("\n\nFixed: a change needs a restart")
+    }
+    let deprecated = p.deprecated
+    if deprecated != null {
+        s.append("\n\nDeprecated${if deprecated == "" then "" else ": $deprecated"}")
+    }
+    s.append("\n\nEnvironment: `${p.env}`  \nOption: `--${p.kebab()}`  \nDeclared in `${p.owner}`")
+    return s.build()
+}
+
+// Where the cursor is, in a configuration file: the table it is in, the
+// key whose value it is on (`onValue`), and the key typed so far on the
+// line, for formats that write whole paths (properties) or dotted keys.
+value Place(table: List<String>, onValue: Bool, valueOf: List<String>, typed: List<String>)
+
+fun trimQuotes(s: String): String {
+    var a = 0
+    var b = s.byteCount
+    while a < b and s.__byte(a) == 0x22 {
+        a += 1
+    }
+    while b > a and s.__byte(b - 1) == 0x22 {
+        b -= 1
+    }
+    return s.__slice(a, b)
+}
+
+fun splitPath(s: String): List<String> {
+    var out: List<String> = []
+    for k in s.split(".") {
+        out.add(trimQuotes(k.trim()))
+    }
+    return out
+}
+
+fun withoutLast(list: List<String>): List<String> = firstKeys(list, list.count - 1)
+
+fun both(a: List<String>, b: List<String>): List<String> {
+    var out: List<String> = []
+    for k in a {
+        out.add(k)
+    }
+    for k in b {
+        out.add(k)
+    }
+    return out
+}
+
+// The lines of `text`, without their ends; none for a last empty one.
+fun plainLines(text: String): List<String> {
+    var out: List<String> = []
+    var at = 0
+    while at < text.byteCount {
+        let found = findFrom(text, "\n", at)
+        var end = if found < 0 then text.byteCount else found
+        let next = if found < 0 then text.byteCount else found + 1
+        if end > at and text.__byte(end - 1) == 0x0D {
+            end -= 1
+        }
+        out.add(text.__slice(at, end))
+        at = next
+    }
+    return out
+}
+
+// The text between the brackets of a TOML table header line, or none.
+fun headerOf(t: String): String? {
+    if t.startsWith("[[") {
+        let h = t.__slice(2, t.byteCount)
+        let end = findFrom(h, "]]", 0)
+        return if end < 0 then h else h.__slice(0, end)
+    }
+    if t.startsWith("[") {
+        let h = t.__slice(1, t.byteCount)
+        let end = findFrom(h, "]", 0)
+        return if end < 0 then h else h.__slice(0, end)
+    }
+    return null
+}
+
+// The key of a YAML line that opens a mapping, or none.
+fun opening(t: String): String? {
+    if t.endsWith(":") {
+        return t.__slice(0, t.byteCount - 1)
+    }
+    let at = findFrom(t, ": ", 0)
+    if at < 0 {
+        return null
+    }
+    let v = t.__slice(at + 2, t.byteCount)
+    if v.trim() == "" or v.trimStart().startsWith("#") {
+        return t.__slice(0, at)
+    }
+    return null
+}
+
+// A quoted JSON string at the start of `s`: its text and its length.
+fun jsonQuoted(s: String): (String, Int) {
+    var out = StringBuilder()
+    var esc = false
+    var from = 1
+    var i = 1
+    while i < s.byteCount {
+        let c = s.__byte(i)
+        if esc {
+            esc = false
+        } else if c == 0x5C {
+            out.append(s.__slice(from, i))
+            from = i + 1
+            esc = true
+        } else if c == 0x22 {
+            out.append(s.__slice(from, i))
+            return (out.build(), i + 1)
+        }
+        i += 1
+    }
+    if from < s.byteCount {
+        out.append(s.__slice(from, s.byteCount))
+    }
+    return (out.build(), s.byteCount)
+}
+
+fun place(text: String, at: Int, format: Format): Place {
+    let offset = if at < text.byteCount then at else text.byteCount
+    let head = text.__slice(0, offset)
+    let nl = head.lastIndexOf("\n")
+    let lineStart = if nl == null then 0 else nl.byte + 1
+    let before = text.__slice(lineStart, offset)
+    if format == Format.Toml {
+        var table: List<String> = []
+        for l in plainLines(text.__slice(0, lineStart)) {
+            let h = headerOf(l.trim())
+            if h != null {
+                table = splitPath(h)
+            }
+        }
+        let bt = before.trimStart()
+        if bt.startsWith("[") {
+            var skip = 0
+            while skip < bt.byteCount and bt.__byte(skip) == 0x5B {
+                skip += 1
+            }
+            return Place([], false, [], withoutLast(splitPath(bt.__slice(skip, bt.byteCount))))
+        }
+        let eq = findFrom(bt, "=", 0)
+        if eq >= 0 {
+            return Place(table, true, both(table, splitPath(bt.__slice(0, eq).trim())), [])
+        }
+        return Place(table, false, [], withoutLast(splitPath(bt)))
+    }
+    if format == Format.Yaml {
+        let indent = before.byteCount - before.trimStart().byteCount
+        var indents: List<Int> = []
+        var keys: List<String> = []
+        for l in plainLines(text.__slice(0, lineStart)) {
+            let t = l.trimStart()
+            if t == "" or t.startsWith("#") or t.startsWith("-") {
+                continue
+            }
+            let li = l.byteCount - t.byteCount
+            while indents.count > 0 and indents[indents.count - 1] >= li {
+                let _ = indents.removeLast()
+                let _ = keys.removeLast()
+            }
+            let k = opening(t)
+            if k != null {
+                indents.add(li)
+                keys.add(k.trim())
+            }
+        }
+        while indents.count > 0 and indents[indents.count - 1] >= indent {
+            let _ = indents.removeLast()
+            let _ = keys.removeLast()
+        }
+        var table: List<String> = []
+        for k in keys {
+            for part in splitPath(k) {
+                table.add(part)
+            }
+        }
+        var bt = before.trimStart()
+        while bt.startsWith("- ") {
+            bt = bt.__slice(2, bt.byteCount)
+        }
+        let colon = findFrom(bt, ":", 0)
+        if colon >= 0 {
+            return Place(table, true, both(table, splitPath(bt.__slice(0, colon))), [])
+        }
+        return Place(table, false, [], withoutLast(splitPath(bt)))
+    }
+    if format == Format.Properties {
+        let bt = before.trimStart()
+        var sep = -1
+        var i = 0
+        while i < bt.byteCount and sep < 0 {
+            if bt.__byte(i) == 0x3D or bt.__byte(i) == 0x3A {
+                sep = i
+            }
+            i += 1
+        }
+        if sep >= 0 {
+            return Place([], true, splitPath(bt.__slice(0, sep).trim()), [])
+        }
+        return Place([], false, [], withoutLast(splitPath(bt)))
+    }
+    // JSON: the keys of the objects the cursor is inside; an array, or an
+    // object that is no key's value, has none.
+    var stack: List<String?> = []
+    var lastKey: String? = null
+    var i = 0
+    while i < head.byteCount {
+        let c = head.__byte(i)
+        if c == 0x22 {
+            let q = jsonQuoted(head.__slice(i, head.byteCount))
+            if head.__slice(i + q.1, head.byteCount).trimStart().startsWith(":") {
+                lastKey = q.0
+            }
+            i += if q.1 > 1 then q.1 else 1
+            continue
+        }
+        if c == 0x7B {
+            stack.add(lastKey)
+            lastKey = null
+        } else if c == 0x5B {
+            stack.add(null)
+        } else if c == 0x7D or c == 0x5D {
+            if stack.count > 0 {
+                let _ = stack.removeLast()
+            }
+        } else if c == 0x2C {
+            lastKey = null
+        }
+        i += 1
+    }
+    var table: List<String> = []
+    for k in stack {
+        if k != null {
+            table.add(k)
+        }
+    }
+    let key = lastKey
+    if key != null {
+        return Place(table, true, both(table, [key]), [])
+    }
+    return Place(table, false, [], [])
+}
+
+// What to complete at `offset`.
+pub fun complete(meta: Meta, text: String, offset: Int, format: Format): List<Item> {
+    let at = place(text, offset, format)
+    var out: List<Item> = []
+    let quotes = format == Format.Toml or format == Format.Json
+    if at.onValue {
+        let path = at.valueOf
+        if path.count > 0 and norm(path[0]) == "dovy" {
+            return out
+        }
+        let p = meta.prop(path) ?? meta.renamed(path) ?? return out
+        let tag = p.kind.tag
+        if tag == KindTag.Enum {
+            for v in p.kind.names {
+                out.add(Item(v, if quotes then "\"$v\"" else v, p.ty, "", 20))
+            }
+        } else if tag == KindTag.Bool {
+            for v in ["true", "false"] {
+                out.add(Item(v, v, "Bool", "", 12))
+            }
+        } else if tag == KindTag.Duration {
+            for v in ["30s", "5min", "1h", "250ms"] {
+                out.add(Item(v, if quotes then "\"$v\"" else v, "Duration", "", 12))
+            }
+        }
+        let default = p.default
+        if default != null and tag != KindTag.Enum and tag != KindTag.Bool {
+            out.add(Item(default, default, "the default", "", 12))
+        }
+        if p.hidden {
+            let read = "\${env:${p.env}}"
+            out.add(
+                Item(
+                    read,
+                    if quotes then "\"$read\"" else read,
+                    "read the secret from the environment",
+                    "",
+                    15,
+                ),
+            )
+        }
+        return out
+    }
+    var table: List<String> = []
+    for k in at.table {
+        table.add(k)
+    }
+    for k in at.typed {
+        if k != "" {
+            table.add(k)
+        }
+    }
+    let head = text.__slice(0, if offset < text.byteCount then offset else text.byteCount)
+    let nl = head.lastIndexOf("\n")
+    let lastLine = head.__slice(if nl == null then 0 else nl.byte + 1, head.byteCount)
+    let inHeader = format == Format.Toml and lastLine.trimStart().startsWith("[")
+    for child in meta.children(table) {
+        let key = keyName(child.name, format)
+        let p = child.prop
+        if p != null {
+            if not inHeader {
+                let insert = match format {
+                    Format.Toml       -> "$key = "
+                    Format.Yaml       -> "$key: "
+                    Format.Properties -> "$key="
+                    Format.Json       -> "\"$key\": "
+                }
+                out.add(Item(key, insert, p.ty, propDoc(p), 10))
+            }
+            continue
+        }
+        let g = child.group
+        let insert = match format {
+            Format.Yaml -> "$key:\n"
+            Format.Json -> "\"$key\": {"
+            else        -> key
+        }
+        out.add(
+            Item(
+                key,
+                insert,
+                if g == null then "table" else g.ty,
+                if g == null then "" else g.doc ?? "",
+                9,
+            ),
+        )
+    }
+    if table.count == 0 and not inHeader {
+        let insert = match format {
+            Format.Toml       -> "dovy.import = ["
+            Format.Yaml       -> "dovy:\n  import:\n"
+            Format.Properties -> "dovy.import="
+            Format.Json       -> "\"dovy\": {"
+        }
+        out.add(
+            Item(
+                "dovy.import",
+                insert,
+                "files read after this one",
+                "Other configuration files, relative to this one; a name starting with `?` may be missing.",
+                9,
+            ),
+        )
+    }
+    return out
+}
+
+// The entry whose key, or whose value when it is no table, is at
+// `offset`.
+pub fun entryAt(text: String, offset: Int, format: Format): Entry? {
+    for e in read(text, format).entries {
+        let onKey = e.keyStart <= offset and offset <= e.keyEnd
+        let onValue = e.value.start <= offset and offset <= e.value.end and e.value.kind != VKind.Table
+        if onKey or onValue {
+            return e
+        }
+    }
+    return null
+}
+
+// What hover shows: the text and the range of the key.
+pub value Hover(pub text: String, pub start: Int, pub end: Int)
+
+// The hover text of the key at `offset`.
+pub fun hover(meta: Meta, text: String, offset: Int, format: Format): Hover? {
+    let e = entryAt(text, offset, format) ?? return null
+    let p = meta.prop(e.path) ?? meta.renamed(e.path)
+    if p != null {
+        return Hover("**${p.kebab()}**\n\n${propDoc(p)}", e.keyStart, e.keyEnd)
+    }
+    let g = meta.group(e.path) ?? return null
+    var s = "**${e.path.join(".")}**: `${g.ty}`"
+    let doc = g.doc
+    if doc != null {
+        s = "$s\n\n$doc"
+    }
+    return Hover(s, e.keyStart, e.keyEnd)
+}
+
+// Where a field is declared: its file and the range of its name.
+pub value Declared(pub file: Int, pub start: Int, pub end: Int)
+
+// Where the field of the key at `offset` is declared.
+pub fun definition(meta: Meta, text: String, offset: Int, format: Format): Declared? {
+    let e = entryAt(text, offset, format) ?? return null
+    let p = meta.prop(e.path) ?? meta.renamed(e.path)
+    if p != null {
+        if p.defFile >= 0 {
+            return Declared(p.defFile, p.defStart, p.defEnd)
+        }
+    }
+    let g = meta.group(e.path) ?? return null
+    return if g.defFile >= 0 then Declared(g.defFile, g.defStart, g.defEnd) else null
+}
