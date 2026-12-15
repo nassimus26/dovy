@@ -1,0 +1,494 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A COFF relocatable object (`.obj`) for Windows, as the quick code
+// generator writes it: sections with their bytes, the symbols they define,
+// and relocations whose addends sit in the bytes they patch, as COFF has
+// them. The x86-64 code generator's relocations, given as for ELF, are
+// turned into COFF's here (`coffSectionsX64`).
+
+// The machines: the header's `Machine`.
+internal const IMAGE_FILE_MACHINE_AMD64: Int = 34404
+internal const IMAGE_FILE_MACHINE_ARM64: Int = 43620
+
+// The x86-64 relocations used: a 64-bit address, a 32-bit address from
+// the image's base (`.pdata`), a 32-bit displacement from the end of
+// the field.
+internal const IMAGE_REL_AMD64_ADDR64: Int = 1
+internal const IMAGE_REL_AMD64_ADDR32NB: Int = 3
+internal const IMAGE_REL_AMD64_REL32: Int = 4
+
+// Section characteristics: code, read-only data, writable data and the
+// unwind tables, with their alignment.
+internal const SCN_TEXT: Int = 1615855648
+internal const SCN_RDATA: Int = 1079001152
+internal const SCN_DATA: Int = 3226468416
+internal const SCN_UNWIND: Int = 1076887616
+// IMAGE_SCN_LNK_NRELOC_OVFL: more relocations than 16 bits count.
+const SCN_NRELOC_OVFL: Int = 16777216
+
+// A symbol a section defines: where, whether it is code, and whether the
+// program's other objects see it.
+internal value CoffSymbol(pub name: String, pub offset: Int, pub function: Bool, pub global: Bool)
+
+// A section of the object: its name, bytes and characteristics, the
+// symbols it defines, and its relocations: where, against which symbol
+// or section (by name), of which COFF type.
+internal class CoffSection(pub name: String, pub var bytes: ByteBuffer, pub flags: Int) {
+    pub var symbols: List<CoffSymbol> = []
+    pub var relocs: List<(Int, String, Int)> = []
+}
+
+// The object of `sections` for `machine`.
+internal fun writeCoff(machine: Int, sections: List<CoffSection>): Bytes {
+    var strings = ByteBuffer()
+    strings.addU32(0)
+    var stringAt: Map<String, Int> = [:]
+    let addString = { s: String ->
+        let known = stringAt[s]
+        if known != null {
+            known
+        } else {
+            let at = strings.count
+            strings.addText(s)
+            strings.add(u8(0))
+            stringAt[s] = at
+            at
+        }
+    }
+    // Symbols: each section's, with its auxiliary record, then the
+    // symbols defined, then those used and defined elsewhere.
+    var symbolIndex: Map<String, Int> = [:]
+    var sectionIndex: Map<String, Int> = [:]
+    var count = 0
+    var k = 0
+    for s in sections {
+        sectionIndex[s.name] = count
+        count += 2
+        k += 1
+    }
+    for s in sections {
+        for d in s.symbols {
+            symbolIndex[d.name] = count
+            count += 1
+        }
+    }
+    var undefined: List<String> = []
+    for s in sections {
+        for (_, target, _) in s.relocs {
+            if sectionIndex[target] == null and symbolIndex[target] == null {
+                symbolIndex[target] = count
+                undefined.add(target)
+                count += 1
+            }
+        }
+    }
+    let headers = 20 + 40 * sections.count
+    // Where each section's bytes and relocations go.
+    var dataAt: List<Int> = []
+    var relocAt: List<Int> = []
+    var cursor = headers
+    for s in sections {
+        cursor = (cursor + 15) / 16 * 16
+        dataAt.add(cursor)
+        cursor += s.bytes.count
+        cursor = (cursor + 3) / 4 * 4
+        relocAt.add(cursor)
+        let n = s.relocs.count
+        cursor += 10 * (if n > 65535 then n + 1 else n)
+    }
+    let symbolsAt = (cursor + 3) / 4 * 4
+    var out = ByteBuffer()
+    out.addU16(machine)
+    out.addU16(sections.count)
+    out.addU32(0)
+    out.addU32(symbolsAt)
+    out.addU32(count)
+    out.addU16(0)
+    out.addU16(0)
+    k = 0
+    for s in sections {
+        writeName(&out, s.name, addString, true)
+        out.addU32(0)
+        out.addU32(0)
+        out.addU32(s.bytes.count)
+        out.addU32(if s.bytes.count == 0 then 0 else dataAt[k])
+        let n = s.relocs.count
+        out.addU32(if n == 0 then 0 else relocAt[k])
+        out.addU32(0)
+        out.addU16(if n > 65535 then 65535 else n)
+        out.addU16(0)
+        out.addU32(if n > 65535 then s.flags | SCN_NRELOC_OVFL else s.flags)
+        k += 1
+    }
+    k = 0
+    for s in sections {
+        while out.count < dataAt[k] {
+            out.add(u8(0))
+        }
+        out.addBytes(s.bytes.toBytes())
+        while out.count < relocAt[k] {
+            out.add(u8(0))
+        }
+        if s.relocs.count > 65535 {
+            // The real count, in the first relocation's place.
+            out.addU32(s.relocs.count + 1)
+            out.addU32(0)
+            out.addU16(0)
+        }
+        for (offset, target, kind) in s.relocs {
+            out.addU32(offset)
+            out.addU32(sectionIndex[target] ?? symbolIndex[target] ?? 0)
+            out.addU16(kind)
+        }
+        k += 1
+    }
+    while out.count < symbolsAt {
+        out.add(u8(0))
+    }
+    k = 0
+    for s in sections {
+        // IMAGE_SYM_CLASS_STATIC, one auxiliary record: the section's
+        // length, relocations and number.
+        writeName(&out, s.name, addString, false)
+        out.addU32(0)
+        out.addU16(k + 1)
+        out.addU16(0)
+        out.add(u8(3))
+        out.add(u8(1))
+        out.addU32(s.bytes.count)
+        out.addU16(if s.relocs.count > 65535 then 65535 else s.relocs.count)
+        out.addU16(0)
+        out.addU32(0)
+        out.addU16(k + 1)
+        out.add(u8(0))
+        out.add(u8(0))
+        out.add(u8(0))
+        out.add(u8(0))
+        k += 1
+    }
+    k = 0
+    for s in sections {
+        for d in s.symbols {
+            writeName(&out, d.name, addString, false)
+            out.addU32(d.offset)
+            out.addU16(k + 1)
+            // A function's type is 0x20; IMAGE_SYM_CLASS_EXTERNAL or STATIC.
+            out.addU16(if d.function then 32 else 0)
+            out.add(u8(if d.global then 2 else 3))
+            out.add(u8(0))
+        }
+        k += 1
+    }
+    for name in undefined {
+        writeName(&out, name, addString, false)
+        out.addU32(0)
+        out.addU16(0)
+        out.addU16(0)
+        out.add(u8(2))
+        out.add(u8(0))
+    }
+    strings.writeU32(0, strings.count)
+    out.addBytes(strings.toBytes())
+    return out.toBytes()
+}
+
+// An 8-byte name field: the name itself when it fits, else where it is
+// in the string table: `/offset` for a section, four zero bytes and the
+// offset for a symbol.
+fun writeName(out: inout ByteBuffer, name: String, addString: (String) -> Int, section: Bool) {
+    if name.byteCount <= 8 {
+        out.addText(name)
+        var n = name.byteCount
+        while n < 8 {
+            out.add(u8(0))
+            n += 1
+        }
+        return
+    }
+    let at = addString(name)
+    if section {
+        let text = "/$at"
+        out.addText(text)
+        var n = text.byteCount
+        while n < 8 {
+            out.add(u8(0))
+            n += 1
+        }
+        return
+    }
+    out.addU32(0)
+    out.addU32(at)
+}
+
+// The x86-64 code generator's object as COFF sections: the code with its
+// relocations (an ELF kind and addend, turned into COFF's with the addend
+// written in place), its read-only data, the extra sections (writable
+// data stays `.data`, the rest goes to `.rdata`) and the unwind tables.
+internal fun coffObjectX64(text: ByteBuffer, rodata: ByteBuffer, relocs: List<NativeReloc>, functions: List<DefinedFunction>, extra: List<ExtraSection>, unwind: List<WinUnwind>): Bytes {
+    var code = text
+    var textSection = CoffSection(".text", code, SCN_TEXT)
+    for r in relocs {
+        let target = if r.symbol == RODATA_SYMBOL then ".rdata" else r.symbol
+        if r.kind == R_X86_64_64 {
+            code.writeI64(r.offset, r.addend)
+            textSection.relocs.add((r.offset, target, IMAGE_REL_AMD64_ADDR64))
+        } else {
+            // PC32, PLT32: the displacement from the end of the field.
+            code.writeU32(r.offset, (r.addend + 4) & 4294967295)
+            textSection.relocs.add((r.offset, target, IMAGE_REL_AMD64_REL32))
+        }
+    }
+    textSection.bytes = code
+    for f in functions {
+        textSection.symbols.add(CoffSymbol(f.symbol, f.offset, true, f.global))
+    }
+    var sections = [textSection, CoffSection(".rdata", rodata, SCN_RDATA)]
+    var dataSections: List<CoffSection> = []
+    for e in extra {
+        let writable = e.name == ".data"
+        var bytes = e.bytes
+        var s = CoffSection(if writable then ".data" else ".rdata\$dovy", bytes, if writable then SCN_DATA else SCN_RDATA)
+        for r in e.relocs {
+            bytes.writeI64(r.offset, r.addend)
+            s.relocs.add((r.offset, r.target, IMAGE_REL_AMD64_ADDR64))
+        }
+        s.bytes = bytes
+        for (name, offset, _) in e.symbols {
+            s.symbols.add(CoffSymbol(name, offset, false, true))
+        }
+        dataSections.add(s)
+    }
+    sections.addAll(dataSections)
+    if not unwind.isEmpty {
+        let (xdata, pdata) = unwindSections(unwind)
+        sections.add(xdata)
+        sections.add(pdata)
+    }
+    return writeCoff(IMAGE_FILE_MACHINE_AMD64, sections)
+}
+
+// The trace tables' object for Windows: their bytes in a read-only data
+// section, the symbols they define, and the addresses they hold.
+internal fun tablesCoff(data: ByteBuffer, defined: List<(String, Int)>, refs: List<(Int, String)>, machine: Int = IMAGE_FILE_MACHINE_AMD64): Bytes {
+    var bytes = data
+    var s = CoffSection(".rdata\$dovy_trace_table", bytes, SCN_RDATA)
+    for (name, at) in defined {
+        s.symbols.add(CoffSymbol(name, at, false, true))
+    }
+    for (offset, name) in refs {
+        bytes.writeI64(offset, 0)
+        // IMAGE_REL_ARM64_ADDR64 is 14.
+        s.relocs.add((offset, name, if machine == IMAGE_FILE_MACHINE_ARM64 then 14 else IMAGE_REL_AMD64_ADDR64))
+    }
+    s.bytes = bytes
+    return writeCoff(machine, [s])
+}
+
+// ------------------------------------------------------------ unwinding
+
+// The unwind codes of an x86-64 prologue, as Windows reads them to walk
+// the stack (exceptions, debuggers): `push` of a register, the frame
+// pointer set from rsp, an allocation of bytes.
+internal const UNWIND_PUSH: Int = 0
+internal const UNWIND_ALLOC: Int = 1
+internal const UNWIND_SET_FRAME: Int = 3
+
+// One step of a prologue: where the instruction ends, from the function's
+// start, what it did, and its register or size.
+internal value PrologueStep(pub end: Int, pub op: Int, pub value: Int)
+
+// A function's code range and its prologue.
+internal class WinUnwind(pub start: Int, pub size: Int) {
+    pub var steps: List<PrologueStep> = []
+}
+
+// The `.xdata` section, an UNWIND_INFO per function, and the `.pdata`
+// section pointing at each function's code and its unwind information.
+fun unwindSections(fns: List<WinUnwind>): (CoffSection, CoffSection) {
+    var xdata = ByteBuffer()
+    var pdata = ByteBuffer()
+    var x = CoffSection(".xdata", xdata, SCN_UNWIND)
+    var p = CoffSection(".pdata", pdata, SCN_UNWIND)
+    for f in fns {
+        while xdata.count % 4 != 0 {
+            xdata.add(u8(0))
+        }
+        let at = xdata.count
+        // The codes, last step first; an allocation takes one slot more
+        // (its size over 8) or two (its size).
+        var codes: List<Int> = []
+        var prologue = 0
+        for step in f.steps {
+            if step.end > prologue {
+                prologue = step.end
+            }
+        }
+        var i = f.steps.count - 1
+        while i >= 0 {
+            let s = f.steps[i]
+            if s.op == UNWIND_ALLOC {
+                if s.value == 0 {
+                    i -= 1
+                    continue
+                }
+                if s.value <= 128 {
+                    // UWOP_ALLOC_SMALL.
+                    codes.add(s.end | ((2 | ((s.value / 8 - 1) << 4)) << 8))
+                } else if s.value <= 524280 {
+                    codes.add(s.end | (1 << 8))
+                    codes.add(s.value / 8)
+                } else {
+                    codes.add(s.end | ((1 | (1 << 4)) << 8))
+                    codes.add(s.value & 65535)
+                    codes.add((s.value >> 16) & 65535)
+                }
+            } else {
+                codes.add(s.end | ((s.op | (s.value << 4)) << 8))
+            }
+            i -= 1
+        }
+        // Version 1, no handler; rbp the frame register, at offset 0.
+        xdata.add(u8(1))
+        xdata.add(u8(prologue))
+        xdata.add(u8(codes.count))
+        xdata.add(u8(5))
+        for c in codes {
+            xdata.addU16(c)
+        }
+        if codes.count % 2 == 1 {
+            xdata.addU16(0)
+        }
+        // Begin, end and unwind information, from the image's base.
+        p.relocs.add((pdata.count, ".text", IMAGE_REL_AMD64_ADDR32NB))
+        pdata.addU32(f.start)
+        p.relocs.add((pdata.count, ".text", IMAGE_REL_AMD64_ADDR32NB))
+        pdata.addU32(f.start + f.size)
+        p.relocs.add((pdata.count, ".xdata", IMAGE_REL_AMD64_ADDR32NB))
+        pdata.addU32(at)
+    }
+    x.bytes = xdata
+    p.bytes = pdata
+    return (x, p)
+}
+
+// ------------------------------------------------------------- Arm64
+
+// The Arm64 relocations used: a 32-bit address from the image's base, a
+// branch, the page of an address (`adrp`) and its offset in the page for
+// `add`, and a 64-bit address.
+internal const IMAGE_REL_ARM64_ADDR32NB: Int = 2
+internal const IMAGE_REL_ARM64_BRANCH26: Int = 3
+internal const IMAGE_REL_ARM64_PAGEBASE_REL21: Int = 4
+internal const IMAGE_REL_ARM64_PAGEOFFSET_12A: Int = 6
+internal const IMAGE_REL_ARM64_ADDR64: Int = 14
+
+// An Arm64 function's code range, the bytes its prologue allocates under
+// the saved frame and link registers, and where its epilogue (`mov sp,
+// x29`, `ldp x29, x30, [sp], #16`, `ret`) starts.
+internal value A64Unwind(pub start: Int, pub size: Int, pub frame: Int, pub epilogue: Int)
+
+// The Arm64 code generator's object as COFF sections: the code, whose
+// relocations come as for Mach-O, its read-only data with the local
+// symbols naming it, the data sections (`__data` writable, the rest
+// read-only), and the unwind tables.
+internal fun coffObjectA64(text: ByteBuffer, rodata: ByteBuffer, relocs: List<NativeReloc>, functions: List<DefinedFunction>, dataSymbols: List<(String, Int)>, extra: List<MachSection>, unwind: List<A64Unwind>): Bytes {
+    var textSection = CoffSection(".text", text, SCN_TEXT)
+    for r in relocs {
+        let kind = if r.kind == ARM64_RELOC_BRANCH26 then IMAGE_REL_ARM64_BRANCH26 else if r.kind == ARM64_RELOC_PAGE21 then IMAGE_REL_ARM64_PAGEBASE_REL21 else if r.kind == ARM64_RELOC_PAGEOFF12 then IMAGE_REL_ARM64_PAGEOFFSET_12A else -1
+        if kind < 0 {
+            fail("the relocation kind ${r.kind} has no COFF counterpart")
+        }
+        textSection.relocs.add((r.offset, r.symbol, kind))
+    }
+    for f in functions {
+        textSection.symbols.add(CoffSymbol(f.symbol, f.offset, true, f.global))
+    }
+    var ro = CoffSection(".rdata", rodata, SCN_RDATA)
+    for (name, offset) in dataSymbols {
+        ro.symbols.add(CoffSymbol(name, offset, false, false))
+    }
+    var sections = [textSection, ro]
+    for m in extra {
+        let writable = m.name == "__data"
+        var s = CoffSection(if writable then ".data" else ".rdata\$dovy", m.bytes, if writable then SCN_DATA else SCN_RDATA)
+        for (offset, name) in m.relocs {
+            s.relocs.add((offset, name, IMAGE_REL_ARM64_ADDR64))
+        }
+        for (name, offset, _) in m.symbols {
+            s.symbols.add(CoffSymbol(name, offset, false, true))
+        }
+        sections.add(s)
+    }
+    if not unwind.isEmpty {
+        let (xdata, pdata) = unwindSectionsA64(unwind)
+        sections.add(xdata)
+        sections.add(pdata)
+    }
+    return writeCoff(IMAGE_FILE_MACHINE_ARM64, sections)
+}
+
+// The `.xdata` records of Arm64 functions, with their unwind codes, and
+// the `.pdata` entries pointing at each function and its record. The
+// prologue is `stp x29, x30, [sp, #-16]!`, `mov x29, sp`, then `sub sp`
+// once or twice (the high part of the size, then the low twelve bits).
+fun unwindSectionsA64(fns: List<A64Unwind>): (CoffSection, CoffSection) {
+    var xdata = ByteBuffer()
+    var pdata = ByteBuffer()
+    var x = CoffSection(".xdata", xdata, SCN_UNWIND)
+    var p = CoffSection(".pdata", pdata, SCN_UNWIND)
+    for f in fns {
+        // A record covers up to a megabyte of code: a function longer
+        // than that goes without one.
+        if f.size / 4 >= 262144 {
+            continue
+        }
+        let at = xdata.count
+        // The codes, the prologue's last instruction first.
+        var codes: List<Int> = []
+        let hi = (f.frame >> 12) << 12
+        let lo = f.frame & 4095
+        for size in [lo, hi] {
+            if size > 0 {
+                allocCode(&codes, size)
+            }
+        }
+        let epilogueIndex = codes.count
+        // set_fp, save_fplr_x of 16 bytes, end.
+        codes.addAll([225, 129, 228])
+        while codes.count % 4 != 0 {
+            // nop padding after the end.
+            codes.add(227)
+        }
+        let words = codes.count / 4
+        // Function length in words, one epilogue scope listed after.
+        xdata.addU32(((f.size / 4) & 262143) | (1 << 22) | (words << 27))
+        xdata.addU32(((f.epilogue / 4) & 262143) | (epilogueIndex << 22))
+        for c in codes {
+            xdata.add(u8(c))
+        }
+        p.relocs.add((pdata.count, ".text", IMAGE_REL_ARM64_ADDR32NB))
+        pdata.addU32(f.start)
+        p.relocs.add((pdata.count, ".xdata", IMAGE_REL_ARM64_ADDR32NB))
+        pdata.addU32(at)
+    }
+    x.bytes = xdata
+    p.bytes = pdata
+    return (x, p)
+}
+
+// The code of one `sub sp, sp, #size`: alloc_s, alloc_m or alloc_l.
+fun allocCode(codes: inout List<Int>, size: Int) {
+    let units = size / 16
+    if units < 32 {
+        codes.add(units)
+    } else if units < 2048 {
+        codes.add(192 | (units >> 8))
+        codes.add(units & 255)
+    } else {
+        codes.add(224)
+        codes.add((units >> 16) & 255)
+        codes.add((units >> 8) & 255)
+        codes.add(units & 255)
+    }
+}

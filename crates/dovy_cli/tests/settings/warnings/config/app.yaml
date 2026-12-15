@@ -1,0 +1,18 @@
+port: 8081
+mode: read-only
+pool:
+  max-size: 30
+mail:
+  smtp_host: mx
+  password: hunter2
+  old_token: t
+  legacy_key: k
+  older: 2
+  region: eu
+hosts:
+  - a
+  - a
+port: 8082
+audit:
+  log:
+    enabled: true
