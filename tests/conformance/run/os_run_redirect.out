@@ -1,0 +1,7 @@
+out file: [] [to-err] file=to-out
+err file: [to-out] [] file=to-err
+both: [] [] to-out to-err status=0
+collected: [to-out] [to-err]
+no directory: true
+no name: true
+streamed: while running=true status=0 file=first,second

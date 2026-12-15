@@ -2674,16 +2674,30 @@ fn run_process(a: &str, b: &[u8]) -> (i64, Vec<u8>) {
     let parsed = (|| {
         let millis: i64 = field()?.parse().ok()?;
         let clear = field()? == "1";
-        let inherit = field()? == "1";
+        let streams: i64 = field()?.parse().ok()?;
         let dir = field()?;
         let program = field()?;
         let n: usize = field()?.parse().ok()?;
         let args = (0..n).map(|_| field()).collect::<Option<Vec<_>>>()?;
         let n: usize = field()?.parse().ok()?;
         let env = (0..n).map(|_| field()).collect::<Option<Vec<_>>>()?;
-        Some((millis, clear, inherit, dir, program, args, env))
+        // Where the two outputs go, as the runtime reads it: 0 collected,
+        // 1 inherited, 2 a file whose path ends the request.
+        let (out, err) = match streams {
+            0 => (0, 0),
+            1 => (1, 1),
+            10..=18 => ((streams - 10) % 3, (streams - 10) / 3),
+            _ => return None,
+        };
+        let paths = if streams >= 10 { (field()?, field()?) } else { (String::new(), String::new()) };
+        if (out == 2 && paths.0.is_empty()) || (err == 2 && paths.1.is_empty()) {
+            return None;
+        }
+        Some((millis, clear, (out, err), paths, dir, program, args, env))
     })();
-    let Some((millis, clear, inherit, dir, program, args, env)) = parsed else { return (7 * 10000, Vec::new()) };
+    let Some((millis, clear, streams, paths, dir, program, args, env)) = parsed else {
+        return (7 * 10000, Vec::new());
+    };
     let mut cmd = Command::new(&program);
     cmd.args(&args);
     if clear {
@@ -2699,7 +2713,29 @@ fn run_process(a: &str, b: &[u8]) -> (i64, Vec<u8>) {
         cmd.current_dir(&dir);
     }
     cmd.stdin(if b.is_empty() { Stdio::null() } else { Stdio::piped() });
-    let (out, err) = if inherit { (Stdio::inherit(), Stdio::inherit()) } else { (Stdio::piped(), Stdio::piped()) };
+    let failure = |e: &std::io::Error| -> (i64, Vec<u8>) {
+        let kind = match e.kind() {
+            std::io::ErrorKind::NotFound => 1,
+            std::io::ErrorKind::PermissionDenied => 2,
+            _ => 9,
+        };
+        (kind * 10000 + i64::from(e.raw_os_error().unwrap_or(0)), Vec::new())
+    };
+    let mut to = |mode: i64, path: &str| -> Result<Stdio, (i64, Vec<u8>)> {
+        Ok(match mode {
+            0 => Stdio::piped(),
+            1 => Stdio::inherit(),
+            _ => Stdio::from(std::fs::File::create(path).map_err(|e| failure(&e))?),
+        })
+    };
+    let out = match to(streams.0, &paths.0) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    let err = match to(streams.1, &paths.1) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
     cmd.stdout(out).stderr(err);
     let mut child = match cmd.spawn() {
         Ok(c) => c,

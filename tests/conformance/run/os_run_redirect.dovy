@@ -1,0 +1,99 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `os.run` sends each of a program's two outputs where `out` and `err`
+// say (17.12): collected, to this process's own stream, or to a file that
+// is made or emptied when the program starts and that another fiber reads
+// while the program still runs. The same checks run on Unix (`sh`) and on
+// Windows (`cmd`).
+import fs
+import fs.{IoError}
+import os
+
+lazy let windows = (os.env("OS") ?? "") == "Windows_NT"
+
+// `script` run by the system's shell.
+fun shell(
+    script: String,
+    out: os.Redirect? = null,
+    err: os.Redirect? = null,
+): Result<os.Output, IoError> {
+    let program = if windows { "cmd" } else { "sh" }
+    let args = if windows { ["/d", "/c", script] } else { ["-c", script] }
+    return os.run(program, args, out = out, err = err)
+}
+
+// What a file holds, without line ends and the spaces `cmd` leaves.
+fun held(path: String): String =
+    (fs.readText(path).ok() ?? "<missing>").replace("\r", "").replace(" \n", "\n").trim()
+
+// Whether the program is still running when its first line is in the file.
+shared class Progress {
+    var done = false
+    pub fun finish() {
+        done = true
+    }
+    pub fun finished(): Bool = done
+}
+
+fun main() {
+    let dir = fs.join(os.tempDir(), "dovy-os-run-redirect")
+    let _ = fs.createDir(dir, parents = true)
+    let outFile = fs.join(dir, "out.txt")
+    let errFile = fs.join(dir, "err.txt")
+    let both = "echo to-out& echo to-err>&2"
+
+    // Standard output to a file, standard error collected.
+    fs.writeText(outFile, "what the file held before\n").orFail("writes")
+    let a = shell(both, out = os.Redirect.File(outFile)).orFail("runs")
+    print("out file: [${a.stdout}] [${a.stderr.trim()}] file=${held(outFile)}")
+
+    // Standard error to a file, standard output collected.
+    let b = shell(both, err = os.Redirect.File(errFile)).orFail("runs")
+    print("err file: [${b.stdout.trim()}] [${b.stderr}] file=${held(errFile)}")
+
+    // Both to files.
+    let c =
+        shell(both, out = os.Redirect.File(outFile), err = os.Redirect.File(errFile)).orFail("runs")
+    print("both: [${c.stdout}] [${c.stderr}] ${held(outFile)} ${held(errFile)} status=${c.status}")
+
+    // Collected by name is what the default does.
+    let d = shell(both, out = os.Redirect.Collect, err = os.Redirect.Collect).orFail("runs")
+    print("collected: [${d.stdout.trim()}] [${d.stderr.trim()}]")
+
+    // A file that cannot be made, and one with no name.
+    let missing =
+        shell(both, out = os.Redirect.File(fs.join(fs.join(dir, "no-such-directory"), "x")))
+    print("no directory: ${missing.isErr()}")
+    let unnamed = shell(both, err = os.Redirect.File(""))
+    print("no name: ${unnamed.isErr()}")
+
+    // The file fills while the program runs: its first line is read
+    // before the program ends.
+    let slow =
+        if windows { "echo first& ping -n 3 127.0.0.1 >nul& echo second" } else { "echo first; sleep 2; echo second" }
+    let progress = Progress()
+    let running = async {
+        let r = shell(slow, out = os.Redirect.File(outFile))
+        progress.finish()
+        r
+    }
+    var early = false
+    var tries = 0
+    while tries < 1000 and not progress.finished() {
+        if held(outFile) == "first" {
+            early = true
+            break
+        }
+        sleep(5ms)
+        tries += 1
+    }
+    let e = (await running).orFail("runs")
+    // The reference interpreter runs one fiber at a time and waits for the
+    // program inside `os.run`: there the loop above turns once at most.
+    let whileRunning = early or tries <= 1
+    print("streamed: while running=$whileRunning status=${e.status} file=${held(outFile).replace("\n", ",")}")
+    let _ = fs.remove(outFile)
+    let _ = fs.remove(errFile)
+    let _ = fs.removeDir(dir)
+}
