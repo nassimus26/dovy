@@ -248,3 +248,7 @@ The same day, four takes of that lock went from each task: the one every switch 
 
 In the slow runs, fibers woken from the queue of the channel's lock found it taken again by a fiber that had just come, went to the back of the queue and parked a second time, 1.9 million times for a million tasks. A woken fiber now looks again a moment, as a fiber that comes does, before it queues again: over sixteen runs on four carriers the median is 2.0 s, thirteen are under 2.3 s and the slowest takes 7 s; the gate reads 6.3 times C (3.6 s against 0.57 s). What is left is the scheduler's single lock: in a slow run the receiver parks after nearly every item, and each park and wake holds that lock half a microsecond while four carriers ask for it.
 
+## 2026-12-15: `levenshtein`, the swap of the rows
+
+`levenshtein` missed its gate at 1.85 times C. A tenth of its instructions were reference counts: the swap of the two rows, `let swap = prev; prev = curr; curr = swap`, retained both lists and released both, once a row, because the rule that turns a last use into a move gave up on variables whose address is taken, and a list changed in place is one. A retain and the release of the same value now cancel when only moves between locals stand between them (`run/swap_moves`). 0.43 s to 0.34 s against C's 0.23 s: 1.48 times, inside the target of 1.5. What is left is in the inner loop, 22 instructions a cell against C's 13: the three overflow checks of the additions on values read from the lists, and the test that the inclusive range's counter is not the largest `Int`.
+
