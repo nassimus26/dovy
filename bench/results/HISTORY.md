@@ -288,3 +288,4 @@ Of the fibers waiting on one condition of an object, no more than there are carr
 
 The change is not particular to `tasks`. One fiber sending a million numbers to 64 fibers that receive them from a channel of 64 took 3.5 to 4.3 s and takes 0.9 to 1.3 s. With eight receivers and a long job for each item the time is the same as before (0.32 s); a limit of one fiber at a time made that case a third slower and was not kept. Tests `run/condition_turns`, and the existing `run/many_waiters` and `run/wait_cancel`.
 
+A refinement the same day: after a fiber woken from a ring finds its condition false, the ring wakes one fiber at a time until one finds it true. One sender and 64 receivers over a million items take 0.27 to 1.0 s (median about 0.45 s) against 0.9 to 1.3 s; `tasks` and the case with long jobs are unchanged.
