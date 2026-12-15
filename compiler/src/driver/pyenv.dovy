@@ -48,7 +48,7 @@ internal fun targetNameOf(triple: String): String {
 // The machine's own target name (`host_name`).
 internal fun hostTargetName(): String = targetNameOf(os.target())
 
-fun isTargetName(name: String): Bool {
+internal fun isTargetName(name: String): Bool {
     for t in TARGET_NAMES {
         if t.0 == name {
             return true

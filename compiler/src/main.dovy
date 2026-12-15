@@ -202,12 +202,22 @@ fun incrementalCheck(preludeDir: String, paths: List<String>): Int {
     return 0
 }
 
-fun main(args: List<String>): Int {
+fun main(given: List<String>): Int {
+    // `--offline` before the command, as `dovy --offline fetch` takes it:
+    // given to the command.
+    var args = given
+    if given.count >= 2 and given[0] == "--offline" {
+        args = given.drop(1)
+        args.add("--offline")
+    }
     if args.count >= 1 and args[0] == "build" {
         return buildCommand(args)
     }
     if args.count >= 1 and args[0] == "update" {
         return updateCommand(args)
+    }
+    if args.count >= 1 and args[0] == "fetch" {
+        return fetchCommand(args)
     }
     if args.count >= 1 and args[0] == "test" {
         return testCommand(args)
@@ -533,7 +543,9 @@ fun main(args: List<String>): Int {
         show(out.build())
         return 0
     }
-    print("usage: dovyc build PATH -o OUT [--release] [--std DIR] [--prelude DIR] [--runtime DIR]")
+    print("usage: dovyc build PATH -o OUT [--release] [--target T] [--offline] [--std DIR] [--prelude DIR] [--runtime DIR]")
+    print("       dovyc update [NAME...] [--offline]")
+    print("       dovyc fetch [--target T]... [--offline]")
     print("       dovyc fmt [--check] [PATH...]")
     print("       dovyc lsp [--stdio] [--std DIR] [--prelude DIR]")
     print("       dovyc test [FILTER] [--jobs N] [--fail-fast] [--tag T] [--skip-tag T] [--coverage] [--coverage-min P] [--format human|teamcity] [--race [N]] [--schedule SEED]")
