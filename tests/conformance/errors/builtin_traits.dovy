@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a trait implemented for a built-in type may not do (4.7).
+
+extend Int : Show {
+    fun show(): String = "x"
+}
+extend String : Show {
+    fun show(): String = "y"
+}
+
+trait Describe {
+    fun describe(): String
+    fun short(): String
+}
+
+trait Named {
+    fun name(): String
+}
+
+extend Int : Describe {
+    fun describe(): Int = self
+}
+
+extend Int : Named {
+    fun name(): String = "int"
+}
+
+extend Int : Named {
+    fun name(): String = "again"
+}
+
+extend String : Show {
+    fun show(): String = "x"
+}
+
+extend<T> (T, T) : Named {
+    fun name(): String = "pair"
+}
+
+fun needs<T: Named>(x: T): String = x.name()
+
+fun main() {
+    print(needs(1))
+    print(needs("s"))
+    print(2.5.name())
+}

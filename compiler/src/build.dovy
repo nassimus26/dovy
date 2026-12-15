@@ -33,10 +33,10 @@
 // prompt.
 
 import codegen.{buildObject, buildParts, buildQuick, bytesKey, cacheKey, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
-import driver.{loadUnit, unitLayout, pythonLinkLibs, shipPython, updateProject, targetTriple, targetName, toolchainFor, BuildUnit, Fetching, Toolchain}
+import driver.{loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, updateProject, fetchProject, targetTriple, targetName, toolchainFor, BuildUnit, Fetching, Toolchain}
 import fs
 import lower.{checkUnitProgram, Checked}
-import driver.{render, renderWarning, colored, Diagnostic}
+import driver.{render, renderWarning, colored, importForExamples, Diagnostic}
 import hir.Problem
 import syntax.Tree
 import mir.{cover, hexOf, optimize, readMir, writeMir, Program, SourceFile, textOf}
@@ -50,6 +50,8 @@ const MAIN_STACK: Int = 8 * 1024 * 1024
 // What `dovyc build` was asked.
 internal class BuildRequest(pub path: String) {
     pub var output: String = ""
+    // Whether `-o` named the output.
+    pub var outputGiven = false
     pub var release = false
     // `--offline`: only the cache and `vendor/`.
     pub var offline = false
@@ -111,6 +113,7 @@ internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
     let home = repositoryHome()
     var r = BuildRequest(p)
     r.output = if output != "" then output else defaultOutput(p)
+    r.outputGiven = output != ""
     r.release = release
     r.offline = offline
     r.target = target
@@ -189,6 +192,38 @@ internal fun updateCommand(args: List<String>): Int {
         }
     }
     match updateProject(".", names, offline) {
+        Ok(_)  -> return 0
+        Err(e) -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+}
+
+// `dovyc fetch [--target T]... [--offline]`: the exit status.
+internal fun fetchCommand(args: List<String>): Int {
+    var targets: List<String> = []
+    var offline = false
+    var i = 1
+    while i < args.count {
+        let a = args[i]
+        if a == "--offline" {
+            offline = true
+        } else if a == "--target" and i + 1 < args.count {
+            targets.add(args[i + 1])
+            i += 1
+        } else if a.startsWith("--target=") {
+            targets.add(a.drop(9))
+        } else if a.startsWith("-") {
+            printError("error: unknown option `$a`")
+            return 2
+        } else {
+            printError("error: `dovyc fetch` takes no path; run it in the project")
+            return 2
+        }
+        i += 1
+    }
+    match fetchProject(".", targets, offline) {
         Ok(_)  -> return 0
         Err(e) -> {
             printError("error: $e")
@@ -292,6 +327,22 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     let triple = unit.target
     let windows = triple.contains("windows-msvc")
     let runtime = runtimeLibrary(request, crypto, windows, triple)?
+    // A Python extension module is written into a directory: the one `-o`
+    // names, else the build directory (chapter 15.3).
+    let extension = if not unit.pythonModule then "" else if request.outputGiven then request.output else releaseDir(unit.outDir, request.release)
+    // The executable's directory is made when missing, as `dovy build -o` does.
+    let outDir = if extension != "" then extension else parentOf(request.output)
+    if outDir != "" {
+        match fs.createDir(outDir, parents = true) {
+            Ok(_)  -> {}
+            Err(e) -> return Err("cannot create $outDir: ${e.message}")
+        }
+    }
+    // Where the objects go: beside the executable, or in the module's directory.
+    let base = if extension != "" then fs.join(extension, unit.name) else request.output
+    let finish = { objects: List<String> ->
+        linkOrExtension(unit, objects, runtime, extension, request.output, triple, libs)
+    }
     // The build cache: a build whose inputs are those of the last build
     // of the same output links that build's objects again, and nothing
     // else is done.
@@ -299,7 +350,9 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     let cache = if os.env("DOVY_KEEP_LLVM") != null then ObjectCache("") else openCache(if unit.outDir == "" then "" else fs.join(unit.outDir, "dovyc-cache"))
     var fingerprint = ""
     var stampPath = ""
-    if cache.on {
+    // An extension module is linked again each time: the record names
+    // an executable.
+    if cache.on and extension == "" {
         fingerprint = unitFingerprint(request, unit, tests, layoutText, runtime, libs, triple)
         stampPath = cache.path(cacheKey(["output", absolutePath(request.output), "${request.release}"]) + ".stamp")
         let again = linkedAgain(cache, stampPath, fingerprint, runtime, request.output, triple, libs)
@@ -311,6 +364,8 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         }
     }
     let saved = savedUnit(request.prelude, layoutText, texts)
+    // `@When(profile = "release")` (chapter 12.7).
+    saved.layout.release = request.release
     if tests != null {
         // Test code sees every declaration of its project, each `test`
         // block is a function, and the program starts at the runner.
@@ -373,7 +428,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         // for the processor's dot product instructions, when it is run).
         let quick = buildQuick(program, triple, null, unit.name, os.cpuCount(), optimizedFunctions(unit, program), cache)?
         times.mark("objects")
-        let linked = link(quick.objects, runtime, request.output, triple, libs)
+        let linked = finish(quick.objects)
         times.mark("link")
         if linked.isOk() {
             remember(cache, stampPath, fingerprint, quick.objects, warnings)
@@ -397,17 +452,19 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         var paths: List<String> = []
         index = 0
         for bytes in objects {
-            let path = "${request.output}.$index.${if windows then "obj" else "o"}"
+            let path = "$base.$index.${if windows then "obj" else "o"}"
             if fs.writeBytes(path, bytes).ok() == null {
                 return Err("cannot write $path")
             }
             paths.add(path)
             index += 1
         }
-        let linked = link(paths, runtime, request.output, triple, libs)
+        let linked = finish(paths)
         times.mark("link")
         if linked.ok() != null {
             remember(cache, stampPath, fingerprint, paths, warnings)
+        }
+        if linked.ok() != null and extension == "" {
             shipPython(unit, request.output)?
         }
         if os.env("DOVY_KEEP_LLVM") == null {
@@ -432,20 +489,44 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         cache.put(key, object)
     }
     times.mark("object")
-    let objectPath = request.output + (if windows then ".obj" else ".o")
+    let objectPath = base + (if windows then ".obj" else ".o")
     if fs.writeBytes(objectPath, object).ok() == null {
         return Err("cannot write $objectPath")
     }
-    let linked = link([objectPath], runtime, request.output, triple, libs)
+    let linked = finish([objectPath])
     times.mark("link")
     if linked.ok() != null {
         remember(cache, stampPath, fingerprint, [objectPath], warnings)
+    }
+    if linked.ok() != null and extension == "" {
         shipPython(unit, request.output)?
     }
     if os.env("DOVY_KEEP_LLVM") == null {
         let _ = fs.remove(objectPath)
     }
     return linked
+}
+
+// Link `objects` into the executable `output`, or into the Python
+// extension module of `unit` in the directory `extension` when given.
+fun linkOrExtension(unit: BuildUnit, objects: List<String>, runtime: String, extension: String, output: String, triple: String, libs: List<String>): Result<Unit, String> {
+    if extension == "" {
+        return link(objects, runtime, output, triple, libs)
+    }
+    buildPythonExtension(unit, objects, runtime, extension, libs)?
+    return Ok(Unit)
+}
+
+// Where release builds go beside dev builds (`release_paths`):
+// `target/release` in a project, a `release` folder for a single file.
+fun releaseDir(outDir: String, release: Bool): String {
+    if not release {
+        return outDir
+    }
+    if outDir.endsWith("target/dev") {
+        return outDir.__slice(0, outDir.byteCount - 3) + "release"
+    }
+    return fs.join(outDir, "release")
 }
 
 // The functions a dev build optimizes, as `optimized_functions` in
@@ -700,6 +781,11 @@ internal fun reported(checked: Checked, unit: BuildUnit, trees: List<Tree>, disp
     if checked.errors.isEmpty {
         for w in checked.warnings {
             if w.file < unit.files.count and unit.files[w.file].generated {
+                continue
+            }
+            // An import that only the file's documentation examples use
+            // is used (18.6).
+            if w.file < unit.files.count and importForExamples(unit.files[w.file].text, w.message) {
                 continue
             }
             let text = renderWarning(diagnostic(w), color)

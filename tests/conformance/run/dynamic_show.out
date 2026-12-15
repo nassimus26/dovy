@@ -1,0 +1,6 @@
+Dog(name=rex, breed=lab)
+Dog(name=rex, breed=lab)
+a cat called tom
+[Animal(name=x), Dog(name=d, breed=pug), a cat called c, Corgi(name=k)]
+seen: Corgi(name=ben)
+Corgi(name=sam)

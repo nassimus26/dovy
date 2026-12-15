@@ -453,6 +453,32 @@ fun main() {
 0
 ```
 
+A trait may hold constants too, one value for the trait whatever implements it: `static const` computed by the compiler, `static lazy let` on first read. Its members name them by their short name; elsewhere they are read through the trait, and only the `pub` ones.
+
+```kotlin dovy
+trait Shape {
+    pub static const MAX_SIDES: Int = 12
+    static const UNIT = "cm"
+
+    fun sides(): Int
+    fun describe() = "${sides()} sides in $UNIT, at most $MAX_SIDES"
+}
+
+value Square(side: Int) : Shape {
+    fun sides() = 4
+}
+
+fun main() {
+    print(Square(2).describe())
+    print(Shape.MAX_SIDES)
+}
+```
+
+```text
+4 sides in cm, at most 12
+12
+```
+
 A type can also implement a trait by handing it to a part it holds: `Drivable by engine` forwards every member of `Drivable` that the type does not write itself, and `override` replaces one.
 
 ```kotlin dovy
@@ -581,6 +607,35 @@ V(a=4, b=6)
 ```
 
 - **Extensions** add functions and properties to any type, including built-in ones; `extend T : Trait { }` implements a trait for a type you did not write.
+
+A trait of your own can be implemented for a built-in type too, and then works everywhere the trait does: on a value, through a bound, and as `any Trait`.
+
+```kotlin dovy
+trait Describe {
+    fun describe(): String
+    fun loud(): String = describe() + "!"
+}
+
+extend Int : Describe {
+    fun describe(): String = "the number ${self}"
+}
+
+fun both<T: Describe>(a: T, b: T): String = a.describe() + ", " + b.describe()
+
+fun main() {
+    print(7.loud())
+    print(both(1, 2))
+    let things: List<any Describe> = [3, 4]
+    print(things[1].describe())
+}
+```
+
+```text
+the number 7!
+the number 1, the number 2
+the number 4
+```
+
 - **Operators** come from traits: `Add`, `Mul` and the others, and one type can implement `Mul<f64, V>` beside `Mul` to take another right operand; called by name, the right operand's type picks it: `v.mul<f64>(2.0)` or `Mul<f64>.mul(v, 2.0)`.
 
 ## Compile-time code

@@ -14,10 +14,7 @@
 //! differently and is not listed fails the test.
 //!
 //! `DOVYC=path` uses a `dovyc` already built instead of building one;
-//! `DOVY_SELFHOST_SHOW=1` prints every answer compared. Not on Windows:
-//! `dovyc lsp` reads its standard input through `/dev/stdin`.
-
-#![cfg(not(windows))]
+//! `DOVY_SELFHOST_SHOW=1` prints every answer compared.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};

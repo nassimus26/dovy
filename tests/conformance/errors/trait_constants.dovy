@@ -1,0 +1,20 @@
+// What a trait's constants may not be (spec 5.2).
+
+trait Shape {
+    static const LIMIT: Int = 3
+    pub static const SCALE = 2
+    static let count = 0
+    static lazy let pending: Int
+    static const LIMIT: Int = 4
+    fun sides(): Int
+}
+
+trait Named {
+    fun name(): String
+}
+
+fun main() {
+    print(Shape.LIMIT)
+    Shape.SCALE = 3
+    print(Named.missing)
+}

@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `fs.stdin()`, `fs.stdout()` and `fs.stderr()` (chapter 17.10): the
+// standard streams as files. Lines, text and bytes are read from the
+// input through one file, which keeps what `readLine` read ahead; `read`
+// gives what has arrived and "" at the end; closing a standard stream
+// leaves it open.
+
+import fs
+
+fun header(input: fs.File): Int {
+    var length = -1
+    while true {
+        let line = (input.readLine().ok() ?? fail("read")) ?? break
+        if line == "" {
+            break
+        }
+        if line.startsWith("Content-Length:") {
+            length = line.drop(15).trim().toInt() ?? -1
+        }
+    }
+    return length
+}
+
+// One framed message, as a language server reads them.
+fun message(input: fs.File, out: fs.File) {
+    let length = header(input)
+    var body = ""
+    while body.byteCount < length {
+        let more = input.read(length - body.byteCount).ok() ?? fail("read")
+        if more == "" {
+            break
+        }
+        body = body + more
+    }
+    out.write("body ${body.byteCount} bytes: ").ok() ?? fail("write")
+    out.writeLine(body).ok() ?? fail("write")
+}
+
+// `use` closes the file: the stream stays open.
+fun closed(): Bool {
+    use input = fs.stdin()
+    return input.read().isOk()
+}
+
+fun main() {
+    let out = fs.stdout()
+    let input = fs.stdin()
+    message(input, out)
+    print("next line: ${input.readLine().ok() ?? null}")
+    let bytes = input.readBytes(4).ok() ?? fail("bytes")
+    print("bytes: ${bytes.toList()}")
+    let rest = input.readAll().ok() ?? fail("rest")
+    print("rest: [${rest.trim()}]")
+    print("at the end: [${input.read().ok() ?? "?"}] ${input.readLine().ok() ?? "?"}")
+    print("finish: ${input.finish().isOk()} then ${input.read().isErr()}")
+    print("closed, then read again: ${closed()} [${fs.stdin().read().ok() ?? "?"}]")
+    fs.stderr().writeLine("to the error stream").ok() ?? fail("write")
+    out.finish().ok() ?? fail("finish")
+    print("still printing")
+}
