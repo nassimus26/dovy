@@ -9,7 +9,8 @@ One command does everything: it builds, runs, tests, formats and documents progr
 | `dovy new <name>` | Creates a project in a new directory |
 | `dovy run [file] [-- args]` | Builds and runs; arguments after `--` go to the program |
 | `dovy build [file]` | Builds an executable: `target/dev/<name>`, or `target/release/<name>` with `--release` |
-| `dovy check [file]` | Checks for errors without generating code: the fastest feedback |
+| `dovy check [file]` | Checks for errors without generating code: the fastest feedback (`--json` for tools) |
+| `dovy fix [file]` | Applies the fixes that keep what the program does, and lists the others |
 | `dovy targets` | Lists the targets and whether this `dovy` can build for each |
 
 Useful build options:

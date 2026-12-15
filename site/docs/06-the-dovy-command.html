@@ -53,6 +53,7 @@
       <a href="../docs/index.html" aria-current="page">Documentation</a>
       <a href="../tutorials/index.html">Tutorials</a>
       <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
       <a href="../index.html#benchmarks">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
@@ -121,7 +122,8 @@
 <tr><td><code>dovy new &lt;name&gt;</code></td><td>Creates a project in a new directory</td></tr>
 <tr><td><code>dovy run [file] [-- args]</code></td><td>Builds and runs; arguments after <code>--</code> go to the program</td></tr>
 <tr><td><code>dovy build [file]</code></td><td>Builds an executable: <code>target/dev/&lt;name&gt;</code>, or <code>target/release/&lt;name&gt;</code> with <code>--release</code></td></tr>
-<tr><td><code>dovy check [file]</code></td><td>Checks for errors without generating code: the fastest feedback</td></tr>
+<tr><td><code>dovy check [file]</code></td><td>Checks for errors without generating code: the fastest feedback (<code>--json</code> for tools)</td></tr>
+<tr><td><code>dovy fix [file]</code></td><td>Applies the fixes that keep what the program does, and lists the others</td></tr>
 <tr><td><code>dovy targets</code></td><td>Lists the targets and whether this <code>dovy</code> can build for each</td></tr>
 </table></div>
 <p>Useful build options:</p>
