@@ -308,24 +308,39 @@ that compares their dumps.
      before pushing with `rustup toolchain install 1.100.0 --profile
      minimal -c clippy` and `RUSTFLAGS="-D warnings" cargo +1.100.0 clippy
      --workspace --all-targets` (fixed on main 68d5312).
+   Fixed on 15 Dec:
+   - `os.run` no longer ends the program with SIGPIPE on macOS when the
+     child stops reading its input (`F_SETNOSIGPIPE` on the pipe). EPIPE
+     still just ends the input: the child chose not to read it, and
+     `os_run` expects such a run to succeed, so it is not reported.
+   - A cancellation (scope closing, failed task, outer timeout) that came
+     while a timeout's reason was set, or while a `close()` held one back,
+     was dropped; the timeout took the failure as its own and the task
+     never ended, so `TaskScope.close()` hung. It now waits beside the
+     timeout's and follows when that timeout ends (runtime and
+     interpreter). Conformance `run/timeout_cancelled_from_outside`.
+   - The second `cluster_shard_moves` leak (3 blocks, `ContextValues<
+     Deadline>`): at exit the `lazy let`s were released before the garbage
+     cycles were collected, and a `Replicated` in a cycle ran its `close()`
+     then, reading the freed `__deadline` key. Exit now collects cycles
+     first, resets each `lazy let` before releasing it (a read computes it
+     afresh) and repeats until a round releases nothing. Conformance
+     `run/lazy_let_released_in_order`. Found with `DOVY_CHECK_LEAKS=list`,
+     which now prints where each block was made and last retained (return
+     addresses; slide them by the `dovy_rt_alloc is at` line, then `atos`).
+   - `fs.rename` replaces an open file on Windows too (FileRenameInfoEx with
+     POSIX semantics, falling back to MoveFileExW). Conformance
+     `run/fs_rename_open`.
    Left:
-   - A second, older leak in `cluster_shard_moves`, about 1 run in 1,500
-     with `DOVY_THREADS=2`: 3 blocks, the storage of the map of the
-     `__deadline` context key (prelude, `ContextValues<Deadline>`), with 2
-     `timeout` frames still in it. Its owner was freed, so a reference to
-     the map's lists was taken and never let go; nothing else leaks with
-     it. Reproduce: build `cluster_shard_moves` with `--release`, run it
-     thousands of times, 48 at once, with `DOVY_THREADS=2
-     DOVY_CHECK_LEAKS=list`.
+   - `run/fs_rename_open` was checked on macOS and type-checked for
+     Windows, not yet run there: watch it in a windows job on main (or
+     probe it).
    - macos-x64: check the next main run after the Cranelift change. Before
      it, `selfhost_lower` ran over 34 min there (1m46s on macos-arm64), and
      conformance shard 0/6 took 39 min dev, 56 min release, 99 min mixed.
      If still slow, give macos-x64 its own conformance job or skip `mixed`.
    - "transfers under repeated partitions" failed once on windows-x64 (run
      49381345614), then passed 6 times in a row on the runner: a flake.
-   - A POSIX-semantics rename on Windows (`FileRenameInfoEx` with
-     `POSIX_SEMANTICS`, as Rust's std does) would let a log be replaced even
-     while another handle has it open.
 5. **Packaging and releases**: see "Releases and packages". Left: publish
    v0.1.1 on the Mac, check that every channel serves it, submit winget.
 6. **Language survey** (branch `claude/language-survey`; the older

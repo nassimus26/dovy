@@ -281,7 +281,15 @@ impl Machine<'_> {
         // than a timeout's, and an outer timeout's (a smaller number) than
         // an inner one's.
         fn outranks(a: u64, b: u64) -> bool {
-            let rank = |r: u64| if r == 0 { 0 } else if r >= TASK_FAILED { r } else { (1 << 62) - r.min(1 << 61) };
+            let rank = |r: u64| {
+                if r == 0 {
+                    0
+                } else if r >= TASK_FAILED {
+                    r
+                } else {
+                    (1 << 62) - r.min(1 << 61)
+                }
+            };
             rank(a) > rank(b)
         }
         let fb = &mut self.sched.fibers[f];
