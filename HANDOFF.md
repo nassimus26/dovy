@@ -215,8 +215,11 @@ that compares their dumps.
    `Cx::trait_nested`, `in_trait` set while a trait's members are read and
    checked; Dovy `traitNested`, `inTrait`). The branch `claude/type-checking`
    is merged into main and kept.
-   Left: traits with fields (5.3, other session) and traits nested in a
-   type (4.6).
+   Then traits declared inside a type (4.6, `run/nested_traits`:
+   `Cx::nested_traits`/`trait_outer`, scopes walked as `Item`s by
+   `nested_item_here`; Dovy `nestedTraits`, `nestedItemHere`), and paths of
+   any depth in patterns (`Outer.Middle.Level.Low`, which failed before).
+   Left: traits with fields (5.3, other session).
    Each addition: both checkers (Rust `crates/dovy_hir/src/check.rs`, Dovy
    `compiler/src/check/`), `dovy bodies|evaluated F` equal to `dovyc bodies|evaluated
    crates/dovy_hir/src F`, a `tests/conformance/run/` program agreeing in `run`,
@@ -400,6 +403,11 @@ that compares their dumps.
      before pushing with `rustup toolchain install 1.100.0 --profile
      minimal -c clippy` and `RUSTFLAGS="-D warnings" cargo +1.100.0 clippy
      --workspace --all-targets` (fixed on main 68d5312).
+     The next run (2156399) passed Lint; linux-x64, linux-arm64 and
+     macos-arm64 then hit their 3 h limit in db/s3's test: closing an HTTP
+     server waited for idle kept-alive connections, which the S3 client
+     keeps. `Listening.close()` now closes idle connections and `serve`
+     returns Ok (main 659047f, `run/server_close_idle.dovy`).
    Fixed on 15 Dec:
    - `os.run` no longer ends the program with SIGPIPE on macOS when the
      child stops reading its input (`F_SETNOSIGPIPE` on the pipe). EPIPE
@@ -429,11 +437,11 @@ that compares their dumps.
      test ended, then waited for its HTTP server task; the server waited
      for its workers, each parked on a kept-alive connection of an S3
      client that the test would release only after that wait.
-     `Listening.close()` now ends `serve`'s open connections too (the
-     workers are cancelled when the listener closed or failed; a `serve`
-     with a `connections` count still waits for them). Reproduced and
-     checked in the cloud: the S3 test takes 0.04 s, the whole
-     `dovy test --group db` and the HTTP conformance programs pass.
+     Fixed on main by 54714ea (`Listening.close()` closes the idle
+     kept-alive connections; busy ones end after their answer), which
+     landed beside this lane's own fix of the same hang. Checked in the
+     cloud: the S3 test takes 0.02 s, and the whole `dovy test --group db`
+     and the HTTP conformance programs pass.
    Left:
    - `run/fs_rename_open` was checked on macOS and type-checked for
      Windows, not yet run there: watch it in a windows job on main (or
