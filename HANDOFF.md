@@ -232,7 +232,16 @@ that compares their dumps.
    binary, it needs LLVM 18 and has no release tag. On macOS `run/os_run`
    fails before and after this lane's changes (SIGPIPE writing to a child
    that does not read its input): a runtime bug for the platform lane.
-   Left, in order: Mk programs for more benchmarks (build and output only); `@NoAlloc`
+   Cloud run of 14 Dec done (`bench/results/2026-12-14-languages-linux-x64.*`,
+   56 minutes, latest toolchains, 11 languages): Mk programs now exist for
+   every cross-language benchmark, and five whole programs were added in all
+   11 languages (`apps/json`, `graph`, `tasks`, `mapreduce`, `inventory`).
+   Dovy leads the kernels but trails C, Zig, Mk, Rust and Go on the whole
+   programs: `tasks` takes 20.7 s (about 40 us per `async` task, growing
+   with the task count; Go 0.37 s) and `graph`/`inventory` take about 2x C
+   (string-keyed maps, priority queue of values, lists inside maps). These
+   are the next performance targets.
+   Left, in order: `@NoAlloc`
    and `@NoFail` (need allocation and failure inference); error return
    traces (designed, see spec/decisions.md 2026-12-14: always on, a fiber-local
    trace started by `Err` construction and appended by each propagating `?`;
