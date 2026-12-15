@@ -6151,6 +6151,31 @@ impl<'a> BodyCk<'a> {
                 let never = self.ty(t) == Ty::Never && self.ty(e) == Ty::Never;
                 (t, Some(e), if never { Ty::Never } else { want })
             }
+            // `if c then [] else xs`: the empty literal takes the other
+            // branch's type.
+            (_, Some(els)) if empty_literal(then_node) && !empty_literal(&els) => {
+                let e = self.branch(&els, &ff, expect);
+                let et = self.ty(e);
+                let t = self.branch(then_node, &tf, if et == Ty::Never { expect } else { Expect::Hint(et) });
+                let tt = self.ty(t);
+                let ty = match self.lub(tt, et) {
+                    Some(ty) => {
+                        self.coerce(t, ty);
+                        self.coerce(e, ty);
+                        ty
+                    }
+                    None => {
+                        let (a, b) = (self.show(tt), self.show(et));
+                        self.error_help(
+                            self.range(e),
+                            format!("the branches of this `if` have different types: `{a}` and `{b}`"),
+                            "both branches must give a value of the same type",
+                        );
+                        Ty::Error
+                    }
+                };
+                (t, Some(e), ty)
+            }
             (_, Some(els)) => {
                 let t = self.branch(then_node, &tf, expect);
                 let tt = self.ty(t);
@@ -9017,4 +9042,18 @@ fn parse_format_spec(text: &str) -> Result<FormatSpec, (String, String)> {
         return bad("an integer in another base has no decimals".to_string());
     }
     Ok(spec)
+}
+
+/// `[]` or `[:]`, alone or as the only statement of a block: a literal
+/// whose type comes from where it is used.
+fn empty_literal(node: &SyntaxNode) -> bool {
+    match node.kind() {
+        LIST_EXPR => node.children().next().is_none(),
+        MAP_EXPR => node.children().next().is_none(),
+        BLOCK => {
+            let inner: Vec<SyntaxNode> = node.children().collect();
+            matches!(inner.as_slice(), [s] if s.kind() == EXPR_STMT && s.children().next().is_some_and(|e| empty_literal(&e)))
+        }
+        _ => false,
+    }
 }

@@ -78,7 +78,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.13 Assignment | run/compound_fields.dovy, run/element_updates.dovy, run/tuples.dovy, errors/map_compound.dovy, errors/tuples.dovy |
 | 7.14 String interpolation | run/format_specs.dovy, errors/format_specs.dovy |
 | 7.15 Evaluation order | none |
-| 8.1 `if` | none |
+| 8.1 `if` | run/empty_branch_literals.dovy |
 | 8.2 `match` | run/class_patterns.dovy, run/const_patterns.dovy, run/type_tests.dovy, errors/class_patterns.dovy, errors/const_patterns.dovy |
 | 8.3 Loops | run/labelled_loops.dovy, run/tuples.dovy, errors/labelled_loops.dovy |
 | 8.4 `return` | none |
@@ -279,7 +279,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 27.5 SIMD: portable vectors, first class from the first release | run/extend_traits.dovy, run/simd.dovy, run/simd_auto.dovy, run/simd_bits.dovy, run/simd_compare.dovy, run/simd_convert_lossy.dovy, run/simd_dot_exact.dovy, run/simd_dot_width.dovy, run/simd_fma.dovy, run/simd_gather.dovy, run/simd_gather_outside.dovy, run/simd_lanes.dovy, run/simd_live_lanes.dovy, run/simd_scalar.dovy, run/simd_shuffle_outside.dovy, errors/simd.dovy |
 | 27.6 Tensors | none |
 | 27.7 GPU programming | none |
-| 27.8 Automatic differentiation | run/autodiff.dovy, run/autodiff_gather.dovy, run/autodiff_index.dovy, run/autodiff_mesh.dovy, run/autodiff_scatter.dovy, run/autodiff_step.dovy, run/autodiff_wrt.dovy, run/ml_functional.dovy, run/ml_tasks.dovy, errors/autodiff_mesh.dovy, errors/autodiff_step.dovy, errors/autodiff_wrt.dovy |
+| 27.8 Automatic differentiation | run/autodiff.dovy, run/autodiff_checkpoint.dovy, run/autodiff_gather.dovy, run/autodiff_index.dovy, run/autodiff_mesh.dovy, run/autodiff_scatter.dovy, run/autodiff_step.dovy, run/autodiff_wrt.dovy, run/ml_functional.dovy, run/ml_tasks.dovy, errors/autodiff_checkpoint.dovy, errors/autodiff_mesh.dovy, errors/autodiff_step.dovy, errors/autodiff_wrt.dovy |
 | 27.9 Benchmark gates | none |
 | 27.10 Web and I/O | none |
 | 27.11 What is written where | none |
@@ -318,4 +318,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.8 Tooling | none |
 | 30.9 What it builds on | none |
 
-124 of 311 sections named; 88 programs name no section.
+125 of 311 sections named; 88 programs name no section.
