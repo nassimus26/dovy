@@ -51,7 +51,7 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
 
 - `spec/roadmap.md`, "Implementation status": the source of truth. It has
   one row per step, with a percentage and what is left. Overall on
-  2026-12-15: about 47% (58.2 of 123.9 units). Phase 4 is at about 96%.
+  2026-12-15: about 47% (58.4 of 124.4 units). Phase 4 is at about 96%.
   Since 2026-12-15, Phase 5 "Ecosystem" (named "Proofs of concept"
   until the rename that day) holds every product as a step (5.1 Dovy-DB, 5.2 Dovy-Cache, 5.3 Dovy-Stream,
   5.4 Dovy-AI, 5.5 Dovy-UI); the migration demo is Phase 6, Usable 0.x
@@ -383,7 +383,10 @@ that compares their dumps.
    pass (`Collected.configMeta()`). Fixtures in
    `crates/dovy_cli/tests/settings`; the last test of `selfhost_test` and
    `configuration_files_are_checked_and_completed` of `selfhost_lsp`
-   compare with `dovy`. The build cache's key holds the files' texts, and
+   compare with `dovy`; they also cover, since 15 Dec, find references
+   and rename between fields and keys, quick fixes (`Problem.fix`), hover
+   with the value per profile and required settings per profile
+   (`projectProblems`, files in `readOrder`). The build cache's key holds the files' texts, and
    their warnings are shown again with a cached build. Known difference:
    a TOML or JSON file that does not parse is reported in the words of
    the standard library's parser, not the Rust crates' (`toml`,
