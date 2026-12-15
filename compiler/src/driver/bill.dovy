@@ -33,8 +33,9 @@ const BILL_SECTION_ELF: String = ".dovy_sbom"
 
 // What the build was asked to do, as the bill records it.
 pub class BillOptions(pub release: Bool, pub target: String) {
-    // `--pgo`, as given.
+    // `--pgo` and `--cpu`, as given.
     pub var pgo: String = ""
+    pub var cpu: String = ""
 }
 
 // One entry of the bill, before it is written in either format.
@@ -256,6 +257,9 @@ pub fun collectBill(unit: BuildUnit, used: List<Bool>, exe: String, opts: BillOp
     }
     bill.properties.add(("dovy:target", opts.target))
     bill.properties.add(("dovy:mode", if opts.release then "release" else "dev"))
+    if opts.cpu != "" {
+        bill.properties.add(("dovy:cpu", opts.cpu))
+    }
     if opts.pgo != "" {
         bill.properties.add(("dovy:pgo", if opts.pgo == "record" then "record" else "profile"))
     }

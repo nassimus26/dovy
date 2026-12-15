@@ -1724,11 +1724,8 @@ fn dovyc_writes_the_bill_of_materials_as_dovy_does() {
     let app = base.join("app");
     let manifest = "[package]\nname = \"app\"\nversion = \"2.0.0\"\nlicense = \"Apache-2.0\"\n\n[dependencies]\nutil = { path = \"../util\" }\nunused = { path = \"../unused\" }\n";
     write(&app, "dovy.toml", manifest);
-    write(
-        &app,
-        "src/main.dovy",
-        "import util.twice\nimport crypto\n\nfun main() {\n    print(twice(21))\n    print(crypto.hmac(\"k\".bytes(), \"a\".bytes()).hex())\n}\n",
-    );
+    let source = "import util.twice\nimport crypto\n\nfun main() {\n    print(twice(21))\n    print(crypto.hmac(\"k\".bytes(), \"a\".bytes()).hex())\n}\n";
+    write(&app, "src/main.dovy", source);
     // `who` runs its compiler in the project; the outputs of the two go
     // side by side, in `out-rust` and `out-dovy`.
     let run = |who: &str, args: &[&str]| -> (Option<i32>, String, String) {
@@ -1920,6 +1917,43 @@ fn dovyc_writes_the_bill_of_materials_as_dovy_does() {
     assert_eq!(bad.0, Some(1));
     assert_eq!(run("dovy", &["build"]), bad);
     write(&app, "dovy.toml", manifest);
+    // `--cpu` (chapter 23.4): `Simd<T, auto>` is as wide as the processor
+    // named allows, in both, and the bill names the processor.
+    if cfg!(target_arch = "x86_64") {
+        write(
+            &app,
+            "src/main.dovy",
+            "import crypto\n\n@Optimize\nfun total(xs: List<f32>): f32 {\n    var acc = Simd<f32, auto>.splat(0.0)\n    for v in xs.lanes(acc) {\n        acc = acc + v\n    }\n    return acc.sum()\n}\n\nfun main() {\n    let d = Simd<f64, auto>.splat(1.5)\n    print(\"${Simd<f32, auto>.splat(0.0).count} ${d.count}\")\n    var xs: List<f32> = []\n    for i in 0..<64 {\n        xs.add(f32(i))\n    }\n    print(total(xs))\n    print(crypto.sha256(\"a\".bytes()).count)\n}\n",
+        );
+        let lanes = |who: &str, name: &str, more: &[&str]| -> String {
+            build(who, name, more);
+            let ran = Command::new(app.join(format!("out-{who}/{name}"))).output().expect("runs");
+            String::from_utf8_lossy(&ran.stdout).to_string()
+        };
+        for (name, more, wanted) in [
+            ("base", &[][..], Some("4 2\n2016\n32\n")),
+            ("v3", &["--cpu", "x86-64-v3", "--sbom"][..], Some("8 4\n2016\n32\n")),
+            ("v3r", &["--release", "--cpu", "x86-64-v3"][..], Some("8 4\n2016\n32\n")),
+            // This machine's processor: whatever it has, the same in both.
+            ("native", &["--cpu", "native"][..], None),
+        ] {
+            // A processor without AVX2 cannot run what is built for it.
+            if name.starts_with("v3") && !std::arch::is_x86_feature_detected!("avx2") {
+                continue;
+            }
+            let (a, b) = (lanes("rust", name, more), lanes("dovy", name, more));
+            assert_eq!(a, b, "{more:?}: `dovy` (left) and `dovyc` (right) differ");
+            if let Some(wanted) = wanted {
+                assert_eq!(a, wanted, "{more:?}");
+            }
+            if name == "v3" {
+                let bom = same("v3.sbom.json");
+                let cpu = bom["metadata"]["properties"].as_array().unwrap().iter().find(|p| p["name"] == "dovy:cpu");
+                assert_eq!(cpu.map(|p| p["value"].clone()), Some(serde_json::json!("x86-64-v3")));
+            }
+        }
+        write(&app, "src/main.dovy", source);
+    }
     // `[build] embed-sbom`: the bill inside the program, which each reads
     // in the other's program, and the program still runs.
     if cfg!(target_os = "linux") || cfg!(target_os = "macos") {
