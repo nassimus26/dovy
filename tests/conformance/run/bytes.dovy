@@ -23,6 +23,12 @@ fun main(): Result<Unit, IoError> {
     print(b.decodeUtf8() ?? "?")
     let h = Bytes.fromHex("00ff10Ab") ?? Bytes.empty()
     print(h.hex())
+    // Base64 (RFC 4648), padded or for URLs, and read back in either
+    // alphabet, with or without padding and line ends.
+    print("${"foobar".bytes().base64()} ${"fo".bytes().base64()} ${"f".bytes().base64()} [${Bytes.empty().base64()}]")
+    print("${Bytes.of([251, 255, 190]).base64()} ${Bytes.of([251, 255, 190]).base64(url = true)} ${"fo".bytes().base64(url = true)}")
+    print("${Bytes.fromBase64("Zm9v\nYmFy")?.decodeUtf8()} ${Bytes.fromBase64("Zm8=") == "fo".bytes()} ${Bytes.fromBase64("Zm8") == "fo".bytes()} ${Bytes.fromBase64("-_--") == Bytes.fromBase64("+/++")}")
+    print("${Bytes.fromBase64("Zm9*")} ${Bytes.fromBase64("Z")} ${Bytes.fromBase64("Zm9=v")} ${Bytes.fromBase64("Zm9")}")
     print(h[1])
     print(h.slice(1, 3) == Bytes.of([255, 16]))
     print("${h.take(2)} ${h.drop(3)} ${h.take(9).count} ${Bytes.empty().isEmpty}")
