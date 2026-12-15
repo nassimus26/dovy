@@ -226,8 +226,15 @@ that compares their dumps.
    `long` with the host's width (cimport.dovy `WINDOWS` checks);
    `--target` is on `dovyc build` only, not `dovyc test`; crypto runtimes
    are the host's only, as in `dovy`.
-   Left for Phase 3 step 5: a streaming process API for TeamCity,
-   `dovyc lsp` on Windows.
+   `dovyc test` reads the runner's results while the tests run: the
+   runner's standard output goes to `target/test/runner.out` through the
+   new `os.run(out = os.Redirect.File(path), err = os.Redirect.Inherit)`
+   (spec 17.12; runtime process.rs `To`, the interpreter, test
+   `run/os_run_redirect.dovy`), and `Tail` in test.dovy follows the file,
+   so `--format teamcity` fills an IDE's tree live and the tests' standard
+   error shows at once, as with `dovy test`. A `Process` handle with pipes
+   is still not in the standard library.
+   Left for Phase 3 step 5: `dovyc lsp` on Windows.
 4. **CI and Windows** (this file's author). Done: CI is split. Pushes to lane
    branches run only linux-x64; main and manual runs run all 12 jobs. A manual run
    can take a `probe` input that runs one command on one runner (see
