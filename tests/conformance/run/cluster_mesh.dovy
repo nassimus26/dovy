@@ -685,6 +685,13 @@ fun planned(mesh: Mesh) {
         print(line)
     }
     let got = plan.run(y).ok() ?? fail("run")
+    // The same written with operators: the plan comes from the expression.
+    let p2 = mesh.plan()
+    let e = ((p2.input(x) @ p2.input(w1)).relu() @ p2.input(w2))
+    print(e.cost() == plan.cost(y) and e.explain() == plan.explain(y))
+    let viaOps = e.run().ok() ?? fail("run")
+    print((viaOps.gather().ok() ?? fail("gather")).toList() == (got.gather().ok() ?? fail("gather")).toList())
+    viaOps.free()
     let want = xs.matmul(w1s).relu().matmul(w2s)
     print(farthest((got.gather().ok() ?? fail("gather")).toList(), want.toList()) < f32(1e-4))
     // The same steps one at a time.
