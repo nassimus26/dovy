@@ -430,13 +430,21 @@ that compares their dumps.
    with the task count; Go 0.37 s) and `graph`/`inventory` take about 2x C
    (string-keyed maps, priority queue of values, lists inside maps). These
    are the next performance targets.
-   Left, in order: wavefront SIMD kernels and the recognised two-row
-   edit-distance loop; `Simd` search in `String`/`Bytes`; the rest of
-   build speed (largest-first jobs, reused command lines); `@NoAlloc` and `@NoFail` (need
-   allocation and failure inference, extending the effects pass of
-   `@NoSuspend`); fix classes (diagnostics have no structured fixes or JSON
-   output yet, so this is larger than the survey's S). Mk benchmark
-   programs exist on main; the cloud thread runs the comparisons.
+   15 Dec (cloud thread): the lane branch `claude/language-survey-b` was
+   merged into main (branch kept). Also done then: `@NoAlloc` and `@NoFail`
+   (11.6), proved on the MIR in both compilers (`crates/dovy_mir/src/effects.rs`,
+   `compiler/src/mir/effects.dovy`; loop counters stepped after their test
+   are proven not to overflow; `errors/no_alloc_fail`); wavefront kernels
+   `text.localAlignmentScore`, `text.globalAlignmentScore`, `math.dtw` and
+   lane-wise `Simd.wrappingAdd/Sub/Mul` (`run/wavefront`, 27.5); a build
+   that printed a warning records no fingerprint, so warnings print again.
+   `selfhost_lower`'s projects test fails on main too (`π`/`τ` columns in
+   `std/math/constants.dovy`, type-checking lane).
+   Left, in order: the recognised two-row edit-distance loop; fix classes
+   (diagnostics have no structured fixes or JSON output yet, so this is
+   larger than the survey's S); `Simd` search in `String`/`Bytes`; the
+   rest of build speed (largest-first jobs, reused command lines). Mk
+   benchmark programs exist on main; the cloud thread runs the comparisons.
 
 7. **Phase 2, services** (cloud thread, 14 Dec). Done: Kafka admin checked
    against a real broker (Apache Kafka 4.4 in KRaft mode with librdkafka 2.3
