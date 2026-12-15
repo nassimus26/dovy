@@ -1,0 +1,11 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Checkpoint` is written on a function (27.8).
+
+@Checkpoint
+value Pair(a: f64, b: f64)
+
+fun main() {
+    print(Pair(1.0, 2.0).a)
+}
