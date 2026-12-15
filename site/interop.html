@@ -6,7 +6,7 @@
 <title>Interoperability: C, Python and Rust libraries in Dovy</title>
 <meta name="description" content="Dovy uses the libraries of other languages directly: C headers imported with no glue code, Python packages with typed bindings, Rust crates added by name, native Dovy rewrites taken first, and Dovy code exported to C, Rust and Python.">
 <meta property="og:title" content="Dovy interoperability: every library, one import">
-<meta property="og:description" content="C, Python and Rust libraries in Dovy with types the compiler checks, and Dovy exported back through the C ABI and as Python modules.">
+<meta property="og:description" content="C, Python and Rust libraries in Dovy with types the compiler checks, and Dovy exported back through the C ABI, as Python modules and, planned, as Java libraries.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:url" content="https://dovy.cc/interop.html">
@@ -21,7 +21,7 @@
 </script>
 <link rel="stylesheet" href="style.css?v=20261215ix">
 <link rel="stylesheet" href="ecosystem.css?v=20261215k">
-<link rel="stylesheet" href="interop.css?v=20261215a">
+<link rel="stylesheet" href="interop.css?v=20261215d">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -55,11 +55,12 @@
       <h1>Every library you rely on.<br><span class="grad">One import away.</span></h1>
       <p class="lead">Dovy does not ask you to wait for its ecosystem. A C library is called straight from its header, a Python package is imported with types the compiler checks, and Rust crates are next. Where Dovy has its own rewrite of a library, your program will take it by itself, and the original stays as the fallback. And it goes the other way: Dovy code becomes a C library or a Python module.</p>
       <p class="poc-chips">
-        <a class="poc-chip" href="#c">C <span>works</span></a>
-        <a class="poc-chip" href="#python">Python <span>works</span></a>
-        <a class="poc-chip" href="#rust">Rust <span>planned</span></a>
+        <a class="poc-chip" href="interop/c.html">C <span>works</span></a>
+        <a class="poc-chip" href="interop/python.html">Python <span>works</span></a>
+        <a class="poc-chip" href="interop/rust.html">Rust <span>planned</span></a>
         <a class="poc-chip" href="#native">Native first <span>planned</span></a>
         <a class="poc-chip" href="#export">Export to C, Rust, Python <span>works</span></a>
+        <a class="poc-chip" href="interop/java.html">Java, both ways <span>planned</span></a>
       </p>
     </div>
   </section>
@@ -69,210 +70,43 @@
       <h2>One command, one import, for every language</h2>
       <p class="section-lead">The same two steps everywhere: <code>dovy add</code> fetches the library from the place its own community publishes it and pins it in <code>dovy.lock</code>; <code>import</code> gives it to your program with types. No glue code, no hand-written C layer, no stub files. Statuses come from the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>, which counts only what is on <code>main</code> with its tests passing.</p>
       <div class="lang-grid">
-        <a class="lang" href="#c">
+        <div class="lang">
           <div class="lang-top"><strong>C</strong><span class="tag done">Works</span></div>
           <code>import c "sqlite3.h"</code>
-          <p>Headers read by clang at build time. Libraries from the system, vcpkg, Conan or Git, for every target.</p>
-        </a>
-        <a class="lang" href="#python">
+          <p>Call any C library straight from its header. No glue code.</p>
+          <a class="more" href="interop/c.html">Learn more →</a>
+        </div>
+        <div class="lang">
           <div class="lang-top"><strong>Python</strong><span class="tag done">Works</span></div>
           <code>import python.pandas</code>
-          <p>Embedded CPython, typed bindings, a pinned interpreter shipped with your program. <code style="display:inline">dovy add --python</code> is planned.</p>
-        </a>
-        <a class="lang" href="#rust">
+          <p>Any Python package, with types the compiler checks. Shipped with your program.</p>
+          <a class="more" href="interop/python.html">Learn more →</a>
+        </div>
+        <div class="lang">
           <div class="lang-top"><strong>Rust</strong><span class="tag plan">Planned</span></div>
           <code>import rust "serde_json"</code>
-          <p>Crates added by name, built by Cargo, bound from rustdoc. Phase 7. Calling a crate's <code style="display:inline">extern "C"</code> API works today.</p>
-        </a>
+          <p>Add a crate by name and call it safely. No C layer.</p>
+          <a class="more" href="interop/rust.html">Learn more →</a>
+        </div>
         <div class="lang">
           <div class="lang-top"><strong>Java</strong><span class="tag plan">Planned</span></div>
           <code>import java "org.apache.pdfbox.pdmodel"</code>
-          <p>An embedded JVM through JNI, so migrated code can keep the Java libraries that have no Dovy equivalent yet.</p>
+          <p>Java libraries compiled to native code. No JVM to install.</p>
+          <a class="more" href="interop/java.html">Learn more →</a>
         </div>
         <div class="lang">
           <div class="lang-top"><strong>C++</strong><span class="tag plan">Planned</span></div>
-          <code>import cpp "fmt/core.h"</code>
-          <p>Bindings for a practical subset: classes, explicit templates, <code style="display:inline">std::string</code>, <code style="display:inline">std::vector</code>, smart pointers. For 1.0.</p>
+          <code>import cpp "shapes.hpp"</code>
+          <p>Classes, strings, vectors and smart pointers, bound from headers.</p>
+          <a class="more" href="interop/cpp.html">Learn more →</a>
         </div>
         <div class="lang">
           <div class="lang-top"><strong>JavaScript</strong><span class="tag plan">Planned</span></div>
           <code>import js "./chart.js"</code>
-          <p>JavaScript modules and browser APIs from the <code style="display:inline">wasm32-web</code> target, with TypeScript declarations generated for your exports.</p>
+          <p>Browser APIs and JavaScript modules, from the WebAssembly target.</p>
+          <a class="more" href="interop/javascript.html">Learn more →</a>
         </div>
       </div>
-    </div>
-  </section>
-
-  <!-- C -->
-  <section class="ix-sec" id="c">
-    <div class="wrap">
-      <span class="kicker">Calling C</span>
-      <h2>C headers, imported as they are <span class="tag done">Works</span></h2>
-      <p class="pitch">Name the header, and clang reads it during the build: functions, structs, enums, constants and simple macros become a Dovy package. Nobody writes a binding by hand, and the bindings are made again only when the header changes.</p>
-      <div class="split">
-        <div>
-          <div class="code-card">
-            <div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div>
-<pre><code class="sh">[c-dependencies]
-sqlite3 = { vcpkg = "sqlite3", version = "3.46", header = "sqlite3.h" }
-zstd    = { conan = "zstd/1.5.6", header = "zstd.h" }
-duckdb  = { git = "github.com/duckdb/duckdb", tag = "v1.1.3", build = "cmake", header = "duckdb.h" }
-png     = { system = "libpng", install = { brew = "libpng", apt = "libpng-dev" } }</code></pre>
-          </div>
-          <div class="code-card">
-            <div class="code-head"><span></span><span></span><span></span><em>version.dovy</em></div>
-<pre><code class="dovy">import c "sqlite3.h" as sqlite
-
-// The `unsafe` call is wrapped once; the rest of the program is safe.
-fun version(): String = unsafe {
-    let v = sqlite.sqlite3_libversion() ?? return "unknown"
-    String.fromC(v)
-}</code></pre>
-          </div>
-        </div>
-        <div class="code-card">
-          <div class="code-head"><span></span><span></span><span></span><em>sort.dovy</em></div>
-<pre><code class="dovy">import c "stdlib.h"
-
-// A plain Dovy function is a C callback. It may even sleep:
-// the C call runs on its fiber, and other fibers go on.
-fun descending(a: Ptr&lt;Unit&gt;?, b: Ptr&lt;Unit&gt;?): c.Int {
-    if a == null or b == null {
-        return 0
-    }
-    let x = unsafe { a.cast&lt;i64&gt;().read() }
-    let y = unsafe { b.cast&lt;i64&gt;().read() }
-    return if x &gt; y { -1 } else if x &lt; y { 1 } else { 0 }
-}
-
-// C structs by value, with the platform's own layout.
-@Layout(C)
-value Point(x: f64, y: f64)
-
-fun sortDescending(p: Ptr&lt;i64&gt;, count: Int) = unsafe {
-    stdlib.qsort(p.cast&lt;Unit&gt;(), u64(count), 8, descending)
-}</code></pre>
-        </div>
-      </div>
-      <ul class="caps">
-        <li class="done"><strong><code>import c</code> from any header</strong><span>Functions, structs, enums, constants and plain macros. Inline functions get a small C shim compiled by clang, so <code>static inline</code> works too.</span></li>
-        <li class="done"><strong>Structs, enums, function pointers</strong><span><code>@Layout(C)</code> values passed by value exactly as the C compiler does on x86-64 and Arm, checked against it. <code>@Convention(C)</code> function types both ways.</span></li>
-        <li class="done"><strong>Callbacks that never block the runtime</strong><span>C can call back into Dovy, even from threads Dovy did not start, and a callback may park its fiber.</span></li>
-        <li class="done"><strong>Variadic functions</strong><span><code>printf</code> and friends with C's promotions, checked against the C library on x86-64 and Arm.</span></li>
-        <li class="done"><strong>Libraries from anywhere</strong><span>System libraries through pkg-config, vcpkg ports, Conan references, Git repositories and source archives built with CMake, Meson, <code>configure</code> or Make, pinned in <code>dovy.lock</code>.</span></li>
-        <li class="done"><strong>Cross-compiled</strong><span>Each C library is built for the target you build for, and <code>import c</code> reads that target's headers. Windows with MSVC included.</span></li>
-      </ul>
-      <p class="note"><strong>Planned:</strong> <code>dovy add --c sqlite3</code>, the one-step command that writes the <code>[c-dependencies]</code> entry for you (Phase 7). Today you write the entry, as above.</p>
-    </div>
-  </section>
-
-  <!-- Python -->
-  <section class="ix-sec" id="python">
-    <div class="wrap">
-      <span class="kicker">Calling Python</span>
-      <h2>The Python ecosystem, with types <span class="tag done">Works</span></h2>
-      <p class="pitch">Any Python module imports in one line. The libraries data work runs on (NumPy, pandas, Polars, matplotlib, SciPy, OpenCV) have typed bindings, so the compiler checks every call and your editor completes them, and arrays are lent to Python without a copy. A release build ships a pinned interpreter and the packages next to the executable, so it runs on a machine with no Python.</p>
-      <div class="split">
-        <div>
-          <div class="code-card">
-            <div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div>
-<pre><code class="sh">[python]
-version = "3.13"     # a pinned interpreter that dovy downloads
-
-[python-dependencies]
-pandas = "&gt;=2.2"</code></pre>
-          </div>
-          <div class="code-card">
-            <div class="code-head"><span></span><span></span><span></span><em>sales.dovy</em></div>
-<pre><code class="dovy">import python.pandas
-
-fun main() {
-    let df = pandas.columns()
-        .add("city", ["Paris", "Lyon", "Paris", "Nice"])
-        .add("temp", [12.0, 9.0, 14.0, 18.0])
-        .add("sold", [3, 5, 2, 7])
-        .frame()
-    // Typed columns and operators, checked by the compiler.
-    let warm = df.filter(df.col("temp").gt(10.0) &amp; df.col("city").ne("Nice"))
-    print(warm.groupBy(["city"]).agg(["temp": "mean", "sold": "sum"]))
-}</code></pre>
-          </div>
-        </div>
-        <div class="code-card">
-          <div class="code-head"><span></span><span></span><span></span><em>stats.dovy</em></div>
-<pre><code class="dovy">import py "math"
-import py "statistics" as stats
-
-// A Python exception is an error that `?` passes on,
-// with Python's type, message and traceback.
-fun root(x: f64): Result&lt;f64&gt; {
-    let r = math.sqrt(x)?
-    return Ok(r as f64)
-}
-
-fun main() {
-    print(root(16.0))                 // Ok(4)
-
-    // Dovy lists go to Python; `as` brings values back.
-    let samples = [2.5, 3.0, 4.5, 4.0, 6.0]
-    print(stats.median(samples) as f64)
-
-    // Big integers come back as BigInt.
-    print(math.factorial(25))
-}</code></pre>
-          <div class="code-out"><span class="prompt">$ dovy run</span>
-Ok(4)
-4
-15511210043330985984000000</div>
-        </div>
-      </div>
-      <ul class="caps">
-        <li class="done"><strong>Any module, one line</strong><span><code>import py "module"</code>: calls, members, operators, keyword arguments, iterators in <code>for</code>, context managers in <code>use</code>.</span></li>
-        <li class="done"><strong>Typed bindings</strong><span>From <code>.pyi</code> stubs, and first-party packages for NumPy, pandas, Polars, matplotlib, SciPy and OpenCV. See <a href="docs/23-data-science-libraries.html">data science libraries</a>.</span></li>
-        <li class="done"><strong>Zero-copy arrays</strong><span>Lists of numbers and <code>Bytes</code> lent to Python as read-only buffers; NumPy and Polars see Dovy's own memory.</span></li>
-        <li class="done"><strong>Pinned and shipped</strong><span>Packages pinned with their hashes per target, installed in the project's own environment, shipped beside the executable with a relocatable CPython.</span></li>
-        <li class="done"><strong>Fibers and the interpreter lock</strong><span>Fibers take turns on Python without blocking their threads, and call it in parallel on free-threaded builds (3.13t and later).</span></li>
-        <li class="plan"><strong><code>dovy add --python pandas</code></strong><span>One step for the entry, the interpreter, resolution with uv for every target, the lock and the bindings, and <code>import py "pandas"</code> picking the typed binding by itself (Phase 7).</span></li>
-      </ul>
-    </div>
-  </section>
-
-  <!-- Rust -->
-  <section class="ix-sec" id="rust">
-    <div class="wrap">
-      <span class="kicker">Calling Rust</span>
-      <h2>Rust crates, added by name <span class="tag plan">Planned</span></h2>
-      <p class="pitch">The design is in <a href="https://github.com/nassimus26/dovy/blob/main/spec/15-interop.md#154-rust">chapter 15.4 of the specification</a> and the work is scheduled in Phase 7. <code>dovy</code> pins a Rust toolchain, Cargo builds the crates into one static library, and the bridge is generated from rustdoc for exactly the items your program uses. Nobody writes <code>extern "C"</code> or a header.</p>
-      <div class="split">
-        <div class="code-card">
-          <div class="code-head"><span></span><span></span><span></span><em>terminal (planned)</em></div>
-<pre><code class="sh">$ dovy add --rust serde_json
-  rust     1.100.0 (pinned toolchain; none was set)
-  resolve  serde_json 1.0.133, serde 1.0.215, itoa 1.0.14, memchr 2.7.4, ryu 1.0.18
-  use      import rust "serde_json" as json</code></pre>
-        </div>
-        <div class="code-card">
-          <div class="code-head"><span></span><span></span><span></span><em>point.dovy (planned)</em></div>
-<pre><code class="dovy">import rust "serde_json" as json
-
-@Derive(Json)
-value Point(x: f64, y: f64)
-
-fun main(): Result&lt;Unit&gt; {
-    // Dovy types that derive a format are serde types in Rust.
-    let text = json.to_string(Point(1.5, -2.0))?
-    let back = json.from_str&lt;Point&gt;(text)?
-    println(back.x + back.y)
-    return Ok(())
-}</code></pre>
-        </div>
-      </div>
-      <ul class="caps">
-        <li class="plan"><strong>Types as Rust programmers expect</strong><span><code>&amp;str</code> borrowed without a copy, <code>Vec</code> as <code>List</code>, <code>Option</code> as <code>T?</code>, <code>Result</code> as <code>Result</code>, iterators as <code>Seq</code>, <code>async fn</code> parking the fiber.</span></li>
-        <li class="plan"><strong>Safe by default</strong><span>A safe Rust function needs no <code>unsafe</code> in Dovy. A panic fails the calling fiber with Rust's backtrace; <code>!Send</code> types stay on their fiber.</span></li>
-        <li class="plan"><strong>Optimized across the boundary</strong><span>Release builds inline across languages, since Rust and Dovy's release backend share LLVM. Build scripts and macros run sandboxed.</span></li>
-      </ul>
-      <p class="note"><strong>Works today:</strong> a crate that exports an <code>extern "C"</code> API is called with <code>@Foreign</code>, as any C library is, and Rust can call Dovy through the C ABI (see <a href="#export">Export</a>).</p>
     </div>
   </section>
 
@@ -311,7 +145,7 @@ fun main(): Result&lt;Unit&gt; {
     <div class="wrap">
       <span class="kicker">The other way round</span>
       <h2>Dovy as a library for C, Rust and Python <span class="tag done">Works</span></h2>
-      <p class="pitch">Write the fast part in Dovy and keep the rest of your system. <code>[lib] type = "c"</code> builds a static and a shared library with a generated C header, callable from C, C++, Rust, Go or anything with a C FFI. <code>[lib] type = "python"</code> builds a Python extension module.</p>
+      <p class="pitch">Write the fast part in Dovy and keep the rest of your system. <code>[lib] type = "c"</code> builds a static and a shared library with a generated C header, callable from C, C++, Rust, Go, Java or anything with a C FFI. <code>[lib] type = "python"</code> builds a Python extension module. A typed jar for Java and Kotlin is planned: see <a href="interop/java.html">Java, both ways</a>.</p>
       <div class="split">
         <div>
           <div class="code-card">
