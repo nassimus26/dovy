@@ -320,7 +320,8 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.9 Focus and the keyboard | none |
 | 30.10 Direct manipulation of any element | none |
 | 30.11 What Dovy-UI rules out | none |
-| 30.12 What it builds on | none |
+| 30.12 Testing: component tests and application tests | none |
+| 30.13 What it builds on | none |
 | 5.1 Database: Dovy-DB: 98% | none |
 | 5.2 Distributed cache: Dovy-Cache: 0% | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/collection_traits.dovy, errors/declaration_mistakes.dovy, errors/trait_constants.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
 | 5.3 Message broker: Dovy-Stream: 0% | none |

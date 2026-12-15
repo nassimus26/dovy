@@ -124,7 +124,7 @@ The third gives the one property the others cannot: the same interface on every 
 
 - **Live reload.** A development build reloads changed component functions into the running application, keeping state, through the per-function machine code reuse of `object(instance)` ([21.3](21-implementation.md)).
 - **Previews.** A function marked `@Preview` renders in the IDE plugins (18.5) at chosen size classes, themes, text sizes and locales, side by side.
-- **Tests.** `ui.test` drives components headlessly on the CPU rasterizer: find by semantics (`byRole`, `byLabel`), click, type, scroll and wait on the virtual clock; golden images compared per pixel with a tolerance, rendered identically on every platform; accessibility checks (labels, contrast, target sizes) and layouts at every size class and at 200% text size run with `dovy test`.
+- **Tests.** Component tests, run headlessly on the CPU rasterizer without the application, and application tests, which launch the real application on each platform and use it as a person would ([30.12](#3012-testing-component-tests-and-application-tests)).
 - **Inspector.** `dovy dap` shows the component tree, each component's state, layout bounds and redraw counts, and the frame timeline.
 
 ## 30.9 Focus and the keyboard
@@ -218,7 +218,7 @@ Dovy-UI is designed against the failures that make Flutter hard to use. Each rul
 | Reload | Hot reload misses changes to `initState`, enums, generics and static fields; hot restart loses state | Reload at the level of each changed function, keeping state; a change that cannot keep state says which state it reset | Live reload (30.8) |
 | Errors | Long stack traces through framework internals | Errors name the user's component path and source line first, framework frames folded | Runtime, inspector |
 | Upgrades | Breaking changes and deprecations each release; Material 3 changed every application's look; Gradle, Kotlin and CocoaPods versions in conflict | The design system is versioned: an upgrade never changes the look unless the application moves to the new version; one build tool, `dovy`, with pinned toolchains; the Gradle plugin is for Android Studio only | Golden tests, release policy |
-| Tests | Golden images differ by platform and font; `pumpAndSettle` times out with endless animations | One CPU rasterizer with bundled fonts, so golden images are the same on every machine; a virtual clock that advances animations by the test, not by time | `ui.test` |
+| Tests | Golden images differ by platform and font; `pumpAndSettle` hangs on endless animations; `integration_test` rebuilds the application for each file, runs inside it and cannot touch system dialogs, the back gesture or the background; no video or trace of a failure; weak on the web | Component tests on one CPU rasterizer with bundled fonts and a virtual clock; application tests that launch the real application on every platform, act through the real input path, wait by themselves, drive the whole device, build once per run and leave a video and trace on failure ([30.12](#3012-testing-component-tests-and-application-tests)) | `dovy test`, `dovy test --app` |
 | Accessibility | Semantics added by hand; off by default on the web | Every component carries its semantics; the web's semantic layer is always on (30.7) | Lint, `ui.test` |
 | The web | A canvas without find, selection, indexing or links | The semantic DOM layer and prerendering (30.7) | `ui.test`, size budget |
 | Size | Several megabytes for an empty application; slow first load on the web | The size and start-up targets of 30.3, gated | Performance gates |
@@ -226,7 +226,86 @@ Dovy-UI is designed against the failures that make Flutter hard to use. Each rul
 | Gestures and scrolling | Gesture-arena conflicts; nested scrolling through slivers and `NestedScrollView` | One scroll model in which nested scrolls hand over to each other by default; collapsing headers are a parameter of `Scroll`; gesture priority is declared (`Modifier.gesturePriority`) | Runtime, `ui.test` |
 | Animation | `AnimationController`, `Tween`, `Ticker` and mixins for anything not implicit | `animate(value, spec)` on state, and `Timeline` for sequences; nothing to dispose | Runtime |
 
-## 30.12 What it builds on
+## 30.12 Testing: component tests and application tests
+
+Dovy-UI has two kinds of interface tests, with one API between them. **Component tests** check a part of the interface without running the application; **application tests** build and launch the real application and use it as a person would, then check what it shows. Both find elements and act on them with the finders and handles of [30.10](#3010-direct-manipulation-of-any-element), so a step written in one reads the same in the other, and so does the code that drives the interface at run time.
+
+### Component tests
+
+`render { }` builds components in the test's own process, with no window and no application: headless, on the CPU rasterizer, with the fake clock of [19.7](19-testing.md#197-mocks-stubs-spies-and-fakes), in milliseconds each. They run with `dovy test` beside the unit tests and check behaviour, semantics, focus order (30.9), golden images (identical on every machine: one rasterizer, bundled fonts), accessibility, every size class and 200% text size.
+
+```kotlin dovy
+import ui.test.*
+
+test "the counter cannot go below zero" {
+    let screen = render { Counter(start = 1) }
+    screen.find(byLabel("−")).click()
+    expect(screen.find(byRole(Role.Text))).toHaveText("0")
+    expect(screen.find(byLabel("−"))).toBeDisabled()
+}
+```
+
+### Application tests
+
+A test that calls `launch()` is an application test. `dovy test --app` builds the application, starts it as its own process on the chosen platform, and drives it from the test through a connection to the running program:
+
+```kotlin dovy
+import ui.test.*
+
+test "a new user signs up and sees the welcome screen" {
+    let app = launch(fakes = [test.http, test.clock])          // the real application, in its own process
+    test.http.on(Post, "https://api.example.com/users").returns(201, json)
+
+    app.find(byLabel("Sign up")).click()
+    app.find(byLabel("Email")).type("ada@example.com")
+    app.find(byLabel("Password")).type("correct horse battery")
+    app.keyboard.press(Key.Enter)
+
+    app.device.allowPermission(Permission.Notifications)      // the system's own dialog
+    expect(app.find(byRole(Role.Heading))).toHaveText("Welcome, Ada")
+    expect(app).toMatchGolden("welcome.png", mask = [byRole(Role.Image)])
+}
+```
+
+- **Like a person, through the real stack.** Clicks, taps, swipes, drags, scrolls, keys and text reach the application through the platform's own input path (the window system on the desktop, the simulator or the device's input on iOS and Android, real browser events on the web), not by calling handlers, so the shell, hit testing, gestures, input methods, the renderer and accessibility are all exercised. Text is typed key by key, or through the input method for composed scripts.
+- **Waiting is built in.** Every action waits until its target is on screen, enabled, not moving and the topmost element at the point it will touch; every `expect` retries until it holds or the test's time limit passes. Tests have no sleeps and nothing like Flutter's `pumpAndSettle`, which hangs on any endless animation.
+- **The whole device.** `app.device` drives what lies outside the application: system permission dialogs, notifications, the share sheet and file pickers, the back button and gesture, sending the application to the background and back, killing and restoring it, rotation, dark mode, text size, locale, the network going away, deep links, the clipboard and biometric prompts (simulated where the platform has a simulator). Flutter's `integration_test` runs inside the application and cannot touch any of these without another tool.
+- **Fakes or the real world.** `launch(fakes = ...)` starts the application with the fakes of 19.7 (HTTP, clock, file system, database, network, environment) controlled from the test; without them it talks to whatever its configuration names, such as a staging server.
+- **Checks.** Semantics and text, element state, golden images of the window with masks for what changes, an accessibility audit of every screen the test visits (`expect(app).toBeAccessible()`, and always with `--audit`), frame times (`app.measureFrames { scroll... }` with `toHaveP95Below(8.3.ms)`), application logs, and that the application did not crash or log an error.
+- **Every platform from one test.** `--platform` chooses macOS, Windows, Linux, the web (`--browser chromium`, `firefox`, `webkit` or `all`), the iOS simulator, an Android emulator, or a connected device by name (`--device "Pixel 9"`); `--platform all` runs the same test on each. On Linux continuous integration machines `dovy` brings its own headless compositor and GPU-less rendering, so no display is needed. `@When` skips a test on a platform.
+- **Fast enough to run often.** The application is built once per run, not once per test file as Flutter does; each test gets a fresh application state through a reset over the connection instead of a new process, unless it asks for one with `launch(fresh = true)`. Tests run in parallel, one application instance each, and split across machines with `--shard 2/8`. `dovy test --app --watch` keeps the application running and reruns the tests after each change, with live reload (30.8).
+- **Failures explained.** A failing application test leaves a trace in `target/test/app/`: a video of the run, a screenshot and the element tree at each step, the timeline of actions, waits and frames, the application's logs, and the step that failed with the elements that nearly matched. `dovy dap` opens the trace and steps through it like a recording. A test that passes only on a retry (`--retries 2`) is reported as flaky, not as passed.
+- **Recorded from use.** `dovy test --record` opens the application and writes the test as a person uses it, with semantic finders (`byLabel`, `byRole`), never screen positions, ready to add `expect` lines to.
+
+### What is taken from Flutter's test APIs
+
+Flutter's testing is the part of it worth keeping. Its APIs were studied (`flutter_test` with `WidgetTester`, its finders and matchers, `integration_test`, the older `flutter_driver`, golden files, the accessibility guidelines, and Patrol, the community tool that adds what `integration_test` lacks), and their good ideas are kept here, in one API for both kinds of test:
+
+| In Flutter | Kept in Dovy-UI as |
+|---|---|
+| `find.text`, `find.byKey`, `find.byType`, `find.byIcon`, `find.byTooltip`, `find.bySemanticsLabel`, `find.byWidgetPredicate` | `byText`, `byId`, `byType<T>()`, `byIcon`, `byTooltip`, `byLabel`, `byRole`, `byPredicate { }` |
+| `find.descendant`, `find.ancestor`, `.first`, `.last`, `.at(n)` | `inside(...)`, `containing(...)`, `near(...)`, `.first()`, `.last()`, `.at(n)` |
+| Patrol's short finders, `$('Sign in').tap()` | `app("Sign in").click()`: a string finds by label, then by text |
+| `findsOneWidget`, `findsNothing`, `findsNWidgets(n)`, `findsAtLeastNWidgets(n)` | `toFindOne()`, `toFindNone()`, `toFind(n)`, `toFindAtLeast(n)`, with the near misses listed on failure |
+| `tap`, `longPress`, `enterText`, `drag`, `fling`, `scrollUntilVisible`, `ensureVisible` | `click`, `longPress`, `type`, `drag`, `fling`, `scrollIntoView` (done by every action first) |
+| `TestGesture` (pointer down, move, up), multi-touch | `pointer.down`, `moveTo`, `up`; `touch.pinch`, `touch.rotate`, several fingers |
+| `sendKeyEvent`, `simulateKeyDownEvent` | `keyboard.press(Mod + Key.S)`, `keyboard.type("...")`, with the platform's modifier |
+| `pump()`, `pump(duration)`, `pumpAndSettle()` | Waiting by default; for exact animation tests, `screen.frame()` and `screen.advance(300.ms)` step the clock frame by frame; nothing waits for "settled" |
+| `TargetPlatformVariant.all()`, `ValueVariant` | `@Variants(platform = all, size = all, theme = [Light, Dark], textScale = [1.0, 2.0], locale = ["en", "ar"])` runs a component test once per combination, in process |
+| `tester.view.physicalSize`, `devicePixelRatio`, text scale | `render(size = ..., density = ..., textScale = ..., platform = ...) { }` |
+| `matchesGoldenFile`, `flutter test --update-goldens` | `toMatchGolden("name.png")`, `dovy test --update-goldens`, with a side-by-side and difference image on failure |
+| `meetsGuideline(androidTapTargetGuideline, iOSTapTargetGuideline, labeledTapTargetGuideline, textContrastGuideline)` | `toMeet(Guideline.tapTargets, Guideline.labels, Guideline.contrast)`, and all of them in every audit |
+| `matchesSemantics`, `ensureSemantics` | `toHaveSemantics(role = ..., label = ..., actions = [...])`; semantics are always on |
+| `takeException()` | An error inside the interface fails the test unless it is expected with `expect(screen.errors)...` |
+| Mocked platform channels (`setMockMethodCallHandler`) | Fakes of the platform services (`test.platform.camera`, `location`, `files`, `notifications`), typed |
+| `integration_test`'s `traceAction`, `watchPerformance`, `takeScreenshot` | `measureFrames { }` with frame-time expectations, `app.screenshot("name")` kept in the report |
+| Patrol's native automation (`grantPermission`, `pressHome`, `openNotifications`, dark mode, airplane mode, native views) | `app.device` (above), on every platform with a simulator, and native views found like any element |
+| Patrol's one build for all tests, sharding, development mode with hot restart | Built once per run, `--shard`, `dovy test --app --watch` |
+| Firebase Test Lab and other device farms | A runner program per platform (19.12) that sends the build to a farm and passes the results back |
+
+`dovy test` runs component tests by default, `dovy test --app` the application tests, and `dovy test --all` both; reports are the same JUnit XML and TeamCity formats as the other tests (19.12).
+
+## 30.13 What it builds on
 
 | Needs | From |
 |---|---|

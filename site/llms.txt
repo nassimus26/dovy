@@ -129,7 +129,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Rendering](https://dovy.cc/dovy-ui/rendering.md): Dovy-UI owns the whole path from the component tree to the pixels, so layout, text and pixels are the same on every platform and tested once.
 - [Platforms](https://dovy.cc/dovy-ui/platforms.md): One interface, drawn the same everywhere, with what users expect from their system kept native on each.
 - [The web](https://dovy.cc/dovy-ui/the-web.md): On the web, a Dovy-UI application compiles to WebAssembly and draws into a canvas with the same renderer as every other platform.
-- [Testing and tools](https://dovy.cc/dovy-ui/testing-and-tools.md): A fast loop while building an interface, and tests that check the same pixels on every platform.
+- [Testing and tools](https://dovy.cc/dovy-ui/testing-and-tools.md): A fast loop while building an interface, and two kinds of tests: component tests that need no running application, and application tests that launch the real application and use it as a person would.
 - [API reference](https://dovy.cc/dovy-ui/api-reference.md): The ui package as it is specified in chapter 30 of the specification and used in the user interfaces guide.
 - [Status](https://dovy.cc/dovy-ui/status.md): Dovy-UI, step 5.5 of the roadmap, is planned: 0% is built (checked on 2026-12-15).
 

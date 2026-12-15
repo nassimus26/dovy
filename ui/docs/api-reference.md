@@ -55,7 +55,7 @@ The `ui` package as it is specified in [chapter 30 of the specification](../../s
 
 ## Testing
 
-`ui.test`: `render { }`, `byRole`, `byLabel`, `click`, `type`, `scroll`, `tabOrder()`, `pressTab()`, `pressArrow(dir)`, `focused()`, `matchesGolden`, `Role`.
+`ui.test`: component tests with `render { }` and `@Variants`; application tests with `launch()`, `app.device`, `app.keyboard`, `app.pointer`, `app.touch`, `measureFrames`, `screenshot`; finders (`byText`, `byId`, `byType<T>()`, `byIcon`, `byTooltip`, `byLabel`, `byRole`, `byPredicate`, `inside`, `containing`, `near`, `app("label")`); actions (`click`, `longPress`, `type`, `drag`, `fling`, `scrollIntoView`); expectations (`toFindOne`, `toFindNone`, `toFind(n)`, `toHaveText`, `toBeDisabled`, `toHaveSemantics`, `toMatchGolden`, `toMeet(Guideline...)`, `toBeAccessible`); focus (`tabOrder()`, `pressTab()`, `pressArrow(dir)`, `focused()`); `advance(d)`, `frame()`.
 
 
 ---
