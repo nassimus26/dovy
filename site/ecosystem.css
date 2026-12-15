@@ -2,7 +2,7 @@
    Dovy-UI. Used by ecosystem.html and by the showcase band of index.html. Each
    product has its own colour (--p), readable in both themes. */
 .p-db, .p-cache, .p-stream, .p-ai, .p-ui, .lib-name { --p: #0088c8; --p2: #00b8f0; }
-:root:not([data-theme="light"]) :is(.p-db, .p-cache, .p-stream, .p-ai, .p-ui, .lib-name) { --p: #00c8f2; --p2: #00a8f0; }
+:root:not([data-theme="light"]) :is(.p-db, .p-cache, .p-stream, .p-ai, .p-ui, .lib-name) { --p: #0063c8; --p2: #00a8f0; }
 
 .p-name { font-weight: 800; letter-spacing: -.01em; color: var(--p); }
 .p-grad { background: linear-gradient(90deg, var(--p), var(--p2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
