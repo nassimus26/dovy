@@ -378,7 +378,11 @@ that compares their dumps.
      49381345614), then passed 6 times in a row on the runner: a flake.
 5. **Packaging and releases**: see "Releases and packages". v0.1.1 is out
    and every channel serves it. Left: submit winget (owner's account), the
-   optional `PACKAGES_TOKEN` secret, and the Marketplace tokens.
+   optional `PACKAGES_TOKEN` secret, and the Marketplace tokens. VS Code
+   Marketplace: publisher `nmoualek` (extension id `nmoualek.dovy`), trusted
+   publishing from release.yml (OIDC, no secret). Open VSX: secret `OVSX_PAT`
+   (namespace `nmoualek`). JetBrains: `PUBLISH_TOKEN` in the Mac's env for
+   `editors/release-intellij.sh`.
 6. **Language survey** (branch `claude/language-survey`; the older
    `claude/project-thread-8lc4ay` is fully merged). The report is
    [docs/research/language-survey.md](docs/research/language-survey.md): Mk,
