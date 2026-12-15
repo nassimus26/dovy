@@ -156,7 +156,17 @@ that compares their dumps.
      libraries through vswhere and the usual folders when `VCINSTALLDIR` is
      unset (test in `driver_test.dovy` on a fake tree). Not yet run on
      Windows: watch a windows job.
-   Left: LLVM through its C API; the native generator for Windows; the
+   - LLVM's C API: `codegen/llvmc.dovy` loads libLLVM of clang's major
+     version (DOVY_LIBLLVM, else llvm-config's libdir and usual dirs) and
+     runs parse, default<O3> (+ loop/SLP vectorization, as clang), and
+     EmitToFile, giving the module the target machine's data layout first
+     (without it the code differs). Used by `buildIn` and by split builds
+     (parts in parallel `async` tasks; LlvmC is a value of C function
+     pointers, which are now shareable). Same machine code as clang;
+     clang still runs for --explain, profiles, --cpu. DOVY_LLVM=clang
+     turns it off. Calling a C-function-pointer field `f(x)` now works in
+     both compilers.
+   Left: the native generator for Windows; the
    bench gates' timings on dovyc builds on the reference machine; C
    libraries (`[lib] type = "c"`); a cheaper key for native parts.
    Python extension modules (`[lib] type = "python"`) are built on macOS and Linux
