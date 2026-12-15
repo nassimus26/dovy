@@ -127,6 +127,8 @@
 <tr><td>A C library, or a system API</td><td><code>dovy add --c sqlite3</code>, then <code>import c "sqlite3.h"</code>, or <code>@Foreign</code> declarations</td><td>A direct call, as from C</td></tr>
 <tr><td>Dovy code that Python programs should use</td><td>A library with <code>[lib] type = "python"</code> and <code>@Export</code></td><td>A Python call into native code</td></tr>
 <tr><td>Dovy code that C, C++, Rust or Go should call</td><td><code>@Export("name")</code> with C types</td><td>A direct call</td></tr>
+<tr><td>A Java library (planned, Phase 6)</td><td><code>[java-dependencies]</code>, then <code>import java "org.apache.pdfbox.pdmodel"</code></td><td>A native call: the jar is compiled ahead of time by GraalVM Native Image, with no JVM; a JNI call into a JVM inside the program only for libraries Native Image cannot compile</td></tr>
+<tr><td>Dovy code that Java or Kotlin should call (planned, Phase 7)</td><td>A library with <code>[lib] type = "java"</code> and <code>@Export</code>: a jar over Java's Foreign Function and Memory API (<a href="https://github.com/nassimus26/dovy/blob/main/spec/15-interop.md#155-java">15.5</a>)</td><td>A direct native call from the JVM</td></tr>
 </table></div>
 <h2 id="calling-python">Calling Python</h2>
 <p><code>import py "module" as name</code> binds a Python module, imported on first use. Values coming from Python have the type <code>dyn</code>: members, calls, indexing, operators and keyword arguments go through to Python, and <code>as</code> converts lists, tuples, sets and dicts to Dovy collections. The <code>python</code> package gives the interpreter itself: <code>python.eval</code>, <code>python.exec</code>, <code>python.module</code>.</p>
