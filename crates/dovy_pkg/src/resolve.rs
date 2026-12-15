@@ -768,7 +768,9 @@ impl Resolver<'_> {
 fn lock_entry(name: &str, source: &Source, c: &Choice, root: &Path) -> Locked {
     match source {
         // Relative to the project, so the lock file is the same on every machine.
-        Source::Path(p) => Locked { name: name.into(), source: format!("path+{}", relative_path(root, p)), ..Default::default() },
+        Source::Path(p) => {
+            Locked { name: name.into(), source: format!("path+{}", relative_path(root, p)), ..Default::default() }
+        }
         // Resolution turns registry packages into their repositories first.
         Source::Registry(r) => {
             Locked { name: name.into(), source: format!("registry+{}", r.package), ..Default::default() }
