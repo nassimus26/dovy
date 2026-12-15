@@ -2,7 +2,7 @@
 
 A log grows forever unless something removes old records. Dovy-Stream removes them by age or size, or keeps only the latest record per key, and moves old segments to object storage so that keeping data long costs little.
 
-> **Planned.** These are features of the broker, which is not built yet. They follow Kafka's topic configuration, so the same settings apply.
+> **Status.** Retention by time and size works on one node, and `DeleteRecords` moves a partition's start. Log compaction and tiered storage are planned. The settings follow Kafka's topic configuration, so the same names apply.
 
 ## Retention by time and size
 
@@ -12,7 +12,7 @@ A log grows forever unless something removes old records. Dovy-Stream removes th
 | `retention.bytes` | Old segments are deleted while a partition is larger than this |
 | `segment.ms`, `segment.bytes` | When the active segment is closed and a new one started; only closed segments are deleted or moved |
 
-Deletion is by whole segment, so it costs nothing per record.
+Today the broker keeps each batch as one key of Dovy-DB and deletes whole batches, the oldest first, when it checks retention (every 30 seconds by default); `segment.ms` and `segment.bytes` are accepted and kept but not used, since there are no segment files to close. Deletion costs nothing per record.
 
 ## Log compaction
 

@@ -1,0 +1,12 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# The `dovy-stream` command: a Dovy-Stream broker on a data directory.
+[package]
+name = "dovy-stream"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+dovydb = { path = "../../db/core" }
+dovystream = { path = "../broker" }
