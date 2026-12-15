@@ -11,7 +11,9 @@
 // of one differentiable parameter, gives every partial derivative, of
 // the result's shape followed by the parameter's; `jvp(f)`, given the
 // parameters and a tangent for each, the value and the derivative along
-// them, in one forward pass. The elementary functions below
+// them, in one forward pass; `valueAndStep(f, optimizer)` the value with
+// a training step whose optimizer takes each gradient as soon as it is
+// complete. The elementary functions below
 // are the ones a differentiable body may call, beside other
 // `@Differentiable` functions and `+ - * /`.
 
@@ -40,3 +42,9 @@ pub fun vjp<F>(f: F): F = fail("`vjp` takes the name of a @Differentiable functi
 pub fun jacobian<F>(f: F): F = fail("`jacobian` takes the name of a @Differentiable function")
 
 pub fun jvp<F>(f: F): F = fail("`jvp` takes the name of a @Differentiable function")
+
+// `valueAndStep(f, optimizer)(params...)`: the value of `f`, with one
+// step of `optimizer` (a `ParameterUpdater`, such as `ml.SGD` or
+// `ml.Adam`) given each tensor parameter's gradient as soon as the
+// backward pass completes it; `wrt` picks the parameters trained.
+pub fun valueAndStep<F, O>(f: F, optimizer: O): F = fail("`valueAndStep` takes the name of a @Differentiable function")
