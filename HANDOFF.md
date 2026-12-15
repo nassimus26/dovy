@@ -316,11 +316,10 @@ that compares their dumps.
    `long` with the host's width (cimport.dovy `WINDOWS` checks);
    `--target` is on `dovyc build` only, not `dovyc test`; crypto runtimes
    are the host's only, as in `dovy`.
-   `dovyc test` reads the runner's results while the tests run: the
-   runner's standard output goes to `target/test/runner.out` through the
-   new `os.run(out = os.Redirect.File(path), err = os.Redirect.Inherit)`
-   (spec 17.12; runtime process.rs `To`, the interpreter, test
-   `run/os_run_redirect.dovy`), and `Tail` in test.dovy follows the file,
+   `dovyc test` reads the runner's results while the tests run, through
+   a pipe from `os.start` (test.dovy; it followed a file written through
+   `os.run(out = os.Redirect.File(path))` before, spec 17.12, test
+   `run/os_run_redirect.dovy`),
    so `--format teamcity` fills an IDE's tree live and the tests' standard
    error shows at once, as with `dovy test`. Programs that keep running
    are in the standard library too: `os.start` gives a `Process` value
