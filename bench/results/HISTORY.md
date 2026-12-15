@@ -215,6 +215,7 @@ Also: a `for` in a function generic over `Iterable`, made for a list, is the lis
 
 `2026-12-14-build-times-linux-x64.md`: the compiler written in Dovy (`dovyc`, built by itself) builds itself in 7.4 s against 9 s for the Rust compiler from cold (3.3 s with the Rust compiler's build cache), and the 31 benchmark programs in 3.45 s against 4.16 s in dev builds and 10.6 s against 10.7 s in release builds.
 
+2026-12-15: `dovyc` builds the compiler in 5.0 to 5.2 s (was 7.4 s): import lookups go through a per-file index instead of scanning every import of the unit, and `ByteBuffer`/`Bytes` copy byte runs with `memcpy` instead of one byte at a time. The 31 benchmark programs: 3.7 s dev against 4.4 s for `dovy` on the same (noisier) run.
 ## 2026-12-14, Levenshtein, and Zig as a column
 
 A new program, `general/levenshtein` (from the survey of newer languages, `docs/research/language-survey.md`): 600 pseudo-random words of 8 to 64 letters over four letters, the distance of all 179,700 pairs by the two-row Wagner-Fischer algorithm, with the rules of the Levenshtein benchmark of github.com/bddicken/languages. Zig is now a column of `compare.py` (`main.zig`, zig 0.17.1, `-O ReleaseFast -mcpu=baseline -lc`); this program is the first with a Zig version. Run alone, three timed runs (`2026-12-14-levenshtein-linux-x64.json`): C 0.252 s, Rust 0.477 s, Go 0.629 s, **Dovy 0.634 s (2.5x C)**, Java 0.804 s, Zig 0.944 s, JavaScript 2.1 s, PHP 11.5 s, Python 21.3 s; C# not run (no `dotnet` on the machine).
