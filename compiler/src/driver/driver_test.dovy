@@ -3,6 +3,7 @@
 
 import fs
 import json.{JsonValue}
+import os
 
 test "paths are normalized, joined and split as Rust's Path does" {
     if WINDOWS {
@@ -238,4 +239,38 @@ test "foreign lock entries of C, Python and interpreters round trip" {
     assert (entries[2].artifact("macos-arm64")?.file ?? "") == "g.whl"
     assert otherForeign(text).startsWith("\n[[foreign]]\nkind     = \"interpreter\"")
     assert pyNormalize("Foo__Bar.baz") == "foo-bar-baz"
+}
+
+test "MSVC's linker and libraries are found without a Visual Studio prompt" {
+    let root = fs.join(os.tempDir(), "dovyc-msvc-${__wallNanos()}")
+    let install = joinWin(root, "VS\\2022\\BuildTools")
+    let kits = joinWin(root, "Windows Kits\\10")
+    let files = [
+        joinWin(install, "VC\\Auxiliary\\Build\\Microsoft.VCToolsVersion.default.txt"),
+        joinWin(install, "VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64\\link.exe"),
+        joinWin(install, "VC\\Tools\\MSVC\\14.44.35207\\lib\\x64\\msvcrt.lib"),
+        joinWin(install, "VC\\Tools\\MSVC\\14.9.1\\lib\\x64\\msvcrt.lib"),
+        joinWin(kits, "Lib\\10.0.22621.0\\um\\x64\\kernel32.lib"),
+        joinWin(kits, "Lib\\10.0.26100.0\\um\\x64\\kernel32.lib"),
+        joinWin(kits, "Lib\\10.0.99999.0\\um\\arm64\\kernel32.lib"),
+    ]
+    for f in files {
+        let dir = parentOf(f) ?? fail("a folder")
+        fs.createDir(dir, parents = true)?
+        fs.writeText(f, "")?
+    }
+    // No default version named: the newest with the target's libraries.
+    let made = msvcIn(install, kits, "x64", "x64") ?? fail("found")
+    assert made.program == joinWin(install, "VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64\\link.exe")
+    assert made.libPaths == [
+        "/LIBPATH:${joinWin(install, "VC\\Tools\\MSVC\\14.44.35207\\lib\\x64")}",
+        "/LIBPATH:${joinWin(kits, "Lib\\10.0.26100.0\\ucrt\\x64")}",
+        "/LIBPATH:${joinWin(kits, "Lib\\10.0.26100.0\\um\\x64")}",
+    ]
+    // The default version, when named, wins; no Arm64 linker, none found.
+    fs.writeText(files[0], "14.9.1\n")?
+    assert msvcIn(install, kits, "x64", "x64") == null
+    assert msvcIn(install, kits, "x64", "arm64") == null
+    assert knownInstalls([joinWin(root, "nowhere")]).isEmpty
+    assert newestVersion(["10.0.9.0", "10.0.10.0", "latest"], { _ -> true }) == "10.0.10.0"
 }

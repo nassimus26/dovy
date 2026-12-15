@@ -1,0 +1,32 @@
+error: `T.name` is what reflection reads on a type
+  --> trait_static_properties.dovy:13:16
+   |
+13 |     static get name: String
+   |                ^^^^
+   |
+help: give the static property another name
+error: `Measure` needs `symbol` to be a static property, and in `Inches` it is not
+  --> trait_static_properties.dovy:20:31
+   |
+20 | value Inches(amount: Float) : Measure {
+   |                               ^^^^^^^
+error: `Yards` does not implement the member `symbol` that `Measure` requires
+  --> trait_static_properties.dovy:24:30
+   |
+24 | value Yards(amount: Float) : Measure
+   |                              ^^^^^^^
+error: `symbol` is a static property, read on the type
+  --> trait_static_properties.dovy:26:40
+   |
+26 | fun read<T: Measure>(x: T): String = x.symbol
+   |                                        ^^^^^^
+   |
+help: write `T.symbol`
+error: `Measure` cannot be used as a type: its member `symbol` is a static property, read on a type
+  --> trait_static_properties.dovy:28:18
+   |
+28 | fun boxed(m: any Measure): Float = m.amount
+   |                  ^^^^^^^
+   |
+help: an `any Measure` value does not know its type; use a type parameter: `<T: Measure>`
+error: could not compile `trait_static_properties`: 5 errors

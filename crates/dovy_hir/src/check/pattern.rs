@@ -843,10 +843,11 @@ impl BodyCk<'_> {
             }
             // `Outer.Inner.Variant` (4.6).
             [(oname, orange), (tname, trange), (vname, vrange)]
-                if let Some(Item::Adt(outer)) = self.cx.lookup_scoped(self.file, oname, self.self_adt)
-                    && self.cx.nested.contains_key(&(outer, tname.clone())) =>
+                if let Some(outer @ (Item::Adt(_) | Item::Trait(_))) =
+                    self.cx.lookup_scoped(self.file, oname, self.self_adt)
+                    && self.cx.nested_of(outer, tname).is_some() =>
             {
-                let id = self.cx.nested_path(self.file, outer, tname, *trange, self.self_adt)?;
+                let id = self.cx.nested_item_path(self.file, outer, tname, *trange, self.self_adt)?;
                 self.variant_of(ty, id, (tname, orange.cover(*trange)), (vname, *vrange))
             }
             [(tname, trange), (vname, vrange)] => {

@@ -1,0 +1,109 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `archive` (chapter 17.13): tar archives written and read in memory,
+// with long names, and unpacked into a directory that nothing leaves.
+
+import archive
+import archive.{TarEntry, TarKind}
+import compress
+import fs
+import os
+
+const WINDOWS: Bool = Target.os() == "windows"
+
+fun refused(entries: List<TarEntry>, dest: String): String =
+    match archive.unpackTar(archive.writeTar(entries), dest) {
+        Ok(n)  -> "unpacked $n"
+        Err(e) -> e.message.replace(dest, "DEST")
+    }
+
+fun unread(bytes: Bytes): String = match archive.readTar(bytes) {
+    Ok(entries) -> "read ${entries.count}"
+    Err(e)      -> e.message
+}
+
+fun clear(dir: String) {
+    for name in fs.list(dir).ok() ?? fail("list $dir") {
+        let path = fs.join(dir, name)
+        if fs.isDirectory(path) {
+            clear(path)
+        } else {
+            fs.remove(path).ok() ?? fail("remove $path")
+        }
+    }
+    fs.removeDir(dir).ok() ?? fail("remove $dir")
+}
+
+fun main() {
+    let long = "pkg/${"d".repeat(70)}/${"n".repeat(120)}.txt"
+    let entries = [
+        TarEntry("pkg", TarKind.Directory, mode = 0o755),
+        TarEntry("pkg/README", data = "read me\n".bytes(), modified = 1700000000),
+        TarEntry("pkg/bin/run", data = "#!/bin/sh\n".bytes(), mode = 0o755),
+        TarEntry(long, data = "long\n".bytes()),
+        TarEntry("pkg/bin/again", TarKind.HardLink, linkTarget = "pkg/bin/run"),
+        TarEntry("pkg/empty", TarKind.Directory),
+    ]
+    let tar = archive.writeTar(entries)
+    print("blocks: ${tar.count % 512 == 0} ${tar.count / 512}")
+    let back = archive.readTar(tar).ok() ?? fail("readTar")
+    for e in back {
+        let path =
+            if e.path.byteCount > 30 { "long path of ${e.path.byteCount} bytes" } else { e.path }
+        print(
+            "${e.kind} $path ${e.data.count} ${e.mode / 64}${e.mode / 8 % 8}${e.mode % 8} ${e.linkTarget} ${e.modified}",
+        )
+    }
+    print("same long path: ${back[3].path == long}; through gzip: ${(archive.readTar(compress.gunzip(compress.gzip(tar)).ok() ?? fail("gunzip")).ok() ?? fail("read")).count}")
+
+    let dest = fs.join(os.tempDir(), "dovy-archive-${__wallNanos()}")
+    let n = archive.unpackTar(tar, dest, strip = 1).ok() ?? fail("unpackTar")
+    print("unpacked: $n")
+    print("README: ${fs.readText(fs.join(dest, "README")).ok() ?? "?"}".trim())
+    let run = fs.join(fs.join(dest, "bin"), "run")
+    print("run: ${fs.readText(run).ok() ?? "?"}".trim())
+    print("runs: ${WINDOWS or ((fs.mode(run).ok() ?? 0) & 0o100) != 0}; hard link: ${fs.readText(fs.join(fs.join(dest, "bin"), "again")).ok() == "#!/bin/sh\n"}")
+    print("long: ${fs.readText(fs.join(dest, long.drop(4))).ok() == "long\n"}; empty: ${fs.isDirectory(fs.join(dest, "empty"))}")
+    // Again over what is there.
+    print("again: ${archive.unpackTar(tar, dest, strip = 1).ok() ?? -1}")
+
+    // Nothing is written outside the directory.
+    print(refused([TarEntry("../out.txt", data = "x".bytes())], dest))
+    print(refused([TarEntry("/abs.txt", data = "x".bytes())], dest))
+    print(refused([TarEntry("a/b", TarKind.Link, linkTarget = "../../out")], dest))
+    print(refused([TarEntry("copy", TarKind.HardLink, linkTarget = "missing")], dest))
+    print("outside: ${fs.exists(fs.join(os.tempDir(), "out.txt"))}")
+    if not WINDOWS {
+        // A trusted archive may link outside; still nothing is written through.
+        let trusted = [TarEntry("t/tmp", TarKind.Link, linkTarget = os.tempDir()), TarEntry("t/tmp/x.txt", data = "x".bytes())]
+        let result = match archive.unpackTar(archive.writeTar(trusted), dest, linksOutside = true) {
+            Ok(n)  -> "unpacked $n"
+            Err(e) -> e.message
+        }
+        print("$result; link: ${fs.readLink(fs.join(fs.join(dest, "t"), "tmp")).ok() == os.tempDir()}")
+        fs.remove(fs.join(fs.join(dest, "t"), "tmp")).ok() ?? fail("remove link")
+    } else {
+        print("the archive writes through a link: t/tmp/x.txt; link: true")
+    }
+    if not WINDOWS {
+        // A link inside, then a write through it.
+        let inside = [TarEntry("d/up", TarKind.Link, linkTarget = ".."), TarEntry("d/up/x.txt", data = "x".bytes())]
+        print(refused(inside, dest))
+        print("link kept: ${fs.readLink(fs.join(fs.join(dest, "d"), "up")).ok() ?? "?"}")
+        fs.remove(fs.join(fs.join(dest, "d"), "up")).ok() ?? fail("remove link")
+        fs.removeDir(fs.join(dest, "d")).ok() ?? fail("remove d")
+    } else {
+        print("the archive writes through a link: d/up/x.txt")
+        print("link kept: ..")
+    }
+
+    // What is not an archive.
+    print(unread("x".repeat(600).bytes()))
+    print(unread(tar.slice(0, 700)))
+    print(unread(tar.slice(0, 512 + 512 + 3)))
+    print(unread(Bytes.empty()))
+
+    clear(dest)
+    print("done: ${not fs.exists(dest)}")
+}

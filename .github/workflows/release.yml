@@ -117,6 +117,9 @@ jobs:
   vscode:
     name: VS Code extension
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -135,27 +138,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" editors/vscode/dovy.vsix --clobber --repo "$GITHUB_REPOSITORY"
-      # The same .vsix to the Visual Studio Marketplace and Open VSX (VSCodium,
-      # Cursor, Gitpod), each when its token is a secret of the repository:
-      # VSCE_PAT (an Azure DevOps token with Marketplace > Manage, for the
-      # publisher `dovy`) and OVSX_PAT (an open-vsx.org token of the
-      # namespace `dovy`).
-      - name: Publish to the Marketplace and Open VSX
+      # The same .vsix to the Visual Studio Marketplace, by trusted publishing:
+      # the publisher `nmoualek` trusts this workflow (release.yml of
+      # nassimus26/dovy, no environment) through GitHub's OIDC token, so no
+      # secret is kept. Open VSX (VSCodium, Cursor, Gitpod) takes a token,
+      # OVSX_PAT, a secret of the repository for the namespace `nmoualek`.
+      - name: Publish to the Visual Studio Marketplace
+        working-directory: editors/vscode
+        run: npx --no-install vsce publish --oidc --skip-duplicate --packagePath dovy.vsix
+      - name: Publish to Open VSX
         working-directory: editors/vscode
         env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
         run: |
-          if [ -n "$VSCE_PAT" ]; then
-            npx --no-install vsce publish --packagePath dovy.vsix
-          else
-            echo "No VSCE_PAT secret: the Visual Studio Marketplace is skipped."
-          fi
-          if [ -n "$OVSX_PAT" ]; then
-            npx --yes ovsx publish dovy.vsix --pat "$OVSX_PAT"
-          else
+          if [ -z "$OVSX_PAT" ]; then
             echo "No OVSX_PAT secret: Open VSX is skipped."
+            exit 0
           fi
+          npx --yes ovsx@1.5.0 create-namespace nmoualek --pat "$OVSX_PAT" || true
+          npx --yes ovsx@1.5.0 publish dovy.vsix --skip-duplicate --pat "$OVSX_PAT"
 
   checksums:
     name: SHA256SUMS

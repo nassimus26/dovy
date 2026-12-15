@@ -42,15 +42,20 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
   Dovy-DB, Dovy-Cache and Dovy-Stream share it.
 - **At most 6 lanes at once** (the token cost). Each lane is one session on
   its own branch, `claude/<topic>`.
-- **Priority:** Phase 3, the compiler written in Dovy, comes before
-  everything else. Phase 6 (cache and broker) waits for it.
+- **Priority:** Phase 4, the compiler written in Dovy, comes before
+  everything else. Dovy-Cache and Dovy-Stream
+  (steps of Phase 5, the proofs of concept) wait for it.
 - Cartocrypt is a separate product and not part of this repository.
 
 ## Where progress is recorded
 
 - `spec/roadmap.md`, "Implementation status": the source of truth. It has
   one row per step, with a percentage and what is left. Overall on
-  2026-12-14: about 48% (55.0 of 114.2 units). Phase 3 is at about 86%.
+  2026-12-15: about 47% (57.7 of 123.7 units). Phase 4 is at about 96%.
+  Since 2026-12-15, Phase 5 "Proofs of concept" holds every proof of
+  concept as a step (5.1 Dovy-DB, 5.2 Dovy-Cache, 5.3 Dovy-Stream,
+  5.4 Dovy-AI, 5.5 Dovy-UI); the migration demo is Phase 6, Usable 0.x
+  Phase 7, 1.0 Phase 8.
 - `bench/results/HISTORY.md` and `bench/results/*.json|md` hold benchmark runs; see
   `bench/README.md`.
 - `docs/ai/dovy-essentials.md`: the hand-written guide to the language for
@@ -60,7 +65,7 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
 
 ## Lanes on 2026-12-14 and what each has left
 
-Phase 3 is split by compiler stage. Each stage of `compiler/` (Dovy) is checked
+Phase 4 is split by compiler stage. Each stage of `compiler/` (Dovy) is checked
 against the Rust compiler by a selfhost test in `crates/dovy_cli/tests/selfhost*.rs`
 that compares their dumps.
 
@@ -107,10 +112,53 @@ that compares their dumps.
    DOVYC` builds the benchmarks with dovyc. The whole suite passes in
    release builds by dovyc (365/366 on the Mac; `os_run` gets SIGPIPE there
    with the Rust compiler too).
-   Left: DWARF and compact unwind for the Arm64 generator; Arm64 Linux
-   (ELF writer for a64); per-part cache keys for native objects; the bench
-   gates' timings on dovyc builds on the reference machine; Windows outside
-   a VS prompt; LLVM through its C API; profiles and `--explain` in `dovyc build`; C libraries (`[lib] type = "c"`).
+   Done 15 Dec (cloud thread "Finish self-hosting and Arm64 codegen"):
+   - Branch relaxation in `a64.dovy` `finish`: a conditional branch past
+     1 MiB becomes the inverted condition over a `b`; relocations, labels
+     and rows move with it (`A64.moved`). Checked on a 60,000-line
+     function (disassembly and a run under qemu). It was the macOS
+     `selfhost_test` failure under `--coverage` (case wal).
+   - Arm64 Linux dev builds are native: `writeElfA64` in `elfout.dovy`
+     (Mach-O relocation kinds mapped to R_AARCH64_*), AAPCS64 stack
+     arguments in 8-byte slots and no Darwin variadic rule (`apple` flag
+     on `A64Output`), `.eh_frame` (`ehFrameA64`) and DWARF
+     (`nativeDebugSections(arm = true)`). Test in the container:
+     `apt install qemu-user-static gcc-aarch64-linux-gnu gdb-multiarch`,
+     `rustup target add aarch64-unknown-linux-gnu`, a `dovy` built with
+     `DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu`, then `dovyc build
+     --target linux-arm64` with `DOVY_RUNTIME_DIR` = the `linux-arm64`
+     dir a `dovy build --target linux-arm64` leaves, and run with
+     `qemu-aarch64-static -L /usr/aarch64-linux-gnu`. The whole run/
+     suite passes but the 67 programs using `crypto`/`tls` (no cross
+     crypto runtime), `os_run` (qemu reports a missing program
+     differently; same with the Rust compiler) and two `dyn` programs
+     whose expected text includes the build's warning.
+   - macOS Arm64 objects carry DWARF (`machDebugSections`: `__DWARF`
+     sections, addresses relocated against `__text`) and
+     `__compact_unwind` (UNWIND_ARM64_MODE_FRAME per function). Checked
+     with `llvm-dwarfdump --verify`, and ld64.lld turns it into
+     `__unwind_info`; not yet run on a Mac. Links still pass `-Wl,-S`, so
+     lldb sees the DWARF only with `DOVY_KEEP_LLVM` (the debug map).
+   - Per-part native cache (`nativeParts` in `quick.dovy`): when every
+     function is native and the cache is on, native code goes in 64 parts
+     by symbol, keyed by `functionKeyText` + skeleton + exports, each part's
+     trace rows kept beside it (`KEY.info`); functions read their index
+     from `dovy_fi_<symbol>` (`indexBySymbol`), defined in the one tables
+     object. Fixed point holds; a build from cached parts is byte-identical
+     to a fresh one. Computing the keys costs about as much as half the
+     native code generation (the MIR text of every function): a cheaper
+     key is the next win.
+   - `dovyc build --explain` (report beside the executable; `dovy` puts it
+     in `release/` beside `-o`, same text) and `--pgo record|PATH`
+     (`profileOf`, `mergeProfiles`, `linkRecording`; needs
+     `libclang-rt-18-dev` in the container).
+   - Windows: `driver/msvc.dovy` finds link.exe, MSVC's and the SDK's
+     libraries through vswhere and the usual folders when `VCINSTALLDIR` is
+     unset (test in `driver_test.dovy` on a fake tree). Not yet run on
+     Windows: watch a windows job.
+   Left: LLVM through its C API; the native generator for Windows; the
+   bench gates' timings on dovyc builds on the reference machine; C
+   libraries (`[lib] type = "c"`); a cheaper key for native parts.
    Python extension modules (`[lib] type = "python"`) are built on macOS and Linux
    (`compiler/src/driver/pyext.dovy`, test `selfhost_python`: same C code,
    the module imported from Python answers the same; checked on macOS only,
@@ -160,8 +208,15 @@ that compares their dumps.
    back after the wrap).
    Then `static const` and `static lazy let` in a trait (5.2,
    `run/trait_constants`: `Cx::trait_statics`, Dovy `traitStatics`).
-   Left: traits with fields (5.3, other session), `static get` (claimed by
-   the lane 2 agent session on 2026-12-15) and nested types in a trait (5.2).
+   Then static properties in a trait (5.2, `run/trait_static_properties`:
+   `static get`; `T.x` is not a reflection when `x` names some trait's
+   static property; `reflect::META_PROPS` names what it cannot be called).
+   Then types nested in a trait (5.2, `run/trait_nested_types`:
+   `Cx::trait_nested`, `in_trait` set while a trait's members are read and
+   checked; Dovy `traitNested`, `inTrait`). The branch `claude/type-checking`
+   is merged into main and kept.
+   Left: traits with fields (5.3, other session) and traits nested in a
+   type (4.6).
    Each addition: both checkers (Rust `crates/dovy_hir/src/check.rs`, Dovy
    `compiler/src/check/`), `dovy bodies|evaluated F` equal to `dovyc bodies|evaluated
    crates/dovy_hir/src F`, a `tests/conformance/run/` program agreeing in `run`,
@@ -217,11 +272,16 @@ that compares their dumps.
    release ships `lib/python` and `lib/cpython`). Downloads go through
    std's `http.Client` (`download.dovy`: redirects, 4 GiB, reqwest's
    status message; test in `selfhost_cbuild`, skipped offline); archives
-   are still unpacked by `tar`, since std has no tar reader and `fs`
-   cannot make symbolic links or set a file's mode (interpreter archives
-   need both). `dovyc fetch [--target T]... [--offline]` is done
+   are unpacked by std's `archive` (`std/archive/tar.dovy`, spec 17.13:
+   `readTar`, `writeTar`, `unpackTar`, `unpack`; test
+   `run/archive_tar.dovy`) over `compress.gunzip` and the links and modes
+   `fs` gained (`fs.symlink`, `readLink`, `isLink`, `mode`, `setMode`;
+   test `run/fs_links_modes.dovy`): no `tar` program is run any more, in
+   `unpackArchive` (pyenv.dovy, with `linksOutside = true` as Rust makes
+   links as written) or for `git archive` output (fetch.dovy). Windows
+   links are untested outside real Windows (wine stubs them). `dovyc fetch [--target T]... [--offline]` is done
    (`fetchProject` in update.dovy; `selfhost_python`), and `--offline`
-   may come before the command as with `dovy`. Claimed 12-15 by the cloud thread "Port MIR and ownership (Fable)": symbolic links and file modes in std `fs`, then a tar reader, so that dovyc unpacks archives without `tar`. Untyped `import py "m"` modules are bound as in Rust
+   may come before the command as with `dovy`. Untyped `import py "m"` modules are bound as in Rust
    (`python.__module`, or the stub's typed binding).
    Both share one `Foreign` with `parseForeign`/`writeForeign` (lock.dovy)
    and `fetchArchive`/`unpackArchive` (pyenv.dovy); each reads the lock
@@ -260,7 +320,9 @@ that compares their dumps.
    `run/os_run_redirect.dovy`), and `Tail` in test.dovy follows the file,
    so `--format teamcity` fills an IDE's tree live and the tests' standard
    error shows at once, as with `dovy test`. A `Process` handle with pipes
-   is still not in the standard library.
+   is still not in the standard library (claimed 12-15 by the cloud
+   thread "Port MIR and ownership (Fable)": `os.start` giving a `Process`
+   with its input and outputs as streams, `wait`, `kill`).
    The standard streams are files in the standard library: `fs.stdin()`,
    `fs.stdout()`, `fs.stderr()` (spec 17.10, test `run/fs_stdin.dovy`;
    `File.read` and `readBytes` now give what `readLine` read ahead first).
@@ -284,7 +346,7 @@ that compares their dumps.
    Seen, not fixed (type checker): `import time.{Duration}` is an error in
    `dovy` ("package `std.time` has no `Duration`") but only an unused
    import warning in `dovyc`.
-   Phase 3 step 5 is at 100%. Ideas beyond it: `dovyc test --target`,
+   Phase 4 step 5 is at 100%. Ideas beyond it: `dovyc test --target`,
    `dovyc build` through the query session, `import c` for a Windows target
    from another system (`long` is read with the host's width).
 4. **CI and Windows** (this file's author). Done: CI is split. Pushes to lane
@@ -384,7 +446,11 @@ that compares their dumps.
      49381345614), then passed 6 times in a row on the runner: a flake.
 5. **Packaging and releases**: see "Releases and packages". v0.1.1 is out
    and every channel serves it. Left: submit winget (owner's account), the
-   optional `PACKAGES_TOKEN` secret, and the Marketplace tokens.
+   optional `PACKAGES_TOKEN` secret, and the Marketplace tokens. VS Code
+   Marketplace: publisher `nmoualek` (extension id `nmoualek.dovy`), trusted
+   publishing from release.yml (OIDC, no secret). Open VSX: secret `OVSX_PAT`
+   (namespace `nmoualek`). JetBrains: `PUBLISH_TOKEN`, or Keychain item `dovy-jetbrains` on the Mac, for
+   `editors/release-intellij.sh`.
 6. **Language survey** (branch `claude/language-survey`; the older
    `claude/project-thread-8lc4ay` is fully merged). The report is
    [docs/research/language-survey.md](docs/research/language-survey.md): Mk,
