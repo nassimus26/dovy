@@ -54,7 +54,7 @@ Status of `main` on 2026-12-10, read from the compiler's code, its conformance t
 
 **Keeping the summaries short.** The phase summaries in the README table and on dovy.cc's "Where it stands" stay one or two short sentences: the goal, and at most a brief note of what is left. When progress moves, change only their percentages; the detail of what is done goes in the item rows of the status tables below.
 
-**Overall: about 47%** (57.7 of 123.7 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 31% (38.9 of 123.7).
+**Overall: about 47%** (57.9 of 123.7 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 31% (38.9 of 123.7).
 
 ### Phase 0. Foundation: 100%
 
@@ -126,7 +126,7 @@ Five products written in Dovy, each a project of its own and a step of this phas
 | 🔄 | 5.1 Database: Dovy-DB | 98% | 16.5 |
 | ⬜ | 5.2 Distributed cache: Dovy-Cache | 0% | 7 |
 | ⬜ | 5.3 Message broker: Dovy-Stream | 0% | 9 |
-| 🔄 | 5.4 Deep learning: Dovy-AI | 34% | 16.5 |
+| 🔄 | 5.4 Deep learning: Dovy-AI | 35% | 16.5 |
 | ⬜ | 5.5 User interfaces: Dovy-UI | 0% | 12 |
 
 #### 5.1 Database: Dovy-DB: 98%
@@ -167,7 +167,7 @@ A server written in Dovy in the manner of Kafka, on the same cluster runtime, co
 | ⬜ | Dovy-Stream guarantees: idempotent and transactional producers, exactly-once reads with transactions, tiered storage to object storage, and the `kafka` package of Phase 2 tested against it | 0% | 35% |
 | ⬜ | Simulated cluster tests with lost nodes, partitions and disk faults, replayable from a seed; existing Kafka clients' suites run against it; benchmarks against Kafka published with the cases Dovy loses; documentation | 0% | 20% |
 
-#### 5.4 Deep learning: Dovy-AI: 34%
+#### 5.4 Deep learning: Dovy-AI: 35%
 
 Dovy-AI is the proof of concept for the AI half, as the database is for the systems half: a deep-learning stack written in Dovy, not a binding to PyTorch. It can be built alongside the database, since neither needs the other.
 
