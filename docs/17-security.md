@@ -192,6 +192,12 @@ fun main(): Result<Unit, CryptoError> {
     let publicKey = signer.publicKeyInfo()?
     print(crypto.verify(signer.algorithm, publicKey, release, signature))
     print(crypto.verify(signer.algorithm, publicKey, "dovy 1.0 sha256=00000000".bytes(), signature))
+
+    // ML-DSA-65 holds against a quantum computer too. Its signatures are
+    // larger, so what must last is signed with both.
+    let lasting = SigningKey.generateMlDsa65()
+    let second = lasting.sign(release)?
+    print("${second.count} bytes: ${crypto.verify(lasting.algorithm, lasting.publicKeyInfo()?, release, second)}")
     return Ok(Unit)
 }
 ```
@@ -203,6 +209,7 @@ rejected: changed
 rejected: another key
 true
 false
+3309 bytes: true
 ```
 
 

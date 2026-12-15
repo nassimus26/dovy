@@ -297,6 +297,9 @@ pub enum SignatureAlgorithm {
     RsaPkcs1Sha384
     RsaPkcs1Sha512
     Ed25519
+    // ML-DSA-65 (FIPS 204), which holds against a quantum computer:
+    // signatures of 3,309 bytes, public keys of 1,952.
+    MlDsa65
 
     pub get name: String = match self {
         SignatureAlgorithm.EcdsaSha256 -> "ecdsa-sha256"
@@ -309,6 +312,7 @@ pub enum SignatureAlgorithm {
         SignatureAlgorithm.RsaPkcs1Sha384 -> "rsa-pkcs1-sha384"
         SignatureAlgorithm.RsaPkcs1Sha512 -> "rsa-pkcs1-sha512"
         SignatureAlgorithm.Ed25519 -> "ed25519"
+        SignatureAlgorithm.MlDsa65 -> "ml-dsa-65"
     }
 }
 
@@ -329,6 +333,14 @@ pub value SigningKey(pub algorithm: SignatureAlgorithm, @Hidden internal der: By
         let both = must(ED25519_KEYPAIR, "", [], "ed25519")
         return SigningKey(SignatureAlgorithm.Ed25519, both.take(32))
     }
+
+    // A new ML-DSA-65 key, held as its PKCS #8 encoding.
+    pub static fun generateMlDsa65(): SigningKey =
+        SigningKey(SignatureAlgorithm.MlDsa65, must(ED25519_KEYPAIR, "ml-dsa-65", [], "ml-dsa-65"))
+
+    // The key's own encoding: PKCS #8, or what it was made from. Keep it
+    // as a secret.
+    pub fun toDer(): Bytes = der
 
     // A key from DER, checked by parsing it.
     pub static fun fromDer(algorithm: SignatureAlgorithm, der: Bytes): Result<SigningKey, CryptoError> {

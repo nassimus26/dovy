@@ -103,6 +103,13 @@ fun main(): Result<Unit, CryptoError> {
     }
 
     signs("ed25519", SigningKey.generateEd25519(), SignatureAlgorithm.EcdsaSha256)?
+    // ML-DSA-65 (FIPS 204): a new key, and the same key read back from
+    // its PKCS #8 encoding.
+    let quantumSafe = SigningKey.generateMlDsa65()
+    signs("ml-dsa-65", quantumSafe, SignatureAlgorithm.Ed25519)?
+    let again = SigningKey.fromDer(SignatureAlgorithm.MlDsa65, quantumSafe.toDer())?
+    let signed = again.sign("kept".bytes())?
+    print("ml-dsa-65 read back: ${signed.count} ${crypto.verify(SignatureAlgorithm.MlDsa65, quantumSafe.publicKeyInfo()?, "kept".bytes(), signed)}")
     signs("ecdsa", SigningKey.fromDer(SignatureAlgorithm.EcdsaSha256, hex(P256))?, SignatureAlgorithm.Ed25519)?
     signs("rsa-pss", SigningKey.fromDer(SignatureAlgorithm.RsaPssSha256, hex(RSA))?, SignatureAlgorithm.RsaPkcs1Sha256)?
     signs("rsa-pkcs1", SigningKey.fromDer(SignatureAlgorithm.RsaPkcs1Sha384, hex(RSA))?, SignatureAlgorithm.RsaPssSha384)?

@@ -273,6 +273,12 @@ fun main(): Result&lt;Unit, CryptoError&gt; {
     let publicKey = signer.publicKeyInfo()?
     print(crypto.verify(signer.algorithm, publicKey, release, signature))
     print(crypto.verify(signer.algorithm, publicKey, "dovy 1.0 sha256=00000000".bytes(), signature))
+
+    // ML-DSA-65 holds against a quantum computer too. Its signatures are
+    // larger, so what must last is signed with both.
+    let lasting = SigningKey.generateMlDsa65()
+    let second = lasting.sign(release)?
+    print("${second.count} bytes: ${crypto.verify(lasting.algorithm, lasting.publicKeyInfo()?, release, second)}")
     return Ok(Unit)
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 ada
@@ -280,7 +286,8 @@ rejected: expired
 rejected: changed
 rejected: another key
 true
-false</div></div>
+false
+3309 bytes: true</div></div>
 <p>Put an expiry inside what is signed, check the MAC before using anything in the token, and reject a token with the wrong number of parts before parsing it.</p>
 <h2 id="key-agreement-classical-and-post-quantum">Key agreement, classical and post-quantum</h2>
 <p>Two parties that share no secret agree on one with a key exchange. <code>X25519Key</code> and <code>P256Key</code> do it with elliptic curves; <code>MlKemKey</code> (ML-KEM-768 and ML-KEM-1024, FIPS 203) resists quantum computers. Combining both, as TLS now does, is safe as long as either holds:</p>
