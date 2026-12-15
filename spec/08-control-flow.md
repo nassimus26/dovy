@@ -22,6 +22,7 @@ if name == null then return
 - The condition is a `Bool`. There are no parentheses around it.
 - The body is a block, or `then` followed by a single expression ([Q1](decisions.md#q1)).
 - Used as an expression, `if` needs an `else`.
+- Its type joins the types of the two branches. An empty `[]` or `[:]` in one branch takes the type of the other, so `if done then [] else pending` needs no written type (`run/empty_branch_literals.dovy`).
 
 A condition may test and destructure with `is`. The bindings are in scope in the body:
 
