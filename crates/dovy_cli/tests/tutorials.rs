@@ -486,10 +486,9 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame
         None => ("Dovy documentation".to_string(), "Documentation".to_string()),
     };
     let crumb = match product {
-        Some(p) => format!(
-            "<a href=\"../ecosystem.html\">Ecosystem</a> / <a href=\"index.html\">{} documentation</a>",
-            p.name
-        ),
+        Some(p) => {
+            format!("<a href=\"../ecosystem.html\">Ecosystem</a> / <a href=\"index.html\">{} documentation</a>", p.name)
+        }
         None => format!("<a href=\"index.html\">{section_title}</a>"),
     };
     format!(
@@ -877,7 +876,13 @@ fn site(section: &str, dir: &str, heading: &str, intro: &str) -> Vec<(String, St
         pages.sort_by_key(|p| (group_in(product.groups, &p.file), p.file.clone()));
     }
     let groups = grouped(section, &pages);
-    let served = if section == "tutorials" { "tutorials" } else if product(section).is_some() { section } else { "docs" };
+    let served = if section == "tutorials" {
+        "tutorials"
+    } else if product(section).is_some() {
+        section
+    } else {
+        "docs"
+    };
     // The products' documentation, under the documentation's own menu and
     // under each product's.
     let more = if section == "tutorials" { String::new() } else { products_menu(Some(section)) };
