@@ -158,8 +158,8 @@ that compares their dumps.
    `Problem(.., help)`); `dovyc test` checks the program without its tests
    first, as `dovy test` does. Test: the last one of `selfhost_test`,
    which compares `dovy build` and `dovyc build` on every program of
-   `tests/conformance/errors` and `crates/dovy_cli/tests/warnings` (one known
-   difference: `c_import`, the help on an unbound C declaration). An error
+   `tests/conformance/errors` and `crates/dovy_cli/tests/warnings` (no known
+   difference left). An error
    given only a start is underlined over the outermost syntax node there
    (`spanEnd` in `build.dovy`); pass the end at the error when it differs.
    C dependencies built from source are ported for Git repositories and
