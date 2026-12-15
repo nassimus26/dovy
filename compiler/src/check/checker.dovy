@@ -278,10 +278,19 @@ pub class Checker(pub cx: Collected) {
             }
             f += 1
         }
+        // The static properties of traits, which `T.name` may read (5.2).
+        var props: Map<String, Bool> = [:]
+        for t in program.traits {
+            for m in t.members {
+                if m.getter and m.isStatic {
+                    props[m.name] = true
+                }
+            }
+        }
         var i = 0
         while i < candidates.count {
             let src = cx.source(candidates[i])
-            if reflects(src.tree, src.node, names[i]) {
+            if reflects(src.tree, src.node, names[i], props) {
                 reflective[candidates[i]] = true
             }
             i += 1
@@ -332,19 +341,32 @@ pub class Checker(pub cx: Collected) {
     }
 
     // `comptime for`, `comptime if`, or a type parameter used as a value.
-    internal fun reflects(tree: Tree, decl: Int, params: List<String>): Bool {
+    internal fun reflects(tree: Tree, decl: Int, params: List<String>, props: Map<String, Bool>): Bool {
         var at = decl + 1
         // `T` in a call `T.name(...)` other than a reflection call: a
         // static function of a bound of `T` (chapter 5.2).
         var skip: List<Int> = []
+        var callees: List<Int> = []
         while at < tree.afters[decl] {
             if not tree.isToken(at) {
                 let k = tree.kinds[at]
                 if k == Kind.CALL_EXPR {
                     let field = tree.firstNode(at)
+                    if field >= 0 and tree.kinds[field] == Kind.FIELD_EXPR {
+                        callees.add(field)
+                    }
                     let base = if field >= 0 and tree.kinds[field] == Kind.FIELD_EXPR then tree.firstNode(field) else -1
                     let nameN = if base >= 0 then tree.child(field, Kind.NAME_REF) else -1
                     if base >= 0 and tree.kinds[base] == Kind.PATH_EXPR and nameN >= 0 and not ["annotation", "implements", "construct"].contains(tree.textOf(nameN)) {
+                        skip.add(base)
+                    }
+                }
+                if k == Kind.FIELD_EXPR and not callees.contains(at) {
+                    // `T.name` where `name` is a static property of a
+                    // trait, which reflection does not read (chapter 5.2).
+                    let base = tree.firstNode(at)
+                    let nameN = tree.child(at, Kind.NAME_REF)
+                    if base >= 0 and tree.kinds[base] == Kind.PATH_EXPR and nameN >= 0 and props.containsKey(tree.textOf(nameN)) {
                         skip.add(base)
                     }
                 }
@@ -3133,7 +3155,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             for b in program.params[p].bounds {
                 for m in program.traits[b.id].members {
                     if m.name == name {
-                        let kind = if m.getter then MEMBER_GETTER else if m.isStatic then MEMBER_STATIC else MEMBER_METHOD
+                        let kind = if m.getter and m.isStatic then MEMBER_STATIC_GETTER else if m.getter then MEMBER_GETTER else if m.isStatic then MEMBER_STATIC else MEMBER_METHOD
                         return MemberRef(kind, m.func)
                     }
                 }
@@ -3349,6 +3371,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return finishCall(m.id, base, [], start, end, INFER)
         }
         if m.kind == MEMBER_STATIC_GETTER {
+            // A trait's static property (5.2), read on the type at hand.
+            let on = if selfTrait >= 0 then paramType(program.traits[selfTrait].selfParam) else if selfAdt >= 0 then selfTy(selfAdt) else ERROR
+            typeTargs = self.staticTargs(m.id, on)
             return finishCall(m.id, -1, [], start, end, INFER)
         }
         if m.kind == MEMBER_VARIANT {
@@ -6817,6 +6842,21 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return errorExpr(start, end)
             }
         }
+        // `T.name`, a static property of a bound of `T` (5.2).
+        let tp = typeParamBase(base)
+        if tp >= 0 {
+            let f = boundMember(tp, name)
+            let pname = program.params[tp].name
+            if f < 0 {
+                error(nameAt, "`$pname` has no member `$name`", help = if program.params[tp].bounds.count == 0 then "`$pname` can be any type; a bound names a trait that has `$name`: `<$pname: Trait>`" else "")
+            } else if boundGetter and isStaticMember(f) {
+                typeTargs = staticTargs(f, paramType(tp))
+                return finishCall(f, -1, [], start, end, expect)
+            } else {
+                error(nameAt, "`$name` belongs to each `$pname`, not to the type")
+            }
+            return errorExpr(start, end)
+        }
         let adt = staticBase(base)
         if adt >= 0 {
             let m = ck.cx.member(adt, name) ?? {
@@ -6828,6 +6868,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             if m.kind == MEMBER_STATIC_GETTER {
                 checkVis(adt, name, nameAt)
+                typeTargs = staticTargs(m.id, selfTy(adt))
                 return finishCall(m.id, -1, [], start, end, expect)
             }
             if m.kind == MEMBER_STATIC {
@@ -6917,6 +6958,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             if not boundGetter {
                 error(nameAt, "`$name` is a function", help = "call it: `$name(...)`")
+                return errorExpr(start, end)
+            }
+            if isStaticMember(f2) {
+                error(nameAt, "`$name` is a static property, read on the type", help = "write `${program.params[bt.id].name}.$name`")
                 return errorExpr(start, end)
             }
             return finishCall(f2, base, [], start, end, INFER)
