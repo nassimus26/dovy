@@ -193,6 +193,12 @@ mod imp {
         fn EVP_PKEY_CTX_new_id(id: c_int, engine: *mut c_void) -> *mut c_void;
         fn EVP_PKEY_CTX_free(ctx: *mut c_void);
         fn EVP_PKEY_CTX_kem_set_params(ctx: *mut c_void, nid: c_int) -> c_int;
+        fn EVP_PKEY_CTX_pqdsa_set_params(ctx: *mut c_void, nid: c_int) -> c_int;
+        fn EVP_PKEY_pqdsa_get_type(key: *const Pkey) -> c_int;
+        fn EVP_PKEY_id(key: *const Pkey) -> c_int;
+        fn EVP_PKEY2PKCS8(key: *const Pkey) -> *mut c_void;
+        fn i2d_PKCS8_PRIV_KEY_INFO(info: *const c_void, out: *mut *mut u8) -> c_int;
+        fn PKCS8_PRIV_KEY_INFO_free(info: *mut c_void);
         fn EVP_PKEY_keygen_init(ctx: *mut c_void) -> c_int;
         fn EVP_PKEY_keygen(ctx: *mut c_void, out: *mut *mut Pkey) -> c_int;
         fn EVP_PKEY_get_raw_public_key(key: *const Pkey, out: *mut u8, len: *mut usize) -> c_int;
@@ -321,6 +327,9 @@ mod imp {
     }
 
     const EVP_PKEY_ED25519: c_int = 949;
+    /// ML-DSA (FIPS 204): the key type, and the parameter set of ML-DSA-65.
+    const EVP_PKEY_PQDSA: c_int = 993;
+    const NID_MLDSA65: c_int = 995;
     const RSA_PKCS1_PSS_PADDING: c_int = 6;
 
     fn md(name: &[u8]) -> Result<*const Md, i64> {
@@ -354,9 +363,10 @@ mod imp {
     }
 
     /// The scheme of a signature algorithm: `ecdsa-sha256`, `rsa-pss-sha256`,
-    /// `rsa-pkcs1-sha256`, `ed25519`.
+    /// `rsa-pkcs1-sha256`, `ed25519`, `ml-dsa-65`. The last two sign the
+    /// message itself, with no digest of their caller's choosing.
     fn scheme(name: &[u8]) -> Result<(*const Md, bool), i64> {
-        if name == b"ed25519" {
+        if name == b"ed25519" || name == b"ml-dsa-65" {
             return Ok((core::ptr::null(), false));
         }
         let (pss, hash) = if let Some(h) = name.strip_prefix(b"rsa-pss-") {
@@ -369,6 +379,20 @@ mod imp {
             return Err(UNSUPPORTED);
         };
         Ok((md(hash)?, pss))
+    }
+
+    /// Whether `key` is a key of the algorithm `name`, for the two that
+    /// take no digest: nothing else tells an Ed25519 signature's check
+    /// from an ML-DSA one's.
+    unsafe fn fits(name: &[u8], key: *const Pkey) -> bool {
+        // SAFETY: `key` is a live key.
+        unsafe {
+            match name {
+                b"ed25519" => EVP_PKEY_id(key) == EVP_PKEY_ED25519,
+                b"ml-dsa-65" => EVP_PKEY_id(key) == EVP_PKEY_PQDSA && EVP_PKEY_pqdsa_get_type(key) == NID_MLDSA65,
+                _ => EVP_PKEY_id(key) != EVP_PKEY_ED25519 && EVP_PKEY_id(key) != EVP_PKEY_PQDSA,
+            }
+        }
     }
 
     fn bad<T>() -> Result<T, i64> {
@@ -693,6 +717,32 @@ mod imp {
                     }
                     job.push(&out);
                 }
+                ED25519_KEYPAIR if alg == b"ml-dsa-65" => {
+                    // A new ML-DSA-65 key, as its PKCS #8 encoding.
+                    let ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_PQDSA, core::ptr::null_mut());
+                    let mut key = core::ptr::null_mut();
+                    let made = !ctx.is_null()
+                        && EVP_PKEY_CTX_pqdsa_set_params(ctx, NID_MLDSA65) == 1
+                        && EVP_PKEY_keygen_init(ctx) == 1
+                        && EVP_PKEY_keygen(ctx, &mut key) == 1;
+                    EVP_PKEY_CTX_free(ctx);
+                    if !made || key.is_null() {
+                        return bad();
+                    }
+                    let info = EVP_PKEY2PKCS8(key);
+                    EVP_PKEY_free(key);
+                    if info.is_null() {
+                        return bad();
+                    }
+                    let mut out = core::ptr::null_mut();
+                    let n = i2d_PKCS8_PRIV_KEY_INFO(info, &mut out);
+                    PKCS8_PRIV_KEY_INFO_free(info);
+                    if n <= 0 {
+                        return bad();
+                    }
+                    job.push(core::slice::from_raw_parts(out, n as usize));
+                    OPENSSL_free(out.cast());
+                }
                 ED25519_KEYPAIR => {
                     let (mut public, mut private) = ([0u8; 32], [0u8; 64]);
                     ED25519_keypair(public.as_mut_ptr(), private.as_mut_ptr());
@@ -705,7 +755,8 @@ mod imp {
                     let key = private_key(alg, f[0])?;
                     let ctx = EVP_MD_CTX_new();
                     let mut pctx = core::ptr::null_mut();
-                    let mut ok = EVP_DigestSignInit(ctx, &mut pctx, m, core::ptr::null_mut(), key) == 1;
+                    let mut ok =
+                        fits(alg, key) && EVP_DigestSignInit(ctx, &mut pctx, m, core::ptr::null_mut(), key) == 1;
                     if ok && pss {
                         ok = EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_PSS_PADDING) == 1
                             && EVP_PKEY_CTX_set_rsa_pss_saltlen(pctx, -1) == 1;
@@ -732,7 +783,8 @@ mod imp {
                     }
                     let ctx = EVP_MD_CTX_new();
                     let mut pctx = core::ptr::null_mut();
-                    let mut ok = EVP_DigestVerifyInit(ctx, &mut pctx, m, core::ptr::null_mut(), key) == 1;
+                    let mut ok =
+                        fits(alg, key) && EVP_DigestVerifyInit(ctx, &mut pctx, m, core::ptr::null_mut(), key) == 1;
                     if ok && pss {
                         ok = EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_PSS_PADDING) == 1
                             && EVP_PKEY_CTX_set_rsa_pss_saltlen(pctx, -1) == 1;
@@ -746,7 +798,7 @@ mod imp {
                     // The SubjectPublicKeyInfo of a private key.
                     let key = private_key(alg, f[0])?;
                     let mut out = core::ptr::null_mut();
-                    let n = i2d_PUBKEY(key, &mut out);
+                    let n = if fits(alg, key) { i2d_PUBKEY(key, &mut out) } else { 0 };
                     EVP_PKEY_free(key);
                     if n <= 0 {
                         return bad();

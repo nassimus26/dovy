@@ -23,6 +23,8 @@ ml-kem-768: 1184 1088 32 true false
 ml-kem-1024: 1568 1568 32 true false
 invalid: an ML-KEM public key
 ed25519: true false false
+ml-dsa-65: true false false
+ml-dsa-65 read back: 3309 true
 ecdsa: true false false
 rsa-pss: true false false
 rsa-pkcs1: true false false
