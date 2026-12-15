@@ -173,7 +173,8 @@ fn reflects(decl: &SyntaxNode, params: &[String]) -> bool {
     })
 }
 
-/// The calls reflection answers on a type, `T.annotation<A>()`.
+/// The calls reflection answers on a type, `T.annotation<A>()`, and
+/// `T.construct(...)`, a call of its constructor.
 const META_CALLS: [&str; 3] = ["annotation", "implements", "construct"];
 
 /// Whether `n` is `T` in a call `T.name(...)` other than a reflection

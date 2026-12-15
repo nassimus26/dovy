@@ -135,6 +135,11 @@ pub class Collected(c: Collector) {
             propertiesOf(adt.id, adt.file, adt.tree, adt.node)
         }
         lazyLets()
+        for g in c.staticLazySpots.keys {
+            let spot = c.staticLazySpots[g] ?? continue
+            sources[g - 1] = FuncSource(SOURCE_LAZY, spot.file, spot.tree, spot.node)
+            sources[g] = FuncSource(SOURCE_LAZY_GETTER, spot.file, spot.tree, spot.tree.child(spot.node, Kind.NAME))
+        }
         for f in c.setterSpots.keys {
             let spot = c.setterSpots[f] ?? continue
             sources[f] = FuncSource(SOURCE_SETTER, spot.file, spot.tree, spot.node)
@@ -191,7 +196,12 @@ pub class Collected(c: Collector) {
                             if (boundName(src.tree, node) ?? "") == p.name {
                                 let value = initializer(src.tree, node)
                                 if value >= 0 {
-                                    sources[p.fallback] = FuncSource(SOURCE_DEFAULT, src.file, src.tree, value)
+                                    sources[p.fallback] = FuncSource(
+                                        SOURCE_DEFAULT,
+                                        src.file,
+                                        src.tree,
+                                        value,
+                                    )
                                 }
                                 break
                             }
@@ -207,7 +217,9 @@ pub class Collected(c: Collector) {
             var decl = -1
             var at = 0
             while at < g.count {
-                if not g.isToken(at) and (g.kinds[at] == Kind.FUN_DECL or g.kinds[at] == Kind.PROPERTY) {
+                if not g.isToken(at) and (
+                    g.kinds[at] == Kind.FUN_DECL or g.kinds[at] == Kind.PROPERTY
+                ) {
                     decl = at
                     break
                 }
@@ -632,6 +644,23 @@ pub class Collected(c: Collector) {
         return if adt == c.program.result then 0 else -1
     }
 
+    // Where the name of the type `adt` ends in its declaration: the end
+    // of its name as written, which for a nested type is its short name
+    // (`Token` of `Parser.Token`); -1 when unknown.
+    fun adtNameEnd(adt: Int): Int {
+        for s in c.syntax {
+            if s.id == adt {
+                let n = s.tree.child(s.node, Kind.NAME)
+                if n >= 0 {
+                    return s.tree.ends[n]
+                }
+                return s.tree.starts[s.node] + c.program.adts[adt].name.byteCount
+            }
+        }
+        let at = adtStart(adt)
+        return if at < 0 then at else at + c.program.adts[adt].name.byteCount
+    }
+
     // Where what asked for the type `adt` is written: its own name, or
     // for a `@Builder` type the name of the type it builds (where that
     // name ends, with `end`); -1 when unknown.
@@ -651,7 +680,7 @@ pub class Collected(c: Collector) {
         if at < 0 or not end {
             return at
         }
-        return at + c.program.adts[of].name.byteCount
+        return adtNameEnd(of)
     }
 
     // Where the name of the type `adt` is written in the text that
@@ -665,7 +694,7 @@ pub class Collected(c: Collector) {
         }
         for s in c.syntax {
             if s.id == adt {
-                return at + c.program.adts[adt].name.byteCount
+                return adtNameEnd(adt)
             }
         }
         return at
@@ -863,6 +892,19 @@ pub class Collected(c: Collector) {
         }
     }
 
+    // The Python module `file` imports under `name`: its name, and the
+    // `python` package (chapter 15.3).
+    pub fun pythonModule(file: Int, name: String): (String, Int)? {
+        let m = c.pkgs.pythonModules["$file:$name"] ?? return null
+        return (m.target, m.pkg)
+    }
+
+    // A top-level declaration of package `pkg`, public or not.
+    pub fun packageItem(pkg: Int, name: String): ItemRef? {
+        let item = c.pkgs.declared[pkg].items[name] ?? return null
+        return ItemRef(item.kind, item.id)
+    }
+
     // A top-level name as `file` sees it.
     pub fun lookup(file: Int, name: String): ItemRef? {
         var found = c.lookup(file, name)
@@ -873,6 +915,48 @@ pub class Collected(c: Collector) {
         let item = found ?? return null
         return ItemRef(item.kind, item.id)
     }
+
+    // The type named `name` declared inside `selfAdt` or a type around
+    // it (chapter 4.6), or -1.
+    pub fun nestedHere(selfAdt: Int, name: String): Int = c.nestedHere(selfAdt, name)
+
+    // `name` as seen inside `selfAdt`: a nested type, else an item.
+    pub fun lookupScoped(file: Int, name: String, selfAdt: Int): ItemRef? {
+        let n = c.nestedHere(selfAdt, name)
+        return if n >= 0 then ItemRef(ITEM_ADT, n) else self.lookup(file, name)
+    }
+
+    // A `static const` or `static lazy let` of trait `t` (5.2), or of a
+    // trait it extends where it is not private, or -1. `own`: read inside
+    // the trait, where its private ones are seen too.
+    pub fun traitStatic(t: Int, name: String, own: Bool, depth: Int = 0): Int {
+        let f = c.traitStatics["$t.$name"] ?? -1
+        if f >= 0 and (own or self.traitStaticPublic(f)) {
+            return f
+        }
+        if depth >= 16 {
+            return -1
+        }
+        for s in c.program.traits[t].supers {
+            let g = self.traitStatic(s.id, name, false, depth + 1)
+            if g >= 0 {
+                return g
+            }
+        }
+        return -1
+    }
+
+    // Whether `f` is a static value of a trait.
+    pub fun isTraitStatic(f: Int): Bool = c.traitStaticPub.containsKey(f)
+
+    // Whether a trait's static value is seen outside the trait.
+    pub fun traitStaticPublic(f: Int): Bool = c.traitStaticPub[f] ?? false
+
+    // The type `name` declared inside `outer`, or -1.
+    pub fun nestedOf(outer: Int, name: String): Int = c.nested["$outer.$name"] ?? -1
+
+    // Whether code of `file` inside `selfAdt` may name the nested `inner`.
+    pub fun nestedVisible(inner: Int, selfAdt: Int, file: Int): Bool = c.nestedVisible(inner, selfAdt, self.testAccess(file))
 
     // Why the top-level `name`, as `file` sees it, cannot be used there:
     // "" when it can.
@@ -926,6 +1010,9 @@ pub class Collected(c: Collector) {
         let found = c.members[adt][name] ?? return null
         return MemberRef(found.kind, found.id)
     }
+
+    // The top-level names `file` sees, for suggestions.
+    pub fun visibleNames(file: Int): List<String> = c.visibleNames(file)
 
     // The names of the members of `adt`.
     pub fun memberNames(adt: Int): List<String> {
@@ -1074,12 +1161,12 @@ pub class Collected(c: Collector) {
             return
         }
         c.pkgs.dynWarned.add(pkg)
-        c.program.warnings.add(Problem(file, start, end, "`dyn` checks its operations only when the program runs"))
+        c.program.warnings.add(Problem(file, start, end, "`dyn` checks its operations only when the program runs", "give the value a static type, or mark the package as migrated: `migrated = true` under `[package]` in dovy.toml"))
     }
 
     // A warning `message` from `start` to `end` of `file`.
-    pub fun warn(file: Int, start: Int, end: Int, message: String) {
-        c.program.warnings.add(Problem(file, start, end, message))
+    pub fun warn(file: Int, start: Int, end: Int, message: String, help: String = "") {
+        c.program.warnings.add(Problem(file, start, end, message, help))
     }
 
     // The lint on a tuple of `n` elements, from `start` to `end` of `file`.
@@ -1255,6 +1342,9 @@ pub class Collected(c: Collector) {
     pub get library: Bool = c.layout.library
     // Whether the build enables the feature `name` (chapter 12.7).
     pub fun featureEnabled(name: String): Bool = c.layout.features.contains(name)
+    // The operating system and architecture the build is for.
+    pub get targetOs: String = c.layout.targetOs
+    pub get targetArch: String = c.layout.targetArch
     // What `file` embeds as `path`: `+` and its bytes in hex, `-` and why
     // it could not be read, or null when nothing read it.
     pub fun embedded(file: Int, path: String): String? = c.layout.embeds["$file\t$path"]
@@ -1321,11 +1411,11 @@ pub class Collected(c: Collector) {
                 }
                 // Calls of these name a `@Differentiable` function and were
                 // replaced by its generated derivatives.
-                if i.pkg >= 0 and c.pkgs.names[i.pkg].endsWith("math.diff") and ["grad", "valueAndGrad", "vjp", "jacobian", "jvp"].contains(i.bind) {
+                if i.pkg >= 0 and c.pkgs.names[i.pkg].endsWith("math.diff") and ["grad", "valueAndGrad", "vjp", "jacobian", "jvp", "valueAndStep"].contains(i.bind) {
                     continue
                 }
                 let what = if i.kind == IMPORT_STAR then "nothing from `${c.pkgs.names[i.pkg]}` is used" else "`${i.bind}` is imported but never used"
-                out.add(Problem(file, i.start, i.end, what))
+                out.add(Problem(file, i.start, i.end, what, "remove the import"))
             }
             file += 1
         }
@@ -1406,18 +1496,53 @@ pub class Collected(c: Collector) {
         return f
     }
 
+    // Makes the function `f` reachable by `name` in the package of `file`,
+    // as a function the compiler wrote there (`__autoShard_f`).
+    pub fun nameGenerated(file: Int, name: String, f: Int) {
+        c.namesOf(file).items[name] = Item(FUNC, f)
+    }
+
+    // Replaces the code of `f` with the function written in `text`, as code
+    // the compiler wrote for `file` at `at` to `end`; false when `text`
+    // holds no function.
+    pub fun rewriteSource(f: Int, file: Int, text: String, at: Int, end: Int): Bool {
+        let written = parse(text)
+        var node = -1
+        for d in written.nodes(0) {
+            if written.kinds[d] == Kind.FUN_DECL {
+                node = d
+                break
+            }
+        }
+        if node < 0 {
+            return false
+        }
+        c.program.generated.add(written)
+        source(0)
+        while sources.count <= f {
+            sources.add(FuncSource(SOURCE_NONE, -1, c.files[0], -1))
+        }
+        sources[f] = FuncSource(SOURCE_GENERATED, file, written, node)
+        wrapAts[f] = at
+        wrapEnds[f] = end
+        return true
+    }
+
     // The package `file` imports under `name`, or -1.
     pub fun alias(file: Int, name: String): Int = c.pkgs.alias(file, name)
 
     // Why the last `qualifiedItem` found nothing, or "" when it reported
     // nothing.
     pub var qualifiedWhy = ""
+    // The help that goes with `qualifiedWhy`, or "".
+    pub var qualifiedHelp = ""
 
     // `pkg.name`, written in `file` with `pkg` an imported package; null,
     // with `qualifiedWhy` set, when the package has no such public
     // declaration.
     pub fun qualifiedItem(file: Int, pkg: Int, name: String): ItemRef? {
         qualifiedWhy = ""
+        qualifiedHelp = ""
         let found = c.pkgs.exported(pkg, name)
         if found != null {
             return ItemRef(found.kind, found.id)
@@ -1432,10 +1557,13 @@ pub class Collected(c: Collector) {
         let how = c.pkgs.declared[pkg].declared[name]
         if how == null {
             qualifiedWhy = "$shown has no `$name`"
+            qualifiedHelp = c.unboundHelp(pkg, name)
         } else if how.vis == Vis.Internal {
             qualifiedWhy = "`$name` is `internal` to $shown"
+            qualifiedHelp = "mark it `pub` to use it from another package"
         } else {
             qualifiedWhy = "`$name` is private to its file in $shown"
+            qualifiedHelp = "mark it `pub` to use it from another package"
         }
         return null
     }
@@ -1505,12 +1633,14 @@ pub class Collected(c: Collector) {
 // The first pass over `files`, the prelude being the last of them, with
 // what the body checker needs.
 pub fun collected(files: List<Tree>): Collected {
-    let g = withGenerated(files)
+    let kept = withoutExcluded(files, buildOf(Layout()))
+    let g = withGenerated(kept.files)
     let c = Collector(g.files, Layout())
     c.written = writtenLengths(files)
     c.prelude = c.pkgs.declared[c.pkgs.prelude]
     c.inheritedKeys = g.inheritedKeys
     c.inheritedTrees = g.inheritedTrees
+    addWhenProblems(c, kept)
     c.run()
     return Collected(c)
 }
@@ -1522,7 +1652,8 @@ pub fun collectedProject(files: List<Tree>, layout: Layout): Collected = collect
 // The same, interning types in `types` when given: a table kept across
 // checks keeps every type's id (incremental checking, chapter 21.3).
 pub fun collectedWith(files: List<Tree>, layout: Layout, types: TypeTable?): Collected {
-    let g = withGeneratedFor(files, schemaOf(layout.migrations))
+    let kept = withoutExcluded(files, buildOf(layout))
+    let g = withGeneratedFor(kept.files, schemaOf(layout.migrations))
     let c = Collector(g.files, layout)
     c.written = writtenLengths(files)
     if types != null {
@@ -1531,6 +1662,7 @@ pub fun collectedWith(files: List<Tree>, layout: Layout, types: TypeTable?): Col
     c.prelude = c.pkgs.declared[c.pkgs.prelude]
     c.inheritedKeys = g.inheritedKeys
     c.inheritedTrees = g.inheritedTrees
+    addWhenProblems(c, kept)
     var i = 0
     while i < g.errors.count {
         let e = g.errors[i]

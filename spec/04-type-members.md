@@ -173,7 +173,7 @@ p.age = 37                // runs the guard
 
 The guard runs on every write, including the value passed to the constructor. Callers still write `p.age = 37`, so a guard can be added later without changing them.
 
-**Status:** setters and guards are implemented in classes (`run/setters_lazy_fields.dovy`, `errors/setters_lazy_fields.dovy`). A setter is a method `Type.name$set` taking the new value, with the type of its property or field, which must be written. `x.name = v` calls it, and `x.name op= v` reads the property once, on `x` evaluated once, then calls it. Every write of a guarded field goes through its guard, inside the class too, except the guard's own writes of the field (`field`, or the field by name on `self`); the constructor runs the guards of the class and of its superclasses after the fields are stored, in field order. Not yet: `x.name ??= v` on a property with a setter, and modifiers (`override`, `open`) on a setter.
+**Status:** setters and guards are implemented in classes (`run/setters_lazy_fields.dovy`, `errors/setters_lazy_fields.dovy`). A setter is a method `Type.name$set` taking the new value, with the type of its property or field, which must be written. `x.name = v` calls it, and `x.name op= v` reads the property once, on `x` evaluated once, then calls it. Every write of a guarded field goes through its guard, inside the class too, except the guard's own writes of the field (`field`, or the field by name on `self`); the constructor runs the guards of the class and of its superclasses after the fields are stored, in field order. `x.name ??= v` evaluates `x` once and calls the setter only when the property is null (`run/setter_null_assign.dovy`). Not yet: modifiers (`override`, `open`) on a setter.
 
 A method with no parameters keeps its parentheses. The convention: a property for something that is cheap and has no side effects, a method for anything else.
 
@@ -181,8 +181,8 @@ A method with no parameters keeps its parentheses. The convention: a property fo
 
 ```kotlin dovy
 value Color(r: u8, g: u8, b: u8) {
-    pub static const BLACK = Color(0, 0, 0)
-    pub static lazy let palette = loadPalette()    // initialized on first use
+    pub static const BLACK: Color = Color(0, 0, 0)
+    pub static lazy let palette: List<Color> = loadPalette()    // initialized on first use
     pub static fun hex(code: String): Color? { ... }
 }
 
@@ -191,6 +191,10 @@ Color.hex("#ff8800")
 ```
 
 `static` members belong to the type, not to an instance. `static const` is computed by the compiler and `static lazy let` follows the rules of a top-level `lazy let` ([3.2](03-bindings-and-functions.md#32-constants-and-top-level-bindings)). There are no companion objects and no static initializer blocks.
+
+A type has no `static var` and no `static let`: what a type holds is fixed (`static const`) or computed once (`static lazy let`); state that changes lives in a `shared class` or an `Atomic` held by a `static lazy let`. A constant in a type is always written `static const`. Like a top-level declaration, a `pub` static member writes its type. A static member without `pub` is private to its type. Inside the type, static members are named by their short name (`BLACK`); outside, through the type (`Color.BLACK`).
+
+**Status:** implemented in classes, value types and enums (`run/static_members.dovy`, `errors/static_members.dovy`): `static const` is evaluated at compile time like a top-level `const`, `static lazy let` is initialized on first read, once, as a top-level `lazy let`. Assigning either is an error.
 
 ## 4.6 Nested types
 
@@ -204,6 +208,11 @@ let t: Parser.Token = Plus
 ```
 
 A type declared inside another is namespaced by it. It has no hidden reference to an instance of the outer type; if it needs one, it takes it as a field.
+
+- Inside the outer type (its members and the other types nested in it), a nested type is named by its short name: `Token.Plus`, `Position(1, 1)`. Elsewhere it is `Parser.Token`, in types, constructor calls (`Graph.Edge(7, 8)`), variants and patterns (`Parser.Token.Number(n)`). Nesting goes to any depth, and an enum or a value can hold types too.
+- A nested type without a modifier is private to its outer type: `Parser.Position` outside `Parser` is an error. A `pub` one is seen wherever the outer type is, and an import of the outer type brings it along.
+- Its name is `Outer.Inner` in messages and in generated `show()`: `Graph.Edge(from=1, to=2)`.
+- Status: implemented in both checkers (`run/nested_types.dovy`, `errors/nested_types.dovy`). A nested type does not see the outer type's type parameters; traits nested in a type are not compiled yet.
 
 ## 4.7 Extending a type
 
@@ -228,7 +237,7 @@ To keep behaviour predictable, a trait can be implemented for a type only in the
 
 **Several implementations of one operator trait** with different right operands are allowed, `Mul<Vector>` and `Mul<f64>` on one type, and do not break the rule that names are not overloaded ([3.5](03-bindings-and-functions.md#35-overloading)): an operator is dispatched on the static types of both operands, picking the one implementation whose arguments match exactly. Calling such a member by name needs the trait: `Mul<f64>.mul(v, 2.0)` or `v.mul<f64>(2.0)`; `v.mul(2.0)` alone is ambiguous and an error with both forms as fixes.
 
-**Status:** several implementations of one operator trait are implemented when they are listed in the type's own declaration, `value V(..) : Mul, Mul<f64, V>`, each with its own method (`run/operator_overloads.dovy`); the operator picks the one whose right operand matches exactly, a number literal taking the one number type offered. Calling such a method by name takes the trait's argument, `v.mul<f64>(2.0)` or `Mul<f64>.mul(v, 2.0)`, which works on a type with one implementation too; `v.mul(2.0)` alone is an error whose help gives both forms (`run/operator_overloads.dovy`, `errors/operator_overloads.dovy`). `extend` blocks compile methods and properties, on any type, built-in types and instantiations such as `List<Int>` included, and with type parameters, `extend<T> List<T>`: each is an extension of the type, so a member of the same name wins (`run/extend_blocks.dovy`). Traits implemented in an `extend` block are compiled on declared types, generic ones included (`extend<T> Box<T> : Area`), with the trait's defaults and as `any Trait`; on built-in types, the prelude's operator traits, so a scalar on the left is written `extend f64 : Mul<V, V>` and `2.0 * v` works, a number literal on the left of a `Simd` taking its lane type (`run/extend_traits.dovy`). Not yet: other traits on built-in types, methods beside the operator in such a block, and static members.
+**Status:** several implementations of one operator trait are implemented when they are listed in the type's own declaration, `value V(..) : Mul, Mul<f64, V>`, each with its own method (`run/operator_overloads.dovy`); the operator picks the one whose right operand matches exactly, a number literal taking the one number type offered. Calling such a method by name takes the trait's argument, `v.mul<f64>(2.0)` or `Mul<f64>.mul(v, 2.0)`, which works on a type with one implementation too; an argument that is not a number literal picks the implementation by its own type, as the operator does (`v.mul(w)`), while `v.mul(2.0)` alone is an error whose help gives both forms (`run/operator_overloads.dovy`, `errors/operator_overloads.dovy`). `extend` blocks compile methods and properties, on any type, built-in types and instantiations such as `List<Int>` included, and with type parameters, `extend<T> List<T>`: each is an extension of the type, so a member of the same name wins (`run/extend_blocks.dovy`). Traits implemented in an `extend` block are compiled on declared types, generic ones included (`extend<T> Box<T> : Area`), with the trait's defaults and as `any Trait`; on built-in types, the prelude's operator traits, so a scalar on the left is written `extend f64 : Mul<V, V>` and `2.0 * v` works, a number literal on the left of a `Simd` taking its lane type (`run/extend_traits.dovy`). Any other trait is implemented for a built-in type the same way, `extend Int : Describe { fun describe(): String = ... }`: the members the block writes, with the trait's defaults for the rest, are reached on a value (`5.describe()`), through a bound (`T: Describe`) and as `any Describe`; a method of the block that no trait declares is an extension of the type. `Show`, `Hash`, `Eq` and `Ord` come with the language on the built-in types and cannot be replaced (`run/builtin_traits.dovy`, `errors/builtin_traits.dovy`). Not yet: a trait for a built-in type with type parameters (`extend<T> (T, T) : Describe`), properties and static functions of such a trait, and static members. A method of such a block that no trait declares is an extension of the type, beside an operator too.
 
 ## 4.8 Generated members
 

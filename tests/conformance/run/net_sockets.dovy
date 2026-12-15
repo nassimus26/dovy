@@ -113,6 +113,13 @@ fun main(): Result<Unit, NetError> {
     sender.sendTo("ping".bytes(), "127.0.0.1", rport)?
     let d = receiver.receive()?
     print("${d.data.decodeUtf8() ?? "?"} from ${d.sender.host}, port matches: ${d.sender.port == (sender.localAddress()?).port}")
+    // A read that waits at most 50 ms, then one that finds a datagram.
+    match receiver.receive(within = 50ms) {
+        Ok(_) -> print("unexpected datagram")
+        Err(e) -> print("udp wait: ${e.kind}")
+    }
+    sender.sendTo("pong".bytes(), "127.0.0.1", rport)?
+    print("after a timeout: ${(receiver.receive(within = 2s)?).data.decodeUtf8() ?? "?"}")
     receiver.close()
     sender.close()
 

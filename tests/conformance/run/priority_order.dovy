@@ -1,0 +1,89 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `PriorityQueue` (chapter 17.3) gives its elements back in order,
+// whatever the order they came in: under the elements' own order, under
+// a given one, by a key, built from a list, and with pushes between the
+// pops. Checked against sorting, on numbers that repeat and on strings.
+
+import collections.PriorityQueue
+
+value Job(pub rank: Int, pub name: String)
+
+fun numbers(count: Int, seed: Int): List<Int> {
+    var out: List<Int> = []
+    var x = seed
+    for _ in 0..<count {
+        x = x * 48271 % 2147483647
+        out.add(x % 97)
+    }
+    return out
+}
+
+fun drained(queue: PriorityQueue<Int>): List<Int> {
+    var q = queue
+    var out: List<Int> = []
+    while true {
+        out.add(q.pop() ?? break)
+    }
+    return out
+}
+
+fun main() {
+    var agree = 0
+    for size in [0, 1, 2, 3, 7, 64, 500] {
+        let items = numbers(size, size + 11)
+        var natural = PriorityQueue<Int>()
+        var reversed = PriorityQueue<Int>(order = { a, b -> b - a })
+        for n in items {
+            natural.push(n)
+            reversed.push(n)
+        }
+        let sorted = items.sorted()
+        if drained(natural) == sorted {
+            agree += 1
+        }
+        if drained(reversed) == sorted.reversed() {
+            agree += 1
+        }
+        if drained(PriorityQueue.of(items)) == sorted {
+            agree += 1
+        }
+        if natural.count == size and natural.toSortedList() == sorted {
+            agree += 1
+        }
+    }
+    print(agree)
+
+    // Pushes between the pops: the smallest of what is there each time.
+    var mixed = PriorityQueue<Int>()
+    var taken: List<Int> = []
+    for n in numbers(40, 5) {
+        mixed.push(n)
+        if n % 3 == 0 {
+            taken.add(mixed.pop() ?? -1)
+        }
+    }
+    print(taken)
+    print(mixed.toSortedList())
+
+    // By a key, and elements that hold strings.
+    var jobs = PriorityQueue<Job>.by { job -> job.rank }
+    jobs.push(Job(3, "ship"))
+    jobs.push(Job(1, "plan"))
+    jobs.push(Job(2, "build"))
+    jobs.push(Job(0, "ask"))
+    var names: List<String> = []
+    while true {
+        let job = jobs.pop() ?? break
+        names.add(job.name)
+    }
+    print(names)
+
+    var words = PriorityQueue<String>()
+    for w in ["pear", "fig", "apple", "quince", "date", "fig"] {
+        words.push(w)
+    }
+    print(words.peek() ?? "")
+    print(words)
+}

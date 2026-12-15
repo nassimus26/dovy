@@ -223,4 +223,34 @@ extend BodyCk {
         c.places = [0]
         return body.exprs.count - 1
     }
+
+    // A Python module imported with `import py "module" as name`, used as
+    // a value: `python.__module("module")`, a `dyn`, or with a stub the
+    // typed binding `dovy` generates (chapter 15.3); -1 when `name` is not
+    // one.
+    internal fun pythonModule(name: String, start: Int, end: Int): Int {
+        let found = ck.cx.pythonModule(file, name) ?? return -1
+        let target = found.0
+        let pkg = found.1
+        let stub = ck.cx.packageItem(pkg, "__stub_${target.replace(".", "__")}")
+        if stub != null and stub.kind == ITEM_FUNC {
+            let t = self.retOf(stub.id, start) ?? ERROR
+            let c = alloc(E_CALL, t, start, end)
+            c.a = stub.id
+            return body.exprs.count - 1
+        }
+        let f = ck.cx.packageItem(pkg, "__module") ?? return -1
+        if f.kind != ITEM_FUNC {
+            return -1
+        }
+        let t = self.retOf(f.id, start) ?? ERROR
+        let lit = alloc(E_LIT, STR, start, end)
+        lit.lit = strLit(target)
+        let arg = body.exprs.count - 1
+        let c = alloc(E_CALL, t, start, end)
+        c.a = f.id
+        c.items = [arg]
+        c.places = [0]
+        return body.exprs.count - 1
+    }
 }

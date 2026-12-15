@@ -5,6 +5,7 @@
 //! signatures the first pass collected.
 
 mod assigned;
+mod autoshard;
 mod dynamic;
 mod infer;
 mod lanes;
@@ -109,6 +110,14 @@ impl Scopes {
 }
 
 fn check_impls(cx: &mut Cx) {
+    for (ty, imp) in cx.hir.builtin_impls.clone() {
+        let members: Vec<FuncId> = cx.hir.trait_def(imp.trait_ref.trait_).members.iter().map(|m| m.func).collect();
+        for (m, f) in members.into_iter().zip(imp.funcs.iter().copied()) {
+            if m != f {
+                check_impl(cx, ty, &imp.trait_ref, m, f);
+            }
+        }
+    }
     for a in 0..cx.hir.adts.len() {
         let self_ty = cx.hir.self_ty(AdtId(a as u32));
         for imp in cx.hir.adts[a].impls.clone() {
@@ -206,6 +215,7 @@ fn ensure_body(cx: &mut Cx, id: FuncId) {
         return;
     }
     cx.checked[i] = Progress::Running;
+    autoshard::rewrite(cx, id);
     if cx.ret_state[i] == RetState::Infer {
         cx.ret_state[i] = RetState::Inferring;
     }
@@ -449,6 +459,22 @@ fn edit_distance(a: &str, b: &str) -> usize {
 }
 
 const BUILTINS: [&str; 4] = ["print", "require", "fail", "waitUntil"];
+/// The functions [`Checker::builtin_call`] knows besides the conversions:
+/// any other name it is given is unknown.
+const BUILTIN_CALLS: [&str; 11] = [
+    "compileError",
+    "print",
+    "__identity",
+    "__tag",
+    "embed",
+    "embedBytes",
+    "__compare",
+    "__address",
+    "waitUntil",
+    "fail",
+    "require",
+];
+
 const CONVERSIONS: [&str; 15] =
     ["Int", "Float", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "f16", "bf16", "Char"];
 
@@ -754,7 +780,11 @@ impl<'a> BodyCk<'a> {
                 }
             }
             Source::Const { node, .. } | Source::Lazy { node, .. } | Source::Default { expr: node, .. } => {
-                let expr = if matches!(node.kind(), CONST_DECL | LET_DECL) { initializer(&node) } else { Some(node) };
+                let expr = if matches!(node.kind(), CONST_DECL | LET_DECL | BODY_FIELD) {
+                    initializer(&node)
+                } else {
+                    Some(node)
+                };
                 if let Some(expr) = expr {
                     let root = match ck.ret {
                         Some(t) => ck.expr(&expr, Expect::Ty(t)),
@@ -1544,7 +1574,9 @@ impl<'a> BodyCk<'a> {
             // Its own members, then those of the traits it extends, which
             // are bounds of its `Self`.
             let self_param = self.cx.hir.trait_def(t).self_param;
-            let (f, getter) = self.bound_member(self_param, name)?;
+            let Some((f, getter)) = self.bound_member(self_param, name) else {
+                return self.trait_static(t, name, true).map(|(f, _)| Member::StaticGetter(f));
+            };
             return Some(if getter {
                 Member::Getter(f)
             } else if self.is_static_member(f) {
@@ -1554,6 +1586,42 @@ impl<'a> BodyCk<'a> {
             });
         }
         self.cx.members[self.self_adt?.0 as usize].get(name).copied()
+    }
+
+    /// A `static const` or `static lazy let` of a trait (5.2), or of a
+    /// trait it extends, where it is not private. `own`: read inside the
+    /// trait, where its private ones are seen too.
+    fn trait_static(&self, t: TraitId, name: &str, own: bool) -> Option<(FuncId, bool)> {
+        self.trait_static_within(t, name, own, 0)
+    }
+
+    fn trait_static_within(&self, t: TraitId, name: &str, own: bool, depth: u32) -> Option<(FuncId, bool)> {
+        if let Some(&(f, public)) = self.cx.trait_statics.get(&(t, name.to_string()))
+            && (public || own)
+        {
+            return Some((f, public));
+        }
+        if depth >= Self::NESTED_TYPE_DEPTH {
+            return None;
+        }
+        let supers: Vec<TraitId> = self.cx.hir.trait_def(t).supers.iter().map(|s| s.trait_).collect();
+        supers.into_iter().find_map(|s| self.trait_static_within(s, name, false, depth + 1))
+    }
+
+    /// `Trait` as the base of `Trait.NAME`: a name of a trait that no local
+    /// or member hides.
+    fn trait_base(&self, base: &SyntaxNode) -> Option<TraitId> {
+        if base.kind() != PATH_EXPR {
+            return None;
+        }
+        let name = base.text().to_string();
+        if self.lookup_local(&name).is_some() || self.member(&name).is_some() {
+            return None;
+        }
+        match self.cx.lookup(self.file, &name) {
+            Some(Item::Trait(t)) => Some(t),
+            _ => None,
+        }
     }
 
     /// The trait arguments with which `ty` implements `trait_`: from the
@@ -1796,7 +1864,20 @@ impl<'a> BodyCk<'a> {
                 return Some(func);
             }
         }
-        None
+        // A trait implemented for a built-in type in an `extend` block: its
+        // member, resolved for the type when lowered.
+        let found: Vec<FuncId> = self
+            .cx
+            .hir
+            .builtin_impls
+            .iter()
+            .filter(|(t, _)| *t == ty)
+            .filter_map(|(_, i)| {
+                let def = self.cx.hir.trait_def(i.trait_ref.trait_);
+                def.members.iter().find(|m| m.name == name && !m.getter && !m.is_static).map(|m| m.func)
+            })
+            .collect();
+        found.first().copied()
     }
 
     /// A member of a trait type.
@@ -2387,8 +2468,40 @@ impl<'a> BodyCk<'a> {
                 Some(Stmt::Expr(self.setter_call(f, recv, value, range)))
             }
             QUESTION2_EQ => {
-                self.not_yet(op.text_range(), "`??=` on a property with a setter");
-                None
+                // `{ tmp = recv; if tmp.x == null { tmp.x$set(v) } }` (7.6).
+                if self.cx.hir.inner(ty).is_none() {
+                    if ty != Ty::Error {
+                        let shown = self.show(ty);
+                        self.error_help(
+                            op.text_range(),
+                            format!("`??=` sets what may be null, and this is {}, never null", a(shown.as_str())),
+                            "assign it with `=`",
+                        );
+                    }
+                    return None;
+                }
+                let value = self.expr(&rhs, Expect::Ty(ty));
+                if !ok {
+                    return None;
+                }
+                let rt = self.ty(recv);
+                let tmp = self.temp(rt);
+                let mut stmts = vec![Stmt::Let { local: tmp, init: Some(recv) }];
+                let base = self.alloc(ExprKind::Local(tmp), rt, range);
+                let read = match self.kind(target).clone() {
+                    ExprKind::Call { func, targs, .. } => {
+                        ExprKind::Call { func, receiver: Some(base), args: Vec::new(), defaults: Vec::new(), targs }
+                    }
+                    ExprKind::Field { index, .. } => ExprKind::Field { base, index },
+                    _ => unreachable!(),
+                };
+                let read = self.alloc(read, ty, range);
+                let cond = self.alloc(ExprKind::IsNull { value: read, negated: false }, Ty::Bool, range);
+                let recv = self.alloc(ExprKind::Local(tmp), rt, range);
+                let call = self.setter_call(f, recv, value, range);
+                let then = self.alloc(ExprKind::Block { stmts: vec![Stmt::Expr(call)], tail: None }, Ty::Unit, range);
+                stmts.push(Stmt::Expr(self.alloc(ExprKind::If { cond, then, els: None }, Ty::Unit, range)));
+                Some(Stmt::Expr(self.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, range)))
             }
             _ => {
                 if !ok {
@@ -3568,7 +3681,22 @@ impl<'a> BodyCk<'a> {
                 }
             }
             ExprKind::Call { func, .. }
-                if self.cx.members.iter().any(|m| m.values().any(|v| *v == Member::Getter(func))) =>
+                if matches!(self.cx.sources[func.0 as usize], Source::Const { .. } | Source::LazyGetter { .. })
+                    && self.cx.members.iter().any(|m| m.values().any(|v| *v == Member::StaticGetter(func))) =>
+            {
+                Err((
+                    "a `static const` or `static lazy let` of a type is computed once and cannot be assigned".into(),
+                    Some("for state that changes, keep a `shared class` or an `Atomic` in a `static lazy let`".into()),
+                ))
+            }
+            ExprKind::Call { func, .. } if self.cx.trait_statics.values().any(|(f, _)| *f == func) => Err((
+                "a `static const` or `static lazy let` of a trait is computed once and cannot be assigned".into(),
+                Some("for state that changes, keep a `shared class` or an `Atomic` in a `static lazy let`".into()),
+            )),
+            ExprKind::Call { func, .. }
+                if self.cx.members.iter().any(|m| {
+                    m.values().any(|v| matches!(v, Member::Getter(f) | Member::StaticGetter(f) if *f == func))
+                }) =>
             {
                 Err(("a property without a setter cannot be assigned".into(), None))
             }
@@ -5144,7 +5272,10 @@ impl<'a> BodyCk<'a> {
         if name == "Unit" && self.cx.lookup(self.file, &name).is_none() {
             return self.alloc(ExprKind::Lit(Lit::Unit), Ty::Unit, range);
         }
-        let found = self.cx.item(self.file, &name, range);
+        let found = match self.cx.nested_here(self.self_adt, &name) {
+            Some(inner) => Some(Item::Adt(inner)),
+            None => self.cx.item(self.file, &name, range),
+        };
         self.item_value(found, &name, range, expect, false)
     }
 
@@ -6115,6 +6246,31 @@ impl<'a> BodyCk<'a> {
                 let never = self.ty(t) == Ty::Never && self.ty(e) == Ty::Never;
                 (t, Some(e), if never { Ty::Never } else { want })
             }
+            // `if c then [] else xs`: the empty literal takes the other
+            // branch's type.
+            (_, Some(els)) if empty_literal(then_node) && !empty_literal(&els) => {
+                let e = self.branch(&els, &ff, expect);
+                let et = self.ty(e);
+                let t = self.branch(then_node, &tf, if et == Ty::Never { expect } else { Expect::Hint(et) });
+                let tt = self.ty(t);
+                let ty = match self.lub(tt, et) {
+                    Some(ty) => {
+                        self.coerce(t, ty);
+                        self.coerce(e, ty);
+                        ty
+                    }
+                    None => {
+                        let (a, b) = (self.show(tt), self.show(et));
+                        self.error_help(
+                            self.range(e),
+                            format!("the branches of this `if` have different types: `{a}` and `{b}`"),
+                            "both branches must give a value of the same type",
+                        );
+                        Ty::Error
+                    }
+                };
+                (t, Some(e), ty)
+            }
             (_, Some(els)) => {
                 let t = self.branch(then_node, &tf, expect);
                 let tt = self.ty(t);
@@ -6482,7 +6638,10 @@ impl<'a> BodyCk<'a> {
                 if let Some((adt, v)) = self.expected_variant(expect, &name) {
                     return self.variant_call(adt, v, &args, range, expect);
                 }
-                let found = self.cx.item(self.file, &name, name_range);
+                let found = match self.cx.nested_here(self.self_adt, &name) {
+                    Some(inner) => Some(Item::Adt(inner)),
+                    None => self.cx.item(self.file, &name, name_range),
+                };
                 self.item_call(found, &name, name_range, &args, range, expect, false)
             }
             FIELD_EXPR => self.method_call(callee, &args, range, expect),
@@ -6604,8 +6763,14 @@ impl<'a> BodyCk<'a> {
         }
         if let Some(adt) = self.static_base(&base) {
             let adt_name = self.cx.hir.adts[adt.0 as usize].name.clone();
-            if base.kind() == PATH_EXPR {
+            if base.kind() == PATH_EXPR && !self.cx.nested_in.contains_key(&adt) {
                 self.cx.item(self.file, &adt_name, base.text_range());
+            }
+            // `Outer.Inner(...)`: a nested type's constructor (4.6).
+            if !self.cx.members[adt.0 as usize].contains_key(&name) && self.cx.nested.contains_key(&(adt, name.clone()))
+            {
+                let inner = self.cx.nested_path(self.file, adt, &name, name_range, self.self_adt);
+                return self.item_call(inner.map(Item::Adt), &name, name_range, args, range, expect, true);
             }
             return match self.cx.members[adt.0 as usize].get(&name).copied() {
                 Some(Member::Static(f)) => {
@@ -6717,6 +6882,41 @@ impl<'a> BodyCk<'a> {
             let rhs = tys[0];
             self.explicit_targs = None;
             return self.operator_by_name(kind, recv, rhs, args, range);
+        }
+        if let Some(kind) = operator_of_method(&name)
+            && self.operator_choices(kind, rt).len() > 1
+            && let [arg] = args
+            && arg.name().is_none()
+            && let Some(node) = arg.expr()
+            && !is_number_literal(&node)
+        {
+            // `x.matmul(y)`: a right operand that is not a number literal
+            // picks the implementation by its own type, as the operator
+            // would; a literal could take several and stays ambiguous.
+            let r = self.expr(&node, Expect::Infer);
+            let rhs = self.ty(r);
+            if rhs == Ty::Error {
+                return self.error_expr(range);
+            }
+            if self.operator_choices(kind, rt).contains(&rhs) {
+                self.operator_rhs = Some(rhs);
+                let found = self.operator_impl(kind, rt);
+                self.operator_rhs = None;
+                let Some((func, _, out, targs)) = found else { return self.error_expr(range) };
+                let call =
+                    ExprKind::Call { func, receiver: Some(recv), args: vec![(0, r)], defaults: Vec::new(), targs };
+                return self.alloc(call, out, range);
+            }
+            let (t, r) = (self.show(rt), self.show(rhs));
+            let (trait_name, _) = operator_trait(kind).unwrap_or_default();
+            let offered: Vec<String> =
+                self.operator_choices(kind, rt).iter().map(|c| format!("`{trait_name}<{}>`", self.show(*c))).collect();
+            self.error_help(
+                range,
+                format!("`{t}` does not implement `{trait_name}<{r}>`"),
+                format!("`{t}` implements {}", offered.join(" and ")),
+            );
+            return self.error_expr(range);
         }
         if let Some(kind) = operator_of_method(&name)
             && self.operator_choices(kind, rt).len() > 1
@@ -6911,8 +7111,21 @@ impl<'a> BodyCk<'a> {
                 self.error_expr(range)
             }
             t => {
-                let t = self.show(t);
-                self.not_yet(name_range, &format!("the method `{name}` of `{t}`"));
+                let shown = self.show(t);
+                // A member of a trait some built-in type implements.
+                let owner = self.cx.hir.builtin_impls.iter().map(|(_, i)| i.trait_ref.trait_).find(|tr| {
+                    self.cx.hir.trait_def(*tr).members.iter().any(|m| m.name == name && !m.getter && !m.is_static)
+                });
+                if let Some(tr) = owner {
+                    let tname = self.cx.hir.trait_def(tr).name.clone();
+                    self.error_help(
+                        name_range,
+                        format!("`{shown}` does not implement `{tname}`, which has `{name}`"),
+                        format!("implement it: `extend {shown} : {tname} {{ ... }}`"),
+                    );
+                    return self.error_expr(range);
+                }
+                self.not_yet(name_range, &format!("the method `{name}` of `{shown}`"));
                 self.error_expr(range)
             }
         }
@@ -6974,10 +7187,28 @@ impl<'a> BodyCk<'a> {
         }
     }
 
-    fn static_base(&self, base: &SyntaxNode) -> Option<AdtId> {
+    fn static_base(&mut self, base: &SyntaxNode) -> Option<AdtId> {
+        self.static_base_within(base, 0)
+    }
+
+    /// Types nested deeper than this are not looked for, so that a long
+    /// member chain `a.b.b...` is not walked again at each of its links.
+    const NESTED_TYPE_DEPTH: u32 = 16;
+
+    fn static_base_within(&mut self, base: &SyntaxNode, depth: u32) -> Option<AdtId> {
         if base.kind() == FIELD_EXPR {
             let first = base.children().next()?;
-            let name = child(base, NAME_REF)?.text().to_string();
+            let name_node = child(base, NAME_REF)?;
+            let name = name_node.text().to_string();
+            // `Outer.Inner`, a type declared inside a type (4.6).
+            if matches!(first.kind(), PATH_EXPR | FIELD_EXPR)
+                && depth < Self::NESTED_TYPE_DEPTH
+                && self.package_base(&first).is_none()
+                && let Some(outer) = self.static_base_within(&first, depth + 1)
+                && self.cx.nested.contains_key(&(outer, name.clone()))
+            {
+                return self.cx.nested_path(self.file, outer, &name, name_node.text_range(), self.self_adt);
+            }
             // `module.Class`, a class of a stubbed Python module (15.3).
             if first.kind() == PATH_EXPR {
                 let module = first.text().to_string();
@@ -7003,7 +7234,7 @@ impl<'a> BodyCk<'a> {
         if self.lookup_local(&name).is_some() || self.member(&name).is_some() {
             return None;
         }
-        match self.cx.lookup(self.file, &name) {
+        match self.cx.lookup_scoped(self.file, &name, self.self_adt) {
             Some(Item::Adt(id)) => Some(id),
             _ => None,
         }
@@ -8007,6 +8238,13 @@ impl<'a> BodyCk<'a> {
             );
         }
         if args.iter().any(|a| a.name().is_some() || a.is_spread()) {
+            if !BUILTIN_CALLS.contains(&name) && !CONVERSIONS.contains(&name) {
+                self.unknown(name, name_range);
+                for e in &exprs {
+                    self.expr(e, Expect::Infer);
+                }
+                return self.error_expr(range);
+            }
             self.not_yet(range, &format!("named or spread arguments to `{name}`"));
             return self.error_expr(range);
         }
@@ -8327,10 +8565,34 @@ impl<'a> BodyCk<'a> {
             let found = self.cx.qualified_item(self.file, pkg, &name, name_range);
             return self.item_value(found, &name, range, expect, true);
         }
+        // `Trait.NAME`, a static value of a trait (5.2).
+        if let Some(t) = self.trait_base(&base)
+            && let Some((f, public)) = self.trait_static(t, &name, true)
+        {
+            if !public && self.self_trait != Some(t) {
+                let tname = self.cx.hir.trait_def(t).name.clone();
+                self.error_help(
+                    name_range,
+                    format!("`{name}` is private to `{tname}`"),
+                    format!("mark it `pub` or `internal` to use it outside `{tname}`"),
+                );
+            }
+            return self.finish_call(f, None, &[], range, expect);
+        }
+        if let Some(t) = self.trait_base(&base)
+            && self.cx.hir.trait_def(t).members.iter().all(|m| m.name != name)
+        {
+            let tname = self.cx.hir.trait_def(t).name.clone();
+            self.error(name_range, format!("`{tname}` has no static value `{name}`"));
+            return self.error_expr(range);
+        }
         if let Some(adt) = self.static_base(&base) {
             match self.cx.members[adt.0 as usize].get(&name).copied() {
                 Some(Member::Variant(v)) => return self.variant_value(adt, v, range, expect),
-                Some(Member::StaticGetter(f)) => return self.finish_call(f, None, &[], range, expect),
+                Some(Member::StaticGetter(f)) => {
+                    self.check_vis(adt, &name, name_range);
+                    return self.finish_call(f, None, &[], range, expect);
+                }
                 Some(Member::Static(_)) => {
                     self.error_help(name_range, format!("`{name}` is a function"), format!("call it: `{name}(...)`"));
                 }
@@ -8928,4 +9190,18 @@ fn parse_format_spec(text: &str) -> Result<FormatSpec, (String, String)> {
         return bad("an integer in another base has no decimals".to_string());
     }
     Ok(spec)
+}
+
+/// `[]` or `[:]`, alone or as the only statement of a block: a literal
+/// whose type comes from where it is used.
+fn empty_literal(node: &SyntaxNode) -> bool {
+    match node.kind() {
+        LIST_EXPR => node.children().next().is_none(),
+        MAP_EXPR => node.children().next().is_none(),
+        BLOCK => {
+            let inner: Vec<SyntaxNode> = node.children().collect();
+            matches!(inner.as_slice(), [s] if s.kind() == EXPR_STMT && s.children().next().is_some_and(|e| empty_literal(&e)))
+        }
+        _ => false,
+    }
 }

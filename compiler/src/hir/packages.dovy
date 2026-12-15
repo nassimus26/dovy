@@ -23,12 +23,32 @@ internal const IMPORT_STAR: Int = 2
 
 // An import of `file`: from package `pkg`, the declaration `name` (for
 // `IMPORT_NAME`), bound in the file as `bind`.
-internal value Import(file: Int, kind: Int, pkg: Int, name: String, bind: String, public: Bool, start: Int, end: Int)
+internal value Import(
+    file: Int,
+    kind: Int,
+    pkg: Int,
+    name: String,
+    bind: String,
+    public: Bool,
+    start: Int,
+    end: Int,
+)
 
 // A project in a build with dependencies (chapter 12.4): its packages'
 // names start with `prefix`, and it imports each dependency by a key,
 // which stands for that dependency's prefix.
-pub value ProjectScope(prefix: String, name: String, migrated: Bool, pythonModule: Bool, depKeys: List<String>, depPrefixes: List<String>)
+pub value ProjectScope(
+    prefix: String,
+    name: String,
+    migrated: Bool,
+    pythonModule: Bool,
+    depKeys: List<String>,
+    depPrefixes: List<String>,
+)
+
+// The system and processor this compiler was built for.
+const HOST_OS: String = Target.os()
+const HOST_ARCH: String = Target.arch()
 
 // Where each file of a check belongs: its package and its project. Empty
 // lists put every file in the root package of one project.
@@ -51,11 +71,21 @@ pub class Layout {
     // The features the build enables (chapter 12.7), which compile-time
     // code reads with `Feature.enabled(name)`.
     pub var features: List<String> = []
+    // Whether the build is optimized (`--release`): `@When(profile =
+    // "release")` (chapter 12.7).
+    pub var release: Bool = false
+    // What the build is for (chapter 13.4): `Target.os()` and
+    // `Target.arch()`, this machine's unless `--target` names another.
+    pub var targetOs: String = HOST_OS
+    pub var targetArch: String = HOST_ARCH
     // What each file's `embed("path")` and `embedBytes("path")` read
     // (chapter 13.4), by `file<TAB>path`: `+` and the bytes in hex, or
     // `-` and why the file could not be read.
     pub var embeds: Map<String, String> = [:]
 }
+
+// A Python module a file imports: its name, and the `python` package.
+internal value PyModule(target: String, pkg: Int)
 
 internal class Packages {
     // Dotted names; the root package is "".
@@ -70,9 +100,16 @@ internal class Packages {
     // The packages of C bindings, and how each is shown.
     internal var foreignPkgs: List<Int> = []
     // The imports something uses, by their place in `imports`.
-    internal var used: List<Int> = []
+    internal var used: Set<Int> = []
+    // The imports of each file, by index in `imports`, in order: built as
+    // imports are added, so that a lookup reads only its file's.
+    var byFile: Map<Int, List<Int>> = [:]
+    var indexed = 0
     // The files that import a Python module.
     internal var pythonFiles: List<Int> = []
+    // `import py "module" as name` (chapter 15.3), by `file:name`: the
+    // module, and the `python` package that imports it when used.
+    internal var pythonModules: Map<String, PyModule> = [:]
     // The packages whose use of `dyn` was warned about.
     internal var dynWarned: List<Int> = []
     internal var foreignShown: List<String> = []
@@ -86,7 +123,9 @@ internal class Packages {
             return true
         }
         for i in imports {
-            if i.file == file and i.pkg >= 0 and i.pkg < names.count and (names[i.pkg] == "std.python" or names[i.pkg].endsWith(".std.python")) {
+            if i.file == file and i.pkg >= 0 and i.pkg < names.count and (
+                names[i.pkg] == "std.python" or names[i.pkg].endsWith(".std.python")
+            ) {
                 return true
             }
         }
@@ -135,7 +174,41 @@ internal class Packages {
         return if f >= 0 and f < fileScope.count then fileScope[f] else -1
     }
 
-    internal fun scopeOfFile(file: Int): Int = if file < fileScope.count and fileScope[file] < scopes.count then fileScope[file] else -1
+    // The package names `file` can import, for suggestions.
+    internal fun importable(file: Int): List<String> {
+        var out: List<String> = []
+        let s = scopeOfFile(file)
+        if s < 0 {
+            var i = 0
+            while i < names.count {
+                if names[i] != "" and i != prelude {
+                    out.add(names[i])
+                }
+                i += 1
+            }
+            return out
+        }
+        let scope = scopes[s]
+        var i = 0
+        while i < names.count {
+            let n = names[i]
+            if scopeOf(i) == s and n != "" and n != scope.prefix {
+                if scope.prefix == "" {
+                    out.add(n)
+                } else if n.startsWith("${scope.prefix}.") {
+                    out.add(n.__slice(scope.prefix.byteCount + 1, n.byteCount))
+                }
+            }
+            i += 1
+        }
+        for k in scope.depKeys {
+            out.add(k)
+        }
+        return out
+    }
+
+    internal fun scopeOfFile(file: Int): Int =
+        if file < fileScope.count and fileScope[file] < scopes.count then fileScope[file] else -1
 
     // The package an import path names from `file`: a package of the
     // file's own project, or of one of its dependencies by its key.
@@ -229,7 +302,8 @@ internal class Packages {
     }
 
     // Whether `pkg` belongs to the project of `file`.
-    internal fun sameProject(file: Int, pkg: Int): Bool = pkg != prelude and (fileScope.count == 0 or scopeOf(pkg) == scopeOfFile(file))
+    internal fun sameProject(file: Int, pkg: Int): Bool =
+        pkg != prelude and (fileScope.count == 0 or scopeOf(pkg) == scopeOfFile(file))
 
     // A name `file` imports.
     internal fun imported(file: Int, name: String): Item? {
@@ -237,23 +311,24 @@ internal class Packages {
         // the compiler wrote for it (chapter 27.8).
         var base = ""
         var suffix = ""
-        for s in ["__vjp", "__grad", "__valueAndGrad", "__jacobian", "__jvp"] {
-            if suffix == "" and name.endsWith(s) {
-                base = name.__slice(0, name.byteCount - s.byteCount)
-                suffix = s
+        if name.contains("__") {
+            for s in ["__vjp", "__grad", "__valueAndGrad", "__jacobian", "__jvp"] {
+                if suffix == "" and name.endsWith(s) {
+                    base = name.__slice(0, name.byteCount - s.byteCount)
+                    suffix = s
+                }
             }
         }
-        var k = 0
-        while k < imports.count {
+        let mine = importsOf(file)
+        for k in mine {
             let i = imports[k]
-            k += 1
-            if i.file != file or i.kind != IMPORT_NAME {
+            if i.kind != IMPORT_NAME {
                 continue
             }
             if i.bind == name {
                 let r = exported(i.pkg, i.name)
                 if r != null {
-                    markUsed(k - 1)
+                    markUsed(k)
                     return r
                 }
             } else if name == "@${i.bind}" {
@@ -266,19 +341,17 @@ internal class Packages {
             } else if suffix != "" and i.bind == base {
                 let r = exported(i.pkg, "${i.name}$suffix")
                 if r != null {
-                    markUsed(k - 1)
+                    markUsed(k)
                     return r
                 }
             }
         }
-        k = 0
-        while k < imports.count {
+        for k in mine {
             let i = imports[k]
-            k += 1
-            if i.file == file and i.kind == IMPORT_STAR {
+            if i.kind == IMPORT_STAR {
                 let r = exported(i.pkg, name)
                 if r != null {
-                    markUsed(k - 1)
+                    markUsed(k)
                     return r
                 }
             }
@@ -288,23 +361,31 @@ internal class Packages {
 
     // The package `file` imports under `name`, or -1.
     internal fun alias(file: Int, name: String): Int {
-        var k = 0
-        while k < imports.count {
+        for k in importsOf(file) {
             let i = imports[k]
-            if i.file == file and i.kind == IMPORT_PACKAGE and i.bind == name {
+            if i.kind == IMPORT_PACKAGE and i.bind == name {
                 markUsed(k)
                 return i.pkg
             }
-            k += 1
         }
         return -1
     }
 
+    // The indices in `imports` of `file`'s imports, in order.
+    fun importsOf(file: Int): List<Int> {
+        while indexed < imports.count {
+            let f = imports[indexed].file
+            var list = byFile.remove(f) ?? []
+            list.add(indexed)
+            byFile[f] = list
+            indexed += 1
+        }
+        return byFile[file] ?? []
+    }
+
     // Records that the import at `k` of `imports` is used.
     internal fun markUsed(k: Int) {
-        if not used.contains(k) {
-            used.add(k)
-        }
+        used.add(k)
     }
 }
 
@@ -315,7 +396,8 @@ internal fun packagesOf(files: List<Tree>, layout: Layout): Packages {
     p.scopes = layout.scopes
     var file = 0
     while file < files.count {
-        let name = if file + 1 == files.count then PRELUDE_PACKAGE else if file < layout.packages.count then layout.packages[file] else ""
+        let name =
+            if file + 1 == files.count then PRELUDE_PACKAGE else if file < layout.packages.count then layout.packages[file] else ""
         var id = p.find(name)
         if id < 0 {
             p.names.add(name)
@@ -420,7 +502,7 @@ extend Collector {
             return
         }
         if text.count < 2 {
-            problem(file, tree, path, "there is no package `$whole`")
+            problem(file, tree, path, "there is no package `$whole`", unknownPackageHelp(file, whole))
             return
         }
         var head: List<String> = []
@@ -441,9 +523,16 @@ extend Collector {
     fun package(file: Int, tree: Tree, at: Int, name: String): Int {
         let p = pkgs.findFrom(file, name)
         if p < 0 {
-            problem(file, tree, at, "there is no package `$name`")
+            problem(file, tree, at, "there is no package `$name`", unknownPackageHelp(file, name))
         }
         return p
+    }
+
+    // The help of "there is no package": the closest package `file` can
+    // import, or where a project's packages come from.
+    fun unknownPackageHelp(file: Int, name: String): String {
+        let close = closestName(name, pkgs.importable(file))
+        return if close != null then "did you mean `$close`?" else "a project's packages are the directories under `src/`"
     }
 
     // `import c "x.h" as x`: the `dovy` command has read the header into a
@@ -463,7 +552,7 @@ extend Collector {
         if lang != "c" and lang != "openapi" and lang != "proto" {
             let what = if lang == "java" then "Java" else if lang == "js" then "JavaScript" else if lang == "rust" then "Rust" else if lang == "cpp" then "C++" else ""
             if what == "" {
-                problem(file, tree, decl, "Dovy does not import from `$lang`")
+                problem(file, tree, decl, "Dovy does not import from `$lang`", "the languages are `c`, `cpp`, `py`, `java`, `rust` and `js` (chapter 15), and schemas are imported with `openapi` and `proto` (chapter 18.8)")
             } else {
                 problem(file, tree, decl, "importing from $what is not compiled yet")
             }
@@ -488,7 +577,7 @@ extend Collector {
             bind = if dot >= 0 then base.__slice(0, dot) else base
         }
         if not isIdentifier(bind) {
-            problem(file, tree, lit, "`$target` does not give a name to import it as")
+            problem(file, tree, lit, "`$target` does not give a name to import it as", "name it: `import $lang \"...\" as name`")
             return
         }
         var clean = StringBuilder()
@@ -502,7 +591,8 @@ extend Collector {
         let pkg = pkgs.findFrom(file, "__${lang}_${clean.build()}")
         if pkg < 0 {
             let what = if lang == "proto" then "the Protocol Buffers file" else if lang == "openapi" then "the OpenAPI document" else "the C header"
-            problem(file, tree, lit, "$what `$target` was not read")
+            let help = if lang == "proto" then "`import proto` is compiled by the `dovy` command, which reads the file" else if lang == "openapi" then "`import openapi` is compiled by the `dovy` command, which reads the document" else "`import c` is compiled by the `dovy` command, which reads the header with clang"
+            problem(file, tree, lit, "$what `$target` was not read", help)
             return
         }
         if not pkgs.foreignPkgs.contains(pkg) {
@@ -526,12 +616,42 @@ extend Collector {
             bind = parts[parts.count - 1]
         }
         if not isIdentifier(bind) {
-            problem(file, tree, lit, "`$target` does not give a name to import it as")
+            problem(file, tree, lit, "`$target` does not give a name to import it as", "name it: `import py \"...\" as name`")
             return
         }
-        if pkgs.findFrom(file, "python") < 0 {
-            problem(file, tree, decl, "Python modules are imported through the standard library's `python` package, which is not available")
+        let python = pkgs.findFrom(file, "python")
+        if python < 0 {
+            problem(file, tree, decl, "Python modules are imported through the standard library's `python` package, which is not available", "`import py` is compiled by the `dovy` command, which adds the package")
+            return
         }
+        pkgs.pythonModules["$file:$bind"] = PyModule(target, python)
+    }
+
+    // Why a package of C bindings does not bind `name`, which its header
+    // declares: the `// - \`name\`: why` lines that end the package.
+    internal fun unboundHelp(pkg: Int, name: String): String {
+        if not pkgs.foreignPkgs.contains(pkg) {
+            return ""
+        }
+        var first = 0
+        while first < pkgs.filePkg.count and pkgs.filePkg[first] != pkg {
+            first += 1
+        }
+        if first >= pkgs.filePkg.count or first >= files.count {
+            return ""
+        }
+        var why = ""
+        for line in files[first].text.lines() {
+            if not line.startsWith("// - `") {
+                continue
+            }
+            let rest = line.__slice(6, line.byteCount)
+            let parts = rest.split("`: ")
+            if parts.count > 1 and parts[0] == name {
+                why = rest.__slice(name.byteCount + 3, rest.byteCount)
+            }
+        }
+        return if why == "" then "" else "the header declares it, but it is not bound yet: $why (chapter 15.2)"
     }
 
     // `pkg.name`, written in `file` with `pkg` an imported package,
@@ -544,11 +664,11 @@ extend Collector {
         let shown = pkgs.shown(pkg)
         let how = pkgs.declared[pkg].declared[name]
         if how == null {
-            problem(file, tree, at, "$shown has no `$name`")
+            problem(file, tree, at, "$shown has no `$name`", unboundHelp(pkg, name))
         } else if how.vis == Vis.Internal {
-            problem(file, tree, at, "`$name` is `internal` to $shown")
+            problem(file, tree, at, "`$name` is `internal` to $shown", "mark it `pub` to use it from another package")
         } else {
-            problem(file, tree, at, "`$name` is private to its file in $shown")
+            problem(file, tree, at, "`$name` is private to its file in $shown", "mark it `pub` to use it from another package")
         }
         return null
     }
@@ -561,7 +681,7 @@ extend Collector {
         let own = namesOf(file)
         let how = own.declared[owner]
         if how != null and how.vis == Vis.Private and own.items.containsKey(owner) and how.file != file {
-            problem(file, tree, at, "`$owner` is private to the file that declares it")
+            problem(file, tree, at, "`$owner` is private to the file that declares it", "mark it `internal` to use it in the whole package, or `pub` to export it")
         }
         return found
     }

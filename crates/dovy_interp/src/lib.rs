@@ -127,15 +127,20 @@ fn run_main(m: &mut Machine<'_>, options: &Options<'_>) -> Result<(), Error> {
         Err(Raise::Error(e)) => return Err(e),
         Err(Raise::Stop) => return Err(Error::Fault("the main fiber was stopped".into())),
     }
-    // As the runtime's `dovy_rt_main`: the `lazy let` values, then the
-    // cycles still alive, then the leak check.
+    // As the runtime's `dovy_rt_main`: the cycles still alive, then the
+    // `lazy let` values, again until a round releases none, then the leak
+    // check.
     let finish = (|| -> Result<(), Raise> {
         let scope = std::mem::take(&mut m.sched.fibers[m.sched.cur].scope);
         m.release(scope)?;
         m.epoch_depth = 0;
-        m.flush_retired()?;
-        m.release_onces()?;
-        m.collect()?;
+        loop {
+            m.flush_retired()?;
+            m.collect()?;
+            if !m.release_onces()? {
+                break;
+            }
+        }
         Ok(())
     })();
     match finish {
@@ -1745,6 +1750,33 @@ impl<'p> Machine<'p> {
                 let std_stream = op == 13
                     && (fd == "1" || fd == "2")
                     && OPEN_FILES.with(|t| !t.borrow().0.contains_key(&(if fd == "1" { 1 } else { 2 })));
+                // The standard input as a file (`fs.stdin()`): what has
+                // arrived, up to the most asked for.
+                if op % 1000 == 12 && fd == "0" {
+                    let max = String::from_utf8_lossy(&b).trim().parse::<usize>().unwrap_or(0).min(16 << 20);
+                    if self.stdin_at >= self.stdin.len() && self.stdin_process {
+                        use std::io::Read;
+                        let mut buf = vec![0; max.max(1)];
+                        let n = std::io::stdin().lock().read(&mut buf).unwrap_or(0);
+                        if n == 0 {
+                            self.stdin_process = false;
+                        }
+                        self.stdin.extend_from_slice(&buf[..n]);
+                    }
+                    let rest = &self.stdin[self.stdin_at..];
+                    let mut n = rest.len().min(max);
+                    if (op / 1000) & 1 == 0 {
+                        // Text is not cut inside a character.
+                        while n < rest.len() && rest[n] & 0xC0 == 0x80 {
+                            n += 1;
+                        }
+                    }
+                    let got = rest[..n].to_vec();
+                    self.stdin_at += n;
+                    self.fs_status = 0;
+                    self.new_str(arg(0)?, &got)?;
+                    return Ok(None);
+                }
                 let (status, text) = if std_stream {
                     if fd == "1" {
                         self.out.stdout.extend_from_slice(&b);
@@ -2090,8 +2122,10 @@ impl<'p> Machine<'p> {
 
     /// Give up the values of the `lazy let`s, as the runtime does at the
     /// end.
-    fn release_onces(&mut self) -> Result<(), Raise> {
-        for cell in std::mem::take(&mut self.onces) {
+    fn release_onces(&mut self) -> Result<bool, Raise> {
+        // Most recent first, and again for what a release computed afresh.
+        let any = !self.onces.is_empty();
+        while let Some(cell) = self.onces.pop() {
             let state = self.load(cell, MTy::I64)?;
             if state >= 2 {
                 let v = self.load(cell + 8, MTy::Ptr)?;
@@ -2099,7 +2133,7 @@ impl<'p> Machine<'p> {
                 self.release(v)?;
             }
         }
-        Ok(())
+        Ok(any)
     }
 }
 
@@ -2725,16 +2759,30 @@ fn run_process(a: &str, b: &[u8]) -> (i64, Vec<u8>) {
     let parsed = (|| {
         let millis: i64 = field()?.parse().ok()?;
         let clear = field()? == "1";
-        let inherit = field()? == "1";
+        let streams: i64 = field()?.parse().ok()?;
         let dir = field()?;
         let program = field()?;
         let n: usize = field()?.parse().ok()?;
         let args = (0..n).map(|_| field()).collect::<Option<Vec<_>>>()?;
         let n: usize = field()?.parse().ok()?;
         let env = (0..n).map(|_| field()).collect::<Option<Vec<_>>>()?;
-        Some((millis, clear, inherit, dir, program, args, env))
+        // Where the two outputs go, as the runtime reads it: 0 collected,
+        // 1 inherited, 2 a file whose path ends the request.
+        let (out, err) = match streams {
+            0 => (0, 0),
+            1 => (1, 1),
+            10..=18 => ((streams - 10) % 3, (streams - 10) / 3),
+            _ => return None,
+        };
+        let paths = if streams >= 10 { (field()?, field()?) } else { (String::new(), String::new()) };
+        if (out == 2 && paths.0.is_empty()) || (err == 2 && paths.1.is_empty()) {
+            return None;
+        }
+        Some((millis, clear, (out, err), paths, dir, program, args, env))
     })();
-    let Some((millis, clear, inherit, dir, program, args, env)) = parsed else { return (7 * 10000, Vec::new()) };
+    let Some((millis, clear, streams, paths, dir, program, args, env)) = parsed else {
+        return (7 * 10000, Vec::new());
+    };
     let mut cmd = Command::new(&program);
     cmd.args(&args);
     if clear {
@@ -2750,7 +2798,29 @@ fn run_process(a: &str, b: &[u8]) -> (i64, Vec<u8>) {
         cmd.current_dir(&dir);
     }
     cmd.stdin(if b.is_empty() { Stdio::null() } else { Stdio::piped() });
-    let (out, err) = if inherit { (Stdio::inherit(), Stdio::inherit()) } else { (Stdio::piped(), Stdio::piped()) };
+    let failure = |e: &std::io::Error| -> (i64, Vec<u8>) {
+        let kind = match e.kind() {
+            std::io::ErrorKind::NotFound => 1,
+            std::io::ErrorKind::PermissionDenied => 2,
+            _ => 9,
+        };
+        (kind * 10000 + i64::from(e.raw_os_error().unwrap_or(0)), Vec::new())
+    };
+    let to = |mode: i64, path: &str| -> Result<Stdio, (i64, Vec<u8>)> {
+        Ok(match mode {
+            0 => Stdio::piped(),
+            1 => Stdio::inherit(),
+            _ => Stdio::from(std::fs::File::create(path).map_err(|e| failure(&e))?),
+        })
+    };
+    let out = match to(streams.0, &paths.0) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    let err = match to(streams.1, &paths.1) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
     cmd.stdout(out).stderr(err);
     let mut child = match cmd.spawn() {
         Ok(c) => c,

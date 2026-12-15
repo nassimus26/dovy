@@ -28,14 +28,21 @@ internal fun addCBindings(unit: BuildUnit): Result<Unit, String> {
     let dir = joinPath(unit.outDir, "c")
     match fs.createDir(dir, parents = true) {
         Err(e) -> return Err("cannot create $dir: ${e.message}")
-        else -> {}
+        else   -> {}
     }
     var made: Map<String, String> = [:]
+    let cross = unit.target != os.target()
     for w in wanted {
         let header = w.target
         let package = bindingPackage("c", header)
         if not made.containsKey(header) {
+            // A cross build reads the target's headers, as the target's
+            // compiler sees them.
             var flags: List<String> = []
+            if cross {
+                let tc = toolchainFor(unit.target)?
+                flags = tc.targetFlags()
+            }
             for f in unit.cLibs.cflags {
                 flags.add(f)
             }
@@ -47,9 +54,11 @@ internal fun addCBindings(unit: BuildUnit): Result<Unit, String> {
             if parent != null {
                 flags.add("-I$parent")
             }
-            let made1 = match cBindings(dir, package, header, flags) {
-                Ok(m) -> m
-                Err(e) -> return Err("${shownOf(first)}: `import c \"$header\"`: $e${unit.cLibs.hints(header)}")
+            let made1 = match cBindings(dir, package, header, flags, cross) {
+                Ok(m)  -> m
+                Err(e) -> return Err(
+                    "${shownOf(first)}: `import c \"$header\"`: $e${unit.cLibs.hints(header)}",
+                )
             }
             let shims = made1.shims
             if shims != null {
@@ -59,16 +68,30 @@ internal fun addCBindings(unit: BuildUnit): Result<Unit, String> {
         }
         addBinding(unit, w, dir, package, made[header] ?? "", "<c \"$header\">")
     }
-    if LINUX and not unit.cLibs.link.contains("-lm") {
+    if unit.target.contains("linux") and not unit.cLibs.link.contains("-lm") {
         // The C math library is separate from libc on Linux.
         unit.cLibs.link.add("-lm")
     }
     return Ok(Unit)
 }
 
-fun clang(): String = os.env("DOVY_CLANG") ?? "clang"
+// `DOVY_CLANG`, LLVM's own `clang` for another target, or the system's.
+fun clang(cross: Bool = false): String {
+    let named = os.env("DOVY_CLANG")
+    if named != null {
+        return named
+    }
+    if cross {
+        let c = llvmTool("clang")
+        if c != null {
+            return c
+        }
+    }
+    return "clang"
+}
 
-fun noClang(e: String): String = "`import c` reads C headers with clang, which could not be run ($e); install it: `xcode-select --install` on macOS, `sudo apt install clang` on Debian and Ubuntu, or from llvm.org"
+fun noClang(e: String): String =
+    "`import c` reads C headers with clang, which could not be run ($e); install it: `xcode-select --install` on macOS, `sudo apt install clang` on Debian and Ubuntu, or from llvm.org"
 
 // The bindings of a header, with the object of their shims when they
 // have any.
@@ -78,11 +101,11 @@ fun shimOf(text: String, obj: String): String? = if text.contains("through a shi
 
 // The bindings of `header`, from the cache in `dir` when nothing they
 // were made from has changed (`bindings`).
-fun cBindings(dir: String, package: String, header: String, flags: List<String>): Result<Made, String> {
+fun cBindings(dir: String, package: String, header: String, flags: List<String>, cross: Bool): Result<Made, String> {
     let out = joinPath(dir, "$package.dovy")
     let shimObj = joinPath(dir, "$package.shims.o")
     let stamp = joinPath(dir, "$package.stamp")
-    let key = "$GENERATOR\n${clang()}\n${flags.join(" ")}\n$header\n"
+    let key = "$GENERATOR\n${clang(cross)}\n${flags.join(" ")}\n$header\n"
     let cached = fs.readText(out).ok()
     let s = fs.readText(stamp).ok()
     if cached != null and s != null and s.startsWith(key) {
@@ -103,7 +126,7 @@ fun cBindings(dir: String, package: String, header: String, flags: List<String>)
     let depfile = joinPath(dir, "$package.d")
     match fs.writeText(source, "#include \"$header\"\n") {
         Err(e) -> return Err("cannot write $source: ${e.message}")
-        else -> {}
+        else   -> {}
     }
     var base: List<String> = ["-x", "c"]
     for f in flags {
@@ -119,8 +142,8 @@ fun cBindings(dir: String, package: String, header: String, flags: List<String>)
     for b in base {
         astArgs.add(b)
     }
-    let ast = match os.run(clang(), astArgs) {
-        Ok(o) -> o
+    let ast = match os.run(clang(cross), astArgs) {
+        Ok(o)  -> o
         Err(e) -> return Err(noClang(e.message))
     }
     if not ast.success {
@@ -130,12 +153,12 @@ fun cBindings(dir: String, package: String, header: String, flags: List<String>)
     for b in base {
         macroArgs.add(b)
     }
-    let macros = match os.run(clang(), macroArgs) {
-        Ok(o) -> o
+    let macros = match os.run(clang(cross), macroArgs) {
+        Ok(o)  -> o
         Err(e) -> return Err(noClang(e.message))
     }
     let tree = match json.parse(ast.stdout) {
-        Ok(t) -> t
+        Ok(t)  -> t
         Err(e) -> return Err("clang's description of the header could not be read: ${e.message}")
     }
     let gen = cGenerate(header, package, tree, macros.stdout)
@@ -143,7 +166,7 @@ fun cBindings(dir: String, package: String, header: String, flags: List<String>)
         let c = joinPath(dir, "$package.shims.c")
         match fs.writeText(c, gen.1) {
             Err(e) -> return Err("cannot write $c: ${e.message}")
-            else -> {}
+            else   -> {}
         }
         var ccArgs: List<String> = ["-c", "-O2", "-w", "-x", "c"]
         for f in flags {
@@ -159,8 +182,8 @@ fun cBindings(dir: String, package: String, header: String, flags: List<String>)
             // refuses it for MSVC targets.
             ccArgs.add("-fPIC")
         }
-        let done = match os.run(clang(), ccArgs) {
-            Ok(o) -> o
+        let done = match os.run(clang(cross), ccArgs) {
+            Ok(o)  -> o
             Err(e) -> return Err(noClang(e.message))
         }
         if not done.success {
@@ -169,7 +192,7 @@ fun cBindings(dir: String, package: String, header: String, flags: List<String>)
     }
     match fs.writeText(out, gen.0) {
         Err(e) -> return Err("cannot write $out: ${e.message}")
-        else -> {}
+        else   -> {}
     }
     var st = StringBuilder()
     st.append(key)
@@ -482,35 +505,35 @@ value CField(name: String, ty: String)
 
 internal fun cBuiltin(words: String): CBase? {
     let n = match words {
-        "void" -> return CBase(B_VOID, "")
-        "char" -> return CBase(B_CHAR, "")
-        "signed char" -> "c.SChar"
-        "unsigned char" -> "c.UChar"
-        "short" | "short int" | "signed short" | "signed short int" -> "c.Short"
-        "unsigned short" | "unsigned short int" -> "c.UShort"
-        "int" | "signed" | "signed int" -> "c.Int"
-        "unsigned" | "unsigned int" -> "c.UInt"
-        "long" | "long int" | "signed long" | "signed long int" -> "c.Long"
-        "unsigned long" | "unsigned long int" -> "c.ULong"
+        "void"                                                                      -> return CBase(B_VOID, "")
+        "char"                                                                      -> return CBase(B_CHAR, "")
+        "signed char"                                                               -> "c.SChar"
+        "unsigned char"                                                             -> "c.UChar"
+        "short" | "short int" | "signed short" | "signed short int"                 -> "c.Short"
+        "unsigned short" | "unsigned short int"                                     -> "c.UShort"
+        "int" | "signed" | "signed int"                                             -> "c.Int"
+        "unsigned" | "unsigned int"                                                 -> "c.UInt"
+        "long" | "long int" | "signed long" | "signed long int"                     -> "c.Long"
+        "unsigned long" | "unsigned long int"                                       -> "c.ULong"
         "long long" | "long long int" | "signed long long" | "signed long long int" -> "c.LongLong"
-        "unsigned long long" | "unsigned long long int" -> "c.ULongLong"
-        "float" -> "c.Float"
-        "double" -> "c.Double"
-        "_Bool" | "bool" -> "c.Bool"
-        "size_t" | "__size_t" -> "c.Size"
-        "ssize_t" | "__signed_size_t" -> "c.SSize"
-        "intptr_t" -> "c.IntPtr"
-        "uintptr_t" -> "c.UIntPtr"
-        "ptrdiff_t" | "__ptrdiff_t" -> "c.PtrDiff"
-        "int8_t" -> "i8"
-        "int16_t" -> "i16"
-        "int32_t" -> "i32"
-        "int64_t" -> "i64"
-        "uint8_t" -> "u8"
-        "uint16_t" -> "u16"
-        "uint32_t" -> "u32"
-        "uint64_t" -> "u64"
-        else -> return null
+        "unsigned long long" | "unsigned long long int"                             -> "c.ULongLong"
+        "float"                                                                     -> "c.Float"
+        "double"                                                                    -> "c.Double"
+        "_Bool" | "bool"                                                            -> "c.Bool"
+        "size_t" | "__size_t"                                                       -> "c.Size"
+        "ssize_t" | "__signed_size_t"                                               -> "c.SSize"
+        "intptr_t"                                                                  -> "c.IntPtr"
+        "uintptr_t"                                                                 -> "c.UIntPtr"
+        "ptrdiff_t" | "__ptrdiff_t"                                                 -> "c.PtrDiff"
+        "int8_t"                                                                    -> "i8"
+        "int16_t"                                                                   -> "i16"
+        "int32_t"                                                                   -> "i32"
+        "int64_t"                                                                   -> "i64"
+        "uint8_t"                                                                   -> "u8"
+        "uint16_t"                                                                  -> "u16"
+        "uint32_t"                                                                  -> "u32"
+        "uint64_t"                                                                  -> "u64"
+        else                                                                        -> return null
     }
     return CBase(B_NUM, n)
 }
@@ -785,7 +808,7 @@ internal class CGen(pub package: String) {
         var shown: List<String> = []
         for f in fields {
             match dovy(f.ty, CPos(P_FIELD, false)) {
-                Ok(t) -> shown.add("pub ${f.name}: $t")
+                Ok(t)  -> shown.add("pub ${f.name}: $t")
                 Err(e) -> {
                     bound[r] = 1
                     return 1
@@ -809,14 +832,14 @@ fun jStr(v: JsonValue?, key: String): String? {
 
 fun jItems(v: JsonValue?): List<JsonValue> = match v {
     JsonValue.Array(items) -> items
-    else -> []
+    else                   -> []
 }
 
 fun jTrue(v: JsonValue?, key: String): Bool {
     let n = v ?? return false
     return match n.get(key) {
         JsonValue.Bool(b) -> b
-        else -> false
+        else              -> false
     }
 }
 
@@ -1172,7 +1195,7 @@ fun cFunction(g: CGen, d: JsonValue, out: inout StringBuilder) {
         }
         let q = qualType(p) ?? return
         let ty = match g.dovy(q, CPos(P_PARAM, false)) {
-            Ok(t) -> t
+            Ok(t)    -> t
             Err(why) -> {
                 g.skipped.add("`$name`: $why as parameter ${i + 1}")
                 let _ = g.take(name)
@@ -1206,7 +1229,7 @@ fun cFunction(g: CGen, d: JsonValue, out: inout StringBuilder) {
         params.add("$rest: c.Arg...")
     }
     let ret = match g.dovy(retTy, CPos(P_RESULT, nonnull)) {
-        Ok(t) -> t
+        Ok(t)    -> t
         Err(why) -> {
             g.skipped.add("`$name`: $why as its result")
             let _ = g.take(name)

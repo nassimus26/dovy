@@ -567,6 +567,15 @@ impl<'a> Lower<'a> {
     fn resolve(&mut self, f: hir::FuncId, targs: Vec<Ty>) -> (hir::FuncId, Vec<Ty>) {
         let FuncKind::Trait { trait_, index } = self.hir.func(f).kind else { return (f, targs) };
         let g = self.hir.trait_def(trait_).generics.len();
+        // A trait implemented for a built-in type in an `extend` block: the
+        // block's function, or the trait's default for this `Self`.
+        if let Some(imp) = self.hir.builtin_impl(targs[g], trait_) {
+            let target = imp.funcs[index];
+            if target == f {
+                return (f, targs);
+            }
+            return (target, targs[g + 1..].to_vec());
+        }
         // A generated `Hash` (on a primitive, or a type that does not write
         // its own) is the trait's default, made for this `Self`.
         let Some((adt, args)) = self.tys.adt_of(targs[g]) else { return (f, targs) };
@@ -2532,8 +2541,27 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 // generated or written (chapter 4.8).
                 let (adt, args) = self.l.tys.adt_of(ty).map(|(a, x)| (a, x.to_vec())).expect("checked: showable");
                 let f = *self.l.hir.show_methods.get(&adt).expect("checked: the type has `show()`");
-                let callee = Callee::Func(self.l.func_id(f, args));
                 let mty = self.l.mty(ty);
+                // A class in a line names its own class: its `show()`
+                // through the instance's method table (5.6).
+                if let Some(slot) = self.l.hir.dispatch.get(&(adt, f)).copied() {
+                    let obj = self.op(v, MTy::Ptr);
+                    let objp = self.temp(MTy::Ptr);
+                    self.assign(objp, Rvalue::Use(obj));
+                    let Base::Local(o) = objp.base else { unreachable!() };
+                    let info = self.temp(MTy::Ptr);
+                    let header = Place { base: Base::Deref(o), offset: 8, ty: MTy::Ptr };
+                    self.assign(info, Rvalue::Use(Operand::Copy(header)));
+                    let Base::Local(t) = info.base else { unreachable!() };
+                    let p = self.l.program.ptr_bytes;
+                    let at = p * (crate::TYPE_INFO_WORDS + slot as u32);
+                    let out = self.temp(MTy::Agg(STRING));
+                    let callee = Callee::Indirect(Place { base: Base::Deref(t), offset: at, ty: MTy::Ptr });
+                    self.push(Stmt::Call { dest: Some(out), callee, args: vec![Operand::Copy(objp)] });
+                    self.own(Val::Mem(out), Ty::Str);
+                    return out;
+                }
+                let callee = Callee::Func(self.l.func_id(f, args));
                 let recv = match mty {
                     Some(m) => vec![self.arg(v, m)],
                     None => Vec::new(),
@@ -2989,7 +3017,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
         // another, on another carrier, takes it out of the scope. Counted as
         // a plain word, two releases at once could lose one, and the task,
         // with all it holds, would never be freed.
-        let shared = self.l.tys.adt_of(ty).is_some_and(|(id, _)| self.l.hir.adt(id).shared || Some(id) == self.l.hir.task);
+        let shared =
+            self.l.tys.adt_of(ty).is_some_and(|(id, _)| self.l.hir.adt(id).shared || Some(id) == self.l.hir.task);
         let one = self.int(if shared { 1 | crate::ATOMIC } else { 1 }, MTy::I64);
         self.assign(obj.field(0, MTy::I64), Rvalue::Use(one));
         let info = match self.l.type_info(ty) {

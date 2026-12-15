@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Whose turn it is (chapter 11.1). A fiber woken by another runs before
+// the fibers that wait to start, so a receiver takes each item as it
+// comes and the senders behind do not pile up on a full channel; two
+// fibers that keep waking each other still leave the others their turn;
+// and a task that has finished holds nothing while it waits to be
+// awaited.
+
+import time.{Instant}
+
+shared class Flag {
+    var up = false
+
+    pub fun raise() {
+        up = true
+    }
+
+    pub get raised: Bool = up
+}
+
+// Tasks that finish long before they are awaited.
+fun late() {
+    var tasks: List<Task<Int>> = []
+    for i in 0..<300 {
+        tasks.add(async { i % 7 })
+    }
+    sleep(20ms)
+    var sum = 0
+    for t in tasks {
+        sum += await t
+    }
+    print(sum)
+}
+
+// One receiver, many senders on a small channel.
+fun funnel() {
+    let items = Channel<Int>(capacity = 4)
+    let senders = async {
+        var jobs: List<Task<Unit>> = []
+        for i in 0..<200 {
+            jobs.add(async { items.send(i) })
+        }
+        for job in jobs {
+            await job
+        }
+    }
+    var sum = 0
+    for _ in 0..<200 {
+        sum += items.receive() ?? break
+    }
+    await senders
+    print(sum)
+}
+
+// Two fibers hand a ball to each other without a pause; a third, started
+// after them, still runs long before they stop.
+fun fair() {
+    let ping = Channel<Int>()
+    let pong = Channel<Int>()
+    let seen = Flag()
+    let player = async {
+        var hits = 0
+        while true {
+            let ball = ping.receive() ?? break
+            hits += 1
+            pong.send(ball + 1)
+        }
+        hits
+    }
+    let watcher = async { seen.raise() }
+    var ball = 0
+    var before = -1
+    let start = Instant.now().nanos
+    while Instant.now().nanos - start < 100000000 {
+        ping.send(ball)
+        ball = pong.receive() ?? break
+        if before < 0 and seen.raised {
+            before = ball
+        }
+    }
+    ping.close()
+    await watcher
+    print(await player == ball)
+    print(before >= 0)
+}
+
+fun main() {
+    late()
+    funnel()
+    fair()
+}

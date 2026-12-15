@@ -107,12 +107,8 @@ pub(crate) fn read(program: &Program, bytes: &[u8]) -> Result<Info, Error> {
 
     let by_symbol: HashMap<&str, usize> =
         program.functions.iter().enumerate().map(|(i, f)| (f.symbol.as_str(), i)).collect();
-    let file_index = |path: &str| -> u32 {
-        program
-            .files
-            .iter()
-            .position(|f| f.path == path || (f.path.is_empty() && f.display == path))
-            .map_or(0, |i| i as u32)
+    let file_index = |path: &str| -> Option<u32> {
+        program.files.iter().position(|f| f.path == path || (f.path.is_empty() && f.display == path)).map(|i| i as u32)
     };
 
     // Line rows: address, file, line.
@@ -139,13 +135,14 @@ pub(crate) fn read(program: &Program, bytes: &[u8]) -> Result<Info, Error> {
                         .and_then(|d| unit.attr_string(d).ok())
                         .map(|r| String::from_utf8_lossy(r.inner().slice()).into_owned())
                         .unwrap_or_default();
-                    if name.starts_with('/') || name.starts_with('<') || dir.is_empty() {
-                        name
-                    } else {
-                        format!("{dir}/{name}")
-                    }
+                    // A generated file of a project has a path of its own
+                    // (`<test runner>` in the project's directory); the
+                    // prelude and other generated code have a name only.
+                    let whole =
+                        if name.starts_with('/') || dir.is_empty() { name.clone() } else { format!("{dir}/{name}") };
+                    file_index(&whole).or_else(|| file_index(&name)).unwrap_or(0)
                 });
-                files.push(path.map_or(0, |p| file_index(&p)));
+                files.push(path.unwrap_or(0));
             }
             let mut rows = program_lines.rows();
             while let Some((_, row)) = rows.next_row().map_err(err)? {

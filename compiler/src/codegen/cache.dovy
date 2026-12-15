@@ -1,0 +1,167 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The build cache of `dovyc build` (chapter 21.3's `object` query, kept on
+// disk): objects named by a key made from everything they were compiled
+// from, so that a part whose LLVM IR and flags are those of an earlier
+// build is not compiled again. `build.dovy` keeps, beside them, what each
+// output was linked from, so that a build whose sources have not changed
+// links again without checking or compiling anything.
+//
+// An entry is written beside its place and then renamed: a build that
+// stops half-way, or another build at the same time, never leaves half an
+// entry. The cache is kept under its limit by removing the entries that no
+// output's record names (`prune`).
+
+import crypto
+import fs
+import os
+
+// The size the cache is kept under.
+// How long an entry no record names is kept, from when a prune first saw
+// it so.
+const PRUNE_GRACE_SECONDS = 600
+
+// Where `prune` keeps when it first saw each entry no record names.
+const SEEN_STAMP = "unnamed.stamp"
+
+pub const CACHE_LIMIT_BYTES: Int = 1073741824
+
+// The objects of earlier builds in `dir`; an empty `dir` keeps nothing.
+pub class ObjectCache(pub dir: String) {
+    pub var hits = 0
+    pub var misses = 0
+    // What names the compiler that writes the entries, part of every key:
+    // another build of the compiler may compile the same input otherwise.
+    pub var salt = ""
+
+    pub get on: Bool = dir != ""
+
+    // Where the entry `key` is kept.
+    pub fun path(key: String): String = fs.join(dir, key)
+
+    // The path of the entry `key`, if the cache holds it.
+    pub fun find(key: String): String? {
+        if dir == "" or key == "" {
+            return null
+        }
+        let at = path(key)
+        if fs.exists(at) {
+            hits += 1
+            return at
+        }
+        misses += 1
+        return null
+    }
+
+    // Keep the file `file` as the entry `key`, moved when it can be (the
+    // file is then the entry's): the entry's path, or `file` when it
+    // cannot be kept.
+    pub fun keep(key: String, file: String): String {
+        if dir == "" or key == "" {
+            return file
+        }
+        let at = path(key)
+        if fs.exists(at) {
+            return at
+        }
+        let tmp = "$at.tmp${__wallNanos()}"
+        if fs.rename(file, tmp).ok() == null {
+            // Another file system: copied.
+            let bytes = fs.readBytes(file).ok() ?? return file
+            if fs.writeBytes(tmp, bytes).ok() == null {
+                let _ = fs.remove(tmp)
+                return file
+            }
+        }
+        if fs.rename(tmp, at).ok() == null {
+            let _ = fs.remove(tmp)
+            return if fs.exists(file) then file else at
+        }
+        return at
+    }
+
+    // Keep `bytes` as the entry `key`.
+    pub fun put(key: String, bytes: Bytes) {
+        if dir == "" or key == "" {
+            return
+        }
+        let at = path(key)
+        if fs.exists(at) {
+            return
+        }
+        let tmp = "$at.tmp${__wallNanos()}"
+        if fs.writeBytes(tmp, bytes).ok() == null or fs.rename(tmp, at).ok() == null {
+            let _ = fs.remove(tmp)
+        }
+    }
+}
+
+// The cache under `dir` (created if needed), or one that keeps nothing
+// when it cannot be created or `DOVY_CACHE=0` turns it off.
+pub fun openCache(dir: String): ObjectCache {
+    if (os.env("DOVY_CACHE") ?? "") == "0" or dir == "" {
+        return ObjectCache("")
+    }
+    if not fs.exists(dir) and fs.createDir(dir, parents = true).ok() == null {
+        return ObjectCache("")
+    }
+    return ObjectCache(dir)
+}
+
+// A key for what `parts` holds, in order: 64 hexadecimal digits.
+pub fun cacheKey(parts: List<String>): String {
+    var text = StringBuilder()
+    for p in parts {
+        text.append("${p.byteCount}:")
+        text.append(p)
+    }
+    return crypto.sha256(text.build().bytes()).hex()
+}
+
+// The key of a file's bytes.
+pub fun bytesKey(bytes: Bytes): String = crypto.sha256(bytes).hex()
+
+// Remove the entries of `cache` that none of `kept` names once the cache
+// holds more than `limit` bytes. The records themselves (`*.stamp`) stay.
+pub fun prune(cache: ObjectCache, kept: Set<String>, limit: Int) {
+    if not cache.on {
+        return
+    }
+    let names = fs.list(cache.dir).ok() ?? return
+    var total = 0
+    for n in names {
+        total += fs.size(cache.path(n)).ok() ?? 0
+    }
+    if total <= limit {
+        return
+    }
+    // An entry no record names may belong to a build still running, which
+    // links it before it writes its record: it goes only once it has been
+    // seen unnamed, by an earlier prune, at least `PRUNE_GRACE_SECONDS` ago.
+    let seenPath = cache.path(SEEN_STAMP)
+    var seen: Map<String, Int> = [:]
+    for line in (fs.readText(seenPath).ok() ?? "").split("\n") {
+        let parts = line.split(" ")
+        if parts.count == 2 {
+            seen[parts[0]] = parts[1].toInt() ?? 0
+        }
+    }
+    let now = __wallNanos() / 1000000000
+    var still = StringBuilder()
+    for n in names {
+        if n.endsWith(".stamp") or n.__find(".tmp", 0) >= 0 or kept.contains(n) {
+            continue
+        }
+        let first = seen[n] ?? now
+        if now - first >= PRUNE_GRACE_SECONDS {
+            let _ = fs.remove(cache.path(n))
+        } else {
+            still.append("$n $first\n")
+        }
+    }
+    let tmp = "$seenPath.tmp${__wallNanos()}"
+    if fs.writeText(tmp, still.build()).ok() != null {
+        let _ = fs.rename(tmp, seenPath)
+    }
+}

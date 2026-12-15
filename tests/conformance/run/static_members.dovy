@@ -1,0 +1,40 @@
+// `static const` and `static lazy let` in types (spec 4.5): a constant
+// belongs to the type, a lazy value is computed on first use, once.
+
+value Color(pub r: Int, pub g: Int, pub b: Int) {
+    pub static const BLACK: Color = Color(0, 0, 0)
+    pub static const LEVELS: Int = 256
+    pub static lazy let palette: List<Color> = loadPalette()
+    static lazy let loads = 1
+    pub static fun hex(code: String): Color? = if code == "#ffffff" then Color(255, 255, 255) else null
+    pub fun bright(): Bool = r + g + b > 3 * LEVELS / 2
+}
+
+fun loadPalette(): List<Color> {
+    print("loading")
+    return [Color.BLACK, Color(255, 0, 0)]
+}
+
+class Registry {
+    static const SIZE = 2
+    pub fun size(): Int = SIZE
+}
+
+enum Level {
+    Low, High
+    pub static const DEFAULT: Level = Low
+    static lazy let all: List<Level> = [Low, High]
+    pub static fun count(): Int = all.count
+}
+
+
+fun main() {
+    print(Level.DEFAULT)
+    print(Level.count())
+    print(Registry().size())
+    print(Color.BLACK)
+    print(Color.LEVELS)
+    print(Color.palette.count)
+    print(Color.palette.count)
+    print(Color.hex("#ffffff")?.bright() ?? false)
+}

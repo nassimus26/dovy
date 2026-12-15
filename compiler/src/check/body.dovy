@@ -183,6 +183,11 @@ pub class Pat(pub var kind: Int, pub var ty: Type, pub start: Int, pub end: Int)
 pub class LocalDef(pub name: String, pub var ty: Type, pub var mutable: Bool, pub isSelf: Bool) {
     pub var boxed: Bool = false
     pub var isInout: Bool = false
+    // Where its name is written, when the program wrote one: the bytes of
+    // the name, as `LocalDef.def` of the compiler written in Rust, which
+    // the language server reads (-1 when none).
+    pub var defStart: Int = -1
+    pub var defEnd: Int = -1
 }
 
 pub class Body {

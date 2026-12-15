@@ -627,7 +627,7 @@ pub(crate) fn unused_imports(cx: &Cx) -> Vec<Diagnostic> {
             // Calls of these name a `@Differentiable` function and were
             // replaced by its generated derivatives (`diff.rs`).
             if cx.pkgs.names[i.pkg].ends_with("math.diff")
-                && ["grad", "valueAndGrad", "vjp", "jacobian", "jvp"].contains(&i.bind.as_str())
+                && ["grad", "valueAndGrad", "vjp", "jacobian", "jvp", "valueAndStep"].contains(&i.bind.as_str())
             {
                 continue;
             }

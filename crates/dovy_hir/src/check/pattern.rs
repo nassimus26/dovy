@@ -55,6 +55,8 @@ impl BodyCk<'_> {
         let mut bad: Vec<usize> = Vec::new();
         // An unguarded `null` arm came before: a binding then gets the `T`.
         let mut null_seen = false;
+        // Arms whose body is an empty literal, typed after the others.
+        let mut deferred: Vec<(usize, SyntaxNode)> = Vec::new();
         let arm_nodes: Vec<SyntaxNode> = child(node, MATCH_ARM_LIST)
             .map(|l| l.children().filter(|n| n.kind() == MATCH_ARM).collect())
             .unwrap_or_default();
@@ -114,6 +116,14 @@ impl BodyCk<'_> {
             }
             let rests = std::mem::take(&mut self.arm_rests);
             let body = match kids.get(next) {
+                // `[]` or `[:]` before any arm gave the type: typed from the
+                // arms after it, once they are checked (it reads no binding).
+                Some(b)
+                    if matches!(expect, Expect::Infer) && result.is_none() && rests.is_empty() && empty_literal(b) =>
+                {
+                    deferred.push((arms.len(), b.clone()));
+                    self.alloc(ExprKind::Lit(Lit::Unit), Ty::Unit, b.text_range())
+                }
                 Some(b) => match expect {
                     Expect::Discard | Expect::Ty(_) => self.expr(b, expect),
                     _ => {
@@ -154,6 +164,17 @@ impl BodyCk<'_> {
             self.scopes.pop();
             bodies.push(body);
             arms.push(Arm { pat, guard, body });
+        }
+        for (i, b) in deferred {
+            let e = match result {
+                Some(t) if t != Ty::Error => self.expr(&b, Expect::Hint(t)),
+                _ => self.expr(&b, expect),
+            };
+            if result.is_none() {
+                result = Some(self.ty(e));
+            }
+            bodies[i] = e;
+            arms[i].body = e;
         }
         if let (Some(r), Expect::Infer | Expect::Hint(_)) = (result, expect) {
             for b in bodies {
@@ -788,7 +809,7 @@ impl BodyCk<'_> {
                 {
                     return Some((adt, Some(v)));
                 }
-                match self.cx.lookup(self.file, name) {
+                match self.cx.lookup_scoped(self.file, name, self.self_adt) {
                     Some(Item::Adt(id)) => {
                         let kind = self.cx.hir.adts[id.0 as usize].kind;
                         if self.cx.hir.adt_of(ty).map(|(a, _)| a) != Some(id) {
@@ -820,8 +841,16 @@ impl BodyCk<'_> {
                 };
                 self.variant_of(ty, id, (tname, prange.cover(*trange)), (vname, *vrange))
             }
+            // `Outer.Inner.Variant` (4.6).
+            [(oname, orange), (tname, trange), (vname, vrange)]
+                if let Some(Item::Adt(outer)) = self.cx.lookup_scoped(self.file, oname, self.self_adt)
+                    && self.cx.nested.contains_key(&(outer, tname.clone())) =>
+            {
+                let id = self.cx.nested_path(self.file, outer, tname, *trange, self.self_adt)?;
+                self.variant_of(ty, id, (tname, orange.cover(*trange)), (vname, *vrange))
+            }
             [(tname, trange), (vname, vrange)] => {
-                let Some(Item::Adt(id)) = self.cx.lookup(self.file, tname) else {
+                let Some(Item::Adt(id)) = self.cx.lookup_scoped(self.file, tname, self.self_adt) else {
                     self.error(*trange, format!("cannot find the type `{tname}`"));
                     return None;
                 };

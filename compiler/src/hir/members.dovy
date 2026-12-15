@@ -8,7 +8,7 @@
 // follows crates/dovy_hir/src/derive.rs of the compiler written in Rust.
 
 import syntax.{Tree, Kind, parse}
-import types.{Type, TypeKind, TraitRef, Bind, ERROR, intBits, intSigned}
+import types.{Type, TypeKind, TraitRef, Bind, ERROR, STR, intBits, intSigned}
 
 // The backing type of an enum and the value of each variant, as written
 // in a program: `1`, `"low"`.
@@ -107,7 +107,7 @@ extend Collector {
         if parent < 0 {
             for e in inits {
                 if e >= 0 {
-                    problem(adt.file, tree, e, "a variant has a backing value only when the enum names its type")
+                    problem(adt.file, tree, e, "a variant has a backing value only when the enum names its type", "write the type after the name: `enum Level: Int { Low = 1 }`")
                     break
                 }
             }
@@ -174,7 +174,7 @@ extend Collector {
                     first += 1
                 }
                 let named = tree.child(adt.node, Kind.NAME)
-                problem(adt.file, tree, if named >= 0 then named else adt.node, "`${variants[first].name}` and `${v.name}` have the same backing value")
+                problem(adt.file, tree, if named >= 0 then named else adt.node, "`${variants[first].name}` and `${v.name}` have the same backing value", "each variant's value must be its own, so that `fromRaw` finds one")
                 return
             }
             values.add(value)
@@ -312,7 +312,7 @@ extend Collector {
                 let data = self.builtinSpot(ON_ADT, a.id, 0, "Data")
                 if data != null {
                     let what = if def.kind == AdtKind.Enum then "an enum" else "a value"
-                    program.warnings.add(Problem(data.file, data.tree.starts[data.node], data.tree.ends[data.node], "`@Data` is redundant on $what"))
+                    program.warnings.add(Problem(data.file, data.tree.starts[data.node], data.tree.ends[data.node], "`@Data` is redundant on $what", "$what already compares, hashes and shows its contents"))
                 }
                 continue
             }
@@ -322,7 +322,7 @@ extend Collector {
                 while i < def.fields.count {
                     let at = self.builtinSpot(ON_FIELD, a.id, i, "Key")
                     if at != null and def.fields[i].mutable {
-                        program.warnings.add(Problem(at.file, at.tree.starts[at.node], at.tree.ends[at.node], "the key field `${def.fields[i].name}` is a `var`"))
+                        program.warnings.add(Problem(at.file, at.tree.starts[at.node], at.tree.ends[at.node], "the key field `${def.fields[i].name}` is a `var`", "a key should not change: a map or set holding the object would lose it"))
                     }
                     i += 1
                 }
@@ -332,7 +332,7 @@ extend Collector {
                 while i < def.fields.count {
                     let at = self.builtinSpot(ON_FIELD, a.id, i, "Key")
                     if at != null {
-                        problem(at.file, at.tree, at.node, "`@Key` chooses the fields `==` compares, but `${def.name}` has no derived `==`")
+                        problem(at.file, at.tree, at.node, "`@Key` chooses the fields `==` compares, but `${def.name}` has no derived `==`", "add `@Derive(Eq, Hash)` or `@Data` to the class")
                     }
                     i += 1
                 }
@@ -430,7 +430,9 @@ extend Collector {
             for f in fields {
                 if not ordered(f.ty, deriving) {
                     let at = spots[id] ?? Spot(a.file, files[a.file], 0)
-                    problem(at.file, at.tree, at.node, "`Ord` compares `${f.name}`, and `${program.types.show(f.ty, program.names())}` has no order")
+                    let t = program.types.show(f.ty, program.names())
+                    let help = if f.ty.kind == TypeKind.Param then "bound it: `$t: Ord`" else "give `$t` an order with `@Derive(Ord)`, or leave `Ord` out"
+                    problem(at.file, at.tree, at.node, "`Ord` compares `${f.name}`, and `$t` has no order", help)
                     ok = false
                 }
             }
@@ -525,7 +527,7 @@ extend Collector {
             }
             let at = deriveDefaultAt[id] ?? Spot(a.file, files[a.file], 0)
             if def.kind == AdtKind.Enum {
-                problem(at.file, at.tree, at.node, "an enum has no `Default` to derive")
+                problem(at.file, at.tree, at.node, "an enum has no `Default` to derive", "write `static fun default()` returning the variant that is the default")
                 continue
             }
             if members[id].containsKey("default") or def.ctor < 0 {
@@ -538,7 +540,8 @@ extend Collector {
                     continue
                 }
                 let v = defaultText(p.ty) ?? {
-                    problem(at.file, at.tree, at.node, "`Default` needs a value for `${p.name}`, and `${program.types.show(p.ty, program.names())}` has no default")
+                    let t = program.types.show(p.ty, program.names())
+                    problem(at.file, at.tree, at.node, "`Default` needs a value for `${p.name}`, and `$t` has no default", "give the field a default in the header: `${p.name}: $t = ...`")
                     ok = false
                     continue
                 }
@@ -1020,6 +1023,41 @@ extend Collector {
         defaults(all)
         builderMembers()
         shows(all)
+        openShows()
         enumMembers(all)
+    }
+
+    // A class's `show()`, written or generated, when it takes nothing and
+    // gives a `String`, or -1.
+    fun showOf(adt: Int): Int {
+        let m = members[adt]["show"] ?? return -1
+        if m.kind != METHOD {
+            return -1
+        }
+        let def = program.funcs[m.id]
+        return if def.params.count == 0 and def.ret == STR then m.id else -1
+    }
+
+    // The `show()` of a class in a line names its own class (5.6): each
+    // subclass's `show()`, generated or written, replaces its
+    // superclass's, so the generated one of an open class is open.
+    fun openShows() {
+        var id = 0
+        while id < program.adts.count {
+            let def = program.adts[id]
+            let p = if def.parent != null then program.types.adtOf(def.parent ?? ERROR) else -1
+            if def.kind == AdtKind.Class and p >= 0 {
+                let g = showOf(p)
+                let f = showOf(id)
+                if g >= 0 and f >= 0 and f != g and not program.overrides.containsKey(f) {
+                    program.virtuals[g] = true
+                    program.overrides[f] = g
+                    if def.open {
+                        program.virtuals[f] = true
+                    }
+                }
+            }
+            id += 1
+        }
     }
 }

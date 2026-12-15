@@ -4,7 +4,7 @@
 // Two methods of one name implement one operator trait for two right
 // operands, both listed; anything else is declared twice, and calling
 // such a method by name is ambiguous without the trait's argument, which
-// must name an implementation (4.7).
+// must name an implementation, unless the argument's own type does (4.7).
 
 value V(a: f64) : Mul, Mul<f64, V> {
     pub fun mul(other: V): V = V(a * other.a)
@@ -29,4 +29,5 @@ fun main() {
     print(Mul<f64>.times(U(1.0), 2.0))
     print(Mul<f64>.mul(U(1.0)))
     print(Add<Int>.add(1, 2))
+    print(U(1.0).mul("x"))
 }

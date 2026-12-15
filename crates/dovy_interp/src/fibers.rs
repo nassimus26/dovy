@@ -58,6 +58,9 @@ pub(crate) struct Fiber {
     waiter: Option<usize>,
     parked: Option<Park>,
     cancel: u64,
+    /// As in the runtime: a cancellation that came while `cancel` held a
+    /// timeout's, which follows when that timeout ends; 0 if none.
+    queued_cancel: u64,
     /// The lock depth to restore when it gets a lock back.
     depth: u64,
     /// Its state while another fiber runs.
@@ -278,12 +281,29 @@ impl Machine<'_> {
     }
 
     fn cancel_fiber(&mut self, f: usize, reason: u64) {
+        // As in the runtime: a scope's or a task's cancellation goes further
+        // than a timeout's, and an outer timeout's (a smaller number) than
+        // an inner one's.
+        fn outranks(a: u64, b: u64) -> bool {
+            let rank = |r: u64| {
+                if r == 0 {
+                    0
+                } else if r >= TASK_FAILED {
+                    r
+                } else {
+                    (1 << 62) - r.min(1 << 61)
+                }
+            };
+            rank(a) > rank(b)
+        }
         let fb = &mut self.sched.fibers[f];
         if fb.done {
             return;
         }
         if fb.cancel == 0 {
             fb.cancel = reason;
+        } else if fb.cancel < TASK_FAILED && outranks(reason, fb.cancel) && outranks(reason, fb.queued_cancel) {
+            fb.queued_cancel = reason;
         }
         match fb.parked {
             None | Some(Park::None) | Some(Park::Lock) => {}
@@ -629,8 +649,11 @@ impl Machine<'_> {
     pub(crate) fn timeout_disarm(&mut self, id: u64) {
         self.sched.timers.retain(|t| t.id != id);
         let me = self.sched.cur;
-        if self.sched.fibers[me].cancel == id {
-            self.sched.fibers[me].cancel = 0;
+        let fb = &mut self.sched.fibers[me];
+        if fb.cancel == id {
+            fb.cancel = std::mem::take(&mut fb.queued_cancel);
+        } else if fb.queued_cancel == id {
+            fb.queued_cancel = 0;
         }
     }
 

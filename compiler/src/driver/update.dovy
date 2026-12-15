@@ -1,0 +1,119 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovy update [NAMES]` (chapter 12.4), as crates/dovy_cli/src/deps.rs
+// `update` does it: the named packages, or all of them, move to the
+// newest version their requirements allow, branches are followed, the C
+// libraries built from source and the Python environment move with them,
+// and what changed in the lock file is said on standard error.
+
+import fs
+
+// The version or commit a lock entry names.
+fun lockedAt(l: Locked): String = l.version ?? l.commit ?? ""
+
+// A C library's tag, or the start of its commit.
+fun foreignLabel(f: Foreign): String {
+    let t = f.tag
+    if t != null {
+        return t
+    }
+    let c = f.commit ?? return ""
+    return if c.byteCount > 12 then c.__slice(0, 12) else c
+}
+
+// Update the project around `start`; `names` empty for every package.
+pub fun updateProject(start: String, names: List<String>, offline: Bool): Result<Unit, String> {
+    let root = findRoot(start)?
+    let lockPath = joinPath(root, "dovy.lock")
+    let text = fs.readText(lockPath).ok()
+    let before: List<Locked>? = if text != null then parseLock(text)? else null
+    let foreignBefore: List<Foreign> = if text != null then parseForeign(text)? else []
+    let how = Fetching()
+    how.offline = offline
+    how.update = names
+    let g = resolveGraph(root, false, how)?
+    // The C libraries this compiler builds move too.
+    var cDeps: List<CDep> = []
+    for p in g.packages {
+        for d in p.manifest.cDependencies {
+            cDeps.add(d)
+        }
+    }
+    cLibraries(root, cDeps, how)?
+    pyEnvironment(root, g, offline, names, hostTargetName())?
+    let after = fs.readText(lockPath).ok() ?? ""
+    for f in parseForeign(after)? {
+        var found: Foreign? = null
+        for o in foreignBefore {
+            if found == null and o.name == f.name and o.source == f.source {
+                found = o
+            }
+        }
+        let old = found
+        if f.kind == "python" {
+            if old == null {
+                printError("Added Python package ${f.name} ${f.version ?? ""}")
+            } else if old.version != f.version {
+                printError(
+                    "Updated Python package ${f.name} ${old.version ?? ""} -> ${f.version ?? ""}",
+                )
+            }
+        } else if f.kind == "interpreter" {
+            if old == null {
+                printError("Added the Python interpreter ${f.version ?? ""}")
+            } else if old.version != f.version {
+                printError(
+                    "Updated the Python interpreter ${old.version ?? ""} -> ${f.version ?? ""}",
+                )
+            }
+        } else if old == null {
+            printError("Added C library ${f.name} ${foreignLabel(f)}")
+        } else if old.commit != f.commit {
+            printError("Updated C library ${f.name} ${foreignLabel(old)} -> ${foreignLabel(f)}")
+        }
+    }
+    var i = 1
+    while i < g.packages.count {
+        let p = g.packages[i]
+        i += 1
+        let l = p.locked ?? continue
+        var found: Locked? = null
+        if before != null {
+            for x in before {
+                if found == null and x.source == l.source and x.name == l.name {
+                    found = x
+                }
+            }
+        }
+        let old = found
+        if old == null {
+            printError("Added ${p.name} ${lockedAt(l)}")
+        } else if old.commit != l.commit {
+            printError("Updated ${p.name} ${lockedAt(old)} -> ${lockedAt(l)}")
+        }
+    }
+    return Ok(())
+}
+
+// `dovy fetch [--target T]...` (chapter 12.4), as deps.rs `fetch` does
+// it: every package of the lock file into the cache, and the Python
+// packages of each target (this machine's when none is named) locked and
+// installed.
+pub fun fetchProject(start: String, targets: List<String>, offline: Bool): Result<Unit, String> {
+    let root = findRoot(start)?
+    let how = Fetching()
+    how.offline = offline
+    let g = resolveGraph(root, true, how)?
+    printError("Fetched ${g.packages.count - 1} package${if g.packages.count == 2 then "" else "s"}")
+    let all = if targets.isEmpty then [hostTargetName()] else targets
+    for t in all {
+        if not isTargetName(t) {
+            return Err("`$t` is not a target; `dovy targets` lists them")
+        }
+        if pyEnvironment(root, g, offline, null, t)? != null {
+            printError("Installed the Python packages for $t")
+        }
+    }
+    return Ok(Unit)
+}

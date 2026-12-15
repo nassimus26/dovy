@@ -109,6 +109,12 @@ internal fun savedUnit(preludeDir: String, text: String, texts: List<String>): S
             }
         } else if line.startsWith("features ") {
             layout.features = line.drop(9).split(",")
+        } else if line.startsWith("target ") {
+            let parts = line.drop(7).split(" ")
+            if parts.count == 2 {
+                layout.targetOs = parts[0]
+                layout.targetArch = parts[1]
+            }
         } else if line.startsWith("file ") {
             let parts = line.drop(5).split("\t")
             layout.fileScope.add(parts[0].toInt(10) ?? 0)
@@ -196,15 +202,31 @@ fun incrementalCheck(preludeDir: String, paths: List<String>): Int {
     return 0
 }
 
-fun main(args: List<String>): Int {
+fun main(given: List<String>): Int {
+    // `--offline` before the command, as `dovy --offline fetch` takes it:
+    // given to the command.
+    var args = given
+    if given.count >= 2 and given[0] == "--offline" {
+        args = given.drop(1)
+        args.add("--offline")
+    }
     if args.count >= 1 and args[0] == "build" {
         return buildCommand(args)
+    }
+    if args.count >= 1 and args[0] == "update" {
+        return updateCommand(args)
+    }
+    if args.count >= 1 and args[0] == "fetch" {
+        return fetchCommand(args)
     }
     if args.count >= 1 and args[0] == "test" {
         return testCommand(args)
     }
     if args.count >= 1 and args[0] == "fmt" {
         return fmtCommand(args)
+    }
+    if args.count >= 1 and args[0] == "lsp" {
+        return lspCommand(args)
     }
     if args.count >= 3 and args[0] == "incremental" {
         return incrementalCheck(args[1], args.drop(2))
@@ -305,7 +327,7 @@ fun main(args: List<String>): Int {
                 }
                 show(out.build())
             }
-            Err(e) -> show("error: $e\n")
+            Err(e)    -> show("error: $e\n")
         }
         return 0
     }
@@ -321,7 +343,7 @@ fun main(args: List<String>): Int {
     if args.count == 4 and args[0] == "project-signatures" {
         match projectSignatures(args[1], parse(preludeText(args[2])), args[3]) {
             Ok(text) -> show(text)
-            Err(e) -> {
+            Err(e)   -> {
                 print("error: $e")
                 return 1
             }
@@ -330,7 +352,7 @@ fun main(args: List<String>): Int {
     }
     if args.count == 4 and args[0] == "unit" {
         match writeUnit(args[1], args[2], args[3]) {
-            Ok(_) -> return 0
+            Ok(_)  -> return 0
             Err(e) -> {
                 print("error: $e")
                 return 1
@@ -399,7 +421,7 @@ fun main(args: List<String>): Int {
         let program = readMir(fs.readText(args[1]).ok() ?? "")
         match emitIr(program, args[2], DotFeatures(args[3] == "1", args[4] == "1", args[5] == "1")) {
             Ok(text) -> show(text)
-            Err(e) -> {
+            Err(e)   -> {
                 print("error: $e")
                 return 1
             }
@@ -412,7 +434,7 @@ fun main(args: List<String>): Int {
         let bytes = fs.readBytes(args[2]).ok() ?? Bytes.zeros(0)
         match objectTraceTable(program, bytes, args[3]) {
             Ok(text) -> show(text)
-            Err(e) -> {
+            Err(e)   -> {
                 print("error: $e")
                 return 1
             }
@@ -468,7 +490,7 @@ fun main(args: List<String>): Int {
                 path = if mixed then out else "$out.$index"
                 ir = match emitPart(program, args[2], dot, SplitPart(index, functions, not mixed)) {
                     Ok(text) -> text
-                    Err(e) -> {
+                    Err(e)   -> {
                         print("error: $e")
                         return 1
                     }
@@ -476,7 +498,7 @@ fun main(args: List<String>): Int {
             } else {
                 ir = match emitIr(program, args[2], dot) {
                     Ok(text) -> text
-                    Err(e) -> {
+                    Err(e)   -> {
                         print("error: $e")
                         return 1
                     }
@@ -489,7 +511,7 @@ fun main(args: List<String>): Int {
                         return 1
                     }
                 }
-                Err(e) -> {
+                Err(e)    -> {
                     print("error: $e")
                     return 1
                 }
@@ -511,7 +533,7 @@ fun main(args: List<String>): Int {
                     out.append("; part $index\n")
                     out.append(text)
                 }
-                Err(e) -> {
+                Err(e)   -> {
                     print("error: $e")
                     return 1
                 }
@@ -521,9 +543,12 @@ fun main(args: List<String>): Int {
         show(out.build())
         return 0
     }
-    print("usage: dovyc build PATH -o OUT [--release] [--std DIR] [--prelude DIR] [--runtime DIR]")
+    print("usage: dovyc build PATH -o OUT [--release] [--target T] [--offline] [--std DIR] [--prelude DIR] [--runtime DIR]")
+    print("       dovyc update [NAME...] [--offline]")
+    print("       dovyc fetch [--target T]... [--offline]")
     print("       dovyc fmt [--check] [PATH...]")
-    print("       dovyc test [FILTER] [--jobs N] [--fail-fast] [--tag T] [--skip-tag T] [--coverage] [--coverage-min P] [--format human|teamcity] [--race [N]] [--schedule SEED]")
+    print("       dovyc lsp [--stdio] [--std DIR] [--prelude DIR]")
+    print("       dovyc test [FILTER] [--jobs N] [--fail-fast] [--tag T] [--skip-tag T] [--coverage] [--coverage-min P] [--format human|teamcity] [--race [N]] [--schedule SEED] [--release] [--changed] [--doc]")
     print("       dovyc parse FILE")
     print("       dovyc declarations PRELUDE_DIR FILE...")
     print("       dovyc signatures PRELUDE_DIR FILE...")

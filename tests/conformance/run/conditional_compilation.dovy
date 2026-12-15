@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@When` (12.7): a declaration whose condition does not hold in this
+// build is left out, so the same name can be declared once per target,
+// and code for another target is never type-checked here.
+
+@When(os = "linux")
+fun pathSeparator(): Char = '/'
+
+@When(os = "macos")
+fun pathSeparator(): Char = '/'
+
+@When(os = "windows")
+fun pathSeparator(): Char = '\\'
+
+@When(os == "wasi" or os == "web")
+fun pathSeparator(): Char = '/'
+
+// Only compiled for WebAssembly: `wasmImport` exists nowhere else.
+@When(arch = "wasm32")
+fun hostTime(): Int = wasmImport("time")
+
+@When(arch != "wasm32")
+fun hostTime(): Int = 0
+
+@When(profile = "release")
+fun checked(): Bool = true
+
+@When(profile = "dev")
+fun checked(): Bool = true
+
+class Tracer {
+    @When(feature = "tracing")
+    pub fun enabled(): Bool = true
+
+    @When(not feature("tracing"))
+    pub fun enabled(): Bool = false
+
+    @When(test)
+    pub fun reset() {}
+}
+
+fun main() {
+    let sep = pathSeparator()
+    print(sep == '/' or sep == '\\')
+    print(hostTime())
+    print(checked())
+    print(Tracer().enabled())
+}

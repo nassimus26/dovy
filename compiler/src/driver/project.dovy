@@ -7,6 +7,7 @@
 // crates/dovy_cli/src/project.rs, `load`.
 
 import fs
+import os
 
 // A source file of the unit.
 pub class SourceFile(pub path: String, pub text: String, pub package: String) {
@@ -17,6 +18,9 @@ pub class SourceFile(pub path: String, pub text: String, pub package: String) {
     // How messages name it, when not by its path: `<std>/fs/fs.dovy`,
     // `<proto "orders.proto">`.
     pub var display: String = ""
+    // Test code whatever its name: the examples of a file's documentation
+    // (chapter 18.6).
+    pub var testCode: Bool = false
 }
 
 // A project of the unit (`ProjectScope`): the prefix of its packages,
@@ -39,6 +43,8 @@ pub class BuildUnit(pub name: String) {
     // Where build output goes: `target/dev` of the project, or
     // `.dovy-build` beside a single file's executable.
     pub var outDir: String = ""
+    // The triple the unit is built for.
+    pub var target: String = os.target()
     // A C library or Python module, built from `src/lib.dovy`.
     pub var library: Bool = false
     pub var pythonModule: Bool = false
@@ -58,6 +64,12 @@ pub class BuildUnit(pub name: String) {
     // What the C libraries of `[c-dependencies]` and the shims of
     // `import c` add to the compiler and the linker.
     pub var cLibs: CLibs = CLibs()
+    // The `site-packages` of `[python-dependencies]`, and the interpreter
+    // `[python] version` pins (chapter 12.11).
+    pub var pythonEnv: String? = null
+    pub var pythonHome: Pinned? = null
+    // A Python extension module's C code (chapter 15.3).
+    pub var pythonC: String = ""
 }
 
 // A package name from a file or directory name: `hello-world` is
@@ -67,7 +79,8 @@ internal fun packageName(raw: String): String {
     for c in raw.chars() {
         let n = Int(c)
         // Letters and digits stay; outside ASCII, letters are assumed.
-        let keep = (n >= 48 and n <= 57) or (n >= 65 and n <= 90) or (n >= 97 and n <= 122) or n >= 128
+        let keep =
+            (n >= 48 and n <= 57) or (n >= 65 and n <= 90) or (n >= 97 and n <= 122) or n >= 128
         out.append(if keep then "$c" else "_")
     }
     let name = out.build()
@@ -112,7 +125,9 @@ pub fun findRoot(path: String): Result<String, String> {
     at = start
     while true {
         if isVirtual(at) {
-            return Err("$path is in the workspace $at, outside its members; build them with `dovy build`, `--group <name>` or `-p <member>` (chapter 12.6)")
+            return Err(
+                "$path is in the workspace $at, outside its members; build them with `dovy build`, `--group <name>` or `-p <member>` (chapter 12.6)",
+            )
         }
         at = parentOf(at) ?? break
     }
@@ -139,7 +154,7 @@ value Found(package: String, path: String)
 
 fun walkSources(dir: String, package: String, tests: Bool, out: inout List<Found>): Result<Unit, String> {
     let names = match fs.list(dir) {
-        Ok(n) -> n
+        Ok(n)  -> n
         Err(e) -> return Err("cannot read $dir: ${e.message}")
     }
     for name in names {
@@ -188,7 +203,7 @@ internal fun sourcesIn(src: String, prefix: String, tests: Bool): Result<List<So
     var files: List<SourceFile> = []
     for f in sorted {
         let text = match fs.readText(f.path) {
-            Ok(t) -> t
+            Ok(t)  -> t
             Err(e) -> return Err("cannot read ${f.path}: ${e.message}")
         }
         files.add(SourceFile(f.path, text, f.package))
@@ -217,31 +232,49 @@ internal fun foreignImport(text: String): String? {
     return null
 }
 
+// How dependencies are fetched (`DepOptions`): `offline` uses only the
+// cache and `vendor/` (`--offline`); `update` is `dovy update`'s list, the
+// packages to move to the newest version their requirements allow, all
+// of them when it is empty.
+pub class Fetching {
+    pub var offline: Bool = false
+    pub var update: List<String>? = null
+    // The triple to build for (`--target`); empty for this machine's.
+    pub var target: String = ""
+
+    // The triple built for.
+    pub get triple: String = if target == "" then os.target() else target
+    pub get cross: Bool = target != "" and target != os.target()
+}
+
 // Find the project or file to build: a `.dovy` file, or a directory in a
 // project (`load`). `std` is the directory of the standard library's
 // sources; `dev` adds `[dev-dependencies]` and `tests/`, for tests.
-pub fun loadUnit(path: String, std: String, dev: Bool): Result<BuildUnit, String> {
+pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching()): Result<BuildUnit, String> {
     if extensionOf(path) == "dovy" {
         let text = match fs.readText(path) {
-            Ok(t) -> t
+            Ok(t)  -> t
             Err(e) -> return Err("cannot read $path: ${e.message}")
         }
         let unit = BuildUnit(packageName(fileStem(path)))
         unit.outDir = joinPath(tempDir(), ".dovy-build")
+        unit.target = how.triple
         let file = SourceFile(absolute(path), text, "")
         file.script = true
         unit.files.add(file)
         foreignBindings(unit)?
         addStd(unit, std)?
-        addPythonEnvironment(unit)
+        addPythonEnvironment(unit, null)
         return Ok(unit)
     }
     let root = findRoot(path)?
-    let graph = resolveGraph(root, dev)?
+    let graph = resolveGraph(root, dev, how)?
     let top = graph.packages[0].manifest
     let unit = BuildUnit(packageName(top.name))
     unit.root = root
-    unit.outDir = joinPath(joinPath(root, "target"), "dev")
+    unit.outDir =
+        if how.cross then joinPath(joinPath(joinPath(root, "target"), targetNameOf(how.triple)), "dev") else joinPath(joinPath(root, "target"), "dev")
+    unit.target = how.triple
     unit.graph = graph
     unit.releaseDeps = top.releaseDeps
     loadMigrations(unit)?
@@ -292,21 +325,19 @@ pub fun loadUnit(path: String, std: String, dev: Bool): Result<BuildUnit, String
             cDeps.add(d)
         }
     }
-    unit.cLibs = cLibraries(cDeps)?
-    for p in graph.packages {
-        if p.manifest.hasPythonDependencies {
-            return Err("[python-dependencies] of `${p.manifest.name}` are installed with pip, which this compiler does not run yet; build the project with the compiler written in Rust")
-        }
-    }
-    if top.pythonVersion != null {
-        return Err("[python] version = \"${top.pythonVersion ?? ""}\" pins an interpreter that this compiler does not fetch yet; build the project with the compiler written in Rust")
-    }
+    unit.cLibs = cLibraries(root, cDeps, how)?
+    // The environment of `[python-dependencies]` and the pinned
+    // interpreter, for the machine this compiler runs on.
+    let host = targetNameOf(how.triple)
+    let python = pyEnvironment(root, graph, how.offline, how.update, host)?
+    unit.pythonHome = pinnedPython(root, graph, how.offline, null, host)?
     if unit.pythonModule {
         addPythonExtension(unit)?
     }
     foreignBindings(unit)?
     addStd(unit, std)?
-    addPythonEnvironment(unit)
+    addPythonEnvironment(unit, python)
+    unit.pythonEnv = python
     return Ok(unit)
 }
 
@@ -335,7 +366,7 @@ fun loadMigrations(unit: BuildUnit): Result<Unit, String> {
         return Ok(Unit)
     }
     let names = match fs.list(dir) {
-        Ok(n) -> n
+        Ok(n)  -> n
         Err(e) -> return Err("cannot read $dir: ${e.message}")
     }
     for name in names.sorted() {
@@ -344,7 +375,7 @@ fun loadMigrations(unit: BuildUnit): Result<Unit, String> {
             continue
         }
         let text = match fs.readText(p) {
-            Ok(t) -> t
+            Ok(t)  -> t
             Err(e) -> return Err("cannot read $p: ${e.message}")
         }
         unit.migrationNames.add("migrations/$name")

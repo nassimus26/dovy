@@ -1,0 +1,30 @@
+error: `Position` is declared twice in `Parser`
+  --> nested_types.dovy:10:11
+   |
+10 |     value Position(pub x: Int)
+   |           ^^^^^^^^
+error: `Parser.Position` is private to `Parser`
+  --> nested_types.dovy:13:17
+   |
+13 | fun f(p: Parser.Position): Int = p.line
+   |                 ^^^^^^^^
+   |
+help: mark it `pub` to use it outside `Parser`
+error: `Parser.Position` is private to `Parser`
+  --> nested_types.dovy:16:20
+   |
+16 |     let q = Parser.Position(1, 2)
+   |                    ^^^^^^^^
+   |
+help: mark it `pub` to use it outside `Parser`
+error: `Parser` declares no type `Missing`
+  --> nested_types.dovy:17:19
+   |
+17 |     let x: Parser.Missing = Parser.Token.Plus
+   |                   ^^^^^^^
+error: cannot find `Token`
+  --> nested_types.dovy:18:13
+   |
+18 |     let y = Token.Plus
+   |             ^^^^^
+error: could not compile `nested_types`: 5 errors

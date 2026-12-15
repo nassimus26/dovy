@@ -3,8 +3,10 @@
 
 // `dovy.lock` (chapter 12.4, *The lock file*): every package of the
 // graph, pinned; read and written as crates/dovy_pkg/src/lock.rs does,
-// byte for byte. The `[[foreign]]` entries (C libraries and Python
-// packages the compiler written in Rust pins) are kept as they are.
+// byte for byte. The `[[foreign]]` entries (C libraries, Python packages
+// and interpreters) are kept as they are, or read and written again
+// (`parseForeign`, `writeForeign`) when cbuild.dovy or pyenv.dovy pins
+// them.
 
 import json.{JsonValue}
 import toml
@@ -143,7 +145,7 @@ fun compareOptional(a: String?, b: String?): Int {
     return compareBytes(a, b)
 }
 
-fun field(out: StringBuilder, key: String, value: String?) {
+internal fun field(out: StringBuilder, key: String, value: String?) {
     if value != null {
         var padded = key
         while padded.byteCount < 8 {
@@ -180,5 +182,138 @@ internal fun writeLock(packages: List<Locked>, foreign: String): String {
         field(out, "checksum", p.checksum)
     }
     out.append(foreign)
+    return out.build()
+}
+
+// The file a foreign dependency resolves to for one target (`Artifact`):
+// a wheel whose tags fit it, or a target named `any` for every target.
+internal value Artifact(target: String, file: String, sha256: String)
+
+// A foreign artifact of the lock file (`Foreign`): a C library, a Python
+// package or a pinned interpreter.
+internal class Foreign(pub kind: String, pub name: String, pub source: String) {
+    pub var version: String? = null
+    pub var tag: String? = null
+    pub var branch: String? = null
+    pub var commit: String? = null
+    pub var baseline: String? = null
+    pub var sha256: String? = null
+    pub var requires: List<String> = []
+    pub var artifacts: List<Artifact> = []
+
+    // The artifact for `target`, or the one for every target.
+    pub fun artifact(target: String): Artifact? {
+        for a in artifacts {
+            if a.target == target {
+                return a
+            }
+        }
+        for a in artifacts {
+            if a.target == "any" {
+                return a
+            }
+        }
+        return null
+    }
+}
+
+// The `[[foreign]]` entries of a lock file (`parse_foreign`).
+internal fun parseForeign(text: String): Result<List<Foreign>, String> {
+    let tree = match toml.parse(text) {
+        Ok(t) -> t
+        Err(e) -> return Err("dovy.lock is not valid TOML: ${e.message}")
+    }
+    let top = tableOf(tree) ?? return Ok([])
+    let list = memberOf(top, "foreign") ?? return Ok([])
+    let items = match list {
+        JsonValue.Array(items) -> items
+        else -> return Err("dovy.lock: `foreign` must be a list of tables")
+    }
+    var out: List<Foreign> = []
+    for item in items {
+        let t = tableOf(item) ?? return Err("dovy.lock: each foreign artifact is a table")
+        let kind = stringOf(memberOf(t, "kind")) ?? return Err("dovy.lock: a foreign artifact has no kind")
+        let name = stringOf(memberOf(t, "name")) ?? return Err("dovy.lock: a foreign artifact has no name")
+        let source = stringOf(memberOf(t, "source")) ?? return Err("dovy.lock: a foreign artifact has no source")
+        let f = Foreign(kind, name, source)
+        f.version = stringOf(memberOf(t, "version"))
+        f.tag = stringOf(memberOf(t, "tag"))
+        f.branch = stringOf(memberOf(t, "branch"))
+        f.commit = stringOf(memberOf(t, "commit"))
+        f.baseline = stringOf(memberOf(t, "baseline"))
+        f.sha256 = stringOf(memberOf(t, "sha256"))
+        match memberOf(t, "requires") {
+            JsonValue.Array(rs) -> {
+                for r in rs {
+                    let s = stringOf(r)
+                    if s != null {
+                        f.requires.add(s)
+                    }
+                }
+            }
+            else -> {}
+        }
+        match memberOf(t, "artifacts") {
+            JsonValue.Array(xs) -> {
+                for x in xs {
+                    let a = tableOf(x)
+                    if a != null {
+                        let target = stringOf(memberOf(a, "target"))
+                        let file = stringOf(memberOf(a, "file"))
+                        let sha = stringOf(memberOf(a, "sha256"))
+                        if target != null and file != null and sha != null {
+                            f.artifacts.add(Artifact(target, file, sha))
+                        }
+                    }
+                }
+            }
+            else -> {}
+        }
+        out.add(f)
+    }
+    return Ok(out)
+}
+
+// The `[[foreign]]` part of a lock file for `entries`, sorted, as
+// `write_all` writes it.
+internal fun writeForeign(entries: List<Foreign>): String {
+    let sorted = entries.sortedWith { a, b ->
+        var c = compareBytes(a.kind, b.kind)
+        if c == 0 {
+            c = compareBytes(a.name, b.name)
+        }
+        if c == 0 {
+            c = compareBytes(a.source, b.source)
+        }
+        c
+    }
+    var out = StringBuilder()
+    for f in sorted {
+        out.append("\n[[foreign]]\n")
+        field(out, "kind", f.kind)
+        field(out, "name", f.name)
+        field(out, "source", f.source)
+        field(out, "version", f.version)
+        field(out, "tag", f.tag)
+        field(out, "branch", f.branch)
+        field(out, "commit", f.commit)
+        field(out, "baseline", f.baseline)
+        field(out, "sha256", f.sha256)
+        if f.requires.count > 0 {
+            out.append("requires = [")
+            for r in f.requires {
+                out.append("\n    ${quoteToml(r)},")
+            }
+            out.append("\n]\n")
+        }
+        if f.artifacts.count > 0 {
+            let list = f.artifacts.sortedWith { a, b -> compareBytes(a.target, b.target) }
+            out.append("artifacts = [")
+            for a in list {
+                out.append("\n    { target = ${quoteToml(a.target)}, file = ${quoteToml(a.file)}, sha256 = ${quoteToml(a.sha256)} },")
+            }
+            out.append("\n]\n")
+        }
+    }
     return out.build()
 }

@@ -25,7 +25,9 @@ internal value Made(template: Int, stateNames: List<String>, stateFuncs: List<In
 internal value RegistryDecl(file: Int, tree: Tree, node: Int, name: String, elem: String, public: Bool)
 
 // What a wrapped or registered function looks like to generated code.
-internal value Shape(file: Int, method: Int, name: String, qualified: String, paramNames: List<String>, paramTypes: List<String>, ret: String)
+// `mutates`: a `mut fun` of a value, whose wrapper works on a copy of
+// `self` and writes it back once the wrap returns.
+internal value Shape(file: Int, method: Int, mutates: Bool, name: String, qualified: String, paramNames: List<String>, paramTypes: List<String>, ret: String)
 
 // The uses of wrap annotations on one function, in the order written.
 internal class Wrapped(internal func: Int) {
@@ -428,12 +430,9 @@ extend Collector {
         }
         if def.kind == FuncKind.Free {
             method = -1
-        } else if def.kind == FuncKind.Method and wrap {
+        } else if (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and wrap {
             method = def.owner
-        } else if def.kind == FuncKind.MutMethod {
-            problem(at.file, at.tree, at.node, "an annotation that acts on a `mut fun` is not compiled yet")
-            return null
-        } else if def.kind == FuncKind.Method {
+        } else if def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod {
             problem(at.file, at.tree, at.node, "an annotation that registers a method is not compiled yet")
             return null
         } else {
@@ -474,11 +473,11 @@ extend Collector {
         if retType >= 0 {
             ret = tree.textOf(retType)
         } else if wrap and not def.known {
-            problem(at.file, at.tree, at.node, "`${def.name}` is wrapped by an annotation, so its result type is written")
+            problem(at.file, at.tree, at.node, "`${def.name}` is wrapped by an annotation, so its result type is written", "write it after the parameters: `fun ${def.name}(...): Type = ...`")
             return null
         }
         let name = lastPart(def.name)
-        return Shape(spot.file, method, name, def.name, names, types, ret)
+        return Shape(spot.file, method, def.kind == FuncKind.MutMethod, name, def.name, names, types, ret)
     }
 
     // Report a problem at a function's declaration, when it has one.
@@ -621,7 +620,7 @@ extend Collector {
                 var vis = memberVis[s.method] ?? [:]
                 vis[name] = Vis.Private
                 memberVis[s.method] = vis
-                inner = "self.$name"
+                inner = if s.mutates then "__dovy_self.$name" else "self.$name"
             } else {
                 inner = bindName(uf, "__dovy_next${f}_$level", next)
             }
@@ -668,7 +667,12 @@ extend Collector {
                 }
                 shown = ", names = [${quoted.join(", ")}], shown = { -> [${values.join(", ")}] }"
             }
-            let text = "fun ${s.name}(${header.join(", ")}): ${s.ret} = $template($target, WrappedCall($args$shown) { $inner(${names.join(", ")}) }${states.build()}$annargs)\n"
+            let call = "$template($target, WrappedCall($args$shown) { $inner(${names.join(", ")}) }${states.build()}$annargs)"
+            // A `mut fun` hands the wrap a lambda changing a copy of
+            // `self`, which is written back once the wrap returns.
+            let text = if s.mutates
+                then "fun ${s.name}(${header.join(", ")}): ${s.ret} {\n    var __dovy_self = self\n    let __dovy_result = $call\n    self = __dovy_self\n    return __dovy_result\n}\n"
+                else "fun ${s.name}(${header.join(", ")}): ${s.ret} = $call\n"
             let written = parse(text)
             if written.errors.count > 0 {
                 noteAt(f, "the code generated for this annotation is not compiled yet")
