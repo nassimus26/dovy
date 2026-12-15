@@ -49,6 +49,7 @@ fun main() {
     convolutions(mesh)
     attention(mesh)
     halves(mesh)
+    planned(mesh)
     mesh.close()
     sim.close()
 }
@@ -661,6 +662,37 @@ fun halves(mesh: Mesh) {
         Err(e) -> "${e.kind}"
     })
     for t in [s, out, act, half, prod, moved, sb, mb, plain] {
+        t.free()
+    }
+}
+
+// Two products and a `relu` planned as a whole: the plan moves fewer
+// elements than deciding one operation at a time, and gives the same
+// result.
+fun planned(mesh: Mesh) {
+    let xs = tensor(wavy(72, 5), [6, 12])
+    let w1s = tensor(wavy(144, 7), [12, 12])
+    let w2s = tensor(wavy(72, 4), [12, 6])
+    let x = mesh.shard(xs, axis = 1).ok() ?? fail("shard")
+    let w1 = mesh.shard(w1s, axis = 0).ok() ?? fail("shard")
+    let w2 = mesh.shard(w2s, axis = 1).ok() ?? fail("shard")
+    let plan = mesh.plan()
+    let h = plan.relu(plan.matmul(plan.input(x), plan.input(w1)))
+    let y = plan.matmul(h, plan.input(w2))
+    print(plan.cost(y))
+    print(plan.stepwiseCost(y))
+    for line in plan.explain(y) {
+        print(line)
+    }
+    let got = plan.run(y).ok() ?? fail("run")
+    let want = xs.matmul(w1s).relu().matmul(w2s)
+    print(farthest((got.gather().ok() ?? fail("gather")).toList(), want.toList()) < f32(1e-4))
+    // The same steps one at a time.
+    let one = x.matmulSharded(w1).ok() ?? fail("matmul")
+    let two = one.relu().ok() ?? fail("relu")
+    let three = two.matmulSharded(w2).ok() ?? fail("matmul")
+    print(farthest((three.gather().ok() ?? fail("gather")).toList(), want.toList()) < f32(1e-4))
+    for t in [x, w1, w2, got, one, two, three] {
         t.free()
     }
 }
