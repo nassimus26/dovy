@@ -82,6 +82,16 @@ for d in docs tutorials spec; do
     mkdir -p "$stage/$d"
     cp "$d"/*.md "$stage/$d/"
 done
+# Each Ecosystem product's documentation, beside its pages.
+for pair in db:dovy-db cache:dovy-cache stream:dovy-stream ai:dovy-ai ui:dovy-ui; do
+    src="${pair%%:*}/docs"
+    dst="$stage/${pair#*:}"
+    if [ -d "$src" ]; then
+        mkdir -p "$dst"
+        cp "$src"/*.md "$dst/"
+        rm -f "$dst/README.md"
+    fi
+done
 mkdir -p "$stage/docs/ai" "$stage/skills/dovy"
 cp docs/ai/*.md "$stage/docs/ai/"
 cp SPEC.md LICENSE-DOCS COMMERCIAL-LICENSE.md "$stage/"

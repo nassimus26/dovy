@@ -1,0 +1,23 @@
+# Dovy-UI documentation
+
+The documentation of Dovy-UI, the user-interface toolkit of the Dovy ecosystem, step 5.5 of the [roadmap](../../spec/roadmap.md). The same pages are on the website at [dovy.cc/dovy-ui](https://dovy.cc/dovy-ui/index.html).
+
+Dovy-UI is specified and planned: 0% of it is built today. These pages describe the toolkit as it is designed, from [chapter 30 of the specification](../../spec/30-user-interfaces.md), and every page says so. It is built in two stages: the desktop and the web first, then iOS and Android.
+
+| Part | Covers | Status |
+|---|---|---|
+| [Overview](overview.md) | What Dovy-UI is and the principles behind it | Written |
+| [Getting started](getting-started.md) | A first window, built for the desktop and the web | Written (planned feature) |
+| [Components and state](components-and-state.md) | `@View`, `state`, `derived`, effects, lists, models shared with fibers | Written (planned feature) |
+| [Layout](layout.md) | Constraints, rows, columns, grids, size classes, adaptive components | Written (planned feature) |
+| [Styling and animation](styling-and-animation.md) | Themes, tokens, platform-flavored themes, animation | Written (planned feature) |
+| [Rendering](rendering.md) | Layout, display lists, the GPU renderer, text, composition | Written (planned feature) |
+| [Platforms](platforms.md) | macOS, Windows, Linux, iOS, Android; embedding | Written (planned feature) |
+| [The web](the-web.md) | WebAssembly, the semantic DOM layer, prerendering | Written (planned feature) |
+| [Testing and tools](testing-and-tools.md) | `ui.test`, golden images, live reload, previews, the inspector | Written (planned feature) |
+| [API reference](api-reference.md) | The `ui` package as specified | Written (planned feature) |
+| [Status](status.md) | What it needs and the order of work | Written |
+
+## Licence
+
+This documentation is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like Dovy's specification and documentation: anyone may read, share, translate and adapt it for non-commercial use, with attribution and under the same licence, and commercial use (a paid book, course or training built on it) needs a commercial licence ([COMMERCIAL-LICENSE.md](../../COMMERCIAL-LICENSE.md)). Dovy-UI's code will be licensed like the compiler, under the MIT License or the Apache License 2.0.

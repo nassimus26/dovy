@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The web · Dovy-UI documentation</title>
+<meta name="description" content="On the web, a Dovy-UI application compiles to WebAssembly and draws into a canvas with the same renderer as every other platform. A semantic DOM layer keeps it accessible, findable and indexable.">
+<link rel="canonical" href="https://dovy.cc/dovy-ui/the-web.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-ui/the-web.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-UI documentation, The web">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="The web · Dovy-UI documentation">
+<meta property="og:description" content="On the web, a Dovy-UI application compiles to WebAssembly and draws into a canvas with the same renderer as every other platform. A semantic DOM layer keeps it accessible, findable and indexable.">
+<meta property="og:url" content="https://dovy.cc/dovy-ui/the-web.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "The web",
+  "description": "On the web, a Dovy-UI application compiles to WebAssembly and draws into a canvas with the same renderer as every other platform. A semantic DOM layer keeps it accessible, findable and indexable.",
+  "url": "https://dovy.cc/dovy-ui/the-web.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-UI", "url": "https://dovy.cc/dovy-ui/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-UI documentation", "item": "https://dovy.cc/dovy-ui/index.html"}, {"@type": "ListItem", "position": 3, "name": "The web", "item": "https://dovy.cc/dovy-ui/the-web.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-UI documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-UI</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="components-and-state.html">Components and state</a></li>
+<li><a href="layout.html">Layout</a></li>
+<li><a href="styling-and-animation.html">Styling and animation</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="rendering.html">Rendering</a></li>
+<li><a href="platforms.html">Platforms</a></li>
+<li><a href="the-web.html" aria-current="page">The web</a></li>
+<li><a href="testing-and-tools.html">Testing and tools</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-UI documentation</a></p>
+<h1>The web</h1>
+<p class="hero-lead">On the web, a Dovy-UI application compiles to WebAssembly and draws into a canvas with the same renderer as every other platform. A semantic DOM layer keeps it accessible, findable and indexable.</p>
+</header>
+<div class="note"><strong>Planned.</strong> Dovy-UI is specified (<a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md">chapter 30 of the specification</a>) and not built yet. The examples on this page show the toolkit as it is designed; they do not compile yet.</div>
+<h2 id="how-it-runs">How it runs</h2>
+<p>The <code>wasm32-web</code> target compiles the application to WebAssembly; the renderer draws into a <code>&lt;canvas&gt;</code> with WebGPU, or WebGL 2 where WebGPU is missing.</p>
+<h2 id="the-semantic-dom-layer">The semantic DOM layer</h2>
+<p>A canvas alone is invisible to assistive technology, to the browser's find and to text input. Dovy-UI keeps a tree of transparent, positioned HTML elements over it, mirroring the semantics of what is on screen (roles, labels, links, headings), so screen readers, browser find, links that open in a new tab and keyboard navigation work. Real <code>&lt;input&gt;</code> and <code>&lt;textarea&gt;</code> elements sit under focused text fields, so input methods, autofill, spell checking and the mobile keyboard behave natively. Text in the semantic layer is selectable and copyable.</p>
+<h2 id="prerendering">Prerendering</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy build --target wasm32-web --prerender</code></pre></div>
+<p>runs the components at build time (or on the server, from the same code) and emits static HTML of the first frame, for search engines and a fast first paint. The application takes it over when its WebAssembly has loaded.</p>
+<h2 id="why-webassembly-and-dovys-own-renderer">Why WebAssembly and Dovy's own renderer</h2>
+<div class="table"><table>
+<tr><th>Option</th><th>For</th><th>Against</th></tr>
+<tr><td>Compile Dovy to JavaScript and render with DOM elements and CSS</td><td>Smallest download; native browser text, selection and accessibility</td><td>A second compiler backend with different semantics; layout and text by the browser differ from the other platforms</td></tr>
+<tr><td>WebAssembly, rendering through DOM elements from Dovy's layout</td><td>Native text and accessibility</td><td>Every frame crosses into JavaScript to move elements; text measured by the browser still differs</td></tr>
+<tr><td><strong>WebAssembly, Dovy's own GPU renderer, plus a semantic DOM layer</strong></td><td>The same code, layout, text and pixels as every other platform; native performance; one renderer to test</td><td>A larger first download, held under 1.5 MB; accessibility, find and indexing need the DOM layer and prerendering, which the design includes</td></tr>
+</table></div>
+<p>The third gives the one property the others cannot: the same interface on every platform, tested once.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="platforms.html"><small>Previous</small>Platforms</a><a class="next" href="testing-and-tools.html"><small>Next</small>Testing and tools</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#how-it-runs">How it runs</a></li>
+<li><a href="#the-semantic-dom-layer">The semantic DOM layer</a></li>
+<li><a href="#prerendering">Prerendering</a></li>
+<li><a href="#why-webassembly-and-dovys-own-renderer">Why WebAssembly and Dovy's own renderer</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

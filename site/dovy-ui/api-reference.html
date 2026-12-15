@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API reference · Dovy-UI documentation</title>
+<meta name="description" content="The ui package as it is specified in chapter 30 of the specification and used in the user interfaces guide. Names may still change while it is built, and the full set of components is settled as the toolkit is.">
+<link rel="canonical" href="https://dovy.cc/dovy-ui/api-reference.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-ui/api-reference.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-UI documentation, API reference">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="API reference · Dovy-UI documentation">
+<meta property="og:description" content="The ui package as it is specified in chapter 30 of the specification and used in the user interfaces guide. Names may still change while it is built, and the full set of components is settled as the toolkit is.">
+<meta property="og:url" content="https://dovy.cc/dovy-ui/api-reference.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "API reference",
+  "description": "The ui package as it is specified in chapter 30 of the specification and used in the user interfaces guide. Names may still change while it is built, and the full set of components is settled as the toolkit is.",
+  "url": "https://dovy.cc/dovy-ui/api-reference.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-UI", "url": "https://dovy.cc/dovy-ui/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-UI documentation", "item": "https://dovy.cc/dovy-ui/index.html"}, {"@type": "ListItem", "position": 3, "name": "API reference", "item": "https://dovy.cc/dovy-ui/api-reference.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-UI documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-UI</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="components-and-state.html">Components and state</a></li>
+<li><a href="layout.html">Layout</a></li>
+<li><a href="styling-and-animation.html">Styling and animation</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="rendering.html">Rendering</a></li>
+<li><a href="platforms.html">Platforms</a></li>
+<li><a href="the-web.html">The web</a></li>
+<li><a href="testing-and-tools.html">Testing and tools</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="api-reference.html" aria-current="page">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-UI documentation</a></p>
+<h1>API reference</h1>
+<p class="hero-lead">The <code>ui</code> package as it is specified in <a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md">chapter 30 of the specification</a> and used in the <a href="../docs/19-user-interfaces.html">user interfaces guide</a>. Names may still change while it is built, and the full set of components is settled as the toolkit is.</p>
+</header>
+<div class="note"><strong>Planned.</strong> Dovy-UI is specified (<a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md">chapter 30 of the specification</a>) and not built yet. This reference lists the API as designed.</div>
+<h2 id="running">Running</h2>
+<div class="table"><table>
+<tr><th>Declaration</th><th>What it does</th></tr>
+<tr><td><code>ui.run(window)</code></td><td>Runs an application with one window</td></tr>
+<tr><td><code>Window(title, theme) { ... }</code></td><td>A window and its content</td></tr>
+<tr><td><code>@View</code></td><td>Marks a function as a component</td></tr>
+<tr><td><code>@Preview</code></td><td>A component rendered in the IDE</td></tr>
+</table></div>
+<h2 id="state-and-effects">State and effects</h2>
+<div class="table"><table>
+<tr><th>Declaration</th><th>What it does</th></tr>
+<tr><td><code>state(v)</code></td><td>State kept at this place in the tree; <code>.value</code></td></tr>
+<tr><td><code>derived { ... }</code></td><td>Computed state</td></tr>
+<tr><td><code>onAppear { }</code>, <code>onChange(of) { }</code></td><td>Effects</td></tr>
+<tr><td><code>task { }</code></td><td>A fiber tied to the component</td></tr>
+<tr><td><code>navigate(route)</code></td><td>Moves to another screen</td></tr>
+</table></div>
+<h2 id="components">Components</h2>
+<div class="table"><table>
+<tr><th>Group</th><th>Components</th></tr>
+<tr><td>Text and input</td><td><code>Text</code>, <code>TextField</code>, <code>SecureField</code>, <code>Button</code></td></tr>
+<tr><td>Layout</td><td><code>Row</code>, <code>Column</code>, <code>Stack</code>, <code>Grid</code>, <code>Flow</code>, <code>Scroll</code>, <code>Split</code>, <code>Adaptive</code></td></tr>
+<tr><td>Lists</td><td><code>LazyColumn</code>, <code>LazyRow</code>, <code>LazyGrid</code></td></tr>
+<tr><td>Navigation</td><td><code>NavRail</code>, <code>NavDrawer</code>, bottom bars, sheets, dialogs and menus that adapt to the space</td></tr>
+<tr><td>Feedback</td><td><code>Spinner</code></td></tr>
+</table></div>
+<h2 id="layout-and-units">Layout and units</h2>
+<p><code>dp</code>, <code>sp</code>, <code>Align</code>, <code>SizeClass.Compact</code>, <code>Medium</code>, <code>Expanded</code>, <code>Modifier</code> (padding, background, scale and the rest).</p>
+<h2 id="styling">Styling</h2>
+<p><code>Theme</code> (<code>colors</code>, <code>type</code>, <code>shapes</code>, spacing, motion), <code>Tokens</code>, <code>Type</code>, <code>Color</code>, <code>Shapes</code>, <code>ui.theme.cupertino</code>, <code>ui.theme.material</code>, <code>animate(value, spec)</code>, <code>Spring</code>.</p>
+<h2 id="testing">Testing</h2>
+<p><code>ui.test</code>: <code>render { }</code>, <code>byRole</code>, <code>byLabel</code>, <code>click</code>, <code>type</code>, <code>scroll</code>, <code>matchesGolden</code>, <code>Role</code>.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="testing-and-tools.html"><small>Previous</small>Testing and tools</a><a class="next" href="status.html"><small>Next</small>Status</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#running">Running</a></li>
+<li><a href="#state-and-effects">State and effects</a></li>
+<li><a href="#components">Components</a></li>
+<li><a href="#layout-and-units">Layout and units</a></li>
+<li><a href="#styling">Styling</a></li>
+<li><a href="#testing">Testing</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>
