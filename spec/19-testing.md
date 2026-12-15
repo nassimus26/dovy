@@ -15,6 +15,7 @@ test "deposit increases the balance" {
 ```
 
 - A `test` block has a name in plain language and a body. It may appear in any file. By convention, tests for `pricing.dovy` live in `pricing_test.dovy` in the same package.
+- A test is found by its file and its name, in reports, in an editor's test tree and by `dovy test "name"`: two tests of one file with the same name are an error. Tests of different files may share a name.
 - **Test code** is every `test` and `bench` block, every file whose name ends in `_test.dovy`, everything under `tests/` and `benches/`, and every declaration in those files, such as helper functions and fakes.
 - Test code is compiled only by `dovy test` and `dovy bench`. A normal build skips it: `test` and `bench` blocks are left out, and the files are not read.
 - Tests run in parallel, each on its own fiber, with its own clock, random source, file system and network fakes (19.7), so parallel tests cannot disturb each other. A test that must run alone is marked `@Serial`.

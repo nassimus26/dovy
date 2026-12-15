@@ -409,6 +409,13 @@ that compares their dumps.
    `run/method_type_arguments`, `errors/call_mistakes`. Still
    `notPorted` (no message of its own) in the Dovy checker: the
    reflection forms listed by `grep notPorted compiler/src/check`.
+   A fourth round (warnings, concurrency, annotations, compile-time
+   code, a project with packages and tests) found only ranges: an
+   `error(start, message)` of the Dovy checker without an end takes the
+   widest node that starts there, so a message about the first part of
+   a statement underlined all of it; the ten sites found pass the end
+   now (`notYetSaid`, `indexCall`, `itemHere`). Two tests of one file
+   with the same name are an error in both compilers (spec 19.1).
    A single file's `.dovy-build` is beside the file with `dovy` and in
    the temporary directory with `dovyc`, which shows in clang's message
    for a C header that is not found.
