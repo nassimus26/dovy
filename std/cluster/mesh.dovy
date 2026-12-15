@@ -245,16 +245,73 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
         _ = meshAll(mesh, eachSlot(mesh, key) { s -> [encodeArg("drop"), encodeArg(s)] })
     }
 
-    internal fun binary(op: String, other: ShardedTensor): Result<ShardedTensor, MeshError> {
-        if other.shape != shape or other.axis != axis or other.sizes != sizes {
-            return Err(MeshError(MeshErrorKind.Shape, "$op of $shape and ${other.shape} sharded differently"))
+    /// The same tensor sharded along `along` instead: each device fetches
+    /// its slice along `along` of every other device's shard, cut where the
+    /// shard is kept, and joins them, so only the slices cross machines.
+    pub fun resharded(along: Int): Result<ShardedTensor, MeshError> {
+        let a = if along < 0 { along + shape.count } else { along }
+        if a < 0 or a >= shape.count {
+            return Err(MeshError(MeshErrorKind.Shape, "axis $along of a rank ${shape.count} tensor"))
         }
+        let newSizes = spans(shape[a], mesh.count)
+        let to = mesh.fresh("reshard")
+        let from = encodeArg(slotsAt(mesh, key))
+        var args: List<List<Bytes>> = []
+        var start = 0
+        for i in 0..<mesh.count {
+            let end = start + newSizes[i]
+            args.add([encodeArg("reshard"), from, encodeArg(a), encodeArg(start), encodeArg(end), encodeArg(axis), encodeArg(slot(to, i))])
+            start = end
+        }
+        meshAll(mesh, args)?
+        return Ok(ShardedTensor(mesh, to, shape, a, newSizes))
+    }
+
+    /// This tensor times `right`, both sharded: the communication comes
+    /// from their shardings. This tensor is resharded by rows if it is not,
+    /// `right` is gathered on every device node to node, each device
+    /// multiplies its rows, and the product is sharded by rows.
+    pub fun matmulSharded(right: ShardedTensor): Result<ShardedTensor, MeshError> {
+        if right.mesh.id != mesh.id {
+            return Err(MeshError(MeshErrorKind.Shape, "matmul of tensors on two meshes"))
+        }
+        if shape.count != 2 or right.shape.count != 2 or right.shape[0] != shape[1] {
+            return Err(MeshError(MeshErrorKind.Shape, "matmul of $shape by ${right.shape}"))
+        }
+        let rows = if axis == 0 { self } else { resharded(0)? }
+        let whole = right.allGather()?
+        let to = mesh.fresh("matmul")
+        var args: List<List<Bytes>> = []
+        for i in 0..<mesh.count {
+            args.add([encodeArg("matmulAt"), encodeArg(slot(rows.key, i)), encodeArg(slot(whole.key, i)), encodeArg(slot(to, i))])
+        }
+        let done = meshAll(mesh, args)
+        whole.free()
+        if axis != 0 {
+            rows.free()
+        }
+        _ = done?
+        return Ok(ShardedTensor(mesh, to, [shape[0], right.shape[1]], 0, rows.sizes))
+    }
+
+    // An element-wise operation with `other`, of the same shape: when it
+    // is sharded along another axis, it is resharded to this one first.
+    internal fun binary(op: String, other: ShardedTensor): Result<ShardedTensor, MeshError> {
+        if other.shape != shape or other.mesh.id != mesh.id {
+            return Err(MeshError(MeshErrorKind.Shape, "$op of $shape and ${other.shape}"))
+        }
+        let moved = other.axis != axis or other.sizes != sizes
+        let same = if moved { other.resharded(axis)? } else { other }
         let to = mesh.fresh(op)
         var args: List<List<Bytes>> = []
         for i in 0..<mesh.count {
-            args.add([encodeArg("binary"), encodeArg(op), encodeArg(slot(key, i)), encodeArg(slot(other.key, i)), encodeArg(slot(to, i))])
+            args.add([encodeArg("binary"), encodeArg(op), encodeArg(slot(key, i)), encodeArg(slot(same.key, i)), encodeArg(slot(to, i))])
         }
-        meshAll(mesh, args)?
+        let done = meshAll(mesh, args)
+        if moved {
+            same.free()
+        }
+        _ = done?
         return Ok(ShardedTensor(mesh, to, shape, axis, sizes))
     }
 
@@ -643,6 +700,19 @@ internal fun runMesh(args: List<Bytes>): Result<Bytes, String> {
         let a = unpiece(local(me, decodeArg<String>(args[1])?)?)
         let b = unpiece(decodeArg<Piece>(args[2])?)
         keep(me, decodeArg<String>(args[3])?, pieceOf(a.matmul(b)))
+        return Ok(Bytes.empty())
+    }
+    if op == "matmulAt" {
+        let a = unpiece(local(me, decodeArg<String>(args[1])?)?)
+        let b = unpiece(local(me, decodeArg<String>(args[2])?)?)
+        keep(me, decodeArg<String>(args[3])?, pieceOf(a.matmul(b)))
+        return Ok(Bytes.empty())
+    }
+    if op == "reshard" {
+        let from = decodeArg<List<SlotAt>>(args[1])?
+        // Each device's slice along the new axis, joined along the old one.
+        let pieces = fetchSlices(me, from, decodeArg<Int>(args[2])?, decodeArg<Int>(args[3])?, decodeArg<Int>(args[4])?)?
+        keep(me, decodeArg<String>(args[6])?, joinAlong(pieces, decodeArg<Int>(args[5])?))
         return Ok(Bytes.empty())
     }
     if op == "tmatmul" {
