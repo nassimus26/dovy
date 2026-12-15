@@ -11,7 +11,7 @@ import syntax.{Tree, Kind}
 
 // What an annotation is written on.
 // Annotations of the prelude that are not compiled yet.
-const LATER_ANNOTATIONS: List<String> = ["Experimental", "When", "Convention", "PluginInterface", "Plugin", "FastMath", "MultiVersion", "Kernel"]
+const LATER_ANNOTATIONS: List<String> = ["Experimental", "Convention", "PluginInterface", "Plugin", "FastMath", "MultiVersion", "Kernel"]
 
 pub const ON_FUNC: Int = 0
 pub const ON_ADT: Int = 1
@@ -212,6 +212,8 @@ extend Collector {
                 if target != "Function" {
                     problem(file, tree, node, "`@$name` is written on a function")
                 }
+            } else if name == "When" {
+                // Read before the first pass (when.dovy).
             } else if LATER_ANNOTATIONS.contains(name) {
                 problem(file, tree, node, "`@$name` is not compiled yet")
             } else {

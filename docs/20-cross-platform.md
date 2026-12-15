@@ -107,6 +107,27 @@ true
 - **Line endings in files you write.** `fs.writeText` writes what you give it; write `\n` unless a Windows tool reading the file insists on `\r\n`.
 - **Running programs.** `os.run(program, args)` passes each argument as it is, with no shell, so quoting never differs; but the program itself is the system's own (`sh` or `cmd`), and its output on Windows ends lines with `\r\n`. `out` and `err` send each of its two outputs where you want it on every system: collected (the default), to your program's own stream (`os.Redirect.Inherit`), or to a file another fiber can read while the program runs (`os.Redirect.File(path)`). A killed program has `signal` set on Unix; on Windows it simply exits with status 1. Prefer the standard library over shelling out (`fs.walk`, not `find`). See [17.12](../spec/17-standard-library.md#1712-running-programs).
 - **Code that must differ by platform**, such as a C library that exists on one system only, goes in its own package with a `[c-dependencies]` entry limited to the targets that have it (`targets = ["linux-x64"]`).
+- **A function that differs by platform** is declared once per platform under `@When`. Only the declaration whose condition holds is compiled, so the others may call what exists only on their own system:
+
+```kotlin dovy
+import os
+
+@When(os = "windows")
+fun configDir(): String = os.env("APPDATA") ?? "."
+
+@When(os != "windows")
+fun configDir(): String = "${os.env("HOME") ?? "."}/.config"
+
+fun main() {
+    print(configDir().byteCount > 0)
+}
+```
+
+```text
+true
+```
+
+  `@When` also tests the architecture (`arch = "arm64"`), the profile (`profile = "release"`), a feature (`feature = "tracing"`) and whether tests are compiled (`@When(test)`), combined with `and`, `or` and `not` ([12.7](../spec/12-modules-and-packages.md#127-features-and-conditional-compilation)). A misspelt system, `os = "linx"`, is a compile error.
 
 ## One file to ship
 

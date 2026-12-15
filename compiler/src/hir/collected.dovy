@@ -1589,12 +1589,14 @@ pub class Collected(c: Collector) {
 // The first pass over `files`, the prelude being the last of them, with
 // what the body checker needs.
 pub fun collected(files: List<Tree>): Collected {
-    let g = withGenerated(files)
+    let kept = withoutExcluded(files, buildOf(Layout()))
+    let g = withGenerated(kept.files)
     let c = Collector(g.files, Layout())
     c.written = writtenLengths(files)
     c.prelude = c.pkgs.declared[c.pkgs.prelude]
     c.inheritedKeys = g.inheritedKeys
     c.inheritedTrees = g.inheritedTrees
+    addWhenProblems(c, kept)
     c.run()
     return Collected(c)
 }
@@ -1606,7 +1608,8 @@ pub fun collectedProject(files: List<Tree>, layout: Layout): Collected = collect
 // The same, interning types in `types` when given: a table kept across
 // checks keeps every type's id (incremental checking, chapter 21.3).
 pub fun collectedWith(files: List<Tree>, layout: Layout, types: TypeTable?): Collected {
-    let g = withGeneratedFor(files, schemaOf(layout.migrations))
+    let kept = withoutExcluded(files, buildOf(layout))
+    let g = withGeneratedFor(kept.files, schemaOf(layout.migrations))
     let c = Collector(g.files, layout)
     c.written = writtenLengths(files)
     if types != null {
@@ -1615,6 +1618,7 @@ pub fun collectedWith(files: List<Tree>, layout: Layout, types: TypeTable?): Col
     c.prelude = c.pkgs.declared[c.pkgs.prelude]
     c.inheritedKeys = g.inheritedKeys
     c.inheritedTrees = g.inheritedTrees
+    addWhenProblems(c, kept)
     var i = 0
     while i < g.errors.count {
         let e = g.errors[i]
