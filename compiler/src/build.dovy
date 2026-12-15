@@ -33,7 +33,7 @@
 // prompt.
 
 import codegen.{buildObject, buildParts, buildQuick, bytesKey, cacheKey, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
-import driver.{loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, updateProject, fetchProject, targetTriple, targetName, toolchainFor, BuildUnit, Fetching, Toolchain}
+import driver.{msvcLinker, loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, updateProject, fetchProject, targetTriple, targetName, toolchainFor, BuildUnit, Fetching, Toolchain}
 import fs
 import lower.{checkUnitProgram, Checked}
 import driver.{render, renderWarning, colored, importForExamples, Diagnostic}
@@ -606,8 +606,16 @@ fun link(objects: List<String>, runtime: String, output: String, triple: String,
             }
         }
     } else if triple.contains("-windows-msvc") {
-        program = linker ?? "link.exe"
         args = ["/NOLOGO", "/SUBSYSTEM:CONSOLE", "/DEBUG", "/INCREMENTAL:NO", "/OPT:REF", "/OUT:$output"]
+        // Outside a Visual Studio prompt, the linker and the system's
+        // libraries are found where Visual Studio installed them.
+        if linker != null {
+            program = linker
+        } else {
+            let msvc = msvcLinker(triple)?
+            program = msvc.program
+            args.addAll(msvc.libPaths)
+        }
         args.addAll(objects)
         args.addAll([
             runtime,
