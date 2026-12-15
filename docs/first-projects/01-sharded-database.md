@@ -171,7 +171,7 @@ Correctness is the product, so the test plan is part of the design.
 
 ## 6. Milestones
 
-Each milestone ends in something usable, like the roadmap's phases. D1 and D2 are Dovy-DB, the first proof of concept and step 5.1 of the roadmap's Phase 5; D3 follows the phases it depends on.
+Each milestone ends in something usable, like the roadmap's phases. D1 and D2 are Dovy-DB, the first product of the Ecosystem and step 5.1 of the roadmap's Phase 5; D3 follows the phases it depends on.
 
 | Milestone | Starts after | Delivers |
 |---|---|---|
