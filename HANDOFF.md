@@ -495,10 +495,16 @@ that compares their dumps.
    `driver/objfile.dovy` reads, `Timings.report` in build.dovy): the
    same parts, reasons, phases and messages, compared by the same test.
    Checking and lowering are one step in `dovyc`, counted as `check`.
-   Still only in `dovy`: `cluster`, `db`, `migrate`, `jupyter`, `dap`,
-   and of `build` the options `--cpu` (CLAIMED 15 Dec 21:10Z by the
-   thread on branch `claude/project-thread-sv90ll`),
-   `--cluster-manifest`, `--group` and `-p`. Idea
+   `dovyc build --cpu NAME` is done (15 Dec): `Layout.vectorBytes`
+   gives `Simd<T, auto>` its width (`vectorBytes` in build.dovy holds
+   the lists of `vector_bytes` in main.rs: a processor added to one goes
+   into the other; `native` asks clang what this machine has), release
+   builds and the optimized part of dev builds are compiled for the
+   processor, and the bill names it. Still only in `dovy`: `cluster`,
+   `db`, `migrate`, `jupyter`, `dap`, and of `build` the options
+   `--cluster-manifest`, `--group` and `-p` and the `Built` line
+   (CLAIMED 15 Dec 22:40Z by the thread on branch
+   `claude/project-thread-sv90ll`). Idea
    beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against

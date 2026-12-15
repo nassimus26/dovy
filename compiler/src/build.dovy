@@ -76,6 +76,9 @@ internal class BuildRequest(pub path: String) {
     // `--size-report` (chapter 23.7) and `--timings` (21.3).
     pub var sizeReport = false
     pub var timings = false
+    // `--cpu` (chapter 23.4): `native`, an x86-64 level or a processor's
+    // name; empty for the target's baseline.
+    pub var cpu: String = ""
     pub var std: String = ""
     pub var prelude: String = ""
     pub var runtime: String = ""
@@ -93,6 +96,7 @@ internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
     var provenance = false
     var sizeReport = false
     var timings = false
+    var cpu = ""
     var target = ""
     var std = os.env("DOVY_STD") ?? ""
     var prelude = os.env("DOVY_PRELUDE") ?? ""
@@ -123,7 +127,7 @@ internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
             } else {
                 sbom = "cyclonedx"
             }
-        } else if a == "-o" or a == "--std" or a == "--prelude" or a == "--runtime" or a == "--target" or a == "--pgo" {
+        } else if a == "-o" or a == "--std" or a == "--prelude" or a == "--runtime" or a == "--target" or a == "--pgo" or a == "--cpu" {
             if i + 1 >= args.count {
                 return Err("`$a` needs a value")
             }
@@ -133,6 +137,8 @@ internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
                 target = targetTriple(value)?
             } else if a == "--pgo" {
                 pgo = value
+            } else if a == "--cpu" {
+                cpu = value
             } else if a == "--std" {
                 std = value
             } else if a == "--prelude" {
@@ -165,6 +171,7 @@ internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
     r.sbom = sbom
     r.provenance = provenance
     r.sizeReport = sizeReport
+    r.cpu = cpu
     r.timings = timings
     r.command = args
     r.std = if std != "" then std else fs.join(home, "std")
@@ -390,6 +397,9 @@ internal fun buildProgram(request: BuildRequest, runDir: String = ""): Result<St
     // (chapter 23.4).
     if request.target != "" {
         toolchainFor(request.target)?
+        if request.cpu == "native" and request.target != os.target() {
+            return Err("`--cpu native` is this machine's processor; name one for another target")
+        }
     }
     let how = fetching(request.offline, request.target)
     let placed = runDir != "" and not request.outputGiven
@@ -502,6 +512,8 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     let embed = program_ and unit.embedSbom and recording == null
     let billOptions = BillOptions(request.release, triple)
     billOptions.pgo = request.pgo
+    billOptions.cpu = request.cpu
+    let cpu = if request.cpu != "" then request.cpu else null
     // The build cache: a build whose inputs are those of the last build
     // of the same output links that build's objects again, and nothing
     // else is done.
@@ -547,6 +559,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     let saved = savedUnit(request.prelude, layoutText, texts)
     // `@When(profile = "release")` (chapter 12.7).
     saved.layout.release = request.release
+    saved.layout.vectorBytes = vectorBytes(triple, request.cpu)
     if tests != null {
         // Test code sees every declaration of its project, each `test`
         // block is a function, and the program starts at the runner.
@@ -623,7 +636,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
                 return Err("cannot write $report")
             }
         }
-        let quick = buildQuick(program, triple, null, unit.name, os.cpuCount(), optimized, cache, explain)?
+        let quick = buildQuick(program, triple, null, unit.name, os.cpuCount(), optimized, cache, explain, cpu)?
         times.mark("objects")
         let linked = finishAll(quick.objects)
         times.mark("link")
@@ -634,7 +647,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         quick.remove()
         return linked
     }
-    let dot = dotFeatures(null, triple)
+    let dot = dotFeatures(cpu, triple)
     // A profile and the report need the program whole, as in `dovy`.
     let parts = if explain != null or profile.0 != null or profile.1 != null then null else releaseParts(program, os.cpuCount())
     if parts != null {
@@ -646,7 +659,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
             index += 1
         }
         times.mark("LLVM IR")
-        let objects = buildParts(program, irs, triple, unit.name, null, cache)?
+        let objects = buildParts(program, irs, triple, unit.name, cpu, cache)?
         times.mark("objects")
         var paths: List<String> = []
         index = 0
@@ -675,7 +688,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     }
     let ir = emitIr(program, triple, dot)?
     times.mark("LLVM IR")
-    let key = if cache.on then cacheKey(["whole", triple, ir]) else ""
+    let key = if cache.on then cacheKey(["whole", triple, request.cpu, ir]) else ""
     let cached = cache.find(key)
     var object = Bytes.empty()
     if cached != null {
@@ -685,6 +698,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         var options = BuildOptions(unit.name)
         options.release = true
         options.explain = explain
+        options.cpu = cpu
         options.profileRecord = profile.0
         options.profileUse = profile.1
         object = buildObject(program, ir, triple, options)?
@@ -891,7 +905,7 @@ fun link(objects: List<String>, runtime: String, output: String, triple: String,
 // embedded files) and every file's path and text. The environment
 // variables that change what is built are part of it.
 fun unitFingerprint(cache: ObjectCache, request: BuildRequest, unit: BuildUnit, tests: TestBuild?, layout: String, runtime: String, libs: List<String>, triple: String): String {
-    var parts: List<String> = ["dovyc build cache 1", triple, "${request.release}", request.prelude, runtime, "${fs.size(runtime).ok() ?? -1}", libs.join(" "), layout]
+    var parts: List<String> = ["dovyc build cache 1", triple, "cpu ${request.cpu}", "${request.release}", request.prelude, runtime, "${fs.size(runtime).ok() ?? -1}", libs.join(" "), layout]
     // This compiler: a build by another one is not reused.
     parts.add(cache.salt)
     for name in ["DOVY_MIXED", "DOVY_NATIVE", "DOVY_MIR_TEXT", "DOVY_DIRECT_IR", "DOVY_UNITS", "DOVY_UNIT_MIN", "DOVY_LINKER", "DOVY_CLANG"] {
@@ -1279,4 +1293,76 @@ fun linkRecording(objects: List<String>, runtime: String, output: String, triple
         return Err("linking failed ($program):\n${out.stderr}")
     }
     return Ok(Unit)
+}
+
+// The bytes of `Simd<T, auto>` (27.5) on `triple` with `--cpu`: 64 where
+// AVX-512 runs at full speed, 32 where the processor has AVX2, 16 for
+// SSE and NEON (`vector_bytes` of crates/dovy_cli/src/main.rs).
+fun vectorBytes(triple: String, cpu: String): Int {
+    if cpu == "" or (not triple.contains("x64") and not triple.contains("x86_64")) {
+        return 16
+    }
+    let native = if cpu == "native" then nativeDefines() else Set<String>()
+    // AMD's Zen 4 and later, Intel's from Sapphire Rapids (with AVX-512
+    // FP16), and `x86-64-v4`, which asks for AVX-512 by name.
+    let wide = ["x86-64-v4", "znver4", "znver5", "sapphirerapids", "emeraldrapids", "graniterapids", "graniterapids-d", "diamondrapids"]
+    let avx512 = if cpu == "native" then native.contains("__AVX512F__") and native.contains("__AVX512BW__") and (native.contains("__AVX512FP16__") or (fs.readText("/proc/cpuinfo").ok() ?? "").contains("AuthenticAMD")) else wide.contains(cpu)
+    if avx512 {
+        return 64
+    }
+    let avx2 = [
+        "x86-64-v3",
+        "x86-64-v4",
+        "haswell",
+        "core-avx2",
+        "broadwell",
+        "skylake",
+        "skylake-avx512",
+        "skx",
+        "cascadelake",
+        "cooperlake",
+        "cannonlake",
+        "icelake-client",
+        "icelake-server",
+        "rocketlake",
+        "tigerlake",
+        "sapphirerapids",
+        "alderlake",
+        "raptorlake",
+        "meteorlake",
+        "arrowlake",
+        "arrowlake-s",
+        "lunarlake",
+        "pantherlake",
+        "graniterapids",
+        "graniterapids-d",
+        "emeraldrapids",
+        "sierraforest",
+        "grandridge",
+        "clearwaterforest",
+        "gracemont",
+        "bdver4",
+        "znver1",
+        "znver2",
+        "znver3",
+        "znver4",
+        "znver5",
+    ]
+    let has = if cpu == "native" then native.contains("__AVX2__") and native.contains("__FMA__") else avx2.contains(cpu)
+    return if has then 32 else 16
+}
+
+// What clang defines for this machine's processor (`-march=native`):
+// the instructions it has. Nothing if clang cannot be asked.
+fun nativeDefines(): Set<String> {
+    var defined: Set<String> = Set()
+    let clang = findClang().ok() ?? return defined
+    let text = os.run(clang, ["-march=native", "-E", "-dM", "-x", "c", if WINDOWS then "NUL" else "/dev/null"]).ok()?.stdout ?? ""
+    for line in text.lines() {
+        let words = line.split(" ").filter { it != "" }
+        if words.count > 1 {
+            defined.add(words[1])
+        }
+    }
+    return defined
 }
