@@ -1,0 +1,17 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-Stream's broker (roadmap 5.3): Kafka's wire protocol over
+# partitions stored in Dovy-DB.
+[package]
+name = "dovystream"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+dovydb = { path = "../../db/core" }
+
+# The Kafka client of `packages/kafka` (librdkafka), which the broker's
+# tests talk to it with.
+[dev-dependencies]
+kafka = { path = "../../packages/kafka" }

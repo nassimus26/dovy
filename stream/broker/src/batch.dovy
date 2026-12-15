@@ -1,0 +1,206 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Kafka's record batch (message format 2, magic byte 2), the unit the
+// broker stores and serves. The broker reads only the 61-byte header: the
+// records themselves, compressed or not, are kept as the producer wrote
+// them, so storing a batch costs no decompression.
+//
+//   0  baseOffset            int64   set by the broker
+//   8  batchLength           int32   bytes after this field
+//  12  partitionLeaderEpoch  int32   set by the broker
+//  16  magic                 int8    2
+//  17  crc                   uint32  CRC-32C of bytes 21..end
+//  21  attributes            int16   compression (bits 0-2), timestamp
+//                                    type (3), transactional (4), control (5)
+//  23  lastOffsetDelta       int32
+//  27  baseTimestamp         int64
+//  35  maxTimestamp          int64
+//  43  producerId            int64
+//  51  producerEpoch         int16
+//  53  baseSequence          int32
+//  57  recordCount           int32
+//
+// The CRC does not cover the base offset or the leader epoch, so the
+// broker sets both without computing it again.
+
+internal const HEADER_BYTES: Int = 61
+
+// What the broker needs from a batch's header.
+internal value BatchHeader(
+    internal baseOffset: Int,
+    // The whole batch, header included.
+    internal size: Int,
+    internal attributes: Int,
+    internal lastOffsetDelta: Int,
+    internal baseTimestamp: Int,
+    internal maxTimestamp: Int,
+    internal producerId: Int,
+    internal producerEpoch: Int,
+    internal baseSequence: Int,
+    internal recordCount: Int,
+) {
+    internal get transactional: Bool = (attributes & 16) != 0
+    internal get control: Bool = (attributes & 32) != 0
+    internal get compression: Int = attributes & 7
+    internal get lastSequence: Int = if baseSequence < 0 { -1 } else { (baseSequence + lastOffsetDelta) % 2147483648 }
+}
+
+internal enum BatchProblem {
+    // Too short, or a length past the end.
+    Truncated,
+    // Not message format 2.
+    OldFormat,
+    // The CRC does not match.
+    Corrupt,
+    // A record count that disagrees with the offsets the batch takes.
+    Invalid
+}
+
+// The header of the batch at `at` in `data`, checked.
+internal fun readHeader(data: Bytes, at: Int, verifyCrc: Bool = true): Result<BatchHeader, BatchProblem> {
+    if at + HEADER_BYTES > data.count {
+        return Err(BatchProblem.Truncated)
+    }
+    let length = data.readI32(at + 8, true)
+    let size = 12 + length
+    if length < HEADER_BYTES - 12 or at + size > data.count {
+        return Err(BatchProblem.Truncated)
+    }
+    if data.readI8(at + 16) != 2 {
+        return Err(BatchProblem.OldFormat)
+    }
+    if verifyCrc {
+        let crc = data.readU32(at + 17, true)
+        if data.slice(at + 21, at + size).crc32c() != crc {
+            return Err(BatchProblem.Corrupt)
+        }
+    }
+    let h = BatchHeader(
+        data.readI64(at, true),
+        size,
+        data.readI16(at + 21, true),
+        data.readI32(at + 23, true),
+        data.readI64(at + 27, true),
+        data.readI64(at + 35, true),
+        data.readI64(at + 43, true),
+        data.readI16(at + 51, true),
+        data.readI32(at + 53, true),
+        data.readI32(at + 57, true),
+    )
+    if h.lastOffsetDelta < 0 or (not h.control and h.recordCount != h.lastOffsetDelta + 1 and h.compression == 0) {
+        return Err(BatchProblem.Invalid)
+    }
+    return Ok(h)
+}
+
+// The batches of a produce request's records, each checked.
+internal fun splitBatches(data: Bytes): Result<List<(BatchHeader, Bytes)>, BatchProblem> {
+    var out = List<(BatchHeader, Bytes)>()
+    var at = 0
+    while at < data.count {
+        let h = readHeader(data, at)?
+        out.add((h, data.slice(at, at + h.size)))
+        at += h.size
+    }
+    return Ok(out)
+}
+
+// `batch` with its base offset and leader epoch set.
+internal fun placed(batch: Bytes, baseOffset: Int, leaderEpoch: Int): Bytes {
+    let b = ByteBuffer()
+    b.addBytes(batch)
+    b.writeI64(0, baseOffset, true)
+    b.writeU32(12, leaderEpoch, true)
+    return b.toBytes()
+}
+
+// A batch the broker writes itself: no records but a control record
+// (the end of a transaction), or plain records for tests. Records are
+// (key, value, timestamp delta); attributes as in the header.
+internal fun buildBatch(
+    baseOffset: Int,
+    timestamp: Int,
+    producerId: Int,
+    producerEpoch: Int,
+    baseSequence: Int,
+    attributes: Int,
+    records: List<(Bytes?, Bytes?)>,
+): Bytes {
+    let body = Writer()
+    var i = 0
+    for (key, value) in records {
+        let r = Writer()
+        r.int8(0)
+        r.varint(0)
+        r.varint(i)
+        if key == null {
+            r.varint(-1)
+        } else {
+            r.varint(key.count)
+            r.raw(key)
+        }
+        if value == null {
+            r.varint(-1)
+        } else {
+            r.varint(value.count)
+            r.raw(value)
+        }
+        r.varint(0)
+        let rb = r.toBytes()
+        body.varint(rb.count)
+        body.raw(rb)
+        i += 1
+    }
+    let tail = Writer()
+    tail.int16(attributes)
+    tail.int32(if records.count == 0 { 0 } else { records.count - 1 })
+    tail.int64(timestamp)
+    tail.int64(timestamp)
+    tail.int64(producerId)
+    tail.int16(producerEpoch)
+    tail.int32(baseSequence)
+    tail.int32(records.count)
+    tail.raw(body.toBytes())
+    let afterCrc = tail.toBytes()
+    let w = Writer()
+    w.int64(baseOffset)
+    w.int32(afterCrc.count + 9)
+    w.int32(0)
+    w.int8(2)
+    w.int32(afterCrc.crc32c())
+    w.raw(afterCrc)
+    return w.toBytes()
+}
+
+// A record read back from a batch the broker wrote uncompressed (log
+// compaction and tests read records this way).
+internal value StoredRecord(internal offset: Int, internal timestamp: Int, internal key: Bytes?, internal value: Bytes?)
+
+// The records of an uncompressed batch; null when it is compressed or
+// malformed.
+internal fun recordsOf(batch: Bytes): List<StoredRecord>? {
+    let h = readHeader(batch, 0, verifyCrc = false).ok() ?? return null
+    if h.compression != 0 {
+        return null
+    }
+    let r = Reader(batch, HEADER_BYTES)
+    var out = List<StoredRecord>()
+    for i in 0..<h.recordCount {
+        let length = r.varint()
+        let end = r.at + length
+        _ = r.int8()
+        let tsDelta = r.varint()
+        let offsetDelta = r.varint()
+        let kn = r.varint()
+        let key: Bytes? = if kn < 0 { null } else { r.take(kn) }
+        let vn = r.varint()
+        let value: Bytes? = if vn < 0 { null } else { r.take(vn) }
+        if r.bad or r.at > end {
+            return null
+        }
+        r.at = end
+        out.add(StoredRecord(h.baseOffset + offsetDelta, h.baseTimestamp + tsDelta, key, value))
+    }
+    return out
+}

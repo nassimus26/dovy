@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovy-stream --listen HOST:PORT --data DIR`: serve the topics kept in
+// DIR to Kafka clients until the process is stopped.
+//
+//   --listen HOST:PORT     where to listen (default 127.0.0.1:9092)
+//   --advertise HOST       the host clients are told to connect to
+//   --data DIR             where the broker keeps its log (required)
+//   --partitions N         partitions of a topic made on first use (1)
+//   --no-auto-create       refuse topics no one created
+//   --no-sync              acknowledge before the log is synced
+
+import fs
+import dovydb.{Database}
+import dovystream.{StreamServer, StreamOptions}
+
+value UsageError(text: String) : Error {
+    get message = text
+}
+
+fun main(args: List<String>): Result<Unit> {
+    var host = "127.0.0.1"
+    var port = 9092
+    var data: String? = null
+    var advertise: String? = null
+    var partitions = 1
+    var autoCreate = true
+    var sync = true
+    var i = 0
+    while i < args.count {
+        let a = args[i]
+        let next = if i + 1 < args.count { args[i + 1] } else { "" }
+        match a {
+            "--listen" -> {
+                let parts = next.split(":")
+                if parts.count != 2 {
+                    return Err(UsageError("--listen takes HOST:PORT"))
+                }
+                host = parts[0]
+                port = parts[1].toInt() ?? return Err(UsageError("not a port: $next"))
+                i += 1
+            }
+            "--data" -> {
+                data = next
+                i += 1
+            }
+            "--advertise" -> {
+                advertise = next
+                i += 1
+            }
+            "--partitions" -> {
+                partitions = next.toInt() ?? return Err(UsageError("not a number: $next"))
+                i += 1
+            }
+            "--no-auto-create" -> {
+                autoCreate = false
+            }
+            "--no-sync" -> {
+                sync = false
+            }
+            else -> return Err(UsageError("unknown option: $a"))
+        }
+        i += 1
+    }
+    let dir = data ?? return Err(UsageError("usage: dovy-stream --data DIR [--listen HOST:PORT]"))
+    _ = fs.createDir(dir, parents = true)
+    let db = Database.open(dir)?
+    let options = StreamOptions(host = host, port = port, advertisedHost = advertise, autoCreateTopics = autoCreate, defaultPartitions = partitions, syncWrites = sync)
+    let server = StreamServer.start(db, options)?
+    print("dovy-stream listening on ${server.bootstrap}, data in $dir")
+    while true {
+        sleep(1h)
+    }
+    return Ok(())
+}
