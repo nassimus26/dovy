@@ -1626,9 +1626,9 @@ extend BodyCk {
     // The value of the constant `name` (its function `f`), computed now, as
     // a pattern matching a `t` (8.2): a number, character, `Bool` or string
     // of that type. Null after reporting why it cannot be one.
-    internal fun constPattern(f: Int, name: String, t: Type, at: Int): Lit? {
+    internal fun constPattern(f: Int, name: String, t: Type, at: Int, end: Int = -1): Lit? {
         if f == func {
-            error(at, "the constant `$name` cannot be a pattern in its own value")
+            error(at, "the constant `$name` cannot be a pattern in its own value", end)
             return null
         }
         // The constant and what it calls must be checked before it runs.
@@ -1672,7 +1672,7 @@ extend BodyCk {
         it.isConst = isConst
         let why = it.evalIn(f, cb.root)
         if why != null {
-            error(at, "the constant `$name` cannot be computed at compile time: ${why.message}")
+            error(at, "the constant `$name` cannot be computed at compile time: ${why.message}", end)
             return null
         }
         let v = it.returned

@@ -571,7 +571,7 @@ extend BodyCk {
         }
         let found = ck.cx.lookup(file, name)
         if found != null and found.kind == ITEM_CONST {
-            let lit = self.constPattern(found.id, name, t, nameAt)
+            let lit = self.constPattern(found.id, name, t, nameAt, nameAt + name.byteCount)
             if lit != null {
                 let p = allocPat(P_LIT, t, start, end)
                 p.lit = lit
@@ -928,7 +928,7 @@ extend BodyCk {
                 let name = tree.textOf(segs[0])
                 let found = ck.cx.lookup(file, name)
                 if found != null and found.kind == ITEM_CONST {
-                    return self.constPattern(found.id, name, t, tree.starts[segs[0]])
+                    return self.constPattern(found.id, name, t, tree.starts[segs[0]], tree.ends[segs[0]])
                 }
             }
         }

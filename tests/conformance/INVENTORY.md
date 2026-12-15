@@ -18,7 +18,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.3 Strings | run/min_max_edit_distance.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_slice_boundary.dovy, run/unicode_text.dovy |
 | 2.4 Value types *(Locked)* | none |
 | 2.5 Classes *(Locked)* | none |
-| 2.6 Enums | run/enum_backing.dovy, errors/enum_backing.dovy |
+| 2.6 Enums | run/enum_backing.dovy, errors/enum_backing.dovy, errors/report_ranges.dovy |
 | 2.7 Tuples | run/method_type_arguments.dovy, run/tuples.dovy, errors/call_mistakes.dovy, errors/report_ranges.dovy, errors/tuples.dovy |
 | 2.8 Arrays | run/arrays.dovy, errors/arrays.dovy |
 | 2.9 Nullable types *(Locked)* | none |
@@ -29,9 +29,9 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.14 Traits | run/arrays.dovy, run/operator_traits.dovy, run/primitive_operators.dovy, run/show.dovy, run/some_types.dovy, errors/primitive_operators.dovy, errors/some_types.dovy |
 | 2.15 The `dyn` type *(Locked as a feature)* | run/dyn.dovy, run/dyn_convert.dovy, run/dyn_methods.dovy, run/dyn_missing.dovy, run/dyn_operators.dovy, errors/dyn.dovy |
 | 2.16 Type tests and casts | run/cast_failure.dovy, run/type_tests.dovy, errors/type_tests.dovy |
-| 2.17 Type inference | none |
+| 2.17 Type inference | errors/report_ranges.dovy |
 | 3.1 Local bindings | run/deferred_let.dovy, run/function_values.dovy, run/lazy_let.dovy, run/lazy_let_released_in_order.dovy, run/tuples.dovy, errors/deferred_let.dovy, errors/lazy_let.dovy, errors/tuples.dovy |
-| 3.2 Constants and top-level bindings | none |
+| 3.2 Constants and top-level bindings | errors/report_ranges.dovy |
 | 3.3 Functions | none |
 | 3.4 Parameters and arguments | run/params.dovy, run/value_semantics.dovy, errors/inout.dovy, errors/params.dovy |
 | 3.5 Overloading | none |
@@ -324,4 +324,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 5.4 Deep learning: Dovy-AI: 35% | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 User interfaces: Dovy-UI: 0% | run/delegation.dovy, errors/delegation.dovy |
 
-133 of 317 sections named; 95 programs name no section.
+135 of 317 sections named; 95 programs name no section.

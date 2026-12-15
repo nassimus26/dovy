@@ -1,112 +1,141 @@
 error: `bump` changes `self`, so this method changes it too
-  --> report_ranges.dovy:19:23
+  --> report_ranges.dovy:21:23
    |
-19 |         let later = { bump() }
+21 |         let later = { bump() }
    |                       ^^^^
    |
 help: declare this method `mut fun`
 error: `bump` changes `self`, so this method changes it too
-  --> report_ranges.dovy:24:9
+  --> report_ranges.dovy:26:9
    |
-24 |         bump()
+26 |         bump()
    |         ^^^^
    |
 help: declare this method `mut fun`
 error: `twice` is a property
-  --> report_ranges.dovy:28:9
+  --> report_ranges.dovy:30:9
    |
-28 |         twice()
+30 |         twice()
    |         ^^^^^
    |
 help: read it without `()`: `twice`
 error: `n` is a field, not a function
-  --> report_ranges.dovy:29:9
+  --> report_ranges.dovy:31:9
    |
-29 |         n()
+31 |         n()
    |         ^
 error: `LIMIT` is a constant, not a function
-  --> report_ranges.dovy:30:16
+  --> report_ranges.dovy:32:16
    |
-30 |         return LIMIT() + 1
+32 |         return LIMIT() + 1
    |                ^^^^^
 error: `n` is a field, and a static function has no instance
-  --> report_ranges.dovy:33:31
+  --> report_ranges.dovy:35:31
    |
-33 |     static fun fresh(): Int = n + 1
+35 |     static fun fresh(): Int = n + 1
    |                               ^
 error: this range is empty, so the arm never matches
-  --> report_ranges.dovy:40:9
+  --> report_ranges.dovy:42:9
    |
-40 |         5..1   -> 2
+42 |         5..1   -> 2
    |         ^^^^
 error: a list pattern matches a `List`, and this value is an `Int`
-  --> report_ranges.dovy:41:9
+  --> report_ranges.dovy:43:9
    |
-41 |         [a, b] -> 3
+43 |         [a, b] -> 3
    |         ^^^^^^
 error: unknown type `Missing`
-  --> report_ranges.dovy:44:8
+  --> report_ranges.dovy:46:8
    |
-44 |     is Missing  -> 1
+46 |     is Missing  -> 1
    |        ^^^^^^^
-error: `twice` is a property
-  --> report_ranges.dovy:52:15
+error: the result type of `deeper` depends on itself
+  --> report_ranges.dovy:52:44
    |
-52 |     let a = c.twice() + 1
+52 | fun deeper(n: Int) = if n == 0 then 0 else deeper(n - 1) + 1
+   |                                            ^^^^^^^^^^^^^
+   |
+help: write it: `fun deeper(...): Type = ...`
+error: `twice` is a property
+  --> report_ranges.dovy:61:15
+   |
+61 |     let a = c.twice() + 1
    |               ^^^^^
    |
 help: read it without `()`: `x.twice`
 error: `n` is a field, not a function
-  --> report_ranges.dovy:53:15
+  --> report_ranges.dovy:62:15
    |
-53 |     let b = c.n() + 1
+62 |     let b = c.n() + 1
    |               ^
 error: this duration does not fit in 64-bit nanoseconds (about 292 years)
-  --> report_ranges.dovy:54:13
+  --> report_ranges.dovy:63:13
    |
-54 |     let d = 99999999999999h + 1h
+63 |     let d = 99999999999999h + 1h
    |             ^^^^^^^^^^^^^^^
 error: `danger` is `unsafe`, so it can be called only inside `unsafe { ... }`
-  --> report_ranges.dovy:55:13
+  --> report_ranges.dovy:64:13
    |
-55 |     let e = danger() + 1
+64 |     let e = danger() + 1
    |             ^^^^^^^^
    |
 help: the compiler cannot check what C does with memory; wrap the call in `unsafe`, once, in a safe function
 error: `toC` takes no arguments
-  --> report_ranges.dovy:56:13
+  --> report_ranges.dovy:65:13
    |
-56 |     let t = "a".toC(1) == null
+65 |     let t = "a".toC(1) == null
    |             ^^^^^^^^^^
 error: `toC()` gives memory that C reads, so it is used only inside `unsafe { ... }`
-  --> report_ranges.dovy:56:13
+  --> report_ranges.dovy:65:13
    |
-56 |     let t = "a".toC(1) == null
+65 |     let t = "a".toC(1) == null
    |             ^^^^^^^^^^
    |
 help: the compiler cannot check what C does with memory; wrap the call in `unsafe`, once, in a safe function
 error: a `CStr` is never null
-  --> report_ranges.dovy:56:13
+  --> report_ranges.dovy:65:13
    |
-56 |     let t = "a".toC(1) == null
+65 |     let t = "a".toC(1) == null
    |             ^^^^^^^^^^^^^^^^^^
    |
 help: declare the type `CStr?` if it can be missing
 error: this takes apart 2 values, and the right side is `Int`
-  --> report_ranges.dovy:59:5
+  --> report_ranges.dovy:68:5
    |
-59 |     (p, q) = 5
+68 |     (p, q) = 5
    |     ^^^^^^
 error: expected `(Int, Int)`, found `Int`
-  --> report_ranges.dovy:59:14
+  --> report_ranges.dovy:68:14
    |
-59 |     (p, q) = 5
+68 |     (p, q) = 5
    |              ^
 error: `for` goes over a range, a list, or something with an `iterator()`, and this is a `Counter`
-  --> report_ranges.dovy:60:14
+  --> report_ranges.dovy:69:14
    |
-60 |     for i in c {
+69 |     for i in c {
    |              ^
    |
 help: give the type `fun iterator()` returning something with `mut fun next(): T?`
-error: could not compile `report_ranges`: 19 errors
+error: this function takes 1 argument, and 2 are given
+  --> report_ranges.dovy:72:13
+   |
+72 |     let f = twice(1, 2) + 1
+   |             ^^^^^^^^^^^
+error: `print` takes 1 argument
+  --> report_ranges.dovy:73:13
+   |
+73 |     let g = print(1, 2) == 1
+   |             ^^^^^^^^^^^
+error: missing argument `duration` for `sleep`
+  --> report_ranges.dovy:74:13
+   |
+74 |     let h = sleep() == 1
+   |             ^^^^^^^
+error: cannot tell which type `T` is in this `Slot`
+  --> report_ranges.dovy:75:13
+   |
+75 |     let k = Slot.Empty == Slot.Empty
+   |             ^^^^^^^^^^
+   |
+help: write the type, as in `let x: Slot<Type> = Empty`
+error: could not compile `report_ranges`: 24 errors
