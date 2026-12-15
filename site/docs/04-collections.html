@@ -85,7 +85,7 @@
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
-<li><a href="15-interoperability.html">Interoperability: Python and C</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python, Rust and C</a></li>
 <li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html">Distributed systems</a></li>
 <li><a href="17-security.html">Security and cryptography</a></li>
@@ -118,7 +118,7 @@ print(saved)              // [write, test]</code></pre></div>
 <div class="table"><table>
 <tr><th>Place</th><th>What is there</th><th>How to use it</th></tr>
 <tr><td>The prelude</td><td><code>List</code>, <code>Map</code>, <code>Set</code>, <code>Array</code>, and the collection traits of section 3</td><td>Nothing to import</td></tr>
-<tr><td>The <code>collections</code> package (<code>std/collections/</code>)</td><td>Every other plain collection: <code>Deque</code>, <code>LinkedList</code>, <code>PriorityQueue</code>, <code>SortedMap</code>, <code>SortedSet</code>, <code>BitSet</code>, <code>EnumMap</code>, <code>EnumSet</code>, <code>IdentityMap</code>, <code>IdentitySet</code>, <code>WeakMap</code>, <code>BiMap</code>, <code>MultiMap</code>, <code>MultiSet</code>, <code>Table</code>, <code>RangeMap</code>, <code>RangeSet</code>, <code>RecencyMap</code>, <code>Cache</code>, <code>Trie</code>, <code>SmallList</code>, the persistent collections and the sketches</td><td><code>import collections.{Deque, SortedMap}</code></td></tr>
+<tr><td>The <code>collections</code> package (<code>std/collections/</code>)</td><td>Every other plain collection: <code>Deque</code>, <code>LinkedList</code>, <code>Pool</code>, <code>PriorityQueue</code>, <code>SortedMap</code>, <code>SortedSet</code>, <code>BitSet</code>, <code>EnumMap</code>, <code>EnumSet</code>, <code>IdentityMap</code>, <code>IdentitySet</code>, <code>WeakMap</code>, <code>BiMap</code>, <code>MultiMap</code>, <code>MultiSet</code>, <code>Table</code>, <code>RangeMap</code>, <code>RangeSet</code>, <code>RecencyMap</code>, <code>Cache</code>, <code>Trie</code>, <code>SmallList</code>, the persistent collections and the sketches</td><td><code>import collections.{Deque, SortedMap}</code></td></tr>
 <tr><td>The <code>sync</code> package (<code>std/sync/</code>)</td><td>The thread-safe collections: <code>ConcurrentMap</code>, <code>ConcurrentSet</code>, <code>ConcurrentSortedMap</code>, <code>ConcurrentSortedSet</code>, <code>CopyOnWriteList</code>, <code>CopyOnWriteSet</code>, <code>ConcurrentQueue</code>, <code>SpscQueue</code>, <code>ConcurrentDeque</code>, <code>WorkStealingDeque</code>, <code>ConcurrentPriorityQueue</code>, and the atomics</td><td><code>import sync.{ConcurrentMap}</code></td></tr>
 </table></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import collections.{Deque, SortedMap}
@@ -230,6 +230,7 @@ normalize(&amp;scores)        // the `&amp;` shows the call changes `scores`</co
 <tr><td>A list that is usually small</td><td><code>SmallList&lt;T, N&gt;</code></td><td>Inline up to <code>N</code>, then a heap list</td></tr>
 <tr><td>A queue, a stack, or both ends</td><td><code>Deque&lt;T&gt;</code></td><td>O(1) at both ends</td></tr>
 <tr><td>Removing or moving elements in the middle, by handle (LRU order, schedulers)</td><td><code>LinkedList&lt;T&gt;</code></td><td>O(1) through the <code>Link</code> each addition returns</td></tr>
+<tr><td>Objects that name each other (graph nodes, game entities, cache entries) without references</td><td><code>Pool&lt;T&gt;</code></td><td>O(1) through the <code>Handle&lt;T&gt;</code> each <code>insert</code> returns; a handle to a removed element fails instead of reaching the one that reused its slot, and handles make no cycles</td></tr>
 <tr><td>The smallest (or largest) element next</td><td><code>PriorityQueue&lt;T&gt;</code></td><td>Binary heap: O(log n) push and pop</td></tr>
 <tr><td>Membership tests</td><td><code>Set&lt;T&gt;</code></td><td>O(1) average, keeps insertion order</td></tr>
 <tr><td>Small integers or enum values as a set</td><td><code>BitSet</code>, <code>EnumSet&lt;E&gt;</code></td><td>One bit per element, set operations with SIMD</td></tr>
@@ -261,6 +262,18 @@ normalize(&amp;scores)        // the `&amp;` shows the call changes `scores`</co
 <li><strong>The first change after a copy</strong> copies the storage once, O(n), while the copy is alive. Later changes cost the usual amount again. When nothing else holds the storage, no copy happens, and the compiler removes the check where it can prove that.</li>
 <li><strong>Views are snapshots.</strong> <code>keys</code>, <code>values</code>, <code>entries</code>, <code>range</code>, <code>headMap</code> and the like share storage and cost O(1) to make; they never write through to the collection.</li>
 </ul>
+<p>A <code>Pool&lt;T&gt;</code> hands out a <code>Handle&lt;T&gt;</code> for each element, a slot and that slot's generation:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import collections.{Pool, Handle}
+
+var nodes = Pool&lt;String&gt;()
+let a = nodes.insert("a")
+let b = nodes.insert("b")
+_ = nodes.remove(a)
+let c = nodes.insert("c")     // reuses a's slot, under the next generation
+print(nodes.contains(a))      // false: a is stale
+print(nodes.find(a))          // null
+print(nodes[c])               // c; nodes[a] would fail</code></pre></div>
+<p>A handle is two integers. It keeps nothing alive, so nodes that point at each other through handles form no cycle, and comparing or hashing it is cheap.</p>
 <p>A <code>for</code> loop over a concrete collection uses no iterator object. Iterating through a trait (<code>Iterable&lt;T&gt;</code> or <code>any Iterable&lt;T&gt;</code>) makes one cursor per loop.</p>
 <h2 id="6-thread-safety">6. Thread safety</h2>
 <p>Plain collections are values. Several fibers may each hold one, and each sees its own snapshot: sending a list to another fiber is O(1) and safe, and a change on one side is never seen on the other. Only one fiber changes a given variable at a time, so plain collections need no locks.</p>

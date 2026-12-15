@@ -126,6 +126,11 @@ impl FnLower<'_, '_> {
         if let Some(l) = self.locals[p.0 as usize] {
             let f = Place::local(l, self.func.locals[l.0 as usize]);
             let ptr = self.l.program.ptr_bytes;
+            // A catch region: a failure of a task started inside fails
+            // the fiber only until the region ends (chapter 11.3).
+            let outer = self.new_local(MTy::I64);
+            let outer = Place::local(outer, MTy::I64);
+            self.push(Stmt::Call { dest: Some(outer), callee: Callee::Runtime(RuntimeFn::CatchEnter), args: vec![] });
             let exn = self.exn_local();
             let caught = self.new_block();
             let call = Stmt::Call {
@@ -137,8 +142,15 @@ impl FnLower<'_, '_> {
             self.func.blocks[self.cur.0 as usize].stmts.push(Statement { kind: call, loc, unwind: Some(caught) });
             let null = self.int(0, MTy::Ptr);
             self.assign(ret, Rvalue::Use(null));
+            let leave = Stmt::Call {
+                dest: None,
+                callee: Callee::Runtime(RuntimeFn::CatchLeave),
+                args: vec![Operand::Copy(outer)],
+            };
+            self.push(leave.clone());
             self.term_to(Terminator::Return, caught);
             self.assign(ret, Rvalue::Use(Operand::Copy(Place::local(exn, MTy::Ptr))));
+            self.push(leave);
         }
         self.term(Terminator::Return);
     }

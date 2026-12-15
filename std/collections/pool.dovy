@@ -1,0 +1,198 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+/// The place of an element in a `Pool<T>`: its slot and the generation the
+/// slot had when the element was put there. Removing the element moves the
+/// slot to its next generation, so a handle kept after that fails when
+/// used, even once the slot holds another element: it never reads what
+/// came after. A handle is two integers, copied freely, compared with
+/// `==` and usable as a map key; it holds no reference, so handles between
+/// elements make no cycle to collect. A handle belongs to the pool that
+/// gave it, and its copies.
+pub value Handle<T>(slot: Int, generation: Int) {
+    /// `Handle(3#1)`: the slot and the generation, for debugging.
+    pub fun show(): String = "Handle($slot#$generation)"
+}
+
+/// `Pool<T>` (chapter 28.3): elements in slots, reached through
+/// generational `Handle`s instead of references. `insert` gives the
+/// handle, and `get`, `set` and `remove` take it, each in O(1); a removed
+/// element's slot is reused by a later `insert`, under a new generation.
+/// This is what graphs, entity systems and caches use where elements name
+/// each other: no reference counts are kept, no cycle can form, and a
+/// dangling handle is caught where it is used instead of reading a reused
+/// slot (Vale's generational references, Rust's slotmap, in a library).
+///
+/// The pool is one value like the other collections: copied in O(1),
+/// copied for real at its first change while shared. Its slots live in
+/// lists of the value, so iteration goes through memory in order, skipping
+/// the empty slots.
+pub value Pool<T>(
+    items: List<T?> = [],
+    gens: List<Int> = [],
+    // The next free slot after each free one, -1 at the end.
+    nexts: List<Int> = [],
+    free: Int = -1,
+    size: Int = 0,
+) : Buildable<T> {
+    /// Adds `element` as `insert` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub mut fun include(element: T) {
+        _ = insert(element)
+    }
+
+    /// A pool of the elements of `list`, whose handles are slots 0, 1, ..
+    /// of generation 0; also what a list literal builds where a `Pool` is
+    /// expected.
+    pub static fun of(list: List<T>): Pool<T> {
+        var out = Pool<T>()
+        for e in list {
+            _ = out.insert(e)
+        }
+        return out
+    }
+
+    /// The number of elements, in O(1).
+    pub get count: Int = size
+
+    /// Whether there are no elements.
+    pub get isEmpty: Bool = size == 0
+
+    /// The number of slots, used or free: what the pool holds before it
+    /// grows.
+    pub get capacity: Int = items.count
+
+    /// Puts `element` in a free slot, or a new one, and returns its handle.
+    pub mut fun insert(element: T): Handle<T> {
+        if free >= 0 {
+            let s = free
+            free = nexts[s]
+            nexts[s] = -1
+            items[s] = element
+            size += 1
+            return Handle(s, gens[s])
+        }
+        items.add(element)
+        gens.add(0)
+        nexts.add(-1)
+        size += 1
+        return Handle(items.count - 1, 0)
+    }
+
+    /// The element of `at`. Fails when it was removed.
+    pub fun get(at: Handle<T>): T {
+        let s = check(at)
+        return items[s] ?? fail("a pool slot is missing its element")
+    }
+
+    /// The element of `at`, or `null` when it was removed.
+    pub fun find(at: Handle<T>): T? = if contains(at) { items[at.slot] } else { null }
+
+    /// Replaces the element of `at`; the handle stays valid. Fails when it
+    /// was removed.
+    pub mut fun set(at: Handle<T>, element: T) {
+        let s = check(at)
+        items[s] = element
+    }
+
+    /// Whether `at` still names an element of this pool.
+    pub fun contains(at: Handle<T>): Bool {
+        let s = at.slot
+        if s < 0 or s >= gens.count {
+            return false
+        }
+        return gens[s] == at.generation and items[s] != null
+    }
+
+    /// Removes the element of `at` and returns it; `at` and its copies
+    /// fail from then on. Fails when it was already removed.
+    pub mut fun remove(at: Handle<T>): T {
+        let s = check(at)
+        return release(s)
+    }
+
+    /// Removes the element of `at` when it is still there: whether it was.
+    pub mut fun discard(at: Handle<T>): Bool {
+        if not contains(at) {
+            return false
+        }
+        _ = release(at.slot)
+        return true
+    }
+
+    /// Removes every element; every handle given so far fails from then on.
+    pub mut fun clear() {
+        var s = items.count - 1
+        while s >= 0 {
+            if items[s] != null {
+                _ = release(s)
+            }
+            s -= 1
+        }
+    }
+
+    /// The handles of the elements, in slot order.
+    pub get handles: List<Handle<T>> {
+        var out: List<Handle<T>> = []
+        var s = 0
+        while s < items.count {
+            if items[s] != null {
+                out.add(Handle(s, gens[s]))
+            }
+            s += 1
+        }
+        return out
+    }
+
+    /// The elements, in slot order.
+    pub fun toList(): List<T> {
+        var out: List<T> = []
+        for e in items {
+            if e != null {
+                out.add(e)
+            }
+        }
+        return out
+    }
+
+    /// The elements, in slot order.
+    pub fun iterator(): PoolCursor<T> = PoolCursor(items, 0)
+
+    /// `[a, b, c]`: the elements, in slot order.
+    pub fun show(): String = toList().show()
+
+    // The slot of a live handle, or a failure that says what went wrong.
+    fun check(at: Handle<T>): Int {
+        let s = at.slot
+        require(s >= 0 and s < gens.count, "the handle names no slot of this pool")
+        require(gens[s] == at.generation and items[s] != null, "the handle is stale: its element was removed")
+        return s
+    }
+
+    // Empties slot `s`, moves it to its next generation and returns what
+    // it held.
+    mut fun release(s: Int): T {
+        let e = items[s] ?? fail("a pool slot is missing its element")
+        items[s] = null
+        gens[s] = gens[s] + 1
+        nexts[s] = free
+        free = s
+        size -= 1
+        return e
+    }
+}
+
+/// The elements of a pool, in slot order.
+pub value PoolCursor<T>(items: List<T?>, at: Int) : Iterator<T> {
+    /// The next element, or `null` at the end.
+    pub mut fun next(): T? {
+        while at < items.count {
+            let e = items[at]
+            at += 1
+            if e != null {
+                return e
+            }
+        }
+        return null
+    }
+}

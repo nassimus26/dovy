@@ -88,6 +88,10 @@ enum Command {
         /// function bodies the change affects.
         #[arg(long)]
         watch: bool,
+        /// Print what the functions of this name may do and through which
+        /// call: park, take other objects' locks (chapter 18.2).
+        #[arg(long, value_name = "NAME")]
+        effects: Option<String>,
     },
     /// Format Dovy files in the one style (chapter 18.3).
     Fmt(fmt::FmtArgs),
@@ -262,6 +266,10 @@ enum Command {
         /// test --coverage` does in the files it measures.
         #[arg(long, value_delimiter = ',')]
         cover: Vec<u32>,
+        /// The program as `dovy test` lowers it, without the runner it
+        /// generates: its test code with it, each `test` block a function.
+        #[arg(long)]
+        tests: bool,
     },
     /// Print the MIR verifier's report on a program, or with `--mutant` on
     /// one function of it broken by the seed, the broken program written
@@ -449,9 +457,16 @@ fn command(cli: Cli) -> ExitCode {
             let _ = std::fs::remove_dir_all(run_dir());
             code
         }
-        Command::Check { path, watch: true } => watch(path.as_deref()),
-        Command::Check { path, watch: false } => {
-            frontend(path.as_deref(), &std::env::temp_dir()).map(|_| ExitCode::SUCCESS)
+        Command::Check { path, watch: true, .. } => watch(path.as_deref()),
+        Command::Check { path, watch: false, effects } => {
+            if let Some(name) = &effects {
+                dovy_hir::effects::request_report(name);
+            }
+            let checked = frontend(path.as_deref(), &std::env::temp_dir());
+            if let Some(text) = dovy_hir::effects::take_report() {
+                print!("{text}");
+            }
+            checked.map(|_| ExitCode::SUCCESS)
         }
         Command::Fmt(args) => fmt::run(&args),
         Command::Test(args) => test::run(&args, cli.offline),
@@ -580,13 +595,20 @@ fn command(cli: Cli) -> ExitCode {
             print!("{program}");
             ExitCode::SUCCESS
         }),
-        Command::MirText { path, cover } => frontend(path.as_deref(), &std::env::temp_dir()).map(|(_, mut program)| {
-            if !cover.is_empty() {
-                dovy_mir::opt::cover(&mut program, &|file| cover.contains(&file));
-            }
-            print!("{}", mirtext::write(&program));
-            ExitCode::SUCCESS
-        }),
+        Command::MirText { path, cover, tests } => {
+            let lowered = if tests {
+                test_view(path.as_deref(), &std::env::temp_dir())
+            } else {
+                frontend(path.as_deref(), &std::env::temp_dir()).map(|(_, program)| program)
+            };
+            lowered.map(|mut program| {
+                if !cover.is_empty() {
+                    dovy_mir::opt::cover(&mut program, &|file| cover.contains(&file));
+                }
+                print!("{}", mirtext::write(&program));
+                ExitCode::SUCCESS
+            })
+        }
         Command::MirVerify { path, mutant, out } => {
             frontend(path.as_deref(), &std::env::temp_dir()).and_then(|(_, mut program)| {
                 let report = mirmutant::run(&mut program, mutant);
@@ -926,6 +948,15 @@ fn write_unit(path: &Path, out: &Path, build: bool) -> Result<(), String> {
 /// Parse and lower: everything before code generation.
 /// How the prelude's file is named in messages and debug information.
 const PRELUDE_NAME: &str = "<prelude>";
+
+/// The MIR of a project as `dovy test` lowers it, without the runner.
+fn test_view(path: Option<&Path>, single_out: &Path) -> Result<dovy_mir::Program, Failure> {
+    let deps = project::DepOptions { dev: true, ..deps_options() };
+    let unit = project::load(path, targets::current(), single_out, &deps)?;
+    let test_files: Vec<bool> = unit.files.iter().map(|f| test::is_test_file(&unit, f)).collect();
+    let view = dovy_hir::testing::TestView { test_files, runner: None };
+    check_and_lower(&unit, Some(&view))
+}
 
 fn frontend(path: Option<&Path>, single_out: &Path) -> Result<(project::Unit, dovy_mir::Program), Failure> {
     let unit = timings::time("load", || project::load(path, targets::current(), single_out, &deps_options()))?;

@@ -85,7 +85,7 @@
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
-<li><a href="15-interoperability.html">Interoperability: Python and C</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python, Rust and C</a></li>
 <li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html">Distributed systems</a></li>
 <li><a href="17-security.html">Security and cryptography</a></li>
@@ -152,7 +152,7 @@ fun main() {
 1
 1</div></div>
 <ul>
-<li>Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too.</li>
+<li>Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too. When another behaviour is wanted, say so: <code>h.wrappingMul(p)</code> wraps around (hashes, checksums), <code>a.checkedAdd(b)</code> gives null when the sum does not fit, <code>level.saturatingSub(1)</code> stops at the end of the type; each also for <code>Add</code>, <code>Sub</code> and <code>Mul</code>, on every integer type.</li>
 <li><code>String</code> is UTF-8; <code>"$x"</code> and <code>"${expr}"</code> interpolate, and a format specification after a colon pads, aligns, rounds and groups: <code>"${price:.2}"</code>, <code>"${total:&gt;12,.2}"</code>, <code>"${name:&lt;10}"</code>, <code>"${n:08b}"</code>.</li>
 </ul>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
@@ -164,6 +164,20 @@ fun main() {
 tea       3.50
 cake     12.25
 1,234,567 ff 007</div></div>
+<p><code>type</code> gives a type another name, which is the same type under it. It may take type parameters, and calling it makes the type it names:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">type Headers = Map&lt;String, List&lt;String&gt;&gt;
+type Pair&lt;T&gt; = (T, T)
+
+fun swap&lt;T&gt;(p: Pair&lt;T&gt;): Pair&lt;T&gt; = (p.1, p.0)
+
+fun main() {
+    var headers = Headers()
+    headers["accept"] = ["json"]
+    print(headers)
+    print(swap((1, 2)))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[accept: [json]]
+(2, 1)</div></div>
 <h2 id="functions">Functions</h2>
 <p>Functions take named and default arguments, and a function of one expression is written with <code>=</code>.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun area(width: f64, height: f64 = 1.0): f64 = width * height
@@ -210,6 +224,16 @@ pass
 0,0
 1,0
 1,1</div></div>
+<p>A range is also a value, <code>Range&lt;Int&gt;</code> or <code>Range&lt;Char&gt;</code>, to keep, pass and step through:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
+    let hours = 9..&lt;17
+    print("$hours ${12 in hours} ${hours.size()}")
+    print((0..&lt;100).step(25).toList())
+    print(('a'..'e').toList())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+9..&lt;17 true 8
+[0, 25, 50, 75]
+[a, b, c, d, e]</div></div>
 <h2 id="classes-values-and-enums">Classes, values and enums</h2>
 <p>A <code>value</code> is copied like a number and compared by its fields. A <code>class</code> is shared by reference. An <code>enum</code> lists cases, which can carry data, and <code>match</code> must cover every case.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Point(pub x: Int, pub y: Int)
@@ -257,6 +281,26 @@ at x = 1
 class Square(pub length: Int) : Shape(4) {
     pub let perimeter = sides * length
 }</code></pre></div>
+<p>A <code>get</code> property is computed on each read; <code>set name(v) { }</code> makes it assignable. A <code>set</code> named like a <code>var</code> field guards it: it runs on every write, the constructor's included, and <code>field</code> is the storage. A <code>lazy let</code> field is computed the first time it is read:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Person(pub name: String, pub var age: Int) {
+    pub get decade: Int = age / 10
+    set decade(d) {
+        age = d * 10
+    }
+    set age(v) {
+        require(v in 0..150, "age out of range: $v")
+        field = v
+    }
+    pub lazy let greeting: String = "Hello, $name"
+}
+
+fun main() {
+    let p = Person("Ada", 36)
+    p.decade = 4
+    p.age += 1
+    print("${p.age} ${p.greeting}")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+41 Hello, Ada</div></div>
 <h2 id="nullable-types-and-errors">Nullable types and errors</h2>
 <p><code>T?</code> may be <code>null</code>. <code>?.</code> reads through it and <code>??</code> gives a fallback. Errors are values of <code>Result&lt;T, E&gt;</code>, and <code>?</code> returns the error to the caller.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value BadPort(text: String) : Error {
@@ -282,11 +326,17 @@ fun main() {
     print(config())
     print(parsePort("http"))
     print(parsePort("99999").ok() ?? 80)
+    var cache = ["a": 1]
+    cache["b"] ??= 2
+    cache["a"] ??= 10
+    print(cache)
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 no nickname
 Ok(8081)
 Err(BadPort(text=http))
-80</div></div>
+80
+[a: 1, b: 2]</div></div>
+<p><code>x ??= v</code> sets <code>x</code> only when it is null, and on a map adds a key only when it is absent.</p>
 <p>A bug, such as an index out of range, is not an error to handle: it is a *failure*, which stops the program with a stack trace. <code>catchFailure</code> catches one at a boundary, such as a request handler. When an index may be out of range on purpose, <code>?[</code> reads the element as a <code>T?</code> instead:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
     let args = ["build"]
@@ -322,6 +372,52 @@ fun main() {
 a shape of area 4
 a shape of area 3
 9</div></div>
+<p>A trait may also require a <code>static fun</code>, called on the type rather than on a value: on the type itself, <code>Total.empty()</code>, or on a type parameter, <code>T.empty()</code>.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Monoid {
+    static fun empty(): Self
+    fun combine(other: Self): Self
+}
+
+value Total(n: Int) : Monoid {
+    static fun empty() = Total(0)
+    fun combine(other: Total) = Total(n + other.n)
+}
+
+fun sum&lt;T: Monoid&gt;(items: List&lt;T&gt;): T {
+    var acc = T.empty()
+    for x in items {
+        acc = acc.combine(x)
+    }
+    return acc
+}
+
+fun main() {
+    print(sum([Total(2), Total(5)]).n)
+    print(sum&lt;Total&gt;([]).n)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+7
+0</div></div>
+<p>A type can also implement a trait by handing it to a part it holds: <code>Drivable by engine</code> forwards every member of <code>Drivable</code> that the type does not write itself, and <code>override</code> replaces one.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Drivable {
+    fun speed(): Int
+    fun status() = "moving at ${speed()}"
+}
+
+class Engine(var rpm: Int) : Drivable {
+    fun speed() = rpm / 40
+}
+
+class Car(engine: Engine, name: String) : Drivable by engine {
+    override fun status() = "$name: ${engine.status()}"
+}
+
+fun main() {
+    let car = Car(Engine(800), "red car")
+    print(car.speed())
+    print(car.status())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+20
+red car: moving at 20</div></div>
 <h2 id="closures-and-collections">Closures and collections</h2>
 <p>Lambdas are written in braces, and a lambda that is the last argument goes after the call. <code>it</code> names a single parameter, a parameter can take a tuple apart (<code>{ (name, n) -&gt; ... }</code>), a function's name alone is a function value (<code>prices.map(double)</code>, <code>names.forEach(print)</code>, <code>counts.map(f64)</code>), and a <code>fun</code> declared inside a body is a local function that sees the bindings around it.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {

@@ -1072,8 +1072,19 @@ pub enum RuntimeFn {
     WeakRetain,
     WeakRelease,
     WeakLoad,
-    /// `(entry, arg) -> fiber`: start a fiber running `entry(arg)`.
+    /// `(entry, arg, owned) -> fiber`: start a fiber running `entry(arg)`;
+    /// `owned` makes it a task of the current call, whose first failure
+    /// cancels the call's other tasks (chapter 11.3).
     FiberStart,
+    /// `(task, fiber offset)`: park until a task (or null) has finished;
+    /// fails if the current fiber is cancelled or one of its tasks failed.
+    TaskWait,
+    /// `(failure)`: a task's function failed (on the task's fiber).
+    TaskFailed,
+    /// `() -> region` / `(region)`: `runCaught` starts and ends a catch
+    /// region, which bounds what a task's failure cancels.
+    CatchEnter,
+    CatchLeave,
     /// `(fiber)`: park until the fiber has finished.
     FiberWait,
     /// `(fiber)`: wait for the fiber, then free it.
@@ -1314,6 +1325,10 @@ impl RuntimeFn {
             RuntimeFn::WeakRelease => "dovy_rt_weak_release",
             RuntimeFn::WeakLoad => "dovy_rt_weak_load",
             RuntimeFn::FiberStart => "dovy_rt_fiber_start",
+            RuntimeFn::TaskWait => "dovy_rt_task_wait",
+            RuntimeFn::TaskFailed => "dovy_rt_task_failed",
+            RuntimeFn::CatchEnter => "dovy_rt_catch_enter",
+            RuntimeFn::CatchLeave => "dovy_rt_catch_leave",
             RuntimeFn::FiberWait => "dovy_rt_fiber_wait",
             RuntimeFn::FiberJoin => "dovy_rt_fiber_join",
             RuntimeFn::Sleep => "dovy_rt_sleep",
@@ -1443,7 +1458,11 @@ impl RuntimeFn {
             RuntimeFn::ReleaseInto => (&[Ptr, Ptr], None),
             RuntimeFn::ReleaseExact => (&[Ptr, Ptr, I64, Ptr, I64], None),
             RuntimeFn::WeakLoad => (&[Ptr], Some(Ptr)),
-            RuntimeFn::FiberStart => (&[Ptr, Ptr], Some(Ptr)),
+            RuntimeFn::FiberStart => (&[Ptr, Ptr, Ptr], Some(Ptr)),
+            RuntimeFn::TaskWait => (&[Ptr, Ptr], None),
+            RuntimeFn::TaskFailed => (&[Ptr], None),
+            RuntimeFn::CatchEnter => (&[], Some(I64)),
+            RuntimeFn::CatchLeave => (&[I64], None),
             RuntimeFn::FiberWait | RuntimeFn::FiberJoin => (&[Ptr], None),
             RuntimeFn::Sleep => (&[I64], None),
             RuntimeFn::MonitorEnter | RuntimeFn::MonitorExit => (&[Ptr], None),
@@ -1502,6 +1521,7 @@ impl RuntimeFn {
             RuntimeFn::Rethrow
                 | RuntimeFn::Sleep
                 | RuntimeFn::FiberWait
+                | RuntimeFn::TaskWait
                 | RuntimeFn::MonitorWait
                 | RuntimeFn::MonitorRewait
                 | RuntimeFn::CheckCancelled

@@ -1,0 +1,16 @@
+[a, b, c] 3 b c Handle(0#0) Handle(2#0)
+b
+false null 2 3
+Handle(1#1) true false false d
+[A, d, c] [Handle(0#0), Handle(1#1), Handle(2#0)]
+Adc
+[A, d, c] [d, c] true false
+false true [d] false
+0 3 [false, false, false]
+Handle(0#1) [40]
+[1, 2, 3]
+[x, y, z]
+[x, y]
+refused: the handle is stale: its element was removed
+refused: the handle is stale: its element was removed
+refused: the handle names no slot of this pool

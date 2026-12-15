@@ -1,11 +1,16 @@
 // Dovy website: the interactive benchmark charts (common.js highlights code).
 // No framework and no build step. The charts read data/bench.json, the
-// JSON that `bench/compare.py --json` writes, copied there by deploy.sh.
+// JSON that `bench/compare.py --json` writes, copied there by deploy.sh;
+// data/machines.json lists the newest run of each machine (deploy.sh too),
+// and a switch shows one machine at a time.
 "use strict";
 
 // ------------------------------------------------------------ benchmarks
 
-const LANGS = ["C", "Rust", "Go", "Java", "C#", "JavaScript", "PHP", "Python"];
+const LANGS = ["C", "Rust", "Go", "Zig", "Mk", "Java", "C#", "JavaScript", "PHP", "Python"];
+// A language written for fewer than this share of the programs shown is
+// left out of the means (its programs stay in the other views).
+const COVERAGE = 0.5;
 // The languages shown per program until the reader picks others.
 const CLOSE = new Set(["C", "Rust", "Go", "Java", "C#", "Python"]);
 // Languages with no build. Their start time is not a build time, so the
@@ -118,6 +123,15 @@ const HINTS = {
   "interpreter": "A whole small program: writes a script of 130 statements, cuts it into tokens, parses it into a tree and runs the tree. Text, maps, objects and calls resolved as the program runs.",
   "raytracer": "A whole small program: draws ten spheres with a light, shadows and mirrors, four rays a point. Small vectors by value, floats and calls through objects.",
   "logs": "A whole small program: writes a web server's log, then reads it as a report does. Splits lines, sums per route in a map, sorts latencies for the median and the 99th percentile.",
+  "json": "A whole program: writes 100,000 records as JSON by hand (strings with escapes, arrays, nested objects, nulls), parses the text back with a recursive-descent parser and walks the result.",
+  "graph": "A whole program: shortest paths by Dijkstra from four sources over a generated graph of 300,000 nodes, with each language's priority queue.",
+  "tasks": "A whole program: half a million lightweight tasks (goroutines, virtual threads, coroutines, fibers or async tasks) each send a result on a bounded channel to one receiver. C, Rust and Zig use one thread per core.",
+  "mapreduce": "A whole program: four OS threads each test their quarter of two million numbers for primality and count primes per bucket in a hash map of their own; the maps are merged and sorted. PHP has no threads and runs the four ranges in turn.",
+  "inventory": "A whole program: an order book over the standard collections. Three million orders look products up by name in a map, sell or reject, take products off the shelf and put them back, and fill per-customer lists and a set of pairs; then a sort and a median.",
+  "fft": "A fast Fourier transform of 262,144 complex numbers: butterflies over floating-point arrays.",
+  "montecarlo": "Estimates pi from ten million pseudo-random points: a tight loop of integer arithmetic and floats.",
+  "levenshtein": "The edit distance of every pair of 600 words, by the two-row algorithm: nested loops over bytes.",
+  "knucleotide": "Counts the k-mers of a DNA sequence for several k in hash maps and finds the most frequent.",
   "format": "Builds a line of text from two numbers, splits it and reads a number back, a million times: formatting, splitting and parsing text records.",
   "sort": "Sorts a million records by a key, then a million integers.",
   "dispatch": "Sums the areas of a million shapes of three kinds through an interface: calls decided at run time.",
@@ -168,7 +182,7 @@ function drawOverall() {
   const rows = [];
   for (const lang of charted()) {
     const rs = programs().map((b) => ratio(b, lang, metric)).filter((r) => r);
-    if (rs.length) rows.push({ lang, r: geomean(rs), n: rs.length });
+    if (rs.length && rs.length >= COVERAGE * programs().length) rows.push({ lang, r: geomean(rs), n: rs.length });
   }
   rows.sort((a, b) => a.r - b.r);
   const width = Math.max(chart.clientWidth, 320);
@@ -303,14 +317,48 @@ function remember() {
   q.set("metric", state.metric);
   q.set("group", state.group);
   q.set("langs", LANGS.filter((l) => state.shown.has(l)).join(","));
+  if (state.machine) q.set("machine", state.machine);
   history.replaceState(null, "", location.pathname + "?" + q.toString().replace(/%2C/g, ",") + location.hash);
 }
 
-function setup(data) {
-  // Programs written in only one other language (C) are left out: means
-  // over unlike sets of programs would not compare.
+// The run shown: its programs written in only one other language (C) are
+// left out, since means over unlike sets of programs would not compare.
+function show(data) {
   data.benchmarks = data.benchmarks.filter((b) => b.results.length >= 4);
   state.data = data;
+  const date = new Date(data.date + "T12:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+  const figure = data.figure === "median" ? "median" : "best";
+  document.getElementById("meta").textContent =
+    `Measured on ${date} on ${data.machine}. Wall time including start-up, ${figure} of ${data.runs} runs after a warm-up. The versions are those installed on the machine of the run:`;
+  document.getElementById("versions").innerHTML = ["Dovy"].concat(LANGS).filter((l) => data.versions[l])
+    .map((l) => `<span><b>${l}</b> ${data.versions[l].version} <span title="build">· ${data.versions[l].build}</span></span>`).join("");
+  document.querySelectorAll("#chips .chip").forEach((b) => { b.hidden = !data.versions[b.dataset.lang]; });
+  draw();
+}
+
+// One button a machine, when deploy.sh published runs of more than one.
+function machines(list) {
+  if (!Array.isArray(list) || list.length < 2) return;
+  const seg = document.getElementById("machines");
+  const q = new URLSearchParams(location.search);
+  const pick = (m, b) => fetch("data/" + m.file).then((r) => r.json()).then((d) => {
+    state.machine = m.id;
+    seg.querySelectorAll("button").forEach((o) => o.setAttribute("aria-pressed", String(o === b)));
+    show(d);
+  });
+  for (const m of list) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = m.label;
+    b.setAttribute("aria-pressed", "false");
+    b.addEventListener("click", () => pick(m, b));
+    seg.appendChild(b);
+    if (m.id === (q.get("machine") || list[0].id)) pick(m, b);
+  }
+  seg.hidden = false;
+}
+
+function setup(data) {
   // `?view=bench&metric=mib` opens the charts on another view, for links.
   const q = new URLSearchParams(location.search);
   if (["overall", "bench", "table"].includes(q.get("view"))) state.view = q.get("view");
@@ -350,12 +398,8 @@ function setup(data) {
     document.querySelectorAll("[data-view]").forEach((o) => o.setAttribute("aria-pressed", String(o === b)));
     draw();
   }));
-  const date = new Date(data.date + "T12:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
-  document.getElementById("meta").textContent =
-    `Measured on ${date} on ${data.machine}. Wall time including start-up, best of ${data.runs} runs after a warm-up. The versions are those installed on the machine of the run, not all the latest releases:`;
-  document.getElementById("versions").innerHTML = ["Dovy"].concat(LANGS).filter((l) => data.versions[l])
-    .map((l) => `<span><b>${l}</b> ${data.versions[l].version} <span title="build">· ${data.versions[l].build}</span></span>`).join("");
-  draw();
+  show(data);
+  fetch("data/machines.json").then((r) => r.json()).then(machines).catch(() => {});
   let pending = 0;
   window.addEventListener("resize", () => {
     cancelAnimationFrame(pending);

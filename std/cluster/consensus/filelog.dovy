@@ -95,7 +95,7 @@ pub class FileLog(pub dir: String, internal mem: MemoryLog, internal var file: F
         sure(file.syncData())
     }
 
-    pub fun close() {
+    pub override fun close() {
         file.close()
     }
 

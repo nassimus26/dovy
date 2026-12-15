@@ -32,7 +32,7 @@ Everything in this chapter is **Locked**.
 Arithmetic rules:
 
 - There are no implicit conversions between numeric types. Convert with the type's name: `f64(count)`, `u8(n)`. A conversion to an integer type fails if the value is not whole or out of range; `u8.wrapping(n)` and `u8.saturating(n)` are the explicit alternatives. A conversion to a float type rounds to the nearest representable value and fails only if the value is too large.
-- Integer overflow fails in every build ([Q6](decisions.md#q6)). `a.wrappingAdd(b)`, `a.checkedAdd(b)` (returns `Int?`) and `a.saturatingAdd(b)` are explicit.
+- Integer overflow fails in every build ([Q6](decisions.md#q6)). Every integer type has the explicit alternatives `a.wrappingAdd(b)`, `a.checkedAdd(b)` (null when the sum does not fit: `Int?` for an `Int`) and `a.saturatingAdd(b)` (held at the nearest end of the type), and the same three for `Sub` and `Mul`. The `wrapping` forms are one machine instruction; they never fail.
 - Integer `/` truncates toward zero and `%` takes the sign of the left operand, as in C. `floorDiv` and `mod` give floored division and a modulus with the sign of the right operand.
 - Integer division by zero fails. Float division follows IEEE 754.
 - `Char` converts to and from integer types by name: `Int(c)` is its scalar value, and `Char(n)` fails unless `n` is a Unicode scalar value, from 0 to 0x10FFFF outside the surrogates 0xD800 to 0xDFFF. Floats do not convert to or from `Char`.
@@ -51,7 +51,7 @@ The standard library adds `BigInt` (unbounded integer) and `Decimal` (128-bit de
 | `s.charCount()` | Unicode scalar values, the unit of `Char` | O(n) |
 | `s.graphemeCount()` | Grapheme clusters: what a reader sees as one character, such as `é` or 👍🏽 | O(n) |
 
-- `s[i]` is not defined, because no unit makes it O(1) and correct at once. Iterate with `s.chars()`, `s.graphemes()` or `s.bytes()`.
+- `s[i]` is not defined, because no unit makes it O(1) and correct at once. Iterate with `s.chars()`, `s.graphemes()` or `s.bytes()`. Code that reads bytes (parsers, protocols, byte-level distances) uses `s.byteAt(i)`, a `u8` read in O(1) without copying the string, where `s.bytes()` copies it.
 - Searching returns a `StrIndex`, a byte position that is always on a character boundary: `s.indexOf("@")`, `s.find(regex)`. Slicing takes a range of them and is O(1): `s[start..<end]`. `s.take(n)`, `s.drop(n)` and `s.prefix(n)` count characters and say so in their documentation.
 - `+` concatenates. `StringBuilder` is for loops.
 - `==` compares the code points, so it is exact and O(n) in the worst case. It does not normalize: text from outside the program is compared after `s.normalized(NFC)`, or with `s.equalsIgnoringCase(other)`, which uses Unicode case folding.
@@ -265,6 +265,10 @@ type Headers = Map<String, List<String>>
 ```
 
 An alias is another name for the same type. For a distinct type, use a one-field `value`.
+
+- An alias may take type parameters, `type Pair<T> = (T, T)`, and is used with exactly that many arguments. Aliases may name one another in any order; one that names itself, directly or through another, is a compile error, since an alias is not a new type (a recursive type is an `enum` or a `class`).
+- Calling an alias of a type made by calling it makes that type: `Headers()` with `type Headers = Map<String, List<String>>` is an empty map.
+- Status: implemented (`run/type_aliases.dovy`, `errors/type_aliases.dovy`).
 
 ## 2.13 Generics
 

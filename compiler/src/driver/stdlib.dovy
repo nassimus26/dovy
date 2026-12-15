@@ -23,6 +23,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("collections", "collections/deque.dovy"),
     StdFile("collections", "collections/keys.dovy"),
     StdFile("collections", "collections/linked.dovy"),
+    StdFile("collections", "collections/pool.dovy"),
     StdFile("collections", "collections/multi.dovy"),
     StdFile("collections", "collections/persistent.dovy"),
     StdFile("collections", "collections/priority.dovy"),
@@ -65,6 +66,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("fs", "fs/disk.dovy"),
     StdFile("http", "http/client.dovy"),
     StdFile("http", "http/events.dovy"),
+    StdFile("http", "http/streams.dovy"),
     StdFile("http", "http/h2.dovy"),
     StdFile("http", "http/h3.dovy"),
     StdFile("http", "http/hpack.dovy"),
@@ -361,4 +363,43 @@ internal fun addStd(unit: BuildUnit, std: String): Result<Unit, String> {
         unit.fileScope.add(stdScope)
     }
     return Ok(Unit)
+}
+
+// Choose the standard library's packages of `unit` again, from the imports
+// its files have now: what `dovy lsp` does when an edit imports another
+// package (`restd` of crates/dovy_cli/src/lsp/mod.rs).
+pub fun restd(unit: BuildUnit, std: String): Result<Unit, String> {
+    var own = 0
+    while own < unit.files.count and not unit.files[own].path.startsWith("<std>/") {
+        own += 1
+    }
+    unit.files = unit.files.take(own)
+    if unit.fileScope.count > own {
+        unit.fileScope = unit.fileScope.take(own)
+    }
+    var scopes: List<Scope> = []
+    for s in unit.scopes {
+        if s.prefix == "std" {
+            continue
+        }
+        var deps: List<(String, String)> = []
+        for d in s.deps {
+            if not d.1.startsWith("std.") {
+                deps.add(d)
+            }
+        }
+        s.deps = deps
+        scopes.add(s)
+    }
+    unit.scopes = scopes
+    return addStd(unit, std)
+}
+
+// The modules of the standard library, sorted.
+pub fun stdModuleNames(): List<String> {
+    var out: List<String> = []
+    for k in stdModules().keys {
+        out.add(k)
+    }
+    return out.sortedWith { a, b -> compareBytes(a, b) }
 }

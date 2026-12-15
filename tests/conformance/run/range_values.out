@@ -1,0 +1,15 @@
+1..5
+1
+2
+3
+4
+5
+[0, 2, 4, 6, 8]
+[0, 25, 50, 75]
+true false 4 true
+10.. true false
+..<0 true false
+.. true
+[a, b, c, d, e]
+[x, y]
+[1..2, 3..4]

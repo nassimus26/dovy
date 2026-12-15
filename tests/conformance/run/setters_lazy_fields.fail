@@ -1,0 +1,4 @@
+failure: age out of range: 200
+  at Person.age$set  setters_lazy_fields.dovy:17
+  at Person          setters_lazy_fields.dovy:14
+  at main            setters_lazy_fields.dovy:90

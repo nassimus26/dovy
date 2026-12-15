@@ -329,9 +329,9 @@ fn adding_a_function_checks_only_the_bodies_that_name_it() {
     let (_, diags) = s.check(&[before]);
     assert!(diags.is_empty(), "{diags:?}");
     // A new function before the others moves every id after it: the
-    // kept bodies move with them, and nothing names `half` yet, so only
-    // `half` itself is checked.
-    let added = format!("fun half(x: Int): Int = x / 2\n\n{before}");
+    // kept bodies move with them, and nothing names `halve` yet (no prelude
+    // body uses the name), so only `halve` itself is checked.
+    let added = format!("fun halve(x: Int): Int = x / 2\n\n{before}");
     let (hir, diags) = s.check(&[&added]);
     let st = s.stats();
     assert!(diags.is_empty(), "{diags:?}");
@@ -341,7 +341,7 @@ fn adding_a_function_checks_only_the_bodies_that_name_it() {
     assert_eq!(format!("{:?}", hir.funcs), format!("{:?}", scratch.funcs));
     // Using it re-checks `main` alone; removing it again re-checks
     // nothing but what named it.
-    let used = added.replace("print(double(1) + triple(2))", "print(double(1) + triple(2) + half(4))");
+    let used = added.replace("print(double(1) + triple(2))", "print(double(1) + triple(2) + halve(4))");
     s.check(&[&used]);
     assert!(!s.stats().items_changed && s.stats().checked == 1, "{:?}", s.stats());
     let (hir, diags) = s.check(&[before]);

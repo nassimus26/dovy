@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What setters (4.4) and `lazy let` fields (4.1) refuse.
+
+class Account(pub id: Int, pub var balance: Int) {
+    var note = ""
+    pub get doubled = balance * 2
+    pub get label: String = "account $id"
+    pub lazy let report: String = "report $id"
+
+    set id(v) {}
+    set note(v) {}
+    set doubled(v) {}
+    set missing(v) {}
+    set report(v) {}
+    set balance(v) { field = v }
+    set balance(v) { field = v }
+}
+
+class Counter(pub var n: Int) {
+    lazy var cached = n
+    pub lazy let total = n * 2
+}
+
+value Point(x: Int, y: Int) {
+    pub get sum: Int = x + y
+    set sum(v) {}
+}
+
+fun main() {
+    let a = Account(1, 10)
+    a.label = "other"
+    a.balance = "ten"
+}

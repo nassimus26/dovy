@@ -155,7 +155,7 @@ extend Collector {
             self.program.problems.add(p)
         }
         if t.table {
-            self.program.problems.add(Problem(file, t.start, t.end, "a table test (`test \"...\" for row in rows`) is not compiled yet"))
+            self.program.problems.add(Problem(file, t.start, t.end, "a table test (`test \"...\" for row in rows`) is not compiled yet", NOT_YET))
             return
         }
         let error = self.prelude.items["Error"] ?? return
@@ -168,5 +168,6 @@ extend Collector {
         let id = self.addFunc(FuncDef(name, FuncKind.Free, [], ret, []))
         self.testExprs[id] = Spot(file, tree, decl)
         self.tests.add(TestFn(id, t.name))
+        self.testItems[name] = Item(FUNC, id)
     }
 }

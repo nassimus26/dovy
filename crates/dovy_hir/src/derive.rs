@@ -215,6 +215,9 @@ pub(crate) fn add_member(
     let f = crate::collect::method_signature(cx, file, &node, format!("{name}.{member}"), kind, id);
     cx.scope = outer;
     let f = f?;
+    if crate::collect::method_annotations(cx, file, &node) == Some(true) {
+        cx.hir.parks_locked.push(f);
+    }
     cx.sources[f.0 as usize] = Source::Generated { file, node: node.clone(), at };
     cx.hir.funcs[f.0 as usize].span.range = at;
     let m = if is_static { Member::Static(f) } else { Member::Method(f) };

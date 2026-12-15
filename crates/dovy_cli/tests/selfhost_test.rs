@@ -1,0 +1,487 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! `dovyc test` (`compiler/src/test.dovy`, roadmap Phase 3 step 5) is
+//! checked against `dovy test`. Both run the tests of copies of the same
+//! projects: one written here, with tests that pass, fail an assertion,
+//! return an error, fail outright, run out of time, are ignored, tagged
+//! and serial, under each option of the command; and projects of the
+//! repository. What they print, their status, the JUnit report and the
+//! coverage report must be the same, apart from the times.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// Build `compiler/` with this compiler and give the executable.
+fn dovyc(dir: &Path) -> PathBuf {
+    let exe = dir.join(if cfg!(windows) { "dovyc.exe" } else { "dovyc" });
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .env("DOVY_VERIFY_MIR", "0")
+        .current_dir(root())
+        .arg("build")
+        .arg(root().join("compiler"))
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .expect("runs dovy");
+    assert!(
+        out.status.success(),
+        "the compiler written in Dovy does not build:\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    exe
+}
+
+/// The runtime libraries `dovy build` writes beside its objects, for
+/// `dovyc` to link with: the directory that holds them. A program without
+/// `crypto` and one with it: each writes its runtime library.
+fn runtime_dir(dir: &Path) -> PathBuf {
+    let project = dir.join("runtime");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("hello.dovy"), "fun main() {\n    print(\"hello\")\n}\n").unwrap();
+    std::fs::write(
+        project.join("digest.dovy"),
+        "import crypto\n\nfun main() {\n    print(crypto.sha256(\"hello\".bytes()).count)\n}\n",
+    )
+    .unwrap();
+    for program in ["hello.dovy", "digest.dovy"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .arg("build")
+            .arg(program)
+            .current_dir(&project)
+            .output()
+            .expect("runs dovy");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    project.join(".dovy-build")
+}
+
+/// A project whose tests end in every way a test can.
+const PROJECT: &[(&str, &str)] = &[
+    (
+        "dovy.toml",
+        r#"[package]
+name = "proj"
+"#,
+    ),
+    (
+        "src/main.dovy",
+        r#"import util.{double, describe}
+
+fun main() {
+    print(describe(double(2)))
+}
+
+fun secret(n: Int): Int = n + 1
+
+fun unused(n: Int): Int {
+    if n > 3 {
+        return n
+    }
+    return 0
+}
+
+test "secret adds one" {
+    assert(secret(1) == 2)
+}
+
+@Tag("slow")
+test "a failing assertion" {
+    print("noise from a test")
+    assert(secret(1) == 3)
+}
+
+@Ignore("not ready")
+test "ignored for now" {
+    assert(false)
+}
+"#,
+    ),
+    (
+        "src/util/util.dovy",
+        r#"pub fun double(n: Int): Int = n * 2
+
+pub fun describe(n: Int): String {
+    if n > 100 {
+        return "big"
+    }
+    return "small $n"
+}
+
+fun hidden(): Int = 7
+"#,
+    ),
+    (
+        "src/util/util_test.dovy",
+        r#"test "double doubles" {
+    assert(double(4) == 8)
+}
+
+@Serial
+test "hidden is seen by tests" {
+    assert(hidden() == 7)
+}
+
+@Tag("slow")
+test "an error result" {
+    let n = "x".toInt(10) ?? return Err(Failed("not a number & <odd>"))
+    assert(n == 0)
+}
+
+@Timeout(50ms)
+test "too slow" {
+    sleep(2s)
+}
+
+class Failed(pub message: String) : Error
+"#,
+    ),
+    (
+        "tests/it.dovy",
+        r#"import util.double
+
+test "integration: double" {
+    assert(double(1) == 2)
+}
+
+test "a failure in a test" {
+    let xs: List<Int> = []
+    print(xs[3])
+}
+"#,
+    ),
+];
+
+/// A workspace without a package of its own (chapter 12.6): two members
+/// under `libs/`, one of them with a failing test, an application, and
+/// groups that name them.
+const WORKSPACE: &[(&str, &str)] = &[
+    (
+        "dovy.toml",
+        r#"[workspace]
+members = ["libs/*", "app"]
+
+[workspace.groups]
+libs = ["libs/*"]
+apps = ["app"]
+everything = ["libs", "apps"]
+"#,
+    ),
+    ("libs/alpha/dovy.toml", "[package]\nname = \"alpha\"\n"),
+    (
+        "libs/alpha/src/main.dovy",
+        "fun main() {\n    print(\"alpha\")\n}\n\nfun twice(n: Int): Int = n * 2\n\ntest \"twice doubles\" {\n    assert twice(2) == 4\n}\n",
+    ),
+    ("libs/beta/dovy.toml", "[package]\nname = \"beta-lib\"\n"),
+    (
+        "libs/beta/src/main.dovy",
+        "fun main() {\n    print(\"beta\")\n}\n\ntest \"beta passes\" {\n    assert 1 + 1 == 2\n}\n\ntest \"beta fails\" {\n    assert 1 + 1 == 3\n}\n",
+    ),
+    ("app/dovy.toml", "[package]\nname = \"app\"\n"),
+    (
+        "app/src/main.dovy",
+        "fun main() {\n    print(\"app\")\n}\n\ntest \"the app runs\" {\n    assert \"app\".byteCount == 3\n}\n",
+    ),
+    // Not a member: no dovy.toml.
+    ("libs/notes/README.md", "notes\n"),
+];
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let name = e.file_name();
+        if name == "target" {
+            continue;
+        }
+        if e.path().is_dir() {
+            copy_tree(&e.path(), &to.join(&name));
+        } else {
+            std::fs::copy(e.path(), to.join(&name)).unwrap();
+        }
+    }
+}
+
+/// `text` without what differs from one run to the next: times, and the
+/// directory of the side that ran.
+fn plain(text: &[u8], side: &Path) -> String {
+    let text = String::from_utf8_lossy(text).replace(&*side.to_string_lossy(), "SIDE");
+    let mut out = String::new();
+    for line in text.lines() {
+        let mut words: Vec<String> = line.split(' ').map(str::to_string).collect();
+        for i in 0..words.len() {
+            let digits = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_digit() || c == '.');
+            let next = words.get(i + 1).map(|w| w.trim_end_matches([',', ')']).to_string());
+            if digits(&words[i]) && matches!(next.as_deref(), Some("ms" | "s")) {
+                words[i] = "N".into();
+            }
+            for key in ["time=\"", "duration='"] {
+                if let Some(rest) = words[i].strip_prefix(key) {
+                    let end = rest.find(['"', '\'']).unwrap_or(rest.len());
+                    words[i] = format!("{key}N{}", &rest[end..]);
+                }
+            }
+        }
+        out.push_str(&words.join(" "));
+        out.push('\n');
+    }
+    out
+}
+
+struct Sides {
+    rust: PathBuf,
+    dovy: PathBuf,
+    dovyc: PathBuf,
+    runtime: PathBuf,
+}
+
+impl Sides {
+    fn run(&self, project: &str, args: &[&str]) -> (Output, Output) {
+        let want = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .arg("test")
+            .args(args)
+            .current_dir(self.rust.join(project))
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("runs dovy");
+        let got = Command::new(&self.dovyc)
+            .arg("test")
+            .args(args)
+            .arg("--std")
+            .arg(root().join("std"))
+            .arg("--prelude")
+            .arg(root().join("crates/dovy_hir/src"))
+            .arg("--runtime")
+            .arg(&self.runtime)
+            .current_dir(self.dovy.join(project))
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("runs dovyc");
+        (want, got)
+    }
+
+    /// Both commands on `project` with `args`: the same output, status
+    /// and reports, the compiler's warnings and errors included.
+    fn same(&self, project: &str, args: &[&str]) -> String {
+        let (want, got) = self.run(project, args);
+        let what = format!("`test {}` in {project}", args.join(" "));
+        let errors = plain(&want.stderr, &self.rust);
+        assert_eq!(errors, plain(&got.stderr, &self.dovy), "{what}: the report");
+        assert_eq!(plain(&want.stdout, &self.rust), plain(&got.stdout, &self.dovy), "{what}: what is printed");
+        assert_eq!(want.status.code(), got.status.code(), "{what}: the status");
+        for report in ["junit.xml", "lcov.info"] {
+            let at = Path::new(project).join("target/test").join(report);
+            let read = |side: &Path| std::fs::read(side.join(&at)).map(|b| plain(&b, side)).unwrap_or_default();
+            if report == "lcov.info" && !args.iter().any(|a| a.starts_with("--coverage")) {
+                continue;
+            }
+            assert_eq!(read(&self.rust), read(&self.dovy), "{what}: {report}");
+        }
+        String::from_utf8_lossy(&want.stderr).into_owned()
+    }
+}
+
+#[test]
+fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
+    let dir = tempfile::tempdir().unwrap();
+    // Without symbolic links in it: both name files from the project's root.
+    let base = dir.path().canonicalize().unwrap();
+    let sides =
+        Sides { rust: base.join("rust"), dovy: base.join("dovy"), dovyc: dovyc(&base), runtime: runtime_dir(&base) };
+    for side in [&sides.rust, &sides.dovy] {
+        for (name, text) in PROJECT {
+            let at = side.join("proj").join(name);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        for (name, text) in WORKSPACE {
+            let at = side.join("ws").join(name);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        // Projects of the repository: a tutorial's, and Dovy-DB's core.
+        copy_tree(&root().join("tutorials/code/09-projects-packages-and-tests/shop"), &side.join("shop"));
+        copy_tree(&root().join("db/core"), &side.join("core"));
+    }
+    let report = sides.same("proj", &[]);
+    for expected in [
+        "FAIL test \"a failing assertion\" (src/main.dovy,",
+        "  assertion failed: (secret(1) == 3)",
+        "    at test \"a failing assertion\"  src/main.dovy:23",
+        "  error: not a number & <odd>",
+        "  timed out after 50 ms",
+        "  failure: index out of range",
+        "output of the tests:\nnoise from a test",
+        "test result: FAILED. 4 passed, 4 failed, 1 ignored;",
+    ] {
+        assert!(report.contains(expected), "`{expected}` is not in the report:\n{report}");
+    }
+    let options: &[&[&str]] = &[
+        &["double"],
+        &["util"],
+        &["ignored for now"],
+        &["nothing-matches"],
+        &["--fail-fast", "--jobs", "1"],
+        &["--jobs", "2"],
+        &["--tag", "slow"],
+        &["--skip-tag", "slow"],
+        &["--coverage"],
+        &["--coverage-min", "99.5"],
+        // One at a time, so that the results come in one order.
+        &["--format", "teamcity", "--jobs", "1"],
+        &["--race", "3"],
+        &["--schedule", "2", "double"],
+        &["--release"],
+    ];
+    for args in options {
+        sides.same("proj", args);
+    }
+    let coverage = sides.same("proj", &["--coverage"]);
+    assert!(coverage.contains("coverage: 30.0% of lines (3 of 10)"), "{coverage}");
+    assert!(sides.same("shop", &[]).contains("test result: ok. 2 passed, 0 failed;"));
+    let core = sides.same("core", &[]);
+    assert!(core.contains(" passed, 0 failed;"), "{core}");
+    sides.same("core", &["--coverage", "wal"]);
+
+    // A workspace: its members, by group and one by one (chapter 12.6).
+    let all = sides.same("ws", &[]);
+    for expected in
+        ["Testing SIDE/ws/libs/alpha", "Testing SIDE/ws/libs/beta", "Testing SIDE/ws/app", "FAIL test \"beta fails\""]
+    {
+        assert!(plain(all.as_bytes(), &sides.rust).contains(expected), "`{expected}` is not in the report:\n{all}");
+    }
+    let workspace: &[&[&str]] = &[
+        &["--group", "libs"],
+        &["--group", "apps"],
+        &["--group", "apps,libs"],
+        &["--group", "everything", "twice"],
+        &["--group", "all"],
+        &["-p", "alpha"],
+        &["-p", "beta-lib"],
+        &["--package", "libs/beta"],
+        &["--group", "nope"],
+        &["-p", "nope"],
+        &["--group", "apps", "--release"],
+    ];
+    for args in workspace {
+        sides.same("ws", args);
+    }
+    // In a member, without an option: that member alone.
+    sides.same("ws/app", &[]);
+    // In a member, `-p` picks another one.
+    sides.same("ws/app", &["-p", "alpha"]);
+}
+
+/// Programs `dovy` stops on, or warns about, are reported the same by
+/// `dovyc build`: every program of tests/conformance/errors and the
+/// warnings of tests/warnings, the source line underlined and the help
+/// under it (crates/dovy_cli/src/diag.rs, compiler/src/driver/diag.dovy).
+/// A project whose tests do not compile is reported the same by `dovyc test`.
+#[test]
+fn the_dovy_compiler_reports_errors_and_warnings_as_the_rust_one_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    // What the compiler written in Dovy does not report yet, and why.
+    let known: &[(&str, &str)] = &[(
+        "c_import.dovy",
+        "the help on a C declaration the header declares but that is not bound (no record of unbound declarations yet)",
+    )];
+    let mut programs: Vec<PathBuf> = Vec::new();
+    for (part, ext) in [("tests/conformance/errors", "dovy"), ("crates/dovy_cli/tests/warnings", "dovy")] {
+        for e in std::fs::read_dir(root().join(part)).unwrap().flatten() {
+            if e.path().extension().is_some_and(|x| x == ext) {
+                programs.push(e.path());
+            }
+        }
+    }
+    programs.sort();
+    assert!(programs.len() > 90, "only {} programs found", programs.len());
+    let out = base.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let failures: Vec<String> = std::thread::scope(|scope| {
+        let lots: Vec<_> = programs
+            .chunks(programs.len().div_ceil(4))
+            .map(|lot| {
+                let (dovyc, runtime, out) = (&dovyc, &runtime, &out);
+                scope.spawn(move || {
+                    let mut failures = Vec::new();
+                    for program in lot {
+                        let name = program.file_name().unwrap().to_str().unwrap();
+                        let at = program.parent().unwrap();
+                        let want = Command::new(env!("CARGO_BIN_EXE_dovy"))
+                            .arg("build")
+                            .arg(name)
+                            .arg("-o")
+                            .arg(out.join(format!("{name}.rust")))
+                            .current_dir(at)
+                            .env("NO_COLOR", "1")
+                            .output()
+                            .expect("runs dovy");
+                        let got = Command::new(dovyc)
+                            .arg("build")
+                            .arg(name)
+                            .arg("-o")
+                            .arg(out.join(format!("{name}.dovy")))
+                            .arg("--std")
+                            .arg(root().join("std"))
+                            .arg("--prelude")
+                            .arg(root().join("crates/dovy_hir/src"))
+                            .arg("--runtime")
+                            .arg(runtime)
+                            .current_dir(at)
+                            .env("NO_COLOR", "1")
+                            .output()
+                            .expect("runs dovyc");
+                        // `dovy build` names what it built; `dovyc build` does not.
+                        let shown: String = String::from_utf8_lossy(&want.stderr)
+                            .lines()
+                            .filter(|l| !l.starts_with("Built "))
+                            .map(|l| format!("{l}\n"))
+                            .collect();
+                        let mine = String::from_utf8_lossy(&got.stderr).into_owned();
+                        let same = shown == mine && want.status.code() == got.status.code();
+                        let excused = known.iter().any(|(k, _)| *k == name);
+                        if !same && !excused {
+                            failures.push(format!(
+                                "{name}: exited with {:?} and {:?}\n--- dovy\n{shown}--- dovyc\n{mine}",
+                                want.status.code(),
+                                got.status.code()
+                            ));
+                        } else if same && excused {
+                            failures.push(format!("{name} is reported the same now: take it off the known list"));
+                        }
+                    }
+                    failures
+                })
+            })
+            .collect();
+        lots.into_iter().flat_map(|l| l.join().unwrap()).collect()
+    });
+    assert!(failures.is_empty(), "{} differences:\n{}", failures.len(), failures.join("\n"));
+
+    // `dovyc test` on a project whose test code has an error and a warning.
+    let sides = Sides { rust: base.join("rust"), dovy: base.join("dovy"), dovyc, runtime };
+    for side in [&sides.rust, &sides.dovy] {
+        for (name, text) in [
+            ("dovy.toml", "[package]\nname = \"broken\"\n"),
+            ("src/main.dovy", "import util.double\n\nfun main() {\n    print(1)\n}\n"),
+            ("src/util/util.dovy", "pub fun double(n: Int): Int = n * 2\n"),
+            (
+                "tests/util_test.dovy",
+                "import util.double\n\ntest \"doubles\" {\n    require(double(\"two\") == 4)\n}\n",
+            ),
+        ] {
+            let at = side.join("broken").join(name);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+    }
+    let report = sides.same("broken", &[]);
+    assert!(report.contains("error: expected `Int`, found `String`"), "{report}");
+}

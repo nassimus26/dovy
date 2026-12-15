@@ -56,6 +56,8 @@ Rules:
 - A trait member that returns `any T` may be implemented by a method returning a concrete type that implements `T`: `fun iterator(): any Iterator<T>` is met by `fun iterator(): ListIterator<T>`, so code using the concrete type keeps the concrete result and pays no box.
 - A trait may have type parameters: `trait Repository<T, Id>`.
 - A member that must not be replaced is written as an extension function on the types that implement the trait, `fun T.id<T: Shape>() = name.lower()`, which is dispatched statically ([3.8](03-bindings-and-functions.md#38-extension-functions)).
+- A static function of a trait is called on a type: on the implementing type, `Celsius.parse(s)`; on a type parameter bound by the trait, `T.parse(s)`, which a generic function calls once per type it is expanded for; and on `Self` in the trait's own default members, `Self.parse(s)`, or by its bare name. It has no `self`, so it is never `mut`, and a value of the trait does not reach it: `x.parse(s)` on a `T` is refused, and a trait with a static function cannot be used with `any`. A static function with a body is a default, which an implementing type may replace with `override static fun`.
+- Status: implemented: required members, defaults, properties, `mut fun`s, traits extending traits, type parameters, and static functions (`run/trait_static_functions.dovy`, `errors/trait_static_functions.dovy`). Not yet: static properties and constants in a trait, nested types in a trait, traits with fields (5.3).
 
 ## 5.3 Traits with state
 
@@ -211,6 +213,7 @@ Rules:
 - **Visibility.** Forwarded members are the members of `T`, so they have the visibility `T`'s members have in the type (chapter 6). The field holding the part keeps its own visibility, private by default: callers of `Car` can call `car.start()` but cannot reach `car.engine` unless it is marked.
 - **State and layout.** Each part keeps its own fields. A class part is a reference; a value part is stored inline in the type. Since parts are separate, any number of them may have state, which the one line of inherited state (5.3) does not allow.
 - **Subtyping.** `Car` is a subtype of `Drivable` and `Playable`, not of `Engine` or `Radio`.
+- Status: implemented: forwarding to a part of a concrete type, of an `any` type or of a value type, the traits the delegated trait extends, properties, generic traits, `override`, and the conflict between two parts (`run/delegation.dovy`, `errors/delegation.dovy`). A field of a value is never `var`, so any field of a value may hold a part. Not yet: forwarding a member with type parameters of its own, or with an `inout`, `lazy`, variadic or default parameter; a part whose type does not implement the trait is reported at the type's name as the member the part lacks.
 
 ## 5.6 Class inheritance
 

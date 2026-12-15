@@ -1,0 +1,57 @@
+error: `a` holds a `Tx`, which is `@MustConsume`, and is left by `return` without being consumed
+  --> must_consume.dovy:57:13
+   |
+57 |     let a = begin("a")
+   |             ^^^^^^^^^^
+   |
+help: call `commit` or `rollback` on every path, or hand it on
+error: `b` holds a `Tx`, which is `@MustConsume`, and is left by `return` without being consumed
+  --> must_consume.dovy:61:13
+   |
+61 |     let b = begin("b")
+   |             ^^^^^^^^^^
+   |
+help: call `commit` or `rollback` on every path, or hand it on
+error: this `Tx` is `@MustConsume`, and is dropped here without being consumed
+  --> must_consume.dovy:63:5
+   |
+63 |     begin("c")
+   |     ^^^^^^^^^^
+   |
+help: keep it in a local and call `commit` or `rollback`
+error: `d` holds a `Tx`, which is `@MustConsume`, and is left by `return` without being consumed
+  --> must_consume.dovy:64:13
+   |
+64 |     let d = begin("d")
+   |             ^^^^^^^^^^
+   |
+help: call `commit` or `rollback` on every path, or hand it on
+error: `e` holds a `Tx`, which is `@MustConsume`, and leaves its loop's turn by `continue` without being consumed
+  --> must_consume.dovy:70:17
+   |
+70 |         let e = begin("e")
+   |                 ^^^^^^^^^^
+   |
+help: call `commit` or `rollback` on every path, or hand it on
+error: `a` holds a `Tx`, which is `@MustConsume`, and is assigned again without being consumed
+  --> must_consume.dovy:79:13
+   |
+79 |     var a = begin("a")
+   |             ^^^^^^^^^^
+   |
+help: call `commit` or `rollback` on every path, or hand it on
+error: `c` holds a `Tx`, which is `@MustConsume`, and leaves its loop by `break` without being consumed
+  --> must_consume.dovy:88:17
+   |
+88 |         let c = begin("c")
+   |                 ^^^^^^^^^^
+   |
+help: call `commit` or `rollback` on every path, or hand it on
+error: `d` holds a `Tx`, which is `@MustConsume`, and reaches the end of its block without being consumed
+  --> must_consume.dovy:95:17
+   |
+95 |         let d = begin("d")
+   |                 ^^^^^^^^^^
+   |
+help: call `commit` or `rollback` on every path, or hand it on
+error: could not compile `must_consume`: 8 errors
