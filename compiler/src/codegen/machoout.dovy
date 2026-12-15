@@ -1,0 +1,299 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A Mach-O relocatable object for Arm64 (MH_OBJECT), as the quick code
+// generator writes it on macOS: its code in __TEXT,__text, its read-only
+// data in __TEXT,__const, the functions it defines and the relocations the
+// linker resolves against other objects. C symbols carry a leading
+// underscore; the data's own symbols, local to the object, do not.
+
+const MH_MAGIC_64: Int = 0xFEEDFACF
+const CPU_TYPE_ARM64: Int = 0x0100000C
+const LC_SEGMENT_64: Int = 0x19
+const LC_SYMTAB: Int = 0x2
+const LC_DYSYMTAB: Int = 0xB
+const LC_BUILD_VERSION: Int = 0x32
+
+// Names in a symbol table, each once.
+class MachStrings {
+    pub var bytes = ByteBuffer()
+    var index: Map<String, Int> = [:]
+
+    internal fun add(name: String): Int {
+        if bytes.count == 0 {
+            bytes.add(u8(0))
+        }
+        let known = index[name]
+        if known != null {
+            return known
+        }
+        let at = bytes.count
+        bytes.addText(name)
+        bytes.add(u8(0))
+        index[name] = at
+        return at
+    }
+}
+
+fun fixed16(out: ByteBuffer, name: String) {
+    out.addText(name)
+    var k = name.byteCount
+    while k < 16 {
+        out.add(u8(0))
+        k += 1
+    }
+}
+
+fun padTo(out: ByteBuffer, n: Int) {
+    while out.count % n != 0 {
+        out.add(u8(0))
+    }
+}
+
+fun alignUp(n: Int, to: Int): Int = (n + to - 1) / to * to
+
+// A section after the code and its read-only data: its bytes, whose
+// 8-byte words at the offsets of `relocs` hold the address of a symbol,
+// and the symbols it defines (name, offset, and 0 local, 1 seen by the
+// program's other objects, 2 by everyone).
+internal class MachSection(pub segment: String, pub name: String, pub bytes: ByteBuffer, pub align: Int) {
+    pub var relocs: List<(Int, String)> = []
+    pub var symbols: List<(String, Int, Int)> = []
+}
+
+// `text` and `rodata`, with the relocations of the code, the functions it
+// defines and `dataSymbols`, local names of places in `rodata`, then the
+// sections of `extra`.
+internal fun writeMachO(text: ByteBuffer, rodata: ByteBuffer, relocs: List<NativeReloc>, functions: List<DefinedFunction>, dataSymbols: List<(String, Int)>, extra: List<MachSection> = []): Bytes {
+    let headerSize = 32
+    let nSections = 2 + extra.count
+    let segmentSize = 72 + 80 * nSections
+    let commandsSize = segmentSize + 24 + 24 + 80
+    let textOff = alignUp(headerSize + commandsSize, 16)
+    // Each section's address; the file holds them as they are laid out.
+    var addrs: List<Int> = [0]
+    var end = text.count
+    var sizes: List<Int> = [text.count, rodata.count]
+    var aligns: List<Int> = [4, 4]
+    for e in extra {
+        sizes.add(e.bytes.count)
+        aligns.add(e.align)
+    }
+    var k = 1
+    while k < nSections {
+        let at = alignUp(end, 1 << aligns[k])
+        addrs.add(at)
+        end = at + sizes[k]
+        k += 1
+    }
+    let segmentBytes = end
+    // The symbols: local ones, those defined for the program's other
+    // objects (sorted by name), then those the object uses.
+    var strings = MachStrings()
+    var symtab = ByteBuffer()
+    var bySymbol: Map<String, Int> = [:]
+    var count = 0
+    let nlist = { name: String, kind: Int, sect: Int, value: Int ->
+        symtab.addU32(strings.add(name))
+        symtab.add(u8(kind))
+        symtab.add(u8(sect))
+        symtab.addU16(0)
+        symtab.addI64(value)
+    }
+    for (name, offset) in dataSymbols {
+        // N_SECT, in section 2, with no underscore: the object's own.
+        nlist(name, 0x0E, 2, addrs[1] + offset)
+        bySymbol[name] = count
+        count += 1
+    }
+    for f in functions {
+        if not f.global {
+            nlist("_${f.symbol}", 0x0E, 1, f.offset)
+            bySymbol[f.symbol] = count
+            count += 1
+        }
+    }
+    // (name, section, address, kind) of the others.
+    var globals: List<(String, Int, Int, Int)> = []
+    k = 0
+    for e in extra {
+        for (name, offset, seen) in e.symbols {
+            if seen == 0 {
+                nlist("_$name", 0x0E, 3 + k, addrs[2 + k] + offset)
+                bySymbol[name] = count
+                count += 1
+            } else {
+                globals.add((name, 3 + k, addrs[2 + k] + offset, if seen == 1 then 0x1F else 0x0F))
+            }
+        }
+        k += 1
+    }
+    let nLocal = count
+    for f in functions {
+        if f.global {
+            // N_SECT | N_EXT, and N_PEXT when only the program's other
+            // objects see it.
+            globals.add((f.symbol, 1, f.offset, if f.hidden then 0x1F else 0x0F))
+        }
+    }
+    let sortedGlobals = globals.sortedBy({ it.0 })
+    for (name, sect, value, kind) in sortedGlobals {
+        nlist("_$name", kind, sect, value)
+        bySymbol[name] = count
+        count += 1
+    }
+    let nGlobal = count - nLocal
+    var wanted: Set<String> = []
+    var undefined: List<String> = []
+    let want = { name: String ->
+        if bySymbol[name] == null and not wanted.contains(name) {
+            wanted.add(name)
+            undefined.add(name)
+        }
+    }
+    for r in relocs {
+        want(r.symbol)
+    }
+    for e in extra {
+        for (_, name) in e.relocs {
+            want(name)
+        }
+    }
+    undefined.sort()
+    for name in undefined {
+        // N_UNDF | N_EXT.
+        nlist("_$name", 0x01, 0, 0)
+        bySymbol[name] = count
+        count += 1
+    }
+    // Each section's relocations.
+    var relocBytes: List<ByteBuffer> = []
+    var reloc = ByteBuffer()
+    for r in relocs {
+        let index = bySymbol[r.symbol] ?? 0
+        let pcrel = if r.kind == ARM64_RELOC_BRANCH26 or r.kind == ARM64_RELOC_PAGE21 or r.kind == ARM64_RELOC_GOT_LOAD_PAGE21 then 1 else 0
+        let length = if r.kind == ARM64_RELOC_UNSIGNED then 3 else 2
+        reloc.addU32(r.offset)
+        reloc.addU32(index | (pcrel << 24) | (length << 25) | (1 << 27) | (r.kind << 28))
+    }
+    relocBytes.add(reloc)
+    relocBytes.add(ByteBuffer())
+    for e in extra {
+        var er = ByteBuffer()
+        for (offset, name) in e.relocs {
+            er.addU32(offset)
+            er.addU32((bySymbol[name] ?? 0) | (3 << 25) | (1 << 27) | (ARM64_RELOC_UNSIGNED << 28))
+        }
+        relocBytes.add(er)
+    }
+    var relocOffs: List<Int> = []
+    var at = alignUp(textOff + segmentBytes, 8)
+    for rb in relocBytes {
+        relocOffs.add(at)
+        at += rb.count
+    }
+    let symOff = alignUp(at, 8)
+    let strOff = symOff + symtab.count
+    padTo(strings.bytes, 8)
+
+    var out = ByteBuffer()
+    // mach_header_64
+    out.addU32(MH_MAGIC_64)
+    out.addU32(CPU_TYPE_ARM64)
+    out.addU32(0)
+    out.addU32(1)
+    out.addU32(4)
+    out.addU32(commandsSize)
+    out.addU32(0)
+    out.addU32(0)
+    // LC_SEGMENT_64, unnamed, with its sections.
+    out.addU32(LC_SEGMENT_64)
+    out.addU32(segmentSize)
+    fixed16(out, "")
+    out.addI64(0)
+    out.addI64(segmentBytes)
+    out.addI64(textOff)
+    out.addI64(segmentBytes)
+    out.addU32(7)
+    out.addU32(7)
+    out.addU32(nSections)
+    out.addU32(0)
+    k = 0
+    while k < nSections {
+        let (segment, name) = if k == 0 then ("__TEXT", "__text") else if k == 1 then ("__TEXT", "__const") else (extra[k - 2].segment, extra[k - 2].name)
+        fixed16(out, name)
+        fixed16(out, segment)
+        out.addI64(addrs[k])
+        out.addI64(sizes[k])
+        out.addU32(textOff + addrs[k])
+        out.addU32(aligns[k])
+        let nRelocs = relocBytes[k].count / 8
+        out.addU32(if nRelocs == 0 then 0 else relocOffs[k])
+        out.addU32(nRelocs)
+        // The code: S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS.
+        out.addU32(if k == 0 then 0x80000400 else 0)
+        out.addU32(0)
+        out.addU32(0)
+        out.addU32(0)
+        k += 1
+    }
+    // LC_BUILD_VERSION: macOS 11.0, the first on Arm64.
+    out.addU32(LC_BUILD_VERSION)
+    out.addU32(24)
+    out.addU32(1)
+    out.addU32(0x000B0000)
+    out.addU32(0)
+    out.addU32(0)
+    // LC_SYMTAB
+    out.addU32(LC_SYMTAB)
+    out.addU32(24)
+    out.addU32(symOff)
+    out.addU32(count)
+    out.addU32(strOff)
+    out.addU32(strings.bytes.count)
+    // LC_DYSYMTAB
+    out.addU32(LC_DYSYMTAB)
+    out.addU32(80)
+    out.addU32(0)
+    out.addU32(nLocal)
+    out.addU32(nLocal)
+    out.addU32(nGlobal)
+    out.addU32(nLocal + nGlobal)
+    out.addU32(undefined.count)
+    k = 0
+    while k < 12 {
+        out.addU32(0)
+        k += 1
+    }
+    padTo(out, 16)
+    out.addBytes(text.toBytes())
+    k = 1
+    while k < nSections {
+        while out.count < textOff + addrs[k] {
+            out.add(u8(0))
+        }
+        out.addBytes((if k == 1 then rodata else extra[k - 2].bytes).toBytes())
+        k += 1
+    }
+    padTo(out, 8)
+    for rb in relocBytes {
+        out.addBytes(rb.toBytes())
+    }
+    padTo(out, 8)
+    out.addBytes(symtab.toBytes())
+    out.addBytes(strings.bytes.toBytes())
+    return out.toBytes()
+}
+
+// An object holding only the trace tables `data` (the symbols `defined`
+// in it, seen by everyone, and the addresses `refs` asks for).
+internal fun tablesMachO(data: ByteBuffer, defined: List<(String, Int)>, refs: List<(Int, String)>): Bytes {
+    var s = MachSection("__DATA", "__const", data, 3)
+    for (name, offset) in defined {
+        s.symbols.add((name, offset, 2))
+    }
+    for (offset, name) in refs {
+        s.relocs.add((offset, name))
+    }
+    return writeMachO(ByteBuffer(), ByteBuffer(), [], [], [], [s])
+}

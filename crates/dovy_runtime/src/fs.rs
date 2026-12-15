@@ -975,6 +975,12 @@ mod imp {
                         if offset >= 0 {
                             offset += n as i64;
                         }
+                        if job.binary && fd == 0 {
+                            // The standard input gives what has arrived:
+                            // waiting to fill `max` would hold a reader
+                            // of a pipe or a terminal.
+                            break;
+                        }
                         if !job.binary && (got == want || job.op == READ_FD) {
                             // Finish a UTF-8 sequence cut at the end.
                             let more = missing_tail(core::slice::from_raw_parts(job.out, got));
@@ -1127,6 +1133,7 @@ mod imp {
         fn GetLastError() -> u32;
         fn SetLastError(code: u32);
         fn SetFileInformationByHandle(h: Handle, class: u32, info: *const u32, size: u32) -> i32;
+        fn GetFullPathNameW(name: *const u16, len: u32, buf: *mut u16, part: *mut *mut u16) -> u32;
     }
 
     /// `OVERLAPPED` for a transfer at an offset of a file opened for
@@ -1267,6 +1274,72 @@ mod imp {
         let ok = unsafe { SetFileInformationByHandle(h, DISPOSITION_EX, &flags, 4) } != 0;
         // SAFETY: `h` is open.
         unsafe { CloseHandle(h) };
+        ok
+    }
+
+    /// Rename `from` to `to`, replacing `to`, as `rename` does on other
+    /// systems: with POSIX semantics, a file that is open elsewhere can be
+    /// replaced (its open handles go on reading the old file), which a
+    /// plain `MoveFileExW` refuses. Windows 10 1709 and later, on NTFS;
+    /// false where the system refuses, with nothing changed.
+    fn posix_rename(from: &Wide, to: &Wide) -> bool {
+        const DELETE: u32 = 0x0001_0000;
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        // FileRenameInfoEx, with FILE_RENAME_FLAG_REPLACE_IF_EXISTS and
+        // FILE_RENAME_FLAG_POSIX_SEMANTICS.
+        const RENAME_INFO_EX: u32 = 22;
+        let flags: u32 = 1 | 2;
+        // The new name, absolute: a relative one would be taken from the
+        // directory of the file, not the process's.
+        const ROOM: usize = 32768;
+        // FILE_RENAME_INFO: the flags, padding, the root directory handle
+        // (none), the name's length in bytes, then the name, `\\?\`
+        // first so that a long path is taken whole.
+        let size = 20 + (4 + ROOM) * 2;
+        let info = crate::raw_alloc(size).cast::<u8>();
+        if info.is_null() {
+            return false;
+        }
+        // SAFETY: `info` holds `size` bytes, 8-aligned; `to` is
+        // NUL-terminated and the name gets `ROOM` units.
+        let len = unsafe {
+            core::ptr::write_bytes(info, 0, 20);
+            info.cast::<u32>().write(flags);
+            let name = info.add(20).cast::<u16>();
+            for (k, c) in [b'\\', b'\\', b'?', b'\\'].into_iter().enumerate() {
+                name.add(k).write(u16::from(c));
+            }
+            let n = GetFullPathNameW(to.0, ROOM as u32, name.add(4), core::ptr::null_mut()) as usize;
+            if n == 0 || n >= ROOM {
+                0
+            } else if name.add(4).read() == u16::from(b'\\') {
+                // A UNC or device path keeps its own form.
+                core::ptr::copy(name.add(4), name, n);
+                n
+            } else {
+                n + 4
+            }
+        };
+        if len == 0 {
+            // SAFETY: from `raw_alloc` above.
+            unsafe { crate::raw_free(info.cast()) };
+            return false;
+        }
+        // SAFETY: as above.
+        unsafe { info.add(16).cast::<u32>().write((len * 2) as u32) };
+        let size = 20 + (len + 1) * 2;
+        let h =
+            open(from, DELETE | SYNCHRONIZE, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+        let ok = h != INVALID && {
+            // SAFETY: `h` is open; `info` is a FILE_RENAME_INFO of `size`
+            // bytes.
+            let ok = unsafe { SetFileInformationByHandle(h, RENAME_INFO_EX, info.cast(), size as u32) } != 0;
+            // SAFETY: `h` is open.
+            unsafe { CloseHandle(h) };
+            ok
+        };
+        // SAFETY: from `raw_alloc` above.
+        unsafe { crate::raw_free(info.cast()) };
         ok
     }
 
@@ -1439,8 +1512,11 @@ mod imp {
                         job.status = INVALID_DATA * 10000;
                         return;
                     };
-                    // Replacing the target, as `rename` does.
-                    if MoveFileExW(a.0, b.0, MOVEFILE_REPLACE_EXISTING) == 0 {
+                    // Replacing the target, as `rename` does, even while it
+                    // is open; where POSIX semantics are refused (an older
+                    // system, a FAT volume, another volume), a plain move,
+                    // which also gives the error the caller sees.
+                    if !posix_rename(&a, &b) && MoveFileExW(a.0, b.0, MOVEFILE_REPLACE_EXISTING) == 0 {
                         job.status = failed();
                     }
                 }
@@ -1665,6 +1741,7 @@ mod imp {
             job.status = OTHER * 10000 + 6;
             return;
         }
+        let stdin = h == 0;
         let h = handle(h);
         // SAFETY: `h` is a handle the package opened, `b` holds `b_len`
         // bytes, and buffers are sized.
@@ -1703,6 +1780,10 @@ mod imp {
                         got += n;
                         if offset >= 0 {
                             offset += n as i64;
+                        }
+                        if job.binary && stdin {
+                            // As on Unix: what has arrived is the answer.
+                            break;
                         }
                         if !job.binary && (got == want || job.op == READ_FD) {
                             // Finish a UTF-8 sequence cut at the end.

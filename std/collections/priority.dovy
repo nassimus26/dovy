@@ -39,16 +39,23 @@ pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) :
 
     /// Adds `element`.
     pub mut fun push(element: T) {
+        // The new element moves up through a hole: each parent that
+        // comes after it steps down one level, and the element is
+        // written once, where it stops. The queue's order is read once,
+        // and the elements' own order has a loop of its own, with no
+        // call through a function value.
         heap.add(element)
         var i = heap.count - 1
+        let before = order ?? return raise(element, i)
         while i > 0 {
             let parent = (i - 1) / 2
-            if cmp(heap[i], heap[parent]) >= 0 {
+            if before(element, heap[parent]) >= 0 {
                 break
             }
-            swap(i, parent)
+            heap[i] = heap[parent]
             i = parent
         }
+        heap[i] = element
     }
 
     /// Adds the element.
@@ -109,35 +116,70 @@ pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) :
     /// The elements from first to last: `[1, 2, 3]`.
     pub fun show(): String = toSortedList().show()
 
-    fun cmp(a: T, b: T): Int {
-        let o = order ?? return __compare(a, b)
-        return o(a, b)
-    }
-
-    mut fun swap(i: Int, j: Int) {
-        let t = heap[i]
-        heap[i] = heap[j]
-        heap[j] = t
+    // `push` under the elements' own order: `element`, just added at
+    // `from`, moves up to its place.
+    mut fun raise(element: T, from: Int) {
+        var i = from
+        while i > 0 {
+            let parent = (i - 1) / 2
+            if __compare(element, heap[parent]) >= 0 {
+                break
+            }
+            heap[i] = heap[parent]
+            i = parent
+        }
+        heap[i] = element
     }
 
     mut fun siftDown(start: Int) {
-        var i = start
+        // The element at `start` moves down through a hole, as in
+        // `push`: the smaller child steps up while it comes before it.
         let n = heap.count
+        if start >= n {
+            return
+        }
+        let before = order ?? return sink(start)
+        var i = start
+        let item = heap[i]
         while true {
             let l = 2 * i + 1
             if l >= n {
                 break
             }
             var m = l
-            if l + 1 < n and cmp(heap[l + 1], heap[l]) < 0 {
+            if l + 1 < n and before(heap[l + 1], heap[l]) < 0 {
                 m = l + 1
             }
-            if cmp(heap[m], heap[i]) >= 0 {
+            if before(heap[m], item) >= 0 {
                 break
             }
-            swap(i, m)
+            heap[i] = heap[m]
             i = m
         }
+        heap[i] = item
+    }
+
+    // `siftDown` under the elements' own order.
+    mut fun sink(start: Int) {
+        let n = heap.count
+        var i = start
+        let item = heap[i]
+        while true {
+            let l = 2 * i + 1
+            if l >= n {
+                break
+            }
+            var m = l
+            if l + 1 < n and __compare(heap[l + 1], heap[l]) < 0 {
+                m = l + 1
+            }
+            if __compare(heap[m], item) >= 0 {
+                break
+            }
+            heap[i] = heap[m]
+            i = m
+        }
+        heap[i] = item
     }
 
     internal mut fun heapify() {

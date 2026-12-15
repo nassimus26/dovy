@@ -11,12 +11,11 @@
 // result, which this file reads back.
 //
 // Not yet: the check of the program alone, without its test code (a
-// program is assumed to check, as in `dovyc build`); workspaces
-// (`--group`, `-p`); and results reported while the tests still run
-// (`--format teamcity` prints them when the run ends: `os.run` gives a
-// program's output once it has finished).
+// program is assumed to check, as in `dovyc build`). Results are read
+// while the tests run: the runner writes a file (`os.Redirect.File`)
+// that `Tail` follows, so `--format teamcity` fills an IDE's tree live.
 
-import driver.{loadUnit, shownOf, BuildUnit, SourceFile}
+import driver.{loadUnit, shownOf, workspaceMembers, BuildUnit, SourceFile, changedTests, docExamples}
 import fs
 import hir.{testsIn, testFnName, TestDecl, DEFAULT_TEST_TIMEOUT}
 import os
@@ -30,6 +29,7 @@ class TestRequest {
     internal var filter: String? = null
     internal var jobs = 0
     internal var failFast = false
+    internal var offline = false
     internal var tags: List<String> = []
     internal var skipTags: List<String> = []
     internal var coverage = false
@@ -37,8 +37,17 @@ class TestRequest {
     internal var teamcity = false
     // `--race N` and `--schedule SEED`: the seeds each test runs under.
     internal var seeds: List<Int> = []
+    // `--doc`: only the examples of the documentation (18.6).
+    internal var doc = false
+    // `--changed`: only the tests the uncommitted changes can affect.
+    internal var changed = false
+    // `--release`: the tests run against the optimized build (19.12).
+    internal var release = false
     // An option that is not there yet, which stops the run.
     internal var later = ""
+    // `--group NAME[,NAME]` and `-p MEMBER`: the members of a workspace.
+    internal var group: String? = null
+    internal var package: String? = null
     // Passed on to the build.
     internal var build: List<String> = []
 }
@@ -52,22 +61,16 @@ fun testRequest(args: List<String>): Result<TestRequest, String> {
         let value = if i + 1 < args.count then args[i + 1] else ""
         if a == "--fail-fast" {
             r.failFast = true
+        } else if a == "--offline" {
+            r.offline = true
         } else if a == "--coverage" {
             r.coverage = true
         } else if a == "--release" {
-            if r.later == "" {
-                r.later = "`dovy test --release` arrives with the LLVM backend, in Phase 2"
-            }
+            r.release = true
         } else if a == "--changed" {
-            if r.later == "" {
-                r.later = "`dovy test --changed` arrives with the query graph's file dependencies, in Phase 2"
-            }
+            r.changed = true
         } else if a == "--doc" {
-            if r.later == "" {
-                r.later = "`dovy test --doc` arrives with `dovy doc`, in Phase 2"
-            }
-        } else if a == "--group" or a == "-p" or a == "--package" {
-            return Err("`dovyc test` does not test the members of a workspace yet: run it in each member")
+            r.doc = true
         } else if a == "--race" {
             // The number of schedules is optional: 20 without one.
             let n = value.toInt(10)
@@ -86,12 +89,16 @@ fun testRequest(args: List<String>): Result<TestRequest, String> {
                 r.seeds.add(seed)
                 seed += 1
             }
-        } else if a == "--jobs" or a == "--tag" or a == "--skip-tag" or a == "--coverage-min" or a == "--format" or a == "--schedule" or a == "--std" or a == "--prelude" or a == "--runtime" {
+        } else if a == "--jobs" or a == "--group" or a == "-p" or a == "--package" or a == "--tag" or a == "--skip-tag" or a == "--coverage-min" or a == "--format" or a == "--schedule" or a == "--std" or a == "--prelude" or a == "--runtime" {
             if i + 1 >= args.count {
                 return Err("`$a` needs a value")
             }
             if a == "--jobs" {
                 r.jobs = value.toInt(10) ?? return Err("`--jobs` takes a number, not `$value`")
+            } else if a == "--group" {
+                r.group = value
+            } else if a == "-p" or a == "--package" {
+                r.package = value
             } else if a == "--tag" {
                 r.tags.add(value)
             } else if a == "--skip-tag" {
@@ -127,16 +134,19 @@ fun testRequest(args: List<String>): Result<TestRequest, String> {
 
 internal fun testCommand(args: List<String>): Int {
     let request = match testRequest(args) {
-        Ok(r) -> r
+        Ok(r)  -> r
         Err(e) -> {
             printError("error: $e")
             return 2
         }
     }
-    match runTests(request) {
+    match testSelected(request) {
         Ok(status) -> return status
-        Err(e) -> {
-            printError("error: $e")
+        Err(e)     -> {
+            // "" for errors already reported.
+            if e != "" {
+                printError("error: $e")
+            }
             return 1
         }
     }
@@ -146,6 +156,9 @@ internal fun testCommand(args: List<String>): Int {
 fun isUnder(path: String, root: String): Bool = path == root or path.startsWith(root + "/") or path.startsWith(root + "\\")
 
 fun isTestCode(unit: BuildUnit, f: SourceFile): Bool {
+    if f.testCode {
+        return true
+    }
     // The file's name without its directory and its extension.
     var from = 0
     var dot = -1
@@ -164,26 +177,76 @@ fun isTestCode(unit: BuildUnit, f: SourceFile): Bool {
     return stem.endsWith("_test") or (unit.root != "" and isUnder(f.path, fs.join(unit.root, "tests")))
 }
 
-// `dovyc test` in the project around the current directory.
-fun runTests(args: TestRequest): Result<Int, String> {
+// `dovyc test` in the project around the current directory, or in the
+// members of the workspace that `--group` or `-p` select, or that a
+// workspace without a package of its own has (`run` of
+// crates/dovy_cli/src/test.rs).
+fun testSelected(args: TestRequest): Result<Int, String> {
+    let members = workspaceMembers(".", args.group, args.package)? ?? return runTests(args, ".")
+    var status = 0
+    for m in members {
+        printError("Testing $m")
+        match runTests(args, m) {
+            Ok(s)  -> {
+                if s != 0 {
+                    status = s
+                }
+            }
+            Err(e) -> {
+                // "" for errors already reported.
+                if e != "" {
+                    printError("error: $m: $e")
+                }
+                status = 1
+            }
+        }
+    }
+    return Ok(status)
+}
+
+// `dovyc test` in the project around `dir`.
+fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     if args.later != "" {
         return Err(args.later)
     }
-    var buildArgs = ["build", ".", "-o", "-"]
+    var buildArgs = ["build", dir, "-o", "-"]
     for a in args.build {
         buildArgs.add(a)
     }
     let request = buildRequest(buildArgs)?
+    request.release = args.release
     if not fs.exists(request.std) {
         return Err("no standard library in ${request.std}: give its directory with --std DIR or DOVY_STD")
     }
     let times = Timings()
-    let unit = loadUnit(".", request.std, true)?
+    let unit = loadUnit(dir, request.std, true, fetching(request.offline))?
     times.mark("load")
     if unit.root == "" {
         return Err("`dovy test` runs in a project")
     }
     let root = unit.root
+    // The examples in the documentation of the project's own files are
+    // tests too (18.6): one generated file for each file that has some,
+    // with the name and the path of its source, so that a failure and an
+    // editor's test tree point there.
+    let sourceCount = unit.files.count
+    var at = 0
+    while at < sourceCount {
+        let f = unit.files[at]
+        let own = not f.generated and isUnder(f.path, root) and (at >= unit.fileScope.count or unit.fileScope[at] == 0)
+        let made = if own then docExamples(f.text) else null
+        if made != null {
+            let examples = SourceFile(f.path, made, f.package)
+            examples.display = f.display
+            examples.generated = true
+            examples.testCode = true
+            unit.files.add(examples)
+            if unit.fileScope.count > 0 {
+                unit.fileScope.add(0)
+            }
+        }
+        at += 1
+    }
     var testFiles: List<Bool> = []
     var trees: List<Tree> = []
     for f in unit.files {
@@ -192,9 +255,25 @@ fun runTests(args: TestRequest): Result<Int, String> {
     }
     let tests = testsIn(trees)
     let jobs = if args.jobs > 0 then args.jobs else if os.cpuCount() > 0 then os.cpuCount() else 4
-    let selected = selectTests(tests, unit, args)
+    var affected: List<Bool>? = null
+    if args.changed {
+        let c = changedTests(unit)?
+        printError(c.note)
+        affected = c.affected
+    }
+    var selected = selectTests(tests, unit, args, affected)
+    if args.doc {
+        var kept: List<Int> = []
+        for k in selected {
+            if tests[k].file >= sourceCount {
+                kept.add(k)
+            }
+        }
+        selected = kept
+    }
     var ignored: List<Int> = []
     var toRun: List<Int> = []
+    var i = 0
     for k in selected {
         if tests[k].ignore != null and (args.filter ?? "\u{0}") != tests[k].name {
             ignored.add(k)
@@ -203,9 +282,32 @@ fun runTests(args: TestRequest): Result<Int, String> {
         }
     }
 
+    // The program alone: test code must not be needed to compile it.
+    let allFiles = unit.files
+    let allScopes = unit.fileScope
+    var keepFiles: List<SourceFile> = []
+    var keepScopes: List<Int> = []
+    i = 0
+    while i < allFiles.count {
+        if not testFiles[i] {
+            keepFiles.add(allFiles[i])
+            if i < allScopes.count {
+                keepScopes.add(allScopes[i])
+            }
+        }
+        i += 1
+    }
+    unit.files = keepFiles
+    unit.fileScope = keepScopes
+    let alone = checkProgram(request, unit)
+    unit.files = allFiles
+    unit.fileScope = allScopes
+    alone?
+    times.mark("check the program")
+
     // The files measured: the project's own, outside its tests.
     var own: List<Int> = []
-    var i = 0
+    i = 0
     while i < unit.files.count {
         if not testFiles[i] and not unit.files[i].generated and isUnder(unit.files[i].path, root) {
             own.add(i)
@@ -233,7 +335,11 @@ fun runTests(args: TestRequest): Result<Int, String> {
     }
     let outDir = fs.join(fs.join(root, "target"), "test")
     let _ = fs.createDir(outDir, parents = true)
-    let exe = fs.join(outDir, "${unit.name}_test${if WINDOWS then ".exe" else ""}")
+    // The optimized runner and its objects go beside the dev ones; the
+    // reports stay in `target/test`.
+    let buildDir = if args.release then fs.join(outDir, "release") else outDir
+    let _ = fs.createDir(buildDir, parents = true)
+    let exe = fs.join(buildDir, "${unit.name}_test${if WINDOWS then ".exe" else ""}")
     request.output = exe
     buildUnit(request, unit, view, times)?
 
@@ -248,19 +354,43 @@ fun runTests(args: TestRequest): Result<Int, String> {
     if coverage {
         env["DOVY_COVERAGE_OUT"] = keysFile
     }
-    let ran = match os.run(exe, [], dir = root, env = env) {
-        Ok(o) -> o
+    // The runner writes its results to a file, read as the tests end so
+    // a test tree fills in live; what the tests write to standard error
+    // goes straight through.
+    let written = fs.join(outDir, "runner.out")
+    let _ = fs.remove(written)
+    let watch = Watch()
+    let runnerEnv = env
+    let running = async {
+        let r = os.run(exe, [], dir = root, env = runnerEnv, out = os.Redirect.File(written), err = os.Redirect.Inherit)
+        watch.finish()
+        r
+    }
+    let tail = Tail(written)
+    var collected = StringBuilder()
+    var reading = true
+    while reading {
+        // The last pass reads what was written until the runner ended.
+        reading = not watch.finished()
+        for line in tail.lines(not reading) {
+            collected.append(line)
+            if tree != null {
+                tree.line(if line.endsWith("\n") then line.__slice(0, line.byteCount - 1) else line)
+            }
+        }
+        if reading {
+            sleep(10ms)
+        }
+    }
+    let ran = match await running {
+        Ok(o)  -> o
         Err(e) -> return Err("cannot run $exe: ${e.message}")
     }
+    let _ = fs.remove(written)
     let elapsed = f64(__monotonicNanos() - started) / 1000000000.0
-    // What the tests wrote to standard error, which `dovy test` lets through.
-    if ran.stderr != "" {
-        printError(if ran.stderr.endsWith("\n") then ran.stderr.__slice(0, ran.stderr.byteCount - 1) else ran.stderr)
-    }
-    let stdout = ran.stdout
+    let stdout = collected.build()
     let results = readResults(stdout)
     if tree != null {
-        tree.replay(stdout)
         tree.finish(toRun, results)
     }
 
@@ -370,21 +500,21 @@ fun statusOf(status: Int): String {
     }
     let signal = -status
     let name = match signal {
-        4 -> " (SIGILL)"
-        6 -> " (SIGABRT)"
-        7 -> " (SIGBUS)"
-        8 -> " (SIGFPE)"
-        9 -> " (SIGKILL)"
-        11 -> " (SIGSEGV)"
-        13 -> " (SIGPIPE)"
-        15 -> " (SIGTERM)"
+        4    -> " (SIGILL)"
+        6    -> " (SIGABRT)"
+        7    -> " (SIGBUS)"
+        8    -> " (SIGFPE)"
+        9    -> " (SIGKILL)"
+        11   -> " (SIGSEGV)"
+        13   -> " (SIGPIPE)"
+        15   -> " (SIGTERM)"
         else -> ""
     }
     return "signal: $signal$name"
 }
 
 // The tests a run selects, by filter and tag, in order.
-fun selectTests(tests: List<TestDecl>, unit: BuildUnit, args: TestRequest): List<Int> {
+fun selectTests(tests: List<TestDecl>, unit: BuildUnit, args: TestRequest, affected: List<Bool>?): List<Int> {
     let filter = args.filter
     var anyExact = false
     for t in tests {
@@ -398,6 +528,9 @@ fun selectTests(tests: List<TestDecl>, unit: BuildUnit, args: TestRequest): List
         let t = tests[k]
         k += 1
         if t.table {
+            continue
+        }
+        if affected != null and not affected[t.file] {
             continue
         }
         let package = unit.files[t.file].package
@@ -635,6 +768,67 @@ fun junit(unit: BuildUnit, tests: List<TestDecl>, results: List<Outcome>, ignore
     return x.build()
 }
 
+// Whether the test runner has ended, told by the fiber that waits for it.
+shared class Watch {
+    var done = false
+
+    pub fun finish() {
+        done = true
+    }
+
+    pub fun finished(): Bool = done
+}
+
+// Reads a file another program is writing, a few whole lines at a time.
+class Tail(path: String) {
+    var offset = 0
+    var rest = Bytes.empty()
+
+    // The lines written since the last call, each with its line end; with
+    // `last`, also the text after the last line end.
+    internal fun lines(last: Bool): List<String> {
+        var out: List<String> = []
+        let file = fs.File.open(path).ok() ?? return out
+        var more = true
+        while more {
+            let chunk = file.readBytesAt(offset, 65536).ok() ?? Bytes.empty()
+            offset += chunk.count
+            rest = rest + chunk
+            more = chunk.count == 65536
+        }
+        let _ = file.finish()
+        var from = 0
+        while true {
+            let at = rest.indexOf(u8(10), from) ?? break
+            out.add(textOfBytes(rest.slice(from, at + 1)))
+            from = at + 1
+        }
+        rest = rest.drop(from)
+        if last and rest.count > 0 {
+            out.add(textOfBytes(rest))
+            rest = Bytes.empty()
+        }
+        return out
+    }
+}
+
+// The text of `bytes`, each byte that is not UTF-8 replaced by U+FFFD.
+fun textOfBytes(bytes: Bytes): String {
+    let text = bytes.decodeUtf8()
+    if text != null {
+        return text
+    }
+    var out = StringBuilder()
+    for b in bytes {
+        if b < u8(128) {
+            out.append(Bytes.of([b]).decodeUtf8() ?? "")
+        } else {
+            out.append("\u{FFFD}")
+        }
+    }
+    return out.build()
+}
+
 // Escapes a value of a TeamCity service message.
 fun tc(s: String): String = s.replace("|", "||").replace("'", "|'").replace("\n", "|n").replace("\r", "|r").replace("[", "|[").replace("]", "|]").replace("\u{85}", "|x").replace("\u{2028}", "|l").replace("\u{2029}", "|p").replace(MARK, "")
 
@@ -680,22 +874,23 @@ class TeamCity(unit: BuildUnit, tests: List<TestDecl>) {
         print("##teamcity[testFinished nodeId='t${r.k}' duration='${r.ms}']")
     }
 
-    // What the runner printed, in order: each result as its test's node,
-    // and the tests' own lines as they are.
-    internal fun replay(stdout: String) {
-        var pending = ""
-        for bare in stdout.lines() {
-            if bare.startsWith(MARK) or pending != "" {
-                pending = pending + bare + "\n"
-                if bare.startsWith(MARK + "pass ") or bare == MARK + "end" {
-                    for r in readResults(pending) {
-                        result(r)
-                    }
-                    pending = ""
+    // The lines of a result that has not ended yet.
+    var pending = ""
+
+    // A line the runner printed: a result shows as its test's node once
+    // its last line is there, and the tests' own lines as they are.
+    internal fun line(text: String) {
+        let bare = if text.endsWith("\r") then text.__slice(0, text.byteCount - 1) else text
+        if bare.startsWith(MARK) or pending != "" {
+            pending = pending + bare + "\n"
+            if bare.startsWith(MARK + "pass ") or bare == MARK + "end" {
+                for r in readResults(pending) {
+                    result(r)
                 }
-            } else {
-                print(bare)
+                pending = ""
             }
+        } else {
+            print(bare)
         }
     }
 

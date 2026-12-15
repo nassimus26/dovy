@@ -1,0 +1,26 @@
+// What a type's static members may not be (spec 4.5).
+
+class Registry {
+    static var count = 0
+    const LIMIT = 3
+    pub static const NAME = "registry"
+    static let fixed = 1
+    static lazy let empty: Int
+    static const SIZE = 2
+    static const SIZE = 3
+    pub fun size(): Int = SIZE
+}
+
+enum Level {
+    Low, High
+    pub static const DEFAULT: Level = Low
+    static lazy let all: List<Level> = [Low, High]
+    pub static fun count(): Int = all.count
+}
+
+fun main() {
+    print(Level.DEFAULT)
+    print(Level.count())
+    print(Registry.SIZE)
+    Level.DEFAULT = Level.High
+}

@@ -73,6 +73,10 @@ extend BodyCk {
             }
             return null
         }
+        let builtin = program.builtinImpl(t, wanted)
+        if builtin != null {
+            return builtin.traitRef.args
+        }
         let adt = types.adtOf(t)
         if adt < 0 {
             return null
@@ -290,7 +294,8 @@ extend BodyCk {
                 }
                 let tr = TraitRef(b.id, args)
                 if not implements(b0.ty, tr) {
-                    error(at, "`${show(b0.ty)}` does not implement `${showTrait(tr)}`, which `${param.name}` requires in `$fname`")
+                    let badt = types.adtOf(b0.ty)
+                    error(at, "`${show(b0.ty)}` does not implement `${showTrait(tr)}`, which `${param.name}` requires in `$fname`", help = if badt >= 0 then "list it after `:` where `${program.adts[badt].name}` is declared" else "")
                 }
             }
         }
@@ -323,6 +328,17 @@ extend BodyCk {
                         return m.func
                     }
                     break
+                }
+            }
+        }
+        // A trait implemented for a built-in type in an `extend` block:
+        // its member, resolved for the type when lowered.
+        for b in program.builtinImpls {
+            if b.ty == t {
+                for m in program.traits[b.imp.traitRef.id].members {
+                    if m.name == name and not m.getter and not m.isStatic {
+                        return m.func
+                    }
                 }
             }
         }

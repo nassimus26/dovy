@@ -1,7 +1,12 @@
+Ok(70)
+Account(balance=70, attempts=3)
+75
+Account(balance=75, attempts=3)
 6
 6
 15
 2
 Ok(3)
 7
+deposit [(amount, 5)]
 traced [(n, 4)]

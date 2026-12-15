@@ -14,7 +14,7 @@ import check.{BI_REQUIRE, BI_ASSERT, BI_CONVERT, BI_BYTE_COUNT, BI_CHAR_COUNT, B
 import hir.{AdtKind, FuncKind, MEMBER_METHOD}
 import types.{Type, TypeKind, STR, CHAR, intBits, intSigned}
 import mir.{BinOp, Callee, Const, DbgTy, Layout, LayoutField, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TrapKind}
-import mir.{localPlace, runtimeSymbol, hexOf, textOf, numTy, STRING_LAYOUT, VTABLE_HEADER_WORDS, OBJECT_HEADER}
+import mir.{localPlace, runtimeSymbol, hexOf, textOf, numTy, STRING_LAYOUT, VTABLE_HEADER_WORDS, OBJECT_HEADER, TYPE_INFO_WORDS}
 
 extend Lower {
     // Room for the digits of a number shown in a function's own memory.
@@ -671,8 +671,22 @@ extend FnLower {
             unported("showing `${l.show(t)}`")
             return temp(MTy.Agg(STRING_LAYOUT))
         }
-        let callee = Callee.Func(l.funcId(f, l.tys.argsOf(t)))
         let m = l.mty(t)
+        // A class in a line names its own class: its `show()` through the
+        // instance's method table (5.6).
+        let slot = l.dispatchSlot(adt, f)
+        if slot >= 0 {
+            let objp = temp(MTy.Ptr)
+            assign(objp, Rvalue.Use(op(v, MTy.Ptr)))
+            let info = temp(MTy.Ptr)
+            assign(info, Rvalue.Use(Operand.Copy(Place(true, objp.local, 8, MTy.Ptr))))
+            let at = Place(true, info.local, l.program.ptrBytes * (TYPE_INFO_WORDS + slot), MTy.Ptr)
+            let out = temp(MTy.Agg(STRING_LAYOUT))
+            push(Stmt.Call(out, Callee.Indirect(at), [Operand.Copy(objp)]))
+            own(Val.Mem(out), STR)
+            return out
+        }
+        let callee = Callee.Func(l.funcId(f, l.tys.argsOf(t)))
         var recv: List<Operand> = []
         if m != null {
             recv.add(arg(v, m))

@@ -144,6 +144,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("cluster", "cluster/dataset.dovy", include_str!("../../../std/cluster/dataset.dovy")),
     ("cluster", "cluster/sources.dovy", include_str!("../../../std/cluster/sources.dovy")),
     ("cluster", "cluster/mesh.dovy", include_str!("../../../std/cluster/mesh.dovy")),
+    ("cluster", "cluster/plan.dovy", include_str!("../../../std/cluster/plan.dovy")),
     ("cluster", "cluster/members.dovy", include_str!("../../../std/cluster/members.dovy")),
     ("sync", "sync/atomic.dovy", include_str!("../../../std/sync/atomic.dovy")),
     ("sync", "sync/concurrent_map.dovy", include_str!("../../../std/sync/concurrent_map.dovy")),
@@ -190,7 +191,7 @@ pub(crate) fn modules() -> BTreeSet<&'static str> {
 /// The path of each import in `text`: `time` for `import time.{Date}`,
 /// `net.tls` for `import net.tls.{TlsConfig}`, `orders.Order` for
 /// `import orders.Order`.
-fn imported(text: &str) -> Vec<&str> {
+pub(crate) fn imported(text: &str) -> Vec<&str> {
     text.lines()
         .filter_map(|l| {
             let l = l.trim_start();

@@ -10,6 +10,7 @@
 // project and package).
 
 import fs
+import os
 
 fun flag(b: Bool): String = if b then "1" else "0"
 
@@ -22,7 +23,9 @@ pub fun unitLayout(unit: BuildUnit): String {
         for d in s.deps {
             deps.add("${d.0}=${d.1}")
         }
-        out.append("scope ${s.prefix}\t${s.name}\t${flag(s.migrated)}\t${flag(s.pythonModule)}\t${deps.join(",")}\n")
+        out.append(
+            "scope ${s.prefix}\t${s.name}\t${flag(s.migrated)}\t${flag(s.pythonModule)}\t${deps.join(",")}\n",
+        )
     }
     var i = 0
     while i < unit.files.count {
@@ -33,6 +36,10 @@ pub fun unitLayout(unit: BuildUnit): String {
     }
     if unit.features.count > 0 {
         out.append("features ${unit.features.join(",")}\n")
+    }
+    // Another machine's system and processor, for `Target.os()`.
+    if unit.target != os.target() {
+        out.append("target ${targetOs(unit.target)} ${targetArch(unit.target)}\n")
     }
     for line in embedLines(unit) {
         out.append("embed $line\n")
@@ -85,6 +92,9 @@ fun prefixOf(path: String): String {
 // Whether `f` is test code of `unit`: a `*_test.dovy` file, or one under
 // the project's `tests/` (chapter 19.2), as `is_test_file` of test.rs.
 internal fun isTestFile(unit: BuildUnit, f: SourceFile): Bool {
+    if f.testCode {
+        return true
+    }
     if fileStem(f.path).endsWith("_test") {
         return true
     }
@@ -103,14 +113,14 @@ pub fun writeUnit(std: String, path: String, out: String): Result<Unit, String> 
     let files = joinPath(out, "files")
     match fs.createDir(files, parents = true) {
         Err(e) -> return Err("cannot create $files: ${e.message}")
-        else -> {}
+        else   -> {}
     }
     var i = 0
     while i < unit.files.count {
         let at = joinPath(files, "$i.dovy")
         match fs.writeText(at, unit.files[i].text) {
             Err(e) -> return Err("cannot write $at: ${e.message}")
-            else -> {}
+            else   -> {}
         }
         i += 1
     }
@@ -118,14 +128,14 @@ pub fun writeUnit(std: String, path: String, out: String): Result<Unit, String> 
         let dir = joinPath(out, "migrations")
         match fs.createDir(dir, parents = true) {
             Err(e) -> return Err("cannot create $dir: ${e.message}")
-            else -> {}
+            else   -> {}
         }
         var m = 0
         while m < unit.migrationTexts.count {
             let at = joinPath(dir, "$m.sql")
             match fs.writeText(at, unit.migrationTexts[m]) {
                 Err(e) -> return Err("cannot write $at: ${e.message}")
-                else -> {}
+                else   -> {}
             }
             m += 1
         }
@@ -133,7 +143,7 @@ pub fun writeUnit(std: String, path: String, out: String): Result<Unit, String> 
     let layout = joinPath(out, "layout.txt")
     match fs.writeText(layout, unitLayout(unit)) {
         Err(e) -> return Err("cannot write $layout: ${e.message}")
-        else -> {}
+        else   -> {}
     }
     return Ok(Unit)
 }
@@ -165,7 +175,7 @@ internal fun embedLines(unit: BuildUnit): List<String> {
                     read = "-it is outside the project"
                 } else {
                     read = match fs.readBytes(full) {
-                        Ok(b) -> "+${b.hex()}"
+                        Ok(b)  -> "+${b.hex()}"
                         Err(e) -> "-${e.message}"
                     }
                 }

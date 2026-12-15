@@ -22,6 +22,7 @@ if name == null then return
 - The condition is a `Bool`. There are no parentheses around it.
 - The body is a block, or `then` followed by a single expression ([Q1](decisions.md#q1)).
 - Used as an expression, `if` needs an `else`.
+- Its type joins the types of the two branches. An empty `[]` or `[:]` in one branch takes the type of the other, so `if done then [] else pending` needs no written type (`run/empty_branch_literals.dovy`).
 
 A condition may test and destructure with `is`. The bindings are in scope in the body:
 
@@ -94,6 +95,7 @@ match value {
 - Status: literal, range, binding, variant, value, class, tuple, `null` and type-test (`is T`, `u is T`) and list patterns (`[]`, `[x]`, `[first, ...rest]`, `[..., last]`, `[a, ...middle, z]`) are implemented. List patterns count toward exhaustiveness by length, so `[]` and `[head, ...tail]` cover every list. A `...rest` binding may be read in the arm's guard, and bound in every alternative of `|` when each leaves out as many elements before and after it: `["a", ...rest] | ["b", ...rest]`.
 - All alternatives in `a | b` must bind the same names with the same types.
 - A guard `if cond` may use the names the pattern binds.
+- The value of a `match` joins the types of its arms. An arm that is an empty `[]` or `[:]` takes the type of the other arms, so `match n { 0 -> [], _ -> [n, n] }` needs no written type (`run/empty_branch_literals.dovy`).
 
 Patterns are also used in `let`, in `for` and after `is`:
 

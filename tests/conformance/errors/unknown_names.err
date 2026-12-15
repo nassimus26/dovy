@@ -1,0 +1,25 @@
+error: cannot find `Usr`
+  --> unknown_names.dovy:10:13
+   |
+10 |     let u = Usr(id = 1, name = "Ada")
+   |             ^^^
+   |
+help: did you mean `User`?
+error: cannot find `connect`
+  --> unknown_names.dovy:11:5
+   |
+11 |     connect("db", timeout = 2)
+   |     ^^^^^^^
+error: cannot find `total`
+  --> unknown_names.dovy:13:5
+   |
+13 |     total(...xs)
+   |     ^^^^^
+error: cannot find `pritn`
+  --> unknown_names.dovy:14:5
+   |
+14 |     pritn(User(1, "Ada"))
+   |     ^^^^^
+   |
+help: did you mean `print`?
+error: could not compile `unknown_names`: 4 errors

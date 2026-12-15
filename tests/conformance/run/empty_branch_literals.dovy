@@ -1,0 +1,37 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An empty `[]` or `[:]` in one branch of an `if` takes the type of the
+// other branch, and in an arm of a `match` the type of the other arms
+// (8.1, 8.2), with no type written.
+
+fun pick(c: Bool, xs: List<Int>): List<Int> {
+    let a = if c then [] else xs
+    return a
+}
+
+fun repeated(n: Int) = match n {
+    0 -> []
+    1 -> { [] }
+    _ -> [n, n]
+}
+
+fun counts(words: List<String>) = match words {
+    [] -> [:]
+    [w, ...] -> [w: words.count]
+}
+
+fun main() {
+    print(pick(true, [1]))
+    print(pick(false, [1, 2]))
+    let c = false
+    let m = if c { [:] } else { ["a": 1] }
+    print(m)
+    let names = if c then [] else ["ada", "grace"]
+    print(names.count)
+    print(repeated(0))
+    print(repeated(1).count)
+    print(repeated(3))
+    print(counts([]))
+    print(counts(["ada", "grace"]))
+}

@@ -21,7 +21,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `math` | Functions, constants, `BigInt`, `Decimal`, `Rational`, `Complex`, `random`, `simd` (portable vectors, stable from the first release), `diff` (automatic differentiation) |
 | `time` | `Instant`, `Duration`, `Date`, `Time`, `DateTime`, `ZonedDateTime`, `TimeZone`, formatting |
 | `io` | `Reader`, `Writer`, buffering, `stdin`, `stdout`, `stderr` |
-| `fs` | `Path`, `File`, directories, `walk` over a tree, watching, temporary files, positional and direct I/O, durability (17.10) |
+| `fs` | `Path`, `File`, the standard streams as files (`fs.stdin()`, `fs.stdout()`, `fs.stderr()`), directories, `walk` over a tree, watching, temporary files, positional and direct I/O, durability (17.10) |
 | `net` | TCP, UDP, Unix sockets; DNS with record queries (`net.dns`); TLS 1.3 and 1.2 with session inspection and X.509 validation (`net.tls`); QUIC (`net.quic`) (17.11). Each is a package of its own, compiled only when imported |
 | `http` | Client, server, routing, middleware, HTTP/1.1, HTTP/2 and HTTP/3, WebSocket, server-sent events |
 | `json`, `toml`, `yaml`, `csv`, `xml` | Parsing and writing; `@Derive` support |
@@ -69,7 +69,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 
 Dovy's own database, Dovy-DB, is a module of its own (`db/`) for the same reason.
 
-**Status (`net`):** TCP, UDP, Unix sockets and name resolution are written in Dovy under `std/net/` over non-blocking system sockets. `TcpStream.connect` (a name's addresses tried in turn, IPv4 first), `connectUnix`, `TcpListener.bind` and `bindUnix` with `accept`, `UdpSocket` with `sendTo` and `receive`, `net.resolve`, local and peer addresses, no-delay and keep-alive, `shutdownWrite`, and `NetError` with portable kinds and `isTransient`. Data is `Bytes` or text; `reader()` gives a `StreamReader` that reads lines for one fiber. Sockets are `shared class`es without mutable fields, so one fiber can read while another writes, and closing a socket wakes the fibers waiting on it. A call that would block parks only its fiber: one poller thread waits on kqueue (macOS, FreeBSD) or epoll (Linux, Android), edge-triggered, or on Windows on `WSAPoll` over the sockets fibers wait on, woken by a loopback datagram when a fiber starts waiting, and readies the waiting fibers; resolution runs on the I/O threads. `timeout` and a scope's cancellation stop a fiber waiting on a socket. Tested by `run/net_sockets.dovy` in dev, release and mixed builds, and with the TLS, HTTP and QUIC programs on Windows x64 and arm64 (`windows-sockets.yml`); the reference interpreter skips it. Not yet: I/O completion ports on Windows, `io_uring`, reading into a caller's buffer without a copy (17.10) and `Seq` of chunks (28.6).
+**Status (`net`):** TCP, UDP, Unix sockets and name resolution are written in Dovy under `std/net/` over non-blocking system sockets. `TcpStream.connect` (a name's addresses tried in turn, IPv4 first), `connectUnix`, `TcpListener.bind` and `bindUnix` with `accept`, `UdpSocket` with `sendTo` and `receive` (`receive(within = 200ms)` waits at most that long and gives `TimedOut`, the socket staying open), `net.resolve`, local and peer addresses, no-delay and keep-alive, `shutdownWrite`, and `NetError` with portable kinds and `isTransient`. Data is `Bytes` or text; `reader()` gives a `StreamReader` that reads lines for one fiber. Sockets are `shared class`es without mutable fields, so one fiber can read while another writes, and closing a socket wakes the fibers waiting on it. A call that would block parks only its fiber: one poller thread waits on kqueue (macOS, FreeBSD) or epoll (Linux, Android), edge-triggered, or on Windows on `WSAPoll` over the sockets fibers wait on, woken by a loopback datagram when a fiber starts waiting, and readies the waiting fibers; resolution runs on the I/O threads. `timeout` and a scope's cancellation stop a fiber waiting on a socket. Tested by `run/net_sockets.dovy` in dev, release and mixed builds, and with the TLS, HTTP and QUIC programs on Windows x64 and arm64 (`windows-sockets.yml`); the reference interpreter skips it. Not yet: I/O completion ports on Windows, `io_uring`, reading into a caller's buffer without a copy (17.10) and `Seq` of chunks (28.6).
 
 ## 17.3 Collections
 
@@ -292,6 +292,40 @@ On Linux these go through `io_uring` and park only the fiber ([11.1](11-concurre
 
 **Status (bytes):** `Bytes` and `ByteBuffer` are in the prelude: `Bytes` from a list, hexadecimal text or a string (`s.bytes()`), with indexing, `slice`, `take`, `drop`, `+`, `indexOf`, `startsWith`, `decodeUtf8`, `hex`, and integers read at an offset in either byte order (`readU16(at, bigEndian = true)` and the 8-, 32- and 64-bit forms), with `readI64s(at, count)` reading many little-endian 64-bit integers at once into a `List<Int>` (one copy by the runtime, `run/bytes_read_i64s.dovy`); `ByteBuffer` appends bytes, text and integers and writes integers in place, and `toBytes()` shares its bytes until either side changes. The `fs` package reads and writes whole files as bytes (`fs.readBytes`, `fs.writeBytes`) and `File` reads and writes them at the cursor or at an offset (`readBytes`, `writeBytes`, `readBytesAt`, `writeBytesAt`); the `net` package's sockets read and write `Bytes`. `File.open(path, direct = true)` and `File.update(path, direct = true)` bypass the page cache (`O_DIRECT` on Linux and FreeBSD, `F_NOCACHE` on macOS), with offsets and counts checked against `fs.DIRECT_ALIGNMENT` (4096) and the transfer done through an aligned buffer of the runtime, so any `Bytes` serves; `file.allocate(offset, length)` reserves space (`posix_fallocate`, `F_PREALLOCATE` on macOS) and grows the file to the end of it; `sync` uses `F_FULLFSYNC` on macOS. The `memory` package has `Budget(limit, name, parent)` with nested children, `reserve` giving a `Lease` that returns its bytes on `close()`, at the end of `use` or when its last reference goes away, `resize`, `buffer(size)` for a zeroed buffer paid for by the budget, and its use, peak and refusals; `Bytes.zeros(n)` makes a buffer. Tested by `run/bytes.dovy` and `run/memory_budget.dovy` in every build and the reference interpreter. `file.readInto(buffer, offset = at)` appends to the caller's `ByteBuffer`, from `at` or from the cursor without one, and returns the count read, so one buffer serves a loop of reads; `memory.stats()` gives the bytes of the allocator's chunks and of the pages given to each size class, counted per page and never per block, so allocating costs nothing more (the reference interpreter has no pool and reports none) (`run/systems_core.dovy`). `fs.walk` is as described below, a lazy iterator of `WalkEntry` whose links are told apart with `lstat`, loops found by device and file number, on macOS, Linux on x86-64 and AArch64 (`run/fs_walk.dovy`); it holds the sorted names of each directory on the current path, so its memory is the depth times the widest directory. `bytes.view<T>(at)` reads a value in place and `bytes.viewList<T>(at, count)` gives a `ViewList` that shares the bytes and reads each element when asked; `buffer.write(at, value)` writes one into a `ByteBuffer`. The canonical layout puts each field, in order, at the next multiple of its alignment (a number's size, a value's largest field's) and rounds the whole up to its alignment, as C does, little-endian; fields are integers of every width, `f32`, `f64`, `Bool` and such values, others rejected at compile time with the field named; offsets are checked against the alignment and the length once, when the view is made (`run/bytes_views.dovy`). `Bytes.allocate(size, hugePages = true)` asks Linux for transparent huge pages under the whole 2 MiB pages of the buffer before it is touched, and is an ordinary buffer elsewhere. `budget.stats()` gives a `BudgetStats` tree (limit, use, peak and refusals, with the children still alive), and `memory.stats().budgets` the trees of the budgets without a parent that have reserved or have children; budgets are listed weakly, so listing keeps none alive; `memory.stats().fiber` gives the calling fiber's share, the bytes the allocator took while it ran (pages for small blocks and whole large blocks, counted where the allocator leaves its fast path, so the paths that allocate and free stay as they were) and its stack (`run/memory_budget.dovy`). Not yet: arenas charged to a budget, budgets as metrics, huge pages on macOS and Windows, which need them at allocation and a privilege, and `Bytes.aligned`, which direct I/O does not need since its transfers go through an aligned buffer of the runtime; slices copy ([25.10](25-semantics.md#2510-conformance-suite)).
 
+**The standard streams.** `fs.stdin()`, `fs.stdout()` and `fs.stderr()` are the program's standard input, output and error as files, the same on every system (a program does not open `/dev/stdin`, which only Unix has). They carry bytes as they are, with no translation of line endings, so a program can speak a framed protocol over them, as a language server does:
+
+```kotlin dovy
+import fs
+
+fun main() {
+    let input = fs.stdin()
+    let out = fs.stdout()
+    var length = 0
+    while true {
+        let line = (input.readLine().ok() ?? "") ?? ""
+        if line == "" {
+            break
+        }
+        if line.startsWith("Content-Length:") {
+            length = line.drop(15).trim().toInt() ?? 0
+        }
+    }
+    var body = ""
+    while body.byteCount < length {
+        let more = input.read(length - body.byteCount).ok() ?? ""
+        if more == "" {
+            break
+        }
+        body = body + more
+    }
+    out.write("Content-Length: ${body.byteCount}\r\n\r\n$body").ok()
+}
+```
+
+On the standard input `read(max)` and `readBytes(max)` give what has arrived, at most `max` bytes, without waiting for more, and nothing at the end of the input; text is never cut inside a character. `readLine`, `readAll`, `lines()` and `chunks()` work as on any file. A file keeps what its `readLine` read ahead and gives it to its next `read` or `readBytes`, so a program reads its input through one file, or through the prelude's `readLine()`, not through several. What is written to `fs.stdout()` appears at once, after everything `print` wrote. Closing one of the three files, by `use`, `finish()` or the end of its owner, leaves the stream open.
+
+**Status (standard streams):** compiled, on Unix and Windows (the runtime maps the files to the process's standard handles), and in the reference interpreter. Tested by `run/fs_stdin.dovy`; the language server of the compiler written in Dovy reads its messages through `fs.stdin()`.
+
 **Walking a tree.** `fs.walk(root, maxDepth = null, followLinks = false, sameDevice = false)` is a lazy `Seq` over everything under `root`, parents before their contents and names in sorted order, so two runs give the same sequence. Each element is `Entry(path, kind, depth)` or `Failed(path, error)`: a directory that cannot be read, or an entry that vanished, is reported in place and the walk goes on. Symbolic links are reported and not followed; with `followLinks = true` a directory already on the current path, known by its device and file number, is reported as `Failed` with `LinkLoop` instead of being entered again. `skip = { entry -> ... }` prunes a directory before it is read. Memory is proportional to the depth, not to the size of the tree.
 
 **Memory.** `memory.Budget(limit = 8.gib)` bounds the memory of one part of a program ([10.10](10-memory.md#1010-allocation)); `Bytes.aligned(size, alignment = 4096)` and `Bytes.allocate(size, hugePages = true)` give buffers for direct I/O and large caches; `memory.stats()` reports the allocator's use per size class, per budget and per fiber. A refused reservation is kept as the budget's `pressure`, which the caches charged to it give back as they work, then `relieve` ([28.3](28-collections-and-streams.md#283-the-collections)).
@@ -410,16 +444,31 @@ fun compiles(source: String): Result<Bool, IoError> {
 | `stdin` | Written to the program's standard input, which then ends; the program reads end of input at once when it is empty |
 | `timeout` | Past it the program is killed (`SIGKILL` on Unix, `TerminateProcess` on Windows). Output written until then is kept, and read for at most two more seconds when a program it started still holds the pipes |
 | `inherit` | The program writes to the caller's standard output and error instead of having them collected |
+| `out`, `err` | Where the standard output and the standard error go, each by itself and over `inherit`: `Redirect.Collect` (the default), `Redirect.Inherit`, the caller's own stream, or `Redirect.File(path)`, a file made or emptied when the program starts. What is not collected is empty in the result |
 
 - The result is an `Output`: `status`, `stdout`, `stderr`, `timedOut`, `success` (status 0 and not timed out) and `signal`, the signal that ended the program on Unix, whose `status` is then minus that signal. Output is text: bytes that are not UTF-8 are each replaced by U+FFFD.
 - The error is an `IoError` naming the program: `NotFound` when the program or the directory does not exist, `PermissionDenied` when it may not run, `InvalidData` for a NUL character in an argument, the directory or a variable, or a variable without a name.
+- A stream sent to a file is written by the program itself, as it runs: another fiber can read the file while the caller waits, which is how a program follows the output of one it started. The file is opened for writing only, with the permissions of a new file, and on Windows others may read and replace it meanwhile. A file that cannot be made is an `IoError` and nothing starts; an empty path is `InvalidData`.
+
+```kotlin dovy
+import os
+import fs
+import fs.{IoError}
+
+// Builds, with the errors on the terminal as they come and the rest in a log.
+fun build(log: String): Result<Bool, IoError> {
+    let r = os.run("make", ["-j8"], out = os.Redirect.File(log), err = os.Redirect.Inherit)?
+    return Ok(r.success)
+}
+```
+
 - Input and output move together, so a program that writes more than a pipe holds while its input is still being written does not deadlock. The call parks its fiber and the wait runs on the runtime's I/O threads.
 - The program gets no descriptor or handle of the caller's besides its three standard streams: on Linux and FreeBSD the pipes are made close-on-exec atomically, Apple systems start it with `POSIX_SPAWN_CLOEXEC_DEFAULT`, and Windows makes the handles inheritable only while one program at a time is started. It starts with no signal blocked and `SIGPIPE` at its default.
 - On Unix it is started with `posix_spawnp`; on Windows with `CreateProcessW`, its command line quoted as the C runtime reads it back.
 
 `os.target()` names the target the program was built for as LLVM and Rust spell it (`x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`), when it runs; `Target.os()` and `Target.arch()` give the system and architecture at compile time. A program run by the reference interpreter is on the interpreter's machine. `os.cpuCount()` is the number of processors the system has online, at least 1: how many tasks of computation can run at once (the Dovy compiler sizes its parallel builds with it). Tested by `run/os_target.dovy`.
 
-*Status (17.12): implemented in the runtime for Linux, macOS, FreeBSD and Windows, and in the reference interpreter. Tested by `run/os_run.dovy` (status, both outputs, arguments with spaces and quotes, input and output larger than a pipe at once, the environment set, removed, inherited and cleared, the working directory, the deadline and the kill, missing programs, bytes that are not UTF-8, a NUL in an argument) in every build and the interpreter, through `sh` on Unix and `cmd` on Windows. Not yet: a `Process` handle to stream input and output while the program runs, wait for it later and send it a signal; killing what the program itself started (a process group, a Windows job object); reading bytes rather than text; resource limits.*
+*Status (17.12): implemented in the runtime for Linux, macOS, FreeBSD and Windows, and in the reference interpreter. Tested by `run/os_run.dovy` (status, both outputs, arguments with spaces and quotes, input and output larger than a pipe at once, the environment set, removed, inherited and cleared, the working directory, the deadline and the kill, missing programs, bytes that are not UTF-8, a NUL in an argument) in every build and the interpreter, through `sh` on Unix and `cmd` on Windows, and by `run/os_run_redirect.dovy` (each output to a file, to the caller's stream or collected, a file that cannot be made, and a file read by another fiber while the program runs). Not yet: a `Process` handle to stream input and output through pipes while the program runs, wait for it later and send it a signal; killing what the program itself started (a process group, a Windows job object); reading bytes rather than text; resource limits.*
 
 ---
 

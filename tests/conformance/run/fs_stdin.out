@@ -1,0 +1,9 @@
+body 17 bytes: {"café":"é ok"}
+next line: after the body
+bytes: [65, 66, 67, 68]
+rest: [last
+lines]
+at the end: [] null
+finish: true then true
+closed, then read again: true []
+still printing

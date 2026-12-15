@@ -17,9 +17,9 @@
 mod annotations;
 mod bodies;
 mod check;
-mod consume;
 mod collect;
 pub mod comptime;
+mod consume;
 mod derive;
 mod diff;
 mod docquery;
@@ -47,6 +47,7 @@ mod tx;
 pub mod ty;
 pub mod uses;
 mod web;
+mod when;
 mod wrap;
 
 use dovy_syntax::Parse;
@@ -352,6 +353,11 @@ pub struct Hir {
     pub generated: Vec<(AdtId, String)>,
     /// The `show()` of each type, generated or written (chapter 4.8).
     pub show_methods: std::collections::HashMap<AdtId, FuncId>,
+    /// Traits implemented for built-in types in `extend` blocks
+    /// (`extend Int : Describe`, chapter 4.7): the type, and per member of
+    /// the trait the function that implements it, the trait's default
+    /// when the block writes none.
+    pub builtin_impls: Vec<(Ty, Impl)>,
     /// The generated equality of each class that derives `Eq` (with
     /// `@Data` or `@Derive(Eq, Hash)`): `__eq(other)`, and its `hash()`.
     pub eq_methods: std::collections::HashMap<AdtId, (FuncId, FuncId)>,
@@ -1044,11 +1050,21 @@ impl Hir {
     /// The implementation of `trait_` by the declared type of `ty`, with its
     /// trait arguments for `ty`.
     pub fn impl_of(&mut self, ty: Ty, trait_: TraitId) -> Option<(Impl, Vec<Ty>)> {
+        if let Some(imp) = self.builtin_impl(ty, trait_) {
+            let args = imp.trait_ref.args.clone();
+            return Some((imp.clone(), args));
+        }
         let (adt, _) = self.adt_of(ty)?;
         let imp = self.adts[adt.0 as usize].impls.iter().find(|i| i.trait_ref.trait_ == trait_)?.clone();
         let s = self.adt_subst(ty);
         let args = imp.trait_ref.args.iter().map(|a| self.subst(*a, &s)).collect();
         Some((imp, args))
+    }
+
+    /// The implementation of `trait_` for the built-in type `ty`, written
+    /// in an `extend` block.
+    pub fn builtin_impl(&self, ty: Ty, trait_: TraitId) -> Option<&Impl> {
+        self.builtin_impls.iter().find(|(t, i)| *t == ty && i.trait_ref.trait_ == trait_).map(|(_, i)| i)
     }
 
     /// The types that the trait member `member` has when `self_ty`

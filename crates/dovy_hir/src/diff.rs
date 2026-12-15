@@ -86,6 +86,9 @@ fn grads_type(params: &[Ty]) -> String {
 struct Signature {
     params: Vec<Ty>,
     ret: Ty,
+    /// Marked `@Checkpoint`: a call to it keeps only its result, and the
+    /// backward pass runs it again for its pullback (27.8).
+    checkpoint: bool,
 }
 
 /// The `@Differentiable` functions of all files, and those a
@@ -101,10 +104,30 @@ fn signatures(files: &[dovy_syntax::Parse]) -> HashMap<String, Signature> {
             let Some(name) = name_of(&f) else { continue };
             let params: Option<Vec<Ty>> = params_of(&f).iter().map(|(_, t)| Ty::parse(t)).collect();
             let (Some(params), Some(ret)) = (params, Ty::parse(&ret_of(&f))) else { continue };
-            out.insert(name, Signature { params, ret });
+            out.insert(name, Signature { params, ret, checkpoint: checkpointed(&f) });
         }
     }
     out
+}
+
+/// `@MemoryBudget(bytes = n)` or `@MemoryBudget(n)`: the expression `n`.
+fn memory_budget(f: &SyntaxNode) -> Option<String> {
+    let a = f.children().filter(|a| a.kind() == SyntaxKind::ANNOTATION).find(|a| {
+        let text = a.text().to_string();
+        let text = text.trim();
+        text == "@MemoryBudget" || text.starts_with("@MemoryBudget(")
+    })?;
+    let text = a.text().to_string();
+    let inner =
+        text.trim().strip_prefix("@MemoryBudget")?.trim().strip_prefix('(')?.strip_suffix(')')?.trim().to_string();
+    let inner = inner.strip_prefix("bytes").map(|r| r.trim_start()).and_then(|r| r.strip_prefix('=')).unwrap_or(&inner);
+    let inner = inner.trim();
+    (!inner.is_empty()).then(|| inner.to_string())
+}
+
+/// Marked `@Checkpoint`.
+fn checkpointed(f: &SyntaxNode) -> bool {
+    f.children().filter(|a| a.kind() == SyntaxKind::ANNOTATION).any(|a| a.text().to_string().trim() == "@Checkpoint")
 }
 
 pub(crate) fn differentiable(f: &SyntaxNode) -> bool {
@@ -206,6 +229,15 @@ struct Writer<'a> {
     meshes: std::collections::HashSet<String>,
     /// The `Mesh` parameters.
     mesh_params: std::collections::HashSet<String>,
+    /// `@MemoryBudget(bytes)`: the bytes the forward pass may keep for
+    /// the backward pass in the pullbacks of the calls it makes.
+    budget: Option<String>,
+    /// The functions of this package that have `__vjpSized`, which also
+    /// gives the bytes its pullback keeps.
+    sizable: &'a std::collections::HashSet<String>,
+    /// The function's name, and the calls under its budget so far.
+    name: String,
+    sites: usize,
 }
 
 /// What the body of a loop computed, iteration by iteration.
@@ -1357,7 +1389,58 @@ impl Writer<'_> {
             self.next += 1;
             let (t, pb) = (format!("__t{}", self.next), format!("__pb{}", self.next));
             let list = ops.iter().map(|o| o.text().to_string()).collect::<Vec<_>>().join(", ");
-            if self.frame.is_some() && self.depth == 0 {
+            // `@Checkpoint`: the forward pass keeps the call's result only,
+            // and the backward pass runs it again for its pullback, so what
+            // it computed inside is not held between the two (27.8).
+            // In a loop, the result of each iteration is kept, and the
+            // pullback's loop runs that iteration's call again.
+            let recompute = sig.checkpoint && self.depth == 0;
+            // Under `@MemoryBudget`: the pullback is kept while the results
+            // of the calls kept so far fit the budget, and otherwise the
+            // backward pass runs the call again for it (27.8).
+            // In a loop, each iteration's pullback is kept while it fits.
+            let budgeted = !recompute && self.depth == 0 && self.budget.is_some();
+            let kept = format!("__kept{}", self.next);
+            if recompute {
+                self.forward.push(format!("let {t} = {path}({list})"));
+                if self.frame.is_some() {
+                    self.record(&t, sig.ret.text(), Some(sig.ret.tensor));
+                }
+            } else if budgeted {
+                let budget = self.budget.clone().unwrap_or_default();
+                if !self.hoisted.iter().any(|l| l == "var __kept = 0") {
+                    self.hoisted.push("var __kept = 0".into());
+                }
+                let grads = grads_type(&sig.params);
+                let ret = sig.ret.text();
+                let fresh = format!("__p{}", self.next);
+                let (site, fname) = (self.sites, self.name.clone());
+                self.sites += 1;
+                let start = format!("__s{}", self.next);
+                self.forward.push(format!("let {start} = __monotonicNanos()"));
+                // What the pullback keeps, measured when the function is of
+                // this package, its result's size otherwise.
+                let size = if self.sizable.contains(&path) {
+                    let sz = format!("__sz{}", self.next);
+                    self.forward.push(format!("let ({t}, {fresh}, {sz}) = {path}__vjpSized({list})"));
+                    sz
+                } else {
+                    self.forward.push(format!("let ({t}, {fresh}) = {path}__vjp({list})"));
+                    if sig.ret.tensor { format!("{t}.count * {}", elem_bytes(&sig.ret.elem)) } else { "8".into() }
+                };
+                self.forward
+                    .push(format!("__budgetPlans.record(\"{fname}\", {site}, {size}, __monotonicNanos() - {start})"));
+                self.forward.push(format!("var {kept}: List<({ret}) -> {grads}> = []"));
+                let choice = format!("__c{}", self.next);
+                self.forward.push(format!("let {choice} = __budgetPlans.choice(\"{fname}\", {site})"));
+                self.forward.push(format!(
+                    "if {choice} != 0 and __kept + {size} <= {budget} {{\n        __kept += {size}\n        {kept}.add({fresh})\n    }}"
+                ));
+                if self.frame.is_some() {
+                    self.record(&t, ret.clone(), Some(sig.ret.tensor));
+                    self.record(&kept, format!("List<({ret}) -> {grads}>"), None);
+                }
+            } else if self.frame.is_some() && self.depth == 0 {
                 let grads = grads_type(&sig.params);
                 let ret = sig.ret.text();
                 self.forward.push(format!("let ({t}, {pb}) = {path}__vjp({list})"));
@@ -1389,6 +1472,12 @@ impl Writer<'_> {
                 self.add(o, part);
             }
             self.backward.push(format!("let {g} = {pb}({})", Self::adj(&t)));
+            if recompute {
+                self.backward.push(format!("let (_, {pb}) = {path}__vjp({list})"));
+            } else if budgeted {
+                self.backward
+                    .push(format!("let {pb} = if {kept}.count == 1 {{ {kept}[0] }} else {{ {path}__vjp({list}).1 }}"));
+            }
             return Ok(Operand::var(t, sig.ret.tensor));
         }
         if let Some(&tensor) = self.returns.get(&path).filter(|_| ops.iter().all(|o| !o.var)) {
@@ -1450,6 +1539,9 @@ fn derivatives(
     f: &SyntaxNode,
     sigs: &HashMap<String, Signature>,
     returns: &HashMap<String, bool>,
+    wrts: &[Vec<usize>],
+    stepped: &[(String, Vec<usize>)],
+    sizable: &std::collections::HashSet<String>,
 ) -> Result<String, Fail> {
     use SyntaxKind::*;
     let name = name_of(f).unwrap_or_default();
@@ -1504,6 +1596,10 @@ fn derivatives(
         frame: None,
         meshes: params.iter().filter(|(_, t)| t.mesh.is_some()).map(|(p, _)| p.clone()).collect(),
         mesh_params: params.iter().filter(|(_, t)| t.elem == "Mesh").map(|(p, _)| p.clone()).collect(),
+        budget: memory_budget(f),
+        sizable,
+        name: name.clone(),
+        sites: 0,
     };
     let body = f.children().find(|c| c.kind() == FUN_BODY).ok_or((range, format!("`{name}` has no body")))?;
     let result = match body.children().next() {
@@ -1520,6 +1616,11 @@ fn derivatives(
         Some(e) => w.expr(&e)?,
         None => return Err((range, format!("`{name}` has no body"))),
     };
+    if w.sites > 0 {
+        // The calls to keep in the next runs, from what this one measured.
+        let budget = w.budget.clone().unwrap_or_default();
+        w.forward.push(format!("__budgetPlans.learn(\"{name}\", {}, {budget})", w.sites));
+    }
     if ret.mesh.is_some() || result.mesh.is_some() {
         return Err((
             range,
@@ -1535,35 +1636,326 @@ fn derivatives(
     let sig = params.iter().map(|(p, t)| format!("{p}: {}", t.text())).collect::<Vec<_>>().join(", ");
     let args = params.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>().join(", ");
     let tys: Vec<Ty> = params.iter().map(|(_, t)| t.clone()).collect();
-    let grads_ty = grads_type(&tys);
+    let all: Vec<usize> = (0..params.len()).filter(|&i| !params[i].1.constant()).collect();
     let mut out = String::new();
-    writeln!(out, "\n{vis} fun {name}__vjp({sig}): ({ret_ty}, ({ret_ty}) -> {grads_ty}) {{").unwrap();
-    for l in w.hoisted.iter().chain(&w.forward) {
-        writeln!(out, "    {l}").unwrap();
+    // The whole gradient, then one variant for each `wrt` asked for.
+    let variants = std::iter::once(None).chain(wrts.iter().map(Some));
+    for wrt in variants {
+        let wanted: &[usize] = wrt.map_or(all.as_slice(), Vec::as_slice);
+        let suffix = wrt.map_or(String::new(), |m| wrt_suffix(m));
+        let chosen: Vec<Ty> = wanted.iter().map(|&i| tys[i].clone()).collect();
+        let grads_ty = grads_type(&chosen);
+        writeln!(out, "\n{vis} fun {name}__vjp{suffix}({sig}): ({ret_ty}, ({ret_ty}) -> {grads_ty}) {{").unwrap();
+        for l in w.hoisted.iter().chain(&w.forward) {
+            writeln!(out, "    {l}").unwrap();
+        }
+        let wanted_names: Vec<String> = wanted.iter().map(|&i| params[i].0.clone()).collect();
+        let (shapes, zeros, steps) = w.pullback(&params, &result, &wanted_names);
+        for l in &shapes {
+            writeln!(out, "    {l}").unwrap();
+        }
+        writeln!(out, "    return ({}, {{ __seed: {ret_ty} ->", result.text()).unwrap();
+        for l in &zeros {
+            writeln!(out, "        {l}").unwrap();
+        }
+        for l in steps.iter() {
+            writeln!(out, "        {l}").unwrap();
+        }
+        let diff: Vec<String> = wanted_names.iter().map(|p| Writer::adj(p)).collect();
+        let grads = diff.join(", ");
+        if diff.len() == 1 {
+            writeln!(out, "        {grads}").unwrap();
+        } else {
+            writeln!(out, "        ({grads})").unwrap();
+        }
+        writeln!(out, "    }})\n}}").unwrap();
+        if wrt.is_none() && sizable.contains(&name) {
+            w.sized(&mut out, vis, &name, &sig, &ret_ty, &grads_ty, &shapes, &zeros, &steps, result.text(), &diff);
+        }
+        if wrt.is_none() {
+            gradients(&mut out, vis, &name, &sig, &args, &ret, &tys);
+        } else if !ret.tensor {
+            writeln!(out, "\n{vis} fun {name}__grad{suffix}({sig}): {grads_ty} {{").unwrap();
+            writeln!(out, "    let (_, pullback) = {name}__vjp{suffix}({args})\n    return pullback(1.0)\n}}").unwrap();
+            writeln!(out, "\n{vis} fun {name}__valueAndGrad{suffix}({sig}): ({ret_ty}, {grads_ty}) {{").unwrap();
+            writeln!(
+                out,
+                "    let (value, pullback) = {name}__vjp{suffix}({args})\n    return (value, pullback(1.0))\n}}"
+            )
+            .unwrap();
+        }
     }
-    writeln!(out, "    return ({}, {{ __seed: {ret_ty} ->", result.text()).unwrap();
-    for (p, t) in params.iter().filter(|(_, t)| !t.constant()) {
-        writeln!(out, "        {}", w.zero(p, t.tensor)).unwrap();
+    // `valueAndStep(f, optimizer)`: one training step, the optimizer
+    // given each parameter's gradient as soon as it is complete.
+    for (suffix, wanted) in stepped {
+        let wanted_names: Vec<String> = wanted.iter().map(|&i| params[i].0.clone()).collect();
+        let (shapes, zeros, mut steps) = w.pullback(&params, &result, &wanted_names);
+        // After the last statement naming a gradient, it is complete.
+        for (k, p) in wanted_names.iter().enumerate().rev() {
+            let d = Writer::adj(p);
+            let give = format!("__opt.update({k}, {d})");
+            match steps.iter().rposition(|l| mentions(l, &d)) {
+                Some(i) => steps.insert(i + 1, give),
+                None => steps.insert(0, format!("__opt.update({k}, {p}.zerosLike())")),
+            }
+        }
+        let updater = format!("ParameterUpdater<Tensor<{}>>", ret.elem);
+        let types = params.iter().map(|(_, t)| t.text()).collect::<Vec<_>>().join(", ");
+        writeln!(out, "\n{vis} fun {name}__valueAndStep{suffix}(__opt: any {updater}): ({types}) -> {ret_ty} {{")
+            .unwrap();
+        writeln!(out, "    return {{ {sig} ->").unwrap();
+        for l in w.hoisted.iter().chain(&w.forward).chain(&shapes) {
+            writeln!(out, "        {l}").unwrap();
+        }
+        writeln!(out, "        __opt.begin()").unwrap();
+        writeln!(out, "        let __seed: {ret_ty} = 1.0").unwrap();
+        for l in zeros.iter().chain(&steps) {
+            writeln!(out, "        {l}").unwrap();
+        }
+        writeln!(out, "        {}\n    }}\n}}", result.text()).unwrap();
     }
-    for (v, tensor) in &w.vars {
-        writeln!(out, "        {}", w.zero(v, *tensor)).unwrap();
-    }
-    if result.var {
-        writeln!(out, "        {} += __seed", Writer::adj(result.text())).unwrap();
-    }
-    for l in w.backward.iter().rev() {
-        writeln!(out, "        {l}").unwrap();
-    }
-    let diff: Vec<String> = params.iter().filter(|(_, t)| !t.constant()).map(|(p, _)| Writer::adj(p)).collect();
-    let grads = diff.join(", ");
-    if diff.len() == 1 {
-        writeln!(out, "        {grads}").unwrap();
-    } else {
-        writeln!(out, "        ({grads})").unwrap();
-    }
-    writeln!(out, "    }})\n}}").unwrap();
-    gradients(&mut out, vis, &name, &sig, &args, &ret, &tys);
     Ok(out)
+}
+
+impl Writer<'_> {
+    /// `f__vjpSized`: `f__vjp` that also gives the bytes of the tensors
+    /// its pullback keeps, the pullbacks of the calls it makes counted by
+    /// their own `__vjpSized` where they have one (27.8). What a loop
+    /// keeps is counted by its lists of tensors.
+    #[allow(clippy::too_many_arguments)]
+    fn sized(
+        &self,
+        out: &mut String,
+        vis: &str,
+        name: &str,
+        sig: &str,
+        ret_ty: &str,
+        grads_ty: &str,
+        shapes: &[String],
+        zeros: &[String],
+        steps: &[String],
+        result: &str,
+        diff: &[String],
+    ) {
+        let bytes = elem_bytes(&self.elem);
+        let mut terms: Vec<String> = Vec::new();
+        writeln!(out, "\n{vis} fun {name}__vjpSized({sig}): ({ret_ty}, ({ret_ty}) -> {grads_ty}, Int) {{").unwrap();
+        for l in self.hoisted.iter().chain(&self.forward) {
+            let mut line = l.clone();
+            // `let (__t3, __pb3) = g__vjp(...)` of a sizable `g`.
+            if let Some(rest) = l.strip_prefix("let (__t")
+                && let Some((n, call)) = rest.split_once(", __pb")
+                && let Some((_, call)) = call.split_once(") = ")
+                && let Some((callee, args)) = call.split_once("__vjp(")
+                && self.sizable.contains(callee)
+            {
+                line = format!("let (__t{n}, __pb{n}, __sz{n}) = {callee}__vjpSized({args}");
+                terms.push(format!("__sz{n}"));
+            }
+            writeln!(out, "    {line}").unwrap();
+        }
+        for l in shapes {
+            writeln!(out, "    {l}").unwrap();
+        }
+        let read = |v: &str| steps.iter().any(|l| mentions(l, v));
+        if self.hoisted.iter().any(|l| l == "var __kept = 0") {
+            terms.push("__kept".into());
+        }
+        for (v, tensor) in &self.vars {
+            if *tensor && !self.meshes.contains(v) && read(v) {
+                terms.push(format!("{v}.count * {bytes}"));
+            }
+        }
+        for l in &self.forward {
+            // `var __lt4: List<Tensor<f32>> = []`: a loop's tensors.
+            if let Some(rest) = l.strip_prefix("var ")
+                && let Some((list, ty)) = rest.split_once(": ")
+                && ty == format!("List<Tensor<{}>> = []", self.elem)
+                && read(list)
+            {
+                terms.push(format!("{list}.sumOf {{ it.count }} * {bytes}"));
+            }
+        }
+        let total = if terms.is_empty() { "0".to_string() } else { terms.join(" + ") };
+        writeln!(out, "    let __bytes = {total}").unwrap();
+        writeln!(out, "    return ({result}, {{ __seed: {ret_ty} ->").unwrap();
+        for l in zeros.iter().chain(steps) {
+            writeln!(out, "        {l}").unwrap();
+        }
+        let grads = diff.join(", ");
+        if diff.len() == 1 {
+            writeln!(out, "        {grads}").unwrap();
+        } else {
+            writeln!(out, "        ({grads})").unwrap();
+        }
+        writeln!(out, "    }}, __bytes)\n}}").unwrap();
+    }
+}
+
+impl Writer<'_> {
+    /// The pullback giving the gradients of `wanted`: the `let`s of the
+    /// shapes it keeps, written at the end of the forward pass, the
+    /// adjoints that start at zeros, and its statements in the order they
+    /// run.
+    fn pullback(
+        &self,
+        params: &[(String, Ty)],
+        result: &Operand,
+        wanted: &[String],
+    ) -> (Vec<String>, Vec<String>, Vec<String>) {
+        let mut steps: Vec<String> = Vec::new();
+        if result.var {
+            steps.push(format!("{} += __seed", Self::adj(result.text())));
+        }
+        steps.extend(self.backward.iter().rev().cloned());
+        let mut adjoints: Vec<(String, bool)> =
+            params.iter().filter(|(_, t)| !t.constant()).map(|(p, t)| (p.clone(), t.tensor)).collect();
+        adjoints.extend(self.vars.iter().cloned());
+        let mut steps = needed_steps(&adjoints, wanted, steps);
+        adjoints.retain(|(v, _)| wanted.contains(v) || steps.iter().any(|l| mentions(l, &Self::adj(v))));
+        let started = self.first_writes(&adjoints, &mut steps);
+        let shapes = self.shapes_kept(&mut steps, &started);
+        let zeros = adjoints.iter().filter(|(v, _)| !started.contains(v)).map(|(v, t)| self.zero(v, *t)).collect();
+        (shapes, zeros, steps)
+    }
+}
+
+/// The bytes of one element of a tensor of `elem`.
+fn elem_bytes(elem: &str) -> usize {
+    match elem {
+        "f64" | "Int" => 8,
+        "f16" | "bf16" => 2,
+        _ => 4,
+    }
+}
+
+/// The name suffix of the derivatives taken with respect to the
+/// parameters at `wrt`: `_0_2`.
+fn wrt_suffix(wrt: &[usize]) -> String {
+    wrt.iter().map(|i| format!("_{i}")).collect()
+}
+
+/// The pullback's statements that lead to the gradients of `wanted`,
+/// in the order they run: a statement adding to an adjoint no wanted
+/// gradient reads is left out, so frozen parameters and inputs cost
+/// nothing in the backward pass (27.8). A statement of several lines (a
+/// loop's pullback) is kept whole, and so is every adjoint it names.
+fn needed_steps(adjoints: &[(String, bool)], wanted: &[String], steps: Vec<String>) -> Vec<String> {
+    let names: Vec<String> = adjoints.iter().map(|(v, _)| Writer::adj(v)).collect();
+    let mut needed: std::collections::HashSet<String> = wanted.iter().map(|p| Writer::adj(p)).collect();
+    let mut kept = Vec::new();
+    for step in steps.into_iter().rev() {
+        let target = (!step.contains('\n')).then(|| assigned(&step)).flatten();
+        match target {
+            Some((d, amount)) if names.contains(&d) => {
+                if !needed.contains(&d) {
+                    continue;
+                }
+                for n in &names {
+                    if mentions(amount, n) {
+                        needed.insert(n.clone());
+                    }
+                }
+            }
+            _ => {
+                for n in &names {
+                    if mentions(&step, n) {
+                        needed.insert(n.clone());
+                    }
+                }
+            }
+        }
+        kept.push(step);
+    }
+    kept.reverse();
+    kept
+}
+
+/// `d += amount`, `d -= amount` or `d = amount`: the variable assigned
+/// and the amount.
+fn assigned(step: &str) -> Option<(String, &str)> {
+    let end = step.find(|c: char| !(c.is_alphanumeric() || c == '_'))?;
+    let (d, rest) = step.split_at(end);
+    let amount =
+        rest.strip_prefix(" += ").or_else(|| rest.strip_prefix(" -= ")).or_else(|| rest.strip_prefix(" = "))?;
+    Some((d.to_string(), amount))
+}
+
+/// Whether `text` names `name` as a whole identifier.
+fn mentions(text: &str, name: &str) -> bool {
+    word_at(text, name).is_some()
+}
+
+/// The first place `text` names `name` as a whole identifier.
+fn word_at(text: &str, name: &str) -> Option<usize> {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut from = 0;
+    while let Some(i) = text[from..].find(name) {
+        let at = from + i;
+        let end = at + name.len();
+        let before = text[..at].chars().next_back().is_some_and(ident);
+        let after = text[end..].chars().next().is_some_and(ident);
+        if !before && !after {
+            return Some(at);
+        }
+        from = end;
+    }
+    None
+}
+
+impl Writer<'_> {
+    /// Each adjoint starts at its first contribution instead of at zeros
+    /// of its value's shape, when that contribution is a statement of the
+    /// pullback's own level, `adj += amount`, and nothing before it reads
+    /// the adjoint: no zeros are made and added to, and the forward value
+    /// is not kept only to give its shape (27.8). The adjoints started so.
+    fn first_writes(&self, adjoints: &[(String, bool)], steps: &mut [String]) -> std::collections::HashSet<String> {
+        let mut started = std::collections::HashSet::new();
+        for (v, tensor) in adjoints {
+            if self.meshes.contains(v) {
+                continue;
+            }
+            let d = Self::adj(v);
+            let Some(i) = steps.iter().position(|l| mentions(l, &d)) else { continue };
+            let (amount, negated) = match steps[i].strip_prefix(&format!("{d} += ")) {
+                Some(a) => (a, false),
+                None => match steps[i].strip_prefix(&format!("{d} -= ")) {
+                    Some(a) => (a, true),
+                    None => continue,
+                },
+            };
+            if steps[i].contains('\n') || mentions(amount, &d) {
+                continue;
+            }
+            let ty = self.ty(*tensor);
+            steps[i] =
+                if negated { format!("var {d}: {ty} = -({amount})") } else { format!("var {d}: {ty} = {amount}") };
+            started.insert(v.clone());
+        }
+        started
+    }
+
+    /// The forward values the pullback reads only for their shapes: each
+    /// shape is kept in a `let` of its own and read from there, so the
+    /// value itself is freed when the forward pass ends (27.8).
+    fn shapes_kept(&self, steps: &mut [String], started: &std::collections::HashSet<String>) -> Vec<String> {
+        let mut kept = Vec::new();
+        for (v, tensor) in &self.vars {
+            if !*tensor || self.meshes.contains(v) || !started.contains(v) {
+                continue;
+            }
+            let shape = format!("{v}.shape");
+            if !steps.iter().any(|l| l.contains(&shape)) {
+                continue;
+            }
+            let s = format!("__shape{}", v.trim_start_matches("__t"));
+            for l in steps.iter_mut() {
+                *l = l.replace(&shape, &s);
+            }
+            kept.push(format!("let {s} = {shape}"));
+        }
+        kept
+    }
 }
 
 /// `f__grad` and `f__valueAndGrad` over `f__vjp`, for a scalar result,
@@ -1642,6 +2034,9 @@ fn call_sites(
     p: &dovy_syntax::Parse,
     sigs: &HashMap<String, Signature>,
     no_jvp: &HashMap<String, String>,
+    local: &std::collections::HashSet<String>,
+    wrts: &mut HashMap<String, Vec<Vec<usize>>>,
+    stepped: &mut HashMap<String, Vec<(String, Vec<usize>)>>,
     errors: &mut Vec<Fail>,
 ) -> Vec<(TextRange, String)> {
     use SyntaxKind::*;
@@ -1650,20 +2045,84 @@ fn call_sites(
         let Some(callee) = call.children().next() else { continue };
         let path = callee.text().to_string();
         let which = path.rsplit('.').next().unwrap_or("").trim();
-        if !matches!(which, "grad" | "valueAndGrad" | "vjp" | "jacobian" | "jvp")
+        if !matches!(which, "grad" | "valueAndGrad" | "vjp" | "jacobian" | "jvp" | "valueAndStep")
             || !matches!(callee.kind(), PATH_EXPR | FIELD_EXPR)
         {
             continue;
         }
-        let args: Vec<SyntaxNode> = call
+        let mut args: Vec<SyntaxNode> = call
             .children()
             .find(|c| c.kind() == ARG_LIST)
             .map(|l| l.children().filter(|a| a.kind() == ARG).collect())
             .unwrap_or_default();
-        let [arg] = args.as_slice() else { continue };
+        // `valueAndStep(f, optimizer)`: the optimizer is passed on.
+        let stepping = which == "valueAndStep";
+        let optimizer = if stepping {
+            if args.len() < 2 || args[1].children().any(|c| c.kind() == NAME) {
+                continue;
+            }
+            Some(args.remove(1).text().to_string().trim().to_string())
+        } else {
+            None
+        };
+        let (arg, wrt_arg) = match args.as_slice() {
+            [arg] => (arg, None),
+            [arg, w] if w.children().find(|c| c.kind() == NAME).is_some_and(|n| n.text() == "wrt") => (arg, Some(w)),
+            _ => continue,
+        };
         let name = arg.text().to_string().trim().to_string();
         let last = name.rsplit('.').next().unwrap_or(&name);
         let Some(sig) = sigs.get(&name).or_else(|| sigs.get(last)) else { continue };
+        let mut suffix = String::new();
+        let mut chosen: Option<Vec<usize>> = None;
+        if let Some(w) = wrt_arg {
+            // `grad(f, wrt = (0, 2))`: the gradients of those parameters
+            // only, from a pullback that computes no other (27.8).
+            // A wrong `wrt` is told, and the call written without it.
+            if !matches!(which, "grad" | "valueAndGrad" | "vjp" | "valueAndStep") {
+                errors.push((w.text_range(), format!("`{which}` takes no `wrt`")));
+            } else if !local.contains(&name) {
+                let why = format!(
+                    "`wrt` is taken for the @Differentiable functions of this package only yet; `{name}` is imported"
+                );
+                errors.push((w.text_range(), why));
+            } else {
+                let value = w.children().find(|c| c.kind() != NAME).map(|e| e.text().to_string()).unwrap_or_default();
+                let mut picked = Vec::new();
+                for part in value.trim().trim_start_matches('(').trim_end_matches(')').split(',') {
+                    let part = part.trim();
+                    if part.is_empty() {
+                        continue;
+                    }
+                    match part.parse::<usize>() {
+                        Ok(i) if i < sig.params.len() && !sig.params[i].constant() => picked.push(i),
+                        _ => {
+                            picked.clear();
+                            break;
+                        }
+                    }
+                }
+                picked.sort_unstable();
+                picked.dedup();
+                if picked.is_empty() {
+                    let why = format!(
+                        "`wrt` lists the positions of `{name}`'s parameters to differentiate, as `wrt = (0, 2)`; \
+                         each must be a parameter with a gradient"
+                    );
+                    errors.push((w.text_range(), why));
+                } else {
+                    suffix = wrt_suffix(&picked);
+                    if stepping {
+                        chosen = Some(picked);
+                    } else {
+                        let known = wrts.entry(name.clone()).or_default();
+                        if !known.contains(&picked) {
+                            known.push(picked);
+                        }
+                    }
+                }
+            }
+        }
         if let Some(why) = no_jvp.get(last).filter(|_| which == "jvp") {
             errors.push((call.text_range(), format!("`jvp({name})`: {why}")));
             continue;
@@ -1685,8 +2144,35 @@ fn call_sites(
             ));
             continue;
         }
+        let mut generated = format!("{name}__{which}{suffix}");
+        if let Some(opt) = &optimizer {
+            let wanted =
+                chosen.unwrap_or_else(|| (0..sig.params.len()).filter(|&i| !sig.params[i].constant()).collect());
+            if !local.contains(&name) {
+                errors.push((call.text_range(), format!("`valueAndStep` takes the @Differentiable functions of this package only yet; `{name}` is imported")));
+                continue;
+            }
+            if sig.ret.tensor {
+                errors.push((
+                    call.text_range(),
+                    format!("`valueAndStep` needs a scalar result; `{name}` returns a tensor"),
+                ));
+                continue;
+            }
+            if let Some(&i) = wanted.iter().find(|&&i| !sig.params[i].tensor || sig.params[i].mesh.is_some()) {
+                errors.push((
+                    call.text_range(),
+                    format!("`valueAndStep` updates `Tensor` parameters; parameter {i} of `{name}` is not one: leave it out with `wrt`"),
+                ));
+                continue;
+            }
+            let known = stepped.entry(name.clone()).or_default();
+            if !known.iter().any(|(_, w)| *w == wanted) {
+                known.push((suffix.clone(), wanted));
+            }
+            generated = format!("{generated}({opt})");
+        }
         let range = call.text_range();
-        let generated = format!("{name}__{which}");
         let len = usize::from(range.len());
         if generated.len() > len {
             continue;
@@ -1737,16 +2223,56 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
             }
         }
     }
-    let out = files
+    // Every call site first: the `wrt`s asked for decide which variants
+    // of each function's derivatives are written.
+    let mut wrts: HashMap<String, Vec<Vec<usize>>> = HashMap::new();
+    let mut stepped: HashMap<String, Vec<(String, Vec<usize>)>> = HashMap::new();
+    let all_sites: Vec<Vec<(TextRange, String)>> = files
         .iter()
         .enumerate()
         .map(|(i, p)| {
             let mut wrong = Vec::new();
-            let sites = call_sites(p, &sigs, &no_jvp, &mut wrong);
+            let sites = call_sites(p, &sigs, &no_jvp, &forwardable, &mut wrts, &mut stepped, &mut wrong);
             errors.extend(wrong.into_iter().map(|e| (i, e)));
+            sites
+        })
+        .collect();
+    // The functions whose pullbacks a budget measures: those a function
+    // under `@MemoryBudget` calls, and those they call, of this package.
+    let callees = |f: &SyntaxNode| -> Vec<String> {
+        f.descendants()
+            .filter(|n| n.kind() == SyntaxKind::CALL_EXPR)
+            .filter_map(|c| c.children().next())
+            .filter(|c| c.kind() == SyntaxKind::PATH_EXPR)
+            .map(|c| c.text().to_string().trim().to_string())
+            .filter(|n| forwardable.contains(n))
+            .collect()
+    };
+    let mut sizable: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut todo: Vec<String> =
+        differentiables.iter().filter(|(_, f)| memory_budget(f).is_some()).flat_map(|(_, f)| callees(f)).collect();
+    while let Some(n) = todo.pop() {
+        if sizable.insert(n.clone())
+            && let Some((_, f)) = differentiables.iter().find(|(_, f)| name_of(f).as_deref() == Some(n.as_str()))
+        {
+            todo.extend(callees(f));
+        }
+    }
+    let out = files
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let sites = &all_sites[i];
             let mut extra = String::new();
             for f in p.syntax().children().filter(|n| n.kind() == SyntaxKind::FUN_DECL && differentiable(n)) {
-                match derivatives(&f, &sigs, &returns) {
+                match derivatives(
+                    &f,
+                    &sigs,
+                    &returns,
+                    wrts.get(&name_of(&f).unwrap_or_default()).map_or(&[][..], Vec::as_slice),
+                    stepped.get(&name_of(&f).unwrap_or_default()).map_or(&[][..], Vec::as_slice),
+                    &sizable,
+                ) {
                     Ok(text) => extra.push_str(&text),
                     Err(e) => errors.push((i, e)),
                 }
@@ -1773,4 +2299,69 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
         })
         .collect();
     Some((out, errors))
+}
+
+#[cfg(test)]
+mod tests {
+    /// The text of the function `name` in the derivatives written for `source`.
+    fn written(source: &str, name: &str) -> String {
+        let (files, errors) = super::with_derivatives(&[dovy_syntax::parse(source)]).expect("derivatives");
+        assert!(errors.is_empty(), "{:?}", errors.iter().map(|e| &e.1.1).collect::<Vec<_>>());
+        let text = files[0].syntax().text().to_string();
+        let start = text.find(&format!("fun {name}(")).expect("the function is written");
+        let end = text[start..].find("\n}\n").map_or(text.len(), |e| start + e);
+        text[start..end].to_string()
+    }
+
+    const LAYER: &str = "
+@Differentiable
+fun layer(w: Tensor<f64>, b: Tensor<f64>, x: Tensor<f64>, y: Tensor<f64>): f64 {
+    let h = (x @ w + b).relu()
+    let d = h.tanh() - y
+    return (d * d).mean().item()
+}
+
+fun main() {
+    print(grad(layer, wrt = (0, 1))(w, b, x, y))
+}
+";
+
+    /// The pullback reads the values its derivatives need and the shapes
+    /// of the others, so those are freed when the forward pass ends.
+    #[test]
+    fn the_pullback_keeps_only_what_it_reads() {
+        let f = written(LAYER, "layer__vjp");
+        let pullback = &f[f.find("__seed").unwrap()..];
+        // `x @ w` and `relu` are read for their shapes only, `d * d` not at all.
+        assert!(f.contains("let __shape1 = __t1.shape"), "{f}");
+        for gone in ["__t1", "__t3", "__t6"] {
+            assert!(!super::mentions(pullback, gone), "{gone} is kept:\n{f}");
+        }
+        assert!(!pullback.contains("zerosLike()\n"), "no adjoint starts at zeros:\n{f}");
+        assert!(pullback.contains("var __dy: Tensor<f64> = -("), "{f}");
+    }
+
+    /// With `wrt`, no gradient of another parameter is computed.
+    #[test]
+    fn gradients_not_asked_for_are_not_computed() {
+        let f = written(LAYER, "layer__vjp_0_1");
+        assert!(!f.contains("__dx") && !f.contains("__dy"), "{f}");
+        assert!(f.contains("(__dw, __db)"), "{f}");
+        let whole = written(LAYER, "layer__vjp");
+        assert!(whole.contains("__dx") && whole.contains("__dy"), "{whole}");
+    }
+
+    /// `valueAndStep`: each gradient goes to the optimizer right after
+    /// the statement that completes it, before the backward pass goes on.
+    #[test]
+    fn the_optimizer_takes_each_gradient_once_complete() {
+        let source = LAYER.replace("grad(layer, wrt = (0, 1))", "valueAndStep(layer, opt, wrt = (0, 1))");
+        let f = written(&source, "layer__valueAndStep_0_1");
+        let lines: Vec<&str> = f.lines().map(str::trim).collect();
+        let at = |s: &str| lines.iter().position(|l| l.starts_with(s)).unwrap_or_else(|| panic!("no `{s}`:\n{f}"));
+        assert_eq!(at("__opt.update(1, __db)"), at("var __db: ") + 1, "{f}");
+        assert_eq!(at("__opt.update(0, __dw)"), at("var __dw: ") + 1, "{f}");
+        assert!(at("__opt.update(1, __db)") < at("var __dw: "), "{f}");
+        assert!(!f.contains("__dx"), "{f}");
+    }
 }

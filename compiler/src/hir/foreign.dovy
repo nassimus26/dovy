@@ -29,17 +29,17 @@ extend Collector {
             if def.kind == AdtKind.Enum {
                 let b = backings[a.id]
                 if b == null or b.ty.kind != TypeKind.Int {
-                    problem(a.file, a.tree, at, "a `@Layout(C)` enum has an integer backing type, which `${def.name}` lacks")
+                    problem(a.file, a.tree, at, "a `@Layout(C)` enum has an integer backing type, which `${def.name}` lacks", "write it: `enum ${def.name}: c.Int { ... }`; C sees that integer")
                 }
                 continue
             }
             if def.generics.count > 0 {
-                problem(a.file, a.tree, at, "a `@Layout(C)` value has no type parameters")
+                problem(a.file, a.tree, at, "a `@Layout(C)` value has no type parameters", "C structs have one layout")
                 continue
             }
             for f in def.fields {
                 if not self.crossesC(f.ty) {
-                    problem(a.file, a.tree, at, "the field `${f.name}` is ${withArticle(program.types.show(f.ty, program.names()))}, which has no C layout")
+                    problem(a.file, a.tree, at, "the field `${f.name}` is ${withArticle(program.types.show(f.ty, program.names()))}, which has no C layout", CROSSING_HELP)
                 }
             }
         }
@@ -96,16 +96,16 @@ extend Collector {
                 continue
             }
             if spot.tree.child(spot.node, Kind.FUN_BODY) >= 0 {
-                problem(spot.file, spot.tree, at, "a `@Foreign` function is written in C, so it has no body here")
+                problem(spot.file, spot.tree, at, "a `@Foreign` function is written in C, so it has no body here", "remove the body, or remove `@Foreign` to write the function in Dovy")
                 continue
             }
             for p in def.params {
                 if not self.crossesC(p.ty) {
-                    problem(spot.file, spot.tree, at, "the parameter `${p.name}` is ${withArticle(program.types.show(p.ty, program.names()))}, which cannot cross to C")
+                    problem(spot.file, spot.tree, at, "the parameter `${p.name}` is ${withArticle(program.types.show(p.ty, program.names()))}, which cannot cross to C", CROSSING_HELP)
                 }
             }
             if def.ret.kind != TypeKind.Unit and not self.crossesC(def.ret) {
-                problem(spot.file, spot.tree, at, "the result is ${withArticle(program.types.show(def.ret, program.names()))}, which cannot cross from C")
+                problem(spot.file, spot.tree, at, "the result is ${withArticle(program.types.show(def.ret, program.names()))}, which cannot cross from C", CROSSING_HELP)
             }
         }
     }
@@ -123,7 +123,7 @@ extend Collector {
         }
         for p in def.params {
             if not self.crossesC(p.ty) {
-                problem(spot.file, spot.tree, at, "the parameter `${p.name}` is ${withArticle(program.types.show(p.ty, program.names()))}, which C cannot pass")
+                problem(spot.file, spot.tree, at, "the parameter `${p.name}` is ${withArticle(program.types.show(p.ty, program.names()))}, which C cannot pass", CROSSING_HELP)
             }
         }
         var ok = true
@@ -131,7 +131,7 @@ extend Collector {
             ok = ok and self.crossesC(p.ty)
         }
         if def.ret.kind != TypeKind.Unit and not self.crossesC(def.ret) {
-            problem(spot.file, spot.tree, at, "the result is ${withArticle(program.types.show(def.ret, program.names()))}, which cannot cross to C")
+            problem(spot.file, spot.tree, at, "the result is ${withArticle(program.types.show(def.ret, program.names()))}, which cannot cross to C", CROSSING_HELP)
             ok = false
         }
         if ok {

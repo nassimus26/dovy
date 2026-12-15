@@ -21,17 +21,8 @@ use crate::{
 
 /// Built-in annotations whose meaning arrives in a later step: reported
 /// as not compiled yet rather than as unknown.
-const LATER: &[&str] = &[
-    "Experimental",
-    "When",
-    "Convention",
-    "PluginInterface",
-    "Plugin",
-    "FastMath",
-    "MultiVersion",
-    "Checkpoint",
-    "Kernel",
-];
+const LATER: &[&str] =
+    &["Experimental", "Convention", "PluginInterface", "Plugin", "FastMath", "MultiVersion", "Kernel"];
 
 /// A declaration with annotations, read once every name is known.
 pub(crate) struct Pending {
@@ -230,12 +221,16 @@ fn read_use(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, targe
             return None;
         }
         // Read by `diff::with_derivatives`, which writes the derivatives.
-        None if names.len() == 1 && matches!(name.as_str(), "Differentiable" | "Derivative") => {
+        None if names.len() == 1
+            && matches!(name.as_str(), "Differentiable" | "Derivative" | "Checkpoint" | "MemoryBudget") =>
+        {
             if !matches!(target, Target::Function) {
                 cx.error(file, range, format!("`@{name}` is written on a function"), None);
             }
             return None;
         }
+        // Read before the first pass by `when::without_excluded`.
+        None if names.len() == 1 && name == "When" => return None,
         None if names.len() == 1 && LATER.contains(&name.as_str()) => {
             cx.not_yet(file, range, &format!("`@{name}`"));
             return None;

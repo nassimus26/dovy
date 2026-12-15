@@ -52,10 +52,19 @@ fun checkedWarnings(cx: Collected, needsMain: Bool): List<Problem> {
     lintOpen(ck)
     let known = cx.program.problems.count + ck.errors.count
     let found = afterBodies(ck, known, needsMain)
+    return finishWarnings(ck, known + found.count)
+}
+
+// The warnings of a program whose bodies `ck` checked, finding `errors`
+// errors (`lintOpen` having run before the last checks): those checking
+// recorded, unused imports and, with no error, uses of `@Deprecated`
+// declarations.
+pub fun finishWarnings(ck: Checker, errors: Int): List<Problem> {
+    let cx = ck.cx
     for w in cx.unusedImports() {
         cx.program.warnings.add(w)
     }
-    if known + found.count == 0 {
+    if errors == 0 {
         for w in deprecations(ck) {
             cx.program.warnings.add(w)
         }
@@ -65,7 +74,7 @@ fun checkedWarnings(cx: Collected, needsMain: Bool): List<Problem> {
 
 // An `open class` with no fields that nothing constructs is a trait in
 // disguise (chapter 5.11).
-fun lintOpen(ck: Checker) {
+pub fun lintOpen(ck: Checker) {
     let cx = ck.cx
     let program = cx.program
     var candidates: List<Int> = []
@@ -105,7 +114,7 @@ fun lintOpen(ck: Checker) {
         }
         let span = cx.adtNameSpan(c)
         if span.count == 3 {
-            cx.warn(span[0], span[1], span[2], "`${d.name}` is an `open class` with no fields that is never constructed")
+            cx.warn(span[0], span[1], span[2], "`${d.name}` is an `open class` with no fields that is never constructed", "declare it `trait ${d.name}`: a trait carries shared behaviour without an instance")
         }
     }
 }
@@ -187,7 +196,7 @@ class DeprecationWriter(cx: Collected, here: Int, home: Int, file: Int) {
                 return
             }
         }
-        found.add(Problem(file, start, end, message))
+        found.add(Problem(file, start, end, message, "write `@Suppress(\"deprecation\")` on the function to keep using it"))
     }
 }
 

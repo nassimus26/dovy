@@ -1808,6 +1808,84 @@ pub trait Buildable<T> {
     mut fun include(element: T)
 }
 
+/// An optimizer a compiled training step hands each parameter's gradient
+/// to as soon as the backward pass has completed it (chapter 27.8), so the
+/// gradients of a whole model never exist at once: `begin` once per step,
+/// then `update` once per parameter, by its position among those trained.
+/// `ml`'s `SGD` and `Adam` are such optimizers.
+pub trait ParameterUpdater<G> {
+    /// A new step begins.
+    fun begin()
+    /// The gradient of the parameter at `index`, complete.
+    fun update(index: Int, grad: G)
+}
+
+/// What `@MemoryBudget` learns of the calls of each function it bounds
+/// (chapter 27.8): for each call, the bytes its pullback kept and the
+/// nanoseconds it took in the last run (all its iterations, in a loop),
+/// and the calls to keep chosen from them. A run with no choice yet keeps calls in order while they
+/// fit; at its end, the calls whose recomputation would cost the most
+/// time for each byte they keep are chosen, as many as fit, and the next
+/// runs keep those, so the time added by recomputing is the least the
+/// budget allows. A call in a loop that does not fit whole takes what is
+/// left for its first iterations. A call that no longer fits, its shapes
+/// having grown, is recomputed whatever the choice.
+pub shared class BudgetPlans() {
+    var measured: Map<String, List<Int>> = [:]
+    var chosen: Map<String, List<Bool>> = [:]
+
+    /// Call `site` of `function` kept `bytes` and took `nanos`: added to
+    /// what it kept and took earlier in the same run, in a loop.
+    pub fun record(function: String, site: Int, bytes: Int, nanos: Int) {
+        let key = "$function/$site"
+        let m = measured[key] ?? [0, 0, 0]
+        measured[key] = [m[0] + bytes, m[1] + nanos, m[2] + 1]
+    }
+
+    /// Whether to keep call `site` of `function`: 1 or 0 once chosen,
+    /// -1 before.
+    pub fun choice(function: String, site: Int): Int {
+        let keep = chosen[function] ?? return -1
+        if site >= keep.count {
+            return -1
+        }
+        return if keep[site] then 1 else 0
+    }
+
+    /// The end of a run of `function`, with `sites` calls and `budget`
+    /// bytes: the calls to keep are chosen again from what was measured.
+    pub fun learn(function: String, sites: Int, budget: Int) {
+        var costs: List<List<Int>> = []
+        for site in 0..<sites {
+            let m = measured["$function/$site"] ?? return
+            costs.add([site, m[0], m[1], m[2]])
+        }
+        for site in 0..<sites {
+            measured.remove("$function/$site")
+        }
+        // Most time saved per byte kept first; a call keeping nothing first of all.
+        let order = costs.sortedBy { c -> if c[1] == 0 then 0.0 - f64(c[2]) - 1.0e18 else 0.0 - f64(c[2]) / f64(c[1]) }
+        var keep: List<Bool> = []
+        for _ in 0..<sites {
+            keep.add(false)
+        }
+        var used = 0
+        for c in order {
+            if used + c[1] <= budget {
+                used += c[1]
+                keep[c[0]] = true
+            } else if c[3] > 1 and used < budget {
+                // A call in a loop: its first iterations take what is left.
+                used = budget
+                keep[c[0]] = true
+            }
+        }
+        chosen[function] = keep
+    }
+}
+
+lazy let __budgetPlans: BudgetPlans = BudgetPlans()
+
 // A fixed number of elements stored inline (chapter 2.8): an
 // `Array<f64, 16>` is 128 bytes wherever it is, in a local, a field or a
 // list, with no heap block of its own. It is a value, copied whole, and
@@ -2197,10 +2275,37 @@ pub value Map<K: Hash, V>(
 
     /// `map[key] = value`: adds the entry, or replaces its value.
     pub mut fun set(key: K, value: V) {
-        let at = find(key)
-        if at >= 0 {
-            pairs.__setSecond(at, value)
-            return
+        _ = put(key, value, true)
+    }
+
+    // Adds the entry and answers true, or, when the key has one, answers
+    // false after replacing its value if `replace` asks for it. The key
+    // is hashed and its place looked for once: the empty slot the search
+    // ends at is the one the new entry takes.
+    internal mut fun put(key: K, value: V, replace: Bool): Bool {
+        if slots.count == 0 {
+            rebuild()
+        }
+        let liveTag = mapTag(key.hash())
+        var i = mapStart(liveTag)
+        // The first slot of a removed entry met on the way, or -1.
+        var freed = -1
+        while true {
+            let slotValue = slots.__masked(i)
+            if slotValue >> 32 == liveTag {
+                let at = slotValue & 4294967295
+                if pairs[at].0 == key {
+                    if replace {
+                        pairs.__setSecond(at, value)
+                    }
+                    return false
+                }
+            } else if slotValue == 0 {
+                break
+            } else if slotValue == 1 and freed < 0 {
+                freed = i
+            }
+            i = (i + 1) & 4611686018427387903
         }
         // Only NaN differs from itself: it could never be found again.
         if key != key {
@@ -2208,18 +2313,19 @@ pub value Map<K: Hash, V>(
         }
         if (pairs.count + 1) * 4 > slots.count * 3 {
             rebuild()
+            freed = -1
+            i = mapStart(liveTag)
+            while slots.__masked(i) < 0 {
+                i = (i + 1) & 4611686018427387903
+            }
         }
-        let liveTag = mapTag(key.hash())
-        var i = mapStart(liveTag)
-        while slots.__masked(i) < 0 {
-            i = (i + 1) & 4611686018427387903
-        }
-        slots.__setMasked(i, (liveTag << 32) | pairs.count)
+        slots.__setMasked(if freed >= 0 { freed } else { i }, (liveTag << 32) | pairs.count)
         pairs.add((key, value))
         if entryLive.count > 0 {
             entryLive.add(true)
         }
         live += 1
+        return true
     }
 
     /// `map[key] = change(map[key])` with one lookup: `change` receives
@@ -2472,11 +2578,7 @@ pub value Set<T: Hash>(map: Map<T, Bool> = Map()) : MutableDistinct<T>, Buildabl
 
     /// Adds `element`; false when it was already there.
     pub mut fun add(element: T): Bool {
-        if map.containsKey(element) {
-            return false
-        }
-        map[element] = true
-        return true
+        return map.put(element, true, false)
     }
 
     /// Removes `element`; false when it was not there.
@@ -6812,7 +6914,8 @@ pub value Bytes(internal data: List<u8>) : Add, Ord {
             return other
         }
         var out = data
-        out.addAll(other.data)
+        out.reserve(other.data.count)
+        out.__appendBytes(other.data, 0, other.data.count)
         return Bytes(out)
     }
 
@@ -7152,20 +7255,24 @@ pub class ByteBuffer(capacity: Int = 0) {
     }
 
     pub fun add(byte: u8): ByteBuffer {
-        ready(1)
+        // Adding grows the list in amortized constant time: only the first
+        // byte asks for the capacity given.
+        if data.count == 0 and capacity > 0 {
+            data.reserve(capacity)
+        }
         data.add(byte)
         return self
     }
 
     pub fun addBytes(bytes: Bytes): ByteBuffer {
         ready(bytes.count)
-        data.addAll(bytes.data)
+        data.__appendBytes(bytes.data, 0, bytes.data.count)
         return self
     }
 
     pub fun addList(bytes: List<u8>): ByteBuffer {
         ready(bytes.count)
-        data.addAll(bytes)
+        data.__appendBytes(bytes, 0, bytes.count)
         return self
     }
 
@@ -7177,7 +7284,9 @@ pub class ByteBuffer(capacity: Int = 0) {
     }
 
     fun addInt(v: Int, size: Int, bigEndian: Bool): ByteBuffer {
-        ready(size)
+        if data.count == 0 and capacity > 0 {
+            data.reserve(capacity)
+        }
         var k = 0
         while k < size {
             let shift = if bigEndian { 8 * (size - 1 - k) } else { 8 * k }

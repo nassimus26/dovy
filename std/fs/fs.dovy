@@ -17,18 +17,18 @@ pub enum IoErrorKind {
 pub value IoError(pub kind: IoErrorKind, pub path: String, pub code: Int = 0) : Error {
     pub get message: String {
         let what = match kind {
-            IoErrorKind.NotFound -> "no such file or directory"
-            IoErrorKind.PermissionDenied -> "permission denied"
-            IoErrorKind.AlreadyExists -> "already exists"
-            IoErrorKind.NotADirectory -> "not a directory"
-            IoErrorKind.IsADirectory -> "is a directory"
+            IoErrorKind.NotFound          -> "no such file or directory"
+            IoErrorKind.PermissionDenied  -> "permission denied"
+            IoErrorKind.AlreadyExists     -> "already exists"
+            IoErrorKind.NotADirectory     -> "not a directory"
+            IoErrorKind.IsADirectory      -> "is a directory"
             IoErrorKind.DirectoryNotEmpty -> "directory not empty"
-            IoErrorKind.InvalidData -> "not valid UTF-8 text"
-            IoErrorKind.Unsupported -> "not supported on this system"
-            IoErrorKind.Other -> "error $code"
-            IoErrorKind.Closed -> "file already closed"
-            IoErrorKind.Misaligned -> "direct I/O needs offsets and counts in multiples of $DIRECT_ALIGNMENT bytes"
-            IoErrorKind.LinkLoop -> "a link leads back to a directory being walked"
+            IoErrorKind.InvalidData       -> "not valid UTF-8 text"
+            IoErrorKind.Unsupported       -> "not supported on this system"
+            IoErrorKind.Other             -> "error $code"
+            IoErrorKind.Closed            -> "file already closed"
+            IoErrorKind.Misaligned        -> "direct I/O needs offsets and counts in multiples of $DIRECT_ALIGNMENT bytes"
+            IoErrorKind.LinkLoop          -> "a link leads back to a directory being walked"
         }
         return "$path: $what"
     }
@@ -150,11 +150,24 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
     // character; "" at the end of the file.
     pub fun read(max: Int = CHUNK): Result<String, IoError> {
         if pending != "" {
-            let text = pending
-            pending = ""
-            return Ok(text)
+            return Ok(held(max))
         }
         return call(READ_FD, "$max")
+    }
+
+    // Up to about `max` bytes of the text `readLine` read ahead, whole
+    // characters only and one at least.
+    fun held(max: Int): String {
+        var cut = pending.byteCount
+        if max < cut {
+            cut = if max > 0 { max } else { 1 }
+            while cut < pending.byteCount and pending.__byte(cut) & 0xC0 == 0x80 {
+                cut += 1
+            }
+        }
+        let text = pending.__slice(0, cut)
+        pending = pending.__slice(cut, pending.byteCount)
+        return text
     }
 
     // Everything from the cursor to the end.
@@ -236,6 +249,10 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
     // On a direct file `max` is a multiple of `DIRECT_ALIGNMENT`.
     pub fun readBytes(max: Int = CHUNK): Result<Bytes, IoError> {
         let flags = binary(0, max)?
+        if pending != "" {
+            // What `readLine` read ahead comes first.
+            return Ok(held(max).bytes())
+        }
         let data = call(READ_FD + flags, "$max")?
         return Ok(data.bytes())
     }
@@ -256,7 +273,7 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
     pub fun readInto(buffer: ByteBuffer, offset: Int? = null, max: Int = CHUNK): Result<Int, IoError> {
         let chunk = match offset {
             null -> readBytes(max)?
-            at -> readBytesAt(at, max)?
+            at   -> readBytesAt(at, max)?
         }
         let _ = buffer.addBytes(chunk)
         return Ok(chunk.count)
@@ -331,7 +348,8 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
         if staging != "" {
             call(SYNC_DATA)?
         }
-        let closing = call(CLOSE)
+        // The standard streams stay open for the rest of the program.
+        let closing = if fd > 2 { call(CLOSE) } else { Ok("") }
         fd = -1
         closing?
         if staging != "" {
@@ -344,15 +362,30 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
     // Release the file. One from `create` that was not finished is
     // abandoned: its target is left as it was.
     fun close() {
-        if fd >= 0 {
+        if fd > 2 {
             let _ = fsCall(CLOSE, "$fd", "")
-            fd = -1
         }
+        fd = -1
         if staging != "" and not finished {
             let _ = fsCall(REMOVE, staging, "")
         }
     }
 }
+
+/// The program's standard input as a file: `read` and `readBytes` give what
+/// has arrived, without waiting for more, and "" or no bytes at its end;
+/// `readLine` and `readAll` work as on any file. Closing it leaves the
+/// stream open. A file keeps the text its `readLine` read ahead, and so
+/// does the prelude's `readLine()`: a program reads its input through one
+/// file, or through `readLine()`, not through several.
+pub fun stdin(): File = File(0, "<stdin>", "")
+
+/// The program's standard output as a file, for text without a line's end
+/// and for bytes. It is written at once, after everything `print` wrote.
+pub fun stdout(): File = File(1, "<stdout>", "")
+
+/// The program's standard error as a file.
+pub fun stderr(): File = File(2, "<stderr>", "")
 
 // Make a create, rename or delete in the directory durable.
 pub fun syncDir(path: String): Result<Unit, IoError> = done(SYNC_DIR, path)
@@ -433,7 +466,7 @@ pub fun createDir(path: String, parents: Bool = false): Result<Unit, IoError> {
     // The runtime makes the directories on the way, at the system's
     // separators (`\\` too on Windows).
     return match done(CREATE_DIR, path, "p") {
-        Ok(_) -> Ok(Unit)
+        Ok(_)  -> Ok(Unit)
         Err(e) -> if e.kind == IoErrorKind.AlreadyExists and isDirectory(path) { Ok(Unit) } else { Err(e) }
     }
 }
@@ -479,7 +512,7 @@ fun statOf(path: String, follow: Bool): Result<(EntryKind, String), IoError> {
         "d" -> EntryKind.Directory
         "f" -> EntryKind.File
         "l" -> EntryKind.Link
-        _ -> EntryKind.Other
+        _   -> EntryKind.Other
     }
     return Ok((kind, "${parts[1]} ${parts[2]}"))
 }
@@ -535,7 +568,7 @@ pub class Walk(
     // Reports `path` and, for a directory to enter, reads its names.
     fun visit(path: String, depth: Int, parentDevice: String) {
         let own = match statOf(path, false) {
-            Ok(s) -> s
+            Ok(s)  -> s
             Err(e) -> {
                 pending.add(WalkEntry.Failed(path, e))
                 return
@@ -545,7 +578,7 @@ pub class Walk(
         var identity = own.1
         if kind == EntryKind.Link and followLinks and depth > 0 {
             match statOf(path, true) {
-                Ok(s) -> {
+                Ok(s)  -> {
                     if s.0 == EntryKind.Directory {
                         kind = s.0
                         identity = s.1
@@ -557,7 +590,7 @@ pub class Walk(
         if kind == EntryKind.Link and depth == 0 {
             // The root itself is followed: it names what is walked.
             match statOf(path, true) {
-                Ok(s) -> {
+                Ok(s)  -> {
                     kind = s.0
                     identity = s.1
                 }
@@ -590,14 +623,14 @@ pub class Walk(
         }
         let pruned = match skip {
             null -> false
-            s -> s(entry)
+            s    -> s(entry)
         }
         if pruned {
             return
         }
         match list(path) {
             Ok(names) -> stack.add(WalkLevel(path, depth, identity, device, names.sorted()))
-            Err(e) -> pending.add(WalkEntry.Failed(path, e))
+            Err(e)    -> pending.add(WalkEntry.Failed(path, e))
         }
     }
 }
@@ -626,7 +659,7 @@ pub fun walk(
 pub fun Seq<Bytes, Never>.writeTo(out: File): Result<Unit, IoError> {
     while true {
         let x = match next() {
-            Ok(v) -> v
+            Ok(v)  -> v
             Err(_) -> null
         }
         let chunk = x ?? break
@@ -649,7 +682,7 @@ pub fun Seq<Bytes, IoError>.writeTo(out: File): Result<Unit, IoError> {
 pub fun Seq<String, Never>.writeTo(out: File): Result<Unit, IoError> {
     while true {
         let x = match next() {
-            Ok(v) -> v
+            Ok(v)  -> v
             Err(_) -> null
         }
         let text = x ?? break
@@ -671,7 +704,7 @@ pub fun Seq<String, IoError>.writeTo(out: File): Result<Unit, IoError> {
 
 fun __written<T, E>(from: Seq<T, E>, r: Result<Unit, IoError>): Result<Unit, IoError> {
     return match r {
-        Ok(_) -> r
+        Ok(_)  -> r
         Err(_) -> {
             from.close()
             r

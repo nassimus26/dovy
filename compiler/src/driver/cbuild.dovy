@@ -1,0 +1,1012 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// C libraries that `dovy` builds itself (chapter 12.11), as
+// crates/dovy_cli/src/cbuild.rs builds them: from a Git repository or a
+// source archive, with CMake, Meson, `configure` or Make. Each is pinned
+// in `dovy.lock` (`[[foreign]]`), built once per commit, options and
+// target into `~/.dovy/cache/c/<hash>` (the same directory as the Rust
+// compiler's, so either compiler reuses the other's builds), without
+// network access where the system can forbid it, and linked statically.
+// vcpkg ports and Conan references are installed by those tools, into
+// the same cache. Not ported yet: builds for another target.
+
+import os
+import fs
+import json
+import json.{JsonValue}
+
+// Changing how libraries are built makes every cached build stale; the
+// version is the toolchain's (`CARGO_PKG_VERSION` of the Rust compiler).
+const BUILDER: String = "dovy-cbuild 1 0.1.1"
+
+// What building the C libraries gave (`Built`).
+internal class BuiltLibs {
+    pub var cflags: List<String> = []
+    pub var link: List<String> = []
+    // Their lock file entries.
+    pub var lock: List<Foreign> = []
+}
+
+internal fun prepended(first: List<String>, rest: List<String>): List<String> {
+    var out = first
+    for x in rest {
+        out.add(x)
+    }
+    return out
+}
+
+// The `[[foreign]]` entries of `text` that are not C libraries, as
+// written. Their kinds (`interpreter`, `python`) sort after `c`.
+internal fun otherForeign(text: String): String {
+    let part = foreignPart(text)
+    let mark = "\n[[foreign]]\n"
+    var out = StringBuilder()
+    var at = part.__find(mark, 0)
+    while at >= 0 {
+        var next = part.__find(mark, at + mark.byteCount)
+        let end = if next < 0 then part.byteCount else next
+        let block = part.__slice(at, end)
+        if not block.startsWith(mark + "kind     = \"c\"\n") {
+            out.append(block)
+        }
+        at = next
+    }
+    return out.build()
+}
+
+// Build the `[c-dependencies]` that come from Git or an archive, reusing
+// what the lock file pins and the cache holds (`build`).
+internal fun buildCLibs(
+    deps: List<CDep>,
+    locked: List<Foreign>,
+    how: Fetching,
+): Result<BuiltLibs, String> {
+    let out = BuiltLibs()
+    let cache = joinPath(dovyHome(), "cache")
+    var needed = false
+    for d in deps {
+        if d.kind != "system" {
+            needed = true
+        }
+    }
+    if not needed {
+        return Ok(out)
+    }
+    // Libraries are built for the target, with its toolchain (chapter 23.4).
+    let tc = toolchainFor(how.triple)?
+    let triple = tc.triple
+    for d in deps {
+        if d.kind == "conan" {
+            let reference = d.lib
+            let old = findLocked(locked, d.key, "conan")
+            let slash = reference.__find("/", 0)
+            let version: String? =
+                if slash >= 0 then reference.__slice(slash + 1, reference.byteCount) else null
+            let pinned: List<String>? =
+                if old != null and old.version == version and not updatingC(how, d.key) then old.requires else null
+            if pinned == null and how.offline {
+                return Err("C dependency `${d.key}`: $reference is not in dovy.lock and --offline forbids fetching it")
+            }
+            let got = conanInstall(d, reference, pinned, cache, tc)?
+            for f in got.cflags {
+                out.cflags.add(f)
+            }
+            for l in got.link {
+                out.link.add(l)
+            }
+            let entry = Foreign("c", d.key, "conan")
+            entry.version = version
+            entry.requires = got.requires
+            out.lock.add(entry)
+            continue
+        }
+        if d.kind == "vcpkg" {
+            let old = findLocked(locked, d.key, "vcpkg")
+            let baseline: String? = if updatingC(how, d.key) then null else old?.baseline
+            if baseline == null and how.offline {
+                return Err("C dependency `${d.key}`: ${d.lib} is not in dovy.lock and --offline forbids fetching it")
+            }
+            let got = vcpkgInstall(d, d.lib, baseline, cache, tc)?
+            addFlags(d, got.prefix, out)?
+            let entry = Foreign("c", d.key, "vcpkg")
+            entry.version = got.version
+            entry.baseline = got.baseline
+            out.lock.add(entry)
+            continue
+        }
+        if d.kind == "url" {
+            let url = d.lib
+            let source = "archive+$url"
+            let old = findLocked(locked, d.key, source)
+            let fetched = match fetchArchive(url, cache, how.offline) {
+                Ok(f)  -> f
+                Err(e) -> return Err("C dependency `${d.key}`: $e")
+            }
+            let sum = fetched.1
+            let want = if d.sha256 != null then "sha256:${d.sha256 ?? ""}" else old?.sha256
+            if want != null and want != sum {
+                return Err(
+                    "C dependency `${d.key}`: $url has the checksum $sum, but $want is required; the archive changed",
+                )
+            }
+            let prefix = buildOne(d, url, sum, cache, tc, { src -> unpackArchive(url, fetched.0, src) })?
+            addFlags(d, prefix, out)?
+            let entry = Foreign("c", d.key, source)
+            entry.sha256 = sum
+            out.lock.add(entry)
+            continue
+        }
+        if d.kind != "git" {
+            continue
+        }
+        let url = d.lib
+        let source = "git+$url"
+        let old = findLocked(locked, d.key, source)
+        var pinned: String? = null
+        if old != null {
+            let still = match d.select {
+                "tag"    -> old.tag == d.selectValue
+                "branch" -> old.branch == d.selectValue
+                "rev"    -> (old.commit ?? "\u{0}").startsWith(d.selectValue)
+                else     -> old.tag != null
+            }
+            if still and not updatingC(how, d.key) {
+                pinned = old.commit
+            }
+        }
+        var commit = ""
+        var tag: String? = null
+        let p = pinned
+        if p != null {
+            if not how.offline or not isFile(joinPath(buildDir(cache, d, p, triple), "built")) {
+                match gitFetch(url, p, cache) {
+                    Ok(_)  -> {}
+                    Err(e) -> return Err("C dependency `${d.key}`: $e")
+                }
+            }
+            commit = p
+            tag = old?.tag
+        } else if how.offline {
+            return Err("C dependency `${d.key}`: $url is not in dovy.lock and --offline forbids fetching it")
+        } else {
+            let r = resolveCommit(d, url, cache)?
+            commit = r.0
+            tag = r.1
+        }
+        let entry = Foreign("c", d.key, source)
+        entry.tag = tag
+        entry.branch = if d.select == "branch" then d.selectValue else null
+        entry.commit = commit
+        let at = commit
+        let prefix = buildOne(d, url, commit, cache, tc, { src -> checkoutInto(url, at, cache, src) })?
+        addFlags(d, prefix, out)?
+        out.lock.add(entry)
+    }
+    return Ok(out)
+}
+
+// Whether `dovy update` moves the C library `key`.
+fun updatingC(how: Fetching, key: String): Bool {
+    let u = how.update ?? return false
+    return u.isEmpty or u.contains(key)
+}
+
+fun findLocked(locked: List<Foreign>, key: String, source: String): Foreign? {
+    for f in locked {
+        if f.kind == "c" and f.name == key and f.source == source {
+            return f
+        }
+    }
+    return null
+}
+
+// ------------------------------------------------------------- vcpkg
+
+// The vcpkg triplet of the target, static (`vcpkg_triplet`).
+fun vcpkgTriplet(triple: String): Result<String, String> {
+    var arch = ""
+    if triple.startsWith("x86_64") {
+        arch = "x64"
+    } else if triple.startsWith("aarch64") {
+        arch = "arm64"
+    } else {
+        return Err("vcpkg has no triplet for $triple")
+    }
+    if triple.endsWith("linux-gnu") {
+        return Ok("$arch-linux")
+    }
+    if triple.contains("apple") {
+        return Ok("$arch-osx")
+    }
+    if triple.contains("windows-msvc") {
+        return Ok("$arch-windows-static-md")
+    }
+    if triple.endsWith("windows-gnu") {
+        return Ok("$arch-mingw-static")
+    }
+    return Err("vcpkg has no triplet for $triple; build the library from Git or an archive instead")
+}
+
+// Run a tool that prepares vcpkg or Conan, for its failure only.
+fun runTool(program: String, args: List<String>, dir: String, what: String, hint: String): Result<Unit, String> {
+    let o = match os.run(program, args, dir = dir) {
+        Ok(o)  -> o
+        Err(e) -> return Err("cannot run $what: ${e.message}$hint")
+    }
+    if not o.success {
+        return Err("$what failed:\n${o.stderr}")
+    }
+    return Ok(Unit)
+}
+
+// vcpkg: `VCPKG_ROOT` when it holds one, otherwise a clone of its
+// registry kept in `~/.dovy/tools/vcpkg` and bootstrapped the first time
+// it is needed (`vcpkg_root`).
+fun vcpkgRoot(): Result<String, String> {
+    let exe = if WINDOWS then "vcpkg.exe" else "vcpkg"
+    let given = os.env("VCPKG_ROOT")
+    if given != null and isFile(joinPath(given, exe)) {
+        return Ok(given)
+    }
+    let root = joinPath(joinPath(dovyHome(), "tools"), "vcpkg")
+    if isFile(joinPath(root, exe)) {
+        return Ok(root)
+    }
+    if not fs.isDirectory(joinPath(root, ".git")) {
+        printError("   Fetching vcpkg into $root")
+        removeTree(root)
+        runTool("git", ["clone", "-q", "--filter=tree:0", "https://github.com/microsoft/vcpkg", root], "", "`git clone` of vcpkg (vcpkg needs Git installed)", "")?
+    }
+    let boot = joinPath(root, if WINDOWS then "bootstrap-vcpkg.bat" else "bootstrap-vcpkg.sh")
+    runTool(boot, ["-disableMetrics"], root, "bootstrapping vcpkg", "")?
+    return Ok(root)
+}
+
+// `s` as a JSON string.
+fun jsonQuoted(s: String): String = json.encode(JsonValue.Str(s))
+
+// `xs` as Rust's `{:?}` writes a list of strings.
+fun debugList(xs: List<String>): String {
+    var out: List<String> = []
+    for x in xs {
+        out.add(debugStr(x))
+    }
+    return "[${out.join(", ")}]"
+}
+
+// The last `n` lines of `text`.
+fun lastLines(text: String, n: Int): String {
+    var lines = text.split("\n")
+    if text.endsWith("\n") {
+        let _ = lines.removeLast()
+    }
+    var tail: List<String> = []
+    var i = if lines.count > n then lines.count - n else 0
+    while i < lines.count {
+        tail.add(if lines[i].endsWith("\r") then lines[i].__slice(0, lines[i].byteCount - 1) else lines[i])
+        i += 1
+    }
+    return tail.join("\n")
+}
+
+// What installing a vcpkg port gave: its install prefix, the baseline it
+// was resolved against and the port's version.
+value VcpkgBuilt(prefix: String, baseline: String, version: String)
+
+// A vcpkg triplet that builds static libraries for the target with
+// `clang` and `lld`: the triplet, and the CMake toolchain it chains to
+// (`write_triplet`).
+fun writeTriplet(dir: String, name: String, tc: Toolchain): Result<Unit, String> {
+    match fs.createDir(dir, parents = true) {
+        Err(e) -> return Err("cannot create $dir: ${e.message}")
+        else   -> {}
+    }
+    let toolchain = joinPath(dir, "$name.toolchain.cmake")
+    var text = StringBuilder()
+    text.append("# Written by dovy: the target's LLVM toolchain (chapter 23.4).\n")
+    for d in tc.cmakeDefines() {
+        let body = if d.startsWith("-D") then d.__slice(2, d.byteCount) else d
+        let eq = body.__find("=", 0)
+        if eq >= 0 {
+            text.append("set(${body.__slice(0, eq)} \"${body.__slice(eq + 1, body.byteCount)}\")\n")
+        }
+    }
+    // The flags stay for every try-compile too.
+    text.append("set(CMAKE_TRY_COMPILE_PLATFORM_VARIABLES CMAKE_C_COMPILER_TARGET CMAKE_CXX_COMPILER_TARGET CMAKE_SYSROOT)\n")
+    match fs.writeText(toolchain, text.build()) {
+        Err(e) -> return Err("cannot write $toolchain: ${e.message}")
+        else   -> {}
+    }
+    let arch = if tc.triple.startsWith("aarch64") then "arm64" else "x64"
+    let system = if tc.triple.contains("windows") then "MinGW" else if tc.triple.contains("apple") then "Darwin" else "Linux"
+    let triplet = "set(VCPKG_TARGET_ARCHITECTURE $arch)\nset(VCPKG_CRT_LINKAGE dynamic)\nset(VCPKG_LIBRARY_LINKAGE static)\nset(VCPKG_CMAKE_SYSTEM_NAME $system)\nset(VCPKG_CHAINLOAD_TOOLCHAIN_FILE \"$toolchain\")\nset(VCPKG_BUILD_TYPE release)\n"
+    let path = joinPath(dir, "$name.cmake")
+    match fs.writeText(path, triplet) {
+        Err(e) -> return Err("cannot write $path: ${e.message}")
+        else   -> {}
+    }
+    return Ok(())
+}
+
+// Install a vcpkg port in manifest mode, against `baseline` or the
+// registry's newest commit (`vcpkg`).
+fun vcpkgInstall(d: CDep, port: String, pinned: String?, cache: String, tc: Toolchain): Result<VcpkgBuilt, String> {
+    let ctx = "C dependency `${d.key}`"
+    let root = match vcpkgRoot() {
+        Ok(r)  -> r
+        Err(e) -> return Err("$ctx: $e")
+    }
+    // A cross build has a triplet of its own, which builds every port
+    // with the target's LLVM toolchain (vcpkg's own cross triplets want
+    // GCC cross compilers).
+    var triplet = "dovy-${targetNameOf(tc.triple)}"
+    if not tc.cross {
+        triplet = match vcpkgTriplet(tc.triple) {
+            Ok(t)  -> t
+            Err(e) -> return Err("$ctx: $e")
+        }
+    }
+    var baseline = pinned ?? ""
+    if baseline == "" {
+        // The registry's newest commit becomes the baseline.
+        let _ = os.run("git", ["-C", root, "fetch", "-q", "origin"])
+        var found = ""
+        var failure = ""
+        for name in ["FETCH_HEAD", "HEAD"] {
+            if found != "" {
+                break
+            }
+            match os.run("git", ["-C", root, "rev-parse", name]) {
+                Ok(o)  -> {
+                    if o.success {
+                        found = o.stdout.trim()
+                    } else {
+                        failure = "git rev-parse $name failed: ${o.stderr}"
+                    }
+                }
+                Err(e) -> {
+                    failure = "cannot run git: ${e.message}"
+                }
+            }
+        }
+        if found == "" {
+            return Err("$ctx: $failure")
+        }
+        baseline = found
+    }
+    let version = if d.version != null then "Some(${debugStr(d.version ?? "")})" else "None"
+    let key = "$BUILDER\nvcpkg\n$port\n$baseline\n$version\n${debugList(d.features)}\n$triplet"
+    let dir = joinPath(joinPath(cache, "c"), hexDigest(key.bytes()).__slice(0, 24))
+    let installed = joinPath(dir, "installed")
+    let prefix = joinPath(installed, triplet)
+    if not isFile(joinPath(dir, "built")) {
+        removeTree(dir)
+        match fs.createDir(dir, parents = true) {
+            Err(e) -> return Err("cannot create $dir: ${e.message}")
+            else   -> {}
+        }
+        // The members in the order `serde_json` writes them: by name.
+        var dep = StringBuilder()
+        dep.append("{")
+        if d.features.count > 0 {
+            var fs2: List<String> = []
+            for f in d.features {
+                fs2.add(jsonQuoted(f))
+            }
+            dep.append("\"features\":[${fs2.join(",")}],")
+        }
+        dep.append("\"name\":${jsonQuoted(port)}")
+        let v = d.version
+        if v != null {
+            var least = v
+            while least.startsWith(">=") {
+                least = least.__slice(2, least.byteCount)
+            }
+            dep.append(",\"version>=\":${jsonQuoted(least)}")
+        }
+        dep.append("}")
+        let manifest = "{\"builtin-baseline\":${jsonQuoted(baseline)},\"dependencies\":[${dep.build()}]}"
+        match fs.writeText(joinPath(dir, "vcpkg.json"), manifest) {
+            Err(e) -> return Err("cannot write the cache: ${e.message}")
+            else   -> {}
+        }
+        if tc.cross {
+            match writeTriplet(joinPath(dir, "triplets"), triplet, tc) {
+                Err(e) -> return Err("$ctx: $e")
+                else   -> {}
+            }
+        }
+        printError("   Building C library ${d.key} (vcpkg, $port)")
+        let exe = joinPath(root, if WINDOWS then "vcpkg.exe" else "vcpkg")
+        var args = ["install", "--x-manifest-root=$dir", "--x-install-root=$installed", "--triplet=$triplet"]
+        if tc.cross {
+            args.add("--overlay-triplets=${joinPath(dir, "triplets")}")
+        }
+        args.add("--disable-metrics")
+        let o = match os.run(exe, args, env = ["VCPKG_ROOT": root, "VCPKG_DISABLE_METRICS": "1"]) {
+            Ok(o)  -> o
+            Err(e) -> return Err("$ctx: cannot run vcpkg: ${e.message}")
+        }
+        let log = o.stdout + o.stderr
+        let _ = fs.writeText(joinPath(dir, "build.log"), log)
+        if not o.success {
+            return Err("$ctx: `vcpkg install` failed:\n${lastLines(log, 25)}")
+        }
+        match fs.writeText(joinPath(dir, "built"), baseline) {
+            Err(e) -> return Err("cannot write the cache: ${e.message}")
+            else   -> {}
+        }
+    }
+    // The installed version, from the port's control file in vcpkg's
+    // status database.
+    let status = fs.readText(joinPath(joinPath(installed, "vcpkg"), "status")).ok() ?? ""
+    var installedVersion = ""
+    for para in status.replace("\r\n", "\n").split("\n\n") {
+        if para.contains("\nFeature:") {
+            continue
+        }
+        let lines = para.split("\n")
+        if not lines.contains("Package: $port") {
+            continue
+        }
+        for l in lines {
+            if l.startsWith("Version: ") {
+                installedVersion = l.__slice(9, l.byteCount)
+                break
+            }
+        }
+        break
+    }
+    return Ok(VcpkgBuilt(prefix, baseline, installedVersion))
+}
+
+// ------------------------------------------------------------- Conan
+
+// The Conan this compiler installs when the machine has none.
+const CONAN_VERSION: String = "2.32.0"
+
+fun conanWorks(program: String): Bool {
+    let o = os.run(program, ["--version"]).ok() ?? return false
+    return o.success and o.stdout.contains("version 2.")
+}
+
+// The Conan of this machine, or one installed into `~/.dovy/tools` with
+// Python's `venv` the first time it is needed (`conan_tool`).
+fun conanTool(): Result<String, String> {
+    let given = os.env("DOVY_CONAN")
+    if given != null {
+        return Ok(given)
+    }
+    if conanWorks("conan") {
+        return Ok("conan")
+    }
+    let venv = joinPath(joinPath(dovyHome(), "tools"), "conan-$CONAN_VERSION")
+    let bin = joinPath(venv, if WINDOWS then "Scripts/conan.exe" else "bin/conan")
+    if conanWorks(bin) {
+        return Ok(bin)
+    }
+    printError("   Installing Conan $CONAN_VERSION into $venv")
+    let needs = "; Conan needs Python 3"
+    runTool(if WINDOWS then "python" else "python3", ["-m", "venv", venv], "", "creating Python's venv for Conan", needs)?
+    let pip = joinPath(venv, if WINDOWS then "Scripts/pip.exe" else "bin/pip")
+    runTool(pip, ["install", "--quiet", "conan==$CONAN_VERSION"], "", "installing Conan", needs)?
+    if not conanWorks(bin) {
+        return Err("Conan was installed into $venv but does not run")
+    }
+    return Ok(bin)
+}
+
+// What installing a Conan reference gave: the flags that use it and the
+// graph's references with their revisions, which pin it.
+class ConanBuilt {
+    pub var cflags: List<String> = []
+    pub var link: List<String> = []
+    pub var requires: List<String> = []
+}
+
+// Where a Conan graph is installed: one directory per pinned graph and
+// options. The key is the Rust compiler's, `{:?}` formatting included.
+fun conanDir(d: CDep, reference: String, pinned: List<String>?, cache: String, triple: String): String {
+    var options: List<String> = []
+    for o in d.options {
+        options.add("(${debugStr(o.0)}, ${debugStr(o.1)})")
+    }
+    let pins = if pinned != null then "Some(${debugList(pinned)})" else "None"
+    let key = "$BUILDER\nconan\n$reference\n$pins\n[${options.join(", ")}]\n$triple"
+    return joinPath(joinPath(cache, "c"), hexDigest(key.bytes()).__slice(0, 24))
+}
+
+// Install a Conan reference and its dependencies, static and of the
+// release build type, into a directory of the cache (`conan`).
+fun conanInstall(d: CDep, reference: String, pinned: List<String>?, cache: String, tc: Toolchain): Result<ConanBuilt, String> {
+    let triple = tc.triple
+    let ctx = "C dependency `${d.key}`"
+    let conan = match conanTool() {
+        Ok(c)  -> c
+        Err(e) -> return Err("$ctx: $e")
+    }
+    let home = joinPath(cache, "conan")
+    let env: Map<String, String?> = ["CONAN_HOME": home]
+    if not isFile(joinPath(joinPath(home, "profiles"), "default")) {
+        match os.run(conan, ["profile", "detect"], env = env) {
+            Err(e) -> return Err("$ctx: cannot run Conan: ${e.message}")
+            else   -> {}
+        }
+    }
+    // A graph resolved anew is moved to its pinned directory once its
+    // revisions are known.
+    var dir = conanDir(d, reference, pinned, cache, triple)
+    let lockfile = joinPath(dir, "conan.lock")
+    let slash = reference.__find("/", 0)
+    let name = if slash >= 0 then reference.__slice(0, slash) else reference
+    if not isFile(joinPath(dir, "built")) {
+        removeTree(dir)
+        match fs.createDir(dir, parents = true) {
+            Err(e) -> return Err("cannot create $dir: ${e.message}")
+            else   -> {}
+        }
+        var args = ["install", "--requires=$reference", "--build=missing", "-s", "build_type=Release", "-o", "*:shared=False", "-g", "PkgConfigDeps", "-of", dir, "--lockfile-out", lockfile]
+        for o in d.options {
+            let v = if o.1 == "ON" then "True" else if o.1 == "OFF" then "False" else o.1
+            args.add("-o")
+            args.add("$name/*:${o.0}=$v")
+        }
+        args.addAll(tc.conanHostArgs())
+        if pinned != null {
+            let pinnedLock = joinPath(dir, "pinned.lock")
+            var list: List<String> = []
+            for r in pinned {
+                list.add("\"$r\"")
+            }
+            let text = "{\"version\": \"0.5\", \"requires\": [${list.join(", ")}], \"build_requires\": [], \"python_requires\": [], \"config_requires\": []}"
+            match fs.writeText(pinnedLock, text) {
+                Err(e) -> return Err("cannot write the cache: ${e.message}")
+                else   -> {}
+            }
+            args.add("--lockfile")
+            args.add(pinnedLock)
+        }
+        printError("   Building C library ${d.key} (Conan, $reference)")
+        let o = match os.run(conan, args, env = env) {
+            Ok(o)  -> o
+            Err(e) -> return Err("$ctx: cannot run Conan: ${e.message}")
+        }
+        let log = o.stdout + o.stderr
+        let _ = fs.writeText(joinPath(dir, "build.log"), log)
+        if not o.success {
+            return Err("$ctx: `conan install` failed:\n${lastLines(log, 25)}")
+        }
+        match fs.writeText(joinPath(dir, "built"), reference) {
+            Err(e) -> return Err("cannot write the cache: ${e.message}")
+            else   -> {}
+        }
+    }
+    let text = match fs.readText(lockfile) {
+        Ok(t)  -> t
+        Err(e) -> return Err("cannot read $lockfile: ${e.message}")
+    }
+    let tree = match json.parse(text) {
+        Ok(t)  -> t
+        Err(e) -> return Err("$lockfile is not JSON: ${e.message}")
+    }
+    let out = ConanBuilt()
+    match tree.get("requires") {
+        JsonValue.Array(items) -> {
+            for item in items {
+                match item {
+                    JsonValue.Str(r) -> out.requires.add(r)
+                    else             -> {}
+                }
+            }
+        }
+        else                   -> {}
+    }
+    if pinned == null {
+        let to = conanDir(d, reference, out.requires, cache, triple)
+        if not isFile(joinPath(to, "built")) {
+            removeTree(to)
+            // The pkg-config files name the packages in Conan's cache,
+            // not this directory, so they still hold.
+            match fs.rename(dir, to) {
+                Ok(_) -> {
+                    dir = to
+                }
+                else  -> {}
+            }
+        }
+    }
+    // The package's pkg-config file, or each of them for one Conan splits.
+    var pcs: List<String> = []
+    if isFile(joinPath(dir, "$name.pc")) {
+        pcs = [name]
+    } else {
+        var all: List<String> = []
+        for f in fs.list(dir).ok() ?? [] {
+            if f.endsWith(".pc") {
+                all.add(f.__slice(0, f.byteCount - 3))
+            }
+        }
+        pcs = all.sortedWith { a, b -> compareBytes(a, b) }
+    }
+    for pc in pcs {
+        let o = match os.run("pkg-config", ["--static", "--cflags", "--libs", pc], env = ["PKG_CONFIG_LIBDIR": dir, "PKG_CONFIG_PATH": ""]) {
+            Ok(o)  -> o
+            Err(e) -> return Err("$ctx: cannot run pkg-config: ${e.message}")
+        }
+        if not o.success {
+            return Err("$ctx: pkg-config cannot read $pc.pc: ${o.stderr}")
+        }
+        let words = spaceWords(o.stdout)
+        var dirs: List<String> = []
+        for w in words {
+            if w.startsWith("-L") {
+                dirs.add(w.__slice(2, w.byteCount))
+            }
+        }
+        for w in words {
+            if w.startsWith("-I") or w.startsWith("-D") {
+                if not out.cflags.contains(w) {
+                    out.cflags.add(w)
+                }
+            } else if w.startsWith("-l") {
+                // A library Conan built is linked by its path.
+                var linked = w
+                for l in dirs {
+                    let archive = joinPath(l, "lib${w.__slice(2, w.byteCount)}.a")
+                    if isFile(archive) {
+                        linked = archive
+                        break
+                    }
+                }
+                if not out.link.contains(linked) {
+                    out.link.add(linked)
+                }
+            }
+        }
+    }
+    return Ok(out)
+}
+
+// The commit a dependency's tag, branch or revision names, fetched, and
+// its tag (`resolve`).
+fun resolveCommit(d: CDep, url: String, cache: String): Result<(String, String?), String> {
+    let ctx = "C dependency `${d.key}`"
+    var refname = ""
+    var tag: String? = null
+    if d.select == "tag" {
+        refname = "refs/tags/${d.selectValue}"
+        tag = d.selectValue
+    } else if d.select == "branch" {
+        refname = "refs/heads/${d.selectValue}"
+    } else if d.select == "rev" {
+        if d.selectValue.byteCount == 40 {
+            refname = d.selectValue
+        } else {
+            refname = match resolvePrefix(url, d.selectValue, cache) {
+                Ok(c)  -> c
+                Err(e) -> return Err("$ctx: $e")
+            }
+        }
+    } else {
+        let refs = match listRefs(url, cache) {
+            Ok(r)  -> r
+            Err(e) -> return Err("$ctx: $e")
+        }
+        var best: Version? = null
+        var newest: String? = null
+        for r in refs {
+            if not r.name.startsWith("refs/tags/") {
+                continue
+            }
+            let t = r.name.__slice(10, r.name.byteCount)
+            let v = parseVersion(if t.startsWith("v") then t.__slice(1, t.byteCount) else t) ?? continue
+            if v.isPre() {
+                continue
+            }
+            let b = best
+            if b == null or v.compare(b) >= 0 {
+                best = v
+                newest = t
+            }
+        }
+        let n = newest ?? return Err("$ctx: $url has no version tag; give `tag`, `branch` or `rev`")
+        refname = "refs/tags/$n"
+        tag = n
+    }
+    let commit = match gitFetch(url, refname, cache) {
+        Ok(c)  -> c
+        Err(e) -> return Err("$ctx: $e")
+    }
+    return Ok((commit, tag))
+}
+
+// Write the files of `commit` into `dest` (`git::checkout`).
+fun checkoutInto(url: String, commit: String, cache: String, dest: String): Result<Unit, String> {
+    match fs.createDir(dest, parents = true) {
+        Err(e) -> return Err("cannot create $dest: ${e.message}")
+        else   -> {}
+    }
+    unpackInto(url, commit, "", cache, dest)?
+    return Ok(Unit)
+}
+
+// `s` as Rust's `{:?}` writes a string.
+fun debugStr(s: String): String {
+    var out = StringBuilder()
+    out.append("\"")
+    for c in s.chars() {
+        match c {
+            '"'     -> out.append("\\\"")
+            '\\'    -> out.append("\\\\")
+            '\n'    -> out.append("\\n")
+            '\r'    -> out.append("\\r")
+            '\t'    -> out.append("\\t")
+            '\u{0}' -> out.append("\\0")
+            else    -> out.append("$c")
+        }
+    }
+    out.append("\"")
+    return out.build()
+}
+
+// Where a build of `d` at `commit` is kept: one directory per commit,
+// build system, options and compiler (`build_dir`). The key is the Rust
+// compiler's, `{:?}` formatting included.
+fun buildDir(cache: String, d: CDep, commit: String, triple: String): String {
+    let cc = os.env("CC") ?? ""
+    let build = if d.build != null then "Some(${debugStr(d.build ?? "")})" else "None"
+    var options: List<String> = []
+    for o in d.options {
+        options.add("(${debugStr(o.0)}, ${debugStr(o.1)})")
+    }
+    var libs: List<String> = []
+    for l in d.libs {
+        libs.add(debugStr(l))
+    }
+    let key = "$BUILDER\n$commit\n$build\n[${options.join(", ")}]\n[${libs.join(", ")}]\n$triple\n$cc"
+    return joinPath(joinPath(cache, "c"), hexDigest(key.bytes()).__slice(0, 24))
+}
+
+// A step of a build: the command and the directory it runs in.
+value Step(args: List<String>, dir: String)
+
+// Build `d` at `commit` (a Git commit, or an archive's checksum) unless
+// the cache has it, with `fetch` writing its sources; its install prefix
+// (`build_one`).
+fun buildOne(d: CDep, url: String, commit: String, cache: String, tc: Toolchain, fetch: (String) -> Result<Unit, String>): Result<String, String> {
+    let triple = tc.triple
+    let msvc = triple.contains("windows-msvc")
+    let dir = buildDir(cache, d, commit, triple)
+    let prefix = joinPath(dir, "prefix")
+    if isFile(joinPath(dir, "built")) {
+        return Ok(prefix)
+    }
+    removeTree(dir)
+    let src = joinPath(dir, "src")
+    let work = joinPath(dir, "build")
+    match fetch(src) {
+        Err(e) -> return Err("C dependency `${d.key}`: $e")
+        else   -> {}
+    }
+    match fs.createDir(work, parents = true) {
+        Err(e) -> return Err("cannot create $work: ${e.message}")
+        else   -> {}
+    }
+    var system = d.build ?? ""
+    if system == "" {
+        if isFile(joinPath(src, "CMakeLists.txt")) {
+            system = "cmake"
+        } else if isFile(joinPath(src, "meson.build")) {
+            system = "meson"
+        } else if isFile(joinPath(src, "configure")) {
+            system = "configure"
+        } else if isFile(joinPath(src, "Makefile")) or isFile(joinPath(src, "makefile")) {
+            system = "make"
+        } else {
+            return Err("C dependency `${d.key}`: $url has no CMakeLists.txt, meson.build, configure or Makefile at its root; say how to build it with `build`")
+        }
+    }
+    if msvc and (system == "configure" or system == "make") {
+        return Err("C dependency `${d.key}`: $system builds need a Unix shell and compiler, which MSVC targets do not have; use the library's CMake or Meson build (`build = \"cmake\"`), or vcpkg")
+    }
+    let shown = if commit.startsWith("sha256:") then commit.__slice(7, commit.byteCount) else commit
+    let target = if tc.cross then ", for ${targetNameOf(triple)}" else ""
+    printError("   Building C library ${d.key} ($system, ${shown.__slice(0, 12)}$target)")
+    let p = prefix
+    let jobs = "${os.cpuCount()}"
+    var steps: List<Step> = []
+    if system == "cmake" {
+        var configure = ["cmake", "-S", src, "-B", work, "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_INSTALL_PREFIX=$p", "-DCMAKE_INSTALL_LIBDIR=lib", "-DBUILD_SHARED_LIBS=OFF", "-DBUILD_TESTING=OFF", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", "-DCMAKE_EXPORT_NO_PACKAGE_REGISTRY=ON"]
+        configure.addAll(tc.cmakeDefines())
+        for o in d.options {
+            configure.add("-D${o.0}=${o.1}")
+        }
+        steps.add(Step(configure, work))
+        steps.add(Step(["cmake", "--build", work, "--config", "Release", "--parallel", jobs], work))
+        steps.add(Step(["cmake", "--install", work, "--config", "Release"], work))
+    } else if system == "meson" {
+        var setup = ["meson", "setup", work, src, "--prefix=$p", "--libdir=lib", "--buildtype=release", "--default-library=static", "-Db_staticpic=true"]
+        let cross = tc.mesonCrossFile(dir)?
+        if cross != null {
+            setup.add("--cross-file=$cross")
+        }
+        for o in d.options {
+            setup.add("-D${o.0}=${o.1}")
+        }
+        steps.add(Step(setup, work))
+        steps.add(Step(["meson", "compile", "-C", work], work))
+        steps.add(Step(["meson", "install", "-C", work], work))
+    } else if system == "configure" {
+        var configure = ["sh", joinPath(src, "configure"), "--prefix=$p", "--libdir=$p/lib", "--disable-shared", "--enable-static", "--with-pic"]
+        let host = tc.configureHost()
+        if host != null {
+            configure.add("--host=$host")
+        }
+        for o in d.options {
+            configure.add("--${o.0}=${o.1}")
+        }
+        steps.add(Step(configure, work))
+        steps.add(Step(["make", "-j$jobs"], work))
+        steps.add(Step(["make", "install"], work))
+    } else {
+        // Make builds in its source directory.
+        var all = ["make", "-j$jobs", "PREFIX=$p"]
+        // On the command line, the target's tools win over a
+        // Makefile's own `CC = gcc`.
+        for kv in tc.buildEnv() {
+            if kv.0 == "CC" or kv.0 == "AR" {
+                all.add("${kv.0}=${kv.1}")
+            }
+        }
+        var install = ["make", "install", "PREFIX=$p"]
+        for o in d.options {
+            all.add("${o.0}=${o.1}")
+            install.add("${o.0}=${o.1}")
+        }
+        steps.add(Step(all, src))
+        steps.add(Step(install, src))
+    }
+    let logPath = joinPath(dir, "build.log")
+    var log = StringBuilder()
+    var env: Map<String, String?> = [:]
+    if not msvc {
+        env["CFLAGS"] = appendEnv("CFLAGS", "-fPIC")
+        env["CXXFLAGS"] = appendEnv("CXXFLAGS", "-fPIC")
+    }
+    for kv in tc.buildEnv() {
+        env[kv.0] = kv.1
+    }
+    for step in steps {
+        let cmd = sandboxed(step.args, dir)
+        let output = match os.run(cmd[0], cmd.drop(1), dir = step.dir, env = env) {
+            Ok(o)  -> o
+            Err(e) -> return Err("C dependency `${d.key}`: cannot run `${step.args[0]}`: ${e.message}; install it to build the library with $system")
+        }
+        log.append("\$ ${step.args.join(" ")}\n")
+        log.append(output.stdout)
+        log.append(output.stderr)
+        let text = log.build()
+        log = StringBuilder()
+        log.append(text)
+        let _ = fs.writeText(logPath, text)
+        if not output.success {
+            var lines = text.split("\n")
+            if text.endsWith("\n") {
+                let _ = lines.removeLast()
+            }
+            let from = if lines.count > 25 then lines.count - 25 else 0
+            var tail: List<String> = []
+            var i = from
+            while i < lines.count {
+                tail.add(lines[i])
+                i += 1
+            }
+            return Err("C dependency `${d.key}`: `${step.args.join(" ")}` failed; the end of $logPath:\n${tail.join("\n")}")
+        }
+    }
+    match fs.writeText(joinPath(dir, "built"), commit) {
+        Err(e) -> return Err("cannot write the cache: ${e.message}")
+        else   -> {}
+    }
+    return Ok(prefix)
+}
+
+fun appendEnv(name: String, flag: String): String {
+    let v = os.env(name) ?? ""
+    return if v != "" then "$v $flag" else flag
+}
+
+// A command that may not reach the network and, on macOS, may write only
+// under `dir` and the temporary directories (chapter 12.11, *Safety*).
+fun sandboxed(args: List<String>, dir: String): List<String> {
+    if MACOS and isFile("/usr/bin/sandbox-exec") {
+        let real = os.run("/bin/pwd", ["-P"], dir = dir).ok()
+        let canonical = if real != null and real.success then real.stdout.trim() else dir
+        let profile = "(version 1)(allow default)(deny network*)(allow network* (local unix))(deny file-write*)(allow file-write* (subpath \"$canonical\") (subpath \"/private/tmp\") (subpath \"/private/var/folders\") (subpath \"/dev\"))"
+        return prepended(["/usr/bin/sandbox-exec", "-p", profile], args)
+    }
+    if LINUX and UNSHARE_WORKS {
+        return prepended(["unshare", "--user", "--map-root-user", "--net", "--"], args)
+    }
+    return args
+}
+
+// Whether this Linux lets an unprivileged process have its own network
+// namespace.
+lazy let UNSHARE_WORKS: Bool = unshareWorks()
+
+fun unshareWorks(): Bool {
+    let o = os.run("unshare", ["--user", "--map-root-user", "--net", "--", "true"]).ok() ?? return false
+    return o.success
+}
+
+// The flags that compile against and link a built library: its headers,
+// and its static libraries with what their pkg-config files add
+// (`add_flags`).
+fun addFlags(d: CDep, prefix: String, out: BuiltLibs): Result<Unit, String> {
+    out.cflags.add("-I${joinPath(prefix, "include")}")
+    let lib = joinPath(prefix, "lib")
+    var archives: List<String> = []
+    if d.libs.count == 0 {
+        var found: List<String> = []
+        for name in fs.list(lib).ok() ?? [] {
+            if name.endsWith(".a") or name.endsWith(".lib") {
+                found.add(joinPath(lib, name))
+            }
+        }
+        archives = found.sortedWith { a, b -> compareBytes(a, b) }
+    } else {
+        for name in d.libs {
+            archives.add(archiveIn(lib, name) ?? return Err("C dependency `${d.key}`: the build installed no static library `$name` in $lib"))
+        }
+    }
+    if archives.count == 0 {
+        return Err("C dependency `${d.key}`: the build installed no static library in $lib; name the libraries with `libs`")
+    }
+    // System libraries the archives need, from their pkg-config files.
+    var extra: List<String> = []
+    let pcDir = joinPath(lib, "pkgconfig")
+    var pcs: List<String> = []
+    for name in fs.list(pcDir).ok() ?? [] {
+        if name.endsWith(".pc") {
+            pcs.add(name.__slice(0, name.byteCount - 3))
+        }
+    }
+    let sortedPcs = pcs.sortedWith { a, b -> compareBytes(a, b) }
+    for name in sortedPcs {
+        let o = os.run("pkg-config", ["--static", "--libs", name], env = ["PKG_CONFIG_LIBDIR": pcDir, "PKG_CONFIG_PATH": ""]).ok() ?? break
+        for w in spaceWords(o.stdout) {
+            // The built libraries themselves are linked by path, so that
+            // no shared library of the same name is chosen.
+            let own = w.startsWith("-l") and archiveIn(lib, w.__slice(2, w.byteCount)) != null
+            if not own and not w.startsWith("-L") and not extra.contains(w) {
+                extra.add(w)
+            }
+        }
+    }
+    let group = LINUX and archives.count > 1
+    if group {
+        out.link.add("-Wl,--start-group")
+    }
+    for a in archives {
+        out.link.add(a)
+    }
+    if group {
+        out.link.add("-Wl,--end-group")
+    }
+    for x in extra {
+        out.link.add(x)
+    }
+    return Ok(Unit)
+}
+
+fun archiveIn(lib: String, name: String): String? {
+    for f in ["lib$name.a", "$name.lib", "$name.a"] {
+        let p = joinPath(lib, f)
+        if isFile(p) {
+            return p
+        }
+    }
+    return null
+}

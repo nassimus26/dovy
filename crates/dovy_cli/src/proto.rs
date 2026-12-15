@@ -1066,7 +1066,8 @@ fn generate(files: &[ProtoFile], target: &str) -> Result<String, String> {
                 let path = format!("/{}/{}", s.full, r.name);
                 let fname = field_name(&r.name);
                 let (ins, outs) = (r.input_stream, r.output_stream);
-                let param = if ins { format!("requests: Seq<{input}, any Error>") } else { format!("request: {input}") };
+                let param =
+                    if ins { format!("requests: Seq<{input}, any Error>") } else { format!("request: {input}") };
                 let ret = if outs { format!("Seq<{output}, any Error>") } else { format!("Result<{output}>") };
                 if !ins && !outs {
                     client.push_str(&format!(
@@ -1079,7 +1080,7 @@ fn generate(files: &[ProtoFile], target: &str) -> Result<String, String> {
                     // Streams are sequences, each message sent and read as
                     // it comes (24.5).
                     let sent = if ins {
-                        format!("grpc.encodedAll(requests) {{ r -> r.encode() }}")
+                        "grpc.encodedAll(requests) { r -> r.encode() }".to_string()
                     } else {
                         "grpc.single(request.encode())".to_string()
                     };
@@ -1331,7 +1332,8 @@ impl Gen {
                 let mut m = Vec::new();
                 put_bytes(&mut m, 1, r.name.as_bytes());
                 for (field, ty) in [(2, &r.input), (3, &r.output)] {
-                    let full = self.resolve(ty, &f.package).ok_or_else(|| format!("the type `{ty}` is not declared"))?;
+                    let full =
+                        self.resolve(ty, &f.package).ok_or_else(|| format!("the type `{ty}` is not declared"))?;
                     put_bytes(&mut m, field, format!(".{full}").as_bytes());
                 }
                 if r.input_stream {

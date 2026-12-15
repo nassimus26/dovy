@@ -191,6 +191,17 @@ pub(crate) struct Cx {
     pub scope: Vec<ParamId>,
     /// The type aliases, by [`Item::Alias`].
     pub aliases: Vec<Alias>,
+    /// The types declared inside a type (chapter 4.6), by the outer type
+    /// and the short name.
+    pub nested: HashMap<(AdtId, String), AdtId>,
+    /// Each nested type's outer type, and whether it is `pub` (seen where
+    /// the outer type is) rather than private to the outer type.
+    pub nested_in: HashMap<AdtId, (AdtId, bool)>,
+    /// The `static const`s and `static lazy let`s of a trait (chapter
+    /// 5.2), by the trait and the short name: the getter, and whether it
+    /// is seen outside the trait (read as `Trait.NAME`) rather than
+    /// private to the trait's own members.
+    pub trait_statics: HashMap<(TraitId, String), (FuncId, bool)>,
     /// Bounds written on type parameters, resolved once every trait and
     /// type is known: the parameter, its file, the `BOUND` node and the
     /// type parameters in scope there.
@@ -269,6 +280,9 @@ pub(crate) struct Cx {
     /// `extend f64 : Mul<V, V>` (4.9): the receiver, the trait, the method,
     /// and the block's type parameters.
     pub primitive_impls: Vec<(Ty, crate::TraitRef, FuncId, Vec<ParamId>)>,
+    /// The methods of `extend` blocks of built-in types that implement a
+    /// member of one of their traits, by file and range.
+    pub builtin_written: std::collections::HashSet<(usize, TextRange)>,
     /// Their blocks, read once the traits' members are known.
     pub builtin_extends: Vec<(usize, SyntaxNode, Ty, Vec<ParamId>)>,
     /// Annotations whose `apply` wraps a function or registers it (13.6).
@@ -324,6 +338,93 @@ impl Cx {
             return self.test_items.get(name).or_else(|| self.pkgs.items[self.pkgs.prelude].get(name)).copied();
         }
         None
+    }
+
+    /// The type named `name` declared inside `self_adt` or a type around
+    /// it, the nearest first (chapter 4.6).
+    pub fn nested_here(&self, self_adt: Option<AdtId>, name: &str) -> Option<AdtId> {
+        let mut at = self_adt?;
+        loop {
+            if let Some(&id) = self.nested.get(&(at, name.to_string())) {
+                return Some(id);
+            }
+            at = self.nested_in.get(&at)?.0;
+        }
+    }
+
+    /// `name` as seen inside `self_adt`: a nested type, else an item.
+    pub fn lookup_scoped(&self, file: usize, name: &str, self_adt: Option<AdtId>) -> Option<Item> {
+        self.nested_here(self_adt, name).map(Item::Adt).or_else(|| self.lookup(file, name))
+    }
+
+    /// `A.B.C` naming a type declared inside a type, or none.
+    fn nested_type_path(&mut self, file: usize, names: &[SyntaxNode], self_adt: Option<AdtId>) -> Option<AdtId> {
+        let Some(Item::Adt(mut at)) = self.lookup_scoped(file, &names[0].text().to_string(), self_adt) else {
+            return None;
+        };
+        if !self.nested.contains_key(&(at, names[1].text().to_string())) {
+            return None;
+        }
+        for n in &names[1..] {
+            at = self.nested_path(file, at, &n.text().to_string(), n.text_range(), self_adt)?;
+        }
+        Some(at)
+    }
+
+    /// `A.B` names no type: `A` is a type declaring no `B`, or unknown.
+    fn no_nested_type(&mut self, file: usize, names: &[SyntaxNode], self_adt: Option<AdtId>) {
+        let first = names[0].text().to_string();
+        match self.lookup_scoped(file, &first, self_adt) {
+            Some(Item::Adt(mut at)) => {
+                for n in &names[1..] {
+                    let name = n.text().to_string();
+                    match self.nested.get(&(at, name.clone())) {
+                        Some(&inner) => at = inner,
+                        None => {
+                            let o = self.hir.adts[at.0 as usize].name.clone();
+                            self.error(file, n.text_range(), format!("`{o}` declares no type `{name}`"), None);
+                            return;
+                        }
+                    }
+                }
+            }
+            _ => self.error(file, names[0].text_range(), format!("unknown type `{first}`"), None),
+        }
+    }
+
+    /// Whether `adt` is `outer` or declared inside it.
+    pub fn inside(&self, adt: Option<AdtId>, outer: AdtId) -> bool {
+        let mut at = adt;
+        while let Some(a) = at {
+            if a == outer {
+                return true;
+            }
+            at = self.nested_in.get(&a).map(|n| n.0);
+        }
+        false
+    }
+
+    /// `Outer.name`, the type `name` declared in `outer`, reporting one
+    /// that is private to `outer` used outside it.
+    pub fn nested_path(
+        &mut self,
+        file: usize,
+        outer: AdtId,
+        name: &str,
+        range: TextRange,
+        self_adt: Option<AdtId>,
+    ) -> Option<AdtId> {
+        let &inner = self.nested.get(&(outer, name.to_string()))?;
+        if !self.nested_in[&inner].1 && !self.inside(self_adt, outer) && !self.test_access(file) {
+            let o = self.hir.adts[outer.0 as usize].name.clone();
+            self.error(
+                file,
+                range,
+                format!("`{o}.{name}` is private to `{o}`"),
+                Some(format!("mark it `pub` to use it outside `{o}`")),
+            );
+        }
+        Some(inner)
     }
 
     /// Whether code in `file` is test code, which sees every declaration
@@ -572,7 +673,14 @@ impl Cx {
                 {
                     return t;
                 }
+                // `Outer.Inner` (4.6).
+                let nested = if names.len() >= 2 && self.pkgs.alias(file, &names[0].text().to_string()).is_none() {
+                    self.nested_type_path(file, &names, self_adt)
+                } else {
+                    None
+                };
                 let qualifier = match names.len() {
+                    _ if nested.is_some() => None,
                     1 => None,
                     2 => match self.pkgs.alias(file, &names[0].text().to_string()) {
                         Some(pkg) => Some(pkg),
@@ -605,12 +713,12 @@ impl Cx {
                             };
                         }
                         None => {
-                            self.not_yet(file, node.text_range(), "a type nested in another");
+                            self.no_nested_type(file, &names, self_adt);
                             return Ty::Error;
                         }
                     },
                     _ => {
-                        self.not_yet(file, node.text_range(), "a type nested in another");
+                        self.no_nested_type(file, &names, self_adt);
                         return Ty::Error;
                     }
                 };
@@ -623,6 +731,7 @@ impl Cx {
                     ty
                 };
                 let found = match qualifier {
+                    _ if let Some(inner) = nested => Some(Item::Adt(inner)),
                     Some(pkg) => self.qualified_item(file, pkg, &name, names[1].text_range()),
                     None => {
                         if let Some(p) = self.scope.iter().rev().find(|p| self.hir.params[p.0 as usize].name == name) {
@@ -645,7 +754,10 @@ impl Cx {
                         if let Some(ty) = Ty::primitive(&name) {
                             return plain(self, ty);
                         }
-                        self.item(file, &name, node.text_range())
+                        match self.nested_here(self_adt, &name) {
+                            Some(inner) => Some(Item::Adt(inner)),
+                            None => self.item(file, &name, node.text_range()),
+                        }
                     }
                 };
                 match found.as_ref() {
@@ -1402,7 +1514,12 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     // `@HttpClient` and `@Repository` traits get a generated class
     // (chapters 24.5 and 24.6).
     let written: Vec<usize> = files.iter().map(|p| usize::from(p.syntax().text_range().end())).collect();
+    // What `@When` leaves out of this build (chapter 12.7).
+    let (kept, when_errors) =
+        crate::when::without_excluded(files, &crate::when::Build::current(layout.tests.is_some()));
+    let files: &[Parse] = kept.as_deref().unwrap_or(files);
     let (augmented, mut generated_errors, inherited) = crate::web::with_generated(files);
+    generated_errors.splice(0..0, when_errors);
     let files: &[Parse] = augmented.as_deref().unwrap_or(files);
     // `@Differentiable` functions get their derivatives (chapter 27.8).
     let derived = crate::diff::with_derivatives(files);
@@ -1455,8 +1572,12 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         reflect: Default::default(),
         trait_extends: Vec::new(),
         primitive_impls: Vec::new(),
+        builtin_written: Default::default(),
         builtin_extends: Vec::new(),
         aliases: Vec::new(),
+        nested: HashMap::new(),
+        trait_statics: HashMap::new(),
+        nested_in: HashMap::new(),
         inherited,
         applies: Vec::new(),
         registries: Vec::new(),
@@ -1551,6 +1672,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                 cx.hir.generated.push((id, node.text().to_string()));
                 adts.push(AdtSyntax { id: b, file, node });
             }
+            declare_nested(&mut cx, file, &decl, id, &mut adts);
             // `@Soa` (chapter 4.8): the columns of a value type, declared
             // next to it.
             match crate::derive::soa_decl(&decl, kind) {
@@ -1859,6 +1981,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     crate::derive::defaults(&mut cx, &shown);
     crate::derive::builders(&mut cx);
     crate::derive::shows(&mut cx, &shown);
+    crate::inherit::open_shows(&mut cx, &adts);
     crate::derive::enum_members(&mut cx, &shown);
     // Only a program that writes `dyn` somewhere reaches methods by name.
     if files.iter().any(|p| p.syntax().descendants().any(|n| n.kind() == DYN_TYPE)) {
@@ -2194,6 +2317,41 @@ fn declare_adt(cx: &mut Cx, file: usize, decl: &SyntaxNode, kind: AdtKind) -> Op
     if !declare(cx, file, &name, range) {
         return None;
     }
+    let id = push_adt(cx, file, decl, kind, name.clone());
+    let pkg = cx.pkgs.pkg_of(file);
+    cx.pkgs.vis[pkg].entry(name.clone()).or_insert((vis_of(decl), file));
+    cx.insert_item(file, name, Item::Adt(id));
+    Some(id)
+}
+
+/// The types declared in the body of `decl`, the type `outer` (chapter
+/// 4.6), and theirs: each is named `Outer.Name`, and seen by its short
+/// name inside `outer`.
+fn declare_nested(cx: &mut Cx, file: usize, decl: &SyntaxNode, outer: AdtId, adts: &mut Vec<AdtSyntax>) {
+    let Some(body) = child(decl, BODY) else { return };
+    for m in body.children() {
+        let kind = match m.kind() {
+            VALUE_DECL => AdtKind::Value,
+            CLASS_DECL => AdtKind::Class,
+            ENUM_DECL => AdtKind::Enum,
+            _ => continue,
+        };
+        let Some((name, range)) = name_of(&m) else { continue };
+        let outer_name = cx.hir.adts[outer.0 as usize].name.clone();
+        if cx.nested.contains_key(&(outer, name.clone())) {
+            cx.error(file, range, format!("`{name}` is declared twice in `{outer_name}`"), None);
+            continue;
+        }
+        let id = push_adt(cx, file, &m, kind, format!("{outer_name}.{name}"));
+        cx.nested.insert((outer, name), id);
+        cx.nested_in.insert(id, (outer, !matches!(vis_of(&m), Vis::Private)));
+        adts.push(AdtSyntax { id, file, node: m.clone() });
+        declare_nested(cx, file, &m, id, adts);
+    }
+}
+
+/// A new type named `name`, without its members.
+fn push_adt(cx: &mut Cx, file: usize, decl: &SyntaxNode, kind: AdtKind, name: String) -> AdtId {
     let id = AdtId(cx.hir.adts.len() as u32);
     let generics = type_params(cx, file, decl);
     let shared = modifiers(decl).iter().any(|t| t.kind() == SHARED_KW);
@@ -2217,10 +2375,7 @@ fn declare_adt(cx: &mut Cx, file: usize, decl: &SyntaxNode, kind: AdtKind) -> Op
     if vis_of(decl) == Vis::PubRead {
         cx.read_only.insert(id);
     }
-    let pkg = cx.pkgs.pkg_of(file);
-    cx.pkgs.vis[pkg].entry(name.clone()).or_insert((vis_of(decl), file));
-    cx.insert_item(file, name, Item::Adt(id));
-    Some(id)
+    id
 }
 
 /// Record a top-level name, or report that it is taken.
@@ -2645,7 +2800,7 @@ fn extend_builtin(cx: &mut Cx, file: usize, decl: &SyntaxNode, recv: Ty, own: Ve
     let shown = cx.show(recv);
     let methods: Vec<SyntaxNode> =
         child(decl, BODY).map(|b| b.children().filter(|m| m.kind() == FUN_DECL).collect()).unwrap_or_default();
-    let mut reported = false;
+    let mut traits = false;
     for parent in parents.children().filter(|n| n.kind() == PARENT) {
         let Some(tnode) = parent.children().find(|n| is_type_node(n.kind())) else { continue };
         let Some(tr) = cx.resolve_trait_ref(file, &tnode, None) else { continue };
@@ -2655,8 +2810,8 @@ fn extend_builtin(cx: &mut Cx, file: usize, decl: &SyntaxNode, recv: Ty, own: Ve
             && OPERATOR_METHODS.contains(&def.members[0].name.as_str())
             && cx.prelude_item(&tname) == Some(Item::Trait(tr.trait_));
         if !operator {
-            cx.not_yet(file, tnode.text_range(), &format!("`{tname}` implemented for a built-in type"));
-            reported = true;
+            builtin_trait(cx, file, &tnode, recv, &own, tr, &methods);
+            traits = true;
             continue;
         }
         let mname = def.members[0].name.clone();
@@ -2676,13 +2831,128 @@ fn extend_builtin(cx: &mut Cx, file: usize, decl: &SyntaxNode, recv: Ty, own: Ve
         }
         cx.scope = own.clone();
     }
-    for m in methods.iter().filter(|_| !reported) {
-        let used = name_of(m).is_some_and(|(n, _)| OPERATOR_METHODS.contains(&n.as_str()));
+    for m in &methods {
+        let used = name_of(m).is_some_and(|(n, _)| {
+            OPERATOR_METHODS.contains(&n.as_str()) || (traits && cx.builtin_written.contains(&(file, m.text_range())))
+        });
         if !used {
-            cx.not_yet(file, m.text_range(), "a method beside the operator in an `extend` block of a built-in type");
+            // A method of no trait: an extension of the type, as in a
+            // block without traits.
+            let Some((name, range)) = name_of(m) else { continue };
+            let kind = FuncKind::Extension { recv, getter: false };
+            if let Some(id) = fun_signature(cx, file, m, format!("{shown}.{name}"), kind, None, false) {
+                annotations::note(cx, file, m, Annotated::Func(id), Target::Function);
+                add_extension(cx, file, m, name, range, id);
+            }
+            cx.scope = own.clone();
         }
     }
     cx.scope = outer;
+}
+
+/// `extend Int : Describe { fun describe(): String = ... }`: a trait of
+/// any kind for a built-in type (4.7). Each member the block writes is a
+/// function of the type, reached through the trait (a call on an `Int`, a
+/// `T: Describe` bound, an `any Describe`), and the trait's defaults fill
+/// the rest.
+fn builtin_trait(
+    cx: &mut Cx,
+    file: usize,
+    tnode: &SyntaxNode,
+    recv: Ty,
+    own: &[ParamId],
+    tr: crate::TraitRef,
+    methods: &[SyntaxNode],
+) {
+    let shown = cx.show(recv);
+    let tname = cx.hir.traits[tr.trait_.0 as usize].name.clone();
+    // The block's methods named by the trait belong to it, even when it
+    // cannot be implemented here.
+    for m in methods {
+        if name_of(m).is_some_and(|(n, _)| cx.hir.traits[tr.trait_.0 as usize].members.iter().any(|x| x.name == n)) {
+            cx.builtin_written.insert((file, m.text_range()));
+        }
+    }
+    if !own.is_empty() {
+        cx.not_yet(
+            file,
+            tnode.text_range(),
+            &format!("`{tname}` implemented for a built-in type with type parameters"),
+        );
+        return;
+    }
+    if language_trait(cx, tr.trait_) {
+        cx.error(
+            file,
+            tnode.text_range(),
+            format!("`{tname}` of a built-in type comes with the language"),
+            Some("wrap the value in a `value` type to give it another".into()),
+        );
+        return;
+    }
+    if cx.hir.builtin_impl(recv, tr.trait_).is_some() {
+        cx.error(file, tnode.text_range(), format!("`{shown}` implements `{tname}` already"), None);
+        return;
+    }
+    let members: Vec<(String, FuncId, bool, bool, bool)> = cx.hir.traits[tr.trait_.0 as usize]
+        .members
+        .iter()
+        .map(|m| (m.name.clone(), m.func, m.required, m.getter, m.is_static))
+        .collect();
+    let mut funcs = Vec::new();
+    let mut missing = Vec::new();
+    for (mname, mfunc, required, getter, is_static) in members {
+        let written = methods.iter().find(|m| name_of(m).is_some_and(|(n, _)| n == mname));
+        match written {
+            Some(m) if getter || is_static => {
+                let what = if getter { "a property" } else { "a `static fun`" };
+                cx.not_yet(file, m.text_range(), &format!("{what} of a trait implemented for a built-in type"));
+                funcs.push(mfunc);
+            }
+            Some(m) => {
+                let kind = FuncKind::Extension { recv, getter: false };
+                match fun_signature(cx, file, m, format!("{shown}.{mname}"), kind, None, false) {
+                    Some(f) => {
+                        annotations::note(cx, file, m, Annotated::Func(f), Target::Function);
+                        if cx.ret_state[f.0 as usize] == RetState::Infer
+                            && cx.ret_state[mfunc.0 as usize] == RetState::Known
+                        {
+                            let s = cx.hir.impl_subst(recv, &tr, mfunc, f);
+                            let ret = cx.hir.funcs[mfunc.0 as usize].ret;
+                            cx.hir.funcs[f.0 as usize].ret = cx.hir.subst(ret, &s);
+                            cx.ret_state[f.0 as usize] = RetState::Known;
+                        }
+                        funcs.push(f);
+                    }
+                    None => funcs.push(mfunc),
+                }
+                cx.scope = own.to_vec();
+            }
+            None if required => {
+                missing.push(mname);
+                funcs.push(mfunc);
+            }
+            None => funcs.push(mfunc),
+        }
+    }
+    if !missing.is_empty() {
+        let list = missing.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join(", ");
+        let s = if missing.len() == 1 { "" } else { "s" };
+        cx.error(
+            file,
+            tnode.text_range(),
+            format!("`{shown}` does not implement the member{s} {list} that `{tname}` requires"),
+            None,
+        );
+    }
+    cx.hir.builtin_impls.push((recv, Impl { trait_ref: tr, funcs }));
+}
+
+/// `Show`, `Hash`, `Eq` and `Ord`, which the language gives the built-in
+/// types that have them.
+fn language_trait(cx: &Cx, trait_: crate::TraitId) -> bool {
+    let name = &cx.hir.traits[trait_.0 as usize].name;
+    ["Show", "Hash", "Eq", "Ord"].contains(&name.as_str()) && cx.prelude_item(name) == Some(Item::Trait(trait_))
 }
 
 /// `extend Type : Trait { ... }` on a declared type: its methods become
@@ -3222,6 +3492,60 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                     restrict(&mut vis, &pname, &m);
                     names.insert(pname, if is_static { Member::StaticGetter(fid) } else { Member::Getter(fid) });
                 }
+                // `static const NAME = ...` (4.5): a constant of the type.
+                CONST_DECL => {
+                    let Some((cname, crange)) = name_of(&m) else { continue };
+                    if !modifiers(&m).iter().any(|t| t.kind() == STATIC_KW) {
+                        cx.error(
+                            file,
+                            crange,
+                            format!("a constant in a type belongs to the type: `static const {cname}`"),
+                            None,
+                        );
+                        continue;
+                    }
+                    if let Some(t) = modifiers(&m).iter().find(|t| t.kind() != STATIC_KW) {
+                        cx.not_yet(file, t.text_range(), &format!("`{}` on a constant", t.text()));
+                        continue;
+                    }
+                    if is_taken(cx, file, &names, &cname, crange, &adt_name) {
+                        continue;
+                    }
+                    let fid = static_value(cx, id, file, &m, &adt_name, false);
+                    restrict(&mut vis, &cname, &m);
+                    names.insert(cname, Member::StaticGetter(fid));
+                }
+                // `static lazy let name = ...` (4.5): computed on first use.
+                BODY_FIELD if modifiers(&m).iter().any(|t| t.kind() == STATIC_KW) => {
+                    let Some((fname, frange)) = name_of(&m) else { continue };
+                    let mods = modifiers(&m);
+                    if !mods.iter().any(|t| t.kind() == LAZY_KW) || token(&m, LET_KW).is_none() {
+                        cx.error(
+                            file,
+                            frange,
+                            "a type has no `static` variables: its state is computed once with `static lazy let`",
+                            Some(
+                                "for state that changes, keep a `shared class` or an `Atomic` in a `static lazy let`"
+                                    .into(),
+                            ),
+                        );
+                        continue;
+                    }
+                    if let Some(t) = mods.iter().find(|t| !matches!(t.kind(), STATIC_KW | LAZY_KW)) {
+                        cx.not_yet(file, t.text_range(), &format!("a `{}` field", t.text()));
+                        continue;
+                    }
+                    if initializer(&m).is_none() {
+                        cx.error(file, frange, format!("`static lazy let {fname}` needs its value"), None);
+                        continue;
+                    }
+                    if is_taken(cx, file, &names, &fname, frange, &adt_name) {
+                        continue;
+                    }
+                    let fid = static_value(cx, id, file, &m, &adt_name, true);
+                    restrict(&mut vis, &fname, &m);
+                    names.insert(fname, Member::StaticGetter(fid));
+                }
                 BODY_FIELD if kind == AdtKind::Enum => {
                     cx.error(
                         file,
@@ -3281,6 +3605,8 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                     fields.push(FieldDef { name: fname, ty, mutable, weak });
                 }
                 INIT_BLOCK | SETTER => {}
+                // Declared with the types (4.6).
+                VALUE_DECL | CLASS_DECL | ENUM_DECL => {}
                 ERROR => {}
                 k => cx.not_yet(file, m.text_range(), describe(k)),
             }
@@ -3505,6 +3831,93 @@ fn setter(
     cx.setters.insert((id, name), f);
 }
 
+/// `static const NAME = ...` or, with `lazy`, `static lazy let name =
+/// ...` in the type `adt` (chapter 4.5): read on the type as `Type.NAME`,
+/// and by its name inside the type. A constant is computed as a top-level
+/// one is; a lazy value once, on first use, as a top-level `lazy let`.
+fn static_value(cx: &mut Cx, adt: AdtId, file: usize, m: &SyntaxNode, adt_name: &str, lazy: bool) -> FuncId {
+    let (name, range) = name_of(m).expect("checked by the caller");
+    let (ret, state) = match written_type(m) {
+        Some(t) => (cx.resolve_type(file, &t, Some(adt)), RetState::Known),
+        None => {
+            if matches!(vis_of(m), Vis::Pub | Vis::PubRead) {
+                let how = if lazy { "static lazy let" } else { "static const" };
+                cx.error(
+                    file,
+                    range,
+                    format!("`{name}` is `pub`, so it spells out its type"),
+                    Some(format!("write it: `pub {how} {name}: Type = ...`")),
+                );
+            }
+            (Ty::Error, RetState::Infer)
+        }
+    };
+    let span = Span { file, range };
+    let def = |name: String| FuncDef {
+        name,
+        kind: FuncKind::Static { adt },
+        params: Vec::new(),
+        ret,
+        body: None,
+        span,
+        generics: Vec::new(),
+    };
+    let full = format!("{adt_name}.{name}");
+    if !lazy {
+        let id = cx.add_func(def(full), Source::Const { file, node: m.clone() }, state);
+        annotations::note(cx, file, m, Annotated::Func(id), Target::Constant);
+        return id;
+    }
+    let init = cx.add_func(def(format!("{full}.init")), Source::Lazy { file, node: m.clone() }, state);
+    let getter = cx.add_func(def(full), Source::LazyGetter { file, node: m.clone(), init }, state);
+    cx.hir.lazy_lets.insert(getter, init);
+    getter
+}
+
+/// A `static const` or `static lazy let` of a trait: a value of its own,
+/// named `Trait.NAME`, whose type cannot name the trait's parameters or
+/// `Self`, since it is the same for every type implementing the trait.
+fn trait_static(cx: &mut Cx, file: usize, m: &SyntaxNode, tname: &str, lazy: bool) -> FuncId {
+    let (name, range) = name_of(m).expect("checked by the caller");
+    let scope = std::mem::take(&mut cx.scope);
+    let (ret, state) = match written_type(m) {
+        Some(t) => (cx.resolve_type(file, &t, None), RetState::Known),
+        None => {
+            if matches!(vis_of(m), Vis::Pub | Vis::PubRead) {
+                let how = if lazy { "static lazy let" } else { "static const" };
+                cx.error(
+                    file,
+                    range,
+                    format!("`{name}` is `pub`, so it spells out its type"),
+                    Some(format!("write it: `pub {how} {name}: Type = ...`")),
+                );
+            }
+            (Ty::Error, RetState::Infer)
+        }
+    };
+    cx.scope = scope;
+    let span = Span { file, range };
+    let def = |name: String| FuncDef {
+        name,
+        kind: FuncKind::Free,
+        params: Vec::new(),
+        ret,
+        body: None,
+        span,
+        generics: Vec::new(),
+    };
+    let full = format!("{tname}.{name}");
+    if !lazy {
+        let id = cx.add_func(def(full), Source::Const { file, node: m.clone() }, state);
+        annotations::note(cx, file, m, Annotated::Func(id), Target::Constant);
+        return id;
+    }
+    let init = cx.add_func(def(format!("{full}.init")), Source::Lazy { file, node: m.clone() }, state);
+    let getter = cx.add_func(def(full), Source::LazyGetter { file, node: m.clone(), init }, state);
+    cx.hir.lazy_lets.insert(getter, init);
+    getter
+}
+
 /// The modifiers of a `get`: `override` and `static`. Whether it is
 /// static, or none when a modifier is not compiled.
 fn getter_modifiers(
@@ -3694,6 +4107,37 @@ fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
                         cx.error(file, mrange, "a static function has no `self` to change; remove `mut`", None);
                     }
                     members.push(TraitMember { name: mname, func, required, getter, mutates, is_static });
+                }
+                // `static const NAME = ...` and `static lazy let name = ...`
+                // (5.2): one value for the trait, whatever implements it.
+                CONST_DECL | BODY_FIELD if modifiers(&m).iter().any(|t| t.kind() == STATIC_KW) => {
+                    let Some((sname, srange)) = name_of(&m) else { continue };
+                    let lazy = m.kind() == BODY_FIELD;
+                    let mods = modifiers(&m);
+                    if lazy && (!mods.iter().any(|t| t.kind() == LAZY_KW) || token(&m, LET_KW).is_none()) {
+                        cx.error(
+                            file,
+                            srange,
+                            "a trait has no `static` variables: its state is computed once with `static lazy let`",
+                            None,
+                        );
+                        continue;
+                    }
+                    if let Some(t) = mods.iter().find(|t| !matches!(t.kind(), STATIC_KW | LAZY_KW)) {
+                        cx.not_yet(file, t.text_range(), &format!("`{}` on a static value of a trait", t.text()));
+                        continue;
+                    }
+                    if lazy && initializer(&m).is_none() {
+                        cx.error(file, srange, format!("`static lazy let {sname}` needs its value"), None);
+                        continue;
+                    }
+                    if members.iter().any(|x| x.name == sname) || cx.trait_statics.contains_key(&(id, sname.clone())) {
+                        cx.error(file, srange, format!("`{sname}` is declared twice in `{tname}`"), None);
+                        continue;
+                    }
+                    let f = trait_static(cx, file, &m, &tname, lazy);
+                    let public = vis_of(&m) != Vis::Private;
+                    cx.trait_statics.insert((id, sname), (f, public));
                 }
                 BODY_FIELD | INIT_BLOCK => cx.not_yet(file, m.text_range(), "a trait with fields"),
                 ERROR => {}

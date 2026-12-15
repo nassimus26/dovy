@@ -8,6 +8,8 @@ read timed out: true
 refused: true, transient: true
 Closed
 ping from 127.0.0.1, port matches: true
+udp wait: TimedOut
+after a timeout: pong
 unix got hi
 localhost resolves: true
 HostNotFound

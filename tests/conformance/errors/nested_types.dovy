@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A nested type is private to its outer type unless `pub`, is declared
+// once, and `Outer.Name` must name a type the outer one declares.
+
+class Parser(source: String) {
+    pub enum Token { Plus, Minus }
+    value Position(pub line: Int, pub column: Int)
+    value Position(pub x: Int)
+}
+
+fun f(p: Parser.Position): Int = p.line
+
+fun main() {
+    let q = Parser.Position(1, 2)
+    let x: Parser.Missing = Parser.Token.Plus
+    let y = Token.Plus
+}

@@ -43,6 +43,20 @@ pub fn set_target(target: Option<String>) {
     *TARGET.lock().unwrap_or_else(|e| e.into_inner()) = target;
 }
 
+/// Whether builds are optimized (`--release`): `@When(profile = "release")`
+/// (chapter 12.7).
+static RELEASE: Mutex<bool> = Mutex::new(false);
+
+/// Build with `--release` from now on, or not.
+pub fn set_release(release: bool) {
+    *RELEASE.lock().unwrap_or_else(|e| e.into_inner()) = release;
+}
+
+/// Whether builds are optimized.
+pub fn release() -> bool {
+    *RELEASE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// The features enabled, sorted.
 pub fn features() -> Vec<String> {
     FEATURES.lock().unwrap_or_else(|e| e.into_inner()).clone()

@@ -1,0 +1,58 @@
+error: `Show` of a built-in type comes with the language
+ --> builtin_traits.dovy:6:14
+  |
+6 | extend Int : Show {
+  |              ^^^^
+  |
+help: wrap the value in a `value` type to give it another
+error: `Show` of a built-in type comes with the language
+ --> builtin_traits.dovy:9:17
+  |
+9 | extend String : Show {
+  |                 ^^^^
+  |
+help: wrap the value in a `value` type to give it another
+error: `Int` does not implement the member `short` that `Describe` requires
+  --> builtin_traits.dovy:22:14
+   |
+22 | extend Int : Describe {
+   |              ^^^^^^^^
+error: `describe` does not match its declaration in `Describe`
+  --> builtin_traits.dovy:23:9
+   |
+23 |     fun describe(): Int = self
+   |         ^^^^^^^^
+   |
+help: for `Int` it is `fun describe(): String`
+error: `Int` implements `Named` already
+  --> builtin_traits.dovy:30:14
+   |
+30 | extend Int : Named {
+   |              ^^^^^
+error: `Show` of a built-in type comes with the language
+  --> builtin_traits.dovy:34:17
+   |
+34 | extend String : Show {
+   |                 ^^^^
+   |
+help: wrap the value in a `value` type to give it another
+error: a trait implemented for one instantiation of a generic type is not compiled yet
+  --> builtin_traits.dovy:38:18
+   |
+38 | extend<T> (T, T) : Named {
+   |                  ^^^^^^^
+   |
+help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
+error: `String` does not implement `Named`, which `T` requires in `needs`
+  --> builtin_traits.dovy:46:11
+   |
+46 |     print(needs("s"))
+   |           ^^^^^^^^^^
+error: `f64` does not implement `Named`, which has `name`
+  --> builtin_traits.dovy:47:15
+   |
+47 |     print(2.5.name())
+   |               ^^^^
+   |
+help: implement it: `extend f64 : Named { ... }`
+error: could not compile `builtin_traits`: 9 errors

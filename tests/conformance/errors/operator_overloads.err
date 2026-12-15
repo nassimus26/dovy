@@ -50,4 +50,11 @@ error: `Int` has no implementation of `Add<Int>` to call by name
    |           ^^^^^^^^^^^^^^^^^^
    |
 help: write the operator: `x + y`
-error: could not compile `operator_overloads`: 8 errors
+error: `U` does not implement `Mul<String>`
+  --> operator_overloads.dovy:32:11
+   |
+32 |     print(U(1.0).mul("x"))
+   |           ^^^^^^^^^^^^^^^
+   |
+help: `U` implements `Mul<U>` and `Mul<f64>`
+error: could not compile `operator_overloads`: 9 errors

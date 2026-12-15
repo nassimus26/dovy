@@ -1,0 +1,190 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Diagnostics in the format of chapter 18.2, as crates/dovy_cli/src/diag.rs
+// renders them: a message, the location, the source line with the span
+// underlined, and a suggestion when there is one. `dovyc build` and
+// `dovyc test` print the checker's errors and warnings with it, the same
+// as `dovy build` and `dovy test`.
+
+import os
+import term.{isTerminal, Stream}
+
+// A diagnostic: the file it is in (as messages name it, and its text),
+// the bytes it covers, what it says and the suggestion ("" for none).
+pub value Diagnostic(pub path: String, pub text: String, pub start: Int, pub end: Int, pub message: String, pub help: String)
+
+// The longest source line shown whole, in characters.
+const WIDE: Int = 160
+
+// Whether diagnostics are painted: standard error is a terminal and
+// `NO_COLOR` is not set.
+pub fun colored(): Bool = isTerminal(Stream.Err) and os.env("NO_COLOR") == null
+
+// `text` in the colour or style `code` when `on`.
+fun paint(on: Bool, code: String, text: String): String = if on then "\u{1b}[${code}m$text\u{1b}[0m" else text
+
+// Whether byte `b` continues a character rather than starting one.
+fun continues(b: Int): Bool = b >= 0x80 and b < 0xC0
+
+// `offset`, or the start of the character it falls inside: a position is
+// never shown in the middle of a character.
+fun charStart(text: String, offset: Int): Int {
+    var at = if offset < text.byteCount then offset else text.byteCount
+    if at < 0 {
+        at = 0
+    }
+    while at > 0 and at < text.byteCount and continues(text.__byte(at)) {
+        at -= 1
+    }
+    return at
+}
+
+// The characters between the bytes `from` and `to` of `text`.
+fun charsBetween(text: String, from: Int, to: Int): Int {
+    var n = 0
+    var i = from
+    while i < to {
+        if not continues(text.__byte(i)) {
+            n += 1
+        }
+        i += 1
+    }
+    return n
+}
+
+// Where the line holding byte `offset` starts.
+fun lineStart(text: String, offset: Int): Int {
+    var i = if offset < text.byteCount then offset else text.byteCount
+    while i > 0 and text.__byte(i - 1) != 10 {
+        i -= 1
+    }
+    return i
+}
+
+// Line and column (both from 1, the column in characters) of an offset.
+pub fun lineCol(text: String, offset: Int): (Int, Int) {
+    let at = charStart(text, offset)
+    var line = 1
+    var i = 0
+    while i < at {
+        if text.__byte(i) == 10 {
+            line += 1
+        }
+        i += 1
+    }
+    let start = lineStart(text, at)
+    return (line, charsBetween(text, start, at) + 1)
+}
+
+// Where each line of a text starts, for finding many positions in it.
+pub class Lines(text: String) {
+    var starts: List<Int> = [0]
+
+    init {
+        var i = 0
+        while i < text.byteCount {
+            if text.__byte(i) == 10 {
+                starts.add(i + 1)
+            }
+            i += 1
+        }
+    }
+
+    // As `lineCol`, in logarithmic time plus the length of the line.
+    pub fun lineCol(offset: Int): (Int, Int) {
+        let at = charStart(text, offset)
+        // The number of line starts at or before `at`.
+        var lo = 0
+        var hi = starts.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if starts[mid] <= at {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return (lo, charsBetween(text, starts[lo - 1], at) + 1)
+    }
+}
+
+// A long line is shown around the marked span, with `…` for the parts
+// left out; the column and the marks are adjusted to it.
+fun window(line: String, col: Int, marks: Int): (String, Int, Int) {
+    let count = line.charCount()
+    if count <= WIDE {
+        return (line, col, marks)
+    }
+    let shownMarks = if marks < WIDE / 2 then marks else WIDE / 2
+    var from = col - 1 - WIDE / 4
+    if from < 0 {
+        from = 0
+    }
+    let most = if count > WIDE then count - WIDE else 0
+    if from > most {
+        from = most
+    }
+    let to = if from + WIDE < count then from + WIDE else count
+    var shown = line.drop(from).take(to - from)
+    var at = col - from
+    if from > 0 {
+        shown = "…$shown"
+        at += 1
+    }
+    if to < count {
+        shown = "$shown…"
+    }
+    return (shown, at, shownMarks)
+}
+
+// An error, as `dovy` prints it.
+pub fun render(d: Diagnostic, color: Bool): String = renderAs(d, false, color)
+
+// A warning: shown like an error, in yellow, and the build goes on.
+pub fun renderWarning(d: Diagnostic, color: Bool): String = renderAs(d, true, color)
+
+fun renderAs(d: Diagnostic, warning: Bool, color: Bool): String {
+    let text = d.text
+    let (line, col) = lineCol(text, d.start)
+    // The line, as `str::lines` gives it: without its `\n` or `\r\n`.
+    let at = charStart(text, d.start)
+    let first = lineStart(text, at)
+    var last = first
+    while last < text.byteCount and text.__byte(last) != 10 {
+        last += 1
+    }
+    var lineText = text.__slice(first, last)
+    if last < text.byteCount and lineText.endsWith("\r") {
+        lineText = lineText.__slice(0, lineText.byteCount - 1)
+    }
+    let gutter = "$line".byteCount
+    // Underline to the end of the range or of the line, at least one mark.
+    let rawStart = if d.start < text.byteCount then d.start else text.byteCount
+    let lineEnd = lineStart(text, rawStart) + lineText.byteCount
+    let from = if rawStart < lineEnd then rawStart else lineEnd
+    var to = if d.end < lineEnd then d.end else lineEnd
+    if to < from {
+        to = from
+    }
+    var count = charsBetween(text, from, to)
+    if count < 1 {
+        count = 1
+    }
+    let (shown, column, marks) = window(lineText, col, count)
+
+    let pad = " ".repeat(gutter)
+    let bar = paint(color, "1;34", "|")
+    let word = if warning then "warning" else "error"
+    let tint = if warning then "1;33" else "1;31"
+    var out = StringBuilder()
+    out.append("${paint(color, tint, word)}${paint(color, "1", ": ${d.message}")}\n")
+    out.append("$pad${paint(color, "1;34", "-->")} ${d.path}:$line:$col\n")
+    out.append("$pad $bar\n")
+    out.append("${paint(color, "1;34", "$line")} $bar $shown\n")
+    out.append("$pad $bar ${" ".repeat(column - 1)}${paint(color, tint, "^".repeat(marks))}\n")
+    if d.help != "" {
+        out.append("$pad $bar\n${paint(color, "1;36", "help")}: ${d.help}\n")
+    }
+    return out.build()
+}
