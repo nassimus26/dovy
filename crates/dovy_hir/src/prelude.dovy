@@ -4268,14 +4268,10 @@ unsafe fun __f32Ceil(x: f32): f32
 unsafe fun __f32Round(x: f32): f32
 @Foreign("truncf")
 unsafe fun __f32Trunc(x: f32): f32
-@Foreign("fabsf")
-unsafe fun __f32Abs(x: f32): f32
 @Foreign("powf")
 unsafe fun __f32Pow(x: f32, y: f32): f32
 @Foreign("atan2f")
 unsafe fun __f32Atan2(x: f32, y: f32): f32
-@Foreign("hypotf")
-unsafe fun __f32Hypot(x: f32, y: f32): f32
 
 // Integer arithmetic that says what happens past the ends of the type
 // (2.2): the operators fail on overflow; these wrap around, give null or
@@ -4871,7 +4867,8 @@ extend f32 {
     pub fun trunc(): f32 = unsafe { __f32Trunc(self) }
 
     /// The absolute value; a NaN stays NaN.
-    pub fun abs(): f32 = unsafe { __f32Abs(self) }
+    // Through `f64`, exactly: Windows' C library has no `fabsf` to link.
+    pub fun abs(): f32 = f32(unsafe { __f64Abs(f64(self)) })
 
     /// `self ** exponent`: this number raised to a power.
     pub fun pow(exponent: f32): f32 = unsafe { __f32Pow(self, exponent) }
@@ -4880,7 +4877,16 @@ extend f32 {
     pub fun atan2(x: f32): f32 = unsafe { __f32Atan2(self, x) }
 
     /// `(self * self + other * other).sqrt()`, without overflow or underflow on the way.
-    pub fun hypot(other: f32): f32 = unsafe { __f32Hypot(self, other) }
+    // Through `f64`, as C libraries compute `hypotf`, which Windows' has
+    // as an inline function only: rounded once, infinite past `f32`.
+    pub fun hypot(other: f32): f32 {
+        let h = unsafe { __f64Hypot(f64(self), f64(other)) }
+        if h > 3.4028234663852886e38 and h != 1.0 / 0.0 {
+            // Past the largest `f32`: to it, or to infinity half an ulp on.
+            return if h >= 3.4028235677973366e38 then f32(3.0e38) * f32(2.0) else f32(3.4028234663852886e38)
+        }
+        return f32(h)
+    }
 
     /// Whether it is NaN, the one value not equal to itself.
     pub get isNaN: Bool = self != self
