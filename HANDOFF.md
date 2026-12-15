@@ -145,8 +145,10 @@ that compares their dumps.
    `resolve`; Dovy `Program.builtinImpls`, `lower/program.dovy resolve`).
    Then `show()` naming the instance's class (5.6, `run/dynamic_show`:
    `inherit::open_shows` after `derive::shows`, Dovy `openShows`).
-   Left: traits with fields (5.3, other session). In progress here (lane 2
-   thread, claimed 12-15): wrapping `mut fun`s (13).
+   Then wrapping `mut fun`s of values (13.6, `run/wrapping_methods`: the
+   wrapper copies `self`, the lambda calls the body on the copy, written
+   back after the wrap).
+   Left: traits with fields (5.3, other session).
    Each addition: both checkers (Rust `crates/dovy_hir/src/check.rs`, Dovy
    `compiler/src/check/`), `dovy bodies|evaluated F` equal to `dovyc bodies|evaluated
    crates/dovy_hir/src F`, a `tests/conformance/run/` program agreeing in `run`,
