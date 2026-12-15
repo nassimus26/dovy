@@ -444,6 +444,18 @@ pub fun size(path: String): Result<Int, IoError> {
     return Ok(i.size)
 }
 
+// When the file (or what a link leads to) was last changed, in
+// nanoseconds since 1970-01-01T00:00:00Z: a file whose time and size are
+// those seen before can be taken as unchanged without reading it.
+pub fun modified(path: String): Result<Int, IoError> {
+    let text = answer(STAT, path, "", path)?
+    let parts = text.split(" ")
+    if parts.count < 5 {
+        return Err(IoError(IoErrorKind.Other, path))
+    }
+    return Ok(parts[4].toInt() ?? 0)
+}
+
 // Delete a file.
 pub fun remove(path: String): Result<Unit, IoError> = done(REMOVE, path)
 

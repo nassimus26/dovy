@@ -1807,6 +1807,72 @@ pub trait ParameterUpdater<G> {
     fun update(index: Int, grad: G)
 }
 
+/// What `@MemoryBudget` learns of the calls of each function it bounds
+/// (chapter 27.8): for each call, the bytes its pullback kept and the
+/// nanoseconds it took in the last run (all its iterations, in a loop),
+/// and the calls to keep chosen from them. A run with no choice yet keeps calls in order while they
+/// fit; at its end, the calls whose recomputation would cost the most
+/// time for each byte they keep are chosen, as many as fit, and the next
+/// runs keep those, so the time added by recomputing is the least the
+/// budget allows. A call in a loop that does not fit whole takes what is
+/// left for its first iterations. A call that no longer fits, its shapes
+/// having grown, is recomputed whatever the choice.
+pub shared class BudgetPlans() {
+    var measured: Map<String, List<Int>> = [:]
+    var chosen: Map<String, List<Bool>> = [:]
+
+    /// Call `site` of `function` kept `bytes` and took `nanos`: added to
+    /// what it kept and took earlier in the same run, in a loop.
+    pub fun record(function: String, site: Int, bytes: Int, nanos: Int) {
+        let key = "$function/$site"
+        let m = measured[key] ?? [0, 0, 0]
+        measured[key] = [m[0] + bytes, m[1] + nanos, m[2] + 1]
+    }
+
+    /// Whether to keep call `site` of `function`: 1 or 0 once chosen,
+    /// -1 before.
+    pub fun choice(function: String, site: Int): Int {
+        let keep = chosen[function] ?? return -1
+        if site >= keep.count {
+            return -1
+        }
+        return if keep[site] then 1 else 0
+    }
+
+    /// The end of a run of `function`, with `sites` calls and `budget`
+    /// bytes: the calls to keep are chosen again from what was measured.
+    pub fun learn(function: String, sites: Int, budget: Int) {
+        var costs: List<List<Int>> = []
+        for site in 0..<sites {
+            let m = measured["$function/$site"] ?? return
+            costs.add([site, m[0], m[1], m[2]])
+        }
+        for site in 0..<sites {
+            measured.remove("$function/$site")
+        }
+        // Most time saved per byte kept first; a call keeping nothing first of all.
+        let order = costs.sortedBy { c -> if c[1] == 0 then 0.0 - f64(c[2]) - 1.0e18 else 0.0 - f64(c[2]) / f64(c[1]) }
+        var keep: List<Bool> = []
+        for _ in 0..<sites {
+            keep.add(false)
+        }
+        var used = 0
+        for c in order {
+            if used + c[1] <= budget {
+                used += c[1]
+                keep[c[0]] = true
+            } else if c[3] > 1 and used < budget {
+                // A call in a loop: its first iterations take what is left.
+                used = budget
+                keep[c[0]] = true
+            }
+        }
+        chosen[function] = keep
+    }
+}
+
+lazy let __budgetPlans: BudgetPlans = BudgetPlans()
+
 // A fixed number of elements stored inline (chapter 2.8): an
 // `Array<f64, 16>` is 128 bytes wherever it is, in a local, a field or a
 // list, with no heap block of its own. It is a value, copied whole, and

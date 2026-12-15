@@ -606,7 +606,15 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
         }
         asm.bind(exit)
         asm.leave()
-        return asm.finish()
+        asm.finish()?
+        // Rows taken before branches were relaxed move with the code.
+        var k2 = 0
+        while k2 < rows.count {
+            let r = rows[k2]
+            rows[k2] = Row(asm.moved(r.offset), r.file, r.line, r.frame)
+            k2 += 1
+        }
+        return Ok(())
     }
 
     fun row(loc: Loc) {
