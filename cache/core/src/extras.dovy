@@ -1,0 +1,428 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// HyperLogLog (`PFADD`, `PFCOUNT`, `PFMERGE`) and `DUMP`/`RESTORE`.
+//
+// A HyperLogLog is a string, as in Redis: the bytes `HYLL` and one byte
+// for each of its 16,384 registers. Elements are hashed with
+// MurmurHash64A and the count is Redis's estimator (Otmar Ertl's), so
+// the error is about 0.81%.
+
+const HLL_REGISTERS: Int = 16384
+const HLL_BITS: Int = 14
+const HLL_Q: Int = 50
+const HLL_HEADER: Int = 4
+
+fun isHll(b: Bytes): Bool = b.count == HLL_HEADER + HLL_REGISTERS and b[0] == 0x48 and b[1] == 0x59 and b[2] == 0x4C and b[3] == 0x4C
+
+fun emptyHll(): List<u8> {
+    var out: List<u8> = [0x48, 0x59, 0x4C, 0x4C]
+    for _ in 0..<HLL_REGISTERS {
+        out.add(0)
+    }
+    return out
+}
+
+// MurmurHash64A with Redis's seed.
+pub fun murmur64(key: Bytes): u64 {
+    let m: u64 = 14313749767032793493
+    let r: u64 = 47
+    let len = key.count
+    var h: u64 = u64(0xadc83b19) ^ (u64(len).wrappingMul(m))
+    let blocks = len / 8
+    for i in 0..<blocks {
+        var k: u64 = 0
+        for j in 0..<8 {
+            k = k | (u64(key[i * 8 + j]) << u64(8 * j))
+        }
+        k = k.wrappingMul(m)
+        k = k ^ (k >> r)
+        k = k.wrappingMul(m)
+        h = h ^ k
+        h = h.wrappingMul(m)
+    }
+    let tail = len - blocks * 8
+    if tail > 0 {
+        var j = tail - 1
+        while j >= 0 {
+            h = h ^ (u64(key[blocks * 8 + j]) << u64(8 * j))
+            j -= 1
+        }
+        h = h.wrappingMul(m)
+    }
+    h = h ^ (h >> r)
+    h = h.wrappingMul(m)
+    h = h ^ (h >> r)
+    return h
+}
+
+// The register an element falls in and the run of zeros it shows.
+fun hllPosition(element: Bytes): (Int, Int) {
+    let h = murmur64(element)
+    let index = Int(h & u64(HLL_REGISTERS - 1))
+    var rest = (h >> u64(HLL_BITS)) | (u64(1) << u64(HLL_Q))
+    var count = 1
+    while (rest & 1) == 0 {
+        count += 1
+        rest = rest >> 1
+    }
+    return (index, count)
+}
+
+fun hllSigma(x0: f64): f64 {
+    if x0 == 1.0 {
+        return 1.0 / 0.0
+    }
+    var x = x0
+    var y = 1.0
+    var z = x
+    while true {
+        x = x * x
+        let zl = z
+        z += x * y
+        y += y
+        if zl == z {
+            return z
+        }
+    }
+    return z
+}
+
+fun hllTau(x0: f64): f64 {
+    if x0 == 0.0 or x0 == 1.0 {
+        return 0.0
+    }
+    var x = x0
+    var y = 1.0
+    var z = 1.0 - x
+    while true {
+        x = x ** 0.5
+        let zl = z
+        y *= 0.5
+        z -= (1.0 - x) * (1.0 - x) * y
+        if zl == z {
+            return z / 3.0
+        }
+    }
+    return z / 3.0
+}
+
+fun hllEstimate(regs: List<u8>): Int {
+    var histogram: List<Int> = []
+    for _ in 0..<(HLL_Q + 2) {
+        histogram.add(0)
+    }
+    for i in 0..<HLL_REGISTERS {
+        let v = Int(regs[HLL_HEADER + i])
+        histogram[v] = histogram[v] + 1
+    }
+    let m = f64(HLL_REGISTERS)
+    var z = m * hllTau((m - f64(histogram[HLL_Q + 1])) / m)
+    var j = HLL_Q
+    while j >= 1 {
+        z += f64(histogram[j])
+        z *= 0.5
+        j -= 1
+    }
+    z += m * hllSigma(f64(histogram[0]) / m)
+    let alpha = 0.7213475204444817
+    let e = alpha * m * m / z
+    return Int((e + 0.5).floor())
+}
+
+fun hllAt(c: Cx, k: Bytes): Result<List<u8>?, Reply> {
+    let o = c.db.get(k, c.now) ?? return Ok(null)
+    let b = asString(o) ?? return Err(wrongType())
+    if not isHll(b) {
+        return Err(Reply.Error("WRONGTYPE Key is not a valid HyperLogLog string value."))
+    }
+    return Ok(b.toList())
+}
+
+pub fun cmdPfAdd(c: Cx, a: List<Bytes>): Reply {
+    let existing = match hllAt(c, a[1]) {
+        Ok(r) -> r
+        Err(e) -> return e
+    }
+    var regs = existing ?? emptyHll()
+    var changed = existing == null
+    for el in a.drop(2) {
+        let (i, n) = hllPosition(el)
+        if Int(regs[HLL_HEADER + i]) < n {
+            regs[HLL_HEADER + i] = u8(n)
+            changed = true
+        }
+    }
+    if changed {
+        c.db.put(a[1], Obj.Str(Bytes.of(regs)), c.now, keepTtl = true)
+    }
+    return Reply.Integer(if changed { 1 } else { 0 })
+}
+
+fun mergeInto(regs: inout List<u8>, other: List<u8>) {
+    for i in 0..<HLL_REGISTERS {
+        if other[HLL_HEADER + i] > regs[HLL_HEADER + i] {
+            regs[HLL_HEADER + i] = other[HLL_HEADER + i]
+        }
+    }
+}
+
+pub fun cmdPfCount(c: Cx, a: List<Bytes>): Reply {
+    var regs = emptyHll()
+    for k in a.drop(1) {
+        match hllAt(c, k) {
+            Ok(r) -> {
+                let other = r ?? continue
+                mergeInto(&regs, other)
+            }
+            Err(e) -> return e
+        }
+    }
+    return Reply.Integer(hllEstimate(regs))
+}
+
+pub fun cmdPfMerge(c: Cx, a: List<Bytes>): Reply {
+    var regs = emptyHll()
+    for k in a.drop(1) {
+        match hllAt(c, k) {
+            Ok(r) -> {
+                let other = r ?? continue
+                mergeInto(&regs, other)
+            }
+            Err(e) -> return e
+        }
+    }
+    c.db.put(a[1], Obj.Str(Bytes.of(regs)), c.now, keepTtl = true)
+    return OK
+}
+
+// ---- DUMP and RESTORE ----
+
+// The format of a dumped value: a type byte, the value, the format's
+// version, then a CRC-32C of everything before it.
+const DUMP_VERSION: Int = 1
+
+fun blob(out: ByteBuffer, b: Bytes) {
+    out.addU32(b.count)
+    out.addBytes(b)
+}
+
+pub fun serialize(o: Obj): Bytes {
+    let out = ByteBuffer()
+    match o {
+        Str(b) -> {
+            out.add(0)
+            blob(out, b)
+        }
+        Hash(h) -> {
+            out.add(1)
+            let entries = h.entries()
+            out.addU32(entries.count)
+            for (f, v) in entries {
+                blob(out, f)
+                blob(out, v)
+            }
+        }
+        Lst(l) -> {
+            out.add(2)
+            let items = l.all()
+            out.addU32(items.count)
+            for v in items {
+                blob(out, v)
+            }
+        }
+        St(s) -> {
+            out.add(3)
+            let items = s.members()
+            out.addU32(items.count)
+            for v in items {
+                blob(out, v)
+            }
+        }
+        Z(z) -> {
+            out.add(4)
+            let items = z.all()
+            out.addU32(items.count)
+            for k in items {
+                blob(out, k.member)
+                blob(out, formatDouble(k.score).bytes())
+            }
+        }
+        Strm(x) -> {
+            out.add(5)
+            let items = x.allEntries()
+            out.addU32(items.count)
+            for (id, fields) in items {
+                out.addI64(id.ms)
+                out.addI64(id.seq)
+                out.addU32(fields.count)
+                for f in fields {
+                    blob(out, f)
+                }
+            }
+            out.addI64(x.lastId.ms)
+            out.addI64(x.lastId.seq)
+            out.addI64(x.entriesAdded)
+        }
+    }
+    out.add(u8(DUMP_VERSION))
+    let body = out.toBytes()
+    out.addU32(body.crc32c() & 4294967295)
+    return out.toBytes()
+}
+
+class Reader(internal let b: Bytes) {
+    internal var at = 0
+    internal var bad = false
+
+    internal fun byte(): Int {
+        if at + 1 > b.count {
+            bad = true
+            return 0
+        }
+        at += 1
+        return Int(b[at - 1])
+    }
+
+    internal fun u32(): Int {
+        if at + 4 > b.count {
+            bad = true
+            return 0
+        }
+        at += 4
+        return b.readU32(at - 4)
+    }
+
+    internal fun i64(): Int {
+        if at + 8 > b.count {
+            bad = true
+            return 0
+        }
+        at += 8
+        return b.readI64(at - 8)
+    }
+
+    internal fun blob(): Bytes {
+        let n = u32()
+        if bad or at + n > b.count {
+            bad = true
+            return Bytes.empty()
+        }
+        at += n
+        return b.slice(at - n, at)
+    }
+}
+
+// Reads a dumped value; null when it is damaged or of another format.
+pub fun deserialize(payload: Bytes): Obj? {
+    if payload.count < 6 {
+        return null
+    }
+    let body = payload.take(payload.count - 4)
+    if (body.crc32c() & 4294967295) != payload.readU32(payload.count - 4) {
+        return null
+    }
+    if Int(body[body.count - 1]) != DUMP_VERSION {
+        return null
+    }
+    let r = Reader(body.take(body.count - 1))
+    let kind = r.byte()
+    let o: Obj = match kind {
+        0 -> Obj.Str(r.blob())
+        1 -> {
+            let h = HashObj()
+            for _ in 0..<r.u32() {
+                let f = r.blob()
+                _ = h.set(f, r.blob())
+            }
+            Obj.Hash(h)
+        }
+        2 -> {
+            let l = ListObj()
+            for _ in 0..<r.u32() {
+                l.pushBack(r.blob())
+            }
+            Obj.Lst(l)
+        }
+        3 -> {
+            let s = SetObj()
+            for _ in 0..<r.u32() {
+                _ = s.add(r.blob())
+            }
+            Obj.St(s)
+        }
+        4 -> {
+            let z = ZSetObj()
+            for _ in 0..<r.u32() {
+                let m = r.blob()
+                _ = z.set(m, parseDouble(r.blob()) ?? 0.0)
+            }
+            Obj.Z(z)
+        }
+        5 -> {
+            let x = StreamObj()
+            for _ in 0..<r.u32() {
+                let id = StreamId(r.i64(), r.i64())
+                var fields: List<Bytes> = []
+                for _ in 0..<r.u32() {
+                    fields.add(r.blob())
+                }
+                _ = x.add(id, false, fields, 0)
+            }
+            let last = StreamId(r.i64(), r.i64())
+            x.setLast(last, r.i64(), null)
+            Obj.Strm(x)
+        }
+        else -> return null
+    }
+    if r.bad or r.at != r.b.count {
+        return null
+    }
+    return o
+}
+
+pub fun cmdDump(c: Cx, a: List<Bytes>): Reply {
+    let o = c.db.get(a[1], c.now) ?? return Reply.Nil
+    return Reply.Bulk(serialize(o))
+}
+
+// `RESTORE key ttl payload [REPLACE] [ABSTTL] [IDLETIME s] [FREQ f]`
+pub fun cmdRestore(c: Cx, a: List<Bytes>): Reply {
+    let ttl = parseInt(a[2]) ?? return notInteger()
+    var replace = false
+    var absolute = false
+    let r = Args(a, 4)
+    while r.more {
+        let w = r.peekWord()
+        r.at += 1
+        match w {
+            "REPLACE" -> {
+                replace = true
+            }
+            "ABSTTL" -> {
+                absolute = true
+            }
+            "IDLETIME" | "FREQ" -> {
+                let n = r.nextInt() ?? return notInteger()
+                if n < 0 {
+                    return err("Invalid ${w} value, must be >= 0")
+                }
+            }
+            else -> return syntaxError()
+        }
+    }
+    if ttl < 0 {
+        return err("Invalid TTL value, must be >= 0")
+    }
+    if not replace and c.db.exists(a[1], c.now) {
+        return Reply.Error("BUSYKEY Target key name already exists.")
+    }
+    let o = deserialize(a[3]) ?? return err("DUMP payload version or checksum are wrong")
+    _ = c.db.delete(a[1], c.now)
+    let at = if ttl == 0 { -1 } else if absolute { ttl } else { c.now + ttl }
+    if at >= 0 and at <= c.now {
+        return OK
+    }
+    c.db.restore(a[1], o, at, c.now)
+    return OK
+}
