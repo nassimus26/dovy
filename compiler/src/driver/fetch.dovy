@@ -33,7 +33,7 @@ fun hexOfBytes(b: Bytes): String {
 internal fun hexDigest(bytes: Bytes): String = hexOfBytes(crypto.sha256(bytes))
 
 // A package's file: its path relative to the package, with `/`.
-value PkgFile(path: String, bytes: Bytes)
+internal value PkgFile(path: String, bytes: Bytes)
 
 // The checksum of a package's files: SHA-256 over each path and its bytes
 // with line endings normalized, in path order (`checksum`).

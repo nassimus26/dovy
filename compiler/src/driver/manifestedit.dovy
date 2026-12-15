@@ -406,3 +406,41 @@ internal fun manifestWithout(
     let closed = layout.closed or (gone.count > 0 and gone[gone.count - 1])
     return Ok(TomlLayout(lines, closed).text())
 }
+
+// `text` with `[package] version` set to `version`: the entry's own
+// line rewritten, or a new one ending the table when it has none.
+internal fun manifestVersioned(text: String, version: String): Result<String, String> {
+    let layout = tomlLayout(text) ?? return Err(UNREADABLE)
+    let value = tomlString(version)
+    var lines = layout.lines
+    var closed = layout.closed
+    for t in layout.tables {
+        if t.path.count != 1 or t.path[0] != "package" or t.array {
+            continue
+        }
+        for e in t.entries {
+            if e.key.count != 1 or e.key[0] != "version" {
+                continue
+            }
+            let first = lines[e.first]
+            let key = keyAt(first, 0) ?? return Err(UNREADABLE)
+            var kept: List<String> = []
+            var n = 0
+            for l in lines {
+                if n == e.first {
+                    kept.add("${first.__slice(0, key.1)}= $value")
+                } else if n < e.first or n > e.last {
+                    kept.add(l)
+                }
+                n += 1
+            }
+            return Ok(TomlLayout(kept, closed).text())
+        }
+        if t.end() + 1 == lines.count {
+            closed = true
+        }
+        lines.insert(t.end() + 1, "version = $value")
+        return Ok(TomlLayout(lines, closed).text())
+    }
+    return Err("dovy.toml has no [package] table")
+}

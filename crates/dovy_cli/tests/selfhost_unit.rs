@@ -1446,6 +1446,151 @@ fn dovyc_writes_api_documents_as_dovy_does() {
     assert_eq!(step(&graph, &["doc", "--openapi"]).0, Some(1));
 }
 
+/// `release` and `publish` commit, tag, refuse and write the same in
+/// both compilers.
+#[test]
+fn dovyc_releases_and_publishes_as_dovy_does() {
+    if cfg!(windows) || Command::new("git").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    // Every commit of the test at one time, by one author, so that both
+    // sides make the same commits.
+    let dated = |c: &mut Command| {
+        for who in ["AUTHOR", "COMMITTER"] {
+            c.env(format!("GIT_{who}_DATE"), "2026-01-02T03:04:05Z")
+                .env(format!("GIT_{who}_NAME"), "t")
+                .env(format!("GIT_{who}_EMAIL"), "t@t");
+        }
+    };
+    let git = |at: &Path, args: &[&str]| -> String {
+        let mut c = Command::new("git");
+        c.current_dir(at).args(["-c", "init.defaultBranch=main", "-c", "commit.gpgSign=false"]).args(args);
+        dated(&mut c);
+        let out = c.output().expect("runs git");
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    let v1 = "pub fun hello(name: String): String = \"hello $name\"\n\nfun inner(): Int = 1\n";
+    for who in ["rust", "dovy"] {
+        let side = base.join(who);
+        let pkg = side.join("greet");
+        write(
+            &pkg,
+            "dovy.toml",
+            "[package]\nname = \"greet\"\nversion   = \"0.1.0\" # the version\ndescription = \"Greetings, \\\"hello\\\" first\"\nkeywords = [\"hello\", \"text\"]\nlicense = \"MIT\"\n",
+        );
+        write(&pkg, "src/greet.dovy", v1);
+        git(&pkg, &["init", "-q"]);
+        // The repository others fetch it from: the manifests stay the
+        // same on both sides, and so do the commits.
+        git(&pkg, &["remote", "add", "origin", &format!("file://{}", pkg.display())]);
+        git(&pkg, &["add", "-A"]);
+        git(&pkg, &["commit", "-q", "-m", "first"]);
+        let index = side.join("index");
+        write(&index, "README", "the index\n");
+        git(&index, &["init", "-q"]);
+        git(&index, &["add", "-A"]);
+        git(&index, &["commit", "-q", "-m", "empty"]);
+    }
+    // One command by both: status, what it said, and what it left (the
+    // manifest, the commits and the tags), each side's directory `SIDE`.
+    let step = |args: &[&str]| -> (Option<i32>, String, String) {
+        let mut results = Vec::new();
+        for who in ["rust", "dovy"] {
+            let side = base.join(who);
+            let pkg = side.join("greet");
+            let mut cmd = if who == "rust" {
+                Command::new(env!("CARGO_BIN_EXE_dovy"))
+            } else {
+                let mut c = Command::new(&exe);
+                c.env("DOVY_STD", root().join("std")).env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"));
+                c
+            };
+            dated(&mut cmd);
+            let run = cmd
+                .args(args)
+                .current_dir(&pkg)
+                .env("PWD", &pkg)
+                .env("DOVY_HOME", side.join("home"))
+                .env("DOVY_REGISTRY", format!("file://{}", side.join("index").display()))
+                .env("NO_COLOR", "1")
+                .output()
+                .expect("runs");
+            let here = side.to_string_lossy().to_string();
+            let said =
+                format!("{}--- err\n{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+            let mut left = std::fs::read_to_string(pkg.join("dovy.toml")).unwrap_or_default();
+            left.push_str(&git(&pkg, &["log", "--format=%H %s"]));
+            left.push_str(&git(&pkg, &["tag", "--list", "-n1"]));
+            if side.join("index").join("packages").is_dir() {
+                for (path, text) in tree_of(&side.join("index").join("packages")) {
+                    left.push_str(&format!("--- {path}\n{text}"));
+                }
+            }
+            results.push((run.status.code(), said.replace(&here, "SIDE"), left.replace(&here, "SIDE")));
+        }
+        assert_eq!(results[0], results[1], "{args:?}: `dovy` (left) and `dovyc` (right) differ");
+        results.pop().unwrap()
+    };
+    let each = |f: &dyn Fn(&Path)| {
+        for who in ["rust", "dovy"] {
+            f(&base.join(who));
+        }
+    };
+    // The first release tags what is there; nothing before it is broken.
+    assert_eq!(step(&["publish", "--index", "../index"]).0, Some(1), "no tag yet");
+    let first = step(&["release", "0.1.0"]);
+    assert!(first.0 == Some(0) && first.1.contains("Tagged v0.1.0\nPush it with"), "{first:?}");
+    assert_eq!(step(&["release", "v0.1.0"]).0, Some(1), "not newer");
+    assert_eq!(step(&["release", "soon"]).0, Some(1));
+    // The entry of the tag, into a clone of the index.
+    let entry = step(&["publish", "--index", "../index"]);
+    assert!(entry.0 == Some(0) && entry.2.contains("--- gr/greet/0.1.0.toml\nname = \"greet\"\n"), "{entry:?}");
+    assert!(
+        entry.2.contains(
+            "description = 'Greetings, \"hello\" first'\nkeywords = [\"hello\", \"text\"]\nlicense = \"MIT\"\n"
+        ),
+        "{entry:?}"
+    );
+    each(&|side| {
+        git(&side.join("index"), &["add", "-A"]);
+        git(&side.join("index"), &["commit", "-q", "-m", "greet 0.1.0"]);
+    });
+    assert!(step(&["publish"]).1.contains("greet 0.1.0 is already published"));
+    assert_eq!(step(&["--offline", "publish"]).0, Some(1));
+    // A change of the public API needs a new minor version before 1.0.
+    each(&|side| write(&side.join("greet"), "src/greet.dovy", &v1.replace("name: String", "name: String, loud: Bool")));
+    assert_eq!(step(&["release", "0.1.1"]).0, Some(1), "uncommitted changes");
+    each(&|side| {
+        git(&side.join("greet"), &["commit", "-q", "-am", "louder"]);
+    });
+    let broken = step(&["release", "0.1.1"]);
+    assert!(broken.1.contains("would break the public API of 0.1.0, which needs version 0.2.0 or later:\n  changed: hello: `pub fun hello ( name : String ) : String` is now"), "{broken:?}");
+    let second = step(&["release", "0.2.0"]);
+    assert!(
+        second.0 == Some(0)
+            && second.2.contains("version   = \"0.2.0\"\n")
+            && second.2.contains(" Release greet 0.2.0\n"),
+        "{second:?}"
+    );
+    // Private code and bodies may change in a patch.
+    each(&|side| {
+        let now = v1.replace("name: String", "name: String, loud: Bool").replace("= 1", "= 2");
+        write(&side.join("greet"), "src/greet.dovy", &now);
+    });
+    assert_eq!(step(&["release", "0.2.1", "--allow-dirty"]).0, Some(0));
+    // Printed with where to send it when no clone is given.
+    let shown = step(&["publish"]);
+    assert!(
+        shown.1.starts_with("packages/gr/greet/0.2.1.toml:\n\nname = \"greet\"\nversion = \"0.2.1\"\n")
+            && shown.1.contains("by pull request"),
+        "{shown:?}"
+    );
+}
+
 /// The files under `dir` with their texts, sorted.
 fn tree_of(dir: &Path) -> Vec<(String, String)> {
     fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, String)>) {

@@ -1,0 +1,337 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovy release VERSION` and `dovy publish` (chapter 12.4), as
+// crates/dovy_cli/src/publish.rs does them: a release sets the version in
+// `dovy.toml`, commits it and tags it, refusing a version that is not
+// newer than the last one or that breaks the last one's public API
+// without a new major version (a new minor one before 1.0); publishing
+// makes the registry entry of that version from its tag, as others will
+// fetch it.
+
+import fs
+import os
+import toml
+
+// Run `git` in `dir`: what it printed, trimmed.
+fun gitIn(dir: String, args: List<String>): Result<String, String> {
+    let out = match os.run("git", args, dir = dir) {
+        Ok(o)  -> o
+        Err(e) -> return Err("`dovy release` runs git, which could not start: ${e.message}")
+    }
+    if not out.success {
+        return Err("git ${args.join(" ")} failed: ${out.stderr.trim()}")
+    }
+    return Ok(out.stdout.trim())
+}
+
+// The Git repository holding `dir`: its working directory, the
+// directory of `dir` in it, and its `origin` remote, if it has one.
+fun localRepo(dir: String): (String, String, String?)? {
+    let top = os.run("git", ["rev-parse", "--show-toplevel"], dir = dir).ok() ?? return null
+    if not top.success {
+        return null
+    }
+    let inside = os.run("git", ["rev-parse", "--show-prefix"], dir = dir).ok() ?? return null
+    var prefix = inside.stdout.trim()
+    while prefix.endsWith("/") {
+        prefix = prefix.__slice(0, prefix.byteCount - 1)
+    }
+    let origin = os.run("git", ["config", "--get", "remote.origin.url"], dir = dir).ok()
+    let url =
+        if origin != null and origin.success and origin.stdout.trim() != "" then origin.stdout.trim() else null
+    return (top.stdout.trim(), prefix, url)
+}
+
+// The tag of `version`, for a package at `dir` in its repository.
+fun tagOf(version: Version, dir: String): String = if dir == "" then "v${version.text()}" else "$dir/v${version.text()}"
+
+// The `.dovy` files under `src` (relative to the repository) in `tag`,
+// relative to `src`.
+fun taggedSources(work: String, tag: String, src: String): Result<List<(String, String)>, String> {
+    let list = gitIn(work, ["ls-tree", "-r", "--name-only", tag, "--", src])?
+    var out: List<(String, String)> = []
+    for path in list.split("\n") {
+        if path.endsWith(".dovy") {
+            out.add((path.__slice(src.byteCount + 1, path.byteCount), gitIn(work, ["show", "$tag:$path"])?))
+        }
+    }
+    return Ok(out)
+}
+
+// The `.dovy` files under `dir/rel`, relative to `dir`.
+fun localSources(dir: String, rel: String, out: inout List<(String, String)>) {
+    let at = if rel == "" then dir else joinPath(dir, rel)
+    for name in fs.list(at).ok() ?? [] {
+        if name == ".git" or name == "target" or name == ".dovy-checksum" {
+            continue
+        }
+        let r = if rel == "" then name else "$rel/$name"
+        if fs.isDirectory(joinPath(dir, r)) {
+            localSources(dir, r, &out)
+        } else if name.endsWith(".dovy") {
+            let bytes = fs.readBytes(joinPath(dir, r)).ok()
+            if bytes != null {
+                out.add((r, (bytes.decodeUtf8() ?? "")))
+            }
+        }
+    }
+}
+
+// `dovy release VERSION`: what to say, a line each.
+pub fun releaseProject(start: String, given: String, push: Bool, allowDirty: Bool): Result<List<String>, String> {
+    let root = findRoot(start)?
+    var written = given
+    while written.startsWith("v") {
+        written = written.__slice(1, written.byteCount)
+    }
+    let version = parseVersion(written) ?? return Err("`$given` is not a version like `1.5.0`")
+    let repo = localRepo(root) ?? return Err("the project is not in a Git repository")
+    let work = repo.0
+    let dir = repo.1
+    if not allowDirty {
+        if gitIn(work, ["status", "--porcelain"])? != "" {
+            return Err("the working tree has uncommitted changes; commit them first, or pass --allow-dirty")
+        }
+    }
+    var newest: Version? = null
+    var newestTag = ""
+    let tags = gitIn(work, ["tag", "--list"])?
+    for t in tags.split("\n") {
+        let v = versionFromTag(t, dir) ?? continue
+        let best = newest
+        if not v.isPre() and (best == null or v.compare(best) >= 0) {
+            newest = v
+            newestTag = t
+        }
+    }
+    let last = newest
+    if last != null and last.compare(version) >= 0 {
+        return Err("${version.text()} is not newer than the last release, ${last.text()}")
+    }
+    // The public API against the last release's.
+    if last != null and not apiMayBreak(last, version) {
+        let src = if dir == "" then "src" else "$dir/src"
+        let old = taggedSources(work, newestTag, src)?
+        var new: List<(String, String)> = []
+        localSources(joinPath(root, "src"), "", &new)
+        let broken = apiBreaking(apiSurface(old), apiSurface(new))
+        if broken.count > 0 {
+            let next = if last.major == 0 then "0.${last.minor + 1}.0" else "${last.major + 1}.0.0"
+            return Err("${version.text()} would break the public API of ${last.text()}, which needs version $next or later:\n  ${broken.join("\n  ")}")
+        }
+    }
+    let tag = tagOf(version, dir)
+    let manifest = joinPath(root, "dovy.toml")
+    let text = match fs.readText(manifest) {
+        Ok(t)  -> t
+        Err(e) -> return Err("cannot read dovy.toml: ${e.message}")
+    }
+    let parsed = match toml.parse(text) {
+        Ok(t)  -> t
+        Err(e) -> return Err("dovy.toml is not valid TOML: ${e.message}")
+    }
+    var name = "package"
+    let package = tableOf(memberOf(tableOf(parsed) ?? [], "package"))
+    if package != null {
+        name = stringOf(memberOf(package, "name")) ?? "package"
+    }
+    let edited = manifestVersioned(text, version.text())?
+    if edited != text {
+        match fs.writeText(manifest, edited) {
+            Err(e) -> return Err("cannot write dovy.toml: ${e.message}")
+            else   -> {}
+        }
+        gitIn(work, ["add", if dir == "" then "dovy.toml" else "$dir/dovy.toml"])?
+        gitIn(work, ["commit", "-q", "-m", "Release $name ${version.text()}"])?
+    }
+    gitIn(work, ["tag", "-a", tag, "-m", "$name ${version.text()}"])?
+    var said = ["Tagged $tag"]
+    if push {
+        gitIn(work, ["push", "origin", "HEAD", "refs/tags/$tag"])?
+        said.add("Pushed $tag. Run `dovy publish` to list it in the registry.")
+    } else {
+        said.add("Push it with `git push origin HEAD $tag`, then run `dovy publish` to list it in the registry.")
+    }
+    return Ok(said)
+}
+
+// A version's file, as `dovy publish` writes it (`write_entry`).
+internal fun writeEntry(e: Entry): String {
+    var out = "name = ${tomlString(e.name)}\nversion = ${tomlString(e.version.text())}\nrepository = ${tomlString(e.repository)}\n"
+    if e.dir != "" {
+        out += "dir = ${tomlString(e.dir)}\n"
+    }
+    out += "tag = ${tomlString(e.tag)}\ncommit = ${tomlString(e.commit)}\nchecksum = ${tomlString(e.checksum)}\n"
+    if e.description != "" {
+        out += "description = ${tomlString(e.description)}\n"
+    }
+    if e.keywords.count > 0 {
+        var quoted: List<String> = []
+        for k in e.keywords {
+            quoted.add(tomlString(k))
+        }
+        out += "keywords = [${quoted.join(", ")}]\n"
+    }
+    let license = e.license
+    if license != null {
+        out += "license = ${tomlString(license)}\n"
+    }
+    if e.yanked {
+        out += "yanked = true\n"
+    }
+    return out
+}
+
+fun percentEncoded(s: String): String {
+    var out = StringBuilder()
+    let hex = "0123456789ABCDEF"
+    var i = 0
+    while i < s.byteCount {
+        let b = s.__byte(i)
+        if (b >= 97 and b <= 122) or (b >= 65 and b <= 90) or (b >= 48 and b <= 57) or b == 45 or b == 95 or b == 46 or b == 126 {
+            out.append(s.__slice(i, i + 1))
+        } else {
+            out.append("%${hex.__slice(b / 16, b / 16 + 1)}${hex.__slice(b % 16, b % 16 + 1)}")
+        }
+        i += 1
+    }
+    return out.build()
+}
+
+// GitHub's page that proposes a new file with its content filled in.
+internal fun githubNewFile(index: String, path: String, body: String): String? {
+    if not index.startsWith("https://github.com/") {
+        return null
+    }
+    let repo = index.__slice(19, index.byteCount)
+    let cut = rsplitOnce(path, "/") ?? return null
+    return "https://github.com/$repo/new/$INDEX_BRANCH/${cut.0}?filename=${percentEncoded(cut.1)}&value=${percentEncoded(body)}"
+}
+
+fun isRegistryName(name: String): Bool {
+    if name == "" {
+        return false
+    }
+    var i = 0
+    while i < name.byteCount {
+        let b = name.__byte(i)
+        let letter = (b >= 97 and b <= 122) or b == 95
+        if not letter and not (i > 0 and b >= 48 and b <= 57) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// `dovy publish`: the registry entry of the version in `dovy.toml`, made
+// from its tag as others will fetch it; what goes to standard output and
+// what to standard error. With `index`, a local clone of the registry's
+// index, the entry is written into it.
+pub fun publishProject(start: String, registry: String?, index: String?, offline: Bool): Result<(String, String), String> {
+    if offline {
+        return Err("publishing reads the package's repository and the registry; it needs the network")
+    }
+    let root = findRoot(start)?
+    let text = match fs.readText(joinPath(root, "dovy.toml")) {
+        Ok(t)  -> t
+        Err(e) -> return Err("cannot read dovy.toml: ${e.message}")
+    }
+    let m = parseManifest(text, root)?
+    let version = m.version ?? return Err("dovy.toml has no [package] version to publish")
+    let name = m.name
+    if not isRegistryName(name) {
+        return Err("`$name` cannot be published: a registry name is the name the code imports, a lowercase identifier like `my_lib`")
+    }
+    // `[package] repository`, or the `origin` remote of the repository
+    // holding the project; and the package's directory in it.
+    let local = localRepo(root)
+    let dir = if local != null then local.1 else ""
+    let declared = m.repository ?? (if local != null then local.2 else null)
+    let written = declared ?? return Err("the package's repository is unknown: set `repository = \"github.com/owner/repo\"` under [package] in dovy.toml, or add an `origin` remote")
+    // As others will fetch it: an SSH address becomes its HTTPS form.
+    let pair = normalizeUrl(written)?
+    let repo = if pair.0.startsWith("file://") then pair.0 else pair.1
+    let url = (normalizeUrl(repo)?).0
+    let cache = joinPath(dovyHome(), "cache")
+
+    // The tag, as anyone will fetch it.
+    let refs = listRefs(url, cache)?
+    let wanted = tagOf(version, dir)
+    var tag: String? = null
+    for t in [wanted, if dir == "" then version.text() else wanted] {
+        for r in refs {
+            if tag == null and r.name == "refs/tags/$t" {
+                tag = t
+            }
+        }
+    }
+    let found = tag ?? return Err("$url has no tag $wanted: run `dovy release ${version.text()}` to make it, push it (`git push origin $wanted`), then publish")
+    let commit = gitFetch(url, "refs/tags/$found", cache)?
+    let files = filesIfAny(url, commit, dir, cache)? ?? return Err("commit $commit of $url has no directory $dir")
+    var tagged: String? = null
+    for f in files {
+        if f.path == "dovy.toml" {
+            tagged = f.bytes.decodeUtf8() ?? ""
+        }
+    }
+    let theirs = tagged ?? return Err("the tag $found of $url has no dovy.toml${if dir == "" then "" else " in $dir"}")
+    let tm = match parseManifest(theirs, root) {
+        Ok(t)  -> t
+        Err(e) -> return Err("the tag $found: $e")
+    }
+    let tv = tm.version
+    if tv == null or tv.compare(version) != 0 or tm.name != name {
+        return Err("the tag $found holds ${tm.name} ${if tv != null then tv.text() else "without a version"}, not $name ${version.text()}; was it pushed before the version was set?")
+    }
+    for d in tm.dependencies {
+        match d.source {
+            Source.Path(_) -> return Err("a package with a `path` dependency cannot be published: it only builds on its author's machine")
+            else           -> {}
+        }
+    }
+    let entry = Entry(name, version, repo)
+    entry.dir = dir
+    entry.tag = found
+    entry.commit = commit
+    entry.checksum = packageChecksum(files)
+    entry.description = tm.description ?? ""
+    entry.keywords = tm.keywords
+    entry.license = tm.license
+
+    // What the registry has already.
+    let indexUrl = indexUrl(registry, m.registries, dovyHome())?
+    let fetched = openIndex(indexUrl, cache, false, true)?
+    let published = fetched.versions(name)?
+    if published.count > 0 {
+        let first = published[published.count - 1]
+        if (entry.source()?).1 != (first.source()?).1 {
+            return Err("the name `$name` belongs to ${first.repository} in the registry; pick another [package] name")
+        }
+    }
+    for e in published {
+        if e.version.compare(version) == 0 {
+            if e.commit == entry.commit and e.checksum == entry.checksum {
+                return Ok(("", "$name ${version.text()} is already published\n"))
+            }
+            return Err("$name ${version.text()} is already published, at commit ${e.commit}; versions cannot be republished, so release a new one")
+        }
+    }
+    let path = "${packageDir(name)}/${version.text()}.toml"
+    let body = writeEntry(entry)
+    if index != null {
+        let file = joinPath(index, path)
+        let _ = fs.createDir(parentOf(file) ?? ".", parents = true)
+        match fs.writeText(file, body) {
+            Err(e) -> return Err("cannot write $file: ${e.message}")
+            else   -> {}
+        }
+        return Ok(("", "Wrote $file\nCommit it and open a pull request on $indexUrl.\n"))
+    }
+    let link = githubNewFile(indexUrl, path, body)
+    let after =
+        if link != null then "Open this link to propose it to the registry (GitHub makes the fork and the pull request):\n\n$link\n\n"
+    else "Add this file to $indexUrl by pull request, or run `dovy publish --index <clone>` to write it into a clone.\n"
+    return Ok(("$path:\n\n$body\n", after))
+}

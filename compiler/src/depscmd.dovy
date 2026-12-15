@@ -4,7 +4,7 @@
 // `dovyc add`, `remove`, `outdated`, `vendor` and `cache clean`, as the
 // commands of `dovy` (chapter 12.4): the work is in driver/deps.dovy.
 
-import driver.{addDependency, cacheClean, outdatedReport, removeDependency, searchRegistry, vendorProject, AddRequest}
+import driver.{addDependency, cacheClean, outdatedReport, removeDependency, searchRegistry, vendorProject, AddRequest, publishProject, releaseProject}
 import fs
 
 const ADD_USAGE = "usage: dovyc add [NAME[@REQ] | REPOSITORY[@REQ] | --path DIR] [--name KEY] [--branch B | --rev R | --tag T] [--dir D] [--registry R] [--dev] [--features A,B] [--offline]"
@@ -176,6 +176,76 @@ internal fun searchCommand(args: List<String>): Int {
             return 0
         }
         Err(e)    -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+}
+
+// `dovyc release VERSION [--push] [--allow-dirty]`: the exit status.
+internal fun releaseCommand(args: List<String>): Int {
+    var version: String? = null
+    var push = false
+    var dirty = false
+    for a in args.drop(1) {
+        if a == "--push" {
+            push = true
+        } else if a == "--allow-dirty" {
+            dirty = true
+        } else if a.startsWith("-") or version != null {
+            return misused("unexpected `$a`", "usage: dovyc release VERSION [--push] [--allow-dirty]")
+        } else {
+            version = a
+        }
+    }
+    let wanted = version ?? return misused("give the new version, such as 1.5.0", "usage: dovyc release VERSION [--push] [--allow-dirty]")
+    match releaseProject(".", wanted, push, dirty) {
+        Ok(lines) -> {
+            for l in lines {
+                printError(l)
+            }
+            return 0
+        }
+        Err(e)    -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+}
+
+// `dovyc publish [--registry NAME] [--index CLONE]`: the exit status.
+internal fun publishCommand(args: List<String>): Int {
+    var registry: String? = null
+    var index: String? = null
+    var offline = false
+    var i = 1
+    while i < args.count {
+        let a = args[i]
+        if a == "--offline" {
+            offline = true
+        } else if (a == "--registry" or a == "--index") and i + 1 < args.count {
+            i += 1
+            if a == "--registry" {
+                registry = args[i]
+            } else {
+                index = args[i]
+            }
+        } else if a.startsWith("--registry=") {
+            registry = a.__slice(11, a.byteCount)
+        } else if a.startsWith("--index=") {
+            index = a.__slice(8, a.byteCount)
+        } else {
+            return misused("unexpected `$a`", "usage: dovyc publish [--registry NAME] [--index CLONE]")
+        }
+        i += 1
+    }
+    match publishProject(".", registry, index, offline) {
+        Ok(said) -> {
+            let _ = fs.stdout().write(said.0)
+            let _ = fs.stderr().write(said.1)
+            return 0
+        }
+        Err(e)   -> {
             printError("error: $e")
             return 1
         }
