@@ -1319,7 +1319,7 @@ pub class Collected(c: Collector) {
                 }
                 // Calls of these name a `@Differentiable` function and were
                 // replaced by its generated derivatives.
-                if i.pkg >= 0 and c.pkgs.names[i.pkg].endsWith("math.diff") and ["grad", "valueAndGrad", "vjp", "jacobian", "jvp"].contains(i.bind) {
+                if i.pkg >= 0 and c.pkgs.names[i.pkg].endsWith("math.diff") and ["grad", "valueAndGrad", "vjp", "jacobian", "jvp", "valueAndStep"].contains(i.bind) {
                     continue
                 }
                 let what = if i.kind == IMPORT_STAR then "nothing from `${c.pkgs.names[i.pkg]}` is used" else "`${i.bind}` is imported but never used"
@@ -1433,6 +1433,7 @@ pub class Collected(c: Collector) {
         let how = c.pkgs.declared[pkg].declared[name]
         if how == null {
             qualifiedWhy = "$shown has no `$name`"
+            qualifiedHelp = c.unboundHelp(pkg, name)
         } else if how.vis == Vis.Internal {
             qualifiedWhy = "`$name` is `internal` to $shown"
             qualifiedHelp = "mark it `pub` to use it from another package"

@@ -160,8 +160,8 @@ that compares their dumps.
    `Problem(.., help)`); `dovyc test` checks the program without its tests
    first, as `dovy test` does. Test: the last one of `selfhost_test`,
    which compares `dovy build` and `dovyc build` on every program of
-   `tests/conformance/errors` and `crates/dovy_cli/tests/warnings` (one known
-   difference: `c_import`, the help on an unbound C declaration). An error
+   `tests/conformance/errors` and `crates/dovy_cli/tests/warnings` (no known
+   difference left). An error
    given only a start is underlined over the outermost syntax node there
    (`spanEnd` in `build.dovy`); pass the end at the error when it differs.
    C dependencies built from source are ported for Git repositories and
@@ -225,6 +225,13 @@ that compares their dumps.
      build of `cluster_simulation` went from 38.9 s to 8.9 s on windows-x64;
      cargo's own build time there did not change (2m16s).
      This is most of the macos-x64 time too (conformance dev/mixed shards).
+   - 15 Dec: CI runs on main are no longer cancelled by newer pushes
+     (`cancel-in-progress` only off main). Lanes pushed to main every few
+     minutes, so every full run was cancelled and main had no finished run
+     after 01:26Z on 15 Dec. GitHub keeps the newest waiting push per
+     group, so main now gets a full result about every hour. The failures
+     of that last finished run (`cargo fmt` in selfhost_test.rs,
+     `errors/reflection_construct.err`) were already fixed on main.
    Left:
    - A second, older leak in `cluster_shard_moves`, about 1 run in 1,500
      with `DOVY_THREADS=2`: 3 blocks, the storage of the map of the

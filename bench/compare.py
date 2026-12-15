@@ -227,6 +227,8 @@ def main():
     ap.add_argument("--quick", action="store_true", help="the small sizes, one run each")
     ap.add_argument("--runs", type=int, default=10)
     ap.add_argument("--only", default="")
+    ap.add_argument("--languages", default="",
+                    help="only these columns, by name (Dovy,C,Rust,Zig...); Dovy and C are always run, as the output check and the reference")
     ap.add_argument("--out", default="")
     ap.add_argument("--json", default="", help="also write the results as JSON, for bench/chart.py")
     ap.add_argument("--render", default="", help="only write the report of an earlier run's JSON")
@@ -242,6 +244,9 @@ def main():
     SUITES.update({b["name"]: b["suite"] for b in manifest["bench"]})
     LIBRARY_BOUND.update({b["name"]: b["library"] for b in manifest["bench"] if "library" in b})
     only = {s for s in args.only.split(",") if s}
+    if args.languages:
+        keep = {s.strip() for s in args.languages.split(",") if s.strip()} | {"Dovy", "C"}
+        LANGUAGES[:] = [l for l in LANGUAGES if l[1] in keep]
     runs = 1 if args.quick else args.runs
     if args.builds:
         import json
