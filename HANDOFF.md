@@ -374,6 +374,17 @@ that compares their dumps.
    what its project does not export (`Packages.relaxed`, 19.2). They
    were only "imported but never used" warnings before. Compared in
    `selfhost_test` (projects `imports` and `imported`).
+   CLAIMED (thread "Port MIR and ownership (Fable)", 15 Dec 18:40Z):
+   the declaration and member mistakes `dovy` reports and `dovyc`
+   accepts or reports otherwise (found with
+   `compiler/tools/missing_diagnostics.py`, which lists the messages of
+   `crates/dovy_hir` whose words are not in `compiler/src`): `var`
+   fields of a value, fields in an enum or a value's body, `mut fun` in
+   a class, `override` in a trait, `weak` fields, a type parameter
+   named as a type, `Self` outside a type, a superclass field passed
+   with `var`, a property without a type, a number too large, a variant
+   or a static member read on an instance, `main` without a result
+   type, a `show` of another signature, annotations on annotations.
    Phase 4 step 5 is at 100%. Ideas beyond it: `dovyc test --target`
    (`dovy` has none either), `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
