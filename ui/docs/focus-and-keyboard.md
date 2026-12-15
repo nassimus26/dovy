@@ -20,36 +20,15 @@ Keyboard focus in Dovy-UI follows rules you can apply by reading the code: the T
 
 ## Focus from code
 
-Any component can be focused through a handle or a query. A grid gives its cells by row and column, and a cell that is off screen in a lazy grid is built and scrolled into view first:
+Focus can be moved from any code of the window, to any element, through a handle or a query ([Direct manipulation](coming-from-flutter.md#acting-on-any-element)). An element that is off screen in a lazy list is built and scrolled into view first, and elements from other packages are reached the same way, by their label or role:
 
 ```kotlin dovy preview
-import ui.*
-
-@View
-fun Sheet(model: Table) {
-    let grid = ref<LazyGrid>()
-    Column {
-        Button("Go to row 3, column 2") { grid.current?.cell(row = 2, column = 1)?.focus() }
-        LazyGrid(model.rows, columns = model.columns.count, ref = grid) { row, column ->
-            Cell(model.at(row, column))
-        }
-    }
-}
+Button("Edit title") { ui.find(byLabel("Title")).first()?.focus() }
+Button("Last order") { orders.current?.item(key = last.id)?.focus() }
+Button("Fix the error") { ui.find(byRole(Role.Input) and { it.invalid }).first()?.focus() }
 ```
 
-Indices count from 0, so row 2 is the third row. In Flutter the same button needs a `FocusNode` for each cell, created and disposed in a `State`, handed to each cell as it is built, and a scroll computed by hand so that the cell exists before `requestFocus` is called.
-
-## A grid from another package
-
-Most grids in an application come from a package, not from your own code. Dovy-UI finds them by what they are, not by how they are written: every component that shows rows and columns declares them for accessibility, so any grid on screen answers to `cell(row, column)`, without its author's help and without changing its code:
-
-```kotlin dovy preview
-Button("Go to row 3, column 2") {
-    ui.find(byRole(Role.Grid)).first()?.cell(row = 2, column = 1)?.focus()
-}
-```
-
-A grid that does not declare its rows and columns fails the accessibility check of `ui.test`, so the packages that pass it all work this way.
+In Flutter each of these needs a `FocusNode` created, kept and disposed for the target in advance, and nothing at all can be done for a widget from a package that does not expose one.
 
 ## Ordering a form
 
