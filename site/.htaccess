@@ -8,6 +8,8 @@
   RewriteEngine On
   RewriteCond %{SERVER_PORT} ^80$
   RewriteRule ^(.*)$ https://%{HTTP_HOST}/$1 [R=301,L]
+  # Keep the original request URI for canonical discussion redirects.
+  RewriteRule ^community(?:/[0-9]+(?:-[^/]+)?)?/?$ community.php [L]
 </IfModule>
 
 # Browsers that have seen the site over HTTPS keep using it for a year.
