@@ -1433,6 +1433,7 @@ pub class Collected(c: Collector) {
         let how = c.pkgs.declared[pkg].declared[name]
         if how == null {
             qualifiedWhy = "$shown has no `$name`"
+            qualifiedHelp = c.unboundHelp(pkg, name)
         } else if how.vis == Vis.Internal {
             qualifiedWhy = "`$name` is `internal` to $shown"
             qualifiedHelp = "mark it `pub` to use it from another package"

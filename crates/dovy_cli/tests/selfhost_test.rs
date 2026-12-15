@@ -388,10 +388,7 @@ fn the_dovy_compiler_reports_errors_and_warnings_as_the_rust_one_does() {
     let dovyc = dovyc(&base);
     let runtime = runtime_dir(&base);
     // What the compiler written in Dovy does not report yet, and why.
-    let known: &[(&str, &str)] = &[(
-        "c_import.dovy",
-        "the help on a C declaration the header declares but that is not bound (no record of unbound declarations yet)",
-    )];
+    let known: &[(&str, &str)] = &[];
     let mut programs: Vec<PathBuf> = Vec::new();
     for (part, ext) in [("tests/conformance/errors", "dovy"), ("crates/dovy_cli/tests/warnings", "dovy")] {
         for e in std::fs::read_dir(root().join(part)).unwrap().flatten() {
