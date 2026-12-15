@@ -311,6 +311,8 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         }
     }
     let saved = savedUnit(request.prelude, layoutText, texts)
+    // `@When(profile = "release")` (chapter 12.7).
+    saved.layout.release = request.release
     if tests != null {
         // Test code sees every declaration of its project, each `test`
         // block is a function, and the program starts at the runner.

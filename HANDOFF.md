@@ -248,6 +248,21 @@ that compares their dumps.
    `dovyc lsp` uses it, and `selfhost_lsp` no longer skips Windows: the
    Windows build of the test program passes under wine, but `selfhost_lsp`
    itself has not run on Windows yet, so watch that job on main.
+   `dovy test --release`, `--changed` and `--doc` exist in both compilers
+   (they were refused by both): `--release` builds the runner with the
+   release backend in `target/test/release`; `--changed`
+   (`crates/dovy_cli/src/changed.rs`, `compiler/src/driver/changed.dovy`)
+   asks Git for the uncommitted changes and keeps the tests whose package
+   reaches a changed file through imports; documentation examples
+   (` ```dovy ` in `///`, spec 18.6; `docexamples.rs`,
+   `driver/docexamples.dovy`) are tests named `doc: NAME`, in a generated
+   file with its source's path and lines. `selfhost_test` compares all
+   three. Also fixed: release traces named generated files of a project
+   as the first file (`dwarf.rs`, `dwarf.dovy`), and `dovyc build
+   --release` did not set the release profile for `@When`.
+   Seen, not fixed (type checker): `import time.{Duration}` is an error in
+   `dovy` ("package `std.time` has no `Duration`") but only an unused
+   import warning in `dovyc`.
    Phase 3 step 5 is at 100%. Ideas beyond it: `dovyc test --target`,
    `dovyc build` through the query session, `import c` for a Windows target
    from another system (`long` is read with the host's width).

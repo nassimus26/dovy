@@ -15,7 +15,7 @@
 // while the tests run: the runner writes a file (`os.Redirect.File`)
 // that `Tail` follows, so `--format teamcity` fills an IDE's tree live.
 
-import driver.{loadUnit, shownOf, workspaceMembers, BuildUnit, SourceFile}
+import driver.{loadUnit, shownOf, workspaceMembers, BuildUnit, SourceFile, changedTests, docExamples}
 import fs
 import hir.{testsIn, testFnName, TestDecl, DEFAULT_TEST_TIMEOUT}
 import os
@@ -37,6 +37,12 @@ class TestRequest {
     internal var teamcity = false
     // `--race N` and `--schedule SEED`: the seeds each test runs under.
     internal var seeds: List<Int> = []
+    // `--doc`: only the examples of the documentation (18.6).
+    internal var doc = false
+    // `--changed`: only the tests the uncommitted changes can affect.
+    internal var changed = false
+    // `--release`: the tests run against the optimized build (19.12).
+    internal var release = false
     // An option that is not there yet, which stops the run.
     internal var later = ""
     // `--group NAME[,NAME]` and `-p MEMBER`: the members of a workspace.
@@ -60,17 +66,11 @@ fun testRequest(args: List<String>): Result<TestRequest, String> {
         } else if a == "--coverage" {
             r.coverage = true
         } else if a == "--release" {
-            if r.later == "" {
-                r.later = "`dovy test --release` arrives with the LLVM backend, in Phase 2"
-            }
+            r.release = true
         } else if a == "--changed" {
-            if r.later == "" {
-                r.later = "`dovy test --changed` arrives with the query graph's file dependencies, in Phase 2"
-            }
+            r.changed = true
         } else if a == "--doc" {
-            if r.later == "" {
-                r.later = "`dovy test --doc` arrives with `dovy doc`, in Phase 2"
-            }
+            r.doc = true
         } else if a == "--race" {
             // The number of schedules is optional: 20 without one.
             let n = value.toInt(10)
@@ -156,6 +156,9 @@ internal fun testCommand(args: List<String>): Int {
 fun isUnder(path: String, root: String): Bool = path == root or path.startsWith(root + "/") or path.startsWith(root + "\\")
 
 fun isTestCode(unit: BuildUnit, f: SourceFile): Bool {
+    if f.testCode {
+        return true
+    }
     // The file's name without its directory and its extension.
     var from = 0
     var dot = -1
@@ -211,6 +214,7 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
         buildArgs.add(a)
     }
     let request = buildRequest(buildArgs)?
+    request.release = args.release
     if not fs.exists(request.std) {
         return Err("no standard library in ${request.std}: give its directory with --std DIR or DOVY_STD")
     }
@@ -221,6 +225,28 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
         return Err("`dovy test` runs in a project")
     }
     let root = unit.root
+    // The examples in the documentation of the project's own files are
+    // tests too (18.6): one generated file for each file that has some,
+    // with the name and the path of its source, so that a failure and an
+    // editor's test tree point there.
+    let sourceCount = unit.files.count
+    var at = 0
+    while at < sourceCount {
+        let f = unit.files[at]
+        let own = not f.generated and isUnder(f.path, root) and (at >= unit.fileScope.count or unit.fileScope[at] == 0)
+        let made = if own then docExamples(f.text) else null
+        if made != null {
+            let examples = SourceFile(f.path, made, f.package)
+            examples.display = f.display
+            examples.generated = true
+            examples.testCode = true
+            unit.files.add(examples)
+            if unit.fileScope.count > 0 {
+                unit.fileScope.add(0)
+            }
+        }
+        at += 1
+    }
     var testFiles: List<Bool> = []
     var trees: List<Tree> = []
     for f in unit.files {
@@ -229,7 +255,22 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     }
     let tests = testsIn(trees)
     let jobs = if args.jobs > 0 then args.jobs else if os.cpuCount() > 0 then os.cpuCount() else 4
-    let selected = selectTests(tests, unit, args)
+    var affected: List<Bool>? = null
+    if args.changed {
+        let c = changedTests(unit)?
+        printError(c.note)
+        affected = c.affected
+    }
+    var selected = selectTests(tests, unit, args, affected)
+    if args.doc {
+        var kept: List<Int> = []
+        for k in selected {
+            if tests[k].file >= sourceCount {
+                kept.add(k)
+            }
+        }
+        selected = kept
+    }
     var ignored: List<Int> = []
     var toRun: List<Int> = []
     var i = 0
@@ -294,7 +335,11 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     }
     let outDir = fs.join(fs.join(root, "target"), "test")
     let _ = fs.createDir(outDir, parents = true)
-    let exe = fs.join(outDir, "${unit.name}_test${if WINDOWS then ".exe" else ""}")
+    // The optimized runner and its objects go beside the dev ones; the
+    // reports stay in `target/test`.
+    let buildDir = if args.release then fs.join(outDir, "release") else outDir
+    let _ = fs.createDir(buildDir, parents = true)
+    let exe = fs.join(buildDir, "${unit.name}_test${if WINDOWS then ".exe" else ""}")
     request.output = exe
     buildUnit(request, unit, view, times)?
 
@@ -469,7 +514,7 @@ fun statusOf(status: Int): String {
 }
 
 // The tests a run selects, by filter and tag, in order.
-fun selectTests(tests: List<TestDecl>, unit: BuildUnit, args: TestRequest): List<Int> {
+fun selectTests(tests: List<TestDecl>, unit: BuildUnit, args: TestRequest, affected: List<Bool>?): List<Int> {
     let filter = args.filter
     var anyExact = false
     for t in tests {
@@ -483,6 +528,9 @@ fun selectTests(tests: List<TestDecl>, unit: BuildUnit, args: TestRequest): List
         let t = tests[k]
         k += 1
         if t.table {
+            continue
+        }
+        if affected != null and not affected[t.file] {
             continue
         }
         let package = unit.files[t.file].package

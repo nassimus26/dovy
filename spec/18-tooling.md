@@ -135,13 +135,21 @@ The Gradle plugin, `dev.dovy.android`, makes a Dovy package one module of an And
 /// Fails if the order has no lines.
 ///
 /// ```dovy
-/// let total = price(order, taxRate = 0.2)
+/// let order = Order(lines = [Line("tea", quantity = 2, unit = Money(450))])
+/// let total = price(order, taxRate = 0.2)?
 /// assert total > order.subtotal
 /// ```
 pub fun price(order: Order, taxRate: f64): Money
 ```
 
-`dovy doc` generates searchable HTML from `///` comments for every public declaration, with cross-links, source links and the trait implementations of each type. Code blocks in documentation are compiled and run by `dovy test`, so examples cannot go stale. A public declaration without documentation is a lint in library packages.
+`dovy doc` generates searchable HTML from `///` comments for every public declaration, with cross-links, source links and the trait implementations of each type. Code blocks in documentation are compiled and run by `dovy test`, so examples cannot go stale:
+
+- **Which blocks.** A block fenced with ` ```dovy ` in a `///` comment of one of the project's own files. Blocks in another language and blocks without a language are text. ` ```dovy no-run ` is compiled and reported as ignored, for an example that must not run where the tests run.
+- **What a block is.** The body of a test in the file's package, named `doc: NAME`, where `NAME` is what the comment documents (`doc: price`, `doc: List<T>.second`); a second example of the same declaration is `doc: NAME #2`. It sees what the file sees, the package's declarations and the file's imports, and what any test sees ([19.2](19-testing.md)). `assert`, `?` and the annotations' defaults (the time limit) are those of a test.
+- **Where it is reported.** Each line of an example keeps its line and column, so a compile error, a failed assertion and an editor's test tree point into the comment.
+- **Selecting.** `dovy test` runs the examples with the other tests; `dovy test --doc` runs only them, and a filter selects them by name as any test. `dovy build`, `dovy run` and `dovy check` do not compile them.
+
+Status: implemented in `dovy test` (`crates/dovy_cli/src/docexamples.rs`) and in the test command of the compiler written in Dovy (`compiler/src/driver/docexamples.dovy`), with the same reports (`selfhost_test`). Not yet: examples in the comments of dependencies, `dovy doc` showing an example's result, and an import that only an example uses is still reported as unused in its file. A public declaration without documentation is a lint in library packages.
 
 ## 18.7 REPL and scripts
 

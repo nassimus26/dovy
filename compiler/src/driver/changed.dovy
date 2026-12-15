@@ -1,0 +1,210 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc test --changed` (chapter 19.12): the tests that the uncommitted
+// changes of the Git repository can affect. A port of
+// `crates/dovy_cli/src/changed.rs`.
+//
+// A test is affected when a changed Dovy file is in its package or in a
+// package its package imports, directly or through other packages. Any
+// other changed file of the project (its manifest, its lock file, data it
+// embeds, a `.proto` file) affects every test, except Markdown files and
+// what is under `target/`.
+
+import os
+
+// What the uncommitted changes affect.
+pub class Changed(pub note: String) {
+    // For each file of the unit, whether its tests are affected.
+    pub var affected: List<Bool> = []
+}
+
+fun gitOut(root: String, args: List<String>): String? {
+    var all = ["-C", root]
+    for a in args {
+        all.add(a)
+    }
+    let out = os.run("git", all).ok() ?? return null
+    return if out.success then out.stdout else null
+}
+
+// The files with uncommitted changes, new files and the two names of a
+// renamed one included, as absolute paths, sorted.
+fun changedFiles(root: String): Result<List<String>, String> {
+    let none =
+        "`dovy test --changed` reads the uncommitted changes from Git, and $root is not in a Git repository"
+    let up = gitOut(root, ["rev-parse", "--show-cdup"]) ?? return Err(none)
+    let top = joinPath(root, up.trim())
+    let status = gitOut(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]) ?? return Err(none)
+    var out: List<String> = []
+    let entries = status.split("\u{0}")
+    var i = 0
+    while i < entries.count {
+        let entry = entries[i]
+        i += 1
+        if entry.byteCount < 4 {
+            continue
+        }
+        out.add(normalize(joinPath(top, entry.__slice(3, entry.byteCount))))
+        // A rename or a copy is followed by the name it came from.
+        let x = entry.__byte(0)
+        let y = entry.__byte(1)
+        if x == 82 or x == 67 or y == 82 or y == 67 {
+            while i < entries.count and entries[i] == "" {
+                i += 1
+            }
+            if i < entries.count {
+                out.add(normalize(joinPath(top, entries[i])))
+                i += 1
+            }
+        }
+    }
+    out.sortWith({ a: String, b: String -> compareBytes(a, b) })
+    var unique: List<String> = []
+    for p in out {
+        if unique.count == 0 or unique[unique.count - 1] != p {
+            unique.add(p)
+        }
+    }
+    return Ok(unique)
+}
+
+fun joinNames(prefix: String, rest: String): String {
+    if prefix == "" {
+        return rest
+    }
+    if rest == "" {
+        return prefix
+    }
+    return "$prefix.$rest"
+}
+
+// The packages an import of `path` in a file of `scope` may name: the
+// path or a start of it (`orders` for `orders.Order`), in the file's
+// project, by the project's own name, or in a dependency by its key.
+fun importCandidates(path: String, scope: Scope?): List<String> {
+    let segments = path.split(".")
+    var out: List<String> = []
+    var n = 1
+    while n <= segments.count {
+        let start = segments.take(n).join(".")
+        let rest = segments.take(n).drop(1).join(".")
+        if scope != null {
+            out.add(joinNames(scope.prefix, start))
+            if scope.name != "" and segments[0] == scope.name {
+                out.add(joinNames(scope.prefix, rest))
+            }
+            for d in scope.deps {
+                if d.0 == segments[0] {
+                    out.add(joinNames(d.1, rest))
+                }
+            }
+        }
+        out.add(start)
+        n += 1
+    }
+    return out
+}
+
+// Whether `path` is `dir` or under it.
+fun under(path: String, dir: String): Bool {
+    if path == dir {
+        return true
+    }
+    return path.startsWith(dir) and path.byteCount > dir.byteCount and isSep(path.__byte(dir.byteCount))
+}
+
+// What the uncommitted changes affect in `unit`, a project.
+pub fun changedTests(unit: BuildUnit): Result<Changed, String> {
+    let rootKey = absolute(unit.root)
+    let files = changedFiles(rootKey)?
+    var byPath: Map<String, Int> = [:]
+    var k = 0
+    for f in unit.files {
+        if f.path != "" {
+            byPath[absolute(f.path)] = k
+        }
+        k += 1
+    }
+    let target = joinPath(rootKey, "target")
+    var touched: Set<String> = Set()
+    var sources = 0
+    var whole: String? = null
+    for path in files {
+        let at = byPath[path]
+        if at != null {
+            touched.add(unit.files[at].package)
+            sources += 1
+        } else if under(path, rootKey) and not under(path, target) and extensionOf(path) != "md" and whole == null {
+            var shown = path.__slice(rootKey.byteCount, path.byteCount)
+            while shown != "" and isSep(shown.__byte(0)) {
+                shown = shown.__slice(1, shown.byteCount)
+            }
+            whole = shown.replace("\\", "/")
+        }
+    }
+    let all = whole
+    if all != null {
+        let c = Changed("--changed: $all changed, which may affect every test")
+        for f in unit.files {
+            c.affected.add(true)
+        }
+        return Ok(c)
+    }
+
+    // What each package imports.
+    var number: Map<String, Int> = [:]
+    for f in unit.files {
+        if number[f.package] == null {
+            number[f.package] = number.count
+        }
+    }
+    // An import: the package that imports, and the one imported.
+    var importer: List<Int> = []
+    var imported: List<Int> = []
+    var reaches: List<Bool> = []
+    var p = 0
+    while p < number.count {
+        reaches.add(false)
+        p += 1
+    }
+    k = 0
+    for f in unit.files {
+        let scope: Scope? = if k < unit.fileScope.count and unit.fileScope[k] < unit.scopes.count then unit.scopes[unit.fileScope[k]] else null
+        let from = number[f.package] ?? 0
+        for path in importedPaths(f.text) {
+            for name in importCandidates(path, scope) {
+                let to = number[name]
+                if to != null {
+                    importer.add(from)
+                    imported.add(to)
+                }
+            }
+        }
+        if touched.contains(f.package) {
+            reaches[from] = true
+        }
+        k += 1
+    }
+    // The packages that reach a changed one.
+    while true {
+        var grew = false
+        p = 0
+        while p < importer.count {
+            if not reaches[importer[p]] and reaches[imported[p]] {
+                reaches[importer[p]] = true
+                grew = true
+            }
+            p += 1
+        }
+        if not grew {
+            break
+        }
+    }
+    let note = if sources == 0 then "--changed: no uncommitted change in the files of the build" else if sources == 1 then "--changed: 1 changed file in the build" else "--changed: $sources changed files in the build"
+    let c = Changed(note)
+    for f in unit.files {
+        c.affected.add(reaches[number[f.package] ?? 0])
+    }
+    return Ok(c)
+}
