@@ -1,0 +1,622 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The commands on hashes and lists. The blocking list commands
+// (`BLPOP`...) are answered here as if they could not wait, with the
+// null array when nothing is there; the connection waits and tries again.
+
+fun hashAt(c: Cx, k: Bytes, create: Bool): Result<HashObj?, Reply> {
+    let o = c.db.get(k, c.now)
+    if o == null {
+        if not create {
+            return Ok(null)
+        }
+        let h = HashObj()
+        c.db.put(k, Obj.Hash(h), c.now)
+        return Ok(h)
+    }
+    let h = asHash(o) ?? return Err(wrongType())
+    return Ok(h)
+}
+
+fun listAt(c: Cx, k: Bytes, create: Bool): Result<ListObj?, Reply> {
+    let o = c.db.get(k, c.now)
+    if o == null {
+        if not create {
+            return Ok(null)
+        }
+        let l = ListObj()
+        c.db.put(k, Obj.Lst(l), c.now)
+        return Ok(l)
+    }
+    let l = asList(o) ?? return Err(wrongType())
+    return Ok(l)
+}
+
+// ---- Hashes ----
+
+pub fun cmdHSet(c: Cx, a: List<Bytes>, legacy: Bool): Reply {
+    if a.count % 2 != 0 {
+        return wrongArity(text(a[0]))
+    }
+    let h = match hashAt(c, a[1], true) {
+        Ok(h) -> h ?? return Reply.Integer(0)
+        Err(e) -> return e
+    }
+    var added = 0
+    var i = 2
+    while i < a.count {
+        if h.set(a[i], a[i + 1]) {
+            added += 1
+        }
+        i += 2
+    }
+    return if legacy { OK } else { Reply.Integer(added) }
+}
+
+pub fun cmdHSetNx(c: Cx, a: List<Bytes>): Reply {
+    let h = match hashAt(c, a[1], true) {
+        Ok(h) -> h ?? return Reply.Integer(0)
+        Err(e) -> return e
+    }
+    if h.contains(a[2]) {
+        return Reply.Integer(0)
+    }
+    _ = h.set(a[2], a[3])
+    return Reply.Integer(1)
+}
+
+pub fun cmdHGet(c: Cx, a: List<Bytes>): Reply = match hashAt(c, a[1], false) {
+    Ok(h) -> bulkOrNil(h?.get(a[2]))
+    Err(e) -> e
+}
+
+pub fun cmdHMGet(c: Cx, a: List<Bytes>): Reply = match hashAt(c, a[1], false) {
+    Ok(h) -> Reply.Array(a.drop(2).map { bulkOrNil(h?.get(it)) })
+    Err(e) -> e
+}
+
+pub fun cmdHGetAll(c: Cx, a: List<Bytes>): Reply = match hashAt(c, a[1], false) {
+    Ok(h) -> Reply.MapReply((h?.entries() ?? []).map { (Reply.Bulk(it.0), Reply.Bulk(it.1)) })
+    Err(e) -> e
+}
+
+pub fun cmdHDel(c: Cx, a: List<Bytes>): Reply {
+    let h = match hashAt(c, a[1], false) {
+        Ok(h) -> h ?? return Reply.Integer(0)
+        Err(e) -> return e
+    }
+    var n = 0
+    for f in a.drop(2) {
+        if h.remove(f) {
+            n += 1
+        }
+    }
+    return Reply.Integer(n)
+}
+
+pub fun cmdHExists(c: Cx, a: List<Bytes>): Reply = match hashAt(c, a[1], false) {
+    Ok(h) -> Reply.Integer(if h?.contains(a[2]) ?? false { 1 } else { 0 })
+    Err(e) -> e
+}
+
+pub fun cmdHLen(c: Cx, a: List<Bytes>): Reply = match hashAt(c, a[1], false) {
+    Ok(h) -> Reply.Integer(h?.count ?? 0)
+    Err(e) -> e
+}
+
+pub fun cmdHStrLen(c: Cx, a: List<Bytes>): Reply = match hashAt(c, a[1], false) {
+    Ok(h) -> Reply.Integer(h?.get(a[2])?.count ?? 0)
+    Err(e) -> e
+}
+
+pub fun cmdHKeys(c: Cx, a: List<Bytes>): Reply = match hashAt(c, a[1], false) {
+    Ok(h) -> bulks(h?.keys() ?? [])
+    Err(e) -> e
+}
+
+pub fun cmdHVals(c: Cx, a: List<Bytes>): Reply = match hashAt(c, a[1], false) {
+    Ok(h) -> bulks(h?.values() ?? [])
+    Err(e) -> e
+}
+
+pub fun cmdHIncrBy(c: Cx, a: List<Bytes>): Reply {
+    let by = parseInt(a[3]) ?? return notInteger()
+    let h = match hashAt(c, a[1], true) {
+        Ok(h) -> h ?? return Reply.Integer(0)
+        Err(e) -> return e
+    }
+    var n = 0
+    let old = h.get(a[2])
+    if old != null {
+        n = parseInt(old) ?? return err("hash value is not an integer")
+    }
+    let v = n.checkedAdd(by) ?? return err("increment or decrement would overflow")
+    _ = h.set(a[2], intBytes(v))
+    return Reply.Integer(v)
+}
+
+pub fun cmdHIncrByFloat(c: Cx, a: List<Bytes>): Reply {
+    let by = parseDouble(a[3]) ?? return notFloat()
+    let h = match hashAt(c, a[1], true) {
+        Ok(h) -> h ?? return Reply.Integer(0)
+        Err(e) -> return e
+    }
+    var n = 0.0
+    let old = h.get(a[2])
+    if old != null {
+        n = parseDouble(old) ?? return err("hash value is not a float")
+    }
+    let v = n + by
+    if v != v or v == 1.0 / 0.0 or v == -1.0 / 0.0 {
+        return err("increment would produce NaN or Infinity")
+    }
+    let shown = formatDouble(v).bytes()
+    _ = h.set(a[2], shown)
+    return Reply.Bulk(shown)
+}
+
+// `HRANDFIELD key [count [WITHVALUES]]`
+pub fun cmdHRandField(c: Cx, a: List<Bytes>): Reply {
+    if a.count > 4 {
+        return syntaxError()
+    }
+    var count: Int? = null
+    if a.count >= 3 {
+        count = parseInt(a[2]) ?? return notInteger()
+    }
+    let withValues = a.count == 4
+    if withValues and word(a[3]) != "WITHVALUES" {
+        return syntaxError()
+    }
+    let h = match hashAt(c, a[1], false) {
+        Ok(h) -> h
+        Err(e) -> return e
+    }
+    let n = count
+    if h == null {
+        return if n == null { Reply.Nil } else { Reply.Array([]) }
+    }
+    let all = h.entries()
+    if n == null {
+        return Reply.Bulk(all[c.db.random() % all.count].0)
+    }
+    let picked = pickRandom(c, all.count, n)
+    var out: List<Reply> = []
+    for i in picked {
+        if withValues and c.proto >= 3 {
+            out.add(Reply.Array([Reply.Bulk(all[i].0), Reply.Bulk(all[i].1)]))
+        } else {
+            out.add(Reply.Bulk(all[i].0))
+            if withValues {
+                out.add(Reply.Bulk(all[i].1))
+            }
+        }
+    }
+    return Reply.Array(out)
+}
+
+// Positions for the random commands: with a positive count, distinct
+// positions (all of them when the count is larger); with a negative
+// one, that many positions that may repeat.
+pub fun pickRandom(c: Cx, size: Int, count: Int): List<Int> {
+    var out: List<Int> = []
+    if size == 0 or count == 0 {
+        return out
+    }
+    if count < 0 {
+        for _ in 0..<(-count) {
+            out.add(c.db.random() % size)
+        }
+        return out
+    }
+    if count >= size {
+        for i in 0..<size {
+            out.add(i)
+        }
+        return out
+    }
+    // A partial Fisher-Yates shuffle.
+    var order: List<Int> = []
+    for i in 0..<size {
+        order.add(i)
+    }
+    for i in 0..<count {
+        let j = i + c.db.random() % (size - i)
+        let t = order[i]
+        order[i] = order[j]
+        order[j] = t
+        out.add(order[i])
+    }
+    return out
+}
+
+// `HSCAN`, `SSCAN` and `ZSCAN` return the whole collection at once, with
+// cursor 0: every element present for the whole scan is returned, as the
+// command promises.
+pub fun scanOptions(a: List<Bytes>, from: Int): Result<Bytes?, Reply> {
+    var pattern: Bytes? = null
+    let r = Args(a, from)
+    while r.more {
+        let opt = r.peekWord()
+        r.at += 1
+        match opt {
+            "COUNT" -> {
+                let n = r.nextInt() ?? return Err(notInteger())
+                if n < 1 {
+                    return Err(syntaxError())
+                }
+            }
+            "MATCH" -> {
+                pattern = r.next() ?? return Err(syntaxError())
+            }
+            "NOVALUES" | "NOSCORES" -> {}
+            else -> return Err(syntaxError())
+        }
+    }
+    return Ok(pattern)
+}
+
+pub fun cmdHScan(c: Cx, a: List<Bytes>): Reply {
+    _ = parseCursor(a[2]) ?? return err("invalid cursor")
+    let pattern = match scanOptions(a, 3) {
+        Ok(p) -> p
+        Err(e) -> return e
+    }
+    let noValues = a.drop(3).any { word(it) == "NOVALUES" }
+    let h = match hashAt(c, a[1], false) {
+        Ok(h) -> h
+        Err(e) -> return e
+    }
+    var out: List<Bytes> = []
+    for (f, v) in h?.entries() ?? [] {
+        let p = pattern
+        if p != null and not globMatch(p, f) {
+            continue
+        }
+        out.add(f)
+        if not noValues {
+            out.add(v)
+        }
+    }
+    return Reply.Array([bulkText("0"), bulks(out)])
+}
+
+// ---- Lists ----
+
+pub fun cmdPush(c: Cx, a: List<Bytes>, front: Bool, onlyIfExists: Bool): Reply {
+    let l = match listAt(c, a[1], not onlyIfExists) {
+        Ok(l) -> l ?? return Reply.Integer(0)
+        Err(e) -> return e
+    }
+    for v in a.drop(2) {
+        if front {
+            l.pushFront(v)
+        } else {
+            l.pushBack(v)
+        }
+    }
+    return Reply.Integer(l.count)
+}
+
+// `LPOP key [count]` and `RPOP key [count]`.
+pub fun cmdPop(c: Cx, a: List<Bytes>, front: Bool): Reply {
+    if a.count > 3 {
+        return syntaxError()
+    }
+    var count: Int? = null
+    if a.count == 3 {
+        let n = parseInt(a[2]) ?? return err("value is out of range, must be positive")
+        if n < 0 {
+            return err("value is out of range, must be positive")
+        }
+        count = n
+    }
+    let l = match listAt(c, a[1], false) {
+        Ok(l) -> l
+        Err(e) -> return e
+    }
+    let n = count
+    if l == null {
+        return if n == null { Reply.Nil } else { Reply.NilArray }
+    }
+    if n == null {
+        return bulkOrNil(if front { l.popFront() } else { l.popBack() })
+    }
+    var out: List<Bytes> = []
+    while out.count < n {
+        let v = (if front { l.popFront() } else { l.popBack() }) ?? break
+        out.add(v)
+    }
+    return bulks(out)
+}
+
+pub fun cmdLLen(c: Cx, a: List<Bytes>): Reply = match listAt(c, a[1], false) {
+    Ok(l) -> Reply.Integer(l?.count ?? 0)
+    Err(e) -> e
+}
+
+pub fun cmdLRange(c: Cx, a: List<Bytes>): Reply {
+    let start = parseInt(a[2]) ?? return notInteger()
+    let stop = parseInt(a[3]) ?? return notInteger()
+    let l = match listAt(c, a[1], false) {
+        Ok(l) -> l ?? return Reply.Array([])
+        Err(e) -> return e
+    }
+    let (s, e) = clampRange(start, stop, l.count) ?? return Reply.Array([])
+    return bulks(l.range(s, e))
+}
+
+pub fun cmdLIndex(c: Cx, a: List<Bytes>): Reply {
+    let i = parseInt(a[2]) ?? return notInteger()
+    let l = match listAt(c, a[1], false) {
+        Ok(l) -> l ?? return Reply.Nil
+        Err(e) -> return e
+    }
+    let at = if i < 0 { l.count + i } else { i }
+    if at < 0 or at >= l.count {
+        return Reply.Nil
+    }
+    return Reply.Bulk(l.at(at))
+}
+
+pub fun cmdLSet(c: Cx, a: List<Bytes>): Reply {
+    let i = parseInt(a[2]) ?? return notInteger()
+    let l = match listAt(c, a[1], false) {
+        Ok(l) -> l ?? return err("no such key")
+        Err(e) -> return e
+    }
+    let at = if i < 0 { l.count + i } else { i }
+    if at < 0 or at >= l.count {
+        return err("index out of range")
+    }
+    l.setAt(at, a[3])
+    return OK
+}
+
+pub fun cmdLInsert(c: Cx, a: List<Bytes>): Reply {
+    let place = word(a[2])
+    if place != "BEFORE" and place != "AFTER" {
+        return syntaxError()
+    }
+    let l = match listAt(c, a[1], false) {
+        Ok(l) -> l ?? return Reply.Integer(0)
+        Err(e) -> return e
+    }
+    let items = l.all()
+    var out: List<Bytes> = []
+    var found = false
+    for v in items {
+        if not found and v == a[3] {
+            found = true
+            if place == "BEFORE" {
+                out.add(a[4])
+                out.add(v)
+            } else {
+                out.add(v)
+                out.add(a[4])
+            }
+        } else {
+            out.add(v)
+        }
+    }
+    if not found {
+        return Reply.Integer(-1)
+    }
+    l.replace(out)
+    return Reply.Integer(out.count)
+}
+
+pub fun cmdLRem(c: Cx, a: List<Bytes>): Reply {
+    let count = parseInt(a[2]) ?? return notInteger()
+    let l = match listAt(c, a[1], false) {
+        Ok(l) -> l ?? return Reply.Integer(0)
+        Err(e) -> return e
+    }
+    var items = l.all()
+    let fromEnd = count < 0
+    let limit = if count < 0 { -count } else { count }
+    if fromEnd {
+        items = items.reversed()
+    }
+    var out: List<Bytes> = []
+    var removed = 0
+    for v in items {
+        if v == a[3] and (limit == 0 or removed < limit) {
+            removed += 1
+        } else {
+            out.add(v)
+        }
+    }
+    if removed > 0 {
+        l.replace(if fromEnd { out.reversed() } else { out })
+    }
+    return Reply.Integer(removed)
+}
+
+pub fun cmdLTrim(c: Cx, a: List<Bytes>): Reply {
+    let start = parseInt(a[2]) ?? return notInteger()
+    let stop = parseInt(a[3]) ?? return notInteger()
+    let l = match listAt(c, a[1], false) {
+        Ok(l) -> l ?? return OK
+        Err(e) -> return e
+    }
+    let r = clampRange(start, stop, l.count)
+    if r == null {
+        l.replace([])
+        return OK
+    }
+    let (s, e) = r
+    // Pop from both ends: O(elements removed).
+    for _ in 0..<(l.count - 1 - e) {
+        _ = l.popBack()
+    }
+    for _ in 0..<s {
+        _ = l.popFront()
+    }
+    return OK
+}
+
+// `LPOS key element [RANK rank] [COUNT n] [MAXLEN len]`
+pub fun cmdLPos(c: Cx, a: List<Bytes>): Reply {
+    var rank = 1
+    var count: Int? = null
+    var maxLen = 0
+    let r = Args(a, 3)
+    while r.more {
+        let opt = r.peekWord()
+        r.at += 1
+        match opt {
+            "RANK" -> {
+                rank = r.nextInt() ?? return notInteger()
+                if rank == 0 {
+                    return err("RANK can't be zero: use 1 to start from the first match, 2 from the second ... or use negative to start from the end of the list")
+                }
+                if rank == -9223372036854775807 - 1 {
+                    return err("value is out of range")
+                }
+            }
+            "COUNT" -> {
+                let n = r.nextInt() ?? return notInteger()
+                if n < 0 {
+                    return err("COUNT can't be negative")
+                }
+                count = n
+            }
+            "MAXLEN" -> {
+                maxLen = r.nextInt() ?? return notInteger()
+                if maxLen < 0 {
+                    return err("MAXLEN can't be negative")
+                }
+            }
+            else -> return syntaxError()
+        }
+    }
+    let l = match listAt(c, a[1], false) {
+        Ok(l) -> l
+        Err(e) -> return e
+    }
+    let want = count
+    if l == null {
+        return if want == null { Reply.Nil } else { Reply.Array([]) }
+    }
+    var found: List<Reply> = []
+    var skip = if rank > 0 { rank - 1 } else { -rank - 1 }
+    let n = l.count
+    var looked = 0
+    var i = 0
+    while i < n and (maxLen == 0 or looked < maxLen) {
+        let at = if rank > 0 { i } else { n - 1 - i }
+        looked += 1
+        if l.at(at) == a[2] {
+            if skip > 0 {
+                skip -= 1
+            } else {
+                found.add(Reply.Integer(at))
+                if want == null or (want > 0 and found.count >= want) {
+                    break
+                }
+            }
+        }
+        i += 1
+    }
+    if want == null {
+        return if found.count > 0 { found[0] } else { Reply.Nil }
+    }
+    return Reply.Array(found)
+}
+
+fun side(b: Bytes): Bool? = match word(b) {
+    "LEFT" -> true
+    "RIGHT" -> false
+    else -> null
+}
+
+// `LMOVE src dst LEFT|RIGHT LEFT|RIGHT`: the element moved, or nil.
+pub fun cmdLMove(c: Cx, src: Bytes, dst: Bytes, fromLeft: Bool, toLeft: Bool): Reply {
+    let from = match listAt(c, src, false) {
+        Ok(l) -> l ?? return Reply.Nil
+        Err(e) -> return e
+    }
+    // The destination's type is checked before anything moves.
+    let existing = c.db.peek(dst, c.now)
+    if existing != null and asList(existing) == null {
+        return wrongType()
+    }
+    let v = (if fromLeft { from.popFront() } else { from.popBack() }) ?? return Reply.Nil
+    c.db.refresh(src)
+    let to = match listAt(c, dst, true) {
+        Ok(l) -> l ?? return Reply.Nil
+        Err(e) -> return e
+    }
+    if toLeft {
+        to.pushFront(v)
+    } else {
+        to.pushBack(v)
+    }
+    return Reply.Bulk(v)
+}
+
+pub fun cmdLMoveArgs(c: Cx, a: List<Bytes>): Reply {
+    let fromLeft = side(a[3]) ?? return syntaxError()
+    let toLeft = side(a[4]) ?? return syntaxError()
+    return cmdLMove(c, a[1], a[2], fromLeft, toLeft)
+}
+
+// `BLPOP` and `BRPOP` tried once: `[key, element]` or the null array.
+pub fun cmdBPop(c: Cx, a: List<Bytes>, front: Bool): Reply {
+    for k in a.slice(1, a.count - 1) {
+        let l = match listAt(c, k, false) {
+            Ok(l) -> l ?? continue
+            Err(e) -> return e
+        }
+        let v = (if front { l.popFront() } else { l.popBack() }) ?? continue
+        return Reply.Array([Reply.Bulk(k), Reply.Bulk(v)])
+    }
+    return Reply.NilArray
+}
+
+// `LMPOP numkeys key... LEFT|RIGHT [COUNT n]`, and `BLMPOP timeout ...`
+// tried once (`at` is place numkeys is).
+pub fun cmdLMPop(c: Cx, a: List<Bytes>, at: Int): Reply {
+    let numKeys = parseInt(a[at]) ?? return err("numkeys should be greater than 0")
+    if numKeys <= 0 {
+        return err("numkeys should be greater than 0")
+    }
+    if at + 1 + numKeys >= a.count {
+        return syntaxError()
+    }
+    let keys = a.slice(at + 1, at + 1 + numKeys)
+    let front = side(a[at + 1 + numKeys]) ?? return syntaxError()
+    var count = 1
+    let r = Args(a, at + 2 + numKeys)
+    var countSeen = false
+    while r.more {
+        let opt = r.peekWord()
+        r.at += 1
+        if opt == "COUNT" and not countSeen {
+            count = r.nextInt() ?? return err("count should be greater than 0")
+            if count <= 0 {
+                return err("count should be greater than 0")
+            }
+            countSeen = true
+        } else {
+            return syntaxError()
+        }
+    }
+    for k in keys {
+        let l = match listAt(c, k, false) {
+            Ok(l) -> l ?? continue
+            Err(e) -> return e
+        }
+        var out: List<Bytes> = []
+        while out.count < count {
+            let v = (if front { l.popFront() } else { l.popBack() }) ?? break
+            out.add(v)
+        }
+        if out.count > 0 {
+            return Reply.Array([Reply.Bulk(k), bulks(out)])
+        }
+    }
+    return Reply.NilArray
+}
