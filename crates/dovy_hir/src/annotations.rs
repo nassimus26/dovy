@@ -22,7 +22,7 @@ use crate::{
 /// Built-in annotations whose meaning arrives in a later step: reported
 /// as not compiled yet rather than as unknown.
 const LATER: &[&str] =
-    &["Experimental", "When", "Convention", "PluginInterface", "Plugin", "FastMath", "MultiVersion", "Kernel"];
+    &["Experimental", "Convention", "PluginInterface", "Plugin", "FastMath", "MultiVersion", "Kernel"];
 
 /// A declaration with annotations, read once every name is known.
 pub(crate) struct Pending {
@@ -227,6 +227,8 @@ fn read_use(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, targe
             }
             return None;
         }
+        // Read before the first pass by `when::without_excluded`.
+        None if names.len() == 1 && name == "When" => return None,
         None if names.len() == 1 && LATER.contains(&name.as_str()) => {
             cx.not_yet(file, range, &format!("`@{name}`"));
             return None;

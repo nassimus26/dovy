@@ -1504,7 +1504,12 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     // `@HttpClient` and `@Repository` traits get a generated class
     // (chapters 24.5 and 24.6).
     let written: Vec<usize> = files.iter().map(|p| usize::from(p.syntax().text_range().end())).collect();
+    // What `@When` leaves out of this build (chapter 12.7).
+    let (kept, when_errors) =
+        crate::when::without_excluded(files, &crate::when::Build::current(layout.tests.is_some()));
+    let files: &[Parse] = kept.as_deref().unwrap_or(files);
     let (augmented, mut generated_errors, inherited) = crate::web::with_generated(files);
+    generated_errors.splice(0..0, when_errors);
     let files: &[Parse] = augmented.as_deref().unwrap_or(files);
     // `@Differentiable` functions get their derivatives (chapter 27.8).
     let derived = crate::diff::with_derivatives(files);

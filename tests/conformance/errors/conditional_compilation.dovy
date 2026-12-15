@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What `@When` (12.7) refuses: unknown targets and conditions, values
+// that are not plain text, and syntax errors in code it leaves out.
+
+@When(os = "linx")
+fun a() {}
+
+@When(feature = name)
+fun b() {}
+
+@When(color = "red")
+fun c() {}
+
+@When
+fun d() {}
+
+@When(os)
+fun e() {}
+
+@When(arch == "arm")
+fun f() {}
+
+@When(platform == "x")
+fun g() {}
+
+@When(os = "plan9" or os == "linux")
+fun z() {}
+
+@When(arch = "wasm32")
+fun h() {
+    let x = 
+}
+
+@When(test)
+fun i() {}
+
+fun main() {}
