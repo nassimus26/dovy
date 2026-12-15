@@ -250,6 +250,7 @@ fn linker_command(object: &Path, runtime: &Path, output: &Path, triple: &str) ->
         .arg("/DEBUG")
         .arg("/INCREMENTAL:NO")
         .arg("/OPT:REF")
+        .arg("/Brepro")
         .arg(out)
         .arg(object)
         .arg(runtime)
