@@ -126,6 +126,22 @@ fun main() {
     free.detach()
     print("let go: ${kindOf(free.wait())}")
 
+    // A group of its own: the shell and the program it started end
+    // together, so the pipe they both hold ends at once.
+    let nested = if windows { ["/d", "/c", "ping -n 30 127.0.0.1"] } else { ["-c", "sleep 30; true"] }
+    let began = __wallNanos()
+    let tree = os.start(if windows { "cmd" } else { "sh" }, nested, group = true).orFail("starts")
+    let drained = async {
+        let _ = tree.stdout.readAll()
+        "ended"
+    }
+    print("group runs: ${tree.waitFor(200ms).ok()}")
+    tree.kill().orFail("kills")
+    print("group killed: reader ${await drained}, at once: ${(__wallNanos() - began) / 1000000 < 10000}")
+    tree.close()
+    let limited = os.run(if windows { "cmd" } else { "sh" }, nested, timeout = 300ms, group = true).orFail("runs")
+    print("group deadline: ${limited.timedOut}, at once: ${(__wallNanos() - began) / 1000000 < 10000}")
+
     // What cannot start.
     print("missing: ${kindOf(os.start("dovy-no-such-program"))}")
     print("unnamed file: ${kindOf(os.start("sh", stdout = Stdio.File("")))}")

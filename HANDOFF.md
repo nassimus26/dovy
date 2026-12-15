@@ -333,10 +333,11 @@ that compares their dumps.
    own table (`child.rs`). `dovyc test` could now read the runner through
    a pipe instead of following a file (not done). Fixed with it: a
    blocking call queued behind one that waits for it never got an I/O
-   thread (fiber.rs `offload`, `IO_QUEUED`). Claimed 12-15 by the same
-   thread: ending a program together with the programs it started (a
-   process group on Unix, a job object on Windows), for `os.start` and
-   the deadline of `os.run`.
+   thread (fiber.rs `offload`, `IO_QUEUED`). `group = true` on
+   `os.start` and `os.run` ends a program with the programs it started
+   (`POSIX_SPAWN_SETPGROUP` and `kill(-pid)` on Unix, a job object made
+   on a suspended process on Windows; second request field is 1 for an
+   empty environment plus 2 for a group).
    The standard streams are files in the standard library: `fs.stdin()`,
    `fs.stdout()`, `fs.stderr()` (spec 17.10, test `run/fs_stdin.dovy`;
    `File.read` and `readBytes` now give what `readLine` read ahead first).
