@@ -1,0 +1,3 @@
+failure: division by zero
+  at risky  swap_moves.dovy:78
+  at main   swap_moves.dovy:89

@@ -7111,14 +7111,23 @@ impl<'a> BodyCk<'a> {
     }
 
     fn static_base(&mut self, base: &SyntaxNode) -> Option<AdtId> {
+        self.static_base_within(base, 0)
+    }
+
+    /// Types nested deeper than this are not looked for, so that a long
+    /// member chain `a.b.b...` is not walked again at each of its links.
+    const NESTED_TYPE_DEPTH: u32 = 16;
+
+    fn static_base_within(&mut self, base: &SyntaxNode, depth: u32) -> Option<AdtId> {
         if base.kind() == FIELD_EXPR {
             let first = base.children().next()?;
             let name_node = child(base, NAME_REF)?;
             let name = name_node.text().to_string();
             // `Outer.Inner`, a type declared inside a type (4.6).
             if matches!(first.kind(), PATH_EXPR | FIELD_EXPR)
+                && depth < Self::NESTED_TYPE_DEPTH
                 && self.package_base(&first).is_none()
-                && let Some(outer) = self.static_base(&first)
+                && let Some(outer) = self.static_base_within(&first, depth + 1)
                 && self.cx.nested.contains_key(&(outer, name.clone()))
             {
                 return self.cx.nested_path(self.file, outer, &name, name_node.text_range(), self.self_adt);

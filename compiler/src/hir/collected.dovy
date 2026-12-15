@@ -1298,6 +1298,9 @@ pub class Collected(c: Collector) {
     pub get library: Bool = c.layout.library
     // Whether the build enables the feature `name` (chapter 12.7).
     pub fun featureEnabled(name: String): Bool = c.layout.features.contains(name)
+    // The operating system and architecture the build is for.
+    pub get targetOs: String = c.layout.targetOs
+    pub get targetArch: String = c.layout.targetArch
     // What `file` embeds as `path`: `+` and its bytes in hex, `-` and why
     // it could not be read, or null when nothing read it.
     pub fun embedded(file: Int, path: String): String? = c.layout.embeds["$file\t$path"]

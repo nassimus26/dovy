@@ -241,7 +241,7 @@ internal fun cLibraries(
     deps: List<CDep>,
     how: Fetching = Fetching(),
 ): Result<CLibs, String> {
-    let libs = systemLibs(deps)?
+    let libs = systemLibs(deps, how.triple)?
     var all = true
     for d in deps {
         if d.kind != "system" {
@@ -268,14 +268,28 @@ internal fun cLibraries(
     return Ok(libs)
 }
 
-internal fun systemLibs(deps: List<CDep>): Result<CLibs, String> {
+internal fun systemLibs(deps: List<CDep>, triple: String = os.target()): Result<CLibs, String> {
     let out = CLibs()
+    // A cross build asks pkg-config about the target's libraries.
+    var env: Map<String, String?> = [:]
+    var system = false
+    for d in deps {
+        if d.kind == "system" {
+            system = true
+        }
+    }
+    if system and triple != os.target() {
+        let tc = toolchainFor(triple)?
+        for kv in tc.pkgConfigEnv() {
+            env[kv.0] = kv.1
+        }
+    }
     for d in deps {
         if d.kind != "system" {
             continue
         }
         let lib = d.lib
-        let found = pkgConfig(lib, d.version)
+        let found = pkgConfig(lib, d.version, env)
         if found.state == PKG_FOUND {
             for f in found.cflags {
                 out.cflags.add(f)
@@ -358,11 +372,11 @@ const PKG_MISSING: Int = 2
 
 value PkgConfig(state: Int, cflags: List<String>, libs: List<String>, version: String)
 
-fun pkgRun(args: List<String>): os.Output? = os.run("pkg-config", args).ok()
+fun pkgRun(args: List<String>, env: Map<String, String?>): os.Output? = os.run("pkg-config", args, env = env).ok()
 
-fun pkgConfig(lib: String, version: String?): PkgConfig {
+fun pkgConfig(lib: String, version: String?, env: Map<String, String?>): PkgConfig {
     let missing = PkgConfig(PKG_MISSING, [], [], "")
-    let exists = pkgRun(["--exists", lib]) ?? return missing
+    let exists = pkgRun(["--exists", lib], env) ?? return missing
     if not exists.success {
         return missing
     }
@@ -378,18 +392,18 @@ fun pkgConfig(lib: String, version: String?): PkgConfig {
             flag = "--exact-version"
             v = req.__slice(1, req.byteCount)
         }
-        let ran = pkgRun(["$flag=${v.trim()}", lib])
+        let ran = pkgRun(["$flag=${v.trim()}", lib], env)
         let ok = ran != null and ran.success
         if not ok {
-            let mv = pkgRun(["--modversion", lib])
+            let mv = pkgRun(["--modversion", lib], env)
             return PkgConfig(PKG_OLD, [], [], if mv != null then mv.stdout.trim() else "")
         }
     }
-    return PkgConfig(PKG_FOUND, pkgWords("--cflags", lib), pkgWords("--libs", lib), "")
+    return PkgConfig(PKG_FOUND, pkgWords("--cflags", lib, env), pkgWords("--libs", lib, env), "")
 }
 
-fun pkgWords(flag: String, lib: String): List<String> {
-    let o = pkgRun([flag, lib]) ?? return []
+fun pkgWords(flag: String, lib: String, env: Map<String, String?>): List<String> {
+    let o = pkgRun([flag, lib], env) ?? return []
     return spaceWords(o.stdout)
 }
 

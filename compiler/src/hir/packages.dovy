@@ -46,6 +46,10 @@ pub value ProjectScope(
     depPrefixes: List<String>,
 )
 
+// The system and processor this compiler was built for.
+const HOST_OS: String = Target.os()
+const HOST_ARCH: String = Target.arch()
+
 // Where each file of a check belongs: its package and its project. Empty
 // lists put every file in the root package of one project.
 pub class Layout {
@@ -67,6 +71,10 @@ pub class Layout {
     // The features the build enables (chapter 12.7), which compile-time
     // code reads with `Feature.enabled(name)`.
     pub var features: List<String> = []
+    // What the build is for (chapter 13.4): `Target.os()` and
+    // `Target.arch()`, this machine's unless `--target` names another.
+    pub var targetOs: String = HOST_OS
+    pub var targetArch: String = HOST_ARCH
     // What each file's `embed("path")` and `embedBytes("path")` read
     // (chapter 13.4), by `file<TAB>path`: `+` and the bytes in hex, or
     // `-` and why the file could not be read.
