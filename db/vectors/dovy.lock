@@ -2,7 +2,11 @@
 
 [[package]]
 name     = "dovydb"
-source   = "path+/Users/mk/StudioProjects/dovy/.claude/worktrees/agent-a987a3c3216c97ce1/db/vectors/../core"
+source   = "path+../core"
+
+[[package]]
+name     = "dovydb"
+source   = "path+/Users/mk/StudioProjects/dovy/.claude/worktrees/agent-a285543f401d0c243/db/vectors/../core"
 
 [[package]]
 name     = "dovydb"
