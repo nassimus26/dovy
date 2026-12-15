@@ -26,16 +26,44 @@ use crate::sys;
 /// The operation, as the package numbers it.
 pub const RUN: i64 = 28;
 
+/// `os.start`: the same request with no deadline, the streams field
+/// `100 + in + 4 * out + 16 * err` (0 a pipe, 1 this process's own, 2 a
+/// file, 3 nothing) and the three files' paths at the end. The program
+/// keeps running: the answer is `ID PID IN OUT ERR`, the id naming it in
+/// the operations below and each of the last three 1 when that stream is
+/// a pipe.
+pub const START: i64 = 34;
+/// `a` is `ID WHICH`, `b` the most to read: what has arrived on the
+/// program's standard output (1) or error (2), nothing at its end. Text,
+/// made valid UTF-8 and never cut inside a character, unless binary.
+pub const CHILD_READ: i64 = 35;
+/// `a` is `ID`: all of `b` written to the program's standard input.
+pub const CHILD_WRITE: i64 = 36;
+/// `a` is `ID WHICH`: this side's end of the pipe closed. With 3 the
+/// program is given up instead, its pipes closed and its id free: it is
+/// killed if it still runs, or with 4 left to run on.
+pub const CHILD_CLOSE: i64 = 37;
+/// `a` is `ID`, `b` a number of milliseconds or -1: the exit status once
+/// the program has ended (minus the signal that ended it), nothing when
+/// the time passes first.
+pub const CHILD_WAIT: i64 = 38;
+/// `a` is `ID`, `b` a signal's number, 0 to kill.
+pub const CHILD_SIGNAL: i64 = 39;
+
 /// Whether `op` is this module's.
 pub fn owns(op: i64) -> bool {
-    op == RUN
+    op == RUN || (START..=CHILD_SIGNAL).contains(&op)
 }
 
 /// The kinds of `IoErrorKind` in the package, counted from 1.
 const NOT_FOUND: i64 = 1;
 const PERMISSION_DENIED: i64 = 2;
 const INVALID_DATA: i64 = 7;
+#[cfg(windows)]
+const UNSUPPORTED: i64 = 8;
 const OTHER: i64 = 9;
+const CLOSED: i64 = 10;
+const BROKEN_PIPE: i64 = 13;
 
 /// How long the output of a program killed at its deadline is still read,
 /// in case a program it started keeps the pipes open.
@@ -45,6 +73,8 @@ const GRACE_NS: u64 = 2_000_000_000;
 struct Request<'a> {
     deadline_ms: i64,
     clear_env: bool,
+    /// Where the program's standard input comes from.
+    input: To<'a>,
     /// Where the program's standard output and error go.
     out: To<'a>,
     err: To<'a>,
@@ -54,13 +84,15 @@ struct Request<'a> {
     env: List<'a>,
 }
 
-/// Where one of the program's output streams goes: collected through a
-/// pipe, this process's own stream, or a file made or emptied for it.
+/// What one of the program's three streams is: a pipe to this process
+/// (which `os.run` feeds or collects), this process's own stream, a file
+/// (read as the input, made or emptied as an output), or nothing.
 #[derive(Clone, Copy, PartialEq)]
 enum To<'a> {
     Collect,
     Inherit,
     File(&'a [u8]),
+    Null,
 }
 
 /// A counted list of fields, read again each time it is walked.
@@ -150,6 +182,7 @@ fn parse(bytes: &[u8]) -> Option<Request<'_>> {
     let program = f.next()?;
     let args = f.list()?;
     let env = f.list()?;
+    let mut input = To::Collect;
     let (mut out, mut err) = match streams {
         0 => (To::Collect, To::Collect),
         1 => (To::Inherit, To::Inherit),
@@ -157,9 +190,25 @@ fn parse(bytes: &[u8]) -> Option<Request<'_>> {
             let mode = |m: i64| if m == 0 { To::Collect } else { To::Inherit };
             (mode((streams - 10) % 3), mode((streams - 10) / 3))
         }
+        100..=163 => {
+            // `os.start`: each stream by itself, the three paths last.
+            let paths = [f.next()?, f.next()?, f.next()?];
+            let mut modes = [To::Collect; 3];
+            for (k, m) in modes.iter_mut().enumerate() {
+                *m = match ((streams - 100) >> (2 * k)) & 3 {
+                    0 => To::Collect,
+                    1 => To::Inherit,
+                    2 if !paths[k].is_empty() && !paths[k].contains(&0) => To::File(paths[k]),
+                    2 => return None,
+                    _ => To::Null,
+                };
+            }
+            input = modes[0];
+            (modes[1], modes[2])
+        }
         _ => return None,
     };
-    if streams >= 10 {
+    if (10..100).contains(&streams) {
         let (o, e) = (f.next()?, f.next()?);
         if (streams - 10) % 3 == 2 {
             out = To::File(o);
@@ -171,7 +220,7 @@ fn parse(bytes: &[u8]) -> Option<Request<'_>> {
             return None;
         }
     }
-    let r = Request { deadline_ms, clear_env, out, err, dir, program, args, env };
+    let r = Request { deadline_ms, clear_env, input, out, err, dir, program, args, env };
     let names_ok = env.iter().all(|e| !name_of(e).is_empty() && !e.contains(&0));
     (f.at == bytes.len() && !program.is_empty() && names_ok).then_some(r)
 }
@@ -249,17 +298,458 @@ fn finish(job: &mut Job, status: i64, timed_out: bool, out: &Buf, err: &Buf) {
 
 /// Run the request in `job`.
 pub fn run(job: &mut Job) {
-    // SAFETY: `a` is NUL-terminated and stays alive for the job.
-    let a = unsafe { core::slice::from_raw_parts(job.a, strlen(job.a)) };
-    // SAFETY: `b` holds `b_len` bytes.
-    let input = unsafe { core::slice::from_raw_parts(job.b, job.b_len) };
-    let Some(request) = parse(a) else {
-        job.status = INVALID_DATA * 10000;
-        return;
-    };
-    imp::run(job, &request, input);
+    match job.op {
+        RUN | START => {
+            // SAFETY: `a` is NUL-terminated and stays alive for the job.
+            let a = unsafe { core::slice::from_raw_parts(job.a, strlen(job.a)) };
+            // SAFETY: `b` holds `b_len` bytes.
+            let input = unsafe { core::slice::from_raw_parts(job.b, job.b_len) };
+            let Some(request) = parse(a) else {
+                job.status = INVALID_DATA * 10000;
+                return;
+            };
+            if job.op == RUN {
+                imp::run(job, &request, input);
+            } else {
+                children::start(job, &request);
+            }
+        }
+        CHILD_READ => children::read(job),
+        CHILD_WRITE => children::write(job),
+        CHILD_CLOSE => children::close(job),
+        CHILD_WAIT => children::wait(job),
+        _ => children::signal(job),
+    }
 }
 
+/// The programs `os.start` started and has not given up: the package
+/// holds only an id, so a handle that is closed, or one of a program that
+/// was given up, names nothing and never another program's process or
+/// descriptor. Fibers on several threads use one program at once (one
+/// reads its output while another waits for it, a third kills it), so
+/// every operation looks the program up under a lock, counts itself in,
+/// and works on the pipe or the process outside the lock.
+mod children {
+    use super::*;
+    use core::sync::atomic::{AtomicBool, Ordering};
+
+    struct Child {
+        live: bool,
+        /// Counts the programs this slot has held: part of the id.
+        generation: u32,
+        /// The process: its id on Unix, its handle on Windows.
+        process: isize,
+        /// Its exit status, once it has ended and was waited for.
+        status: Option<i64>,
+        /// This side's ends of the pipes of the three streams, -1 for
+        /// none.
+        ends: [isize; 3],
+        /// The reads or writes under way on each end, and whether it is to
+        /// be closed when they are done.
+        busy: [u32; 3],
+        closing: [bool; 3],
+        /// The operations under way on the program.
+        users: u32,
+        /// A thread is in the system's wait for the process.
+        waiting: bool,
+        /// Given up: the slot is free once no operation uses it.
+        released: bool,
+    }
+
+    static LOCKED: AtomicBool = AtomicBool::new(false);
+    static mut CHILDREN: *mut Child = core::ptr::null_mut();
+    static mut CAPACITY: usize = 0;
+
+    /// The lock on the table, held for a few instructions or a system call
+    /// that does not wait.
+    struct Table;
+
+    impl Table {
+        fn take() -> Table {
+            while LOCKED.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+                sys::yield_thread();
+            }
+            Table
+        }
+
+        /// The slot at `index`, which this thread has counted itself into
+        /// or found under this lock.
+        fn slot(&mut self, index: usize) -> &mut Child {
+            // SAFETY: `index` is below the capacity, and the table is
+            // read and written only under the lock.
+            unsafe { &mut *CHILDREN.add(index) }
+        }
+
+        /// The program `id` names, unless it was given up.
+        fn find(&mut self, id: i64) -> Option<(usize, &mut Child)> {
+            let index = (id & 0xffff) as usize;
+            // SAFETY: read under the lock.
+            if id <= 0 || index >= unsafe { CAPACITY } {
+                return None;
+            }
+            let c = self.slot(index);
+            (c.live && !c.released && i64::from(c.generation) == id >> 16).then_some((index, c))
+        }
+
+        /// A free slot, the table grown when it has none.
+        fn free_slot(&mut self) -> Option<usize> {
+            // SAFETY: the table is read and replaced under the lock.
+            unsafe {
+                for i in 0..CAPACITY {
+                    if !(*CHILDREN.add(i)).live {
+                        return Some(i);
+                    }
+                }
+                if CAPACITY >= 1 << 16 {
+                    return None;
+                }
+                let grown = (CAPACITY * 2).max(16);
+                let size = grown * core::mem::size_of::<Child>();
+                let p = if CHILDREN.is_null() { sys::alloc(size) } else { sys::realloc(CHILDREN.cast(), size) };
+                let p = p.cast::<Child>();
+                for i in CAPACITY..grown {
+                    p.add(i).write(Child {
+                        live: false,
+                        generation: 0,
+                        process: 0,
+                        status: None,
+                        ends: [-1; 3],
+                        busy: [0; 3],
+                        closing: [false; 3],
+                        users: 0,
+                        waiting: false,
+                        released: false,
+                    });
+                }
+                CHILDREN = p;
+                let first = CAPACITY;
+                CAPACITY = grown;
+                Some(first)
+            }
+        }
+
+        /// One operation less on the program at `index`: an end that was
+        /// to be closed is, and a program given up frees its slot.
+        fn done(&mut self, index: usize, end: Option<usize>) {
+            let c = self.slot(index);
+            if let Some(k) = end {
+                c.busy[k] -= 1;
+                if c.busy[k] == 0 && c.closing[k] {
+                    imp::close_end(c.ends[k]);
+                    c.ends[k] = -1;
+                    c.closing[k] = false;
+                }
+            }
+            c.users -= 1;
+            if c.released && c.users == 0 {
+                for k in 0..3 {
+                    if c.ends[k] >= 0 {
+                        imp::close_end(c.ends[k]);
+                        c.ends[k] = -1;
+                    }
+                }
+                imp::forget(c.process, c.status.is_some());
+                c.live = false;
+            }
+        }
+    }
+
+    impl Drop for Table {
+        fn drop(&mut self) {
+            LOCKED.store(false, Ordering::Release);
+        }
+    }
+
+    /// The numbers of a text, separated by spaces: `count` of them.
+    fn numbers<const N: usize>(p: *const u8, len: usize) -> Option<[i64; N]> {
+        // SAFETY: the job's text holds `len` bytes.
+        let text = unsafe { core::slice::from_raw_parts(p, len) };
+        let mut out = [0i64; N];
+        let mut parts = text.split(|b| *b == b' ');
+        for slot in &mut out {
+            let part = parts.next()?;
+            let (negative, digits) = match part.split_first() {
+                Some((b'-', rest)) => (true, rest),
+                _ => (false, part),
+            };
+            if digits.is_empty() || digits.len() > 18 || !digits.iter().all(u8::is_ascii_digit) {
+                return None;
+            }
+            let v = digits.iter().fold(0i64, |v, d| v * 10 + i64::from(d - b'0'));
+            *slot = if negative { -v } else { v };
+        }
+        parts.next().is_none().then_some(out)
+    }
+
+    fn a_numbers<const N: usize>(job: &Job) -> Option<[i64; N]> {
+        numbers(job.a, strlen(job.a))
+    }
+
+    pub fn start(job: &mut Job, request: &Request<'_>) {
+        imp::reap_orphans();
+        let Some((process, pid, ends)) = imp::start(job, request) else { return };
+        let mut table = Table::take();
+        let Some(index) = table.free_slot() else {
+            drop(table);
+            for e in ends {
+                if e >= 0 {
+                    imp::close_end(e);
+                }
+            }
+            imp::forget(process, false);
+            job.status = OTHER * 10000;
+            return;
+        };
+        let c = table.slot(index);
+        c.generation = if c.generation >= 0x7fff_ffff { 1 } else { c.generation + 1 };
+        c.live = true;
+        c.process = process;
+        c.status = None;
+        c.ends = ends;
+        c.busy = [0; 3];
+        c.closing = [false; 3];
+        c.users = 0;
+        c.waiting = false;
+        c.released = false;
+        let id = i64::from(c.generation) << 16 | index as i64;
+        drop(table);
+        job.push_int(id);
+        job.push(b" ");
+        job.push_int(pid);
+        for e in ends {
+            job.push(if e >= 0 { b" 1" } else { b" 0" });
+        }
+    }
+
+    /// The end `which` of the program in `a`, counted as in use.
+    fn enter(job: &mut Job, id: i64, which: usize) -> Option<(usize, isize)> {
+        let mut table = Table::take();
+        let found = table.find(id).and_then(|(index, c)| {
+            (c.ends[which] >= 0 && !c.closing[which]).then(|| {
+                c.busy[which] += 1;
+                c.users += 1;
+                (index, c.ends[which])
+            })
+        });
+        if found.is_none() {
+            job.status = CLOSED * 10000;
+        }
+        found
+    }
+
+    pub fn read(job: &mut Job) {
+        let Some([id, which]) = a_numbers::<2>(job) else {
+            job.status = INVALID_DATA * 10000;
+            return;
+        };
+        let max = numbers::<1>(job.b, job.b_len).map_or(0, |[m]| m);
+        if !(1..=2).contains(&which) || max <= 0 {
+            job.status = INVALID_DATA * 10000;
+            return;
+        }
+        let Some((index, end)) = enter(job, id, which as usize) else { return };
+        let mut buf = [0u8; 64 * 1024];
+        let want = (max as usize).min(buf.len() - 3);
+        let mut got = 0;
+        match imp::read_end(end, &mut buf[..want]) {
+            Ok(n) => got = n,
+            Err(status) => job.status = status,
+        }
+        if !job.binary && got > 0 {
+            // A character cut at the end is read to its end.
+            loop {
+                let more = cut_tail(&buf[..got]);
+                if more == 0 {
+                    break;
+                }
+                match imp::read_end(end, &mut buf[got..got + more]) {
+                    Ok(n) if n > 0 => got += n,
+                    _ => break,
+                }
+            }
+        }
+        Table::take().done(index, Some(which as usize));
+        if job.binary {
+            job.push(&buf[..got]);
+        } else {
+            push_lossy(job, &buf[..got]);
+        }
+    }
+
+    /// The bytes still missing from the UTF-8 sequence `bytes` ends in.
+    fn cut_tail(bytes: &[u8]) -> usize {
+        for back in 1..=bytes.len().min(3) {
+            let b = bytes[bytes.len() - back];
+            if b & 0xc0 == 0x80 {
+                continue;
+            }
+            let length = match b {
+                0xc2..=0xdf => 2,
+                0xe0..=0xef => 3,
+                0xf0..=0xf4 => 4,
+                _ => 1,
+            };
+            return length.max(back) - back;
+        }
+        0
+    }
+
+    pub fn write(job: &mut Job) {
+        let Some([id]) = a_numbers::<1>(job) else {
+            job.status = INVALID_DATA * 10000;
+            return;
+        };
+        let Some((index, end)) = enter(job, id, 0) else { return };
+        // SAFETY: `b` holds `b_len` bytes.
+        let bytes = unsafe { core::slice::from_raw_parts(job.b, job.b_len) };
+        if let Err(status) = imp::write_end(end, bytes) {
+            job.status = status;
+        }
+        Table::take().done(index, Some(0));
+    }
+
+    pub fn close(job: &mut Job) {
+        let Some([id, which]) = a_numbers::<2>(job) else {
+            job.status = INVALID_DATA * 10000;
+            return;
+        };
+        if !(0..=4).contains(&which) {
+            job.status = INVALID_DATA * 10000;
+            return;
+        }
+        if which > 2 {
+            release(id, which == 4);
+            return;
+        }
+        let k = which as usize;
+        let mut table = Table::take();
+        // Closing twice, or after the program was given up, is no error.
+        if let Some((_, c)) = table.find(id)
+            && c.ends[k] >= 0
+        {
+            if c.busy[k] > 0 {
+                c.closing[k] = true;
+            } else {
+                imp::close_end(c.ends[k]);
+                c.ends[k] = -1;
+            }
+        }
+    }
+
+    /// The exit status of the program at `index`, waited for until
+    /// `deadline`; the caller has counted itself in.
+    fn wait_for(index: usize, deadline: Option<u64>) -> Option<i64> {
+        let mut pause = 200_000u64;
+        loop {
+            let mut table = Table::take();
+            let c = table.slot(index);
+            if c.status.is_some() {
+                return c.status;
+            }
+            let process = c.process;
+            if !c.waiting {
+                if let Some(status) = imp::exited(process) {
+                    c.status = Some(status);
+                    return c.status;
+                }
+                if deadline.is_none() && imp::WAITS {
+                    // The system's own wait, which returns the instant
+                    // the program ends; the others look at `status`.
+                    c.waiting = true;
+                    drop(table);
+                    let status = imp::wait(process);
+                    let mut table = Table::take();
+                    let c = table.slot(index);
+                    c.waiting = false;
+                    c.status = Some(status);
+                    return c.status;
+                }
+            }
+            drop(table);
+            let now = sys::now();
+            if deadline.is_some_and(|d| now >= d) {
+                return None;
+            }
+            let left = deadline.map_or(u64::MAX, |d| d - now);
+            imp::pause(process, pause.min(left));
+            pause = (pause * 2).min(imp::LONGEST_PAUSE);
+        }
+    }
+
+    pub fn wait(job: &mut Job) {
+        let (Some([id]), Some([ms])) = (a_numbers::<1>(job), numbers::<1>(job.b, job.b_len)) else {
+            job.status = INVALID_DATA * 10000;
+            return;
+        };
+        let mut table = Table::take();
+        let Some((index, c)) = table.find(id) else {
+            job.status = CLOSED * 10000;
+            return;
+        };
+        c.users += 1;
+        drop(table);
+        let deadline = (ms >= 0).then(|| sys::now() + (ms as u64).saturating_mul(1_000_000));
+        let status = wait_for(index, deadline);
+        Table::take().done(index, None);
+        if let Some(status) = status {
+            if status < 0 {
+                job.push(b"-");
+            }
+            job.push_int(status.abs());
+        }
+    }
+
+    pub fn signal(job: &mut Job) {
+        let (Some([id]), Some([number])) = (a_numbers::<1>(job), numbers::<1>(job.b, job.b_len)) else {
+            job.status = INVALID_DATA * 10000;
+            return;
+        };
+        let mut table = Table::take();
+        let Some((_, c)) = table.find(id) else {
+            job.status = CLOSED * 10000;
+            return;
+        };
+        // A program that has ended and was waited for has no process any
+        // more: its number may be another program's by now.
+        if c.status.is_none()
+            && let Err(status) = imp::signal(c.process, number)
+        {
+            job.status = status;
+        }
+    }
+
+    /// Give the program up, killed unless `detach`.
+    fn release(id: i64, detach: bool) {
+        let mut table = Table::take();
+        // Given up twice is no error.
+        let Some((index, c)) = table.find(id) else { return };
+        c.released = true;
+        c.users += 1;
+        for k in 0..3 {
+            if c.ends[k] >= 0 {
+                if c.busy[k] > 0 {
+                    c.closing[k] = true;
+                } else {
+                    imp::close_end(c.ends[k]);
+                    c.ends[k] = -1;
+                }
+            }
+        }
+        let kill = !detach && c.status.is_none();
+        if kill {
+            let _ = imp::signal(c.process, 0);
+        }
+        drop(table);
+        if kill {
+            // Killed: it ends at once, and is not left as a dead process
+            // the system keeps for its parent.
+            wait_for(index, None);
+        }
+        Table::take().done(index, None);
+    }
+}
+
+/// The length of the NUL-terminated text at `p`.
 fn strlen(p: *const u8) -> usize {
     let mut n = 0;
     // SAFETY: `p` is NUL-terminated.
@@ -320,6 +810,7 @@ mod imp {
         fn poll(fds: *mut PollFd, n: u64, timeout: c_int) -> c_int;
         fn kill(pid: c_int, sig: c_int) -> c_int;
         fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
+        fn nanosleep(request: *const [i64; 2], left: *mut [i64; 2]) -> c_int;
         fn posix_spawnp(
             pid: *mut c_int,
             file: *const c_char,
@@ -375,6 +866,8 @@ mod imp {
         pub const CREATE: i32 = 1 | 0x200 | 0x400 | 0x100000;
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         pub const CREATE: i32 = 1 | 0x200 | 0x400 | 0x1000000;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        pub const O_CLOEXEC: i32 = 0x1000000;
         pub const EAGAIN: i32 = 35;
         pub const SIG_BLOCK: i32 = 1;
         // POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK, and on Apple
@@ -394,6 +887,10 @@ mod imp {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     const F_SETNOSIGPIPE: c_int = 73;
     const EINTR: i32 = 4;
+    const ESRCH: i32 = 3;
+    const EPIPE: i32 = 32;
+    const O_RDWR: c_int = 2;
+    const WNOHANG: c_int = 1;
     const SIGKILL: c_int = 9;
     const SIGPIPE: c_int = 13;
     const POLLIN: c_short = 1;
@@ -513,7 +1010,12 @@ mod imp {
         }
     }
 
-    pub fn run(job: &mut Job, request: &Request<'_>, input: &[u8]) {
+    /// `f` called with the program, its arguments and environment and
+    /// its directory as C wants them, which are freed after it.
+    fn prepared<R>(
+        request: &Request<'_>,
+        f: impl FnOnce(*mut u8, *mut *const c_char, *mut *const c_char, Option<*mut u8>) -> R,
+    ) -> R {
         // The arguments, the program's name first.
         let size = core::mem::size_of::<*const c_char>();
         let argv = sys::alloc((request.args.count + 2) * size).cast::<*const c_char>();
@@ -528,7 +1030,7 @@ mod imp {
         }
         let (envp, kept, n_env) = child_env(request);
         let dir = (!request.dir.is_empty()).then(|| c_string(request.dir));
-        spawn_and_wait(job, request, input, program, argv, envp, dir);
+        let result = f(program, argv, envp, dir);
         // SAFETY: all from `sys::alloc`, no longer used.
         unsafe {
             for i in 0..=request.args.count {
@@ -543,20 +1045,16 @@ mod imp {
                 sys::dealloc(d);
             }
         }
+        result
     }
 
-    fn spawn_and_wait(
-        job: &mut Job,
-        request: &Request<'_>,
-        input: &[u8],
-        program: *mut u8,
-        argv: *mut *const c_char,
-        envp: *mut *const c_char,
-        dir: Option<*mut u8>,
-    ) {
-        // A write to a pipe whose reader is gone gives EPIPE on this thread
-        // instead of ending the process; the child starts with no signal
-        // blocked (`SETSIGMASK`) and SIGPIPE at its default.
+    pub fn run(job: &mut Job, request: &Request<'_>, input: &[u8]) {
+        prepared(request, |program, argv, envp, dir| spawn_and_wait(job, request, input, program, argv, envp, dir));
+    }
+
+    /// A write to a pipe whose reader is gone gives EPIPE on this thread
+    /// instead of ending the process. The set holds SIGPIPE alone.
+    fn block_sigpipe() -> [u64; 16] {
         let mut set = [0u64; 16];
         // SAFETY: `set` is larger than any system's `sigset_t`.
         unsafe {
@@ -564,33 +1062,56 @@ mod imp {
             sigaddset(set.as_mut_ptr().cast(), SIGPIPE);
             pthread_sigmask(c::SIG_BLOCK, set.as_ptr().cast(), core::ptr::null_mut());
         }
-        let (Some(i), Some(o)) = (pipe_pair(), pipe_pair()) else {
-            job.status = failed(errno());
-            return;
-        };
-        let Some(e) = pipe_pair() else {
-            let err = errno();
-            close_all(&[i[0], i[1], o[0], o[1]]);
-            job.status = failed(err);
-            return;
-        };
-        // A stream that goes to a file: the file, made or emptied.
-        let mut files = [-1 as c_int; 2];
-        for (k, to) in [request.out, request.err].into_iter().enumerate() {
-            let To::File(path) = to else { continue };
-            let name = c_string(path);
-            // SAFETY: `name` is NUL-terminated.
-            let fd = unsafe { open(name.cast(), c::CREATE, 0o666 as c_int) };
-            let err = errno();
-            // SAFETY: from `c_string`.
-            unsafe { sys::dealloc(name) };
-            if fd < 0 {
-                close_all(&[i[0], i[1], o[0], o[1], e[0], e[1]]);
-                close_all(&files);
-                job.status = failed(err);
-                return;
+        set
+    }
+
+    /// Start the program with its three streams as the request says: its
+    /// process, and this side's end of each stream that is a pipe (-1 for
+    /// the others). The error is the job's status.
+    fn spawn(
+        request: &Request<'_>,
+        program: *mut u8,
+        argv: *mut *const c_char,
+        envp: *mut *const c_char,
+        dir: Option<*mut u8>,
+    ) -> Result<(c_int, [c_int; 3]), i64> {
+        // The child starts with no signal blocked (`SETSIGMASK`) and
+        // SIGPIPE at its default.
+        let set = block_sigpipe();
+        let mut theirs = [-1 as c_int; 3];
+        let mut ours = [-1 as c_int; 3];
+        for (k, to) in [request.input, request.out, request.err].into_iter().enumerate() {
+            let opened = |path: &[u8], flags: c_int| {
+                let name = c_string(path);
+                // SAFETY: `name` is NUL-terminated.
+                let fd = unsafe { open(name.cast(), flags, 0o666 as c_int) };
+                let err = errno();
+                // SAFETY: from `c_string`.
+                unsafe { sys::dealloc(name) };
+                if fd < 0 { Err(err) } else { Ok(fd) }
+            };
+            let made = match to {
+                To::Inherit => continue,
+                To::Collect => match pipe_pair() {
+                    Some(p) => {
+                        // The program reads its input and writes the others.
+                        ours[k] = if k == 0 { p[1] } else { p[0] };
+                        Ok(if k == 0 { p[0] } else { p[1] })
+                    }
+                    None => Err(errno()),
+                },
+                // A file: read as the input, made or emptied as an output.
+                To::File(path) => opened(path, if k == 0 { c::O_CLOEXEC } else { c::CREATE }),
+                To::Null => opened(b"/dev/null", O_RDWR | c::O_CLOEXEC),
+            };
+            match made {
+                Ok(fd) => theirs[k] = fd,
+                Err(err) => {
+                    close_all(&theirs);
+                    close_all(&ours);
+                    return Err(failed(err));
+                }
             }
-            files[k] = fd;
         }
         let mut actions = [0u64; 32];
         let mut attr = [0u64; 64];
@@ -600,22 +1121,14 @@ mod imp {
         // strings are NUL-terminated and the arrays null-terminated.
         let spawned = unsafe {
             posix_spawn_file_actions_init(actions.as_mut_ptr().cast());
-            posix_spawn_file_actions_adddup2(actions.as_mut_ptr().cast(), i[0], 0);
-            for (k, (to, pipe)) in [(request.out, o[1]), (request.err, e[1])].into_iter().enumerate() {
-                let fd = k as c_int + 1;
-                match to {
-                    To::Collect => {
-                        posix_spawn_file_actions_adddup2(actions.as_mut_ptr().cast(), pipe, fd);
-                    }
-                    To::File(_) => {
-                        posix_spawn_file_actions_adddup2(actions.as_mut_ptr().cast(), files[k], fd);
-                    }
-                    To::Inherit => {
-                        // Apple systems close what is not named
-                        // (`POSIX_SPAWN_CLOEXEC_DEFAULT`).
-                        #[cfg(any(target_os = "macos", target_os = "ios"))]
-                        posix_spawn_file_actions_addinherit_np(actions.as_mut_ptr().cast(), fd);
-                    }
+            for (k, fd) in theirs.into_iter().enumerate() {
+                if fd >= 0 {
+                    posix_spawn_file_actions_adddup2(actions.as_mut_ptr().cast(), fd, k as c_int);
+                } else {
+                    // Apple systems close what is not named
+                    // (`POSIX_SPAWN_CLOEXEC_DEFAULT`).
+                    #[cfg(any(target_os = "macos", target_os = "ios"))]
+                    posix_spawn_file_actions_addinherit_np(actions.as_mut_ptr().cast(), k as c_int);
                 }
             }
             if let Some(d) = dir {
@@ -631,36 +1144,43 @@ mod imp {
             posix_spawnattr_destroy(attr.as_mut_ptr().cast());
             r
         };
-        close_all(&[i[0], o[1], e[1]]);
-        close_all(&files);
+        close_all(&theirs);
         if spawned != 0 {
-            close_all(&[i[1], o[0], e[0]]);
-            job.status = failed(spawned);
-            return;
-        }
-        let (mut stdin, mut stdout, mut stderr) = (i[1], o[0], e[0]);
-        // Only a collected stream is read.
-        if request.out != To::Collect {
-            close_all(&[stdout]);
-            stdout = -1;
-        }
-        if request.err != To::Collect {
-            close_all(&[stderr]);
-            stderr = -1;
-        }
-        for fd in [stdin, stdout, stderr] {
-            if fd >= 0 {
-                nonblocking(fd);
-            }
+            close_all(&ours);
+            return Err(failed(spawned));
         }
         // Apple systems send the SIGPIPE of a write to a pipe whose reader
         // is gone to the whole process, where a thread that has it unblocked
         // takes it and the program ends: the pipe itself is told to give
         // EPIPE alone. A child that stops reading its input is no failure.
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        if stdin >= 0 {
-            // SAFETY: `stdin` is our open descriptor.
-            unsafe { fcntl(stdin, F_SETNOSIGPIPE, 1 as c_int) };
+        if ours[0] >= 0 {
+            // SAFETY: our open descriptor.
+            unsafe { fcntl(ours[0], F_SETNOSIGPIPE, 1 as c_int) };
+        }
+        Ok((pid, ours))
+    }
+
+    fn spawn_and_wait(
+        job: &mut Job,
+        request: &Request<'_>,
+        input: &[u8],
+        program: *mut u8,
+        argv: *mut *const c_char,
+        envp: *mut *const c_char,
+        dir: Option<*mut u8>,
+    ) {
+        let (pid, [mut stdin, mut stdout, mut stderr]) = match spawn(request, program, argv, envp, dir) {
+            Ok(started) => started,
+            Err(status) => {
+                job.status = status;
+                return;
+            }
+        };
+        for fd in [stdin, stdout, stderr] {
+            if fd >= 0 {
+                nonblocking(fd);
+            }
         }
         if input.is_empty() {
             close_all(&[stdin]);
@@ -738,6 +1258,144 @@ mod imp {
         }
         let code = if status & 0x7f == 0 { i64::from((status >> 8) & 0xff) } else { -i64::from(status & 0x7f) };
         finish(job, code, timed_out, &out, &err);
+    }
+
+    /// Whether `wait` exists: the system's own wait for one process.
+    pub const WAITS: bool = true;
+    /// The longest sleep between two looks at a process that is waited
+    /// for with a deadline, in nanoseconds.
+    pub const LONGEST_PAUSE: u64 = 5_000_000;
+
+    /// `os.start`: the process, its number, and this side's pipe ends.
+    pub fn start(job: &mut Job, request: &Request<'_>) -> Option<(isize, i64, [isize; 3])> {
+        match prepared(request, |program, argv, envp, dir| spawn(request, program, argv, envp, dir)) {
+            Ok((pid, ends)) => Some((pid as isize, i64::from(pid), ends.map(|e| e as isize))),
+            Err(status) => {
+                job.status = status;
+                None
+            }
+        }
+    }
+
+    /// What has arrived on a pipe, up to the buffer's size; 0 at its end.
+    pub fn read_end(end: isize, buf: &mut [u8]) -> Result<usize, i64> {
+        loop {
+            // SAFETY: `buf` is writable for its length.
+            let n = unsafe { read(end as c_int, buf.as_mut_ptr().cast(), buf.len()) };
+            if n >= 0 {
+                return Ok(n as usize);
+            }
+            if errno() != EINTR {
+                return Err(failed(errno()));
+            }
+        }
+    }
+
+    /// All of `bytes` written to a pipe.
+    pub fn write_end(end: isize, mut bytes: &[u8]) -> Result<(), i64> {
+        block_sigpipe();
+        while !bytes.is_empty() {
+            // SAFETY: `bytes` is readable for its length.
+            let n = unsafe { write(end as c_int, bytes.as_ptr().cast(), bytes.len()) };
+            if n >= 0 {
+                bytes = &bytes[n as usize..];
+            } else if errno() == EPIPE {
+                return Err(BROKEN_PIPE * 10000 + i64::from(EPIPE));
+            } else if errno() != EINTR {
+                return Err(failed(errno()));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn close_end(end: isize) {
+        close_all(&[end as c_int]);
+    }
+
+    fn exit_code(status: c_int) -> i64 {
+        if status & 0x7f == 0 { i64::from((status >> 8) & 0xff) } else { -i64::from(status & 0x7f) }
+    }
+
+    /// The status of the process if it has ended, without waiting.
+    pub fn exited(process: isize) -> Option<i64> {
+        let mut status: c_int = 0;
+        loop {
+            // SAFETY: our child, not yet waited for.
+            let r = unsafe { waitpid(process as c_int, &mut status, WNOHANG) };
+            if r == 0 {
+                return None;
+            }
+            if r > 0 {
+                return Some(exit_code(status));
+            }
+            if errno() != EINTR {
+                // Not this process's to wait for any more (a program that
+                // ignores SIGCHLD has the system do it).
+                return Some(0);
+            }
+        }
+    }
+
+    /// The status of the process, waited for.
+    pub fn wait(process: isize) -> i64 {
+        let mut status: c_int = 0;
+        loop {
+            // SAFETY: our child.
+            let r = unsafe { waitpid(process as c_int, &mut status, 0) };
+            if r >= 0 {
+                return exit_code(status);
+            }
+            if errno() != EINTR {
+                return 0;
+            }
+        }
+    }
+
+    pub fn pause(_process: isize, nanos: u64) {
+        let request = [(nanos / 1_000_000_000) as i64, (nanos % 1_000_000_000) as i64];
+        // SAFETY: a `timespec` of two 64-bit numbers, as on every 64-bit
+        // system this runs on.
+        unsafe { nanosleep(&request, core::ptr::null_mut()) };
+    }
+
+    /// Send signal `number` to the process, SIGKILL for 0.
+    pub fn signal(process: isize, number: i64) -> Result<(), i64> {
+        if !(0..=64).contains(&number) {
+            return Err(INVALID_DATA * 10000);
+        }
+        let number = if number == 0 { SIGKILL } else { number as c_int };
+        // SAFETY: our child, not yet waited for, so the number is its own.
+        if unsafe { kill(process as c_int, number) } != 0 && errno() != ESRCH {
+            return Err(failed(errno()));
+        }
+        Ok(())
+    }
+
+    /// Processes given up while they ran: waited for when they have
+    /// ended, so the system does not keep them as dead processes.
+    static ORPHANS: [core::sync::atomic::AtomicI32; 64] = [const { core::sync::atomic::AtomicI32::new(0) }; 64];
+
+    /// The process is no longer in the table.
+    pub fn forget(process: isize, waited: bool) {
+        use core::sync::atomic::Ordering;
+        if waited || exited(process).is_some() {
+            return;
+        }
+        for slot in &ORPHANS {
+            if slot.compare_exchange(0, process as i32, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
+                return;
+            }
+        }
+    }
+
+    pub fn reap_orphans() {
+        use core::sync::atomic::Ordering;
+        for slot in &ORPHANS {
+            let pid = slot.load(Ordering::Acquire);
+            if pid != 0 && exited(pid as isize).is_some() {
+                let _ = slot.compare_exchange(pid, 0, Ordering::AcqRel, Ordering::Relaxed);
+            }
+        }
     }
 }
 
@@ -843,10 +1501,15 @@ mod imp {
     }
 
     const HANDLE_FLAG_INHERIT: u32 = 1;
+    const STD_INPUT_HANDLE: u32 = -10i32 as u32;
     const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
     const STD_ERROR_HANDLE: u32 = -12i32 as u32;
     const DUPLICATE_SAME_ACCESS: u32 = 2;
+    const GENERIC_READ: u32 = 0x8000_0000;
     const GENERIC_WRITE: u32 = 0x4000_0000;
+    const OPEN_EXISTING: u32 = 3;
+    const ERROR_BROKEN_PIPE: u32 = 109;
+    const ERROR_NO_DATA: u32 = 232;
     const FILE_SHARE_READ: u32 = 1;
     const FILE_SHARE_WRITE: u32 = 2;
     const FILE_SHARE_DELETE: u32 = 4;
@@ -1018,7 +1681,10 @@ mod imp {
         0
     }
 
-    pub fn run(job: &mut Job, request: &Request<'_>, input: &[u8]) {
+    /// Start the program with its three streams as the request says: its
+    /// process, and this side's end of each stream that is a pipe (null
+    /// for the others). The error is the job's status.
+    fn spawn(request: &Request<'_>) -> Result<(ProcessInformation, [Handle; 3]), i64> {
         // The command line: the program, then the arguments.
         let mut cmd = Wide::new();
         push_arg(&mut cmd, request.program);
@@ -1089,7 +1755,8 @@ mod imp {
             descriptor: core::ptr::null_mut(),
             inherit: 1,
         };
-        let mut h = [core::ptr::null_mut::<c_void>(); 6];
+        let mut theirs = [core::ptr::null_mut::<c_void>(); 3];
+        let mut ours = [core::ptr::null_mut::<c_void>(); 3];
         // Every inheritable handle goes to every program started while it
         // is open: the child's ends exist only inside this lock, so a
         // program another thread starts cannot hold them and keep a pipe
@@ -1097,62 +1764,66 @@ mod imp {
         let _held = SpawnLock::take();
         // SAFETY: the handles are written by the calls.
         unsafe {
-            for k in 0..3 {
-                if CreatePipe(&mut h[2 * k], &mut h[2 * k + 1], &attrs, 0) == 0 {
-                    let e = GetLastError();
-                    for x in h.iter().filter(|x| !x.is_null()) {
-                        CloseHandle(*x);
-                    }
-                    job.status = failed(e);
-                    return;
-                }
-            }
-            // This side's ends stay out of the child.
-            SetHandleInformation(h[1], HANDLE_FLAG_INHERIT, 0);
-            SetHandleInformation(h[2], HANDLE_FLAG_INHERIT, 0);
-            SetHandleInformation(h[4], HANDLE_FLAG_INHERIT, 0);
             let me = GetCurrentProcess();
-            for (k, which, to) in [(3usize, STD_OUTPUT_HANDLE, request.out), (5, STD_ERROR_HANDLE, request.err)] {
-                match to {
-                    To::Collect => {}
-                    To::Inherit => {
-                        // The program writes where this one does: an
-                        // inheritable copy of the standard handle replaces
-                        // the pipe's write end, which closes so the read
-                        // ends at once.
-                        let std = GetStdHandle(which);
-                        let mut copy: Handle = core::ptr::null_mut();
-                        if !std.is_null() && DuplicateHandle(me, std, me, &mut copy, 0, 1, DUPLICATE_SAME_ACCESS) != 0
-                        {
-                            CloseHandle(h[k]);
-                            h[k] = copy;
+            let file = |path: &[u8], access: u32, creation: u32| {
+                let mut name = Wide::new();
+                name.push_utf8(path);
+                name.push_unit(0);
+                // Others may read a file while the program writes it.
+                let h = CreateFileW(
+                    name.p,
+                    access,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    &attrs,
+                    creation,
+                    FILE_ATTRIBUTE_NORMAL,
+                    core::ptr::null_mut(),
+                );
+                if h as isize == -1 { Err(GetLastError()) } else { Ok(h) }
+            };
+            let nothing = || file(b"NUL", GENERIC_READ | GENERIC_WRITE, OPEN_EXISTING);
+            for (k, to) in [request.input, request.out, request.err].into_iter().enumerate() {
+                let made = match to {
+                    To::Collect => {
+                        let (mut r, mut w) = (core::ptr::null_mut(), core::ptr::null_mut());
+                        if CreatePipe(&mut r, &mut w, &attrs, 0) == 0 {
+                            Err(GetLastError())
+                        } else {
+                            // The program reads its input and writes the
+                            // others; this side's end stays out of it.
+                            let (child, mine) = if k == 0 { (r, w) } else { (w, r) };
+                            SetHandleInformation(mine, HANDLE_FLAG_INHERIT, 0);
+                            ours[k] = mine;
+                            Ok(child)
                         }
                     }
-                    To::File(path) => {
-                        // The file, made or emptied, which others may
-                        // read while the program writes it.
-                        let mut name = Wide::new();
-                        name.push_utf8(path);
-                        name.push_unit(0);
-                        let file = CreateFileW(
-                            name.p,
-                            GENERIC_WRITE,
-                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                            &attrs,
-                            CREATE_ALWAYS,
-                            FILE_ATTRIBUTE_NORMAL,
-                            core::ptr::null_mut(),
-                        );
-                        if file as isize == -1 {
-                            let e = GetLastError();
-                            for x in h.iter().filter(|x| !x.is_null()) {
-                                CloseHandle(*x);
-                            }
-                            job.status = failed(e);
-                            return;
+                    To::Inherit => {
+                        // An inheritable copy of this process's own
+                        // stream; nothing when it has none.
+                        let std = GetStdHandle([STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE][k]);
+                        let mut copy: Handle = core::ptr::null_mut();
+                        if !std.is_null()
+                            && std as isize != -1
+                            && DuplicateHandle(me, std, me, &mut copy, 0, 1, DUPLICATE_SAME_ACCESS) != 0
+                        {
+                            Ok(copy)
+                        } else {
+                            nothing()
                         }
-                        CloseHandle(h[k]);
-                        h[k] = file;
+                    }
+                    // A file: read as the input, made or emptied as an
+                    // output.
+                    To::File(path) if k == 0 => file(path, GENERIC_READ, OPEN_EXISTING),
+                    To::File(path) => file(path, GENERIC_WRITE, CREATE_ALWAYS),
+                    To::Null => nothing(),
+                };
+                match made {
+                    Ok(h) => theirs[k] = h,
+                    Err(e) => {
+                        for x in theirs.iter().chain(&ours).filter(|x| !x.is_null()) {
+                            CloseHandle(*x);
+                        }
+                        return Err(failed(e));
                     }
                 }
             }
@@ -1173,9 +1844,9 @@ mod imp {
             show: 0,
             reserved2: 0,
             reserved3: core::ptr::null_mut(),
-            stdin: h[0],
-            stdout: h[3],
-            stderr: h[5],
+            stdin: theirs[0],
+            stdout: theirs[1],
+            stderr: theirs[2],
         };
         let mut info = ProcessInformation {
             process: core::ptr::null_mut(),
@@ -1201,36 +1872,49 @@ mod imp {
         let error = if ok == 0 { unsafe { GetLastError() } } else { 0 };
         // SAFETY: the child's ends, now its own.
         unsafe {
-            CloseHandle(h[0]);
-            CloseHandle(h[3]);
-            CloseHandle(h[5]);
+            for x in theirs {
+                CloseHandle(x);
+            }
         }
         drop(_held);
         if ok == 0 {
             // SAFETY: this side's ends.
             unsafe {
-                CloseHandle(h[1]);
-                CloseHandle(h[2]);
-                CloseHandle(h[4]);
+                for x in ours.iter().filter(|x| !x.is_null()) {
+                    CloseHandle(*x);
+                }
             }
-            job.status = failed(error);
-            return;
+            return Err(failed(error));
         }
+        Ok((info, ours))
+    }
+
+    pub fn run(job: &mut Job, request: &Request<'_>, input: &[u8]) {
+        let (info, h) = match spawn(request) {
+            Ok(started) => started,
+            Err(status) => {
+                job.status = status;
+                return;
+            }
+        };
         let mut pumps = [
-            Pump { handle: h[1], buf: Buf::new(), input: input.as_ptr(), input_len: input.len() },
+            Pump { handle: h[0], buf: Buf::new(), input: input.as_ptr(), input_len: input.len() },
+            Pump { handle: h[1], buf: Buf::new(), input: core::ptr::null(), input_len: 0 },
             Pump { handle: h[2], buf: Buf::new(), input: core::ptr::null(), input_len: 0 },
-            Pump { handle: h[4], buf: Buf::new(), input: core::ptr::null(), input_len: 0 },
         ];
         let mut threads = [core::ptr::null_mut::<c_void>(); 3];
         // SAFETY: each pump outlives its thread, which is waited for below.
         unsafe {
             threads[0] = CreateThread(core::ptr::null(), 0, feed, (&raw mut pumps[0]).cast(), 0, core::ptr::null_mut());
             if threads[0].is_null() {
-                CloseHandle(h[1]);
+                CloseHandle(h[0]);
             }
+            // Only a collected stream is read.
             for k in 1..3 {
-                threads[k] =
-                    CreateThread(core::ptr::null(), 0, drain, (&raw mut pumps[k]).cast(), 0, core::ptr::null_mut());
+                if !h[k].is_null() {
+                    threads[k] =
+                        CreateThread(core::ptr::null(), 0, drain, (&raw mut pumps[k]).cast(), 0, core::ptr::null_mut());
+                }
             }
         }
         let deadline = (request.deadline_ms >= 0).then(|| sys::now() + request.deadline_ms as u64 * 1_000_000);
@@ -1271,10 +1955,124 @@ mod imp {
             for t in threads.iter().filter(|t| !t.is_null()) {
                 CloseHandle(*t);
             }
-            CloseHandle(h[2]);
-            CloseHandle(h[4]);
+            for x in h[1..].iter().filter(|x| !x.is_null()) {
+                CloseHandle(*x);
+            }
         }
         // An exit code is unsigned on Windows: 0xC0000005 stays positive.
         finish(job, i64::from(code), timed_out, &pumps[1].buf, &pumps[2].buf);
     }
+
+    /// Whether `wait` exists: `pause` itself returns when the process
+    /// ends.
+    pub const WAITS: bool = false;
+    /// The longest wait between two looks at a process, in nanoseconds.
+    pub const LONGEST_PAUSE: u64 = 1_000_000_000;
+
+    /// `os.start`: the process's handle, its number, and this side's pipe
+    /// ends.
+    pub fn start(job: &mut Job, request: &Request<'_>) -> Option<(isize, i64, [isize; 3])> {
+        match spawn(request) {
+            Ok((info, ends)) => {
+                // SAFETY: the first thread's handle is not used.
+                unsafe { CloseHandle(info.thread) };
+                let ends = ends.map(|e| if e.is_null() { -1 } else { e as isize });
+                Some((info.process as isize, i64::from(info.process_id), ends))
+            }
+            Err(status) => {
+                job.status = status;
+                None
+            }
+        }
+    }
+
+    /// What has arrived on a pipe, up to the buffer's size; 0 at its end.
+    pub fn read_end(end: isize, buf: &mut [u8]) -> Result<usize, i64> {
+        let mut n = 0u32;
+        // SAFETY: `buf` is writable for its length.
+        let ok = unsafe { ReadFile(end as Handle, buf.as_mut_ptr(), buf.len() as u32, &mut n, core::ptr::null_mut()) };
+        if ok != 0 {
+            return Ok(n as usize);
+        }
+        // SAFETY: the calling thread's last error.
+        match unsafe { GetLastError() } {
+            // The program closed its end, or has ended.
+            ERROR_BROKEN_PIPE => Ok(0),
+            e => Err(failed(e)),
+        }
+    }
+
+    /// All of `bytes` written to a pipe.
+    pub fn write_end(end: isize, mut bytes: &[u8]) -> Result<(), i64> {
+        while !bytes.is_empty() {
+            let mut n = 0u32;
+            let len = bytes.len().min(1 << 20) as u32;
+            // SAFETY: `bytes` is readable for its length.
+            if unsafe { WriteFile(end as Handle, bytes.as_ptr(), len, &mut n, core::ptr::null_mut()) } == 0 {
+                // SAFETY: the calling thread's last error.
+                return Err(match unsafe { GetLastError() } {
+                    e @ (ERROR_BROKEN_PIPE | ERROR_NO_DATA) => BROKEN_PIPE * 10000 + i64::from(e),
+                    e => failed(e),
+                });
+            }
+            bytes = &bytes[n as usize..];
+        }
+        Ok(())
+    }
+
+    pub fn close_end(end: isize) {
+        // SAFETY: a handle of the table's, closed once.
+        unsafe { CloseHandle(end as Handle) };
+    }
+
+    /// The status of the process if it has ended, without waiting.
+    pub fn exited(process: isize) -> Option<i64> {
+        let mut code = 0u32;
+        // SAFETY: the process's handle is the table's, still open.
+        unsafe {
+            if WaitForSingleObject(process as Handle, 0) == WAIT_TIMEOUT {
+                return None;
+            }
+            GetExitCodeProcess(process as Handle, &mut code);
+        }
+        // An exit code is unsigned on Windows: 0xC0000005 stays positive.
+        Some(i64::from(code))
+    }
+
+    pub fn wait(process: isize) -> i64 {
+        // SAFETY: the process's handle is the table's, still open.
+        unsafe { WaitForSingleObject(process as Handle, INFINITE) };
+        exited(process).unwrap_or(0)
+    }
+
+    /// Wait for the process to end, for `nanos` at most.
+    pub fn pause(process: isize, nanos: u64) {
+        let ms = nanos.div_ceil(1_000_000).clamp(1, 60_000) as u32;
+        // SAFETY: the process's handle is the table's, still open.
+        unsafe { WaitForSingleObject(process as Handle, ms) };
+    }
+
+    /// End the process: Windows has no other signal.
+    pub fn signal(process: isize, number: i64) -> Result<(), i64> {
+        if number != 0 {
+            return Err(UNSUPPORTED * 10000);
+        }
+        // SAFETY: the process's handle is the table's, still open.
+        unsafe {
+            // A process that has ended refuses: no failure.
+            if TerminateProcess(process as Handle, 1) == 0 && WaitForSingleObject(process as Handle, 0) == WAIT_TIMEOUT
+            {
+                return Err(failed(GetLastError()));
+            }
+        }
+        Ok(())
+    }
+
+    /// The process is no longer in the table.
+    pub fn forget(process: isize, _waited: bool) {
+        // SAFETY: the table's handle, closed once.
+        unsafe { CloseHandle(process as Handle) };
+    }
+
+    pub fn reap_orphans() {}
 }

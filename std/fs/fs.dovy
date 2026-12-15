@@ -9,7 +9,8 @@
 // What went wrong, whatever the operating system calls it.
 pub enum IoErrorKind {
     NotFound, PermissionDenied, AlreadyExists, NotADirectory, IsADirectory,
-    DirectoryNotEmpty, InvalidData, Unsupported, Other, Closed, Misaligned, LinkLoop
+    DirectoryNotEmpty, InvalidData, Unsupported, Other, Closed, Misaligned, LinkLoop,
+    BrokenPipe
 }
 
 // A failed file operation: its kind, the path, and the system's error
@@ -26,9 +27,10 @@ pub value IoError(pub kind: IoErrorKind, pub path: String, pub code: Int = 0) : 
             IoErrorKind.InvalidData       -> "not valid UTF-8 text"
             IoErrorKind.Unsupported       -> "not supported on this system"
             IoErrorKind.Other             -> "error $code"
-            IoErrorKind.Closed            -> "file already closed"
+            IoErrorKind.Closed            -> "already closed"
             IoErrorKind.Misaligned        -> "direct I/O needs offsets and counts in multiples of $DIRECT_ALIGNMENT bytes"
             IoErrorKind.LinkLoop          -> "a link leads back to a directory being walked"
+            IoErrorKind.BrokenPipe        -> "the other end of the pipe is closed"
         }
         return "$path: $what"
     }

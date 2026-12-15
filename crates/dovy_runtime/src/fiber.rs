@@ -907,6 +907,10 @@ static mut IO_TAIL: *mut Job = null_mut();
 /// I/O threads started, and those waiting for a call.
 static mut IO_THREADS: usize = 0;
 static mut IO_IDLE: usize = 0;
+/// The calls in the queue that no I/O thread has taken yet, and the I/O
+/// threads started that have not reached the queue yet.
+static mut IO_QUEUED: usize = 0;
+static mut IO_STARTING: usize = 0;
 static mut IO_COND: *mut u8 = null_mut();
 /// The preemption ticker: started with the pool, waiting on `TICK_COND`;
 /// `TICKER_IDLE` says it waits until a fiber is made ready.
@@ -924,8 +928,11 @@ pub static dovy_rt_preempt: AtomicU8 = AtomicU8::new(0);
 /// how often the ticker looks.
 const SLICE: u64 = 10_000_000;
 const TICK: u64 = 2_000_000;
-/// The most I/O threads: past it, calls wait in the queue.
-const IO_MAX: usize = 64;
+/// The most I/O threads: past it, calls wait in the queue. Calls on files
+/// are short and seldom need more than a few; a read of a started
+/// program's output or a wait for it holds its thread for as long as the
+/// program takes, and each of those needs one.
+const IO_MAX: usize = 1024;
 
 /// Set up the main thread as the first worker. Called before `main`.
 pub fn init() {
@@ -1754,11 +1761,11 @@ fn ready(f: *mut Fiber, locked: bool) {
         (*w).ready_tail = f;
         (*w).ready_len += 1;
         let idle = core::ptr::read_volatile(&raw const (*w).idle);
-        let piles =
-            (*w).ready_len > 1 && (*f).ready_at.saturating_sub((*(*w).ready_head).ready_at) > STEAL_AFTER_NANOS;
+        let piles = (*w).ready_len > 1 && (*f).ready_at.saturating_sub((*(*w).ready_head).ready_at) > STEAL_AFTER_NANOS;
         qunlock(w);
         if !locked {
-            let sleeper = piles && core::ptr::read_volatile(&raw const RUNNING) < core::ptr::read_volatile(&raw const STARTED);
+            let sleeper =
+                piles && core::ptr::read_volatile(&raw const RUNNING) < core::ptr::read_volatile(&raw const STARTED);
             if !(idle || sleeper || TICKER_IDLE.load(Ordering::SeqCst)) {
                 return;
             }
@@ -4162,15 +4169,24 @@ pub fn offload(run: fn(*mut u8), arg: *mut u8) {
         }
         IO_TAIL = j;
         IO_PENDING += 1;
+        IO_QUEUED += 1;
+        // A thread for every call that waits: a call may only end once
+        // another one runs (a write to a program's input, while that
+        // program waits for its output to be read), so a call is never
+        // left behind one that blocks. An idle thread stays counted until
+        // it wakes, hence the comparison with the whole queue.
+        if IO_QUEUED > IO_IDLE + IO_STARTING && IO_THREADS < IO_MAX && sys::thread_spawn(io_main, null_mut()) {
+            IO_THREADS += 1;
+            IO_STARTING += 1;
+        }
         if IO_IDLE > 0 {
             signal_later(IO_COND);
-        } else if IO_THREADS < IO_MAX && sys::thread_spawn(io_main, null_mut()) {
-            IO_THREADS += 1;
         } else if IO_THREADS == 0 {
             // No thread at all: run it here, blocking the worker.
             IO_HEAD = null_mut();
             IO_TAIL = null_mut();
             IO_PENDING -= 1;
+            IO_QUEUED -= 1;
             unlock();
             run(arg);
             return;
@@ -4184,6 +4200,7 @@ fn io_main(_: *mut u8) {
     lock();
     // SAFETY: the queue and counts change only with `LOCK` held.
     unsafe {
+        IO_STARTING -= 1;
         loop {
             let j = IO_HEAD;
             if j.is_null() {
@@ -4199,6 +4216,7 @@ fn io_main(_: *mut u8) {
             if IO_HEAD.is_null() {
                 IO_TAIL = null_mut();
             }
+            IO_QUEUED -= 1;
             let (run, arg, fiber) = ((*j).run, (*j).arg, (*j).fiber);
             unlock();
             run(arg);

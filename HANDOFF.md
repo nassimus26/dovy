@@ -269,10 +269,18 @@ that compares their dumps.
    (spec 17.12; runtime process.rs `To`, the interpreter, test
    `run/os_run_redirect.dovy`), and `Tail` in test.dovy follows the file,
    so `--format teamcity` fills an IDE's tree live and the tests' standard
-   error shows at once, as with `dovy test`. A `Process` handle with pipes
-   is still not in the standard library (claimed 12-15 by the cloud
-   thread "Port MIR and ownership (Fable)": `os.start` giving a `Process`
-   with its input and outputs as streams, `wait`, `kill`).
+   error shows at once, as with `dovy test`. Programs that keep running
+   are in the standard library too: `os.start` gives a `Process` value
+   any fiber may use (`stdin`, `stdout`, `stderr` as pipes, `wait`,
+   `waitFor`, `status`, `kill`, `signal`, `close`, `detach`; spec 17.12,
+   test `run/os_start.dovy`, run on Windows under Wine). The runtime
+   keeps the table of started programs (process.rs `children`, fs
+   operations 34 to 39; 40 and up are the network's), one `spawn` serves
+   `os.run` and `os.start` on each system, and the interpreter has its
+   own table (`child.rs`). `dovyc test` could now read the runner through
+   a pipe instead of following a file (not done). Fixed with it: a
+   blocking call queued behind one that waits for it never got an I/O
+   thread (fiber.rs `offload`, `IO_QUEUED`).
    The standard streams are files in the standard library: `fs.stdin()`,
    `fs.stdout()`, `fs.stderr()` (spec 17.10, test `run/fs_stdin.dovy`;
    `File.read` and `readBytes` now give what `readLine` read ahead first).

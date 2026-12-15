@@ -1589,7 +1589,8 @@ mod imp {
                         job.status = if mode < 0 { INVALID_DATA * 10000 } else { failed() };
                         return;
                     }
-                    let new = if mode & 0o200 == 0 { old | FILE_ATTRIBUTE_READONLY } else { old & !FILE_ATTRIBUTE_READONLY };
+                    let new =
+                        if mode & 0o200 == 0 { old | FILE_ATTRIBUTE_READONLY } else { old & !FILE_ATTRIBUTE_READONLY };
                     if new != old && SetFileAttributesW(a.0, new) == 0 {
                         job.status = failed();
                     }
@@ -1713,7 +1714,8 @@ mod imp {
                     let index = (u64::from(info[11]) << 32 | u64::from(info[12])) & (i64::MAX as u64);
                     let size = (u64::from(info[8]) << 32 | u64::from(info[9])) & (i64::MAX as u64);
                     // Windows keeps one permission: whether it may be written.
-                    let bits: u64 = match (attrs & FILE_ATTRIBUTE_DIRECTORY != 0, attrs & FILE_ATTRIBUTE_READONLY != 0) {
+                    let bits: u64 = match (attrs & FILE_ATTRIBUTE_DIRECTORY != 0, attrs & FILE_ATTRIBUTE_READONLY != 0)
+                    {
                         (true, false) => 0o777,
                         (true, true) => 0o555,
                         (false, false) => 0o666,
