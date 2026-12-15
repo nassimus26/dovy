@@ -1795,6 +1795,18 @@ pub trait Buildable<T> {
     mut fun include(element: T)
 }
 
+/// An optimizer a compiled training step hands each parameter's gradient
+/// to as soon as the backward pass has completed it (chapter 27.8), so the
+/// gradients of a whole model never exist at once: `begin` once per step,
+/// then `update` once per parameter, by its position among those trained.
+/// `ml`'s `SGD` and `Adam` are such optimizers.
+pub trait ParameterUpdater<G> {
+    /// A new step begins.
+    fun begin()
+    /// The gradient of the parameter at `index`, complete.
+    fun update(index: Int, grad: G)
+}
+
 // A fixed number of elements stored inline (chapter 2.8): an
 // `Array<f64, 16>` is 128 bytes wherever it is, in a local, a field or a
 // list, with no heap block of its own. It is a value, copied whole, and
