@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The language server of the compiler written in Dovy
-//! (`compiler/src/lsp*.dovy`, `dovyc lsp`; roadmap Phase 3 step 5) is
+//! (`compiler/src/lsp*.dovy`, `dovyc lsp`; roadmap Phase 4 step 5) is
 //! checked against this one (`dovy lsp`). Both are driven over the same
 //! sessions, the requests of `tests/lsp.rs`, side by side on the same
 //! project, and must give the same answers: the same JSON for each
