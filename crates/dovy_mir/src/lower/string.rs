@@ -28,7 +28,8 @@ impl FnLower<'_, '_> {
         let byte = Num::Int { bits: 8, signed: false };
         let site = self.l.program.add_data(Vec::new());
         let one = self.int(1, MTy::I8);
-        let inline = self.compute(MTy::I8, Rvalue::Bin(BinOp::And, byte, Operand::Copy(s.field(0, MTy::I8)), one, site));
+        let inline =
+            self.compute(MTy::I8, Rvalue::Bin(BinOp::And, byte, Operand::Copy(s.field(0, MTy::I8)), one, site));
         let out = self.temp(MTy::Ptr);
         let (yes, no, join) = (self.new_block(), self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: inline, then: yes, els: no }, yes);

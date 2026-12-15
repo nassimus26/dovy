@@ -31,8 +31,9 @@ pub fn find_clang() -> Result<PathBuf, Error> {
 /// once a process: every part of a release build and every backend call
 /// would start `clang --version` again for the same answer.
 pub(crate) fn find_clang_version() -> Result<(PathBuf, Option<u32>), Error> {
-    static FOUND: std::sync::Mutex<Vec<(PathBuf, Result<(PathBuf, Option<u32>), String>)>> =
-        std::sync::Mutex::new(Vec::new());
+    /// The clang asked for, and the answer it gave.
+    type Asked = (PathBuf, Result<(PathBuf, Option<u32>), String>);
+    static FOUND: std::sync::Mutex<Vec<Asked>> = std::sync::Mutex::new(Vec::new());
     let clang = std::env::var_os("DOVY_CLANG").map_or_else(|| PathBuf::from("clang"), PathBuf::from);
     let mut found = FOUND.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((_, answer)) = found.iter().find(|(c, _)| *c == clang) {
