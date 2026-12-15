@@ -63,3 +63,9 @@ a.lang:hover { text-decoration: none; border-color: color-mix(in srgb, var(--p) 
 .crumbs + .ix-sec { border-top: 0; padding-top: 24px; }
 .lang-nav { justify-content: flex-start; }
 .lang-nav .poc-chip.on { background: color-mix(in srgb, var(--p) 25%, transparent); }
+.split.even { align-items: stretch; }
+.split.even > div:not(.code-card) { display: flex; flex-direction: column; gap: 14px; }
+.split.even > div:not(.code-card) > .code-card { margin-top: 0; }
+.split.even > div:not(.code-card) > .code-card:last-child { flex: 1; }
+.split + .split { margin-top: 14px; }
+.split.even > .code-card + .code-card { margin-top: 0; }
