@@ -381,7 +381,7 @@ that compares their dumps.
    optional `PACKAGES_TOKEN` secret, and the Marketplace tokens. VS Code
    Marketplace: publisher `nmoualek` (extension id `nmoualek.dovy`), trusted
    publishing from release.yml (OIDC, no secret). Open VSX: secret `OVSX_PAT`
-   (namespace `nmoualek`). JetBrains: `PUBLISH_TOKEN` in the Mac's env for
+   (namespace `nmoualek`). JetBrains: `PUBLISH_TOKEN`, or Keychain item `dovy-jetbrains` on the Mac, for
    `editors/release-intellij.sh`.
 6. **Language survey** (branch `claude/language-survey`; the older
    `claude/project-thread-8lc4ay` is fully merged). The report is

@@ -37,6 +37,12 @@ cp "$zip" "$out"
 gh release upload "$tag" "$out" --clobber --repo nassimus26/dovy
 echo "Attached $(basename "$zip") to $tag as dovy-intellij.zip"
 
+# The Marketplace token: PUBLISH_TOKEN, or the macOS Keychain item
+# `dovy-jetbrains` (security add-generic-password -s dovy-jetbrains -a dovy -w).
+if [ -z "${PUBLISH_TOKEN:-}" ] && command -v security >/dev/null 2>&1; then
+    PUBLISH_TOKEN="$(security find-generic-password -s dovy-jetbrains -w 2>/dev/null || true)"
+    export PUBLISH_TOKEN
+fi
 if [ -n "${PUBLISH_TOKEN:-}" ]; then
     ./gradlew --no-configuration-cache publishPlugin
     echo "Published $(basename "$zip") to the JetBrains Marketplace"
