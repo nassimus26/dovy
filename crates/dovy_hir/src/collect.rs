@@ -2651,6 +2651,16 @@ fn test_decl(cx: &mut Cx, file: usize, decl: &SyntaxNode, k: usize) {
         cx.not_yet(file, t.range, "a table test (`test \"...\" for row in rows`)");
         return;
     }
+    // A test is found by its file and its name (19.1): reports, an
+    // editor's test tree and `dovy test "name"` tell two apart by them.
+    if cx.hir.tests.iter().any(|(f, n)| *n == t.name && cx.hir.funcs[f.0 as usize].span.file == file) {
+        cx.error(
+            file,
+            t.range,
+            format!("two tests of this file are named \"{}\"", t.name),
+            Some("a test is found by its file and its name; give each its own".into()),
+        );
+    }
     let (Some(result), Some(Item::Trait(error))) = (cx.hir.result, cx.prelude_item("Error")) else { return };
     let err = cx.hir.dyn_(TraitRef { trait_: error, args: Vec::new() });
     let ret = cx.hir.tys.app(result, vec![Ty::Unit, err]);

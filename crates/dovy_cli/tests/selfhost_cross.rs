@@ -267,3 +267,143 @@ fn dovyc_builds_c_libraries_for_another_machine_as_dovy_does() {
         assert_eq!(p, "19\n42\n-5\n");
     }
 }
+
+/// `text` without the times of a test run and with `side` named `SIDE`.
+fn plain(text: &str, side: &Path) -> String {
+    let text = text.replace(&*side.to_string_lossy(), "SIDE");
+    let mut out = String::new();
+    for line in text.lines() {
+        let mut words: Vec<String> = line.split(' ').map(str::to_string).collect();
+        for i in 0..words.len() {
+            let digits = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_digit() || c == '.');
+            let next = words.get(i + 1).map(|w| w.trim_end_matches([',', ')']).to_string());
+            if digits(&words[i]) && matches!(next.as_deref(), Some("ms" | "s")) {
+                words[i] = "N".into();
+            }
+        }
+        out.push_str(&words.join(" "));
+        out.push('\n');
+    }
+    out
+}
+
+/// `dovy test --target` (19.12): the tests of a project built for another
+/// machine and run through its runner program, which is the environment's,
+/// the manifest's or qemu found on the `PATH`; `--no-run` builds them
+/// only. The two compilers give the same reports.
+#[test]
+fn tests_are_built_and_run_for_another_machine() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let Some((_, runtime)) = hello(dir) else { return };
+    let exe = dovyc(dir);
+    let manifest = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\n";
+    let files = [
+        (
+            "src/main.dovy",
+            "const MACHINE: String = Target.os() + \"-\" + Target.arch()\n\npub fun twice(x: Int): Int = x * 2\n\npub fun machine(): String = MACHINE\n\nfun main() {\n    print(twice(21))\n}\n",
+        ),
+        (
+            "src/calc_test.dovy",
+            "test \"twice doubles\" {\n    assert twice(2) == 4\n}\n\ntest \"the tests run for the target\" {\n    assert machine() == \"linux-arm64\"\n}\n\ntest \"one fails\" {\n    print(\"built for ${machine()}\")\n    assert twice(2) == 5\n}\n",
+        ),
+    ];
+    let sides = [dir.join("by-dovy"), dir.join("by-dovyc")];
+    for side in &sides {
+        write_tree(side, &files);
+    }
+    // One run of each compiler with the same manifest, arguments and
+    // environment: the reports, without times and directories.
+    let both = |toml: &str, args: &[&str], env: &[(&str, &str)]| -> (bool, String, String) {
+        let mut reports = Vec::new();
+        for (i, side) in sides.iter().enumerate() {
+            std::fs::write(side.join("dovy.toml"), toml).unwrap();
+            let mut c = if i == 0 { Command::new(env!("CARGO_BIN_EXE_dovy")) } else { Command::new(&exe) };
+            c.arg("test").args(args).current_dir(side).env("NO_COLOR", "1").env("DOVY_HOME", dir.join("home"));
+            if i == 1 {
+                c.env("DOVY_STD", root().join("std"))
+                    .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+                    .env("DOVY_RUNTIME_DIR", &runtime);
+            }
+            c.env_remove("DOVY_TEST_RUNNER");
+            for (k, v) in env {
+                c.env(k, v);
+            }
+            let o = c.output().expect("the compiler runs");
+            reports.push((o.status.success(), plain(&stdout(&o), side), plain(&stderr(&o), side)));
+        }
+        assert_eq!(reports[0], reports[1], "`test {args:?}` differs between dovy and dovyc");
+        reports.remove(0)
+    };
+    let target = ["--target", TARGET];
+
+    // Built only: a program for the target, and no runner program needed.
+    let (ok, _, err) = both(manifest, &["--target", TARGET, "--no-run"], &[("DOVY_TEST_RUNNER", "")]);
+    assert!(ok, "{err}");
+    assert_eq!(err.trim_end().lines().last(), Some("Built SIDE/target/test/linux-arm64/calc_test"), "{err}");
+    let built = sides[0].join("target/test/linux-arm64/calc_test");
+    let bytes = std::fs::read(&built).unwrap();
+    assert!(bytes.starts_with(b"\x7fELF") && bytes[18] == 183, "{} is not a program for {TARGET}", built.display());
+
+    // The manifest names the program that runs them, which gets the
+    // runner's path last. One that runs no test fails the run.
+    let fake = "[target.linux-arm64]\nrunner = [\"sh\", \"-c\", \"echo through $0 ${1##*/}\", \"the-runner\"]\n";
+    let (ok, out, err) = both(&format!("{manifest}\n{fake}"), &target, &[]);
+    assert!(!ok && out.is_empty(), "{out}{err}");
+    assert!(err.contains("output of the tests:\nthrough the-runner calc_test\n"), "{err}");
+    assert!(
+        err.contains("before finishing: \"twice doubles\", \"the tests run for the target\", \"one fails\""),
+        "{err}"
+    );
+    // The environment's comes before the manifest's.
+    let (ok, _, err) =
+        both(&format!("{manifest}\n{fake}"), &target, &[("DOVY_TEST_RUNNER", "echo from the environment")]);
+    assert!(!ok && err.contains("from the environment SIDE/target/test/linux-arm64/calc_test"), "{err}");
+    // A runner that is not written as one, and a key that is not one.
+    let (ok, _, err) = both(&format!("{manifest}\n[target.linux-arm64]\nrunner = 5\n"), &target, &[]);
+    assert!(!ok && err.contains("[target.linux-arm64] runner is the program that runs what is built for"), "{err}");
+    let (ok, _, err) = both(&format!("{manifest}\n[target.linux-arm64]\nlinker = \"ld\"\n"), &target, &[]);
+    assert!(!ok && err.contains("[target.linux-arm64]: unknown key `linker`"), "{err}");
+    // No runner program at all: said before anything is built.
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        // A `PATH` with every program of this one but qemu.
+        let without = dir.join("without-qemu");
+        std::fs::create_dir_all(&without).unwrap();
+        for d in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let name = e.file_name();
+                if !name.to_string_lossy().starts_with("qemu-aarch64") && !without.join(&name).exists() {
+                    let _ = std::os::unix::fs::symlink(e.path(), without.join(&name));
+                }
+            }
+        }
+        let (ok, _, err) = both(manifest, &target, &[("PATH", without.to_str().unwrap())]);
+        assert!(!ok, "{err}");
+        assert!(
+            err.contains("the tests built for linux-arm64 do not run on this machine (linux-x64)")
+                && err.contains("(qemu-aarch64 or qemu-aarch64-static is not installed)")
+                && err.contains("`[target.linux-arm64]` then `runner = \"...\"`"),
+            "{err}"
+        );
+    }
+
+    // Under qemu, found on the `PATH`: the target's tests really run.
+    if !["qemu-aarch64", "qemu-aarch64-static"].into_iter().any(|q| have(q, "--version")) {
+        eprintln!("the tests for {TARGET} were not run: no qemu-aarch64 here");
+        return;
+    }
+    for extra in [&[][..], &["--release"][..]] {
+        let mut args = target.to_vec();
+        args.extend_from_slice(extra);
+        let (ok, out, err) = both(manifest, &args, &[]);
+        assert!(!ok && out.is_empty(), "{out}{err}");
+        assert!(err.contains("FAIL test \"one fails\" (src/calc_test.dovy,"), "{err}");
+        assert!(err.contains("output of the tests:\nbuilt for linux-arm64\n"), "{err}");
+        assert!(err.contains("test result: FAILED. 2 passed, 1 failed; N s"), "{err}");
+    }
+    let junit = std::fs::read_to_string(sides[1].join("target/test/linux-arm64/junit.xml")).unwrap();
+    assert!(junit.contains("tests=\"3\"") && junit.contains("failures=\"1\""), "{junit}");
+    let (ok, _, err) = both(manifest, &["--target", TARGET, "twice doubles", "--coverage"], &[]);
+    assert!(ok && err.contains("test result: ok. 1 passed, 0 failed, 2 filtered out"), "{err}");
+    assert!(sides[1].join("target/test/linux-arm64/lcov.info").is_file());
+}

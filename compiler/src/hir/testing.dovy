@@ -158,6 +158,15 @@ extend Collector {
             self.program.problems.add(Problem(file, t.start, t.end, "a table test (`test \"...\" for row in rows`) is not compiled yet", NOT_YET))
             return
         }
+        // A test is found by its file and its name (19.1): reports, an
+        // editor's test tree and `dovy test "name"` tell two apart by them.
+        for other in self.tests {
+            let spot = self.testExprs[other.func]
+            if other.name == t.name and spot != null and spot.file == file {
+                self.program.problems.add(Problem(file, t.start, t.end, "two tests of this file are named \"${t.name}\"", "a test is found by its file and its name; give each its own"))
+                break
+            }
+        }
         let error = self.prelude.items["Error"] ?? return
         if self.program.result < 0 or error.kind != TRAIT {
             return

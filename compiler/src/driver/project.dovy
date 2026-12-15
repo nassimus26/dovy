@@ -53,6 +53,8 @@ pub class BuildUnit(pub name: String) {
     // `[profile.dev] deps = "release"`: dev builds optimize the
     // dependencies and the standard library.
     pub var releaseDeps: Bool = false
+    // `[target.NAME] runner` of the manifest (19.12).
+    pub var runners: List<(String, List<String>)> = []
     pub var graph: Graph? = null
     // The `.sql` files of `migrations/`, sorted by name, as
     // `sql.Database.migrate` applies them: names (`migrations/001.sql`)
@@ -241,6 +243,10 @@ pub class Fetching {
     pub var update: List<String>? = null
     // The triple to build for (`--target`); empty for this machine's.
     pub var target: String = ""
+    // Where a single file's executable goes (`-o`): its objects go in
+    // `.dovy-build` there, so that builds of one file to two places
+    // never share them. Empty: the temporary directory.
+    pub var singleOut: String = ""
 
     // The triple built for.
     pub get triple: String = if target == "" then os.target() else target
@@ -257,7 +263,11 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
             Err(e) -> return Err("cannot read $path: ${e.message}")
         }
         let unit = BuildUnit(packageName(fileStem(path)))
-        unit.outDir = joinPath(tempDir(), ".dovy-build")
+        unit.outDir = joinPath(if how.singleOut != "" then absolute(how.singleOut) else tempDir(), ".dovy-build")
+        if how.cross {
+            // A build for another target has a folder named after it.
+            unit.outDir = joinPath(unit.outDir, targetNameOf(how.triple))
+        }
         unit.target = how.triple
         let file = SourceFile(absolute(path), text, "")
         file.script = true
@@ -277,6 +287,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     unit.target = how.triple
     unit.graph = graph
     unit.releaseDeps = top.releaseDeps
+    unit.runners = top.runners
     loadMigrations(unit)?
     unit.features = enabledFeatures(top.features, [], false)?
     let src = joinPath(root, "src")

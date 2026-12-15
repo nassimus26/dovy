@@ -54,6 +54,9 @@ internal class Manifest(pub name: String) {
     pub var registries: List<(String, String)> = []
     pub var patches: List<(String, Source)> = []
     pub var releaseDeps: Bool = false
+    // `[target.NAME] runner` (19.12): the program that runs the tests
+    // built for another target, with its arguments, by target.
+    pub var runners: List<(String, List<String>)> = []
     pub var embedSbom: Bool = false
     pub var hasCDependencies: Bool = false
     pub var cDependencies: List<CDep> = []
@@ -390,6 +393,24 @@ fun depsOf(table: List<JsonMember>, section: String, dir: String, registries: Li
     return Ok(out)
 }
 
+// The words of `text`, which blanks separate.
+pub fun blankSeparated(text: String): List<String> {
+    var words: List<String> = []
+    var from = 0
+    var i = 0
+    while i <= text.byteCount {
+        let blank = i == text.byteCount or text.__byte(i) == 32 or (text.__byte(i) >= 9 and text.__byte(i) <= 13)
+        if blank {
+            if i > from {
+                words.add(text.__slice(from, i))
+            }
+            from = i + 1
+        }
+        i += 1
+    }
+    return words
+}
+
 // Only `keys` may be in table `t`, which is named `name` in messages.
 fun onlyKeys(t: List<JsonMember>, keys: List<String>, name: String, takes: String): Result<Unit, String> {
     for m in sortedMembers(t) {
@@ -562,6 +583,40 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
             return Err("[lib] type = ${shown(ty)} is not a kind of library; write \"c\", \"python\", \"dynamic\" or \"plugin\"")
         }
         m.libType = s
+    }
+    let targets = memberOf(table, "target")
+    if targets != null {
+        let all = tableOf(targets) ?? return Err("[target] holds a table for each target, like `[target.linux-arm64]`")
+        for each in sortedMembers(all) {
+            let name = each.key
+            let t = tableOf(each.value) ?? return Err("[target] $name must be a table, like `[target.$name]` then `runner = \"...\"`")
+            onlyKeys(t, ["runner"], "[target.$name]", "`runner`")?
+            let runner = memberOf(t, "runner") ?? continue
+            var words: List<String> = []
+            var good = true
+            match runner {
+                JsonValue.Str(text) -> {
+                    words = blankSeparated(text)
+                }
+                JsonValue.Array(items) -> {
+                    for w in items {
+                        let word = stringOf(w)
+                        if word == null {
+                            good = false
+                        } else {
+                            words.add(word)
+                        }
+                    }
+                }
+                else -> {
+                    good = false
+                }
+            }
+            if not good or words.isEmpty {
+                return Err("[target.$name] runner is the program that runs what is built for $name: a string such as \"qemu-aarch64\", or a list of the program and its arguments")
+            }
+            m.runners.add((name, words))
+        }
     }
     let build = memberOf(table, "build")
     if build != null {

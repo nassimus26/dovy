@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A method's own type arguments are written after its name, also for a
+// method of a trait called through a bound or on a type parameter
+// (2.13), and a tuple's element that is a function is called in place
+// (2.7).
+trait Maker {
+    static fun make<T>(seed: T): Self
+    fun tag<U>(u: U): String
+    fun plain(): Int
+}
+
+value Box(pub n: Int) : Maker {
+    static fun make<T>(seed: T): Box = Box("$seed".byteCount)
+    fun tag<U>(u: U): String = "box $n: $u"
+    fun plain(): Int = n
+}
+
+fun use<M: Maker>(m: M): String {
+    let made = M.make<String>("four")
+    return m.tag<Int>(1) + ", " + made.tag<Bool>(true) + ", " + M.make<Int>(12345).tag("inferred")
+}
+
+fun pair(): ((Int) -> Int, Int) = ({ x -> x * 2 }, 21)
+
+fun main() {
+    print(use(Box(7)))
+    print(Box(3).tag<f64>(1.5))
+    let p = pair()
+    print(p.0(p.1))
+    let nested = (p, "x")
+    print(nested.0.0(5))
+}

@@ -658,8 +658,10 @@ fn the_dovy_compiler_reports_errors_and_warnings_as_the_rust_one_does() {
             ("src/util/util.dovy", "pub fun double(n: Int): Int = n * 2\n"),
             (
                 "tests/util_test.dovy",
-                "import util.double\n\ntest \"doubles\" {\n    require(double(\"two\") == 4)\n}\n",
+                "import util.double\n\ntest \"doubles\" {\n    require(double(\"two\") == 4)\n}\n\ntest \"doubles\" {\n    require(double(2) == 4)\n}\n",
             ),
+            // The same name in another file is another test.
+            ("tests/more_test.dovy", "import util.double\n\ntest \"doubles\" {\n    require(double(2) == 4)\n}\n"),
         ] {
             let at = side.join("broken").join(name);
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -668,6 +670,7 @@ fn the_dovy_compiler_reports_errors_and_warnings_as_the_rust_one_does() {
     }
     let report = sides.same("broken", &[]);
     assert!(report.contains("error: expected `Int`, found `String`"), "{report}");
+    assert_eq!(report.matches("error: two tests of this file are named \"doubles\"").count(), 1, "{report}");
     // `config` on a program with errors.
     sides.config("broken", &["metadata"]);
 

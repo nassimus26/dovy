@@ -1015,6 +1015,9 @@ pub class Collected(c: Collector) {
     // Whether code of `file` inside `selfAdt` may name the nested `inner`.
     pub fun nestedVisible(inner: Int, selfAdt: Int, file: Int): Bool = c.nestedVisible(inner, selfAdt, self.testAccess(file))
 
+    // How many problems resolving names and types has reported so far.
+    pub fun problemCount(): Int = c.program.problems.count
+
     // Why the top-level `name`, as `file` sees it, cannot be used there:
     // "" when it can.
     pub fun privateWhy(file: Int, name: String): String {

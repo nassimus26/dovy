@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A report underlines the part of the code it is about, also when a
+// larger expression or statement starts there: a name used as what it
+// is not (4.3, 4.4), a pattern that cannot match (8.2), an `unsafe`
+// call (15.2), a duration too long (17.6) and a destructuring of the
+// wrong size (2.7).
+const LIMIT: Int = 1
+
+value Counter(pub n: Int, pub step: (Int) -> Int) {
+    get twice: Int = n * 2
+
+    mut fun bump() {
+        n += 1
+    }
+
+    fun viaLambda(): Int {
+        let later = { bump() }
+        return 1
+    }
+
+    fun callsMut() {
+        bump()
+    }
+
+    fun own(): Int {
+        twice()
+        n()
+        return LIMIT() + 1
+    }
+
+    static fun fresh(): Int = n + 1
+}
+
+enum Light { Red, Green }
+
+fun pick(light: Light, n: Int, items: List<Int>): Int = match light {
+    Light.Red   -> match n {
+        5..1   -> 2
+        [a, b] -> 3
+        else   -> 4
+    }
+    is Missing  -> 1
+    Light.Green -> 3
+}
+
+unsafe fun danger(): Int = 1
+
+fun main() {
+    let c = Counter(1, { a -> a })
+    let a = c.twice() + 1
+    let b = c.n() + 1
+    let d = 99999999999999h + 1h
+    let e = danger() + 1
+    let t = "a".toC(1) == null
+    var p = 1
+    var q = 2
+    (p, q) = 5
+    for i in c {
+    }
+    print(a + b + e + p + q)
+}

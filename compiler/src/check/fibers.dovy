@@ -177,7 +177,7 @@ extend BodyCk {
         let shared = selfAdt >= 0 and program.adts[selfAdt].shared
         let me = if shared then selfLocal else -1
         if exprs.count != 1 {
-            self.error(start, "`waitUntil` takes one argument: the condition, as a lambda")
+            self.error(start, "`waitUntil` takes one argument: the condition, as a lambda", end)
         }
         let condTy = self.types.function([], BOOL, false)
         var cond: List<Int> = []

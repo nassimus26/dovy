@@ -178,7 +178,7 @@ pair.0                // 1
 A tuple is an anonymous value type. Tuples of more than three elements draw a lint that suggests a named `value`.
 
 - A tuple has two to eight elements. `()` is `Unit`, and `(x)` is `x` in parentheses.
-- `t.0`, `t.1` read the elements; `t.0.1` reads into a nested tuple, and `t?.0` reads through a nullable tuple.
+- `t.0`, `t.1` read the elements; `t.0.1` reads into a nested tuple, and `t?.0` reads through a nullable tuple. An element that is a function is called in place: `handlers.0(x)`.
 - Tuples compare with `==`, hash, and show as `(1, one)`, so they serve as map keys. They have no order.
 - A tuple's type is written `(Int, String)` everywhere, in messages and in `T.name` too; `T.kind` is `Tuple`.
 - A tuple pattern `(a, b)` takes apart a tuple, a value by its fields in order, or a `@Data` class by its header fields, in `let`, `for` and `match` ([3.1](03-bindings-and-functions.md#31-local-bindings), [8.2](08-control-flow.md#82-match)). In `let` and `for` the pattern must always match.
@@ -283,7 +283,7 @@ fun index<K, V>(items: List<V>, key: (V) -> K): Map<K, V>
 ```
 
 - Type parameters may have trait bounds, joined with `+`, either inline or in a `where` clause.
-- Type arguments are inferred at call sites. They can be given explicitly: `parse<Int>(text)`.
+- Type arguments are inferred at call sites. They can be given explicitly: `parse<Int>(text)`. A method's own type arguments are given the same way, after its name: `box.map<String>(f)`, and `m.go<Int>(1)` for a method of a trait called through a bound; the type's or the trait's own parameters are not repeated there.
 - A type parameter may have a default: `Result<T, E = any Error>`.
 - Generic code is specialized per type in every build, so `List<Point>` is flat and calls are direct ([21.5](21-implementation.md#215-generics)).
 - Because each type gets its own copy, a generic function cannot call itself with a larger type each time: `fun grow<T>(x: T, n: Int): Int = if n == 0 then 0 else grow(Wrap(x), n - 1)` would need a copy for `Wrap<T>`, `Wrap<Wrap<T>>` and so on without end. The compiler reports it once the type arguments nest 64 types deep, which no other program reaches; the growing value is passed as a `dyn` trait value or a class instead.

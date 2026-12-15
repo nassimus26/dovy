@@ -647,7 +647,7 @@ extend BodyCk {
             if meta.kind == META_TYPE and name == "implements" {
                 let tr = self.namedTrait(call, start) ?? return errorExpr(start, end)
                 if args.count > 0 {
-                    error(start, "`implements` takes no arguments")
+                    error(start, "`implements` takes no arguments", end)
                 }
                 return self.boolExpr(self.implements(meta.owner, tr), start, end)
             }
@@ -684,7 +684,7 @@ extend BodyCk {
             return notPorted("reflection's `set`")
         }
         if args.count != 1 {
-            error(start, "`get` takes the field only")
+            error(start, "`get` takes the field only", end)
         }
         let recv = expr(base, hintOf(fm.owner))
         let rt = ty(recv)

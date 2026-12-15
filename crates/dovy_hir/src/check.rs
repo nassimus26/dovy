@@ -6759,6 +6759,17 @@ impl<'a> BodyCk<'a> {
         let Some(base) = callee.children().next() else { return self.error_expr(range) };
         let Some(name_node) = child(callee, NAME_REF) else {
             let f = self.tuple_field(callee, &base);
+            let ty = self.ty(f);
+            let c_fn = |t: Ty| self.cx.hir.adt_of(t).is_some_and(|(a, _)| Some(a) == self.cx.hir.cfn);
+            if ty != Ty::Error
+                && self.cx.hir.fn_of(ty).is_none()
+                && !c_fn(ty)
+                && !self.cx.hir.inner(ty).is_some_and(c_fn)
+            {
+                let shown = self.cx.hir.show(ty);
+                self.error(callee.text_range(), format!("a `{shown}` cannot be called"));
+                return self.error_expr(range);
+            }
             return self.call_value(f, args, range);
         };
         let name = name_node.text().to_string();

@@ -499,7 +499,7 @@ extend Collector {
     // A type that takes no type arguments.
     fun plain(file: Int, tree: Tree, node: Int, given: TypeArgs, ty: Type): Type {
         if given.written {
-            problem(file, tree, node, "`${tree.textOf(node)}` takes no type arguments")
+            problem(file, tree, node, "`${program.types.show(ty, program.names())}` takes no type arguments")
         }
         return ty
     }

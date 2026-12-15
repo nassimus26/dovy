@@ -40,6 +40,7 @@ A build whose inputs did not change is skipped: `dovy build` and `dovy run` keep
 | `dovy test --doc` | Only the examples in `///` comments, which every `dovy test` also runs |
 | `dovy test --coverage` | Also writes `target/test/lcov.info`; `--coverage-min 80` fails below 80% |
 | `dovy test --format teamcity` | Output that editors read to build their test tree |
+| `dovy test --target linux-arm64` | The tests built for another target, run through qemu, wine or the target's `runner` in `dovy.toml`; `--no-run` only builds them |
 | `dovy fmt` | Formats every file in the one style; `--check` only reports |
 | `dovy doc` | Writes the documentation of the project; `--openapi` writes its HTTP API |
 

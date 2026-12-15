@@ -275,7 +275,7 @@ extend BodyCk {
         return "$name<${parts.join(", ")}>"
     }
 
-    internal fun checkBounds(fname: String, generics: List<Int>, targs: List<Type>, at: Int) {
+    internal fun checkBounds(fname: String, generics: List<Int>, targs: List<Type>, at: Int, end: Int) {
         var s: List<Bind> = []
         var i = 0
         while i < generics.count and i < targs.count {
@@ -295,7 +295,7 @@ extend BodyCk {
                 let tr = TraitRef(b.id, args)
                 if not implements(b0.ty, tr) {
                     let badt = types.adtOf(b0.ty)
-                    error(at, "`${show(b0.ty)}` does not implement `${showTrait(tr)}`, which `${param.name}` requires in `$fname`", help = if badt >= 0 then "list it after `:` where `${program.adts[badt].name}` is declared" else "")
+                    error(at, "`${show(b0.ty)}` does not implement `${showTrait(tr)}`, which `${param.name}` requires in `$fname`", end, help = if badt >= 0 then "list it after `:` where `${program.adts[badt].name}` is declared" else "")
                 }
             }
         }

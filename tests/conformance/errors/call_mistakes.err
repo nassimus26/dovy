@@ -1,0 +1,74 @@
+error: `open` on a method is not compiled yet
+  --> call_mistakes.dovy:19:5
+   |
+19 |     open fun opened(): Int = n
+   |     ^^^^
+   |
+help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
+error: `shared` on a method is not compiled yet
+  --> call_mistakes.dovy:23:5
+   |
+23 |     shared fun both() {}
+   |     ^^^^^^
+   |
+help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
+error: `open` on a method is not compiled yet
+  --> call_mistakes.dovy:24:12
+   |
+24 |     static open fun zero(): Int = 0
+   |            ^^^^
+   |
+help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
+error: `Maker.tag` takes 1 type argument, and 2 are given
+  --> call_mistakes.dovy:29:37
+   |
+29 | fun use<M: Maker>(m: M): Int = m.tag<Int, Int>(1) + m.plain<Int>() + M.make<Int, Int>(2).plain()
+   |                                     ^^^^^^^^^^
+error: `Maker.plain` takes 0 type arguments, and 1 is given
+  --> call_mistakes.dovy:29:60
+   |
+29 | fun use<M: Maker>(m: M): Int = m.tag<Int, Int>(1) + m.plain<Int>() + M.make<Int, Int>(2).plain()
+   |                                                            ^^^^^
+error: `Maker.make` takes 1 type argument, and 2 are given
+  --> call_mistakes.dovy:29:76
+   |
+29 | fun use<M: Maker>(m: M): Int = m.tag<Int, Int>(1) + m.plain<Int>() + M.make<Int, Int>(2).plain()
+   |                                                                            ^^^^^^^^^^
+error: `Int` takes no type arguments
+  --> call_mistakes.dovy:31:13
+   |
+31 | fun wide(a: Int<String>, b: String<Int>): Int = 1
+   |             ^^^^^^^^^^^
+error: `String` takes no type arguments
+  --> call_mistakes.dovy:31:29
+   |
+31 | fun wide(a: Int<String>, b: String<Int>): Int = 1
+   |                             ^^^^^^^^^^^
+error: `Box` does not implement `Ord`, which `T` requires in `largest`
+  --> call_mistakes.dovy:34:11
+   |
+34 |     print(largest(Box(1)).n)
+   |           ^^^^^^^^^^^^^^^
+   |
+help: list it after `:` where `Box` is declared
+error: a `Int` cannot be called
+  --> call_mistakes.dovy:36:11
+   |
+36 |     print(p.0(1))
+   |           ^^^
+error: a `String` cannot be called
+  --> call_mistakes.dovy:37:11
+   |
+37 |     print(p.1("b"))
+   |           ^^^
+error: `total` belongs to each `Account`, not to the type
+  --> call_mistakes.dovy:38:13
+   |
+38 |     Account.total = 1
+   |             ^^^^^
+error: `total` belongs to each `Account`, not to the type
+  --> call_mistakes.dovy:39:19
+   |
+39 |     print(Account.total)
+   |                   ^^^^^
+error: could not compile `call_mistakes`: 13 errors

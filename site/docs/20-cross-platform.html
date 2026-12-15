@@ -234,7 +234,10 @@ true</div></div>
       - uses: actions/checkout@v4
       - run: dovy test
       - run: dovy build --release</code></pre></div>
-<p>Cross-compiled Linux arm64 binaries can be tested on an x64 machine under <code>qemu-user</code>, which is how Dovy's own cross-target tests run.</p>
+<p>One machine can also run the tests of another target. <code>dovy test --target linux-arm64</code> builds the tests for it and runs them under <code>qemu-aarch64</code> when it is installed, and <code>--target windows-x64</code> runs them under <code>wine64</code>; this is how Dovy's own cross-target tests run. Any other program is named in <code>dovy.toml</code>, and gets the path of the tests as its last argument:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[target.linux-arm64]
+runner = ["qemu-aarch64", "-L", "/usr/aarch64-linux-gnu"]</code></pre></div>
+<p><code>dovy test --target linux-arm64 --no-run</code> only builds the tests and prints their path (<code>target/test/linux-arm64/&lt;name&gt;_test</code>), to copy them to a device and run them there.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
