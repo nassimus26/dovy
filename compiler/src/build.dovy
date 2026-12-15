@@ -36,7 +36,7 @@ import codegen.{buildObject, buildParts, buildQuick, bytesKey, cacheKey, dotFeat
 import driver.{loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, updateProject, targetTriple, targetName, toolchainFor, BuildUnit, Fetching, Toolchain}
 import fs
 import lower.{checkUnitProgram, Checked}
-import driver.{render, renderWarning, colored, Diagnostic}
+import driver.{render, renderWarning, colored, importForExamples, Diagnostic}
 import hir.Problem
 import syntax.Tree
 import mir.{cover, hexOf, optimize, readMir, writeMir, Program, SourceFile, textOf}
@@ -302,7 +302,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     let outDir = if extension != "" then extension else parentOf(request.output)
     if outDir != "" {
         match fs.createDir(outDir, parents = true) {
-            Ok(_) -> {}
+            Ok(_)  -> {}
             Err(e) -> return Err("cannot create $outDir: ${e.message}")
         }
     }
@@ -749,6 +749,11 @@ internal fun reported(checked: Checked, unit: BuildUnit, trees: List<Tree>, disp
     if checked.errors.isEmpty {
         for w in checked.warnings {
             if w.file < unit.files.count and unit.files[w.file].generated {
+                continue
+            }
+            // An import that only the file's documentation examples use
+            // is used (18.6).
+            if w.file < unit.files.count and importForExamples(unit.files[w.file].text, w.message) {
                 continue
             }
             let text = renderWarning(diagnostic(w), color)

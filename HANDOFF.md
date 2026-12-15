@@ -275,6 +275,8 @@ that compares their dumps.
    three. Also fixed: release traces named generated files of a project
    as the first file (`dwarf.rs`, `dwarf.dovy`), and `dovyc build
    --release` did not set the release profile for `@When`.
+   An import that only a file's examples use is not reported as unused
+   by builds and tests (the language servers still report it).
    Seen, not fixed (type checker): `import time.{Duration}` is an error in
    `dovy` ("package `std.time` has no `Duration`") but only an unused
    import warning in `dovyc`.
