@@ -605,6 +605,10 @@ pub class Mesh(internal on: Cluster, pub devices: List<Device>, internal id: Str
         return Ok(pipe)
     }
 
+    /// A plan of operations on matrices sharded on this mesh, whose
+    /// shardings are chosen for the whole computation before it runs.
+    pub fun plan(): Plan = Plan(self)
+
     /// Frees every tensor of the mesh on every node.
     pub fun close() {
         let prefix = "$id/"
