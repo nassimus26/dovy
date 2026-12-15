@@ -210,6 +210,8 @@ fun stmtGapA64(program: Program, s: Stmt, apple: Bool): String? {
 // rows for the trace table.
 internal class A64Output(pub apple: Bool) {
     pub var asm = A64()
+    // As `NativeOutput.indexBySymbol`.
+    pub var indexBySymbol = false
     pub var rodata = ByteBuffer()
     pub var dataSymbols: List<(String, Int)> = []
     pub var functions: List<DefinedFunction> = []
@@ -243,9 +245,10 @@ internal class A64Output(pub apple: Bool) {
 
 // The object of the functions `chosen` marks, and the trace information
 // of each: Mach-O for Arm64 macOS (`apple`), ELF for Arm64 Linux.
-internal fun nativeObjectA64(program: Program, chosen: List<Bool>, primary: Bool = false, apple: Bool = true): Result<(Bytes, DebugInfo), String> {
+internal fun nativeObjectA64(program: Program, chosen: List<Bool>, primary: Bool = false, apple: Bool = true, indexBySymbol: Bool = false): Result<(Bytes, DebugInfo), String> {
     let t0 = __monotonicNanos()
     var out = A64Output(apple)
+    out.indexBySymbol = indexBySymbol
     var i = 0
     while i < program.functions.count {
         if chosen[i] {
@@ -881,7 +884,12 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
         asm.leaSymbol(X1, out.dataSymbol(program, site), 0)
         asm.movImm(X2, len)
         asm.mov(X3, XFP)
-        asm.movImm(4, index)
+        if out.indexBySymbol {
+            asm.leaSymbol(4, "$INDEX_SYMBOL_PREFIX${textOf(func.symbol)}", 0)
+            asm.load(4, 4, 0, 4)
+        } else {
+            asm.movImm(4, index)
+        }
     }
 
     fun trap(kind: TrapKind, site: Int) {
