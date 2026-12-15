@@ -367,9 +367,13 @@ that compares their dumps.
    --release` did not set the release profile for `@When`.
    An import that only a file's examples use is not reported as unused
    by builds and tests (the language servers still report it).
-   Seen, not fixed (type checker): `import time.{Duration}` is an error in
-   `dovy` ("package `std.time` has no `Duration`") but only an unused
-   import warning in `dovyc`.
+   The checks of imports (12.2) are in `dovyc` (15 Dec; `checkImports`
+   of `compiler/src/hir/packages.dovy`, the port of `check_imports`): a
+   name its package does not have or keeps to itself, the file's own
+   package, a name imported twice or declared too; test code imports
+   what its project does not export (`Packages.relaxed`, 19.2). They
+   were only "imported but never used" warnings before. Compared in
+   `selfhost_test` (projects `imports` and `imported`).
    Phase 4 step 5 is at 100%. Ideas beyond it: `dovyc test --target`
    (`dovy` has none either), `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
