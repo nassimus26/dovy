@@ -154,8 +154,17 @@ that compares their dumps.
      `libclang-rt-18-dev` in the container).
    - Windows: `driver/msvc.dovy` finds link.exe, MSVC's and the SDK's
      libraries through vswhere and the usual folders when `VCINSTALLDIR` is
-     unset (test in `driver_test.dovy` on a fake tree). Not yet run on
-     Windows: watch a windows job.
+     unset (test in `driver_test.dovy` on a fake tree). Runs on the
+     windows-x64 and windows-arm64 CI runners.
+   - Windows native code (2026-12-15): both native generators write COFF
+     (`codegen/coffout.dovy`) with .pdata/.xdata unwind tables and the
+     Win64 / Arm64 Windows conventions; `selfhost_llvm`'s
+     `the_dovy_compiler_builds_programs_that_run` passes on both Windows
+     runners (probe: workflow_dispatch with `inputs[probe]`). Cached
+     objects end in `.o` (link.exe reads an extensionless path as
+     `.obj`). The runtime's x64 Windows trace walk reads native frames
+     (frame register set first in the prologue) as plain frame records.
+     C structs by value and variadic C calls still go to clang there.
    - LLVM's C API: `codegen/llvmc.dovy` loads libLLVM of clang's major
      version (DOVY_LIBLLVM, else llvm-config's libdir and usual dirs) and
      runs parse, default<O3> (+ loop/SLP vectorization, as clang), and
@@ -166,7 +175,7 @@ that compares their dumps.
      clang still runs for --explain, profiles, --cpu. DOVY_LLVM=clang
      turns it off. Calling a C-function-pointer field `f(x)` now works in
      both compilers.
-   Left: the native generator for Windows; the
+   Left: the
    bench gates' timings on dovyc builds on the reference machine; C
    libraries (`[lib] type = "c"`); a cheaper key for native parts.
    Python extension modules (`[lib] type = "python"`) are built on macOS and Linux
