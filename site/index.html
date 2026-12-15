@@ -47,14 +47,14 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261215examples">
+<link rel="stylesheet" href="style.css?v=20261215nav">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
   function gtag(){dataLayer.push(arguments);}
   gtag('js', new Date());
 </script>
-<link rel="stylesheet" href="ecosystem.css?v=20261215f">
+<link rel="stylesheet" href="ecosystem.css?v=20261215g">
 </head>
 <body>
 <header class="top">
@@ -63,8 +63,9 @@
       <img class="logo logo-light" src="img/dovy-logo-light.svg" alt="Dovy">
       <img class="logo logo-dark" src="img/dovy-logo-dark.svg" alt="Dovy">
     </a>
-    <div class="links">
-      <a href="docs/index.html">Documentation</a>
+    <button type="button" class="nav-toggle" aria-expanded="false" aria-controls="home-links" hidden>Menu</button>
+    <div class="links" id="home-links">
+      <a href="docs/index.html">Docs</a>
       <a href="tutorials/index.html">Tutorials</a>
       <a href="#cross-platform">Cross-platform</a>
       <a href="#language">Language</a>
@@ -75,8 +76,8 @@
       <a href="#start">Get started</a>
       <a href="docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
-      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
     </div>
+    <button type="button" class="theme" id="theme" aria-label="Switch to light theme" title="Switch to light theme">☀</button>
   </nav>
 </header>
 
@@ -653,7 +654,7 @@ dovy run</code></pre></div>
     </div>
   </div>
 </footer>
-<script src="common.js?v=20261214i" defer></script>
+<script src="common.js?v=20261215nav" defer></script>
 <script src="app.js?v=20261214v" defer></script>
 </body>
 </html>
