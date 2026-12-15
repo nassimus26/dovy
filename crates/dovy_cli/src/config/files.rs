@@ -297,6 +297,19 @@ fn toml_value(text: &str, at: usize, path: &[String], out: &mut Vec<Entry>) -> (
 }
 
 /// The tables a dotted key makes on its way (`a.b.c = 1` makes `a.b`).
+/// The parts of a dotted key written at `start`, each with its range
+/// (without a list index such as `[0]`).
+fn dotted(key: &str, start: usize) -> Vec<(String, TextRange)> {
+    let mut out = Vec::new();
+    let mut at = start;
+    for part in key.split('.') {
+        let name = part.find('[').map_or(part, |b| &part[..b]);
+        out.push((name.to_string(), range(at, at + name.len())));
+        at += part.len() + 1;
+    }
+    out
+}
+
 fn push_tables(out: &mut Vec<Entry>, path: &[String], parts: &[(String, TextRange)]) {
     let mut p = path.to_vec();
     for (k, r) in &parts[..parts.len().saturating_sub(1)] {
@@ -461,7 +474,12 @@ fn yaml_read(text: &str) -> Read {
         let mut path: Vec<String> = stack.iter().map(|(_, k)| k.clone()).collect();
         // `a.b: 1` in YAML is the key `a.b`; Spring Boot reads it as a
         // path, and so does Dovy.
-        path.extend(key.split('.').map(str::to_string));
+        let quote = usize::from(usize::from(key_range.len()) > key.len());
+        let parts = dotted(&key, usize::from(key_range.start()) + quote);
+        let base = path.clone();
+        path.extend(parts.iter().map(|(k, _)| k.clone()));
+        push_tables(&mut entries, &base, &parts);
+        let key_range = parts.last().map_or(key_range, |(_, r)| *r);
         let rest = &text[value_at..at + line.len()];
         let lead = rest.len() - rest.trim_start().len();
         let rest_t = rest.trim_start();
@@ -526,8 +544,10 @@ fn properties_read(text: &str) -> Read {
         if list_index {
             v = Value { kind: Kind::Array(vec![v.clone()]), text: v.text.clone(), range: v.range };
         }
-        let key_start = start + key.rfind('.').map_or(0, |d| d + 1);
-        entries.push(Entry { path, key_range: range(key_start, start + key.len()), value: v });
+        let parts = dotted(key, start);
+        push_tables(&mut entries, &[], &parts);
+        let key_range = parts.last().map_or(range(start, start + key.len()), |(_, r)| *r);
+        entries.push(Entry { path, key_range, value: v });
     }
     Read { entries, errors: Vec::new() }
 }

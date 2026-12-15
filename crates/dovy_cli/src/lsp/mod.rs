@@ -356,7 +356,16 @@ impl Server {
     }
 
     fn request(&mut self, method: &str, params: &Value) -> Result<Value, (i64, String)> {
-        if matches!(method, "textDocument/completion" | "textDocument/hover" | "textDocument/definition")
+        if matches!(
+            method,
+            "textDocument/completion"
+                | "textDocument/hover"
+                | "textDocument/definition"
+                | "textDocument/references"
+                | "textDocument/prepareRename"
+                | "textDocument/rename"
+                | "textDocument/codeAction"
+        )
             && doc_key(params).is_some_and(|k| crate::config::is_config_file(&k))
         {
             return Ok(self.config_request(method, params).unwrap_or(Value::Null));
@@ -659,11 +668,12 @@ impl Server {
 
     /// Check the configuration files of project `i` and publish their
     /// problems: the open ones as the editor has them, the others as saved.
-    fn check_configs(&mut self, i: usize) {
-        self.projects[i].config_dirty = false;
+    /// The configuration files of a project in read order, with the
+    /// editor's text of those that are open.
+    fn config_texts(&self, i: usize) -> Vec<(PathBuf, String)> {
         let p = &self.projects[i];
         if p.single {
-            return;
+            return Vec::new();
         }
         let mut paths: Vec<PathBuf> = crate::config::project_files(&p.key).iter().map(|x| canonical(x)).collect();
         for k in self.docs.keys() {
@@ -671,19 +681,81 @@ impl Server {
                 paths.push(k.clone());
             }
         }
-        let texts: Vec<(PathBuf, String)> = paths
+        let mut texts: Vec<(PathBuf, String)> = paths
             .iter()
             .filter_map(|k| match self.docs.get(k) {
                 Some(d) => Some((k.clone(), d.text.clone())),
                 None => std::fs::read_to_string(k).ok().map(|t| (k.clone(), t)),
             })
             .collect();
-        let known = crate::config::keys_of(&texts);
+        crate::config::read_order(&mut texts);
+        texts
+    }
+
+    /// A range in a configuration file's text, for the editor.
+    fn text_range(&self, text: &str, r: TextRange) -> Value {
+        let ix = LineIndex::new(text);
+        let (sl, sc) = ix.position(text, r.start().into(), self.enc);
+        let (el, ec) = ix.position(text, r.end().into(), self.enc);
+        json!({ "start": { "line": sl, "character": sc }, "end": { "line": el, "character": ec } })
+    }
+
+    fn path_uri(&self, path: &Path) -> String {
+        self.uris.get(path).cloned().unwrap_or_else(|| path_to_uri(path))
+    }
+
+    /// Every place in the configuration files that sets a key a field is
+    /// read under.
+    fn field_key_uses(&self, pi: usize, adt: dovy_hir::AdtId, index: usize) -> Vec<Value> {
+        let files = self.config_texts(pi);
+        let mut out = Vec::new();
+        for (path, _) in self.projects[pi].meta.keys_of_field(adt, index) {
+            for (file, text, r) in crate::config::key_uses(&files, &path) {
+                out.push(json!({ "uri": self.path_uri(&file), "range": self.text_range(&text, r) }));
+            }
+        }
+        out
+    }
+
+    /// The edits that rename a field to `new`: in the program and, where
+    /// its key follows its name, in every configuration file.
+    fn field_rename(&self, pi: usize, target: Target, new: &str) -> HashMap<String, Vec<Value>> {
+        let a = self.analysis(pi);
+        let mut changes: HashMap<String, Vec<Value>> = HashMap::new();
+        for o in a.references(target) {
+            let Some(uri) = self.file_uri(a, o.file) else { continue };
+            changes
+                .entry(uri)
+                .or_default()
+                .push(json!({ "range": self.range_json(a, o.file, o.range), "newText": new }));
+        }
+        if let Target::Field(adt, index) = target {
+            let files = self.config_texts(pi);
+            for (path, follows) in self.projects[pi].meta.keys_of_field(adt, index) {
+                if !follows {
+                    continue;
+                }
+                for (file, text, r, written) in crate::config::rename_edits(&files, &path, new) {
+                    changes
+                        .entry(self.path_uri(&file))
+                        .or_default()
+                        .push(json!({ "range": self.text_range(&text, r), "newText": written }));
+                }
+            }
+        }
+        changes
+    }
+
+    fn check_configs(&mut self, i: usize) {
+        self.projects[i].config_dirty = false;
+        let p = &self.projects[i];
+        if p.single {
+            return;
+        }
+        let texts = self.config_texts(i);
+        let all = crate::config::project_problems(&p.meta, &texts);
         let mut messages = Vec::new();
-        for (k, text) in &texts {
-            let Some(format) = crate::config::Format::of(k) else { continue };
-            let problems =
-                if p.meta.is_empty() { Vec::new() } else { crate::config::check(&p.meta, text, format, &known) };
+        for ((k, text), problems) in texts.iter().zip(all) {
             let ix = LineIndex::new(text);
             let diags: Vec<Value> = problems
                 .iter()
@@ -746,7 +818,7 @@ impl Server {
                     .collect();
                 json!({ "isIncomplete": false, "items": items })
             }
-            "textDocument/hover" => match crate::config::hover(meta, &text, offset, format) {
+            "textDocument/hover" => match crate::config::hover_in(meta, &self.config_texts(pi), &text, offset, format) {
                 Some((value, r)) => json!({ "contents": { "kind": "markdown", "value": value }, "range": range(r) }),
                 None => Value::Null,
             },
@@ -759,6 +831,68 @@ impl Server {
                     Some(l) => l,
                     None => Value::Null,
                 }
+            }
+            "textDocument/references" => {
+                let Some(path) = crate::config::path_at(meta, &text, offset, format) else { return Some(json!([])) };
+                let field = meta.prop(&path).and_then(|p| p.field).or_else(|| meta.group(&path).and_then(|g| g.field));
+                let mut out = Vec::new();
+                if let Some((adt, index)) = field
+                    && let Some(a) = self.projects[pi].analysis.as_ref()
+                {
+                    let declaration = params["context"]["includeDeclaration"].as_bool().unwrap_or(true);
+                    out.extend(
+                        a.references(Target::Field(adt, index))
+                            .filter(|o| declaration || !o.def)
+                            .filter_map(|o| self.location(a, o.file, o.range)),
+                    );
+                    out.extend(self.field_key_uses(pi, adt, index));
+                } else {
+                    for (file, t, r) in crate::config::key_uses(&self.config_texts(pi), &path) {
+                        out.push(json!({ "uri": self.path_uri(&file), "range": self.text_range(&t, r) }));
+                    }
+                }
+                Value::Array(out)
+            }
+            "textDocument/prepareRename" => match crate::config::renamable_at(meta, &text, offset, format) {
+                Some((r, written, _)) => json!({ "range": range(r), "placeholder": written }),
+                None => Value::Null,
+            },
+            "textDocument/rename" => {
+                let (_, written, (adt, index)) = crate::config::renamable_at(meta, &text, offset, format)?;
+                let new = params["newName"].as_str().unwrap_or("").trim_matches('"').to_string();
+                let field = crate::config::meta::rename_back(&new);
+                let valid = field.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_')
+                    && field.chars().all(|c| c.is_alphanumeric() || c == '_')
+                    && SyntaxKind::from_keyword(&field).is_none();
+                if !valid || written.is_empty() {
+                    return Some(Value::Null);
+                }
+                json!({ "changes": self.field_rename(pi, Target::Field(adt, index), &field) })
+            }
+            "textDocument/codeAction" => {
+                let files = self.config_texts(pi);
+                let key = doc_key(params)?;
+                let at = files.iter().position(|(k, _)| *k == key)?;
+                let all = crate::config::project_problems(meta, &files);
+                let r = &params["range"];
+                let start = offset_of(&ix, &text, &r["start"], enc);
+                let end = offset_of(&ix, &text, &r["end"], enc).max(start);
+                let want = TextRange::new(TextSize::from(start as u32), TextSize::from(end as u32));
+                let uri = self.path_uri(&key);
+                let actions: Vec<Value> = crate::config::fixes_in(&all[at], want)
+                    .into_iter()
+                    .map(|(p, f)| {
+                        let severity = if p.severity == crate::config::Severity::Error { 1 } else { 2 };
+                        json!({
+                            "title": f.title,
+                            "kind": "quickfix",
+                            "isPreferred": true,
+                            "diagnostics": [diagnostic(&ix, &text, p.range, &p.message, p.help.as_deref(), severity, enc)],
+                            "edit": { "changes": { uri.clone(): [{ "range": range(f.range), "newText": f.text }] } },
+                        })
+                    })
+                    .collect();
+                Value::Array(actions)
             }
             _ => Value::Null,
         })
@@ -846,6 +980,20 @@ impl Server {
         if let Some(d) = docs {
             value.push_str("\n\n");
             value.push_str(&d);
+        }
+        if let Some(Target::Field(adt, index)) = a.occ_at(fi, offset).map(|o| o.target) {
+            let meta = &self.projects[pi].meta;
+            let keys = meta.keys_of_field(adt, index);
+            if !keys.is_empty() {
+                let files = self.config_texts(pi);
+                for (path, _) in keys {
+                    let shown = meta.prop(&path).map(|p| p.kebab()).unwrap_or_else(|| path.join("."));
+                    value.push_str(&format!("\n\n---\nConfiguration key `{shown}`. "));
+                    if meta.prop(&path).is_some() {
+                        value.push_str(&crate::config::set_in(meta, &files, &path));
+                    }
+                }
+            }
         }
         Ok(json!({ "contents": { "kind": "markdown", "value": value }, "range": self.range_json(a, fi, range) }))
     }
@@ -1155,6 +1303,10 @@ impl Server {
             .filter(|o| declaration || !o.def)
             .filter_map(|o| self.location(a, o.file, o.range))
             .collect();
+        let mut found = found;
+        if let Target::Field(adt, index) = target {
+            found.extend(self.field_key_uses(pi, adt, index));
+        }
         Ok(Value::Array(found))
     }
 
@@ -1200,15 +1352,7 @@ impl Server {
         if !self.renamable(a, target) {
             return Err((REQUEST_FAILED, "this is declared by the standard library, which cannot be renamed".into()));
         }
-        let mut changes: HashMap<String, Vec<Value>> = HashMap::new();
-        for o in a.references(target) {
-            let Some(uri) = self.file_uri(a, o.file) else { continue };
-            changes
-                .entry(uri)
-                .or_default()
-                .push(json!({ "range": self.range_json(a, o.file, o.range), "newText": new }));
-        }
-        Ok(json!({ "changes": changes }))
+        Ok(json!({ "changes": self.field_rename(pi, target, &new) }))
     }
 
     fn format(&mut self, params: &Value) -> Result<Value, (i64, String)> {
