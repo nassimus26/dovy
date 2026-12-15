@@ -358,9 +358,17 @@ pub(crate) fn identities(hir: &Hir) -> Vec<String> {
     hir.funcs
         .iter()
         .map(|f| {
-            let n = seen.entry(f.name.as_str()).or_insert(0);
+            // An annotation argument's function is named after its own id
+            // (`@Foreign.symbol$1466`), which moves when a function comes
+            // before it: it is known by the name without the id, and its
+            // place among the arguments of that name.
+            let name = match f.name.rsplit_once('$') {
+                Some((base, id)) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) => base,
+                _ => f.name.as_str(),
+            };
+            let n = seen.entry(name).or_insert(0);
             *n += 1;
-            format!("{}#{}", f.name, *n - 1)
+            format!("{}#{}", name, *n - 1)
         })
         .collect()
 }

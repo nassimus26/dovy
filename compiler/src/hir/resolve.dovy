@@ -241,6 +241,58 @@ extend Collector {
         return ERROR
     }
 
+    // `A.B.C` naming a type declared inside a type, or -1.
+    fun nestedTypePath(file: Int, tree: Tree, names: List<Int>, selfAdt: Int): Int {
+        let first = self.lookupScoped(file, tree.textOf(names[0]), selfAdt) ?? return -1
+        if first.kind != ADT or not nested.containsKey("${first.id}.${tree.textOf(names[1])}") {
+            return -1
+        }
+        var at = first.id
+        var i = 1
+        while i < names.count {
+            at = self.nestedPathAt(file, tree, at, names[i], selfAdt)
+            if at < 0 {
+                return -1
+            }
+            i += 1
+        }
+        return at
+    }
+
+    // `Outer.name` at `node`: the type `name` declared in `outer`, or -1,
+    // reporting one private to `outer` named outside it.
+    internal fun nestedPathAt(file: Int, tree: Tree, outer: Int, node: Int, selfAdt: Int): Int {
+        let name = tree.textOf(node)
+        let inner = nested["$outer.$name"] ?? return -1
+        if not self.nestedVisible(inner, selfAdt, self.testFile(file)) {
+            let o = program.adts[outer].name
+            problem(file, tree, node, "`$o.$name` is private to `$o`", "mark it `pub` to use it outside `$o`")
+        }
+        return inner
+    }
+
+    // `A.B` names no type: `A` is a type declaring no `B`, or unknown.
+    fun noNestedType(file: Int, tree: Tree, names: List<Int>, selfAdt: Int) {
+        let first = tree.textOf(names[0])
+        let found = self.lookupScoped(file, first, selfAdt)
+        if found == null or found.kind != ADT {
+            problem(file, tree, names[0], "unknown type `$first`")
+            return
+        }
+        var at = found.id
+        var i = 1
+        while i < names.count {
+            let name = tree.textOf(names[i])
+            let inner = nested["$at.$name"]
+            if inner == null {
+                problem(file, tree, names[i], "`${program.adts[at].name}` declares no type `$name`")
+                return
+            }
+            at = inner
+            i += 1
+        }
+    }
+
     // `Name`, `Name<A, B>`, `c.Int`.
     fun pathType(file: Int, tree: Tree, node: Int, selfAdt: Int): Type {
         var names: List<Int> = []
@@ -253,6 +305,13 @@ extend Collector {
             }
         }
         let given = typeArgs(tree, node)
+        // `Outer.Inner` (4.6).
+        if names.count >= 2 and pkgs.alias(file, tree.textOf(names[0])) < 0 {
+            let inner = self.nestedTypePath(file, tree, names, selfAdt)
+            if inner >= 0 {
+                return typeOfItem(file, tree, node, tree.textOf(names[names.count - 1]), Item(ADT, inner), given, selfAdt)
+            }
+        }
         var qualifier = -1
         if names.count == 2 {
             qualifier = pkgs.alias(file, tree.textOf(names[0]))
@@ -266,11 +325,11 @@ extend Collector {
                 }
                 return found
             }
-            problem(file, tree, node, "a type nested in another is not compiled yet")
+            self.noNestedType(file, tree, names, selfAdt)
             return ERROR
         }
         if names.count != 1 and qualifier < 0 {
-            problem(file, tree, node, "a type nested in another is not compiled yet")
+            self.noNestedType(file, tree, names, selfAdt)
             return ERROR
         }
         let name = tree.textOf(names[names.count - 1])
@@ -292,6 +351,10 @@ extend Collector {
         let simple = primitive(name)
         if simple != null {
             return plain(file, tree, node, given, simple)
+        }
+        let inner = self.nestedHere(selfAdt, name)
+        if inner >= 0 {
+            return typeOfItem(file, tree, node, name, Item(ADT, inner), given, selfAdt)
         }
         let found = item(file, tree, node, name)
         if found == null {

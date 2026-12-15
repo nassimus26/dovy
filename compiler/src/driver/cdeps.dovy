@@ -5,9 +5,8 @@
 // crates/dovy_pkg/src/manifest.rs `parse_c_dep` reads it, and the
 // installed libraries found as crates/dovy_cli/src/cimport.rs
 // `system_libs` finds them, through pkg-config or by their name.
-// Libraries built from a Git repository or an archive are built by
-// cbuild.dovy; vcpkg and Conan ones are refused here: the compiler
-// written in Rust builds them.
+// Libraries built from a Git repository or an archive, vcpkg ports and
+// Conan references are built by cbuild.dovy.
 
 import fs
 import json.JsonValue
@@ -238,13 +237,6 @@ internal class CLibs {
 // the installed ones found, the others built (cbuild.dovy) and pinned in
 // the lock file of `root`, which is written when they change.
 internal fun cLibraries(root: String, deps: List<CDep>): Result<CLibs, String> {
-    for d in deps {
-        if d.kind == "vcpkg" or d.kind == "conan" {
-            return Err(
-                "C dependency `${d.key}`: libraries from ${if d.kind == "vcpkg" then "vcpkg" else "Conan"} are not built by this compiler yet; build the project with the compiler written in Rust",
-            )
-        }
-    }
     let libs = systemLibs(deps)?
     var all = true
     for d in deps {
@@ -288,7 +280,9 @@ internal fun systemLibs(deps: List<CDep>): Result<CLibs, String> {
                 out.link.add(l)
             }
         } else if found.state == PKG_OLD {
-            return Err("C dependency `${d.key}`: `$lib` ${found.version} is installed, but `${d.version ?? ""}` is required${installHint(d)}")
+            return Err(
+                "C dependency `${d.key}`: `$lib` ${found.version} is installed, but `${d.version ?? ""}` is required${installHint(d)}",
+            )
         } else if WINDOWS and windowsSdk(lib) != null {
             // Windows ships it in its SDK, under its own name.
             out.link.add("-l${windowsSdk(lib) ?? lib}")

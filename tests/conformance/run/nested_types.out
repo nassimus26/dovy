@@ -1,0 +1,12 @@
+number 0
+plus
+number 2
+minus
+end
+5
+true
+[Graph.Edge(from=1, to=2), Graph.Edge(from=1, to=3)]
+Graph.Node(id=1)
+4
+8
+Round

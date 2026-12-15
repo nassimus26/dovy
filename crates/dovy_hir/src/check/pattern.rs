@@ -788,7 +788,7 @@ impl BodyCk<'_> {
                 {
                     return Some((adt, Some(v)));
                 }
-                match self.cx.lookup(self.file, name) {
+                match self.cx.lookup_scoped(self.file, name, self.self_adt) {
                     Some(Item::Adt(id)) => {
                         let kind = self.cx.hir.adts[id.0 as usize].kind;
                         if self.cx.hir.adt_of(ty).map(|(a, _)| a) != Some(id) {
@@ -820,8 +820,16 @@ impl BodyCk<'_> {
                 };
                 self.variant_of(ty, id, (tname, prange.cover(*trange)), (vname, *vrange))
             }
+            // `Outer.Inner.Variant` (4.6).
+            [(oname, orange), (tname, trange), (vname, vrange)]
+                if let Some(Item::Adt(outer)) = self.cx.lookup_scoped(self.file, oname, self.self_adt)
+                    && self.cx.nested.contains_key(&(outer, tname.clone())) =>
+            {
+                let id = self.cx.nested_path(self.file, outer, tname, *trange, self.self_adt)?;
+                self.variant_of(ty, id, (tname, orange.cover(*trange)), (vname, *vrange))
+            }
             [(tname, trange), (vname, vrange)] => {
-                let Some(Item::Adt(id)) = self.cx.lookup(self.file, tname) else {
+                let Some(Item::Adt(id)) = self.cx.lookup_scoped(self.file, tname, self.self_adt) else {
                     self.error(*trange, format!("cannot find the type `{tname}`"));
                     return None;
                 };

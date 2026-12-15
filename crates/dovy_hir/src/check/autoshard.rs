@@ -48,11 +48,40 @@ pub(super) fn rewrite(cx: &mut Cx, f: FuncId) {
         return;
     };
     let params: Vec<String> = def.params.iter().map(|p| p.name.clone()).collect();
+    // Each parameter's text, `x: ShardedTensor` or `rate: f32 = 0.1`: the
+    // sharded ones become planned values in the twin, the others are
+    // passed through as they are.
+    let texts: Vec<String> = child(&node, PARAM_LIST)
+        .map(|l| l.children().filter(|c| c.kind() == PARAM).map(|c| c.text().to_string()).collect())
+        .unwrap_or_default();
+    if texts.len() != params.len() {
+        return;
+    }
+    let sharded: Vec<bool> = texts
+        .iter()
+        .map(|t| {
+            let ty = t.split_once(':').map(|(_, ty)| ty.split('=').next().unwrap_or("").trim()).unwrap_or("");
+            ty == "ShardedTensor" || ty == "cluster.ShardedTensor"
+        })
+        .collect();
+    if !sharded.iter().any(|s| *s) {
+        cx.not_yet(file, range, "`@AutoShard` on a function without `ShardedTensor` parameters");
+        return;
+    }
     let bare = def.name.rsplit('.').next().unwrap_or(&def.name).to_string();
     let twin = format!("__autoShard_{bare}");
     let body_text = body.text().to_string();
     // The twin: the same body over planned values.
-    let typed: Vec<String> = params.iter().map(|p| format!("{p}: cluster.Planned")).collect();
+    let typed: Vec<String> = params
+        .iter()
+        .zip(&texts)
+        .zip(&sharded)
+        .map(
+            |((p, t), s)| {
+                if *s { format!("{p}: cluster.Planned") } else { t.split('=').next().unwrap_or(t).trim().to_string() }
+            },
+        )
+        .collect();
     let twin_source = format!("fun {twin}({}): cluster.Planned {body_text}\n", typed.join(", "));
     let parse = dovy_syntax::parse(&twin_source);
     let Some(decl) = parse.tree().decls().find(|d| d.kind() == FUN_DECL) else { return };
@@ -67,9 +96,18 @@ pub(super) fn rewrite(cx: &mut Cx, f: FuncId) {
     cx.pkgs.items[pkg].insert(twin.clone(), Item::Func(entry));
     // The function itself: the plan made, recorded by the twin and run.
     let head = node.text().slice(..(body.text_range().start() - range.start())).to_string();
-    let picks: Vec<String> = (0..params.len()).map(|k| format!("ps[{k}]")).collect();
+    let mut inputs = Vec::new();
+    let mut picks = Vec::new();
+    for (p, s) in params.iter().zip(&sharded) {
+        if *s {
+            picks.push(format!("ps[{}]", inputs.len()));
+            inputs.push(p.clone());
+        } else {
+            picks.push(p.clone());
+        }
+    }
     let own_source =
-        format!("{head}= cluster.plannedRun([{}]) {{ ps -> {twin}({}) }}\n", params.join(", "), picks.join(", "));
+        format!("{head}= cluster.plannedRun([{}]) {{ ps -> {twin}({}) }}\n", inputs.join(", "), picks.join(", "));
     let parse = dovy_syntax::parse(&own_source);
     let Some(own) = parse.tree().decls().find(|d| d.kind() == FUN_DECL) else { return };
     cx.sources[i] = Source::Generated { file, node: own.clone(), at: range };
