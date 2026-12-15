@@ -40,9 +40,23 @@ pub(crate) const CHECKED: bool = cfg!(all(not(windows), any(target_arch = "x86_6
 /// Elsewhere it is a mapping with a guard page.
 pub(crate) const STACK_SIZE: usize = if CHECKED { 8 * 1024 * 1024 } else { 256 * 1024 };
 
-/// At most this many stacks of finished fibers are kept as they are for
-/// the next ones (of memory, the pages their fibers touched).
+/// This many stacks of finished fibers stay kept as they are for the next
+/// ones (of memory, the pages their fibers touched).
 const KEPT_STACKS: usize = 256;
+
+/// Checked stacks beyond those are kept too, for a while: a program whose
+/// fibers park by the thousand and then finish (senders on a full
+/// channel) uses the same stacks again within microseconds, and giving
+/// the memory of each back to the system and faulting it in again cost
+/// twenty times the fiber's work. Their fibers held that memory until
+/// they finished, so keeping it adds nothing to the most a program
+/// takes; the stacks no fiber took for a second go back
+/// ([`stacks_trim`]), this many at most between two looks at the
+/// carriers.
+const TRIM_AT_ONCE: usize = 2048;
+
+/// How often the kept stacks that went unused go back, in nanoseconds.
+const TRIM_EVERY: u64 = 1_000_000_000;
 
 /// Checked stacks are reserved this many at a time: one mapping.
 const SLAB_STACKS: usize = 64;
@@ -60,6 +74,9 @@ const GUARDED_STACKS: usize = 16 * 1024;
 static KEPT_LOCK: AtomicBool = AtomicBool::new(false);
 static mut KEPT_TOP: *mut u8 = null_mut();
 static mut KEPT_COUNT: usize = 0;
+/// The fewest stacks kept since the last [`stacks_trim`]: those were of
+/// no use meanwhile.
+static mut KEPT_LOW: usize = 0;
 
 /// Checked stacks whose memory went back to the system: their addresses,
 /// in a block of `IDLE_ROOM` words that grows.
@@ -93,6 +110,7 @@ fn stack_take() -> *mut u8 {
             KEPT_TOP = top.add(STACK_SIZE - core::mem::size_of::<*mut u8>()).cast::<*mut u8>().read();
             KEPT_COUNT -= 1;
         }
+        KEPT_LOW = KEPT_LOW.min(KEPT_COUNT);
         top
     };
     if !kept.is_null() || !CHECKED {
@@ -169,7 +187,7 @@ unsafe fn stack_give(stack: *mut u8) {
     kept_lock();
     // SAFETY: `KEPT_LOCK` is held, and the stack is the caller's alone.
     let keep = unsafe {
-        let keep = KEPT_COUNT < KEPT_STACKS;
+        let keep = CHECKED || KEPT_COUNT < KEPT_STACKS;
         if keep {
             stack.add(STACK_SIZE - core::mem::size_of::<*mut u8>()).cast::<*mut u8>().write(KEPT_TOP);
             KEPT_TOP = stack;
@@ -187,10 +205,18 @@ unsafe fn stack_give(stack: *mut u8) {
         unsafe { sys::stack_free(stack, STACK_SIZE) };
         return;
     }
-    // Its memory goes back to the system before anyone can take it
-    // again; its addresses stay, for another fiber. A guard page, when
-    // it has one, stays as it is.
     // SAFETY: the stack is the caller's alone, and a checked one.
+    unsafe { stack_idle(stack) }
+}
+
+/// Give the memory of a checked stack back to the system before anyone
+/// can take it again; its addresses stay, for another fiber. A guard
+/// page, when it has one, stays as it is.
+///
+/// # Safety
+/// `stack` must be a checked stack that nothing uses and no list holds.
+unsafe fn stack_idle(stack: *mut u8) {
+    // SAFETY: guaranteed by the caller.
     #[cfg(not(windows))]
     unsafe {
         sys::stack_discard(stack, sys::GUARD, STACK_SIZE)
@@ -217,6 +243,47 @@ unsafe fn stack_give(stack: *mut u8) {
         IDLE_COUNT += 1;
     }
     KEPT_LOCK.store(false, Ordering::Release);
+}
+
+/// The kept stacks that no fiber took since the last call, beyond the
+/// [`KEPT_STACKS`] that stay: how many may go back. Called by the ticker.
+fn stacks_unused() -> usize {
+    kept_lock();
+    // SAFETY: `KEPT_LOCK` is held.
+    let unused = unsafe {
+        let low = KEPT_LOW;
+        KEPT_LOW = KEPT_COUNT;
+        low.saturating_sub(KEPT_STACKS)
+    };
+    KEPT_LOCK.store(false, Ordering::Release);
+    unused
+}
+
+/// Give back the memory of up to `most` kept stacks, the newest first,
+/// leaving [`KEPT_STACKS`]. Called by the ticker, without `LOCK`.
+fn stacks_trim(most: usize) {
+    for _ in 0..most {
+        kept_lock();
+        // SAFETY: `KEPT_LOCK` is held; a kept stack is no one's.
+        let top = unsafe {
+            if KEPT_COUNT <= KEPT_STACKS {
+                null_mut()
+            } else {
+                let top = KEPT_TOP;
+                KEPT_TOP = top.add(STACK_SIZE - core::mem::size_of::<*mut u8>()).cast::<*mut u8>().read();
+                KEPT_COUNT -= 1;
+                KEPT_LOW = KEPT_LOW.min(KEPT_COUNT);
+                top
+            }
+        };
+        KEPT_LOCK.store(false, Ordering::Release);
+        if top.is_null() {
+            break;
+        }
+        // SAFETY: taken out of the kept stacks, which only hold checked
+        // ones beyond `KEPT_STACKS`.
+        unsafe { stack_idle(top) };
+    }
 }
 
 pub struct Fiber {
@@ -336,6 +403,15 @@ pub struct Fiber {
     /// For the first fiber waiting for a lock: the last one waiting for
     /// it, so that a fiber joins the queue without walking it.
     queue_last: *mut Fiber,
+    /// Not run yet: it has no stack, and takes one when a carrier first
+    /// runs it (`first_run`), so that a fiber waiting to start costs its
+    /// record only and a fiber that starts takes the stack, still warm,
+    /// that the last one to finish gave back.
+    fresh: bool,
+    /// Made ready at the front of its carrier's queue by the fiber that
+    /// woke it (`make_ready_here`): it runs in what is left of that
+    /// fiber's time slice.
+    handed: bool,
 }
 
 /// What a debugger reads to show parked fibers as threads (chapter 20.3):
@@ -752,6 +828,8 @@ const fn thread_fiber() -> Fiber {
         task_failure: null_mut(),
         task_failure_region: 0,
         queue_last: null_mut(),
+        fresh: false,
+        handed: false,
     }
 }
 
@@ -903,7 +981,9 @@ pub fn run_foreign(entry: extern "C" fn(*mut u8), arg: *mut u8) {
         // Blocks that may be in cycles stay with the fiber's state, which
         // ends here: cycles made by one call from C are not collected.
         unlist_fiber(f);
-        stack_give((*f).stack);
+        if !(*f).stack.is_null() {
+            stack_give((*f).stack);
+        }
         core::ptr::drop_in_place(&raw mut (*f).dying);
         core::ptr::drop_in_place(&raw mut (*f).cycles);
         crate::raw_free(f.cast());
@@ -1463,10 +1543,28 @@ fn make_ready_here(f: *mut Fiber) {
             && !(*(*f).worker).pinned
             && (*f).worker != w
             && (*f).off_cpu
-            && !(*f).stack.is_null()
+            && (!(*f).stack.is_null() || (*f).fresh)
             && (*f).pins == 0
         {
             (*f).worker = w;
+        }
+        // Woken by the fiber running here, it runs before the fibers
+        // already waiting for its carrier (this one when it could move),
+        // as soon as the fiber running there parks or ends: what it was waiting for (an item of a channel, a lock) is
+        // taken at once, and the fibers behind it do not pile up on the
+        // same wait meanwhile. The two share one time slice, so the queue
+        // behind them is served when it is spent.
+        let w = (*f).worker;
+        if !(*w).ready_head.is_null()
+            && ((*w).sim.is_null() || !(*(*w).sim).shuffle)
+            && sys::now().saturating_sub((*w).slice_start) < SLICE
+        {
+            (*f).handed = true;
+            (*f).ready_at = (*(*w).ready_head).ready_at;
+            (*f).next = (*w).ready_head;
+            (*w).ready_head = f;
+            (*w).ready_len += 1;
+            return;
         }
     }
     make_ready(f);
@@ -1556,7 +1654,7 @@ fn steal(w: *mut Worker) -> bool {
             let f = *link;
             // A thread's own fiber runs on its own thread's stack, and a
             // fiber inside a callback from C stays where C called it.
-            if (*f).off_cpu && !(*f).stack.is_null() && (*f).pins == 0 {
+            if (*f).off_cpu && (!(*f).stack.is_null() || (*f).fresh) && (*f).pins == 0 {
                 *link = (*f).next;
                 (*victim).ready_len -= 1;
                 (*f).next = null_mut();
@@ -1861,10 +1959,17 @@ fn park_locked() {
                     (*me).off_cpu = false;
                     (*next).off_cpu = false;
                     (*w).previous = me;
-                    (*w).slice_start = sys::now();
+                    if (*next).handed {
+                        (*next).handed = false;
+                    } else {
+                        (*w).slice_start = sys::now();
+                    }
                     (*w).preempt = false;
                     stats::count(Stat::Switch);
                     unlock();
+                    if (*next).fresh {
+                        first_run(next);
+                    }
                     switch(&raw mut (*me).sp, (*next).sp);
                     after_switch(worker());
                 } else {
@@ -1922,6 +2027,26 @@ fn park_locked() {
                 RUNNING += 1;
             }
         }
+    }
+}
+
+/// Give the fiber `f`, about to run for the first time, its stack.
+///
+/// # Safety
+/// `f` is a fiber `dovy_rt_fiber_start` made that has not run, taken out
+/// of its ready queue by this carrier, which runs it next.
+unsafe fn first_run(f: *mut Fiber) {
+    let stack = stack_take();
+    if stack.is_null() {
+        crate::fail_plain(b"no memory for another fiber's stack (each takes a mapping of its own, and the system limits how many a process has)");
+    }
+    // SAFETY: guaranteed by the caller; the top of the stack is ours to
+    // lay out.
+    unsafe {
+        (*f).stack = stack;
+        (*f).sp = initial_frame(stack, stack.add(STACK_SIZE), f);
+        valgrind_stack(stack, stack.add(STACK_SIZE));
+        (*f).fresh = false;
     }
 }
 
@@ -1987,7 +2112,14 @@ fn after_switch(w: *mut Worker) {
         let z = (*w).zombie;
         if !z.is_null() {
             (*w).zombie = null_mut();
+            // Its stack goes to the next fiber that starts, not to the
+            // one that joins it, which may come much later: a million
+            // finished tasks waiting to be awaited hold no stacks.
+            let stack = core::mem::replace(&mut (*z).stack, null_mut());
             (*z).exited.store(true, Ordering::Release);
+            if !stack.is_null() {
+                stack_give(stack);
+            }
         }
     }
 }
@@ -2060,8 +2192,20 @@ fn ticker(_: *mut u8) {
     lock();
     // SAFETY: `LOCK` is held, except inside `cond_wait`.
     unsafe {
+        let (mut looked, mut unused) = (sys::now(), 0);
         loop {
             let now = sys::now();
+            if CHECKED && now.saturating_sub(looked) >= TRIM_EVERY {
+                looked = now;
+                unused = stacks_unused();
+            }
+            if unused > 0 {
+                let most = unused.min(TRIM_AT_ONCE);
+                unused -= most;
+                unlock();
+                stacks_trim(most);
+                lock();
+            }
             let (mut busy, mut any) = (false, false);
             for i in 0..STARTED {
                 let w = WORKERS.add(i);
@@ -2090,7 +2234,18 @@ fn ticker(_: *mut u8) {
             TICKER_IDLE = !busy;
             signal_now();
             stats::releasing();
-            sys::cond_wait(TICK_COND, LOCK, if busy { Some(TICK) } else { None });
+            // With nothing to run it sleeps until there is, unless stacks
+            // are kept that may go back.
+            // SAFETY: a racy read, as a hint.
+            let kept = CHECKED && core::ptr::read_volatile(&raw const KEPT_COUNT) > KEPT_STACKS;
+            let wait = if busy || unused > 0 {
+                Some(TICK)
+            } else if kept {
+                Some(TRIM_EVERY)
+            } else {
+                None
+            };
+            sys::cond_wait(TICK_COND, LOCK, wait);
             stats::acquired(stats::taking(line!()));
         }
     }
@@ -2178,14 +2333,9 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
 pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u8, owned: usize) -> *mut Fiber {
     // A task, which its owner waits for when it drops it.
     crate::dovy_rt_effect_new();
-    let stack = stack_take();
-    if stack.is_null() {
-        crate::fail_plain(b"no memory for another fiber's stack (each takes a mapping of its own, and the system limits how many a process has)");
-    }
     let f = crate::raw_alloc(core::mem::size_of::<Fiber>()).cast::<Fiber>();
     lock();
-    // SAFETY: `f` is fresh memory for a `Fiber`, the top of the new stack
-    // is ours to lay out, and `LOCK` is held.
+    // SAFETY: `f` is fresh memory for a `Fiber`, and `LOCK` is held.
     unsafe {
         start_pool();
         // On its creator's carrier; an idle one steals it (chapter 11.1).
@@ -2195,7 +2345,7 @@ pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u
         let w = if w == DEDICATED { WORKERS } else { w };
         let context = if me.is_null() { null_mut() } else { (*me).context };
         crate::dovy_rt_retain(context);
-        f.write(Fiber { stack, entry, arg, worker: w, off_cpu: true, context, ..thread_fiber() });
+        f.write(Fiber { entry, arg, worker: w, off_cpu: true, fresh: true, context, ..thread_fiber() });
         if owned != 0 && !me.is_null() {
             // A task of its creator's call: a failure of one cancels the
             // others started in the same catch region (chapter 11.3).
@@ -2207,9 +2357,7 @@ pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u
             }
             (*me).tasks = f;
         }
-        (*f).sp = initial_frame(stack, stack.add(STACK_SIZE), f);
         list_fiber(f);
-        valgrind_stack(stack, stack.add(STACK_SIZE));
         if !(*w).sim.is_null() {
             (*(*w).sim).fibers += 1;
         }
@@ -2319,7 +2467,9 @@ pub extern "C" fn dovy_rt_fiber_join(f: *mut Fiber) {
         }
         unlock();
         unlist_fiber(f);
-        stack_give((*f).stack);
+        if !(*f).stack.is_null() {
+            stack_give((*f).stack);
+        }
         core::ptr::drop_in_place(&raw mut (*f).dying);
         core::ptr::drop_in_place(&raw mut (*f).cycles);
         crate::raw_free(f.cast());
@@ -3058,6 +3208,38 @@ pub unsafe extern "C" fn dovy_rt_monitor_exit_pair(a: *mut u8, b: *mut u8) {
     }
 }
 
+/// How many times a fiber looks again at a lock another fiber holds
+/// before it queues for it.
+const LOCK_SPINS: usize = 100;
+
+/// Wait a moment for the lock `m`, which another fiber holds, without
+/// parking: true when `me` took it. Most methods of a `shared class` hold
+/// the lock for well under a microsecond (a channel's `send`), while
+/// queueing for it costs the fiber two switches and, with a stack per
+/// parked fiber, a page of memory: on several carriers, tasks that send
+/// on one channel otherwise all end up parked in its queue. With one
+/// carrier the holder cannot run meanwhile, so there is no wait.
+///
+/// # Safety
+/// `m` must be a live lock and `me` the running fiber, which does not
+/// hold it.
+unsafe fn spin_take(m: *mut Monitor, me: *mut Fiber) -> bool {
+    // SAFETY: a racy read of the carriers' count, as a hint.
+    if unsafe { core::ptr::read_volatile(&raw const STARTED) } <= 1 {
+        return false;
+    }
+    for _ in 0..LOCK_SPINS {
+        core::hint::spin_loop();
+        // SAFETY: guaranteed by the caller.
+        unsafe {
+            if owner(m).load(Ordering::Relaxed).is_null() && try_take(m, me) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// # Safety
 /// `obj` must be a live instance of a `shared class` with `var` fields.
 #[unsafe(no_mangle)]
@@ -3070,6 +3252,8 @@ pub unsafe extern "C" fn dovy_rt_monitor_enter(obj: *mut u8) {
             (*m).depth = 1;
         } else if owner(m).load(Ordering::Relaxed) == me {
             (*m).depth += 1;
+        } else if spin_take(m, me) {
+            (*m).depth = 1;
         } else {
             lock();
             acquire_locked(m, me, 1);
@@ -3139,9 +3323,15 @@ pub unsafe extern "C" fn monitor_wait(obj: usize, key: u64, again: bool) -> *mut
         owner(m).store(null_mut(), Ordering::SeqCst);
         wake_next(m);
         park_locked();
-        // Woken from the queue of the lock: take it again.
-        lock();
-        acquire_locked(m, me, depth);
+        // Woken from the queue of the lock: take it again, without
+        // queueing a second time behind a fiber that holds it for a
+        // moment.
+        if try_take(m, me) || spin_take(m, me) {
+            (*m).depth = depth;
+        } else {
+            lock();
+            acquire_locked(m, me, depth);
+        }
     }
     cancelled()
 }
