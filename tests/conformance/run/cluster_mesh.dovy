@@ -36,6 +36,7 @@ fun main() {
     print(mesh.count)
     sharding(mesh)
     collectives(mesh)
+    communication(mesh)
     mesh.close()
     sim.close()
 }
@@ -99,4 +100,32 @@ fun collectives(mesh: Mesh) {
     let gathered = (rows.allGather().ok() ?? fail("allGather")).tensors().ok() ?? []
     let six = counting(6)
     print(gathered.map { it.toList() == six })
+}
+
+// Operands sharded differently: the communication comes from their
+// shardings.
+fun communication(mesh: Mesh) {
+    let x = tensor(counting(42), [7, 6])
+    let byRows = x.shard(mesh, axis = 0).ok() ?? fail("rows")
+    let byCols = x.shard(mesh, axis = 1).ok() ?? fail("cols")
+    // Resharded node to node.
+    let moved = byRows.resharded(1).ok() ?? fail("reshard")
+    print(moved.axis)
+    print(moved.sizes)
+    print((moved.gather().ok() ?? fail("gather")).toList() == x.toList())
+    // The right side moved to the left side's sharding first.
+    let sum = byRows.add(byCols).ok() ?? fail("add")
+    print(sum.axis)
+    print((sum.gather().ok() ?? fail("gather")).toList() == (x + x).toList())
+    // Both sides sharded: the left by columns, so it is resharded by rows,
+    // and the right gathered on every device.
+    let w = tensor(counting(12), [6, 2])
+    let right = w.shard(mesh, axis = 1).ok() ?? fail("w")
+    let product = byCols.matmulSharded(right).ok() ?? fail("matmul")
+    print(product.shape)
+    print((product.gather().ok() ?? fail("gather")).toList() == x.matmul(w).toList())
+    match byRows.matmulSharded(byRows) {
+        Ok(_) -> print("multiplied?")
+        Err(e) -> print(e.kind == MeshErrorKind.Shape)
+    }
 }
