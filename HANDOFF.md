@@ -356,8 +356,9 @@ that compares their dumps.
    - A POSIX-semantics rename on Windows (`FileRenameInfoEx` with
      `POSIX_SEMANTICS`, as Rust's std does) would let a log be replaced even
      while another handle has it open.
-5. **Packaging and releases**: see "Releases and packages". Left: publish
-   v0.1.1 on the Mac, check that every channel serves it, submit winget.
+5. **Packaging and releases**: see "Releases and packages". v0.1.1 is out
+   and every channel serves it. Left: submit winget (owner's account), the
+   optional `PACKAGES_TOKEN` secret, and the Marketplace tokens.
 6. **Language survey** (branch `claude/language-survey`; the older
    `claude/project-thread-8lc4ay` is fully merged). The report is
    [docs/research/language-survey.md](docs/research/language-survey.md): Mk,
@@ -448,14 +449,18 @@ that compares their dumps.
 
 ## Releases and packages
 
-State on 2026-12-14 16:40 UTC: **v0.1.0** is the latest release (binaries,
-vsix, IntelliJ zip, no `.deb`/`.rpm`). **v0.1.1** is prepared but not
-published: main has version 0.1.1, the notes are in
-`/mnt/project-files/release-v0.1.1/notes.md` (project files), the IntelliJ zip
-was built on the Mac, and `gh release create` there is waiting for the owner
-to allow it. Until v0.1.1 exists, the apt and dnf repositories serve nothing
-(their Publish job skips: no release carries Linux packages); Homebrew, Scoop
-and the install scripts serve 0.1.0.
+State on 2026-12-15: **v0.1.1** is the latest release (published 14 Dec
+from `ceecd48f`): six binary archives, `.deb` and `.rpm` for x64 and Arm64,
+`dovy.vsix`, `dovy-intellij.zip`, and `SHA256SUMS` over all of them.
+`release.yml` took 16 min. apt, dnf and Scoop serve 0.1.1 (dovy-packages
+Publish, install-tested on Debian 12, Ubuntu 22.04/24.04 and Fedora), and so
+does the Homebrew tap (tested on macOS arm64, macOS x64 and Linux). The hourly
+schedules of both repos did not fire for hours after the release, so both
+were started by hand (`gh workflow run bump.yml|publish.yml -f tag=vX.Y.Z`);
+do that after each release until `PACKAGES_TOKEN` is set. The tap's
+`brew style` runs a different shfmt on macOS and Linux runners, which
+disagree on where a function's brace goes: `scripts/render-formula.sh` has no
+shell function for that reason. Check it with `brew style` before pushing.
 
 ### Every way to install, and where it lives
 
