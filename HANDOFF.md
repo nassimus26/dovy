@@ -123,8 +123,10 @@ that compares their dumps.
    `run/delegation`).
    Working branch: `claude/type-checking`. How gaps were found: compile
    each `kotlin dovy` block of `spec/02`-`11` with `dovy check` and look for
-   "not compiled yet". Left, in that order: traits
-   with fields (5.3), nested types,
+   "not compiled yet". In progress: nested types (4.6), cloud thread
+   "Port function-body type checking" (branch claude/project-thread-4dhba9),
+   since 2026-12-15 07:10Z; `x.p ??= v` through a setter landed from there.
+   Left, in that order: traits with fields (5.3), nested types,
    `show()` naming the dynamic class (MIR/runtime), wrapping `mut fun`s (13).
    Each addition: both checkers (Rust `crates/dovy_hir/src/check.rs`, Dovy
    `compiler/src/check/`), `dovy bodies|evaluated F` equal to `dovyc bodies|evaluated
