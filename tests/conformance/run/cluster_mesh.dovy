@@ -40,6 +40,7 @@ fun main() {
     wide(mesh)
     tensorParallel(mesh)
     pipelined(mesh)
+    pipelineTraining(mesh)
     mesh.close()
     sim.close()
 }
@@ -221,5 +222,56 @@ fun pipelined(mesh: Mesh) {
         Ok(_) -> print("built?")
         Err(e) -> print(e.kind == MeshErrorKind.Shape)
     }
+    pipe.free()
+}
+
+// Small whole numbers, so sums are exact in any order.
+fun small(n: Int): List<f32> {
+    var out: List<f32> = []
+    for i in 0..<n {
+        out.add(f32(i % 3))
+    }
+    return out
+}
+
+// One step of training through a pipeline of three layers, against the
+// same step on one machine.
+fun pipelineTraining(mesh: Mesh) {
+    let x = tensor(small(32), [8, 4])
+    let t = tensor(small(16), [8, 2])
+    let w1 = tensor(small(24), [4, 6])
+    let w2 = tensor(small(30), [6, 5])
+    let w3 = tensor(small(10), [5, 2])
+    let rate = f32(1) / f32(1024)
+    let pipe = mesh.pipeline([w1, w2, w3]).ok() ?? fail("pipeline")
+    let loss = pipe.train(x, t, micro = 4, rate = rate).ok() ?? fail("train")
+    // The same step here.
+    let z1 = x.matmul(w1)
+    let h1 = z1.relu()
+    let z2 = h1.matmul(w2)
+    let h2 = z2.relu()
+    let y = h2.matmul(w3)
+    let err = y - t
+    var squared = f64(0)
+    for v in err.toList() {
+        squared += f64(v) * f64(v)
+    }
+    print(loss == f32(squared / f64(16)))
+    let d3 = err * (f32(2) / f32(16))
+    let d2 = d3.matmul(w3.t) * z2.step()
+    let d1 = d2.matmul(w2.t) * z1.step()
+    let expected = [w1 - x.t.matmul(d1) * rate, w2 - h1.t.matmul(d2) * rate, w3 - h2.t.matmul(d3) * rate]
+    let got = pipe.weights().ok() ?? fail("weights")
+    var same: List<Bool> = []
+    for k in 0..<3 {
+        same.add(got[k].toList() == expected[k].toList())
+    }
+    print(same)
+    // Training lowers the loss.
+    var last = loss
+    for _ in 0..<5 {
+        last = pipe.train(x, t, micro = 2, rate = rate).ok() ?? fail("train")
+    }
+    print(last < loss)
     pipe.free()
 }
