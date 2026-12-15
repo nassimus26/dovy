@@ -245,6 +245,9 @@ fun main(given: List<String>): Int {
     if args.count >= 1 and args[0] == "db" {
         return dbCommand(args)
     }
+    if args.count >= 1 and args[0] == "jupyter" {
+        return jupyterCommand(args)
+    }
     if args.count >= 1 and args[0] == "cluster" {
         return clusterCommand(args)
     }
@@ -606,6 +609,7 @@ fun main(given: List<String>): Int {
     print("       dovyc sbom BINARY")
     print("       dovyc cluster manifest [PATH] | dovyc cluster check OLD NEW")
     print("       dovyc db new NAME | migrate | status | queries | diff [NAME]")
+    print("       dovyc jupyter install [--prefix DIR] | cell --state DIR | script --state DIR")
     print("       dovyc update [NAME...] [--offline]")
     print("       dovyc fetch [--target T]... [--offline]")
     print("       dovyc fmt [--check] [PATH...]")

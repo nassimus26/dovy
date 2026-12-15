@@ -2449,6 +2449,121 @@ fn dovyc_manages_migrations_as_dovy_does() {
     }
 }
 
+/// `dovyc jupyter` (chapter 18.7) runs a notebook's cells as `dovy
+/// jupyter` does: the same script, the same output for each cell, the
+/// same cells kept, and the same kernel installed.
+#[test]
+fn dovyc_runs_notebook_cells_as_dovy_does() {
+    if cfg!(windows) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    let rust = PathBuf::from(env!("CARGO_BIN_EXE_dovy"));
+    let hello = base.join("runtime");
+    write(&hello, "plain.dovy", "fun main() {\n    print(1)\n}\n");
+    let built = Command::new(&rust).args(["build", "plain.dovy"]).current_dir(&hello).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    // `who` runs its compiler with `input`: the exit status and both outputs.
+    let run = |who: &str, args: &[&str], input: &str| -> (Option<i32>, String, String) {
+        use std::io::Write;
+        let mut cmd = if who == "rust" {
+            Command::new(&rust)
+        } else {
+            let mut c = Command::new(&exe);
+            c.env("DOVY_STD", root().join("std"))
+                .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+                .env("DOVY_RUNTIME_DIR", hello.join(".dovy-build"));
+            c
+        };
+        let mut child = cmd
+            .args(args)
+            .current_dir(&base)
+            .env("NO_COLOR", "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("runs");
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace(&format!("{who}-prefix"), "WHO-prefix");
+        (out.status.code(), shown(&out.stdout), shown(&out.stderr))
+    };
+    // One cell through both compilers, each with its own notebook.
+    let cell = |action: &str, code: &str| -> (Option<i32>, String, String) {
+        let a = run("rust", &["jupyter", action, "--state", "rust-notebook"], code);
+        let b = run("dovy", &["jupyter", action, "--state", "dovy-notebook"], code);
+        assert_eq!(a, b, "{action} of {code:?}: `dovy` (left) and `dovyc` (right) differ");
+        b
+    };
+
+    let (code, out, err) = cell("cell", "let x = 20\nfun twice(n: Int): Int = n * 2\nprint(\"hello\")\n");
+    assert_eq!((code, out.as_str()), (Some(0), "hello\n"), "{err}");
+    let (_, script, _) = cell("script", "let x = twice(x) + 2\nx\n");
+    assert!(script.contains("jupyter.show(\nx\n)") && script.contains("if true {"), "{script}");
+    let (code, out, err) = cell("cell", "let x = twice(x) + 2\nx\n");
+    assert_eq!((code, out.as_str()), (Some(0), "42\n"), "{err}");
+    // A cell that does not compile, one that does not parse and one that
+    // fails while it runs are reported alike and are not kept.
+    let (code, _, err) = cell("cell", "let y = missing\n");
+    assert_eq!(code, Some(1));
+    assert!(err.contains("cannot find `missing`"), "{err}");
+    let (code, _, err) = cell("cell", "let = \n");
+    assert_eq!(code, Some(1));
+    assert!(err.contains("(cell 3, line 1)"), "{err}");
+    assert_eq!(cell("cell", "print(1 / (x - x))\n").0, Some(1));
+    assert_eq!(cell("cell", "  \n"), (Some(0), String::new(), String::new()));
+    // A declaration made again replaces the earlier one in the cells run
+    // again too; imports, types and extensions are kept.
+    let (code, out, err) = cell("cell", "import math\nfun twice(n: Int): Int = n * 3\n\"${twice(x)}\"\n");
+    assert_eq!((code, out.as_str()), (Some(0), "186\n"), "{err}");
+    let more = "value P(a: Int)\nextend Int {\n    fun dbl(): Int = self * 2\n}\nfor i in 0..<2 {\n    print(i)\n}\n[P(1).a, 2].map { it.dbl() }\n";
+    let (code, out, err) = cell("cell", more);
+    assert_eq!((code, out.as_str()), (Some(0), "0\n1\n[2, 4]\n"), "{err}");
+    let kept = |who: &str| -> Vec<(String, String)> {
+        let mut files: Vec<(String, String)> = std::fs::read_dir(base.join(format!("{who}-notebook")))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "dovy"))
+            .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(&p).unwrap()))
+            .collect();
+        files.sort();
+        files
+    };
+    assert_eq!(kept("rust"), kept("dovy"));
+    assert_eq!(kept("dovy").len(), 5, "four cells and the notebook's script");
+
+    // The kernel installed: the same Python file, and a spec that names
+    // the compiler that wrote it (and, for `dovyc`, where its library is).
+    let a = run("rust", &["jupyter", "install", "--prefix", "rust-prefix"], "");
+    let b = run("dovy", &["jupyter", "install", "--prefix=dovy-prefix"], "");
+    assert_eq!(a, b);
+    assert_eq!(a.1, "Installed the Dovy kernel in WHO-prefix/share/jupyter/kernels/dovy\n");
+    let installed = |who: &str, name: &str| {
+        std::fs::read_to_string(base.join(format!("{who}-prefix/share/jupyter/kernels/dovy")).join(name)).unwrap()
+    };
+    assert_eq!(installed("rust", "jupyter_kernel.py"), installed("dovy", "jupyter_kernel.py"));
+    let spec = installed("dovy", "kernel.json");
+    let places = format!(
+        ", \"DOVY_STD\": \"{}\", \"DOVY_PRELUDE\": \"{}\", \"DOVY_RUNTIME_DIR\": \"{}\"",
+        root().join("std").display(),
+        root().join("crates/dovy_hir/src").display(),
+        hello.join(".dovy-build").display()
+    );
+    assert!(spec.contains(&places), "{spec}");
+    let as_rust = spec
+        .replace(&places, "")
+        .replace(&exe.display().to_string(), &rust.display().to_string())
+        .replace("dovy-prefix", "rust-prefix");
+    assert_eq!(as_rust, installed("rust", "kernel.json"));
+    // What is not a `jupyter` command is a usage error for both.
+    assert_eq!(run("rust", &["jupyter", "nope"], "").0, Some(2));
+    assert_eq!(run("dovy", &["jupyter", "nope"], "").0, Some(2));
+    assert_eq!(run("dovy", &["jupyter", "cell"], "").0, Some(2));
+}
+
 /// The table of the runtime's components `dovyc` reads the symbols of a
 /// program with is the one written from the runtime's sources.
 #[test]
