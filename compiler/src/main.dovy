@@ -222,6 +222,9 @@ fun main(given: List<String>): Int {
     if args.count >= 1 and args[0] == "test" {
         return testCommand(args)
     }
+    if args.count >= 1 and args[0] == "config" {
+        return configCommand(args)
+    }
     if args.count >= 1 and args[0] == "fmt" {
         return fmtCommand(args)
     }

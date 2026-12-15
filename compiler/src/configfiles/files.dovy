@@ -1,0 +1,979 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The settings a configuration file writes, with where each key and
+// value is in the text (chapter 24.3): TOML, YAML, JSON and Java
+// properties, read well enough for an editor to check and complete a
+// file while it is being typed. A port of
+// crates/dovy_cli/src/config/files.rs: the same entries at the same
+// places. Syntax errors of TOML and JSON come from the standard
+// library's parsers (the Rust compiler's come from its own, so their
+// words differ); the readers here keep going past a broken line.
+
+import json
+import toml
+
+pub enum Format {
+    Toml
+    Yaml
+    Json
+    Properties
+}
+
+// The format a file's name gives it, or none.
+pub fun formatOf(path: String): Format? {
+    let dot = path.lastIndexOf(".") ?? return null
+    let slash = path.lastIndexOf("/")
+    if slash != null and slash.byte > dot.byte {
+        return null
+    }
+    return match path.__slice(dot.byte + 1, path.byteCount) {
+        "toml"         -> Format.Toml
+        "yaml" | "yml" -> Format.Yaml
+        "json"         -> Format.Json
+        "properties"   -> Format.Properties
+        _              -> null
+    }
+}
+
+// What a value is, as the file writes it. `Plain` is a YAML or properties
+// scalar, which has no type of its own: read as the setting's type. A
+// `Table` is a table, mapping or object: its members are entries of their
+// own.
+pub enum VKind {
+    Str
+    Int
+    Float
+    Bool
+    Plain
+    Null
+    Array
+    Table
+}
+
+// A value: its text, with quotes and escapes taken away for strings,
+// where it is, and its items when it is an array.
+pub class Value(pub var kind: VKind, pub text: String, pub start: Int, pub end: Int) {
+    pub var items: List<Value> = []
+}
+
+// A key and what it holds: the keys from the top of the file, as
+// written, and the range of the last key.
+pub class Entry(pub path: List<String>, pub keyStart: Int, pub keyEnd: Int, pub value: Value)
+
+pub value SyntaxError(pub start: Int, pub end: Int, pub message: String)
+
+pub class Read {
+    pub var entries: List<Entry> = []
+    pub var errors: List<SyntaxError> = []
+}
+
+fun valueAt(kind: VKind, text: String, a: Int, b: Int): Value =
+    Value(kind, text, a, if b > a then b else a)
+
+pub fun read(text: String, format: Format): Read = match format {
+    Format.Toml       -> tomlRead(text)
+    Format.Yaml       -> yamlRead(text)
+    Format.Json       -> jsonRead(text)
+    Format.Properties -> propertiesRead(text)
+}
+
+// ----------------------------------------------------------------- shared
+
+const QUOTE: Int = 0x22
+const APOSTROPHE: Int = 0x27
+const BACKSLASH: Int = 0x5C
+const LINE_END: Int = 0x0A
+
+// Where `needle` first is in `s` at or after `from`, or -1.
+internal fun findFrom(s: String, needle: String, from: Int): Int {
+    if from > s.byteCount {
+        return -1
+    }
+    let at = s.indexOf(needle, StrIndex(from)) ?? return -1
+    return at.byte
+}
+
+// Where a byte of `set` first is in `s` at or after `from`, or -1.
+fun findAny(s: String, set: String, from: Int): Int {
+    var i = from
+    while i < s.byteCount {
+        var k = 0
+        while k < set.byteCount {
+            if s.__byte(i) == set.__byte(k) {
+                return i
+            }
+            k += 1
+        }
+        i += 1
+    }
+    return -1
+}
+
+fun isBlank(b: Int): Bool = b == 0x20 or b == 0x09
+
+// The first byte at or after `i` that is no space and no tab.
+fun skipBlank(s: String, from: Int): Int {
+    var i = from
+    while i < s.byteCount and isBlank(s.__byte(i)) {
+        i += 1
+    }
+    return i
+}
+
+// Whether `s` is a whole number of 64 bits as Rust reads one: a sign,
+// then digits.
+internal fun isI64(s: String): Bool {
+    var i = 0
+    var negative = false
+    if s.byteCount > 0 and (s.__byte(0) == 0x2B or s.__byte(0) == 0x2D) {
+        negative = s.__byte(0) == 0x2D
+        i = 1
+    }
+    if i >= s.byteCount {
+        return false
+    }
+    let first = i
+    while i < s.byteCount {
+        if s.__byte(i) < 0x30 or s.__byte(i) > 0x39 {
+            return false
+        }
+        i += 1
+    }
+    var digits = first
+    while digits < s.byteCount - 1 and s.__byte(digits) == 0x30 {
+        digits += 1
+    }
+    let written = s.__slice(digits, s.byteCount)
+    let most = if negative then "9223372036854775808" else "9223372036854775807"
+    return written.byteCount < most.byteCount or (
+        written.byteCount == most.byteCount and written <= most
+    )
+}
+
+// Whether `s` is a number as Rust's `f64` reads one.
+internal fun isF64(s: String): Bool {
+    var i = 0
+    if s.byteCount > 0 and (s.__byte(0) == 0x2B or s.__byte(0) == 0x2D) {
+        i = 1
+    }
+    let word = s.__slice(i, s.byteCount).lower()
+    if word == "inf" or word == "infinity" or word == "nan" {
+        return true
+    }
+    var digits = 0
+    while i < s.byteCount and s.__byte(i) >= 0x30 and s.__byte(i) <= 0x39 {
+        i += 1
+        digits += 1
+    }
+    if i < s.byteCount and s.__byte(i) == 0x2E {
+        i += 1
+        while i < s.byteCount and s.__byte(i) >= 0x30 and s.__byte(i) <= 0x39 {
+            i += 1
+            digits += 1
+        }
+    }
+    if digits == 0 {
+        return false
+    }
+    if i < s.byteCount and (s.__byte(i) == 0x65 or s.__byte(i) == 0x45) {
+        i += 1
+        if i < s.byteCount and (s.__byte(i) == 0x2B or s.__byte(i) == 0x2D) {
+            i += 1
+        }
+        let from = i
+        while i < s.byteCount and s.__byte(i) >= 0x30 and s.__byte(i) <= 0x39 {
+            i += 1
+        }
+        if i == from {
+            return false
+        }
+    }
+    return i == s.byteCount
+}
+
+// A scalar as YAML and properties files write it, unquoted.
+fun plain(text: String, start: Int): Value {
+    let t = text.trimEnd()
+    let kind = if t == "" or t == "~" or t == "null" then VKind.Null else VKind.Plain
+    return valueAt(kind, t, start, start + t.byteCount)
+}
+
+// A quoted string: its text, its length in bytes, and whether it was
+// closed.
+internal value Quoted(text: String, length: Int, closed: Bool)
+
+// The quoted string at the start of `s`.
+internal fun quoted(s: String): Quoted {
+    if s.byteCount == 0 {
+        return Quoted("", 0, false)
+    }
+    let q = s.__byte(0)
+    var out = StringBuilder()
+    var escaped = false
+    // The bytes kept as they are, from `from`.
+    var from = 1
+    var i = 1
+    while i < s.byteCount {
+        let c = s.__byte(i)
+        if escaped {
+            if c == 0x6E {
+                out.append("\n")
+                from = i + 1
+            } else if c == 0x74 {
+                out.append("\t")
+                from = i + 1
+            } else if c == 0x72 {
+                out.append("\r")
+                from = i + 1
+            } else {
+                from = i
+            }
+            escaped = false
+        } else if c == BACKSLASH and q == QUOTE {
+            out.append(s.__slice(from, i))
+            from = i + 1
+            escaped = true
+        } else if c == q {
+            out.append(s.__slice(from, i))
+            return Quoted(out.build(), i + 1, true)
+        }
+        i += 1
+    }
+    if from < s.byteCount {
+        out.append(s.__slice(from, s.byteCount))
+    }
+    return Quoted(out.build(), s.byteCount, false)
+}
+
+// Where a `#` comment starts in `line`, outside quotes.
+fun commentStart(line: String): Int {
+    var q = 0
+    var prev = 0x20
+    var i = 0
+    while i < line.byteCount {
+        let c = line.__byte(i)
+        if q != 0 {
+            if c == q and prev != BACKSLASH {
+                q = 0
+            }
+        } else if c == QUOTE or c == APOSTROPHE {
+            q = c
+        } else if c == 0x23 {
+            return i
+        }
+        prev = c
+        i += 1
+    }
+    return line.byteCount
+}
+
+// A line of a text: where it starts and what it holds, without its end.
+value Line(at: Int, text: String)
+
+fun linesOf(text: String): List<Line> {
+    var out: List<Line> = []
+    var at = 0
+    while at < text.byteCount {
+        let found = findFrom(text, "\n", at)
+        let next = if found < 0 then text.byteCount else found + 1
+        var end = next
+        while end > at and (text.__byte(end - 1) == LINE_END or text.__byte(end - 1) == 0x0D) {
+            end -= 1
+        }
+        out.add(Line(at, text.__slice(at, end)))
+        at = next
+    }
+    return out
+}
+
+// ------------------------------------------------------------------- TOML
+
+// A part of a dotted key, with where it is.
+internal value KeyPart(name: String, start: Int, end: Int)
+
+// The parts of a dotted key and where it ends.
+internal value Key(parts: List<KeyPart>, end: Int)
+
+fun isKeyByte(b: Int): Bool =
+    (
+        b >= 0x30 and b <= 0x39
+    ) or (b >= 0x41 and b <= 0x5A) or (b >= 0x61 and b <= 0x7A) or b == 0x5F or b == 0x2D
+
+// Split the dotted key at `from` in `text` (`a."b.c".d`), which ends
+// before `limit`, stopping at `=` or `]`.
+internal fun tomlKey(text: String, from: Int, limit: Int): Key {
+    var parts: List<KeyPart> = []
+    var i = from
+    while true {
+        while i < limit and isBlank(text.__byte(i)) {
+            i += 1
+        }
+        if i >= limit {
+            break
+        }
+        if text.__byte(i) == QUOTE or text.__byte(i) == APOSTROPHE {
+            let q = quoted(text.__slice(i, limit))
+            parts.add(KeyPart(q.text, i, i + q.length))
+            i += q.length
+        } else {
+            let st = i
+            while i < limit and isKeyByte(text.__byte(i)) {
+                i += 1
+            }
+            if i == st {
+                break
+            }
+            parts.add(KeyPart(text.__slice(st, i), st, i))
+        }
+        while i < limit and isBlank(text.__byte(i)) {
+            i += 1
+        }
+        if i < limit and text.__byte(i) == 0x2E {
+            i += 1
+            continue
+        }
+        break
+    }
+    return Key(parts, i)
+}
+
+// The parts of a dotted key written at `start`, each with its range; the
+// last keeps its list index (`hosts[0]`), as the key's range always has.
+fun dotted(key: String, start: Int): List<KeyPart> {
+    var out: List<KeyPart> = []
+    let parts = key.split(".")
+    var at = start
+    var i = 0
+    for part in parts {
+        let b = findFrom(part, "[", 0)
+        let name = if b >= 0 then part.__slice(0, b) else part
+        let end = if i + 1 == parts.count then part.byteCount else name.byteCount
+        out.add(KeyPart(name, at, at + end))
+        at += part.byteCount + 1
+        i += 1
+    }
+    return out
+}
+
+// The tables a dotted key makes on its way under `path`.
+fun tablesOf(path: List<String>, parts: List<KeyPart>): List<Entry> {
+    var out: List<Entry> = []
+    var p: List<String> = []
+    for k in path {
+        p.add(k)
+    }
+    var i = 0
+    while i + 1 < parts.count {
+        p.add(parts[i].name)
+        var copy: List<String> = []
+        for k in p {
+            copy.add(k)
+        }
+        out.add(Entry(copy, parts[i].start, parts[i].end, valueAt(VKind.Table, "", parts[i].start, parts[i].end)))
+        i += 1
+    }
+    return out
+}
+
+// Where entries are added as they are read.
+class Sink {
+    var entries: List<Entry> = []
+
+    internal fun add(e: Entry) {
+        entries.add(e)
+    }
+
+    internal fun all(): List<Entry> = entries
+
+    // The tables a dotted key makes on its way (`a.b.c = 1` makes `a.b`).
+    internal fun tables(path: List<String>, parts: List<KeyPart>) {
+        var p: List<String> = []
+        for k in path {
+            p.add(k)
+        }
+        var i = 0
+        while i + 1 < parts.count {
+            p.add(parts[i].name)
+            var copy: List<String> = []
+            for k in p {
+                copy.add(k)
+            }
+            entries.add(
+                Entry(
+                    copy,
+                    parts[i].start,
+                    parts[i].end,
+                    valueAt(VKind.Table, "", parts[i].start, parts[i].end),
+                ),
+            )
+            i += 1
+        }
+    }
+}
+
+// A value and where it ends.
+value Ended(value: Value, end: Int)
+
+fun isSpace(b: Int): Bool = b == 0x20 or (b >= 0x09 and b <= 0x0D)
+
+fun joined(path: List<String>, parts: List<KeyPart>): List<String> {
+    var p: List<String> = []
+    for k in path {
+        p.add(k)
+    }
+    for k in parts {
+        p.add(k.name)
+    }
+    return p
+}
+
+// A TOML value starting at `from` in `text`. Arrays and inline tables
+// may run over several lines.
+fun tomlValue(text: String, from: Int, path: List<String>, out: Sink): Ended {
+    let at = skipBlank(text, from)
+    let size = text.byteCount
+    let first = if at < size then text.__byte(at) else LINE_END
+    if first == QUOTE or first == APOSTROPHE {
+        let triple =
+            text.__slice(at, size).startsWith("\"\"\"") or text.__slice(at, size).startsWith("'''")
+        if triple {
+            let q = text.__slice(at, at + 3)
+            let found = findFrom(text, q, at + 3)
+            let end = if found < 0 then size - at else found - at + 3
+            var innerEnd = end - 3
+            if innerEnd < 3 {
+                innerEnd = 3
+            }
+            var innerStart = 3
+            while innerStart < innerEnd and text.__byte(at + innerStart) == LINE_END {
+                innerStart += 1
+            }
+            let inner = text.__slice(at + innerStart, at + innerEnd)
+            return Ended(valueAt(VKind.Str, inner, at, at + end), at + end)
+        }
+        let nl = findFrom(text, "\n", at)
+        let lineEnd = if nl < 0 then size else nl
+        let q = quoted(text.__slice(at, lineEnd))
+        return Ended(valueAt(VKind.Str, q.text, at, at + q.length), at + q.length)
+    }
+    if first == 0x5B {
+        var items: List<Value> = []
+        var i = at + 1
+        while true {
+            while i < size and (isSpace(text.__byte(i)) or text.__byte(i) == 0x2C) {
+                i += 1
+            }
+            if i < size and text.__byte(i) == 0x23 {
+                let nl = findFrom(text, "\n", i)
+                i = if nl < 0 then size else nl
+                continue
+            }
+            if i >= size {
+                break
+            }
+            if text.__byte(i) == 0x5D {
+                i += 1
+                break
+            }
+            let item = tomlValue(text, i, path, Sink())
+            if item.end <= i {
+                i += 1
+                continue
+            }
+            items.add(item.value)
+            i = item.end
+        }
+        let v = valueAt(VKind.Array, text.__slice(at, i), at, i)
+        v.items = items
+        return Ended(v, i)
+    }
+    if first == 0x7B {
+        var i = at + 1
+        while true {
+            while i < size and (isBlank(text.__byte(i)) or text.__byte(i) == 0x2C) {
+                i += 1
+            }
+            if i >= size or text.__byte(i) == LINE_END {
+                break
+            }
+            if text.__byte(i) == 0x7D {
+                i += 1
+                break
+            }
+            let key = tomlKey(text, i, size)
+            if key.parts.count == 0 or key.end >= size or text.__byte(key.end) != 0x3D {
+                break
+            }
+            let p = joined(path, key.parts)
+            let last = key.parts[key.parts.count - 1]
+            let v = tomlValue(text, key.end + 1, p, out)
+            out.tables(path, key.parts)
+            out.add(Entry(p, last.start, last.end, v.value))
+            i = v.end
+        }
+        return Ended(valueAt(VKind.Table, "", at, i), i)
+    }
+    let stop = findAny(text, "\n#,]}", at)
+    let lineEnd = if stop < 0 then size else stop
+    let raw = text.__slice(at, lineEnd).trimEnd()
+    let bare = raw.replace("_", "")
+    var kind = VKind.Plain
+    if raw == "true" or raw == "false" {
+        kind = VKind.Bool
+    } else if isI64(bare) or raw.startsWith("0x") or raw.startsWith("0o") or raw.startsWith("0b") {
+        kind = VKind.Int
+    } else if isF64(bare) or raw == "inf" or raw == "+inf" or raw == "-inf" or raw == "nan" {
+        kind = VKind.Float
+    }
+    // Else a date or time, or a mistake that the parser reports.
+    return Ended(valueAt(kind, raw, at, at + raw.byteCount), at + raw.byteCount)
+}
+
+// The number after `word` at the start of `s`, and where it ends, or none.
+fun numberAfter(s: String, word: String): (Int, Int)? {
+    if not s.startsWith(word) {
+        return null
+    }
+    var i = word.byteCount
+    var n = 0
+    let from = i
+    while i < s.byteCount and s.__byte(i) >= 0x30 and s.__byte(i) <= 0x39 {
+        n = n * 10 + (s.__byte(i) - 0x30)
+        i += 1
+    }
+    if i == from {
+        return null
+    }
+    return (n, i)
+}
+
+// The error of a parser of the standard library, placed in `text`: they
+// say `line N: why` or `line N, column M: why`.
+fun parserError(text: String, reason: String): SyntaxError {
+    let line = numberAfter(reason, "line ") ?? return SyntaxError(0, 0, reason)
+    let lines = linesOf(text)
+    var rest = reason.__slice(line.1, reason.byteCount)
+    var column = 0
+    let col = numberAfter(rest, ", column ")
+    if col != null {
+        column = col.0
+        rest = rest.__slice(col.1, rest.byteCount)
+    }
+    let message = if rest.startsWith(": ") then rest.__slice(2, rest.byteCount) else reason
+    if line.0 < 1 or line.0 > lines.count {
+        return SyntaxError(text.byteCount, text.byteCount, message)
+    }
+    let l = lines[line.0 - 1]
+    if column > 0 {
+        // Columns count characters, from 1.
+        var at = 0
+        var seen = 1
+        while at < l.text.byteCount and seen < column {
+            at += 1
+            while at < l.text.byteCount and l.text.__byte(at) >= 0x80 and l.text.__byte(at) < 0xC0 {
+                at += 1
+            }
+            seen += 1
+        }
+        return SyntaxError(l.at + at, l.at + at, message)
+    }
+    let lead = l.text.byteCount - l.text.trimStart().byteCount
+    return SyntaxError(l.at + lead, l.at + l.text.trimEnd().byteCount, message)
+}
+
+fun tomlRead(text: String): Read {
+    let out = Read()
+    match toml.parse(text) {
+        Err(e) -> out.errors.add(parserError(text, e.reason))
+        else   -> {}
+    }
+    let entries = Sink()
+    var table: List<String> = []
+    var at = 0
+    let size = text.byteCount
+    while at < size {
+        let nl = findFrom(text, "\n", at)
+        let lineEnd = if nl < 0 then size else nl
+        let line = text.__slice(at, lineEnd)
+        let trimmed = line.trimStart()
+        let start = at + line.byteCount - trimmed.byteCount
+        if trimmed == "" or trimmed.startsWith("#") {
+            at = lineEnd + 1
+            continue
+        }
+        if trimmed.startsWith("[") {
+            let array = trimmed.startsWith("[[")
+            let base = start + 1 + (if array then 1 else 0)
+            let key = tomlKey(text, base, lineEnd)
+            table = joined([], key.parts)
+            if key.parts.count > 0 {
+                let last = key.parts[key.parts.count - 1]
+                entries.tables([], key.parts)
+                entries.add(
+                    Entry(
+                        joined([], key.parts),
+                        last.start,
+                        last.end,
+                        valueAt(VKind.Table, "", last.start, last.end),
+                    ),
+                )
+            }
+            at = lineEnd + 1
+            continue
+        }
+        let key = tomlKey(text, start, lineEnd)
+        if key.parts.count == 0 or key.end >= lineEnd or text.__byte(key.end) != 0x3D {
+            at = lineEnd + 1
+            continue
+        }
+        let path = joined(table, key.parts)
+        let last = key.parts[key.parts.count - 1]
+        let v = tomlValue(text, key.end + 1, path, entries)
+        entries.tables(table, key.parts)
+        entries.add(Entry(path, last.start, last.end, v.value))
+        // A value over several lines: go on after it.
+        let end = if v.end < size then v.end else size
+        let after = findFrom(text, "\n", end)
+        let next = if after < 0 then size else after
+        at = (if next > lineEnd then next else lineEnd) + 1
+    }
+    out.entries = entries.all()
+    return out
+}
+
+// ------------------------------------------------------------------- YAML
+
+fun yamlScalar(s: String, start: Int): Value {
+    let body = s.__slice(0, commentStart(s))
+    let t = body.trimEnd()
+    if t.startsWith("\"") or t.startsWith("'") {
+        let q = quoted(t)
+        return valueAt(VKind.Str, q.text, start, start + q.length)
+    }
+    if t.startsWith("[") and t.endsWith("]") {
+        var items: List<Value> = []
+        var off = 1
+        for part in t.__slice(1, t.byteCount - 1).split(",") {
+            let lead = part.byteCount - part.trimStart().byteCount
+            if part.trim() != "" {
+                items.add(yamlScalar(part.trimStart(), start + off + lead))
+            }
+            off += part.byteCount + 1
+        }
+        let v = valueAt(VKind.Array, t, start, start + t.byteCount)
+        v.items = items
+        return v
+    }
+    if t == "|" or t == ">" or t.startsWith("|-") or t.startsWith(">-") {
+        return valueAt(VKind.Str, "", start, start + t.byteCount)
+    }
+    return plain(t, start)
+}
+
+// The key of a mapping line: the key, its range and where the value
+// starts.
+value YamlKey(key: String, start: Int, end: Int, valueAt: Int)
+
+// The key of a mapping line (`key: value`), or none.
+fun yamlKey(line: String, start: Int): YamlKey? {
+    var key = ""
+    var n = 0
+    if line.startsWith("\"") or line.startsWith("'") {
+        let q = quoted(line)
+        key = q.text
+        n = q.length
+    } else {
+        var end = findFrom(line, ": ", 0)
+        if end < 0 {
+            if not line.endsWith(":") {
+                return null
+            }
+            end = line.byteCount - 1
+        }
+        key = line.__slice(0, end).trimEnd()
+        n = key.byteCount
+    }
+    let rest = line.__slice(n, line.byteCount).trimStart()
+    if not rest.startsWith(":") {
+        return null
+    }
+    if key == "" or key.startsWith("#") {
+        return null
+    }
+    let colon = rest.byteCount - 1
+    return YamlKey(key, start, start + n, start + line.byteCount - colon)
+}
+
+// An open mapping: its indentation and key.
+value Open(indent: Int, key: String)
+
+fun yamlRead(text: String): Read {
+    let out = Read()
+    var entries: List<Entry> = []
+    var stack: List<Open> = []
+    // The list being written under a key: the indentation of its key and
+    // its entry, or -1.
+    var listIndent = -1
+    var listEntry = -1
+    // The indentation of a `|` value's key, or -1.
+    var block = -1
+    for l in linesOf(text) {
+        let line = l.text
+        let trimmed = line.trimStart()
+        let indent = line.byteCount - trimmed.byteCount
+        if block >= 0 {
+            if trimmed == "" or indent > block {
+                continue
+            }
+            block = -1
+        }
+        if trimmed == "" or trimmed.startsWith("#") {
+            continue
+        }
+        if trimmed.startsWith("---") or trimmed.startsWith("...") {
+            stack = []
+            listEntry = -1
+            continue
+        }
+        let start = l.at + indent
+        if trimmed.startsWith("- ") or trimmed == "-" {
+            let item = if trimmed == "-" then "" else trimmed.__slice(2, trimmed.byteCount)
+            if listEntry >= 0 and indent >= listIndent {
+                let off = start + (trimmed.byteCount - item.byteCount)
+                let v = yamlScalar(item, off)
+                let held = entries[listEntry].value
+                if held.kind == VKind.Table {
+                    held.kind = VKind.Array
+                }
+                if held.kind == VKind.Array {
+                    held.items.add(v)
+                }
+            }
+            continue
+        }
+        while stack.count > 0 and stack[stack.count - 1].indent >= indent {
+            let _ = stack.removeLast()
+        }
+        if listEntry >= 0 and indent <= listIndent {
+            listEntry = -1
+        }
+        let k = yamlKey(trimmed, start) ?? continue
+        var path: List<String> = []
+        for o in stack {
+            path.add(o.key)
+        }
+        // `a.b: 1` in YAML is the key `a.b`; Spring Boot reads it as a
+        // path, and so does Dovy.
+        let quote = if k.end - k.start > k.key.byteCount then 1 else 0
+        let parts = dotted(k.key, k.start + quote)
+        for e in tablesOf(path, parts) {
+            entries.add(e)
+        }
+        for part in parts {
+            path.add(part.name)
+        }
+        let last = parts[parts.count - 1]
+        let rest = text.__slice(k.valueAt, l.at + line.byteCount)
+        let restT = rest.trimStart()
+        let lead = rest.byteCount - restT.byteCount
+        if restT == "" or restT.startsWith("#") {
+            // A mapping or a list follows on the next lines.
+            entries.add(Entry(path, last.start, last.end, valueAt(VKind.Table, "", last.start, last.end)))
+            listIndent = indent
+            listEntry = entries.count - 1
+            stack.add(Open(indent, k.key))
+            continue
+        }
+        let v = yamlScalar(restT, k.valueAt + lead)
+        if v.kind == VKind.Str and (restT.startsWith("|") or restT.startsWith(">")) {
+            block = indent
+        }
+        entries.add(Entry(path, last.start, last.end, v))
+    }
+    out.entries = entries
+    return out
+}
+
+// ------------------------------------------------------------- properties
+
+fun propertiesRead(text: String): Read {
+    let out = Read()
+    var continued = false
+    for l in linesOf(text) {
+        let line = l.text
+        if continued {
+            continued = line.endsWith("\\")
+            continue
+        }
+        let trimmed = line.trimStart()
+        let start = l.at + (line.byteCount - trimmed.byteCount)
+        if trimmed == "" or trimmed.startsWith("#") or trimmed.startsWith("!") {
+            continue
+        }
+        continued = line.endsWith("\\")
+        var sep = findAny(trimmed, "=:", 0)
+        if sep < 0 {
+            sep = findAny(trimmed, " \t", 0)
+        }
+        if sep < 0 {
+            sep = trimmed.byteCount
+        }
+        let key = trimmed.__slice(0, sep).trimEnd()
+        var path: List<String> = []
+        var listIndex = false
+        for part in key.split(".") {
+            // `hosts[0]`: an element of the list `hosts`.
+            let b = findFrom(part, "[", 0)
+            if b >= 0 {
+                path.add(part.__slice(0, b))
+                listIndex = true
+            } else {
+                path.add(part)
+            }
+        }
+        let after = if sep + 1 < trimmed.byteCount then sep + 1 else trimmed.byteCount
+        let rest = trimmed.__slice(after, trimmed.byteCount)
+        let restT = rest.trimStart()
+        let vstart = start + after + (rest.byteCount - restT.byteCount)
+        var bare = restT
+        while bare.endsWith("\\") {
+            bare = bare.__slice(0, bare.byteCount - 1)
+        }
+        var v = plain(bare, vstart)
+        if v.kind == VKind.Null {
+            v.kind = VKind.Plain
+        }
+        if listIndex {
+            let list = Value(VKind.Array, v.text, v.start, v.end)
+            list.items = [v]
+            v = list
+        }
+        let parts = dotted(key, start)
+        for e in tablesOf([], parts) {
+            out.entries.add(e)
+        }
+        let last = parts[parts.count - 1]
+        out.entries.add(Entry(path, last.start, last.end, v))
+    }
+    return out
+}
+
+// ------------------------------------------------------------------- JSON
+
+fun isJsonSpace(b: Int): Bool = b == 0x20 or b == 0x09 or b == 0x0A or b == 0x0C or b == 0x0D
+
+class JsonReader(s: String) {
+    var i = 0
+    var out: List<Entry> = []
+
+    internal fun entries(): List<Entry> = out
+
+    fun ws() {
+        while i < s.byteCount and isJsonSpace(s.__byte(i)) {
+            i += 1
+        }
+    }
+
+    internal fun value(path: List<String>): Value {
+        ws()
+        let st = i
+        let size = s.byteCount
+        if st >= size {
+            return valueAt(VKind.Null, "", st, st)
+        }
+        let c = s.__byte(st)
+        if c == 0x7B {
+            i += 1
+            while true {
+                ws()
+                if i >= size {
+                    break
+                }
+                if s.__byte(i) == 0x7D {
+                    i += 1
+                    break
+                }
+                if s.__byte(i) != QUOTE {
+                    i += 1
+                    continue
+                }
+                let q = quoted(s.__slice(i, size))
+                let keyStart = i
+                let keyEnd = i + q.length
+                i += q.length
+                ws()
+                if i < size and s.__byte(i) == 0x3A {
+                    i += 1
+                }
+                var p: List<String> = []
+                for k in path {
+                    p.add(k)
+                }
+                p.add(q.text)
+                let v = value(p)
+                out.add(Entry(p, keyStart, keyEnd, v))
+            }
+            return valueAt(VKind.Table, "", st, i)
+        }
+        if c == 0x5B {
+            i += 1
+            var items: List<Value> = []
+            while true {
+                ws()
+                if i >= size {
+                    break
+                }
+                if s.__byte(i) == 0x5D {
+                    i += 1
+                    break
+                }
+                if s.__byte(i) == 0x2C {
+                    i += 1
+                    continue
+                }
+                let before = i
+                items.add(value(path))
+                if i == before {
+                    i += 1
+                }
+            }
+            let v = valueAt(VKind.Array, s.__slice(st, i), st, i)
+            v.items = items
+            return v
+        }
+        if c == QUOTE {
+            let q = quoted(s.__slice(st, size))
+            i += q.length
+            return valueAt(VKind.Str, q.text, st, i)
+        }
+        while i < size and s.__byte(i) != 0x2C and s.__byte(i) != 0x7D and s.__byte(i) != 0x5D and not isJsonSpace(s.__byte(i)) {
+            i += 1
+        }
+        let t = s.__slice(st, i)
+        var kind = VKind.Float
+        if t == "true" or t == "false" {
+            kind = VKind.Bool
+        } else if t == "null" {
+            kind = VKind.Null
+        } else if isI64(t) {
+            kind = VKind.Int
+        }
+        return valueAt(kind, t, st, i)
+    }
+}
+
+fun jsonRead(text: String): Read {
+    let out = Read()
+    match json.parse(text) {
+        Err(e) -> {
+            let found = parserError(text, e.reason)
+            out.errors.add(SyntaxError(found.start, found.start, found.message))
+        }
+        else   -> {}
+    }
+    let j = JsonReader(text)
+    let _ = j.value([])
+    out.entries = j.entries()
+    return out
+}

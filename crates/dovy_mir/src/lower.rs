@@ -2178,6 +2178,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 if let Some(v) = self.fused(e) {
                     return v;
                 }
+                if let Some(v) = self.seq_fused(e) {
+                    return v;
+                }
                 let targs: Vec<Ty> = targs.iter().map(|t| self.l.tys.subst(*t, &self.subst)).collect();
                 // `super.m()` runs exactly the member it names.
                 let direct = self.body.direct.contains(&e);

@@ -18,6 +18,8 @@
 // Not yet: an incremental check (each check checks the whole unit again),
 // and Windows, where standard input is not read as a file.
 
+import configfiles
+import configfiles.{Meta, Severity, formatOf, isConfigFile, projectFiles}
 import driver.{loadUnit, unitLayout, findRoot, restd, BuildUnit, SourceFile, shownOf}
 import fs
 import fs.File
@@ -81,6 +83,10 @@ internal class Project(internal key: String, internal single: Bool, internal var
     internal var dirty: Bool = true
     // The documents given diagnostics last time.
     internal var published: Map<String, Bool> = [:]
+    // The settings the program's configuration types read (24.3), and
+    // whether its configuration files are to be checked again.
+    internal var meta: Meta = Meta()
+    internal var configDirty: Bool = true
 }
 
 // Whether a file of the unit is the program's own, written on disk.
@@ -380,6 +386,10 @@ internal class Server(internal std: String, internal prelude: String) {
             var reload: List<String> = []
             for change in asList(params.get("changes")) {
                 let path = uriToPath(asStr(change.get("uri")) ?? "") ?? continue
+                if isConfigFile(path) {
+                    markConfigs(path)
+                    continue
+                }
                 let createdOrDeleted = (asInt(change.get("type")) ?? 0) != 2
                 let manifest = path.endsWith("/dovy.toml") or path == "dovy.toml"
                 for p in projects {
@@ -436,6 +446,12 @@ internal class Server(internal std: String, internal prelude: String) {
     }
 
     internal fun request(method: String, params: JsonValue): Reply {
+        if method == "textDocument/completion" or method == "textDocument/hover" or method == "textDocument/definition" or method == "textDocument/references" or method == "textDocument/prepareRename" or method == "textDocument/rename" or method == "textDocument/codeAction" {
+            let key = docKey(params)
+            if key != null and isConfigFile(key) {
+                return replied(configRequest(method, params, key) ?? JsonValue.Null)
+            }
+        }
         if method == "initialize" {
             initialized = true
             watch = asBool(jpath(params, ["capabilities", "workspace", "didChangeWatchedFiles", "dynamicRegistration"])) ?? false
@@ -506,6 +522,25 @@ internal class Server(internal std: String, internal prelude: String) {
 
     // Find or load the project of an opened document.
     internal fun attach(key: String) {
+        // A configuration file: checked against its project's types.
+        if isConfigFile(key) {
+            let root = findRoot(dirOf(dirOf(key))).ok()
+            if root != null {
+                for p in projects {
+                    if p.key == root {
+                        p.configDirty = true
+                        return
+                    }
+                }
+                match load(root, false) {
+                    Ok(p) -> {
+                        projects.add(p)
+                        return
+                    }
+                    else  -> {}
+                }
+            }
+        }
         let h = holder(key)
         if h >= 0 {
             projects[h].dirty = true
@@ -574,6 +609,9 @@ internal class Server(internal std: String, internal prelude: String) {
 
     // A document changed.
     internal fun touch(key: String) {
+        if isConfigFile(key) {
+            markConfigs(key)
+        }
         for p in projects {
             if p.paths.contains(key) {
                 p.dirty = true
@@ -591,6 +629,9 @@ internal class Server(internal std: String, internal prelude: String) {
         while i < projects.count {
             if projects[i].dirty or projects[i].analysis == null {
                 check(i)
+            }
+            if projects[i].configDirty {
+                checkConfigs(i)
             }
             i += 1
         }
@@ -682,6 +723,14 @@ internal class Server(internal std: String, internal prelude: String) {
         let ck = checked.checker ?? fail("the unit was not checked")
         let a = Analysis(files, ck, saved.layout.packages).build()
         p.dirty = false
+        if not p.single {
+            let meta = ck.cx.configMeta()
+            // A program with errors keeps the settings it had.
+            if not meta.isEmpty or checked.errors.isEmpty {
+                p.meta = meta
+            }
+            p.configDirty = true
+        }
 
         // Diagnostics, by document: every file of the program, open or not.
         let problems = problemsOf(a, checked)
@@ -726,6 +775,280 @@ internal class Server(internal std: String, internal prelude: String) {
         for m in messages {
             notify("textDocument/publishDiagnostics", m)
         }
+    }
+
+    // The configuration files of the projects `path` is in are checked
+    // again.
+    internal fun markConfigs(path: String) {
+        for p in projects {
+            if path.startsWith(p.key + "/") {
+                p.configDirty = true
+            }
+        }
+    }
+
+    // Check the configuration files of project `i` and publish their
+    // problems: the open ones as the editor has them, the others as saved.
+    // The configuration files of project `i` in read order, with the
+    // editor's text of those that are open.
+    internal fun configTexts(i: Int): List<(String, String)> {
+        let p = projects[i]
+        if p.single {
+            return []
+        }
+        var paths = projectFiles(p.key)
+        for k in docs.keys {
+            if isConfigFile(k) and k.startsWith(p.key + "/") and not paths.contains(k) {
+                paths.add(k)
+            }
+        }
+        var texts: List<(String, String)> = []
+        for k in paths {
+            let d = docs[k]
+            if d != null {
+                texts.add((k, d.text))
+            } else {
+                let text = fs.readText(k).ok() ?? continue
+                texts.add((k, text))
+            }
+        }
+        return configfiles.readOrder(texts)
+    }
+
+    internal fun pathUri(path: String): String = uris[path] ?? pathToUri(path)
+
+    // Every place in the configuration files that sets a key the field
+    // declared at `start` of `file` is read under.
+    internal fun fieldKeyUses(pi: Int, file: Int, start: Int): List<JsonValue> {
+        let files = configTexts(pi)
+        var out: List<JsonValue> = []
+        for k in projects[pi].meta.keysOfField(file, start) {
+            for u in configfiles.keyUses(files, k.path) {
+                out.add(jobj([("uri", jstr(pathUri(u.path))), ("range", plainRange(lineIndex(u.text), u.start, u.end))]))
+            }
+        }
+        return out
+    }
+
+    // The edits that rename a field to `new`: in the program and, where
+    // its key follows its name, in every configuration file.
+    internal fun fieldRename(pi: Int, target: Sym, new: String): JsonValue {
+        let a = analysisOf(pi)
+        var order: List<String> = []
+        var changes: Map<String, List<JsonValue>> = [:]
+        for o in a.references(target) {
+            let uri = fileUri(a, o.file) ?? continue
+            if not changes.containsKey(uri) {
+                order.add(uri)
+            }
+            var list = changes[uri] ?? []
+            list.add(jobj([("range", rangeJson(a, o.file, o.start, o.end)), ("newText", jstr(new))]))
+            changes[uri] = list
+        }
+        if target.kind == T_FIELD {
+            let d = a.defOf(target)
+            if d != null {
+                let place = d
+                let files = configTexts(pi)
+                for k in projects[pi].meta.keysOfField(place.file, place.start) {
+                    if not k.follows {
+                        continue
+                    }
+                    for e in configfiles.renameEdits(files, k.path, new) {
+                        let uri = pathUri(e.path)
+                        if not changes.containsKey(uri) {
+                            order.add(uri)
+                        }
+                        var list = changes[uri] ?? []
+                        list.add(jobj([("range", plainRange(lineIndex(e.text), e.start, e.end)), ("newText", jstr(e.new))]))
+                        changes[uri] = list
+                    }
+                }
+            }
+        }
+        var members: List<(String, JsonValue)> = []
+        for u in order {
+            members.add((u, jarr(changes[u] ?? [])))
+        }
+        return jobj(members)
+    }
+
+    // The field declared at `start` of `file`, as a target.
+    internal fun fieldAt(a: Analysis, file: Int, start: Int): Sym? {
+        let o = a.occAt(file, start) ?? return null
+        return if o.target.kind == T_FIELD then o.target else null
+    }
+
+    internal fun checkConfigs(i: Int) {
+        let p = projects[i]
+        p.configDirty = false
+        if p.single {
+            return
+        }
+        var paths = projectFiles(p.key)
+        for k in docs.keys {
+            if isConfigFile(k) and k.startsWith(p.key + "/") and not paths.contains(k) {
+                paths.add(k)
+            }
+        }
+        var texts: List<(String, String)> = []
+        for k in paths {
+            let d = docs[k]
+            if d != null {
+                texts.add((k, d.text))
+            } else {
+                let text = fs.readText(k).ok() ?? continue
+                texts.add((k, text))
+            }
+        }
+        texts = configfiles.readOrder(texts)
+        let all = configfiles.projectProblems(p.meta, texts)
+        var messages: List<JsonValue> = []
+        var ti = 0
+        for t in texts {
+            let problems = all[ti]
+            ti += 1
+            let ix = lineIndex(t.1)
+            var diags: List<JsonValue> = []
+            for pr in problems {
+                diags.add(diagnostic(ix, pr.start, pr.end, pr.message, if pr.help == "" then null else pr.help, if pr.severity == Severity.Error then 1 else 2))
+            }
+            let d = docs[t.0]
+            if diags.count == 0 and d == null {
+                continue
+            }
+            let version = if d != null then jint(d.version) else JsonValue.Null
+            messages.add(jobj([("uri", jstr(uris[t.0] ?? pathToUri(t.0))), ("version", version), ("diagnostics", jarr(diags))]))
+        }
+        for m in messages {
+            notify("textDocument/publishDiagnostics", m)
+        }
+    }
+
+    // Completion, hover and the declaration of a key in the open
+    // configuration file `key`.
+    internal fun configRequest(method: String, params: JsonValue, key: String): JsonValue? {
+        refresh()
+        var pi = -1
+        var i = 0
+        while i < projects.count and pi < 0 {
+            if not projects[i].single and key.startsWith(projects[i].key + "/") {
+                pi = i
+            }
+            i += 1
+        }
+        if pi < 0 {
+            return null
+        }
+        let d = docs[key]
+        let text = if d != null then d.text else fs.readText(key).ok() ?? return null
+        let format = formatOf(key) ?? return null
+        let ix = lineIndex(text)
+        let pos = params.get("position")
+        let offset = if isNullish(pos) then 0 else offsetOf(ix, pos)
+        let meta = projects[pi].meta
+        if method == "textDocument/completion" {
+            var items: List<JsonValue> = []
+            for item in configfiles.complete(meta, text, offset, format) {
+                var members = [("label", jstr(item.label)), ("kind", jint(item.kind)), ("detail", jstr(item.detail)), ("insertText", jstr(item.insert))]
+                if item.doc != "" {
+                    members.add(("documentation", jobj([("kind", jstr("markdown")), ("value", jstr(item.doc))])))
+                }
+                items.add(jobj(members))
+            }
+            return jobj([("isIncomplete", JsonValue.Bool(false)), ("items", jarr(items))])
+        }
+        if method == "textDocument/hover" {
+            let h = configfiles.hoverIn(meta, configTexts(pi), text, offset, format) ?? return null
+            return jobj([("contents", jobj([("kind", jstr("markdown")), ("value", jstr(h.text))])), ("range", plainRange(ix, h.start, h.end))])
+        }
+        if method == "textDocument/references" {
+            let path = configfiles.pathAt(meta, text, offset, format) ?? return jarr([])
+            let field = configfiles.fieldOf(meta, path)
+            var out: List<JsonValue> = []
+            let analysis = projects[pi].analysis
+            if field != null and analysis != null {
+                let fd = field
+                let a = analysis
+                let declaration = asBool(jpath(params, ["context", "includeDeclaration"])) ?? true
+                let target = fieldAt(a, fd.file, fd.start)
+                if target != null {
+                    for o in a.references(target) {
+                        if declaration or not o.def {
+                            let l = location(a, o.file, o.start, o.end) ?? continue
+                            out.add(l)
+                        }
+                    }
+                }
+                for l in fieldKeyUses(pi, fd.file, fd.start) {
+                    out.add(l)
+                }
+            } else {
+                for u in configfiles.keyUses(configTexts(pi), path) {
+                    out.add(jobj([("uri", jstr(pathUri(u.path))), ("range", plainRange(lineIndex(u.text), u.start, u.end))]))
+                }
+            }
+            return jarr(out)
+        }
+        if method == "textDocument/prepareRename" {
+            let r = configfiles.renamableAt(meta, text, offset, format) ?? return null
+            return jobj([("range", plainRange(ix, r.start, r.end)), ("placeholder", jstr(r.written))])
+        }
+        if method == "textDocument/rename" {
+            let r = configfiles.renamableAt(meta, text, offset, format) ?? return null
+            var new = asStr(params.get("newName")) ?? ""
+            while new.startsWith("\"") {
+                new = new.__slice(1, new.byteCount)
+            }
+            while new.endsWith("\"") {
+                new = new.__slice(0, new.byteCount - 1)
+            }
+            let field = configfiles.renameBack(new)
+            if not validName(field) or r.written == "" {
+                return null
+            }
+            let a = projects[pi].analysis ?? return null
+            let target = fieldAt(a, r.field.file, r.field.start) ?? return null
+            return jobj([("changes", fieldRename(pi, target, field))])
+        }
+        if method == "textDocument/codeAction" {
+            let files = configTexts(pi)
+            var at = -1
+            var k = 0
+            while k < files.count {
+                if files[k].0 == key {
+                    at = k
+                }
+                k += 1
+            }
+            if at < 0 {
+                return null
+            }
+            let all = configfiles.projectProblems(meta, files)
+            let start = offsetOf(ix, jpath(params, ["range", "start"]))
+            var end = offsetOf(ix, jpath(params, ["range", "end"]))
+            if end < start {
+                end = start
+            }
+            let uri = pathUri(key)
+            var actions: List<JsonValue> = []
+            for p in configfiles.fixesIn(all[at], start, end) {
+                let f = p.fix ?? continue
+                let diag = diagnostic(ix, p.start, p.end, p.message, if p.help == "" then null else p.help, if p.severity == Severity.Error then 1 else 2)
+                let edit = jobj([("range", plainRange(ix, f.start, f.end)), ("newText", jstr(f.text))])
+                actions.add(jobj([
+                    ("title", jstr(f.title)),
+                    ("kind", jstr("quickfix")),
+                    ("isPreferred", JsonValue.Bool(true)),
+                    ("diagnostics", jarr([diag])),
+                    ("edit", jobj([("changes", jobj([(uri, jarr([edit]))]))])),
+                ]))
+            }
+            return jarr(actions)
+        }
+        let found = configfiles.definition(meta, text, offset, format) ?? return null
+        let a = projects[pi].analysis ?? return null
+        return location(a, found.file, found.start, found.end)
     }
 
     // ------------------------------------------------------- requests
@@ -831,6 +1154,28 @@ internal class Server(internal std: String, internal prelude: String) {
         var value = "```dovy\n$code\n```"
         if docText != null {
             value = "$value\n\n${docText ?? ""}"
+        }
+        if o != null {
+            let occ = o
+            if occ.target.kind == T_FIELD {
+                let d = a.defOf(occ.target)
+                if d != null {
+                    let place = d
+                    let meta = projects[at.0].meta
+                    let keys = meta.keysOfField(place.file, place.start)
+                    if keys.count > 0 {
+                        let files = configTexts(at.0)
+                        for k in keys {
+                            let p = meta.prop(k.path)
+                            let shown = if p != null then p.kebab() else k.path.join(".")
+                            value = "$value\n\n---\nConfiguration key `$shown`. "
+                            if p != null {
+                                value = "$value${configfiles.setIn(meta, files, k.path)}"
+                            }
+                        }
+                    }
+                }
+            }
         }
         return replied(jobj([("contents", jobj([("kind", jstr("markdown")), ("value", jstr(value))])), ("range", rangeJson(a, fi, s, e))]))
     }
@@ -1140,6 +1485,15 @@ internal class Server(internal std: String, internal prelude: String) {
                 out.add(l)
             }
         }
+        if found.2.kind == T_FIELD {
+            let d = a.defOf(found.2)
+            if d != null {
+                let place = d
+                for l in fieldKeyUses(found.0, place.file, place.start) {
+                    out.add(l)
+                }
+            }
+        }
         return replied(jarr(out))
     }
 
@@ -1190,22 +1544,7 @@ internal class Server(internal std: String, internal prelude: String) {
         if not renamable(a, found.2) {
             return failed(REQUEST_FAILED, "this is declared by the standard library, which cannot be renamed")
         }
-        var order: List<String> = []
-        var changes: Map<String, List<JsonValue>> = [:]
-        for o in a.references(found.2) {
-            let uri = fileUri(a, o.file) ?? continue
-            if not changes.containsKey(uri) {
-                order.add(uri)
-            }
-            var list = changes[uri] ?? []
-            list.add(jobj([("range", rangeJson(a, o.file, o.start, o.end)), ("newText", jstr(new))]))
-            changes[uri] = list
-        }
-        var members: List<(String, JsonValue)> = []
-        for u in order {
-            members.add((u, jarr(changes[u] ?? [])))
-        }
-        return replied(jobj([("changes", jobj(members))]))
+        return replied(jobj([("changes", fieldRename(found.0, found.2, new))]))
     }
 
     internal fun formatting(params: JsonValue): Reply {

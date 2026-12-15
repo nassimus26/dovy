@@ -215,6 +215,7 @@ pub value List<T>() : Growable<T>, Buildable<T> {
 
     /// The bytes of `s` added at the end, on a `List<u8>` (17.4).
     pub mut fun __appendString(s: String): Unit = intrinsic()
+    pub mut fun __appendStringPart(s: String, from: Int, until: Int): Unit = intrinsic()
 
     /// Writes the lanes of `v` to the elements from `start` (27.5). Fails
     /// unless all of them exist.
@@ -4267,14 +4268,10 @@ unsafe fun __f32Ceil(x: f32): f32
 unsafe fun __f32Round(x: f32): f32
 @Foreign("truncf")
 unsafe fun __f32Trunc(x: f32): f32
-@Foreign("fabsf")
-unsafe fun __f32Abs(x: f32): f32
 @Foreign("powf")
 unsafe fun __f32Pow(x: f32, y: f32): f32
 @Foreign("atan2f")
 unsafe fun __f32Atan2(x: f32, y: f32): f32
-@Foreign("hypotf")
-unsafe fun __f32Hypot(x: f32, y: f32): f32
 
 // Integer arithmetic that says what happens past the ends of the type
 // (2.2): the operators fail on overflow; these wrap around, give null or
@@ -4870,7 +4867,8 @@ extend f32 {
     pub fun trunc(): f32 = unsafe { __f32Trunc(self) }
 
     /// The absolute value; a NaN stays NaN.
-    pub fun abs(): f32 = unsafe { __f32Abs(self) }
+    // Through `f64`, exactly: Windows' C library has no `fabsf` to link.
+    pub fun abs(): f32 = f32(unsafe { __f64Abs(f64(self)) })
 
     /// `self ** exponent`: this number raised to a power.
     pub fun pow(exponent: f32): f32 = unsafe { __f32Pow(self, exponent) }
@@ -4879,7 +4877,16 @@ extend f32 {
     pub fun atan2(x: f32): f32 = unsafe { __f32Atan2(self, x) }
 
     /// `(self * self + other * other).sqrt()`, without overflow or underflow on the way.
-    pub fun hypot(other: f32): f32 = unsafe { __f32Hypot(self, other) }
+    // Through `f64`, as C libraries compute `hypotf`, which Windows' has
+    // as an inline function only: rounded once, infinite past `f32`.
+    pub fun hypot(other: f32): f32 {
+        let h = unsafe { __f64Hypot(f64(self), f64(other)) }
+        if h > 3.4028234663852886e38 and h != 1.0 / 0.0 {
+            // Past the largest `f32`: to it, or to infinity half an ulp on.
+            return if h >= 3.4028235677973366e38 then f32(3.0e38) * f32(2.0) else f32(3.4028234663852886e38)
+        }
+        return f32(h)
+    }
 
     /// Whether it is NaN, the one value not equal to itself.
     pub get isNaN: Bool = self != self
@@ -5490,6 +5497,15 @@ pub annotation Body on Parameter
 /// (24.5).
 pub annotation HttpClient on Type
 
+/// A trait whose methods run GraphQL operations, each written with
+/// `@Operation`, against the schema in the file `schema`: a generated class
+/// `<Trait>Client(url)` implements it, and every operation is checked
+/// against the schema while the program is compiled (24.5).
+pub annotation GraphQLClient(schema: String) on Type
+
+/// The GraphQL operation a method of a `@GraphQLClient` trait runs.
+pub annotation Operation(text: String) on Function
+
 /// GraphQL (24.5): a `shared class` whose `@Query` and `@Mutation` methods
 /// are the root fields of a schema the `graphql` package serves.
 pub annotation GraphQL on Type
@@ -5998,6 +6014,36 @@ class DynIndexer(source: Dynamic) {
         index += 1
         return x
     }
+}
+
+/// The pieces of a text between each separator, made one at a time, as
+/// `split` makes them: `for x in text.split(sep)` goes over these instead
+/// of a list of every piece, which a long text would hold all at once
+/// (the compiler writes the loop so, chapter 17.4).
+pub class StringPieces(text: String, separator: String) {
+    var done: Int = 0
+    var over: Bool = false
+
+    pub fun iterator(): StringPieces = self
+
+    pub fun next(): String? {
+        if over {
+            return null
+        }
+        let at = text.__find(separator, done)
+        if at < 0 {
+            over = true
+            return text.__slice(done, text.byteCount)
+        }
+        let piece = text.__slice(done, at)
+        done = at + separator.byteCount
+        return piece
+    }
+}
+
+fun __splitting(text: String, separator: String): StringPieces {
+    require(separator.byteCount > 0, "split needs a separator that is not empty")
+    return StringPieces(text, separator)
 }
 
 pub class DynIterable(source: Dynamic) {
@@ -7462,6 +7508,22 @@ pub class StringBuilder(capacity: Int = 0) {
         bytes.__appendString(text)
         return self
     }
+
+    /// `append(text.slice(from, until))` without the slice in between:
+    /// the compiler writes that call so (17.4).
+    pub fun __appendSlice(text: String, from: StrIndex, until: StrIndex?): StringBuilder {
+        let end = until?.byte ?? text.byteCount
+        require(__onBoundary(text, from.byte) and __onBoundary(text, end) and from.byte <= end,
+            "slice ${from.byte}..<$end is not on character boundaries of a ${text.byteCount}-byte string")
+        if bytes.count == 0 and capacity > 0 {
+            bytes.reserve(capacity)
+        }
+        bytes.__appendStringPart(text, from.byte, end)
+        return self
+    }
+
+    /// `append(text.slice(from))`, to the end, without the slice.
+    pub fun __appendSliceToEnd(text: String, from: StrIndex): StringBuilder = __appendSlice(text, from, null)
 
     pub fun appendChar(c: Char): StringBuilder {
         let v = Int(c)

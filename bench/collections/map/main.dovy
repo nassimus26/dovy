@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// map: SIZE string keys inserted into a map, every key looked up twice
+// (once present, once with a key that is not there), and a pass over the
+// map. The collections suite of 27.9 and 28.11: `Map` insertion, lookup
+// and iteration with string keys.
+
+const SIZE: Int = 1000
+
+fun main() {
+    var m: Map<String, Int> = Map()
+    for i in 0..<SIZE {
+        m["key${i * 31 % SIZE}"] = i
+    }
+    var found = 0
+    var missing = 0
+    for i in 0..<SIZE {
+        found += m["key$i"] ?? 0
+        if m["nokey$i"] == null {
+            missing += 1
+        }
+    }
+    var total = 0
+    for (k, v) in m {
+        total += k.byteCount + v % 7
+    }
+    print("${m.count} $found $missing $total")
+}

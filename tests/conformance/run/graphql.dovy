@@ -3,7 +3,8 @@
 
 // GraphQL (chapter 24.5): a `@GraphQL` class's `@Query` and `@Mutation`
 // methods are the root fields; results are written with only the fields
-// selected, through aliases, fragments, variables and `@skip`; errors carry
+// selected, through aliases, fragments, variables and `@skip`; a trait
+// is an interface; errors carry
 // their paths; the schema comes from the types; and the class serves
 // itself over HTTP. A `@Subscription` gives a response per event, served
 // over WebSocket (`graphql-transport-ws`) and server-sent events.
@@ -18,9 +19,13 @@ enum State {
     Done
 }
 
-value User(pub id: Int, pub name: String)
+// A trait that object types implement is an interface: its fields are
+// the ones they all have.
+trait Entry
 
-value Todo(pub id: Int, pub title: String, pub state: State, pub author: User, pub tags: List<String> = [])
+value User(pub id: Int, pub name: String) : Entry
+
+value Todo(pub id: Int, pub title: String, pub state: State, pub author: User, pub tags: List<String> = []) : Entry
 
 // A sum type is a union.
 enum Hit {
@@ -86,6 +91,9 @@ shared class TodoGraph() {
     @Query
     fun batchCount(): Int = batches
 
+    @Query
+    fun entries(): List<any Entry> = [items[0], User(8, "bo")]
+
     // Events: `count` new todos, one after another.
     @Subscription
     fun ticks(count: Int = 3): Seq<Todo> = seq {
@@ -128,6 +136,9 @@ fun main(): Result<Unit, HttpError> {
     show(g.execute("{ todos { id owner { name } shout(times: 2) } }"))
     show(g.execute("{ batchCount todo(id: 1) { shout(times: -1) } }"))
     show(g.execute("{ search(text: \"a\") { __typename ... on Todo { title } ... on User { name } } }"))
+    show(g.execute("{ entries { id __typename ... on Todo { title } ... on User { name } } }"))
+    show(g.execute("{ entries { ... on Entry { id } } }"))
+    show(g.execute("{ entries { title } }"))
     show(g.execute("{ todos { id }"))
     show(g.execute("{ todos(color: 1) { id } todo(id: 1) { title { x } } }"))
     show(g.execute("{ todo { id } }"))
