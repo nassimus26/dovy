@@ -54,8 +54,282 @@ pub enum Loss {
 }
 
 /// A layer of a pipeline: `activation(x @ weight + bias)`, with no bias
-/// when `bias` is null.
-pub value Layer(pub weight: Tensor<f32>, pub bias: Tensor<f32>? = null, pub activation: Activation = Activation.Relu)
+/// when `bias` is null, each row of `x` (its first axis) flattened when it
+/// has more than two axes. `Layer.conv` and `Layer.attention` make the
+/// other kinds.
+pub value Layer(
+    pub weight: Tensor<f32>,
+    pub bias: Tensor<f32>? = null,
+    pub activation: Activation = Activation.Relu,
+    internal kind: Int = 0,
+    internal extra: List<Tensor<f32>> = [],
+    internal stride: Int = 1,
+    internal padding: Int = 0,
+    internal heads: Int = 1,
+    internal causal: Bool = false,
+) {
+    /// Every tensor of the layer but its bias: the weight, then for
+    /// attention `key`, `value` and `output`.
+    pub get tensors: List<Tensor<f32>> {
+        var out = [weight]
+        out.addAll(extra)
+        return out
+    }
+
+    /// A 2-D convolution of `[batch, channels, height, width]` inputs by
+    /// `weight` of `[filters, channels, kernel, kernel]` (as `ml.Conv2d`),
+    /// plus `bias` of `[filters]`, then `activation`: it gives
+    /// `[batch, filters, rows, cols]`.
+    pub static fun conv(weight: Tensor<f32>, bias: Tensor<f32>? = null, stride: Int = 1, padding: Int = 0, activation: Activation = Activation.Relu): Layer =
+        Layer(weight, bias, activation, 1, [], stride, padding, 1, false)
+
+    /// Self-attention over `[batch, positions, size]` inputs in `heads`
+    /// heads: `softmax(q k^T / sqrt(size / heads)) v` with `q = x @ query`,
+    /// `k = x @ key` and `v = x @ value` (each `[size, size]`), the heads'
+    /// results joined and multiplied by `output`, plus `bias`, then
+    /// `activation`. When `causal`, position `i` sees positions up to `i`.
+    pub static fun attention(query: Tensor<f32>, key: Tensor<f32>, value: Tensor<f32>, output: Tensor<f32>, heads: Int = 1, causal: Bool = true, bias: Tensor<f32>? = null, activation: Activation = Activation.Identity): Layer =
+        Layer(query, bias, activation, 2, [key, value, output], 1, 0, heads, causal)
+}
+
+// Why `l` cannot follow `before` in a pipeline, or "".
+fun layerProblem(l: Layer, before: Layer?): String {
+    let w = l.weight
+    let b = l.bias
+    if l.kind == 1 {
+        if w.rank != 4 or w.shape[2] != w.shape[3] or l.stride < 1 or l.padding < 0 {
+            return "a convolution of ${w.shape}, stride ${l.stride}, padding ${l.padding}"
+        }
+        if b != null and b.shape != [w.shape[0]] {
+            return "a bias of ${b.shape} for a convolution of ${w.shape}"
+        }
+        if before != null and before.kind == 1 and before.weight.shape[0] != w.shape[1] {
+            return "${w.shape[1]} channels after ${before.weight.shape[0]} filters"
+        }
+        return ""
+    }
+    if l.kind == 2 {
+        let size = w.shape[0]
+        var all = [w]
+        all.addAll(l.extra)
+        let square = all.all { it.shape == [size, size] }
+        if all.count != 4 or not square or l.heads < 1 or size % l.heads != 0 {
+            return "attention of ${w.shape} in ${l.heads} heads"
+        }
+        if b != null and b.shape != [size] {
+            return "a bias of ${b.shape} for attention of size $size"
+        }
+        return ""
+    }
+    if w.rank != 2 {
+        return "a dense layer of ${w.shape}"
+    }
+    if b != null and b.shape != [w.shape[1]] {
+        return "a bias of ${b.shape} for a layer of ${w.shape}"
+    }
+    if before != null and before.kind == 0 and before.weight.shape[1] != w.shape[0] {
+        return "${w.shape} after ${before.weight.shape}"
+    }
+    return ""
+}
+
+// What the first layer takes from each row of the input: the features
+// of a dense layer, the channels of a convolution, the size of attention.
+fun inputsOf(l: Layer): Int = match l.kind {
+    1 -> l.weight.shape[1]
+    else -> l.weight.shape[0]
+}
+
+// What a stage computes besides its tensors, as it crosses machines:
+// kind (0 dense, 1 convolution, 2 attention), activation code, stride,
+// padding, heads, causal (1 or 0) and the number of extra weights.
+fun specOf(l: Layer): List<Int> = [l.kind, activationCode(l.activation), l.stride, l.padding, l.heads, if l.causal { 1 } else { 0 }, l.extra.count]
+
+// The layer a stage's spec and tensors make.
+fun layerOf(spec: List<Int>, ps: List<Tensor<f32>>, bias: Tensor<f32>?): Layer {
+    var extra: List<Tensor<f32>> = []
+    for k in 1..<ps.count {
+        extra.add(ps[k])
+    }
+    return Layer(ps[0], bias, activationOf(spec[1]), spec[0], extra, spec[2], spec[3], spec[4], spec[5] == 1)
+}
+
+// Where a stage's tensor `k` is kept: its weight under `wKey`, the others
+// beside it.
+fun paramKey(wKey: String, k: Int): String = if k == 0 { wKey } else { "$wKey/x$k" }
+
+// A stage's tensors kept on this node.
+fun paramsOf(me: Cluster, wKey: String, count: Int): Result<List<Tensor<f32>>, String> {
+    var out: List<Tensor<f32>> = []
+    for k in 0..<count {
+        out.add(unpiece(local(me, paramKey(wKey, k))?))
+    }
+    return Ok(out)
+}
+
+// A stage's output for `x`, and its pullback: from the gradient of the
+// output, the gradient of `x` (only when `wantInput`), of each tensor and
+// of the bias.
+fun stageVjp(spec: List<Int>, ps: List<Tensor<f32>>, bias: Tensor<f32>?, x: Tensor<f32>, wantInput: Bool): (Tensor<f32>, (Tensor<f32>) -> (Tensor<f32>, List<Tensor<f32>>, Tensor<f32>)) {
+    if spec[0] == 1 {
+        return convVjp(spec, ps[0], bias, x, wantInput)
+    }
+    if spec[0] == 2 {
+        return attentionVjp(spec, ps, bias, x, wantInput)
+    }
+    let act = spec[1]
+    let w = ps[0]
+    let shape = x.shape
+    let flat = if x.rank == 2 { x } else { x.reshaped([shape[0], -1]) }
+    let z = withBias(flat.matmul(w), bias)
+    let y = activate(act, z)
+    return (y, { g ->
+        let dz = throughActivation(act, g, z, y)
+        let dx = if wantInput { dz.matmul(w.t) } else { dz }
+        (if x.rank == 2 { dx } else { dx.reshaped(shape) }, [flat.t.matmul(dz)], dz.sum(axis = 0))
+    })
+}
+
+fun convVjp(spec: List<Int>, w: Tensor<f32>, bias: Tensor<f32>?, x: Tensor<f32>, wantInput: Bool): (Tensor<f32>, (Tensor<f32>) -> (Tensor<f32>, List<Tensor<f32>>, Tensor<f32>)) {
+    let act = spec[1]
+    let stride = spec[2]
+    let padding = spec[3]
+    let shape = x.shape
+    let filters = w.shape[0]
+    let kernel = w.shape[2]
+    let rows = (shape[2] + 2 * padding - kernel) / stride + 1
+    let cols = (shape[3] + 2 * padding - kernel) / stride + 1
+    let columns = convColumns(x, kernel, stride, padding, rows, cols)
+    let flat = w.reshaped([filters, -1])
+    let z2 = withBias(columns.matmul(flat.t), bias)
+    let z = z2.reshaped([shape[0], rows, cols, filters]).transposed(1, 3).transposed(2, 3).contiguous()
+    let y = activate(act, z)
+    let wshape = w.shape
+    return (y, { g ->
+        let dz = throughActivation(act, g, z, y)
+        let d = dz.transposed(2, 3).transposed(1, 3).reshaped([-1, filters])
+        let dx = if wantInput { convFold(d.matmul(flat), shape, kernel, stride, padding, rows, cols) } else { dz }
+        (dx, [d.t.matmul(columns).reshaped(wshape)], d.sum(axis = 0))
+    })
+}
+
+fun attentionVjp(spec: List<Int>, ps: List<Tensor<f32>>, bias: Tensor<f32>?, x: Tensor<f32>, wantInput: Bool): (Tensor<f32>, (Tensor<f32>) -> (Tensor<f32>, List<Tensor<f32>>, Tensor<f32>)) {
+    let act = spec[1]
+    let heads = spec[4]
+    let b = x.shape[0]
+    let t = x.shape[1]
+    let size = x.shape[2]
+    let d = size / heads
+    let scale = f32(1.0 / f64(d).sqrt())
+    let x2 = x.reshaped([b * t, size])
+    let q = x2.matmul(ps[0]).reshaped([b, t, heads, d]).transposed(1, 2)
+    let k = x2.matmul(ps[1]).reshaped([b, t, heads, d]).transposed(1, 2)
+    let v = x2.matmul(ps[2]).reshaped([b, t, heads, d]).transposed(1, 2)
+    var scores = q.matmul(k.transposed(-2, -1)) * scale
+    if spec[5] == 1 {
+        scores = scores + attentionMask(t)
+    }
+    let p = scores.softmax(-1)
+    let merged = p.matmul(v).transposed(1, 2).reshaped([b * t, size])
+    let z2 = withBias(merged.matmul(ps[3]), bias)
+    let z = z2.reshaped([b, t, size])
+    let y = activate(act, z)
+    return (y, { g ->
+        let dz = throughActivation(act, g, z, y).reshaped([b * t, size])
+        let dWo = merged.t.matmul(dz)
+        let dctx = dz.matmul(ps[3].t).reshaped([b, t, heads, d]).transposed(1, 2)
+        let dp = dctx.matmul(v.transposed(-2, -1))
+        let dv = p.transposed(-2, -1).matmul(dctx).transposed(1, 2).reshaped([b * t, size])
+        let ds = p * (dp - (dp * p).sum(axis = -1, keep = true)) * scale
+        let dq = ds.matmul(k).transposed(1, 2).reshaped([b * t, size])
+        let dk = ds.transposed(-2, -1).matmul(q).transposed(1, 2).reshaped([b * t, size])
+        let dx = if wantInput { (dq.matmul(ps[0].t) + dk.matmul(ps[1].t) + dv.matmul(ps[2].t)).reshaped([b, t, size]) } else { x }
+        (dx, [x2.t.matmul(dq), x2.t.matmul(dk), x2.t.matmul(dv), dWo], dz.sum(axis = 0))
+    })
+}
+
+// `[t, t]`: 0 on and below the diagonal, a large negative number above.
+fun attentionMask(t: Int): Tensor<f32> {
+    var out: List<f32> = []
+    for i in 0..<t {
+        for j in 0..<t {
+            out.add(if j > i { f32(-1e9) } else { f32(0) })
+        }
+    }
+    return tensor(out, [t, t])
+}
+
+// `[n, c, h, w]` to `[n * rows * cols, c * kernel * kernel]`: row `(i, r,
+// q)` holds the window under output `(r, q)` of image `i`, zero outside
+// (as `ml.Conv2d` unfolds).
+fun convColumns(x: Tensor<f32>, kernel: Int, stride: Int, padding: Int, rows: Int, cols: Int): Tensor<f32> {
+    let s = x.shape
+    let n = s[0]
+    let c = s[1]
+    let h = s[2]
+    let w = s[3]
+    let data = x.contiguous().toList()
+    let width = c * kernel * kernel
+    var out: List<f32> = []
+    out.reserve(n * rows * cols * width)
+    let zero = f32(0)
+    for i in 0..<n {
+        for r in 0..<rows {
+            for q in 0..<cols {
+                for ch in 0..<c {
+                    for ky in 0..<kernel {
+                        let y = r * stride - padding + ky
+                        for kx in 0..<kernel {
+                            let xx = q * stride - padding + kx
+                            if y < 0 or y >= h or xx < 0 or xx >= w {
+                                out.add(zero)
+                            } else {
+                                out.add(data[((i * c + ch) * h + y) * w + xx])
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return tensor(out, [n * rows * cols, width])
+}
+
+// The adjoint of `convColumns`: each entry added back to the input
+// element it was read from.
+fun convFold(columns: Tensor<f32>, shape: List<Int>, kernel: Int, stride: Int, padding: Int, rows: Int, cols: Int): Tensor<f32> {
+    let n = shape[0]
+    let c = shape[1]
+    let h = shape[2]
+    let w = shape[3]
+    let data = columns.contiguous().toList()
+    var out: List<f32> = []
+    out.reserve(n * c * h * w)
+    for _ in 0..<(n * c * h * w) {
+        out.add(f32(0))
+    }
+    var at = 0
+    for i in 0..<n {
+        for r in 0..<rows {
+            for q in 0..<cols {
+                for ch in 0..<c {
+                    for ky in 0..<kernel {
+                        let y = r * stride - padding + ky
+                        for kx in 0..<kernel {
+                            let xx = q * stride - padding + kx
+                            if y >= 0 and y < h and xx >= 0 and xx < w {
+                                let to = ((i * c + ch) * h + y) * w + xx
+                                out[to] = out[to] + data[at]
+                            }
+                            at += 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return tensor(out, shape)
+}
 
 /// How `Pipeline.train` moves each layer by its gradient. Every stage
 /// keeps the optimizer's state for its own layer and bias on its node, so
@@ -78,10 +352,15 @@ pub value Checkpoint(pub layers: List<Layer>, internal state: List<List<Tensor<f
 
 // Where the optimizer keeps its state for a layer kept under `wKey` and
 // its bias under `bKey` ("" for none): the same keys `stepped` uses.
-fun optimizerKeys(wKey: String, bKey: String): List<String> {
+fun optimizerKeys(wKey: String, bKey: String, extras: Int): List<String> {
     var out = ["$wKey/opt/v", "$wKey/opt/m", "$wKey/opt/s"]
     for k in ["v", "m", "s"] {
         out.add(if bKey == "" { "" } else { "$bKey/opt/$k" })
+    }
+    for e in 1..<(extras + 1) {
+        for k in ["v", "m", "s"] {
+            out.add("${paramKey(wKey, e)}/opt/$k")
+        }
     }
     return out
 }
@@ -232,30 +511,34 @@ pub class Mesh(internal on: Cluster, pub devices: List<Device>, internal id: Str
             return Err(MeshError(MeshErrorKind.Shape, "${layers.count} layers times $replicas replicas for $count devices"))
         }
         for i in 0..<layers.count {
-            let w = layers[i].weight
-            if w.rank != 2 or (i > 0 and w.shape[0] != layers[i - 1].weight.shape[1]) {
-                return Err(MeshError(MeshErrorKind.Shape, "layer $i of ${w.shape}"))
-            }
-            let b = layers[i].bias
-            if b != null and b.shape != [w.shape[1]] {
-                return Err(MeshError(MeshErrorKind.Shape, "a bias of ${b.shape} for layer $i of ${w.shape}"))
+            let why = layerProblem(layers[i], if i > 0 { layers[i - 1] } else { null })
+            if why != "" {
+                return Err(MeshError(MeshErrorKind.Shape, "layer $i: $why"))
             }
         }
         let key = fresh("pipeline")
         var args: List<List<Bytes>> = []
-        var acts: List<Int> = []
+        var specs: List<List<Int>> = []
         var biased: List<Bool> = []
         let stages = layers.count
         for i in 0..<stages {
-            acts.add(activationCode(layers[i].activation))
+            specs.add(specOf(layers[i]))
             biased.add(layers[i].bias != null)
         }
         for d in 0..<stages * replicas {
-            args.add([encodeArg("put"), encodeArg(slot(key, d)), encodeArg(pieceOf(layers[d % stages].weight))])
+            let l = layers[d % stages]
+            args.add([encodeArg("put"), encodeArg(slot(key, d)), encodeArg(pieceOf(l.weight))])
         }
         meshAll(self, args)?
         for d in 0..<stages * replicas {
-            let b = layers[d % stages].bias
+            let l = layers[d % stages]
+            for k in 0..<l.extra.count {
+                match sendTask(on, devices[d].node, "__mesh", [encodeArg("put"), encodeArg(paramKey(slot(key, d), k + 1)), encodeArg(pieceOf(l.extra[k]))]) {
+                    Ok(_) -> {}
+                    Err(e) -> return Err(MeshError(MeshErrorKind.Lost, "layer ${d % stages}: ${e.detail}"))
+                }
+            }
+            let b = l.bias
             if b != null {
                 match sendTask(on, devices[d].node, "__mesh", [encodeArg("put"), encodeArg("$key/bias$d"), encodeArg(pieceOf(b))]) {
                     Ok(_) -> {}
@@ -263,7 +546,7 @@ pub class Mesh(internal on: Cluster, pub devices: List<Device>, internal id: Str
                 }
             }
         }
-        return Ok(Pipeline(self, key, stages, layers[0].weight.shape[0], acts, biased, replicas))
+        return Ok(Pipeline(self, key, stages, inputsOf(layers[0]), specs, biased, replicas))
     }
 
     /// A pipeline that goes on from `checkpoint`: its layers, biases and
@@ -274,7 +557,7 @@ pub class Mesh(internal on: Cluster, pub devices: List<Device>, internal id: Str
         let pipe = layered(checkpoint.layers, replicas)?
         for d in 0..<pipe.stages * replicas {
             let i = d % pipe.stages
-            let keys = optimizerKeys(slot(pipe.key, d), pipe.biasKey(d))
+            let keys = optimizerKeys(slot(pipe.key, d), pipe.biasKey(d), pipe.specs[i][6])
             let held = checkpoint.state[i]
             for k in 0..<keys.count {
                 let t = held[k]
@@ -563,7 +846,7 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
 
 /// Layers kept on the devices of a mesh, one per device, run as a
 /// pipeline (`mesh.pipeline(weights)`).
-pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, internal inputs: Int, internal acts: List<Int>, internal biased: List<Bool>, pub replicas: Int = 1) {
+pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, internal inputs: Int, internal specs: List<List<Int>>, internal biased: List<Bool>, pub replicas: Int = 1) {
     var runs = 0
     internal var steps = 0
     var held: List<Int> = []
@@ -580,7 +863,7 @@ pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, i
     /// then goes on with the next micro-batch. The last device's results
     /// are joined here, in order.
     pub fun forward(x: Tensor<f32>, micro: Int = 4): Result<Tensor<f32>, MeshError> {
-        if x.rank != 2 or x.shape[1] != inputs or micro < 1 {
+        if not fits(x) or micro < 1 {
             return Err(MeshError(MeshErrorKind.Shape, "a batch of ${x.shape} into $micro micro-batches for layers taking $inputs"))
         }
         runs += 1
@@ -603,7 +886,7 @@ pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, i
         for i in 0..<stages {
             let last = i == stages - 1
             let next = if last { at[i] } else { at[i + 1] }
-            args.add([encodeArg("stage"), encodeArg(slot(key, i)), encodeArg("$run/in$i"), encodeArg(n), encodeArg(last), encodeArg(next.node), encodeArg(if last { "$run/out" } else { "$run/in${i + 1}" }), encodeArg(acts[i]), encodeArg(biasKey(i))])
+            args.add([encodeArg("stage"), encodeArg(slot(key, i)), encodeArg("$run/in$i"), encodeArg(n), encodeArg(last), encodeArg(next.node), encodeArg(if last { "$run/out" } else { "$run/in${i + 1}" }), encodeArg(specs[i]), encodeArg(biasKey(i))])
         }
         let done = meshAll(mesh, args)
         var pieces: List<Piece> = []
@@ -631,11 +914,11 @@ pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, i
     /// back each device moves its own layer by `rate` times its gradient.
     /// Only activations and their gradients cross machines.
     pub fun train(x: Tensor<f32>, target: Tensor<f32>, micro: Int = 4, rate: f32 = f32(0.01), loss: Loss = Loss.MeanSquared, optimizer: Optimizer = Optimizer.sgd()): Result<f32, MeshError> {
-        if x.rank != 2 or x.shape[1] != inputs or micro < 1 or target.rank != 2 or target.shape[0] != x.shape[0] {
+        if not fits(x) or micro < 1 or target.rank < 2 or target.shape[0] != x.shape[0] {
             return Err(MeshError(MeshErrorKind.Shape, "a batch of ${x.shape} with targets ${target.shape} for layers taking $inputs"))
         }
         let entropy = loss == Loss.CrossEntropy
-        if entropy and acts[stages - 1] != 2 {
+        if entropy and (specs[stages - 1][1] != 2 or target.rank != 2) {
             return Err(MeshError(MeshErrorKind.Shape, "cross-entropy takes the last layer's output as logits: its activation must be Identity"))
         }
         if x.shape[0] < replicas {
@@ -668,7 +951,7 @@ pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, i
         }
         // The mean squared error is over every element of the batch, the
         // cross-entropy over its rows.
-        let per = if entropy { target.shape[0] } else { target.shape[0] * target.shape[1] }
+        let per = if entropy { target.shape[0] } else { target.count }
         let scale = if entropy { f32(1) / f32(per) } else { f32(2) / f32(per) }
         let at = slotsAt(mesh, key)
         var args: List<List<Bytes>> = []
@@ -682,7 +965,7 @@ pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, i
             for k in 0..<replicas {
                 peers.add(at[k * stages + i].node)
             }
-            args.add([encodeArg("train"), encodeArg(slot(key, d)), encodeArg("$run/r$j"), encodeArg(i), encodeArg(counts[j]), encodeArg(last), encodeArg(next.node), encodeArg(prev.node), encodeArg(scale), encodeArg(rate), encodeArg(acts[i]), encodeArg(biasKey(d)), encodeArg(entropy), encodeArg(stages - i), encodeArg(optimizer.kind), encodeArg(optimizer.momentum), encodeArg(optimizer.beta1), encodeArg(optimizer.beta2), encodeArg(optimizer.epsilon), encodeArg(steps), encodeArg("$run/sum$i"), encodeArg(j), encodeArg(peers)])
+            args.add([encodeArg("train"), encodeArg(slot(key, d)), encodeArg("$run/r$j"), encodeArg(i), encodeArg(counts[j]), encodeArg(last), encodeArg(next.node), encodeArg(prev.node), encodeArg(scale), encodeArg(rate), encodeArg(specs[i]), encodeArg(biasKey(d)), encodeArg(entropy), encodeArg(stages - i), encodeArg(optimizer.kind), encodeArg(optimizer.momentum), encodeArg(optimizer.beta1), encodeArg(optimizer.beta2), encodeArg(optimizer.epsilon), encodeArg(steps), encodeArg("$run/sum$i"), encodeArg(j), encodeArg(peers)])
         }
         let done = meshAll(mesh, args)
         _ = meshAll(mesh, eachSlot(mesh, run) { s -> [encodeArg("drop"), encodeArg("$run/")] })
@@ -703,6 +986,13 @@ pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, i
     }
 
     // Where layer `i`'s bias is kept, or "" when it has none.
+    // Whether `x` is a batch the first layer takes.
+    internal fun fits(x: Tensor<f32>): Bool = match specs[0][0] {
+        1 -> x.rank == 4 and x.shape[1] == inputs
+        2 -> x.rank == 3 and x.shape[2] == inputs
+        else -> x.rank >= 2 and x.shape[0] > 0 and x.count / x.shape[0] == inputs
+    }
+
     // Where the bias of the layer on device `d` is kept, or "" when it has
     // none.
     internal fun biasKey(d: Int): String = if biased[d % stages] { "$key/bias$d" } else { "" }
@@ -742,14 +1032,11 @@ pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, i
     /// number of training steps taken: `mesh.resume(checkpoint)` goes on
     /// from them.
     pub fun checkpoint(): Result<Checkpoint, MeshError> {
-        let weights = weights()?
-        let biases = biases()?
-        var layers: List<Layer> = []
+        let layers = layers()?
         var state: List<List<Tensor<f32>?>> = []
         for i in 0..<stages {
-            layers.add(Layer(weights[i], biases[i], activationOf(acts[i])))
             var held: List<Tensor<f32>?> = []
-            for k in optimizerKeys(slot(key, i), biasKey(i)) {
+            for k in optimizerKeys(slot(key, i), biasKey(i), specs[i][6]) {
                 if k == "" {
                     held.add(null)
                     continue
@@ -767,6 +1054,24 @@ pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, i
             state.add(held)
         }
         return Ok(Checkpoint(layers, state, steps))
+    }
+
+    /// The layers, with every tensor and bias, fetched here in order.
+    pub fun layers(): Result<List<Layer>, MeshError> {
+        let biases = biases()?
+        var out: List<Layer> = []
+        for i in 0..<stages {
+            var ps: List<Tensor<f32>> = []
+            for k in 0..<(specs[i][6] + 1) {
+                let got = match sendTask(mesh.on, mesh.devices[i].node, "__mesh", [encodeArg("get"), encodeArg(paramKey(slot(key, i), k))]) {
+                    Ok(b) -> b
+                    Err(e) -> return Err(MeshError(MeshErrorKind.Lost, "layer $i: ${e.detail}"))
+                }
+                ps.add(unpiece(decodePiece(got)?))
+            }
+            out.add(layerOf(specs[i], ps, biases[i]))
+        }
+        return Ok(out)
     }
 
     /// Frees the layers, their biases and the optimizer's state.
@@ -1123,7 +1428,6 @@ fun trainStage(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
 
 fun trainReplica(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
     let wKey = decodeArg<String>(args[1])?
-    let w = unpiece(local(me, wKey)?)
     let run = decodeArg<String>(args[2])?
     let i = decodeArg<Int>(args[3])?
     let n = decodeArg<Int>(args[4])?
@@ -1132,7 +1436,7 @@ fun trainReplica(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
     let prev = decodeArg<Node>(args[7])?
     let scale = decodeArg<f32>(args[8])?
     let rate = decodeArg<f32>(args[9])?
-    let act = decodeArg<Int>(args[10])?
+    let spec = decodeArg<List<Int>>(args[10])?
     let biasKey = decodeArg<String>(args[11])?
     let entropy = decodeArg<Bool>(args[12])?
     let room = decodeArg<Int>(args[13])?
@@ -1142,12 +1446,12 @@ fun trainReplica(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
     let replica = decodeArg<Int>(args[21])?
     let peers = decodeArg<List<Node>>(args[22])?
     let bias = biasOf(me, biasKey)?
+    let ps = paramsOf(me, wKey, spec[6] + 1)?
     let here = me.node.id
-    // The micro-batches gone forward and not yet back, oldest first.
+    // The inputs of the micro-batches gone forward and not yet back,
+    // oldest first: the backward pass computes the stage again from them.
     var inputs: List<Tensor<f32>> = []
-    var outputs: List<Tensor<f32>> = []
-    var values: List<Tensor<f32>> = []
-    var grad = w.zerosLike()
+    var grads = ps.map { it.zerosLike() }
     var biasGrad: Tensor<f32>? = null
     var squared = f64(0)
     var peak = 0
@@ -1166,8 +1470,8 @@ fun trainReplica(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
             let b = got
             let x = unpiece(decodeArg<Piece>(b)?)
             meshStore.drop("$here|$run/in$i/$m")
-            let z = withBias(x.matmul(w), bias)
-            let y = activate(act, z)
+            let pass = stageVjp(spec, ps, bias, x, i > 0)
+            let y = pass.0
             if last {
                 // And at once its backward pass, from the target.
                 back += 1
@@ -1191,16 +1495,15 @@ fun trainReplica(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
                         squared += f64(v) * f64(v)
                     }
                 }
-                let dz = throughActivation(act, dy * scale, z, y)
-                grad = grad + x.t.matmul(dz)
-                biasGrad = addRows(biasGrad, dz, bias != null)
+                let back = pass.1
+                let d = back(dy * scale)
+                grads = addAll(grads, d.1)
+                biasGrad = addBias(biasGrad, d.2, bias != null)
                 if i > 0 {
-                    sendBack(me, prev, "$run/grad${i - 1}/$m", dz.matmul(w.t), run, i)?
+                    sendBack(me, prev, "$run/grad${i - 1}/$m", d.0, run, i)?
                 }
             } else {
                 inputs.add(x)
-                outputs.add(z)
-                values.add(y)
                 if inputs.count > peak {
                     peak = inputs.count
                 }
@@ -1225,13 +1528,12 @@ fun trainReplica(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
             let g = unpiece(decodeArg<Piece>(b)?)
             meshStore.drop("$here|$run/grad$i/$m")
             let x = inputs.removeAt(0)
-            let z = outputs.removeAt(0)
-            let y = values.removeAt(0)
-            let dz = throughActivation(act, g, z, y)
-            grad = grad + x.t.matmul(dz)
-            biasGrad = addRows(biasGrad, dz, bias != null)
+            let back = stageVjp(spec, ps, bias, x, i > 0).1
+            let d = back(g)
+            grads = addAll(grads, d.1)
+            biasGrad = addBias(biasGrad, d.2, bias != null)
             if i > 0 {
-                sendBack(me, prev, "$run/grad${i - 1}/$m", dz.matmul(w.t), run, i)?
+                sendBack(me, prev, "$run/grad${i - 1}/$m", d.0, run, i)?
             }
         }
     }
@@ -1239,7 +1541,7 @@ fun trainReplica(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
     // so every copy moves the same way.
     var db = biasGrad
     if peers.count > 1 {
-        var mine: List<Piece> = [pieceOf(grad)]
+        var mine: List<Piece> = grads.map { pieceOf(it) }
         let own = biasGrad
         if own != null {
             mine.add(pieceOf(own))
@@ -1253,7 +1555,7 @@ fun trainReplica(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
                 }
             }
         }
-        var total = grad.zerosLike()
+        var total = ps.map { it.zerosLike() }
         var biasTotal: Tensor<f32>? = null
         for k in 0..<peers.count {
             var theirs = mine
@@ -1266,19 +1568,26 @@ fun trainReplica(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
                 theirs = decodeArg<List<Piece>>(b)?
                 meshStore.drop("$here|$sum/$k>$replica")
             }
-            total = total + unpiece(theirs[0])
-            if theirs.count > 1 {
-                let part = unpiece(theirs[1])
+            var parts: List<Tensor<f32>> = []
+            for e in 0..<ps.count {
+                parts.add(unpiece(theirs[e]))
+            }
+            total = addAll(total, parts)
+            if theirs.count > ps.count {
+                let part = unpiece(theirs[ps.count])
                 biasTotal = match biasTotal {
                     null -> part
                     else -> (biasTotal ?? part) + part
                 }
             }
         }
-        grad = total
+        grads = total
         db = biasTotal
     }
-    keep(me, wKey, pieceOf(stepped(me, wKey, w, grad, opt, rate, steps)?))
+    for e in 0..<ps.count {
+        let k = paramKey(wKey, e)
+        keep(me, k, pieceOf(stepped(me, k, ps[e], grads[e], opt, rate, steps)?))
+    }
     let b = bias
     let dbv = db
     if b != null and dbv != null {
@@ -1339,15 +1648,23 @@ fun withBias(z: Tensor<f32>, bias: Tensor<f32>?): Tensor<f32> = match bias {
     else -> z + (bias ?? z)
 }
 
-// `sum` plus the sum of `dz`'s rows, when the layer has a bias.
-fun addRows(sum: Tensor<f32>?, dz: Tensor<f32>, has: Bool): Tensor<f32>? {
+// Each of `sums` plus the same one of `parts`.
+fun addAll(sums: List<Tensor<f32>>, parts: List<Tensor<f32>>): List<Tensor<f32>> {
+    var out: List<Tensor<f32>> = []
+    for k in 0..<sums.count {
+        out.add(sums[k] + parts[k])
+    }
+    return out
+}
+
+// `sum` plus `part`, when the layer has a bias.
+fun addBias(sum: Tensor<f32>?, part: Tensor<f32>, has: Bool): Tensor<f32>? {
     if not has {
         return null
     }
-    let rows = dz.sum(axis = 0)
     return match sum {
-        null -> rows
-        else -> (sum ?? rows) + rows
+        null -> part
+        else -> (sum ?? part) + part
     }
 }
 
@@ -1583,18 +1900,18 @@ internal fun runMesh(args: List<Bytes>): Result<Bytes, String> {
         return trainStage(me, args)
     }
     if op == "stage" {
-        let w = unpiece(local(me, decodeArg<String>(args[1])?)?)
+        let wKey = decodeArg<String>(args[1])?
         let input = decodeArg<String>(args[2])?
         let n = decodeArg<Int>(args[3])?
         let last = decodeArg<Bool>(args[4])?
         let next = decodeArg<Node>(args[5])?
         let output = decodeArg<String>(args[6])?
-        let act = decodeArg<Int>(args[7])?
+        let spec = decodeArg<List<Int>>(args[7])?
         let bias = biasOf(me, decodeArg<String>(args[8])?)?
+        let ps = paramsOf(me, wKey, spec[6] + 1)?
         for m in 0..<n {
             let b = meshStore.whenPut("${me.node.id}|$input/$m", "${me.node.id}|$input/failed") ?? return Err("an earlier stage failed")
-            let z = withBias(unpiece(decodeArg<Piece>(b)?).matmul(w), bias)
-            let out = encodeArg(pieceOf(activate(act, z)))
+            let out = encodeArg(pieceOf(stageVjp(spec, ps, bias, unpiece(decodeArg<Piece>(b)?), false).0))
             meshStore.drop("${me.node.id}|$input/$m")
             let sent = handOn(me, next, "$output/$m", out)
             if sent.isErr() {
