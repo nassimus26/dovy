@@ -40,7 +40,12 @@ const REQUEST_FAILED: Int = -32803
 const VERSION: String = "0.1.1"
 
 // An answer to a request, or why it failed.
-internal value Reply(internal ok: Bool, internal result: JsonValue, internal code: Int, internal message: String)
+internal value Reply(
+    internal ok: Bool,
+    internal result: JsonValue,
+    internal code: Int,
+    internal message: String,
+)
 
 internal fun replied(v: JsonValue): Reply = Reply(true, v, 0, "")
 
@@ -51,7 +56,14 @@ internal class Doc(internal var text: String, internal var version: Int)
 
 // A problem shown in the editor: an error or warning of the checker, or a
 // lint (crates/dovy_cli/src/lsp/actions.rs).
-internal class LspProblem(internal file: Int, internal start: Int, internal end: Int, internal message: String, internal help: String?, internal severity: Int) {
+internal class LspProblem(
+    internal file: Int,
+    internal start: Int,
+    internal end: Int,
+    internal message: String,
+    internal help: String?,
+    internal severity: Int,
+) {
     // The lint's name, which `@Suppress("name")` silences.
     internal var code: String? = null
     // Code that does nothing, which editors fade.
@@ -101,7 +113,9 @@ fun importedBy(unit: BuildUnit, texts: List<String>): List<String> {
                 var end = 0
                 while end < rest.byteCount {
                     let b = rest.__byte(end)
-                    let word = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95
+                    let word = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (
+                        b >= 97 and b <= 122
+                    ) or b == 95
                     if not word {
                         break
                     }
@@ -159,7 +173,9 @@ internal fun uriToPath(uri: String): String? {
     var i = 0
     while i < rest.byteCount {
         let b = rest.__byte(i)
-        if b == 37 and i + 2 < rest.byteCount and isHex(rest.__byte(i + 1)) and isHex(rest.__byte(i + 2)) {
+        if b == 37 and i + 2 < rest.byteCount and isHex(
+            rest.__byte(i + 1),
+        ) and isHex(rest.__byte(i + 2)) {
             bytes.add(hexValue(rest.__byte(i + 1)) * 16 + hexValue(rest.__byte(i + 2)))
             i += 3
         } else {
@@ -186,7 +202,8 @@ internal fun pathToUri(path: String): String {
     var i = 0
     while i < s.byteCount {
         let b = s.__byte(i)
-        let plain = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 47 or b == 45 or b == 95 or b == 46 or b == 126 or b == 58
+        let plain =
+            (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 47 or b == 45 or b == 95 or b == 46 or b == 126 or b == 58
         if plain {
             out.append(s.__slice(i, i + 1))
         } else {
@@ -237,7 +254,6 @@ internal class Server(internal std: String, internal prelude: String) {
     internal fun log(message: String) {
         notify("window/logMessage", jobj([("type", jint(3)), ("message", jstr(message))]))
     }
-
 
     // Handle one message: the exit status when the server is to stop (0
     // when it was shut down first), or -1.
@@ -444,7 +460,7 @@ internal class Server(internal std: String, internal prelude: String) {
                 ("documentFormattingProvider", jbool(true)),
                 ("completionProvider", jobj([("triggerCharacters", jstrs(["."]))])),
                 ("signatureHelpProvider", jobj([("triggerCharacters", jstrs(["(", ","])), ("retriggerCharacters", jstrs([","]))])),
-                ("semanticTokensProvider", jobj([("legend", jobj([("tokenTypes", jstrs(SEM_TYPES)), ("tokenModifiers", jstrs(["declaration"]))])), ("full", jbool(true))]))
+                ("semanticTokensProvider", jobj([("legend", jobj([("tokenTypes", jstrs(SEM_TYPES)), ("tokenModifiers", jstrs(["declaration"]))])), ("full", jbool(true))])),
             ])
             return replied(jobj([("capabilities", caps), ("serverInfo", jobj([("name", jstr("dovy")), ("version", jstr(VERSION))]))]))
         }
@@ -453,31 +469,31 @@ internal class Server(internal std: String, internal prelude: String) {
             return replied(JsonValue.Null)
         }
         return match method {
-            "textDocument/hover" -> originalHover(params) ?? hover(params)
-            "dovy/generatedCode" -> generatedCode(params)
-            "dovy/originalSource" -> replied(originalSource(params))
-            "textDocument/definition" -> originalLocation(params) ?? definition(params, false)
-            "textDocument/typeDefinition" -> definition(params, true)
-            "textDocument/references" -> referencesOf(params)
-            "textDocument/implementation" -> implementation(params)
-            "textDocument/inlayHint" -> inlayHints(params)
-            "textDocument/codeAction" -> codeActions(params)
+            "textDocument/hover"                -> originalHover(params) ?? hover(params)
+            "dovy/generatedCode"                -> generatedCode(params)
+            "dovy/originalSource"               -> replied(originalSource(params))
+            "textDocument/definition"           -> originalLocation(params) ?? definition(params, false)
+            "textDocument/typeDefinition"       -> definition(params, true)
+            "textDocument/references"           -> referencesOf(params)
+            "textDocument/implementation"       -> implementation(params)
+            "textDocument/inlayHint"            -> inlayHints(params)
+            "textDocument/codeAction"           -> codeActions(params)
             "textDocument/prepareCallHierarchy" -> prepareHierarchy(params, false)
             "textDocument/prepareTypeHierarchy" -> prepareHierarchy(params, true)
-            "callHierarchy/incomingCalls" -> calls(params, true)
-            "callHierarchy/outgoingCalls" -> calls(params, false)
-            "typeHierarchy/supertypes" -> typesOf(params, true)
-            "typeHierarchy/subtypes" -> typesOf(params, false)
-            "textDocument/documentHighlight" -> highlights(params)
-            "textDocument/documentSymbol" -> documentSymbols(params)
-            "workspace/symbol" -> workspaceSymbols(params)
-            "textDocument/prepareRename" -> prepareRename(params)
-            "textDocument/rename" -> rename(params)
-            "textDocument/formatting" -> formatting(params)
-            "textDocument/completion" -> completion(params)
-            "textDocument/signatureHelp" -> signatureHelp(params)
-            "textDocument/semanticTokens/full" -> semanticTokens(params)
-            else -> failed(METHOD_NOT_FOUND, "`$method` is not supported")
+            "callHierarchy/incomingCalls"       -> calls(params, true)
+            "callHierarchy/outgoingCalls"       -> calls(params, false)
+            "typeHierarchy/supertypes"          -> typesOf(params, true)
+            "typeHierarchy/subtypes"            -> typesOf(params, false)
+            "textDocument/documentHighlight"    -> highlights(params)
+            "textDocument/documentSymbol"       -> documentSymbols(params)
+            "workspace/symbol"                  -> workspaceSymbols(params)
+            "textDocument/prepareRename"        -> prepareRename(params)
+            "textDocument/rename"               -> rename(params)
+            "textDocument/formatting"           -> formatting(params)
+            "textDocument/completion"           -> completion(params)
+            "textDocument/signatureHelp"        -> signatureHelp(params)
+            "textDocument/semanticTokens/full"  -> semanticTokens(params)
+            else                                -> failed(METHOD_NOT_FOUND, "`$method` is not supported")
         }
     }
 
@@ -505,7 +521,7 @@ internal class Server(internal std: String, internal prelude: String) {
             reloadProject(projectKey)
         } else {
             match load(projectKey, root == null) {
-                Ok(p) -> projects.add(p)
+                Ok(p)  -> projects.add(p)
                 Err(e) -> {
                     loose[key] = e
                     looseDirty[key] = true
@@ -543,7 +559,7 @@ internal class Server(internal std: String, internal prelude: String) {
                         fresh.published = projects[i].published
                         projects[i] = fresh
                     }
-                    Err(e) -> log("dovy: cannot load $key: $e")
+                    Err(e)    -> log("dovy: cannot load $key: $e")
                 }
                 return
             }
@@ -629,7 +645,7 @@ internal class Server(internal std: String, internal prelude: String) {
             }
             match restd(p.unit, std) {
                 Err(e) -> log("dovy: $e")
-                else -> {}
+                else   -> {}
             }
             k = 0
             while k < saved.count and k < p.unit.files.count {
@@ -766,7 +782,7 @@ internal class Server(internal std: String, internal prelude: String) {
 
     internal fun hover(params: JsonValue): Reply {
         let at = match locate(params) {
-            Ok(x) -> x
+            Ok(x)  -> x
             Err(r) -> return r
         }
         let a = analysisOf(at.0)
@@ -865,7 +881,7 @@ internal class Server(internal std: String, internal prelude: String) {
     // type declared around a position, as one Dovy text, or null.
     internal fun generatedCode(params: JsonValue): Reply {
         let at = match locate(params) {
-            Ok(x) -> x
+            Ok(x)  -> x
             Err(r) -> return r
         }
         let a = analysisOf(at.0)
@@ -879,7 +895,7 @@ internal class Server(internal std: String, internal prelude: String) {
 
     internal fun definition(params: JsonValue, typeDef: Bool): Reply {
         let at = match locate(params) {
-            Ok(x) -> x
+            Ok(x)  -> x
             Err(r) -> return r
         }
         let a = analysisOf(at.0)
@@ -939,7 +955,7 @@ internal class Server(internal std: String, internal prelude: String) {
     // The target at a request's position.
     internal fun targetAt(params: JsonValue): Result<(Int, Int, Sym)?, Reply> {
         let at = match locate(params) {
-            Ok(x) -> x
+            Ok(x)  -> x
             Err(r) -> return Err(r)
         }
         let o = analysisOf(at.0).occAt(at.1, at.2) ?? return Ok(null)
@@ -964,7 +980,7 @@ internal class Server(internal std: String, internal prelude: String) {
             kind = match def.kind {
                 AdtKind.Class -> 5
                 AdtKind.Value -> 23
-                AdtKind.Enum -> 10
+                AdtKind.Enum  -> 10
             }
             label = short(def.name)
         } else if target.kind == T_TRAIT {
@@ -979,7 +995,7 @@ internal class Server(internal std: String, internal prelude: String) {
 
     internal fun prepareHierarchy(params: JsonValue, forTypes: Bool): Reply {
         let found = match targetAt(params) {
-            Ok(x) -> x ?? return replied(JsonValue.Null)
+            Ok(x)  -> x ?? return replied(JsonValue.Null)
             Err(r) -> return r
         }
         let a = analysisOf(found.0)
@@ -1010,7 +1026,7 @@ internal class Server(internal std: String, internal prelude: String) {
         let item = params.get("item")
         let at = jobj([("textDocument", jobj([("uri", jget(item, "uri") ?? JsonValue.Null)])), ("position", jpath(item, ["selectionRange", "start"]) ?? JsonValue.Null)])
         let found = match targetAt(at) {
-            Ok(x) -> x ?? return null
+            Ok(x)  -> x ?? return null
             Err(_) -> return null
         }
         return (found.0, found.2)
@@ -1067,7 +1083,7 @@ internal class Server(internal std: String, internal prelude: String) {
 
     internal fun implementation(params: JsonValue): Reply {
         let found = match targetAt(params) {
-            Ok(x) -> x ?? return replied(jarr([]))
+            Ok(x)  -> x ?? return replied(jarr([]))
             Err(r) -> return r
         }
         let a = analysisOf(found.0)
@@ -1082,7 +1098,7 @@ internal class Server(internal std: String, internal prelude: String) {
 
     internal fun inlayHints(params: JsonValue): Reply {
         let at = match locate(params) {
-            Ok(x) -> x
+            Ok(x)  -> x
             Err(r) -> return r
         }
         let a = analysisOf(at.0)
@@ -1107,7 +1123,7 @@ internal class Server(internal std: String, internal prelude: String) {
 
     internal fun referencesOf(params: JsonValue): Reply {
         let found = match targetAt(params) {
-            Ok(x) -> x ?? return replied(jarr([]))
+            Ok(x)  -> x ?? return replied(jarr([]))
             Err(r) -> return r
         }
         let declaration = asBool(jpath(params, ["context", "includeDeclaration"])) ?? true
@@ -1124,7 +1140,7 @@ internal class Server(internal std: String, internal prelude: String) {
 
     internal fun highlights(params: JsonValue): Reply {
         let found = match targetAt(params) {
-            Ok(x) -> x ?? return replied(jarr([]))
+            Ok(x)  -> x ?? return replied(jarr([]))
             Err(r) -> return r
         }
         let a = analysisOf(found.0)
@@ -1145,7 +1161,7 @@ internal class Server(internal std: String, internal prelude: String) {
 
     internal fun prepareRename(params: JsonValue): Reply {
         let at = match locate(params) {
-            Ok(x) -> x
+            Ok(x)  -> x
             Err(r) -> return r
         }
         let a = analysisOf(at.0)
@@ -1162,7 +1178,7 @@ internal class Server(internal std: String, internal prelude: String) {
             return failed(REQUEST_FAILED, "`$new` is not a name")
         }
         let found = match targetAt(params) {
-            Ok(x) -> x ?? return failed(REQUEST_FAILED, "there is no name here to rename")
+            Ok(x)  -> x ?? return failed(REQUEST_FAILED, "there is no name here to rename")
             Err(r) -> return r
         }
         let a = analysisOf(found.0)
@@ -1283,7 +1299,7 @@ internal class Server(internal std: String, internal prelude: String) {
 
     internal fun completion(params: JsonValue): Reply {
         let at = match locate(params) {
-            Ok(x) -> x
+            Ok(x)  -> x
             Err(r) -> return r
         }
         let a = analysisOf(at.0)
@@ -1295,14 +1311,14 @@ internal class Server(internal std: String, internal prelude: String) {
             }
             seen[i.label] = true
             let kind = match i.kind {
-                0 -> 5
-                1 -> 2
-                2 -> 6
-                3 -> 3
-                4 -> 7
-                5 -> 8
-                6 -> 14
-                7 -> 9
+                0    -> 5
+                1    -> 2
+                2    -> 6
+                3    -> 3
+                4    -> 7
+                5    -> 8
+                6    -> 14
+                7    -> 9
                 else -> 20
             }
             var v = jobj([("label", jstr(i.label)), ("kind", jint(kind)), ("detail", jstr(i.detail))])
@@ -1317,7 +1333,7 @@ internal class Server(internal std: String, internal prelude: String) {
 
     internal fun signatureHelp(params: JsonValue): Reply {
         let at = match locate(params) {
-            Ok(x) -> x
+            Ok(x)  -> x
             Err(r) -> return r
         }
         let a = analysisOf(at.0)
@@ -1347,7 +1363,7 @@ internal class Server(internal std: String, internal prelude: String) {
 
     internal fun semanticTokens(params: JsonValue): Reply {
         let at = match locate(params) {
-            Ok(x) -> x
+            Ok(x)  -> x
             Err(r) -> return r
         }
         let a = analysisOf(at.0)
@@ -1420,7 +1436,7 @@ internal class Server(internal std: String, internal prelude: String) {
 
     internal fun codeActions(params: JsonValue): Reply {
         let at = match locate(params) {
-            Ok(x) -> x
+            Ok(x)  -> x
             Err(r) -> return r
         }
         let pi = at.0
@@ -1533,20 +1549,20 @@ internal fun symbolKind(kind: Kind, parent: Kind?): Int {
         return if parent != null then 6 else 12
     }
     return match kind {
-        Kind.CLASS_DECL -> 5
-        Kind.VALUE_DECL -> 23
-        Kind.ENUM_DECL -> 10
-        Kind.TRAIT_DECL -> 11
-        Kind.FIELD -> 8
-        Kind.BODY_FIELD -> 8
+        Kind.CLASS_DECL    -> 5
+        Kind.VALUE_DECL    -> 23
+        Kind.ENUM_DECL     -> 10
+        Kind.TRAIT_DECL    -> 11
+        Kind.FIELD         -> 8
+        Kind.BODY_FIELD    -> 8
         Kind.VARIANT_FIELD -> 8
-        Kind.PROPERTY -> 7
-        Kind.VARIANT -> 22
-        Kind.CONST_DECL -> 14
-        Kind.LET_DECL -> 13
-        Kind.TYPE_ALIAS -> 26
-        Kind.EXTEND_DECL -> 3
-        else -> 13
+        Kind.PROPERTY      -> 7
+        Kind.VARIANT       -> 22
+        Kind.CONST_DECL    -> 14
+        Kind.LET_DECL      -> 13
+        Kind.TYPE_ALIAS    -> 26
+        Kind.EXTEND_DECL   -> 3
+        else               -> 13
     }
 }
 
@@ -1617,19 +1633,13 @@ internal fun lspCommand(args: List<String>): Int {
         i += 1
     }
     let request = match buildRequest(buildArgs) {
-        Ok(r) -> r
+        Ok(r)  -> r
         Err(e) -> {
             printError("error: $e")
             return 2
         }
     }
-    let input = match File.open("/dev/stdin") {
-        Ok(f) -> f
-        Err(e) -> {
-            printError("error: cannot read the standard input: ${e.message}")
-            return 1
-        }
-    }
+    let input = fs.stdin()
     let server = Server(request.std, request.prelude)
     let reader = Reader(input)
     while true {

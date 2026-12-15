@@ -156,7 +156,7 @@ that compares their dumps.
    `selfhost_fmt`). `dovyc lsp` is done (`compiler/src/lsp*.dovy`, test
    `selfhost_lsp`: both servers over the sessions of `tests/lsp.rs`, same
    answers; known differences are listed in the test with their reason).
-   It reads its input through `/dev/stdin`, so not on Windows yet. `dovyc test` is done (`compiler/src/test.dovy`, test
+   It reads its input through `fs.stdin()`. `dovyc test` is done (`compiler/src/test.dovy`, test
    `selfhost_test`): the generated runner, filters, tags, `--fail-fast`,
    `--jobs`, `--race`, `--schedule`, `--coverage`, JUnit and TeamCity
    reports, the same as `dovy test` on a project made for it and on
@@ -239,7 +239,15 @@ that compares their dumps.
    so `--format teamcity` fills an IDE's tree live and the tests' standard
    error shows at once, as with `dovy test`. A `Process` handle with pipes
    is still not in the standard library.
-   Left for Phase 3 step 5: `dovyc lsp` on Windows.
+   The standard streams are files in the standard library: `fs.stdin()`,
+   `fs.stdout()`, `fs.stderr()` (spec 17.10, test `run/fs_stdin.dovy`;
+   `File.read` and `readBytes` now give what `readLine` read ahead first).
+   `dovyc lsp` uses it, and `selfhost_lsp` no longer skips Windows: the
+   Windows build of the test program passes under wine, but `selfhost_lsp`
+   itself has not run on Windows yet, so watch that job on main.
+   Phase 3 step 5 is at 100%. Ideas beyond it: `dovyc test --target`,
+   `dovyc build` through the query session, `import c` for a Windows target
+   from another system (`long` is read with the host's width).
 4. **CI and Windows** (this file's author). Done: CI is split. Pushes to lane
    branches run only linux-x64; main and manual runs run all 12 jobs. A manual run
    can take a `probe` input that runs one command on one runner (see
