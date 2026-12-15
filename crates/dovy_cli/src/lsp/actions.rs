@@ -29,6 +29,25 @@ pub struct Problem {
 /// An edit of one file: the range replaced, and the new text.
 pub type Edit = (usize, TextRange, String);
 
+/// How far a quick fix can be trusted (chapter 18.2): a `Proven` one
+/// keeps what the program does, so `dovy fix` applies it alone; a
+/// `Compiles` one makes the error go away but changes what the program
+/// does or exposes, so someone has to choose it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixClass {
+    Proven,
+    Compiles,
+}
+
+impl FixClass {
+    pub fn name(self) -> &'static str {
+        match self {
+            FixClass::Proven => "proven",
+            FixClass::Compiles => "compiles",
+        }
+    }
+}
+
 pub struct Action {
     pub title: String,
     /// `quickfix`, `refactor.extract`, `refactor.inline`, `refactor.rewrite`.
@@ -37,6 +56,8 @@ pub struct Action {
     pub problem: Option<usize>,
     pub edits: Vec<Edit>,
     pub preferred: bool,
+    /// A quick fix's class; refactorings have none.
+    pub class: Option<FixClass>,
 }
 
 /// Every problem of the program's files: the checker's, then the lints.
@@ -470,28 +491,37 @@ pub fn actions(a: &Analysis, problems: &[Problem], file: usize, range: TextRange
         if p.file != file || !(p.range.intersect(range).is_some() || p.range.contains_range(range)) {
             continue;
         }
-        let mut add = |title: String, edits: Vec<Edit>, preferred: bool| {
+        let mut add = |title: String, edits: Vec<Edit>, preferred: bool, class: FixClass| {
             if !edits.is_empty() {
-                out.push(Action { title, kind: "quickfix", problem: Some(i), edits, preferred });
+                out.push(Action { title, kind: "quickfix", problem: Some(i), edits, preferred, class: Some(class) });
             }
         };
         let help = p.help.as_deref().unwrap_or("");
         if let Some(name) = between(help, "did you mean `", "`?") {
-            add(format!("Change to `{name}`"), vec![(file, p.range, name.to_string())], true);
+            add(format!("Change to `{name}`"), vec![(file, p.range, name.to_string())], true, FixClass::Compiles);
         }
         if help == "remove the import" {
-            add("Remove the import".into(), remove_import(a, file, p.range), true);
+            add("Remove the import".into(), remove_import(a, file, p.range), true, FixClass::Proven);
         }
         if p.message.starts_with("`match` does not handle every") {
-            add("Add the missing arms".into(), missing_arms(a, file, p.range), true);
+            add("Add the missing arms".into(), missing_arms(a, file, p.range), true, FixClass::Compiles);
+        }
+        if p.message.starts_with("the result of this call is dropped") {
+            let at = TextRange::empty(p.range.start());
+            add("Drop it with `let _ =`".into(), vec![(file, at, "let _ = ".into())], true, FixClass::Proven);
         }
         if p.message.contains("is private to") && help.starts_with("mark it `pub`") {
-            add("Make it `pub`".into(), make_pub(a, file, p.range), false);
+            add("Make it `pub`".into(), make_pub(a, file, p.range), false, FixClass::Compiles);
         }
         match p.code {
             Some("unused-binding") => {
                 let name = a.text(file, p.range);
-                add(format!("Rename to `_{name}`"), rename_all(a, file, p.range, &format!("_{name}")), false);
+                add(
+                    format!("Rename to `_{name}`"),
+                    rename_all(a, file, p.range, &format!("_{name}")),
+                    false,
+                    FixClass::Proven,
+                );
             }
             Some("possible-cycle") => {
                 let field = node_at(a, file, p.range)
@@ -502,7 +532,7 @@ pub fn actions(a: &Analysis, problems: &[Problem], file: usize, range: TextRange
                 let nullable = field.is_some_and(|d| d.text().to_string().contains('?'));
                 if let Some(var) = var.filter(|_| nullable) {
                     let at = TextRange::empty(var.text_range().start());
-                    add("Make it `weak`".into(), vec![(file, at, "weak ".into())], false);
+                    add("Make it `weak`".into(), vec![(file, at, "weak ".into())], false, FixClass::Compiles);
                 }
             }
             Some("class-could-be-value") => {
@@ -511,7 +541,12 @@ pub fn actions(a: &Analysis, problems: &[Problem], file: usize, range: TextRange
                         |d| d.children_with_tokens().filter_map(|e| e.into_token()).find(|t| t.kind() == CLASS_KW),
                     )
                 {
-                    add("Make it a `value`".into(), vec![(file, kw.text_range(), "value".into())], false);
+                    add(
+                        "Make it a `value`".into(),
+                        vec![(file, kw.text_range(), "value".into())],
+                        false,
+                        FixClass::Compiles,
+                    );
                 }
             }
             _ => {}
@@ -701,6 +736,7 @@ fn add_type(a: &Analysis, file: usize, range: TextRange) -> Option<Action> {
         problem: None,
         edits: vec![(file, TextRange::empty(at), label)],
         preferred: false,
+        class: None,
     })
 }
 
@@ -751,6 +787,7 @@ fn extract_variable(a: &Analysis, file: usize, range: TextRange) -> Option<Actio
             (file, range, name.into()),
         ],
         preferred: false,
+        class: None,
     })
 }
 
@@ -810,6 +847,7 @@ fn inline_variable(a: &Analysis, file: usize, range: TextRange) -> Option<Action
         problem: None,
         edits,
         preferred: false,
+        class: None,
     })
 }
 
@@ -931,6 +969,7 @@ fn extract_function(a: &Analysis, file: usize, range: TextRange) -> Option<Actio
         problem: None,
         edits: vec![(file, range, call), (file, TextRange::empty(decl.text_range().end()), new_fun)],
         preferred: false,
+        class: None,
     })
 }
 
@@ -1099,6 +1138,7 @@ fn inline_function(a: &Analysis, file: usize, range: TextRange) -> Option<Action
         problem: None,
         edits: vec![(file, call.text_range(), text)],
         preferred: false,
+        class: None,
     })
 }
 
@@ -1166,6 +1206,7 @@ fn change_signature(a: &Analysis, file: usize, range: TextRange) -> Vec<Action> 
                 problem: None,
                 edits,
                 preferred: false,
+                class: None,
             });
         }
     }
@@ -1190,6 +1231,7 @@ fn change_signature(a: &Analysis, file: usize, range: TextRange) -> Vec<Action> 
             problem: None,
             edits,
             preferred: false,
+            class: None,
         });
     }
     out

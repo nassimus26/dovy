@@ -559,15 +559,14 @@ that compares their dumps.
    `text.localAlignmentScore`, `text.globalAlignmentScore`, `math.dtw` and
    lane-wise `Simd.wrappingAdd/Sub/Mul` (`run/wavefront`, 27.5); a build
    that printed a warning records no fingerprint, so warnings print again.
-   `selfhost_lower`'s projects test fails on main too (`π`/`τ` columns in
-   `std/math/constants.dovy`, type-checking lane).
    The two-row Wagner-Fischer function over bytes is recognised in both
    compilers (`lower/idiom.rs`, `compiler/src/lower/idiom.dovy`, shapes as
    text, `DOVY_SHAPES=1` prints them) and runs `__byteEditDistance`;
    `@AsWritten` opts out, and the `levenshtein` benchmark carries it.
-   Left, in order: fix classes
-   (diagnostics have no structured fixes or JSON output yet, so this is
-   larger than the survey's S); `Simd` search in `String`/`Bytes`; the
+   Fix classes: `FixClass` on the editor's quick fixes (lsp/actions.rs),
+   `dovy fix [--compiles] [--dry-run]` and `dovy check --json` (fix.rs,
+   through `lsp::analyze`); not yet in the compiler written in Dovy.
+   Left, in order: `Simd` search in `String`/`Bytes`; the
    rest of build speed (largest-first jobs, reused command lines). Mk
    benchmark programs exist on main; the cloud thread runs the comparisons.
 

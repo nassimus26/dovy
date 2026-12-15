@@ -15,8 +15,8 @@
 //! check, and every request is answered from the check of the texts the
 //! editor had sent before it.
 
-mod actions;
-mod analysis;
+pub mod actions;
+pub mod analysis;
 mod completion;
 mod lines;
 mod migrated;
@@ -1393,6 +1393,20 @@ impl Server {
         }
         Ok(json!({ "data": data }))
     }
+}
+
+/// A project, or a single file, checked as the editor checks it, with its
+/// problems (the checker's and the lints): what `dovy fix` and
+/// `dovy check --json` read.
+pub fn analyze(key: &Path) -> Result<(Analysis, Vec<actions::Problem>), String> {
+    let single = key.is_file();
+    let key = if single { key.to_path_buf() } else { canonical(key) };
+    let mut server = Server::new(Box::new(std::io::sink()));
+    server.projects.push(load(&key, single)?);
+    server.check(0);
+    let p = server.projects.remove(0);
+    let analysis = p.analysis.ok_or("the project was not checked")?;
+    Ok((analysis, p.problems))
 }
 
 /// Load a project, or a single file.
