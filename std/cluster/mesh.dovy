@@ -40,6 +40,43 @@ pub value MeshError(pub kind: MeshErrorKind, pub detail: String) : Error {
     pub fun show(): String = message
 }
 
+/// What a layer of a pipeline applies to `x @ weight + bias`.
+pub enum Activation {
+    Relu, Tanh, Identity
+}
+
+/// What `Pipeline.train` minimizes: the mean squared error over every
+/// element, or the cross-entropy of the softmax of the last layer's
+/// output against target rows of probabilities (one-hot for classes),
+/// averaged over rows.
+pub enum Loss {
+    MeanSquared, CrossEntropy
+}
+
+/// A layer of a pipeline: `activation(x @ weight + bias)`, with no bias
+/// when `bias` is null.
+pub value Layer(pub weight: Tensor<f32>, pub bias: Tensor<f32>? = null, pub activation: Activation = Activation.Relu)
+
+fun activationCode(a: Activation): Int = match a {
+    Activation.Relu -> 0
+    Activation.Tanh -> 1
+    Activation.Identity -> 2
+}
+
+// `code`'s activation of `z`.
+fun activate(code: Int, z: Tensor<f32>): Tensor<f32> = match code {
+    0 -> z.relu()
+    1 -> z.tanh()
+    else -> z
+}
+
+// The gradient through `code`'s activation of `z`, `y` its value.
+fun throughActivation(code: Int, g: Tensor<f32>, z: Tensor<f32>, y: Tensor<f32>): Tensor<f32> = match code {
+    0 -> g * z.step()
+    1 -> g * (y.zerosLike() + f32(1) - y * y)
+    else -> g
+}
+
 // A tensor's shape and values as they cross machines.
 internal value Piece(shape: List<Int>, values: List<f32>, wide: List<f64> = [], kind: Int = 0)
 
@@ -142,21 +179,49 @@ pub class Mesh(internal on: Cluster, pub devices: List<Device>, internal id: Str
     /// from device to device, so every stage works at once on a different
     /// micro-batch.
     pub fun pipeline(weights: List<Tensor<f32>>): Result<Pipeline, MeshError> {
-        if weights.isEmpty or weights.count > count {
-            return Err(MeshError(MeshErrorKind.Shape, "${weights.count} layers for $count devices"))
+        var layers: List<Layer> = []
+        for i in 0..<weights.count {
+            layers.add(Layer(weights[i], null, if i == weights.count - 1 { Activation.Identity } else { Activation.Relu }))
         }
-        for i in 1..<weights.count {
-            if weights[i].rank != 2 or weights[i - 1].rank != 2 or weights[i].shape[0] != weights[i - 1].shape[1] {
-                return Err(MeshError(MeshErrorKind.Shape, "layer $i of ${weights[i].shape} after ${weights[i - 1].shape}"))
+        return layered(layers)
+    }
+
+    /// A pipeline of any `layers`, each with its own bias and activation,
+    /// layer `i` on device `i`.
+    pub fun layered(layers: List<Layer>): Result<Pipeline, MeshError> {
+        if layers.isEmpty or layers.count > count {
+            return Err(MeshError(MeshErrorKind.Shape, "${layers.count} layers for $count devices"))
+        }
+        for i in 0..<layers.count {
+            let w = layers[i].weight
+            if w.rank != 2 or (i > 0 and w.shape[0] != layers[i - 1].weight.shape[1]) {
+                return Err(MeshError(MeshErrorKind.Shape, "layer $i of ${w.shape}"))
+            }
+            let b = layers[i].bias
+            if b != null and b.shape != [w.shape[1]] {
+                return Err(MeshError(MeshErrorKind.Shape, "a bias of ${b.shape} for layer $i of ${w.shape}"))
             }
         }
         let key = fresh("pipeline")
         var args: List<List<Bytes>> = []
-        for i in 0..<weights.count {
-            args.add([encodeArg("put"), encodeArg(slot(key, i)), encodeArg(pieceOf(weights[i]))])
+        var acts: List<Int> = []
+        var biased: List<Bool> = []
+        for i in 0..<layers.count {
+            args.add([encodeArg("put"), encodeArg(slot(key, i)), encodeArg(pieceOf(layers[i].weight))])
+            acts.add(activationCode(layers[i].activation))
+            biased.add(layers[i].bias != null)
         }
         meshAll(self, args)?
-        return Ok(Pipeline(self, key, weights.count, weights[0].shape[0]))
+        for i in 0..<layers.count {
+            let b = layers[i].bias
+            if b != null {
+                match sendTask(on, devices[i].node, "__mesh", [encodeArg("put"), encodeArg("$key/bias$i"), encodeArg(pieceOf(b))]) {
+                    Ok(_) -> {}
+                    Err(e) -> return Err(MeshError(MeshErrorKind.Lost, "layer $i: ${e.detail}"))
+                }
+            }
+        }
+        return Ok(Pipeline(self, key, layers.count, layers[0].weight.shape[0], acts, biased))
     }
 
     /// Frees every tensor of the mesh on every node.
@@ -432,7 +497,7 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
 
 /// Layers kept on the devices of a mesh, one per device, run as a
 /// pipeline (`mesh.pipeline(weights)`).
-pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, internal inputs: Int) {
+pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, internal inputs: Int, internal acts: List<Int>, internal biased: List<Bool>) {
     var runs = 0
 
     /// The layers applied to `x`, whose rows are cut into `micro`
@@ -464,7 +529,7 @@ pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, i
         for i in 0..<stages {
             let last = i == stages - 1
             let next = if last { at[i] } else { at[i + 1] }
-            args.add([encodeArg("stage"), encodeArg(slot(key, i)), encodeArg("$run/in$i"), encodeArg(n), encodeArg(last), encodeArg(next.node), encodeArg(if last { "$run/out" } else { "$run/in${i + 1}" })])
+            args.add([encodeArg("stage"), encodeArg(slot(key, i)), encodeArg("$run/in$i"), encodeArg(n), encodeArg(last), encodeArg(next.node), encodeArg(if last { "$run/out" } else { "$run/in${i + 1}" }), encodeArg(acts[i]), encodeArg(biasKey(i))])
         }
         let done = meshAll(mesh, args)
         var pieces: List<Piece> = []
@@ -491,9 +556,13 @@ pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, i
     /// input back to the device before, and once every micro-batch went
     /// back each device moves its own layer by `rate` times its gradient.
     /// Only activations and their gradients cross machines.
-    pub fun train(x: Tensor<f32>, target: Tensor<f32>, micro: Int = 4, rate: f32 = f32(0.01)): Result<f32, MeshError> {
+    pub fun train(x: Tensor<f32>, target: Tensor<f32>, micro: Int = 4, rate: f32 = f32(0.01), loss: Loss = Loss.MeanSquared): Result<f32, MeshError> {
         if x.rank != 2 or x.shape[1] != inputs or micro < 1 or target.rank != 2 or target.shape[0] != x.shape[0] {
             return Err(MeshError(MeshErrorKind.Shape, "a batch of ${x.shape} with targets ${target.shape} for layers taking $inputs"))
+        }
+        let entropy = loss == Loss.CrossEntropy
+        if entropy and acts[stages - 1] != 2 {
+            return Err(MeshError(MeshErrorKind.Shape, "cross-entropy takes the last layer's output as logits: its activation must be Identity"))
         }
         runs += 1
         let run = "$key/run$runs"
@@ -510,21 +579,44 @@ pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, i
             }
             from += sizes[m]
         }
-        // The loss is the mean over every element of the batch.
-        let scale = f32(2) / f32(target.shape[0] * target.shape[1])
+        // The mean squared error is over every element of the batch, the
+        // cross-entropy over its rows.
+        let per = if entropy { target.shape[0] } else { target.shape[0] * target.shape[1] }
+        let scale = if entropy { f32(1) / f32(per) } else { f32(2) / f32(per) }
         let at = slotsAt(mesh, key)
         var args: List<List<Bytes>> = []
         for i in 0..<stages {
             let last = i == stages - 1
             let next = if last { at[i] } else { at[i + 1] }
             let prev = if i == 0 { at[0] } else { at[i - 1] }
-            args.add([encodeArg("train"), encodeArg(slot(key, i)), encodeArg(run), encodeArg(i), encodeArg(n), encodeArg(last), encodeArg(next.node), encodeArg(prev.node), encodeArg(scale), encodeArg(rate)])
+            args.add([encodeArg("train"), encodeArg(slot(key, i)), encodeArg(run), encodeArg(i), encodeArg(n), encodeArg(last), encodeArg(next.node), encodeArg(prev.node), encodeArg(scale), encodeArg(rate), encodeArg(acts[i]), encodeArg(biasKey(i)), encodeArg(entropy)])
         }
         let done = meshAll(mesh, args)
         _ = meshAll(mesh, eachSlot(mesh, run) { s -> [encodeArg("drop"), encodeArg("$run/")] })
         let replies = done?
         let total = decodeMesh<f64>(replies[stages - 1])?
-        return Ok(f32(total / f64(target.shape[0] * target.shape[1])))
+        return Ok(f32(total / f64(per)))
+    }
+
+    // Where layer `i`'s bias is kept, or "" when it has none.
+    internal fun biasKey(i: Int): String = if biased[i] { "$key/bias$i" } else { "" }
+
+    /// The biases of the layers, fetched here in order: null for a layer
+    /// without one.
+    pub fun biases(): Result<List<Tensor<f32>?>, MeshError> {
+        var out: List<Tensor<f32>?> = []
+        for i in 0..<stages {
+            if not biased[i] {
+                out.add(null)
+                continue
+            }
+            let got = match sendTask(mesh.on, mesh.devices[i].node, "__mesh", [encodeArg("get"), encodeArg(biasKey(i))]) {
+                Ok(b) -> b
+                Err(e) -> return Err(MeshError(MeshErrorKind.Lost, "layer $i: ${e.detail}"))
+            }
+            out.add(unpiece(decodePiece(got)?))
+        }
+        return Ok(out)
     }
 
     /// The layers, fetched here in order.
@@ -883,10 +975,16 @@ fun trainStage(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
     let prev = decodeArg<Node>(args[7])?
     let scale = decodeArg<f32>(args[8])?
     let rate = decodeArg<f32>(args[9])?
+    let act = decodeArg<Int>(args[10])?
+    let biasKey = decodeArg<String>(args[11])?
+    let entropy = decodeArg<Bool>(args[12])?
+    let bias = biasOf(me, biasKey)?
     let here = me.node.id
     var inputs: List<Tensor<f32>> = []
     var outputs: List<Tensor<f32>> = []
+    var values: List<Tensor<f32>> = []
     var grad = w.zerosLike()
+    var biasGrad: Tensor<f32>? = null
     var squared = f64(0)
     // Forward, and on the last stage the start of each backward pass.
     for m in 0..<n {
@@ -898,22 +996,37 @@ fun trainStage(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
         let b = got
         let x = unpiece(decodeArg<Piece>(b)?)
         meshStore.drop("$here|$run/in$i/$m")
-        let z = x.matmul(w)
+        let z = withBias(x.matmul(w), bias)
+        let y = activate(act, z)
         inputs.add(x)
         outputs.add(z)
+        values.add(y)
         if last {
             let t = unpiece(local(me, "$run/target/$m")?)
-            let err = z - t
-            for v in err.toList() {
-                squared += f64(v) * f64(v)
+            var dy = y - t
+            if entropy {
+                let p = y.softmax()
+                let logs = p.log().toList()
+                let ts = t.toList()
+                for k in 0..<ts.count {
+                    if ts[k] != f32(0) {
+                        squared -= f64(ts[k]) * f64(logs[k])
+                    }
+                }
+                dy = p - t
+            } else {
+                for v in dy.toList() {
+                    squared += f64(v) * f64(v)
+                }
             }
-            let dz = err * scale
+            let dz = throughActivation(act, dy * scale, z, y)
             grad = grad + x.t.matmul(dz)
+            biasGrad = addRows(biasGrad, dz, bias != null)
             if i > 0 {
                 sendBack(me, prev, "$run/grad${i - 1}/$m", dz.matmul(w.t), run, i)?
             }
         } else {
-            let sent = handOn(me, next, "$run/in${i + 1}/$m", encodeArg(pieceOf(z.relu())))
+            let sent = handOn(me, next, "$run/in${i + 1}/$m", encodeArg(pieceOf(y)))
             if sent.isErr() {
                 _ = handOn(me, next, "$run/in${i + 1}/failed", Bytes.empty())
                 _ = failBack(me, prev, run, i)
@@ -932,15 +1045,46 @@ fun trainStage(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
             let b = got
             let g = unpiece(decodeArg<Piece>(b)?)
             meshStore.drop("$here|$run/grad$i/$m")
-            let dz = g * outputs[m].step()
+            let dz = throughActivation(act, g, outputs[m], values[m])
             grad = grad + inputs[m].t.matmul(dz)
+            biasGrad = addRows(biasGrad, dz, bias != null)
             if i > 0 {
                 sendBack(me, prev, "$run/grad${i - 1}/$m", dz.matmul(w.t), run, i)?
             }
         }
     }
     keep(me, wKey, pieceOf(w - grad * rate))
+    let b = bias
+    let db = biasGrad
+    if b != null and db != null {
+        keep(me, biasKey, pieceOf(b - db * rate))
+    }
     return Ok(encodeArg(squared))
+}
+
+// A layer's bias kept on this node, or null for none.
+fun biasOf(me: Cluster, key: String): Result<Tensor<f32>?, String> {
+    if key == "" {
+        return Ok(null)
+    }
+    return Ok(unpiece(local(me, key)?))
+}
+
+fun withBias(z: Tensor<f32>, bias: Tensor<f32>?): Tensor<f32> = match bias {
+    null -> z
+    else -> z + (bias ?? z)
+}
+
+// `sum` plus the sum of `dz`'s rows, when the layer has a bias.
+fun addRows(sum: Tensor<f32>?, dz: Tensor<f32>, has: Bool): Tensor<f32>? {
+    if not has {
+        return null
+    }
+    let rows = dz.sum(axis = 0)
+    return match sum {
+        null -> rows
+        else -> (sum ?? rows) + rows
+    }
 }
 
 // The gradient of a micro-batch's input sent to the stage before; when it
@@ -1177,10 +1321,12 @@ internal fun runMesh(args: List<Bytes>): Result<Bytes, String> {
         let last = decodeArg<Bool>(args[4])?
         let next = decodeArg<Node>(args[5])?
         let output = decodeArg<String>(args[6])?
+        let act = decodeArg<Int>(args[7])?
+        let bias = biasOf(me, decodeArg<String>(args[8])?)?
         for m in 0..<n {
             let b = meshStore.whenPut("${me.node.id}|$input/$m", "${me.node.id}|$input/failed") ?? return Err("an earlier stage failed")
-            let y = unpiece(decodeArg<Piece>(b)?).matmul(w)
-            let out = encodeArg(pieceOf(if last { y } else { y.relu() }))
+            let z = withBias(unpiece(decodeArg<Piece>(b)?).matmul(w), bias)
+            let out = encodeArg(pieceOf(activate(act, z)))
             meshStore.drop("${me.node.id}|$input/$m")
             let sent = handOn(me, next, "$output/$m", out)
             if sent.isErr() {

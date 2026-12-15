@@ -5,7 +5,7 @@
 // across nodes, operations that run where the shards are, and the
 // collectives between devices.
 import cluster
-import cluster.{Mesh, MeshErrorKind, Simulation, shard}
+import cluster.{Mesh, MeshErrorKind, Simulation, shard, Layer, Activation, Loss}
 import tensor.{Tensor, tensor, matrix}
 
 // 0, k, 2k ... as `f32`s, `n` of them.
@@ -41,6 +41,7 @@ fun main() {
     tensorParallel(mesh)
     pipelined(mesh)
     pipelineTraining(mesh)
+    classifier(mesh)
     mesh.close()
     sim.close()
 }
@@ -273,5 +274,86 @@ fun pipelineTraining(mesh: Mesh) {
         last = pipe.train(x, t, micro = 2, rate = rate).ok() ?? fail("train")
     }
     print(last < loss)
+    pipe.free()
+}
+
+// The largest difference between two tensors' elements.
+fun farthest(a: List<f32>, b: List<f32>): f32 {
+    var most = f32(0)
+    for k in 0..<a.count {
+        let d = if a[k] > b[k] { a[k] - b[k] } else { b[k] - a[k] }
+        if d > most {
+            most = d
+        }
+    }
+    return most
+}
+
+// A classifier with biases and `tanh`, trained through a pipeline on the
+// cross-entropy, against the same step on one machine.
+fun classifier(mesh: Mesh) {
+    var xs: List<f32> = []
+    for i in 0..<24 {
+        xs.add(f32(i % 5) * f32(0.25) - f32(0.5))
+    }
+    let x = tensor(xs, [6, 4])
+    // One-hot classes.
+    var ts: List<f32> = []
+    for r in 0..<6 {
+        for c in 0..<3 {
+            ts.add(if c == r % 3 { f32(1) } else { f32(0) })
+        }
+    }
+    let t = tensor(ts, [6, 3])
+    var a: List<f32> = []
+    for i in 0..<20 {
+        a.add(f32(i % 7) * f32(0.1) - f32(0.3))
+    }
+    let w1 = tensor(a, [4, 5])
+    let b1 = tensor([f32(0.1), f32(-0.1), f32(0), f32(0.2), f32(-0.2)], [5])
+    let w2 = tensor(a.drop(5), [5, 3])
+    let b2 = tensor([f32(0), f32(0.1), f32(-0.1)], [3])
+    let layers = [Layer(w1, b1, Activation.Tanh), Layer(w2, b2, Activation.Identity)]
+    let rate = f32(0.5)
+    let pipe = mesh.layered(layers).ok() ?? fail("layered")
+    let loss = pipe.train(x, t, micro = 3, rate = rate, loss = Loss.CrossEntropy).ok() ?? fail("train")
+    // The same step here.
+    let z1 = x.matmul(w1) + b1
+    let h = z1.tanh()
+    let z2 = h.matmul(w2) + b2
+    let p = z2.softmax()
+    var total = f64(0)
+    let logs = p.log().toList()
+    for k in 0..<ts.count {
+        if ts[k] != f32(0) {
+            total -= f64(ts[k]) * f64(logs[k])
+        }
+    }
+    print(farthest([loss], [f32(total / f64(6))]) < f32(0.00001))
+    let d2 = (p - t) * (f32(1) / f32(6))
+    let d1 = d2.matmul(w2.t) * (h.zerosLike() + f32(1) - h * h)
+    let expected = [w1 - x.t.matmul(d1) * rate, w2 - h.t.matmul(d2) * rate]
+    let expectedBias = [b1 - d1.sum(axis = 0) * rate, b2 - d2.sum(axis = 0) * rate]
+    let got = pipe.weights().ok() ?? fail("weights")
+    let gotBias = pipe.biases().ok() ?? fail("biases")
+    var close: List<Bool> = []
+    for k in 0..<2 {
+        close.add(farthest(got[k].toList(), expected[k].toList()) < f32(0.00001))
+        let gb = gotBias[k] ?? fail("bias")
+        close.add(farthest(gb.toList(), expectedBias[k].toList()) < f32(0.00001))
+    }
+    print(close)
+    var last = loss
+    for _ in 0..<10 {
+        last = pipe.train(x, t, micro = 2, rate = rate, loss = Loss.CrossEntropy).ok() ?? fail("train")
+    }
+    print(last < loss)
+    // Cross-entropy needs logits from the last layer.
+    let squashed = mesh.layered([Layer(w1, b1, Activation.Tanh), Layer(w2, b2, Activation.Tanh)]).ok() ?? fail("layered")
+    match squashed.train(x, t, loss = Loss.CrossEntropy) {
+        Ok(_) -> print("trained?")
+        Err(e) -> print(e.kind == MeshErrorKind.Shape)
+    }
+    squashed.free()
     pipe.free()
 }
