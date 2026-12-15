@@ -3356,12 +3356,15 @@ pub fun collect(files: List<Tree>): Program = collectProject(files, Layout())
 // `collect` of a project with its dependencies: the package and the
 // project of each file are in `layout`.
 pub fun collectProject(files: List<Tree>, layout: Layout): Program {
-    let g = withGeneratedFor(files, schemaOf(layout.migrations))
+    // What `@When` leaves out of this build (chapter 12.7).
+    let kept = withoutExcluded(files, buildOf(layout))
+    let g = withGeneratedFor(kept.files, schemaOf(layout.migrations))
     let c = Collector(g.files, layout)
     c.written = writtenLengths(files)
     c.prelude = c.pkgs.declared[c.pkgs.prelude]
     c.inheritedKeys = g.inheritedKeys
     c.inheritedTrees = g.inheritedTrees
+    addWhenProblems(c, kept)
     // The problems found in `@Repository` traits come first.
     var i = 0
     while i < g.errors.count {
@@ -3829,4 +3832,14 @@ fun otherToken(tree: Tree, mods: Int, a: Kind, b: Kind): Int {
         t = tree.next(t)
     }
     return -1
+}
+
+// The problems `@When` found, before any other (`when.dovy`).
+internal fun addWhenProblems(c: Collector, kept: WhenExcluded) {
+    var i = 0
+    while i < kept.errors.count {
+        let e = kept.errors[i]
+        c.program.problems.add(Problem(kept.errorFiles[i], e.start, e.end, e.message))
+        i += 1
+    }
 }

@@ -1210,6 +1210,8 @@ fn build_selected(args: &BuildArgs) -> Result<Vec<PathBuf>, Failure> {
 /// Build the program, or the C library, and say what was written: the
 /// executable, or the library's files.
 fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
+    // `@When(profile = "release")` (chapter 12.7).
+    dovy_hir::facts::set_release(args.release);
     if for_run && args.group.is_some() {
         return Err("`dovy run` runs one program; choose it with `-p`".to_string().into());
     }

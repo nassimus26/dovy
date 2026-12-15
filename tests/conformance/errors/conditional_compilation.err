@@ -1,0 +1,46 @@
+error: `linx` is not an operating system: it is one of `linux`, `macos`, `windows`, `wasi`, `web`
+ --> conditional_compilation.dovy:7:12
+  |
+7 | @When(os = "linx")
+  |            ^^^^^^
+error: a condition of `@When` compares with plain text, such as `"linux"`
+  --> conditional_compilation.dovy:10:17
+   |
+10 | @When(feature = name)
+   |                 ^^^^
+error: `@When` has no condition `color`: it reads `os`, `arch`, `profile`, `feature` and `test`
+  --> conditional_compilation.dovy:13:7
+   |
+13 | @When(color = "red")
+   |       ^^^^^
+error: `@When` needs a condition, such as `@When(os = "linux")` or `@When(feature("tracing"))`
+  --> conditional_compilation.dovy:16:1
+   |
+16 | @When
+   | ^^^^^
+error: a condition of `@When` is true or false: compare it, `os == "linux"`
+  --> conditional_compilation.dovy:19:7
+   |
+19 | @When(os)
+   |       ^^
+error: `arm` is not an architecture: it is one of `x64`, `arm64`, `wasm32`
+  --> conditional_compilation.dovy:22:15
+   |
+22 | @When(arch == "arm")
+   |               ^^^^^
+error: `@When` reads `os`, `arch`, `profile`, `test` and `feature("name")`, with `==`, `!=`, `and`, `or` and `not`
+  --> conditional_compilation.dovy:25:7
+   |
+25 | @When(platform == "x")
+   |       ^^^^^^^^
+error: a condition of `@When` compares with plain text, such as `"linux"`
+  --> conditional_compilation.dovy:28:12
+   |
+28 | @When(os = "plan9" or os == "linux")
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^
+error: expected an expression
+  --> conditional_compilation.dovy:33:12
+   |
+33 |     let x = 
+   |            ^
+error: could not compile `conditional_compilation`: 9 errors
