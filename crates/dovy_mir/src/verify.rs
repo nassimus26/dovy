@@ -1683,6 +1683,10 @@ impl<'a> Prover<'a> {
                 rt,
                 R::FiberStart
                     | R::FiberWait
+                    | R::TaskWait
+                    | R::TaskFailed
+                    | R::CatchEnter
+                    | R::CatchLeave
                     | R::FiberJoin
                     | R::Sleep
                     | R::MonitorEnter

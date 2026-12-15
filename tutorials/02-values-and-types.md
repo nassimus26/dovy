@@ -52,7 +52,7 @@ no nickname
 | `String` | text, in UTF-8 | `"Dovy"` |
 | `Char` | one character | `'d'` |
 
-An integer that overflows does not wrap around silently: the program stops and says where. Integer division rounds toward zero (`7 / 2` is `3`), `%` is the remainder and `**` raises to a power.
+An integer that overflows does not wrap around silently: the program stops and says where. When wrapping is what you want, as in a hash, write it: `h.wrappingMul(31)`; `a.checkedAdd(b)` gives null instead of failing and `a.saturatingAdd(b)` stops at the largest value. Integer division rounds toward zero (`7 / 2` is `3`), `%` is the remainder and `**` raises to a power.
 
 ## Conversions are written
 

@@ -63,6 +63,8 @@ impl Lower<'_> {
         // `await` to raise again.
         let exn = Operand::Copy(Place::local(LocalId(1), MTy::Ptr));
         let stored = Stmt::Assign(block(TASK_FAILURE, MTy::Ptr), Rvalue::Use(exn));
+        // The owner hears of it at once: its other tasks are cancelled.
+        let told = Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::TaskFailed), args: vec![exn] };
         Function {
             name: format!("start {}", self.show(ty)),
             symbol: mangle(package, &format!("task$${}", id.0)),
@@ -78,7 +80,10 @@ impl Lower<'_> {
                     unwind: None,
                 },
                 Block {
-                    stmts: vec![Statement { kind: stored, loc, unwind: None }],
+                    stmts: vec![
+                        Statement { kind: stored, loc, unwind: None },
+                        Statement { kind: told, loc, unwind: None },
+                    ],
                     term: Terminator::Return,
                     term_loc: loc,
                     unwind: None,
@@ -130,7 +135,11 @@ impl FnLower<'_, '_> {
         self.store(obj.field(TASK_FN, MTy::Agg(layout)), closure);
         let entry = self.l.task_entry_id(ty);
         let fiber = obj.field(TASK_FIBER, MTy::Ptr);
-        let args = vec![Operand::Const(Const::FuncAddr(entry)), Operand::Copy(ptr)];
+        // A scope's task belongs to the scope, not to the call that
+        // started it: its failure cancels nothing (chapter 11.3).
+        let owned = i64::from(self.func.name != "TaskScope.spawn");
+        let owned = self.int(owned, MTy::Ptr);
+        let args = vec![Operand::Const(Const::FuncAddr(entry)), Operand::Copy(ptr), owned];
         self.push(Stmt::Call { dest: Some(fiber), callee: Callee::Runtime(RuntimeFn::FiberStart), args });
         self.own(Val::Op(Operand::Copy(ptr)), ty)
     }

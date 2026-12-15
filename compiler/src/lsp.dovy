@@ -1,0 +1,1660 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc lsp`: the Language Server Protocol for editors (chapter 18.5), as
+// `dovy lsp` serves it (crates/dovy_cli/src/lsp/mod.rs).
+//
+// The server reads JSON-RPC messages framed by `Content-Length` on
+// standard input and answers on standard output. Each project the editor
+// opens a file of is loaded as `dovyc build` loads it, with its tests and
+// dev-dependencies, and checked with the editor's unsaved texts in place
+// of the files'.
+//
+// Messages are handled in the order they come. The ones already read when
+// the server is done with one are taken together: a burst of edits costs
+// one check, and every request is answered from the check of the texts
+// the editor had sent before it.
+//
+// Not yet: an incremental check (each check checks the whole unit again),
+// and Windows, where standard input is not read as a file.
+
+import driver.{loadUnit, unitLayout, findRoot, restd, BuildUnit, SourceFile, shownOf}
+import fs
+import fs.File
+import json
+import json.JsonValue
+import lower.checkUnitProgram
+import hir.{FuncKind, AdtKind}
+import types.Type
+import os
+import syntax.{Kind, parse, format, formatSnippet}
+
+// JSON-RPC error codes.
+const METHOD_NOT_FOUND: Int = -32601
+const INVALID_PARAMS: Int = -32602
+const INVALID_REQUEST: Int = -32600
+const REQUEST_FAILED: Int = -32803
+
+// The version `serverInfo` gives, and the directory of the library's
+// sources written out for the editor.
+const VERSION: String = "0.1.1"
+
+// An answer to a request, or why it failed.
+internal value Reply(internal ok: Bool, internal result: JsonValue, internal code: Int, internal message: String)
+
+internal fun replied(v: JsonValue): Reply = Reply(true, v, 0, "")
+
+internal fun failed(code: Int, message: String): Reply = Reply(false, JsonValue.Null, code, message)
+
+// An open document.
+internal class Doc(internal var text: String, internal var version: Int)
+
+// A problem shown in the editor: an error or warning of the checker, or a
+// lint (crates/dovy_cli/src/lsp/actions.rs).
+internal class LspProblem(internal file: Int, internal start: Int, internal end: Int, internal message: String, internal help: String?, internal severity: Int) {
+    // The lint's name, which `@Suppress("name")` silences.
+    internal var code: String? = null
+    // Code that does nothing, which editors fade.
+    internal var unnecessary: Bool = false
+}
+
+// A project, or a single file outside any.
+internal class Project(internal key: String, internal single: Bool, internal var unit: BuildUnit) {
+    // The path of each of the unit's files on disk, or null.
+    internal var paths: List<String?> = []
+    // The standard-library modules the files imported when loaded.
+    internal var imports: List<String> = []
+    internal var analysis: Analysis? = null
+    internal var problems: List<LspProblem> = []
+    internal var dirty: Bool = true
+    // The documents given diagnostics last time.
+    internal var published: Map<String, Bool> = [:]
+}
+
+// Whether a file of the unit is the program's own, written on disk.
+fun onDisk(f: SourceFile): Bool = not f.path.startsWith("<") and not f.display.startsWith("<")
+
+fun pathsOf(unit: BuildUnit): List<String?> {
+    var out: List<String?> = []
+    for f in unit.files {
+        out.add(if onDisk(f) then f.path else null)
+    }
+    return out
+}
+
+// The packages the program's files import (the standard library's come
+// with them).
+fun importedBy(unit: BuildUnit, texts: List<String>): List<String> {
+    var found: Map<String, Bool> = [:]
+    var i = 0
+    while i < unit.files.count and i < texts.count {
+        if onDisk(unit.files[i]) {
+            for raw in texts[i].split("\n") {
+                var l = raw.trimStart()
+                if l.startsWith("pub ") {
+                    l = l.drop(4).trimStart()
+                }
+                if not l.startsWith("import ") {
+                    continue
+                }
+                let rest = l.drop(7).trimStart()
+                var end = 0
+                while end < rest.byteCount {
+                    let b = rest.__byte(end)
+                    let word = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95
+                    if not word {
+                        break
+                    }
+                    end += 1
+                }
+                found[rest.__slice(0, end)] = true
+            }
+        }
+        i += 1
+    }
+    var out: List<String> = []
+    for k in found.keys {
+        out.add(k)
+    }
+    return out.sortedWith { a, b -> if a < b then -1 else if a > b then 1 else 0 }
+}
+
+// `f` with the text `text`.
+fun withText(f: SourceFile, text: String): SourceFile {
+    let c = SourceFile(f.path, text, f.package)
+    c.generated = f.generated
+    c.script = f.script
+    c.display = f.display
+    return c
+}
+
+// The directory holding `path`, or "".
+internal fun dirOf(path: String): String {
+    var i = path.byteCount - 1
+    while i > 0 {
+        let b = path.__byte(i)
+        if b == 47 or b == 92 {
+            return path.__slice(0, i)
+        }
+        i -= 1
+    }
+    return if path.startsWith("/") then "/" else ""
+}
+
+fun isHex(b: Int): Bool = (b >= 48 and b <= 57) or (b >= 65 and b <= 70) or (b >= 97 and b <= 102)
+
+fun hexValue(b: Int): Int = if b <= 57 then b - 48 else if b <= 70 then b - 55 else b - 87
+
+// The path of a `file:` URI.
+internal fun uriToPath(uri: String): String? {
+    if not uri.startsWith("file://") {
+        return null
+    }
+    var rest = uri.drop(7)
+    // `file://host/path` names another machine; only local files are read.
+    if rest.startsWith("localhost") {
+        rest = rest.drop(9)
+    }
+    var bytes: List<Int> = []
+    var i = 0
+    while i < rest.byteCount {
+        let b = rest.__byte(i)
+        if b == 37 and i + 2 < rest.byteCount and isHex(rest.__byte(i + 1)) and isHex(rest.__byte(i + 2)) {
+            bytes.add(hexValue(rest.__byte(i + 1)) * 16 + hexValue(rest.__byte(i + 2)))
+            i += 3
+        } else {
+            bytes.add(b)
+            i += 1
+        }
+    }
+    var out: List<u8> = []
+    for b in bytes {
+        out.add(u8(b))
+    }
+    return out.decodeUtf8()
+}
+
+// The `file:` URI of a path.
+internal fun pathToUri(path: String): String {
+    let s = path.replace("\\", "/")
+    let out = StringBuilder()
+    out.append("file://")
+    if not s.startsWith("/") {
+        out.append("/")
+    }
+    let digits = "0123456789ABCDEF"
+    var i = 0
+    while i < s.byteCount {
+        let b = s.__byte(i)
+        let plain = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 47 or b == 45 or b == 95 or b == 46 or b == 126 or b == 58
+        if plain {
+            out.append(s.__slice(i, i + 1))
+        } else {
+            out.append("%")
+            out.append(digits.__slice(b / 16, b / 16 + 1))
+            out.append(digits.__slice(b % 16, b % 16 + 1))
+        }
+        i += 1
+    }
+    return out.build()
+}
+
+// The system's directory for temporary files.
+fun tempDirectory(): String {
+    var dir = if WINDOWS then (os.env("TEMP") ?? os.env("TMP") ?? ".") else (os.env("TMPDIR") ?? "/tmp")
+    while dir.byteCount > 1 and dir.endsWith("/") {
+        dir = dir.__slice(0, dir.byteCount - 1)
+    }
+    return dir
+}
+
+internal class Server(internal std: String, internal prelude: String) {
+    internal var utf8: Bool = false
+    internal var docs: Map<String, Doc> = [:]
+    // The URI each document was opened under.
+    internal var uris: Map<String, String> = [:]
+    internal var projects: List<Project> = []
+    // Open documents no project holds (outside `src/`, or whose project
+    // does not load): checked for syntax only, with why ("" for nothing).
+    internal var loose: Map<String, String> = [:]
+    internal var looseDirty: Map<String, Bool> = [:]
+    internal var shutDown: Bool = false
+    internal var initialized: Bool = false
+    // The editor watches files for the server.
+    internal var watch: Bool = false
+
+    internal fun send(message: JsonValue) {
+        let body = message.show()
+        // `print` ends the body with a line break, which the length
+        // counts: JSON allows it after the value.
+        print("Content-Length: ${body.byteCount + 1}\r\n\r\n$body")
+    }
+
+    internal fun notify(method: String, params: JsonValue) {
+        send(jobj([("jsonrpc", jstr("2.0")), ("method", jstr(method)), ("params", params)]))
+    }
+
+    internal fun log(message: String) {
+        notify("window/logMessage", jobj([("type", jint(3)), ("message", jstr(message))]))
+    }
+
+
+    // Handle one message: the exit status when the server is to stop (0
+    // when it was shut down first), or -1.
+    internal fun handle(message: JsonValue): Int {
+        let method = asStr(message.get("method")) ?? ""
+        let id = message.get("id")
+        let params = message.get("params") ?? JsonValue.Null
+        if id == null {
+            // A notification.
+            if method == "exit" {
+                return if shutDown then 0 else 1
+            }
+            notification(method, params)
+            return -1
+        }
+        if method == "" {
+            // A response to a request of ours; we send none that need one.
+            return -1
+        }
+        var reply = failed(INVALID_REQUEST, "")
+        if not initialized and method != "initialize" {
+            reply = failed(-32002, "the server is not initialized")
+        } else if shutDown {
+            reply = failed(INVALID_REQUEST, "the server is shut down")
+        } else {
+            reply = request(method, params)
+        }
+        let rid = id
+        if reply.ok {
+            send(jobj([("jsonrpc", jstr("2.0")), ("id", rid), ("result", reply.result)]))
+        } else {
+            send(jobj([("jsonrpc", jstr("2.0")), ("id", rid), ("error", jobj([("code", jint(reply.code)), ("message", jstr(reply.message))]))]))
+        }
+        return -1
+    }
+
+    // The file a request's `textDocument` names.
+    internal fun docKey(params: JsonValue): String? = uriToPath(asStr(jpath(params, ["textDocument", "uri"])) ?? return null)
+
+    // The byte offset of a protocol position in `lines`.
+    internal fun offsetOf(lines: LineIndex, pos: JsonValue?): Int = lines.offset(asInt(jget(pos, "line")) ?? 0, asInt(jget(pos, "character")) ?? 0, utf8)
+
+    internal fun notification(method: String, params: JsonValue) {
+        if method == "textDocument/didOpen" {
+            let doc = params.get("textDocument")
+            let uri = asStr(jget(doc, "uri")) ?? return
+            let key = uriToPath(uri) ?? return
+            docs[key] = Doc(asStr(jget(doc, "text")) ?? "", asInt(jget(doc, "version")) ?? 0)
+            uris[key] = uri
+            attach(key)
+        } else if method == "textDocument/didChange" {
+            let key = docKey(params) ?? return
+            let doc = docs[key] ?? return
+            for change in asList(params.get("contentChanges")) {
+                let text = asStr(change.get("text")) ?? ""
+                let range = change.get("range")
+                if not isNullish(range) {
+                    let ix = lineIndex(doc.text)
+                    var start = offsetOf(ix, jget(range, "start"))
+                    var end = offsetOf(ix, jget(range, "end"))
+                    if end < start {
+                        let t = start
+                        start = end
+                        end = t
+                    }
+                    doc.text = doc.text.__slice(0, start) + text + doc.text.__slice(end, doc.text.byteCount)
+                } else {
+                    doc.text = text
+                }
+            }
+            doc.version = asInt(jpath(params, ["textDocument", "version"])) ?? doc.version
+            touch(key)
+        } else if method == "textDocument/didSave" {
+            let key = docKey(params) ?? return
+            // What is saved is what the unit reads from disk.
+            let doc = docs[key] ?? return
+            for p in projects {
+                var i = 0
+                while i < p.paths.count {
+                    if p.paths[i] == key {
+                        p.unit.files[i] = withText(p.unit.files[i], doc.text)
+                    }
+                    i += 1
+                }
+            }
+        } else if method == "textDocument/didClose" {
+            let key = docKey(params) ?? return
+            docs.remove(key)
+            if loose.containsKey(key) {
+                loose.remove(key)
+                let uri = uris[key]
+                if uri != null {
+                    notify("textDocument/publishDiagnostics", jobj([("uri", jstr(uri)), ("diagnostics", jarr([]))]))
+                }
+            }
+            // The project reads the file from disk again.
+            let disk = fs.readText(key).ok()
+            for p in projects {
+                var i = 0
+                while i < p.paths.count {
+                    if p.paths[i] == key {
+                        if disk != null {
+                            p.unit.files[i] = withText(p.unit.files[i], disk)
+                        }
+                        p.dirty = true
+                    }
+                    i += 1
+                }
+            }
+        } else if method == "initialized" {
+            // Hear of `.dovy` files and manifests that come, go or change on
+            // disk, when the editor can say so.
+            if watch {
+                let watchers = jarr([jobj([("globPattern", jstr("**/*.dovy"))]), jobj([("globPattern", jstr("**/dovy.toml"))])])
+                let registration = jobj([("id", jstr("dovy-files")), ("method", jstr("workspace/didChangeWatchedFiles")), ("registerOptions", jobj([("watchers", watchers)]))])
+                send(jobj([("jsonrpc", jstr("2.0")), ("id", jstr("register-watchers")), ("method", jstr("client/registerCapability")), ("params", jobj([("registrations", jarr([registration]))]))]))
+            }
+        } else if method == "workspace/didChangeWatchedFiles" {
+            var reload: List<String> = []
+            for change in asList(params.get("changes")) {
+                let path = uriToPath(asStr(change.get("uri")) ?? "") ?? continue
+                let createdOrDeleted = (asInt(change.get("type")) ?? 0) != 2
+                let manifest = path.endsWith("/dovy.toml") or path == "dovy.toml"
+                for p in projects {
+                    let inside = path.startsWith(p.key + "/") or path == p.key
+                    if not inside {
+                        continue
+                    }
+                    if manifest or createdOrDeleted {
+                        if not reload.contains(p.key) {
+                            reload.add(p.key)
+                        }
+                    } else if not docs.containsKey(path) {
+                        var i = 0
+                        while i < p.paths.count {
+                            if p.paths[i] == path {
+                                // Saved by another program: read it again.
+                                let text = fs.readText(path).ok()
+                                if text != null {
+                                    p.unit.files[i] = withText(p.unit.files[i], text)
+                                    p.dirty = true
+                                }
+                            }
+                            i += 1
+                        }
+                    }
+                }
+            }
+            for key in reload {
+                reloadProject(key)
+            }
+            // Open documents the projects now hold are no longer loose.
+            var held: List<String> = []
+            for k in loose.keys {
+                if holder(k) >= 0 {
+                    held.add(k)
+                }
+            }
+            for k in held {
+                loose.remove(k)
+            }
+        }
+    }
+
+    // The project holding the file `key`, or -1.
+    internal fun holder(key: String): Int {
+        var i = 0
+        while i < projects.count {
+            if projects[i].paths.contains(key) {
+                return i
+            }
+            i += 1
+        }
+        return -1
+    }
+
+    internal fun request(method: String, params: JsonValue): Reply {
+        if method == "initialize" {
+            initialized = true
+            watch = asBool(jpath(params, ["capabilities", "workspace", "didChangeWatchedFiles", "dynamicRegistration"])) ?? false
+            var offered = false
+            for e in asList(jpath(params, ["capabilities", "general", "positionEncodings"])) {
+                if asStr(e) == "utf-8" {
+                    offered = true
+                }
+            }
+            utf8 = offered
+            let caps = jobj([
+                ("positionEncoding", jstr(if utf8 then "utf-8" else "utf-16")),
+                ("textDocumentSync", jobj([("openClose", jbool(true)), ("change", jint(2)), ("save", jobj([("includeText", jbool(false))]))])),
+                ("hoverProvider", jbool(true)),
+                ("definitionProvider", jbool(true)),
+                ("typeDefinitionProvider", jbool(true)),
+                ("implementationProvider", jbool(true)),
+                ("inlayHintProvider", jbool(true)),
+                ("callHierarchyProvider", jbool(true)),
+                ("typeHierarchyProvider", jbool(true)),
+                ("codeActionProvider", jobj([("codeActionKinds", jstrs(["quickfix", "refactor.extract", "refactor.inline", "refactor.rewrite"]))])),
+                ("referencesProvider", jbool(true)),
+                ("documentHighlightProvider", jbool(true)),
+                ("documentSymbolProvider", jbool(true)),
+                ("workspaceSymbolProvider", jbool(true)),
+                ("renameProvider", jobj([("prepareProvider", jbool(true))])),
+                ("documentFormattingProvider", jbool(true)),
+                ("completionProvider", jobj([("triggerCharacters", jstrs(["."]))])),
+                ("signatureHelpProvider", jobj([("triggerCharacters", jstrs(["(", ","])), ("retriggerCharacters", jstrs([","]))])),
+                ("semanticTokensProvider", jobj([("legend", jobj([("tokenTypes", jstrs(SEM_TYPES)), ("tokenModifiers", jstrs(["declaration"]))])), ("full", jbool(true))]))
+            ])
+            return replied(jobj([("capabilities", caps), ("serverInfo", jobj([("name", jstr("dovy")), ("version", jstr(VERSION))]))]))
+        }
+        if method == "shutdown" {
+            shutDown = true
+            return replied(JsonValue.Null)
+        }
+        return match method {
+            "textDocument/hover" -> originalHover(params) ?? hover(params)
+            "dovy/generatedCode" -> generatedCode(params)
+            "dovy/originalSource" -> replied(originalSource(params))
+            "textDocument/definition" -> originalLocation(params) ?? definition(params, false)
+            "textDocument/typeDefinition" -> definition(params, true)
+            "textDocument/references" -> referencesOf(params)
+            "textDocument/implementation" -> implementation(params)
+            "textDocument/inlayHint" -> inlayHints(params)
+            "textDocument/codeAction" -> codeActions(params)
+            "textDocument/prepareCallHierarchy" -> prepareHierarchy(params, false)
+            "textDocument/prepareTypeHierarchy" -> prepareHierarchy(params, true)
+            "callHierarchy/incomingCalls" -> calls(params, true)
+            "callHierarchy/outgoingCalls" -> calls(params, false)
+            "typeHierarchy/supertypes" -> typesOf(params, true)
+            "typeHierarchy/subtypes" -> typesOf(params, false)
+            "textDocument/documentHighlight" -> highlights(params)
+            "textDocument/documentSymbol" -> documentSymbols(params)
+            "workspace/symbol" -> workspaceSymbols(params)
+            "textDocument/prepareRename" -> prepareRename(params)
+            "textDocument/rename" -> rename(params)
+            "textDocument/formatting" -> formatting(params)
+            "textDocument/completion" -> completion(params)
+            "textDocument/signatureHelp" -> signatureHelp(params)
+            "textDocument/semanticTokens/full" -> semanticTokens(params)
+            else -> failed(METHOD_NOT_FOUND, "`$method` is not supported")
+        }
+    }
+
+    // ------------------------------------------------------- projects
+
+    // Find or load the project of an opened document.
+    internal fun attach(key: String) {
+        let h = holder(key)
+        if h >= 0 {
+            projects[h].dirty = true
+            return
+        }
+        let root = findRoot(dirOf(key)).ok()
+        let projectKey = root ?? key
+        var known = -1
+        var i = 0
+        while i < projects.count {
+            if projects[i].key == projectKey {
+                known = i
+            }
+            i += 1
+        }
+        if known >= 0 {
+            // A file new to a loaded project: load the project again.
+            reloadProject(projectKey)
+        } else {
+            match load(projectKey, root == null) {
+                Ok(p) -> projects.add(p)
+                Err(e) -> {
+                    loose[key] = e
+                    looseDirty[key] = true
+                    return
+                }
+            }
+        }
+        if holder(key) < 0 {
+            loose[key] = ""
+            looseDirty[key] = true
+        }
+    }
+
+    // Load a project, or a single file.
+    internal fun load(key: String, single: Bool): Result<Project, String> {
+        // With the test files and the dev-dependencies, as `dovy test`
+        // loads it.
+        let unit = loadUnit(key, std, not single)?
+        let p = Project(key, single, unit)
+        p.paths = pathsOf(unit)
+        var texts: List<String> = []
+        for f in unit.files {
+            texts.add(f.text)
+        }
+        p.imports = importedBy(unit, texts)
+        return Ok(p)
+    }
+
+    internal fun reloadProject(key: String) {
+        var i = 0
+        while i < projects.count {
+            if projects[i].key == key {
+                match load(key, projects[i].single) {
+                    Ok(fresh) -> {
+                        fresh.published = projects[i].published
+                        projects[i] = fresh
+                    }
+                    Err(e) -> log("dovy: cannot load $key: $e")
+                }
+                return
+            }
+            i += 1
+        }
+    }
+
+    // A document changed.
+    internal fun touch(key: String) {
+        for p in projects {
+            if p.paths.contains(key) {
+                p.dirty = true
+            }
+        }
+        if loose.containsKey(key) {
+            looseDirty[key] = true
+        }
+    }
+
+    // Check the projects whose files changed, and publish what changed in
+    // the diagnostics.
+    internal fun refresh() {
+        var i = 0
+        while i < projects.count {
+            if projects[i].dirty or projects[i].analysis == null {
+                check(i)
+            }
+            i += 1
+        }
+        var keys: List<String> = []
+        for k in looseDirty.keys {
+            keys.add(k)
+        }
+        looseDirty = [:]
+        for key in keys {
+            let error = loose[key] ?? continue
+            let doc = docs[key] ?? continue
+            let uri = uris[key] ?? continue
+            let ix = lineIndex(doc.text)
+            var diags: List<JsonValue> = []
+            if error != "" {
+                diags.add(diagnostic(ix, 0, 0, error, null, 2))
+            }
+            for e in parse(doc.text).errors {
+                diags.add(diagnostic(ix, e.start, e.end, e.message, null, 1))
+            }
+            notify("textDocument/publishDiagnostics", jobj([("uri", jstr(uri)), ("diagnostics", jarr(diags))]))
+        }
+    }
+
+    // The texts of project `i`'s files, with the editor's in place of the
+    // saved ones.
+    internal fun texts(i: Int): List<String> {
+        let p = projects[i]
+        var out: List<String> = []
+        var k = 0
+        while k < p.unit.files.count {
+            let path = if k < p.paths.count then p.paths[k] else null
+            var text = p.unit.files[k].text
+            if path != null {
+                let d = docs[path]
+                if d != null {
+                    text = (d).text
+                }
+            }
+            out.add(text)
+            k += 1
+        }
+        return out
+    }
+
+    internal fun check(i: Int) {
+        var texts = texts(i)
+        let p = projects[i]
+        // A new import may bring standard-library packages in.
+        let imports = importedBy(p.unit, texts)
+        if imports != p.imports {
+            let saved = p.unit.files
+            var k = 0
+            while k < p.unit.files.count and k < texts.count {
+                p.unit.files[k] = withText(p.unit.files[k], texts[k])
+                k += 1
+            }
+            match restd(p.unit, std) {
+                Err(e) -> log("dovy: $e")
+                else -> {}
+            }
+            k = 0
+            while k < saved.count and k < p.unit.files.count {
+                p.unit.files[k] = withText(p.unit.files[k], saved[k].text)
+                k += 1
+            }
+            p.paths = pathsOf(p.unit)
+            p.imports = imports
+            texts = self.texts(i)
+        }
+        let unit = p.unit
+        let saved = savedUnit(prelude, unitLayout(unit), texts)
+        // A project is checked as `dovy test` sees it: test blocks and the
+        // files under `tests/` are checked too.
+        if not p.single and unit.root != "" {
+            saved.layout.tests = true
+        }
+        let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name, false)
+        var files: List<LspFile> = []
+        var k = 0
+        while k < unit.files.count {
+            let f = unit.files[k]
+            let tree = if k < saved.files.count then saved.files[k] else parse(texts[k])
+            files.add(LspFile(p.paths[k], shownOf(f), texts[k], tree, not f.generated))
+            k += 1
+        }
+        let preludeTree = saved.files[saved.files.count - 1]
+        files.add(LspFile(null, "<prelude>", preludeTree.text, preludeTree, false))
+        let ck = checked.checker ?? fail("the unit was not checked")
+        let a = Analysis(files, ck, saved.layout.packages).build()
+        p.dirty = false
+
+        // Diagnostics, by document: every file of the program, open or not.
+        let problems = problemsOf(a, checked)
+        var byFile: List<List<JsonValue>> = []
+        for f in a.files {
+            byFile.add([])
+        }
+        for pr in problems {
+            if a.files[pr.file].path != null {
+                byFile[pr.file].add(problemJson(a.files[pr.file], pr))
+            }
+        }
+        var now: Map<String, Bool> = [:]
+        var messages: List<JsonValue> = []
+        k = 0
+        while k < a.files.count {
+            let path = a.files[k].path
+            if path == null {
+                k += 1
+                continue
+            }
+            let at = path
+            let uri = uris[at] ?? pathToUri(at)
+            let diags = byFile[k]
+            // Open documents hear after every check, the others when what
+            // they had changes.
+            if diags.count == 0 and not p.published.containsKey(uri) and not docs.containsKey(at) {
+                k += 1
+                continue
+            }
+            if diags.count > 0 {
+                now[uri] = true
+            }
+            let d = docs[at]
+            let version = if d != null then jint((d).version) else JsonValue.Null
+            messages.add(jobj([("uri", jstr(uri)), ("version", version), ("diagnostics", jarr(diags))]))
+            k += 1
+        }
+        p.published = now
+        p.analysis = a
+        p.problems = problems
+        for m in messages {
+            notify("textDocument/publishDiagnostics", m)
+        }
+    }
+
+    // ------------------------------------------------------- requests
+
+    // The project, file and byte offset a request's position names.
+    internal fun locate(params: JsonValue): Result<(Int, Int, Int), Reply> {
+        let key = docKey(params) ?? return Err(failed(INVALID_PARAMS, "no document"))
+        refresh()
+        var pi = 0
+        while pi < projects.count {
+            var fi = 0
+            while fi < projects[pi].paths.count {
+                if projects[pi].paths[fi] == key {
+                    let a = projects[pi].analysis ?? return Err(failed(REQUEST_FAILED, "not checked"))
+                    let f = a.files[fi]
+                    let pos = params.get("position")
+                    let offset = if isNullish(pos) then 0 else offsetOf(f.lines, pos)
+                    return Ok((pi, fi, offset))
+                }
+                fi += 1
+            }
+            pi += 1
+        }
+        return Err(failed(REQUEST_FAILED, "this document is not part of a project that loads"))
+    }
+
+    internal fun analysisOf(pi: Int): Analysis = projects[pi].analysis ?? fail("not checked")
+
+    internal fun rangeJson(a: Analysis, file: Int, s: Int, e: Int): JsonValue {
+        let f = a.files[file]
+        let st = f.lines.position(s, utf8)
+        let en = f.lines.position(e, utf8)
+        return jobj([("start", jobj([("line", jint(st.0)), ("character", jint(st.1))])), ("end", jobj([("line", jint(en.0)), ("character", jint(en.1))]))])
+    }
+
+    internal fun location(a: Analysis, file: Int, s: Int, e: Int): JsonValue? {
+        let uri = fileUri(a, file) ?? return null
+        return jobj([("uri", jstr(uri)), ("range", rangeJson(a, file, s, e))])
+    }
+
+    // The URI of a file of the analysis. The standard library and the
+    // prelude are written out once, read-only, so the editor can show them.
+    internal fun fileUri(a: Analysis, file: Int): String? {
+        let f = a.files[file]
+        let path = f.path
+        if path != null {
+            let at = path
+            return uris[at] ?? pathToUri(at)
+        }
+        let dir = "${tempDirectory()}/dovy-lsp-sources/$VERSION"
+        let rel = if f.display.startsWith("<std>/") then "std/${f.display.drop(6)}" else "prelude.dovy"
+        let out = "$dir/$rel"
+        if (fs.readText(out).ok() ?? "\u{0}") != f.text {
+            fs.createDir(dirOf(out), true).ok() ?? return null
+            fs.writeText(out, f.text).ok() ?? return null
+        }
+        return pathToUri(out)
+    }
+
+    internal fun hover(params: JsonValue): Reply {
+        let at = match locate(params) {
+            Ok(x) -> x
+            Err(r) -> return r
+        }
+        let a = analysisOf(at.0)
+        let fi = at.1
+        let offset = at.2
+        // On an annotation of a type: what the compiler wrote for it.
+        let g = a.generatedAt(fi, offset)
+        if g != null {
+            let found = g
+            if found.1 >= 0 and found.2.count > 0 {
+                var parts: List<String> = []
+                for c in found.2 {
+                    parts.add(c.trimEnd())
+                }
+                let value = "Generated for `${short(a.program.adts[found.0].name)}`:\n\n```dovy\n${parts.join("\n\n")}\n```"
+                let tree = a.files[fi].tree
+                return replied(jobj([("contents", jobj([("kind", jstr("markdown")), ("value", jstr(value))])), ("range", rangeJson(a, fi, tree.starts[found.1], tree.ends[found.1]))]))
+            }
+        }
+        var code = ""
+        var s = 0
+        var e = 0
+        var docText: String? = null
+        let o = a.occAt(fi, offset)
+        if o != null {
+            let occ = o
+            let d = a.defOf(occ.target)
+            if d != null {
+                let place = d
+                docText = a.docs(place.file, place.start, place.end)
+            }
+            code = a.describe(occ.target)
+            s = occ.start
+            e = occ.end
+        } else {
+            let x = a.exprAt(fi, offset) ?? return replied(JsonValue.Null)
+            code = a.show(x.2)
+            s = x.0
+            e = x.1
+        }
+        var value = "```dovy\n$code\n```"
+        if docText != null {
+            value = "$value\n\n${docText ?? ""}"
+        }
+        return replied(jobj([("contents", jobj([("kind", jstr("markdown")), ("value", jstr(value))])), ("range", rangeJson(a, fi, s, e))]))
+    }
+
+    // The original of the migrated part around the request's position
+    // (16.8), from the editor's text of the document or the file's.
+    internal fun originalOf(params: JsonValue): Original? {
+        let key = docKey(params) ?? return null
+        let line = asInt(jpath(params, ["position", "line"])) ?? return null
+        if line < 0 {
+            return null
+        }
+        let d = docs[key]
+        let text = if d != null then d.text else (fs.readText(key).ok() ?? return null)
+        return originalAt(key, text, line)
+    }
+
+    internal fun originalRange(o: Original): JsonValue =
+        jobj([("start", jobj([("line", jint(o.first - 1)), ("character", jint(0))])), ("end", jobj([("line", jint(o.last)), ("character", jint(0))]))])
+
+    // `dovy/originalSource`: the original file and lines of the migrated
+    // part around a position, with their text, or null outside one.
+    internal fun originalSource(params: JsonValue): JsonValue {
+        let o = originalOf(params) ?? return JsonValue.Null
+        let code = codeOf(o)
+        return jobj([("uri", jstr(pathToUri(o.path))), ("range", originalRange(o)), ("language", jstr(languageOf(o.path))), ("found", jbool(o.found)), ("code", if code != null then jstr(code) else JsonValue.Null), ("marker", jint(o.marker))])
+    }
+
+    // Hover on a source-map comment: the original's lines.
+    internal fun originalHover(params: JsonValue): Reply? {
+        let o = originalOf(params) ?? return null
+        let line = asInt(jpath(params, ["position", "line"])) ?? return null
+        if line != o.marker {
+            return null
+        }
+        let name = fileNameOf(o.path)
+        let code = codeOf(o)
+        let value = if code != null then "Migrated from `$name`, lines ${o.first}-${o.last}:\n\n```${languageOf(o.path)}\n$code\n```" else "Migrated from `$name`, lines ${o.first}-${o.last}; the original is not at `${o.path}`"
+        return replied(jobj([("contents", jobj([("kind", jstr("markdown")), ("value", jstr(value))]))]))
+    }
+
+    // Go to definition on a source-map comment: the original's lines.
+    internal fun originalLocation(params: JsonValue): Reply? {
+        let o = originalOf(params) ?? return null
+        let line = asInt(jpath(params, ["position", "line"])) ?? return null
+        if line != o.marker or not o.found {
+            return null
+        }
+        return replied(jobj([("uri", jstr(pathToUri(o.path))), ("range", originalRange(o))]))
+    }
+
+    // `dovy/generatedCode`: the members and types the compiler wrote for the
+    // type declared around a position, as one Dovy text, or null.
+    internal fun generatedCode(params: JsonValue): Reply {
+        let at = match locate(params) {
+            Ok(x) -> x
+            Err(r) -> return r
+        }
+        let a = analysisOf(at.0)
+        let g = a.generatedAt(at.1, at.2) ?? return replied(JsonValue.Null)
+        var parts: List<String> = []
+        for c in g.2 {
+            parts.add(c.trimEnd())
+        }
+        return replied(jobj([("type", jstr(a.program.adts[g.0].name)), ("code", jstr(parts.join("\n\n")))]))
+    }
+
+    internal fun definition(params: JsonValue, typeDef: Bool): Reply {
+        let at = match locate(params) {
+            Ok(x) -> x
+            Err(r) -> return r
+        }
+        let a = analysisOf(at.0)
+        let o = a.occAt(at.1, at.2)
+        var target: Sym? = null
+        if o != null and not typeDef {
+            target = (o).target
+        } else {
+            var ty: Type? = null
+            if o != null {
+                let t = (o).target
+                if t.kind == T_LOCAL {
+                    let b = a.body(t.a)
+                    if b != null {
+                        ty = (b).locals[t.b].ty
+                    }
+                } else if t.kind == T_FIELD {
+                    ty = a.program.adts[t.a].fields[t.b].ty
+                } else if t.kind == T_FUNC {
+                    ty = a.program.funcs[t.a].ret
+                } else if t.kind == T_ADT or t.kind == T_TRAIT {
+                    return targetLocation(a, t)
+                } else {
+                    let x = a.exprAt(at.1, at.2)
+                    if x != null {
+                        ty = (x).2
+                    }
+                }
+            } else {
+                let x = a.exprAt(at.1, at.2)
+                if x != null {
+                    ty = (x).2
+                }
+            }
+            if ty != null {
+                let t = a.innerOf(ty ?? fail(""))
+                let adt = a.types.adtOf(t)
+                if adt >= 0 {
+                    target = Sym(T_ADT, adt, 0)
+                } else {
+                    let d = a.types.dynOf(t)
+                    if d != null {
+                        target = Sym(T_TRAIT, (d).id, 0)
+                    }
+                }
+            }
+        }
+        let t = target ?? return replied(JsonValue.Null)
+        return targetLocation(a, t)
+    }
+
+    internal fun targetLocation(a: Analysis, t: Sym): Reply {
+        let d = a.defOf(t) ?? return replied(JsonValue.Null)
+        return replied(location(a, d.file, d.start, d.end) ?? JsonValue.Null)
+    }
+
+    // The target at a request's position.
+    internal fun targetAt(params: JsonValue): Result<(Int, Int, Sym)?, Reply> {
+        let at = match locate(params) {
+            Ok(x) -> x
+            Err(r) -> return Err(r)
+        }
+        let o = analysisOf(at.0).occAt(at.1, at.2) ?? return Ok(null)
+        return Ok((at.0, at.1, o.target))
+    }
+
+    // A call or type hierarchy item for `target`.
+    internal fun hierarchyItem(a: Analysis, target: Sym): JsonValue? {
+        let d = a.defOf(target) ?? return null
+        let decl = a.declNode(d.file, d.start, d.end)
+        let tree = a.files[d.file].tree
+        let ds = if decl >= 0 then tree.starts[decl] else d.start
+        let de = if decl >= 0 then tree.ends[decl] else d.end
+        var label = ""
+        var kind = 0
+        if target.kind == T_FUNC {
+            let def = a.program.funcs[target.a]
+            label = def.name
+            kind = if def.kind == FuncKind.Free then 12 else 6
+        } else if target.kind == T_ADT {
+            let def = a.program.adts[target.a]
+            kind = match def.kind {
+                AdtKind.Class -> 5
+                AdtKind.Value -> 23
+                AdtKind.Enum -> 10
+            }
+            label = short(def.name)
+        } else if target.kind == T_TRAIT {
+            label = short(a.program.traits[target.a].name)
+            kind = 11
+        } else {
+            return null
+        }
+        let uri = fileUri(a, d.file) ?? return null
+        return jobj([("name", jstr(label)), ("kind", jint(kind)), ("detail", jstr(a.describe(target))), ("uri", jstr(uri)), ("range", rangeJson(a, d.file, ds, de)), ("selectionRange", rangeJson(a, d.file, d.start, d.end))])
+    }
+
+    internal fun prepareHierarchy(params: JsonValue, forTypes: Bool): Reply {
+        let found = match targetAt(params) {
+            Ok(x) -> x ?? return replied(JsonValue.Null)
+            Err(r) -> return r
+        }
+        let a = analysisOf(found.0)
+        var target = found.2
+        if target.kind == T_FUNC and not forTypes {
+            let def = a.program.funcs[target.a]
+            if def.kind == FuncKind.Ctor {
+                target = Sym(T_ADT, def.owner, 0)
+            }
+        } else if (target.kind == T_ADT or target.kind == T_TRAIT) and forTypes {
+        } else if target.kind == T_ADT and not forTypes {
+            let ctor = a.program.adts[target.a].ctor
+            if a.isCtorOf(ctor, target.a) {
+                target = Sym(T_FUNC, ctor, 0)
+            } else {
+                return replied(JsonValue.Null)
+            }
+        } else {
+            return replied(JsonValue.Null)
+        }
+        let item = hierarchyItem(a, target) ?? return replied(JsonValue.Null)
+        return replied(jarr([item]))
+    }
+
+    // The target an item from `prepareHierarchy` names, found again in the
+    // latest check.
+    internal fun itemTarget(params: JsonValue): (Int, Sym)? {
+        let item = params.get("item")
+        let at = jobj([("textDocument", jobj([("uri", jget(item, "uri") ?? JsonValue.Null)])), ("position", jpath(item, ["selectionRange", "start"]) ?? JsonValue.Null)])
+        let found = match targetAt(at) {
+            Ok(x) -> x ?? return null
+            Err(_) -> return null
+        }
+        return (found.0, found.2)
+    }
+
+    internal fun calls(params: JsonValue, incoming: Bool): Reply {
+        let found = itemTarget(params) ?? return replied(jarr([]))
+        let a = analysisOf(found.0)
+        let target = found.1
+        var f = -1
+        if target.kind == T_FUNC {
+            f = target.a
+        } else if target.kind == T_ADT {
+            f = a.program.adts[target.a].ctor
+        } else {
+            return replied(jarr([]))
+        }
+        let list = if incoming then a.callsTo(f) else a.callsFrom(f)
+        // Grouped by the other function, in order of first appearance.
+        var order: List<Int> = []
+        var groups: Map<Int, List<Place>> = [:]
+        for x in list {
+            if not groups.containsKey(x.0) {
+                order.add(x.0)
+                groups[x.0] = []
+            }
+            var g = groups[x.0] ?? []
+            g.add(x.1)
+            groups[x.0] = g
+        }
+        var out: List<JsonValue> = []
+        for g in order {
+            let item = hierarchyItem(a, Sym(T_FUNC, g, 0)) ?? continue
+            var ranges: List<JsonValue> = []
+            for p in groups[g] ?? [] {
+                ranges.add(rangeJson(a, p.file, p.start, p.end))
+            }
+            out.add(jobj([(if incoming then "from" else "to", item), ("fromRanges", jarr(ranges))]))
+        }
+        return replied(jarr(out))
+    }
+
+    internal fun typesOf(params: JsonValue, up: Bool): Reply {
+        let found = itemTarget(params) ?? return replied(jarr([]))
+        let a = analysisOf(found.0)
+        let list = if up then a.supertypes(found.1) else a.subtypes(found.1)
+        var out: List<JsonValue> = []
+        for t in list {
+            let item = hierarchyItem(a, t) ?? continue
+            out.add(item)
+        }
+        return replied(jarr(out))
+    }
+
+    internal fun implementation(params: JsonValue): Reply {
+        let found = match targetAt(params) {
+            Ok(x) -> x ?? return replied(jarr([]))
+            Err(r) -> return r
+        }
+        let a = analysisOf(found.0)
+        var out: List<JsonValue> = []
+        for t in a.implementations(found.2) {
+            let d = a.defOf(t) ?? continue
+            let l = location(a, d.file, d.start, d.end) ?? continue
+            out.add(l)
+        }
+        return replied(jarr(out))
+    }
+
+    internal fun inlayHints(params: JsonValue): Reply {
+        let at = match locate(params) {
+            Ok(x) -> x
+            Err(r) -> return r
+        }
+        let a = analysisOf(at.0)
+        let f = a.files[at.1]
+        let r = params.get("range")
+        var s = 0
+        var e = f.text.byteCount
+        if not isNullish(r) {
+            s = offsetOf(f.lines, jget(r, "start"))
+            e = offsetOf(f.lines, jget(r, "end"))
+            if e < s {
+                e = s
+            }
+        }
+        var out: List<JsonValue> = []
+        for h in a.inlayHints(at.1, s, e) {
+            let pos = f.lines.position(h.0, utf8)
+            out.add(jobj([("position", jobj([("line", jint(pos.0)), ("character", jint(pos.1))])), ("label", jstr(h.1)), ("kind", jint(if h.2 then 1 else 2)), ("paddingRight", jbool(not h.2))]))
+        }
+        return replied(jarr(out))
+    }
+
+    internal fun referencesOf(params: JsonValue): Reply {
+        let found = match targetAt(params) {
+            Ok(x) -> x ?? return replied(jarr([]))
+            Err(r) -> return r
+        }
+        let declaration = asBool(jpath(params, ["context", "includeDeclaration"])) ?? true
+        let a = analysisOf(found.0)
+        var out: List<JsonValue> = []
+        for o in a.references(found.2) {
+            if declaration or not o.def {
+                let l = location(a, o.file, o.start, o.end) ?? continue
+                out.add(l)
+            }
+        }
+        return replied(jarr(out))
+    }
+
+    internal fun highlights(params: JsonValue): Reply {
+        let found = match targetAt(params) {
+            Ok(x) -> x ?? return replied(jarr([]))
+            Err(r) -> return r
+        }
+        let a = analysisOf(found.0)
+        var out: List<JsonValue> = []
+        for o in a.references(found.2) {
+            if o.file == found.1 {
+                out.add(jobj([("range", rangeJson(a, o.file, o.start, o.end)), ("kind", jint(if o.def then 3 else 2))]))
+            }
+        }
+        return replied(jarr(out))
+    }
+
+    // Whether `target` is declared in the program, not in the library.
+    internal fun renamable(a: Analysis, target: Sym): Bool {
+        let d = a.defOf(target) ?? return false
+        return a.files[d.file].user and a.files[d.file].path != null
+    }
+
+    internal fun prepareRename(params: JsonValue): Reply {
+        let at = match locate(params) {
+            Ok(x) -> x
+            Err(r) -> return r
+        }
+        let a = analysisOf(at.0)
+        let o = a.occAt(at.1, at.2) ?? return replied(JsonValue.Null)
+        if not renamable(a, o.target) {
+            return replied(JsonValue.Null)
+        }
+        return replied(jobj([("range", rangeJson(a, at.1, o.start, o.end)), ("placeholder", jstr(a.text(at.1, o.start, o.end)))]))
+    }
+
+    internal fun rename(params: JsonValue): Reply {
+        let new = asStr(params.get("newName")) ?? ""
+        if not validName(new) {
+            return failed(REQUEST_FAILED, "`$new` is not a name")
+        }
+        let found = match targetAt(params) {
+            Ok(x) -> x ?? return failed(REQUEST_FAILED, "there is no name here to rename")
+            Err(r) -> return r
+        }
+        let a = analysisOf(found.0)
+        if not renamable(a, found.2) {
+            return failed(REQUEST_FAILED, "this is declared by the standard library, which cannot be renamed")
+        }
+        var order: List<String> = []
+        var changes: Map<String, List<JsonValue>> = [:]
+        for o in a.references(found.2) {
+            let uri = fileUri(a, o.file) ?? continue
+            if not changes.containsKey(uri) {
+                order.add(uri)
+            }
+            var list = changes[uri] ?? []
+            list.add(jobj([("range", rangeJson(a, o.file, o.start, o.end)), ("newText", jstr(new))]))
+            changes[uri] = list
+        }
+        var members: List<(String, JsonValue)> = []
+        for u in order {
+            members.add((u, jarr(changes[u] ?? [])))
+        }
+        return replied(jobj([("changes", jobj(members))]))
+    }
+
+    internal fun formatting(params: JsonValue): Reply {
+        let key = docKey(params) ?? return failed(INVALID_PARAMS, "no document")
+        let doc = docs[key] ?? return replied(JsonValue.Null)
+        var script = false
+        for p in projects {
+            var i = 0
+            while i < p.paths.count {
+                if p.paths[i] == key and p.unit.files[i].script {
+                    script = true
+                }
+                i += 1
+            }
+        }
+        let formatted = if script then formatSnippet(doc.text) else format(doc.text)
+        let out = formatted.ok() ?? return replied(JsonValue.Null)
+        if out == doc.text {
+            return replied(jarr([]))
+        }
+        let ix = lineIndex(doc.text)
+        let end = ix.position(doc.text.byteCount, utf8)
+        let range = jobj([("start", jobj([("line", jint(0)), ("character", jint(0))])), ("end", jobj([("line", jint(end.0)), ("character", jint(end.1))]))])
+        return replied(jarr([jobj([("range", range), ("newText", jstr(out))])]))
+    }
+
+    internal fun documentSymbols(params: JsonValue): Reply {
+        let key = docKey(params) ?? return failed(INVALID_PARAMS, "no document")
+        let doc = docs[key] ?? return replied(jarr([]))
+        let tree = parse(doc.text)
+        let decls = collectDecls(tree)
+        let ix = lineIndex(doc.text)
+        // Members go under their declaration, built from the last up.
+        var children: List<List<JsonValue>> = []
+        for d in decls {
+            children.add([])
+        }
+        var nodes: List<JsonValue> = []
+        for d in decls {
+            nodes.add(JsonValue.Null)
+        }
+        var i = decls.count - 1
+        while i >= 0 {
+            let d = decls[i]
+            let parentKind: Kind? = if d.parent >= 0 then decls[d.parent].kind else null
+            let node = jobj([("name", jstr(d.name)), ("kind", jint(symbolKind(d.kind, parentKind))), ("range", plainRange(ix, d.start, d.end)), ("selectionRange", plainRange(ix, d.nameStart, d.nameEnd)), ("children", jarr(children[i]))])
+            nodes[i] = node
+            if d.parent >= 0 {
+                children[d.parent].insert(0, node)
+            }
+            i -= 1
+        }
+        var top: List<JsonValue> = []
+        i = 0
+        while i < decls.count {
+            if decls[i].parent < 0 {
+                top.add(nodes[i])
+            }
+            i += 1
+        }
+        return replied(jarr(top))
+    }
+
+    internal fun plainRange(ix: LineIndex, s: Int, e: Int): JsonValue {
+        let st = ix.position(s, utf8)
+        let en = ix.position(e, utf8)
+        return jobj([("start", jobj([("line", jint(st.0)), ("character", jint(st.1))])), ("end", jobj([("line", jint(en.0)), ("character", jint(en.1))]))])
+    }
+
+    internal fun workspaceSymbols(params: JsonValue): Reply {
+        refresh()
+        let query = (asStr(params.get("query")) ?? "").lower()
+        var out: List<JsonValue> = []
+        for p in projects {
+            let a = p.analysis ?? continue
+            var fi = 0
+            while fi < a.decls.count {
+                if not a.files[fi].user {
+                    fi += 1
+                    continue
+                }
+                let decls = a.decls[fi]
+                for d in decls {
+                    if d.name.lower().contains(query) {
+                        let l = location(a, fi, d.nameStart, d.nameEnd) ?? continue
+                        let parentKind: Kind? = if d.parent >= 0 then decls[d.parent].kind else null
+                        let container = if d.parent >= 0 then jstr(decls[d.parent].name) else JsonValue.Null
+                        out.add(jobj([("name", jstr(d.name)), ("kind", jint(symbolKind(d.kind, parentKind))), ("location", l), ("containerName", container)]))
+                    }
+                }
+                fi += 1
+            }
+        }
+        return replied(jarr(out))
+    }
+
+    internal fun completion(params: JsonValue): Reply {
+        let at = match locate(params) {
+            Ok(x) -> x
+            Err(r) -> return r
+        }
+        let a = analysisOf(at.0)
+        var seen: Map<String, Bool> = [:]
+        var items: List<JsonValue> = []
+        for i in complete(a, at.1, at.2) {
+            if seen.containsKey(i.label) {
+                continue
+            }
+            seen[i.label] = true
+            let kind = match i.kind {
+                0 -> 5
+                1 -> 2
+                2 -> 6
+                3 -> 3
+                4 -> 7
+                5 -> 8
+                6 -> 14
+                7 -> 9
+                else -> 20
+            }
+            var v = jobj([("label", jstr(i.label)), ("kind", jint(kind)), ("detail", jstr(i.detail))])
+            let ins = i.insert
+            if ins != null {
+                v = jset(v, "insertText", jstr(ins))
+            }
+            items.add(v)
+        }
+        return replied(jobj([("isIncomplete", jbool(false)), ("items", jarr(items))]))
+    }
+
+    internal fun signatureHelp(params: JsonValue): Reply {
+        let at = match locate(params) {
+            Ok(x) -> x
+            Err(r) -> return r
+        }
+        let a = analysisOf(at.0)
+        let call = callAt(a, at.1, at.2) ?? return replied(JsonValue.Null)
+        let tree = a.files[at.1].tree
+        var active = 0
+        for c in childrenOf(tree, call.1) {
+            if tree.isToken(c) and tree.kinds[c] == Kind.COMMA and tree.ends[c] <= at.2 {
+                active += 1
+            }
+        }
+        var parameters: List<JsonValue> = []
+        for l in a.paramLabels(call.2) {
+            parameters.add(jobj([("label", jstr(l))]))
+        }
+        var sig = jobj([("label", jstr(a.signature(call.2))), ("parameters", jarr(parameters)), ("activeParameter", jint(active))])
+        let d = a.defOf(Sym(T_FUNC, call.2, 0))
+        if d != null {
+            let place = d
+            let text = a.docs(place.file, place.start, place.end)
+            if text != null {
+                sig = jset(sig, "documentation", jobj([("kind", jstr("markdown")), ("value", jstr(text))]))
+            }
+        }
+        return replied(jobj([("signatures", jarr([sig])), ("activeSignature", jint(0)), ("activeParameter", jint(active))]))
+    }
+
+    internal fun semanticTokens(params: JsonValue): Reply {
+        let at = match locate(params) {
+            Ok(x) -> x
+            Err(r) -> return r
+        }
+        let a = analysisOf(at.0)
+        let fi = at.1
+        let f = a.files[fi]
+        var named: Map<String, (Int, Int)> = [:]
+        for o in a.occs {
+            if o.file == fi {
+                named["${o.start}:${o.end}"] = (a.tokenKind(o.target), if o.def then 1 else 0)
+            }
+        }
+        let tree = f.tree
+        var data: List<JsonValue> = []
+        var lastLine = 0
+        var lastCol = 0
+        var i = 0
+        while i < tree.count {
+            if not tree.isToken(i) {
+                i += 1
+                continue
+            }
+            let kind = tree.kinds[i]
+            let s = tree.starts[i]
+            let e = tree.ends[i]
+            var ty = -1
+            var modifiers = 0
+            let o = named["$s:$e"]
+            let pk = if tree.parents[i] >= 0 then tree.kinds[tree.parents[i]] else Kind.ERROR
+            if o != null {
+                ty = (o).0
+                modifiers = (o).1
+            } else if isReserved(kind) or (isContextual(kind) and pk != Kind.NAME_REF and pk != Kind.NAME) {
+                ty = SEM_KEYWORD
+            } else if kind == Kind.COMMENT or kind == Kind.DOC_COMMENT {
+                ty = SEM_COMMENT
+            } else if kind == Kind.STR_OPEN or kind == Kind.STR_TEXT or kind == Kind.STR_CLOSE or kind == Kind.RAW_STRING or kind == Kind.CHAR {
+                ty = SEM_STRING
+            } else if kind == Kind.INT_NUMBER or kind == Kind.FLOAT_NUMBER or kind == Kind.DURATION {
+                ty = SEM_NUMBER
+            }
+            if ty < 0 {
+                i += 1
+                continue
+            }
+            // A token over several lines is sent line by line.
+            var start = s
+            while start < e {
+                var lineEnd = start
+                while lineEnd < e and f.text.__byte(lineEnd) != 10 {
+                    lineEnd += 1
+                }
+                if lineEnd > start {
+                    let pos = f.lines.position(start, utf8)
+                    let len = widthOf(f.text, start, lineEnd, utf8)
+                    let deltaCol = if pos.0 == lastLine then pos.1 - lastCol else pos.1
+                    data.add(jint(pos.0 - lastLine))
+                    data.add(jint(deltaCol))
+                    data.add(jint(len))
+                    data.add(jint(ty))
+                    data.add(jint(modifiers))
+                    lastLine = pos.0
+                    lastCol = pos.1
+                }
+                start = lineEnd + 1
+            }
+            i += 1
+        }
+        return replied(jobj([("data", jarr(data))]))
+    }
+
+    internal fun codeActions(params: JsonValue): Reply {
+        let at = match locate(params) {
+            Ok(x) -> x
+            Err(r) -> return r
+        }
+        let pi = at.0
+        let fi = at.1
+        let a = analysisOf(pi)
+        let f = a.files[fi]
+        let r = params.get("range")
+        let start = offsetOf(f.lines, jget(r, "start"))
+        var end = offsetOf(f.lines, jget(r, "end"))
+        if end < start {
+            end = start
+        }
+        var only: List<String> = []
+        for o in asList(jpath(params, ["context", "only"])) {
+            let s = asStr(o)
+            if s != null {
+                only.add(s)
+            }
+        }
+        let problems = projects[pi].problems
+        var out: List<JsonValue> = []
+        for action in actionsAt(a, problems, fi, start, end) {
+            if only.count > 0 {
+                var fits = false
+                for k in only {
+                    if action.kind == k or action.kind.startsWith("$k.") {
+                        fits = true
+                    }
+                }
+                if not fits {
+                    continue
+                }
+            }
+            var order: List<String> = []
+            var changes: Map<String, List<JsonValue>> = [:]
+            for edit in action.edits {
+                let uri = fileUri(a, edit.file) ?? continue
+                if not changes.containsKey(uri) {
+                    order.add(uri)
+                }
+                var list = changes[uri] ?? []
+                list.add(jobj([("range", rangeJson(a, edit.file, edit.start, edit.end)), ("newText", jstr(edit.text))]))
+                changes[uri] = list
+            }
+            var members: List<(String, JsonValue)> = []
+            for u in order {
+                members.add((u, jarr(changes[u] ?? [])))
+            }
+            var v = jobj([("title", jstr(action.title)), ("kind", jstr(action.kind)), ("edit", jobj([("changes", jobj(members))]))])
+            if action.problem >= 0 {
+                let pr = problems[action.problem]
+                v = jset(v, "diagnostics", jarr([problemJson(a.files[pr.file], pr)]))
+            }
+            if action.preferred {
+                v = jset(v, "isPreferred", jbool(true))
+            }
+            out.add(v)
+        }
+        return replied(jarr(out))
+    }
+
+    internal fun diagnostic(ix: LineIndex, s: Int, e: Int, message: String, help: String?, severity: Int): JsonValue {
+        let message = if help != null then "$message\nhelp: ${help}" else message
+        return jobj([("range", plainRange(ix, s, e)), ("severity", jint(severity)), ("source", jstr("dovy")), ("message", jstr(message))])
+    }
+
+    internal fun problemJson(f: LspFile, p: LspProblem): JsonValue {
+        var v = diagnostic(f.lines, p.start, p.end, p.message, p.help, p.severity)
+        let code = p.code
+        if code != null {
+            v = jset(v, "code", jstr(code))
+        }
+        if p.unnecessary {
+            v = jset(v, "tags", jarr([jint(1)]))
+        }
+        return v
+    }
+}
+
+internal fun isReserved(k: Kind): Bool = k.raw >= Kind.AND_KW.raw and k.raw <= Kind.WHILE_KW.raw
+
+internal fun isContextual(k: Kind): Bool = k.raw >= Kind.VALUE_KW.raw and k.raw <= Kind.SOME_KW.raw
+
+// Whether `name` is a name a rename may give.
+fun validName(name: String): Bool {
+    if name == "" {
+        return false
+    }
+    var first = true
+    for c in name.chars() {
+        let n = Int(c)
+        // Letters: ASCII ones, and any character past ASCII.
+        let letter = (n >= 65 and n <= 90) or (n >= 97 and n <= 122) or n > 127
+        let ok = letter or c == '_' or (not first and c.isDigit)
+        if not ok {
+            return false
+        }
+        first = false
+    }
+    return not isKeywordText(name)
+}
+
+const KEYWORD_TEXTS: List<String> = ["and", "as", "assert", "async", "await", "break", "class", "const", "continue", "else", "enum", "extend", "false", "for", "fun", "if", "import", "in", "inout", "is", "let", "match", "mut", "not", "null", "or", "override", "internal", "protected", "pub", "return", "self", "Self", "static", "super", "then", "trait", "true", "unsafe", "var", "weak", "where", "while"]
+
+fun isKeywordText(s: String): Bool = KEYWORD_TEXTS.contains(s)
+
+// The protocol's `SymbolKind` of a declaration.
+internal fun symbolKind(kind: Kind, parent: Kind?): Int {
+    if kind == Kind.FUN_DECL {
+        return if parent != null then 6 else 12
+    }
+    return match kind {
+        Kind.CLASS_DECL -> 5
+        Kind.VALUE_DECL -> 23
+        Kind.ENUM_DECL -> 10
+        Kind.TRAIT_DECL -> 11
+        Kind.FIELD -> 8
+        Kind.BODY_FIELD -> 8
+        Kind.VARIANT_FIELD -> 8
+        Kind.PROPERTY -> 7
+        Kind.VARIANT -> 22
+        Kind.CONST_DECL -> 14
+        Kind.LET_DECL -> 13
+        Kind.TYPE_ALIAS -> 26
+        Kind.EXTEND_DECL -> 3
+        else -> 13
+    }
+}
+
+// The next message from `input`: its body, read after its headers, or
+// null at the end of the input.
+internal class Reader(internal input: File) {
+    var buffer = ""
+    var ended = false
+
+    // A whole message already read, without reading more.
+    internal fun ready(): String? {
+        while true {
+            let headerEnd = buffer.__find("\r\n\r\n", 0)
+            if headerEnd < 0 {
+                return null
+            }
+            var length = -1
+            for line in buffer.__slice(0, headerEnd).split("\r\n") {
+                if line.startsWith("Content-Length:") {
+                    length = line.drop(15).trim().toInt() ?? -1
+                }
+            }
+            if length < 0 {
+                // Headers without a length: skip them.
+                buffer = buffer.__slice(headerEnd + 4, buffer.byteCount)
+                continue
+            }
+            if buffer.byteCount < headerEnd + 4 + length {
+                return null
+            }
+            let body = buffer.__slice(headerEnd + 4, headerEnd + 4 + length)
+            buffer = buffer.__slice(headerEnd + 4 + length, buffer.byteCount)
+            return body
+        }
+        return null
+    }
+
+    // Read more of the input; false at its end.
+    internal fun more(): Bool {
+        if ended {
+            return false
+        }
+        let chunk = input.read(65536).ok() ?? ""
+        if chunk == "" {
+            ended = true
+            return false
+        }
+        buffer = buffer + chunk
+        return true
+    }
+}
+
+// `dovyc lsp [--stdio] [--std DIR] [--prelude DIR]`: the exit status.
+internal fun lspCommand(args: List<String>): Int {
+    var buildArgs = ["build", ".", "-o", "-"]
+    var i = 1
+    while i < args.count {
+        if args[i] == "--std" or args[i] == "--prelude" {
+            buildArgs.add(args[i])
+            if i + 1 < args.count {
+                buildArgs.add(args[i + 1])
+            }
+            i += 1
+        } else if args[i] != "--stdio" {
+            printError("error: unknown option `${args[i]}`")
+            return 2
+        }
+        i += 1
+    }
+    let request = match buildRequest(buildArgs) {
+        Ok(r) -> r
+        Err(e) -> {
+            printError("error: $e")
+            return 2
+        }
+    }
+    let input = match File.open("/dev/stdin") {
+        Ok(f) -> f
+        Err(e) -> {
+            printError("error: cannot read the standard input: ${e.message}")
+            return 1
+        }
+    }
+    let server = Server(request.std, request.prelude)
+    let reader = Reader(input)
+    while true {
+        // The messages waiting are handled together, then checked once.
+        var handled = 0
+        while true {
+            let body = reader.ready()
+            if body == null {
+                if handled > 0 {
+                    break
+                }
+                if not reader.more() {
+                    // The editor closed the stream without `exit`.
+                    return if server.shutDown then 0 else 1
+                }
+                continue
+            }
+            handled += 1
+            let message = json.parse(body).ok() ?? JsonValue.Null
+            let status = server.handle(message)
+            if status >= 0 {
+                return status
+            }
+        }
+        server.refresh()
+    }
+    return 0
+}

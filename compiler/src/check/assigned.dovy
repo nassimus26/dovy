@@ -59,6 +59,7 @@ class AssignWalk(internal n: Int) {
     internal var loops: List<LoopFlow> = []
     internal var errorsAt: List<Int> = []
     internal var errors: List<String> = []
+    internal var helps: List<String> = []
 }
 
 extend BodyCk {
@@ -79,7 +80,8 @@ extend BodyCk {
         self.flowExpr(w, root, Flow(true, filled(n, false), filled(n, false)))
         i = 0
         while i < w.errors.count {
-            self.error(self.body.exprs[w.errorsAt[i]].start, w.errors[i])
+            let at = self.body.exprs[w.errorsAt[i]]
+            self.error(at.start, w.errors[i], at.end, w.helps[i])
             i += 1
         }
     }
@@ -106,6 +108,7 @@ extend BodyCk {
                 let name = self.body.locals[x.a].name
                 w.errorsAt.add(e)
                 w.errors.add(if st.maybe[i] then "`$name` is read here, but it is not assigned on every path that leads here" else "`$name` is read before it is assigned")
+                w.helps.add(if st.maybe[i] then "assign it on each branch before this" else "assign it first: `$name = ...`")
             }
         } else if k == E_LAMBDA or k == E_ASYNC {
             self.flowInside(w, x.a, st)
@@ -206,6 +209,7 @@ extend BodyCk {
                 let name = self.body.locals[self.deferred[i]].name
                 w.errorsAt.add(f.assignedAt[j])
                 w.errors.add("`$name` is assigned in a loop, so the next turn would assign it again")
+                w.helps.add("assign it before the loop, leave the loop with `break` right after assigning it, or declare it inside the loop")
             }
             j += 1
         }
@@ -256,6 +260,7 @@ extend BodyCk {
             if w.lambdas > w.depth[i] {
                 w.errorsAt.add(s.a)
                 w.errors.add("`$name` is assigned inside a lambda or a task, which may run any number of times, or never")
+                w.helps.add("assign it outside, or declare it `var $name` with a starting value")
                 return after
             }
             if not after.live {
@@ -264,6 +269,7 @@ extend BodyCk {
             if after.maybe[i] {
                 w.errorsAt.add(s.a)
                 w.errors.add("`$name` is a `let`, and it may already be assigned here")
+                w.helps.add("assign it once on each path, or declare it `var $name`")
             }
             var surely = after.surely
             var maybe = after.maybe

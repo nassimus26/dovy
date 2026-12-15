@@ -1,0 +1,116 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Many fibers waiting for one lock (chapter 11.6): a fiber joins the
+// lock's queue in the same time however many wait there, they get the
+// lock in the order they came, and a fiber that gives up while it waits
+// leaves the others served.
+
+shared class Tally {
+    var total = 0
+    var calls = 0
+    var room = 0
+
+    pub fun add(n: Int) {
+        total += n
+        calls += 1
+    }
+
+    // Waits for room, so each caller leaves the lock and comes back for it.
+    pub fun put(n: Int) {
+        waitUntil { room > 0 }
+        room -= 1
+        total += n
+    }
+
+    pub fun placed(n: Int): Bool {
+        waitUntil { room > 0 }
+        room -= 1
+        total += n
+        return true
+    }
+
+    pub fun open(n: Int) {
+        room += n
+    }
+
+    pub get sum: Int = total
+    pub get count: Int = calls
+}
+
+// Each task takes the lock many times while the others queue for it.
+fun crowded() {
+    let tally = Tally()
+    var tasks: List<Task<Int>> = []
+    for i in 0..<400 {
+        tasks.add(async {
+            for k in 0..<10 {
+                tally.add(i)
+            }
+            i
+        })
+    }
+    var sum = 0
+    for t in tasks {
+        sum += await t
+    }
+    print(sum)
+    print(tally.sum)
+    print(tally.count)
+}
+
+// Fibers that waited for a condition come back to the lock's queue
+// together, behind those already waiting for the lock.
+fun returning() {
+    let tally = Tally()
+    var tasks: List<Task<Int>> = []
+    for i in 0..<600 {
+        tasks.add(async {
+            tally.put(i)
+            tally.add(1)
+            i
+        })
+    }
+    sleep(20ms)
+    tally.open(200)
+    tally.open(400)
+    var sum = 0
+    for t in tasks {
+        sum += await t
+    }
+    print(sum)
+    print(tally.sum)
+    print(tally.count)
+}
+
+// Some give up while they wait; the lock still reaches the others.
+fun leaving() {
+    let tally = Tally()
+    var kept: List<Task<Int>> = []
+    var left = 0
+    for i in 0..<100 {
+        kept.add(async {
+            tally.put(1)
+            1
+        })
+    }
+    for i in 0..<20 {
+        if not (timeout(1ms) { tally.placed(1000) } ?? false) {
+            left += 1
+        }
+    }
+    tally.open(100)
+    var got = 0
+    for t in kept {
+        got += await t
+    }
+    print(left)
+    print(got)
+    print(tally.sum)
+}
+
+fun main() {
+    crowded()
+    returning()
+    leaving()
+}

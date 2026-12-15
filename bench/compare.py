@@ -40,10 +40,10 @@ def tool(name, default):
     return os.environ.get("BENCH_" + name.upper(), default)
 
 
-CLANG, RUSTC, GO, JAVAC, JAVA, NODE, PHP, PYTHON, DOTNET, ZIG = (
+CLANG, RUSTC, GO, JAVAC, JAVA, NODE, PHP, PYTHON, DOTNET, ZIG, MK = (
     tool("clang", "clang"), tool("rustc", "rustc"), tool("go", "go"), tool("javac", "javac"),
     tool("java", "java"), tool("node", "node"), tool("php", "php"), tool("python", "python3"),
-    tool("dotnet", "dotnet"), tool("zig", "zig"))
+    tool("dotnet", "dotnet"), tool("zig", "zig"), tool("mk", "mk"))
 
 # C# programs are one file each, built by the project file beside this
 # script: a release build, run by the runtime with its defaults (tiered
@@ -67,6 +67,9 @@ LANGUAGES = [
     # (`std.process.Init`, `std.Io`).
     ("main.zig", "Zig", [ZIG, "build-exe", "-O", "ReleaseFast", "-mcpu=baseline", "-lc", "{src}",
                          "-femit-bin={out}", "--cache-dir", "{dir}/zig-cache"], ["{out}"]),
+    # Mk (github.com/zerodayokay/Mk-Lang): its release profile, through the
+    # LLVM it finds (MK_LLVM names the directory), the target's baseline CPU.
+    ("main.mk", "Mk", [MK, "build", "-release", "-no-cache", "{src}", "-o", "{out}"], ["{out}"]),
     ("Main.java", "Java", [JAVAC, "-d", "{dir}", "{src}"], [JAVA, "-cp", "{dir}", "Main"]),
     ("Program.cs", "C#", [DOTNET, "build", "-c", "Release", "-o", "{dir}/cs", CSPROJ, "-p:Src={src}",
                           "-p:BaseIntermediateOutputPath={dir}/csobj/", "-p:MSBuildProjectExtensionsPath={dir}/csobj/"],
@@ -101,6 +104,8 @@ def versions(dovy):
         "Rust": ("rustc " + first_line([RUSTC, "--version"], r"rustc ([\d.]+)"), "-C opt-level=3 -C codegen-units=1 -C panic=abort"),
         "Go": ("go " + first_line([GO, "version"], r"go version go([\d.]+)"), "go build"),
         "Zig": ("zig " + first_line([ZIG, "version"], r"([\d.]+)"), "-O ReleaseFast -mcpu=baseline -lc"),
+        "Mk": ("mk " + first_line([MK, "version"], r"mk ([\d.]+)") + ", LLVM " + first_line([MK, "version"], r"LLVM ([\d.]+)"),
+               "mk build -release"),
         "Java": ("OpenJDK " + first_line([JAVA, "-version"], r'version "([\d.]+)'), "javac, HotSpot C2 JIT"),
         "C#": (".NET " + first_line([DOTNET, "--version"], r"([\d.]+)"), "dotnet build -c Release, tiered JIT"),
         "JavaScript": ("Node.js " + first_line([NODE, "--version"], r"v([\d.]+)"), "V8 JIT"),
@@ -399,7 +404,7 @@ SAMPLES = {}
 
 # How long each program takes to build: (benchmark, language) -> seconds.
 BUILDS = {}
-BUILT = ["Dovy", "C", "Rust", "Go", "Java", "C#"]
+BUILT = ["Dovy", "C", "Rust", "Go", "Zig", "Mk", "Java", "C#"]
 # Languages with no build: what is timed for them is a run at the smallest
 # size, from launch to the output, with no cache of an earlier run (none
 # of the three keeps one for a script given on the command line).
@@ -505,6 +510,12 @@ def machine_name():
                 break
     except OSError:
         cpu = platform.processor() or "?"
+    if platform.system() == "Darwin":
+        try:
+            cpu = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True,
+                                 timeout=30).stdout.strip() or cpu
+        except (OSError, subprocess.TimeoutExpired):
+            pass
     return f"{platform.system()} {platform.machine()}, {cpu}, {os.cpu_count()} cores"
 
 

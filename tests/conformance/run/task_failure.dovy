@@ -13,8 +13,16 @@ fun parse(text: String): Int {
 
 fun main() {
     let short = async { parse("abc") }
-    let long = async { parse("abcdef") }
+    let long = async { parse(later("abcdef")) }
     print(await short)
     print(await long)
     print("not reached")
+}
+
+// The long one fails after the short one is awaited: a task's failure
+// cancels its siblings and fails the owner at its next wait (11.3), so
+// without the delay `await short` could fail first.
+fun later(text: String): String {
+    sleep(20ms)
+    return text
 }

@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What static functions in traits (5.2) refuse.
+
+trait Parse {
+    static fun parse(text: String): Self?
+    fun describe(): String
+}
+
+trait Bad {
+    static mut fun reset()
+}
+
+value Celsius(degrees: Int) : Parse {
+    static fun parse(text: String): Celsius? = null
+    fun describe() = "$degrees C"
+}
+
+value Missing(n: Int) : Parse {
+    fun describe() = "missing"
+}
+
+value Instance(n: Int) : Parse {
+    fun parse(text: String): Instance? = null
+    fun describe() = "instance"
+}
+
+fun useIt<T: Parse>(x: T) {
+    let a = T.describe()
+    let b = x.parse("1")
+    let c = T.nothing()
+}
+
+fun boxed(p: any Parse) {
+}
+
+fun main() {
+    useIt(Celsius(1))
+}

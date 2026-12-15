@@ -85,7 +85,7 @@
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
-<li><a href="15-interoperability.html">Interoperability: Python and C</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python, Rust and C</a></li>
 <li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html">Distributed systems</a></li>
 <li><a href="17-security.html">Security and cryptography</a></li>
@@ -543,6 +543,45 @@ fun main(): Result&lt;Unit, HttpError&gt; {
 slow: true
 200 slow</div></div>
 <p>On the server side, wrap a handler's slow parts in <code>timeout(d) { }</code>, and use the <code>resilience</code> package (<code>retry</code>, <code>Breaker</code>, <code>Bulkhead</code>) around calls to other services (<a href="11-application-services.html#resilience">Application services</a>).</p>
+<h2 id="streamed-bodies">Streamed bodies</h2>
+<p><code>.stream(method, path) { exchange -&gt; ... }</code> serves a request whose body is read as it arrives and whose response is sent piece by piece. Over HTTP/2 the handler starts as soon as the request's headers are in: <code>exchange.receive()</code> gives the next piece of the body (null at its end), <code>exchange.send(bytes)</code> sends a piece of the response at once, and <code>exchange.finish(trailers)</code> ends it. <code>client.stream(method, url)</code> is the other side, on an HTTP/2 connection of the client. Over HTTP/1.1 the same route gets its body whole and its response is sent when it returns. gRPC's streaming calls run on them.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http
+import http.{Server, Headers}
+
+fun main(): Result&lt;Unit, http.HttpError&gt; {
+    let router = http.Router()
+        .stream("POST", "/echo") { ex -&gt;
+            ex.respond(200, Headers().with("x-kind", "echo"))
+            while true {
+                let piece = ex.receive() ?? break
+                ex.send("got ${piece.count};".bytes())
+            }
+            ex.finish(Headers().with("x-done", "yes"))
+        }
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let serving = async { server.serve(router, connections = 2) }
+    let client = http.Client(priorKnowledge = true)
+    let s = client.stream("POST", "http://127.0.0.1:${server.port}/echo")?
+    s.send("abc".bytes())?
+    let first = s.receive()? ?? Bytes.empty()
+    print(first.decodeUtf8() ?? "")
+    print(s.response()?.status ?? 0)
+    s.send("hello".bytes())?
+    print((s.receive()? ?? Bytes.empty()).decodeUtf8() ?? "")
+    s.finish()?
+    while true {
+        let p = s.receive()? ?? break
+        print("more ${p.count}")
+    }
+    print(s.trailers().get("x-done") ?? "none")
+    s.close()
+    // The same route answered whole over HTTP/1.1.
+    let whole = http.send("POST", "http://127.0.0.1:${server.port}/echo", "xyz".bytes())?
+    print("${whole.status} ${whole.bodyText()?}")
+    client.close()
+    let _ = await serving
+    return Ok(())
+}</code></pre></div>
 <h2 id="server-sent-events-and-websockets">Server-sent events and WebSockets</h2>
 <p><code>.events(path)</code> streams server-sent events, and <code>EventSource</code> reads them.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server, Router, EventSource, HttpError}
@@ -599,7 +638,7 @@ shared class Shop() : shop.Shop {
 // Serving, and calling it:
 server.serve(shop.shopRouter(Shop()))
 let client = shop.ShopClient("http://127.0.0.1:8080", timeout = 5s)</code></pre></div>
-<p>Unary calls, server streams, client streams and both-way streams are supported, with status codes and deadlines. A complete unary service, served and called over HTTP/2:</p>
+<p>Unary calls, server streams, client streams and both-way streams are supported, with status codes and deadlines. A stream is a <code>Seq</code>: over HTTP/2 each message is sent as soon as it is made and read as soon as it arrives, so a server stream can go on without end, and a request of a both-way call can wait for the answer to the one before. A complete service, served and called over HTTP/2:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import grpc
 import http
 import http.{Server, HttpError}
@@ -613,24 +652,31 @@ shared class Shop() : shop.Shop {
         return Ok(shop.Order(id = "placed-${request.lines.count}", status = shop.OrderStatus.Placed, lines = request.lines))
     }
 
-    fun watch(request: shop.Customer): Result&lt;List&lt;shop.Order&gt;&gt; =
-        Ok([shop.Order(id = "${request.name}-1"), shop.Order(id = "${request.name}-2", status = shop.OrderStatus.Shipped)])
-
-    fun collect(requests: List&lt;shop.OrderLine&gt;): Result&lt;shop.Order&gt; =
-        Ok(shop.Order(id = "collected", lines = requests))
-
-    fun echo(requests: List&lt;shop.Test1&gt;): Result&lt;List&lt;shop.Test1&gt;&gt; {
-        var out = List&lt;shop.Test1&gt;()
-        for r in requests {
-            out.add(shop.Test1(a = r.a * 10))
+    // Without end: the client takes what it wants and cancels the call.
+    fun watch(request: shop.Customer): Seq&lt;shop.Order, any Error&gt; {
+        let name = request.name
+        return seq {
+            yield(shop.Order(id = "$name-1"))
+            yield(shop.Order(id = "$name-2", status = shop.OrderStatus.Shipped))
+            var i = 3
+            while true {
+                yield(shop.Order(id = "$name-$i"))
+                i += 1
+            }
         }
-        return Ok(out)
     }
+
+    fun collect(requests: Seq&lt;shop.OrderLine, any Error&gt;): Result&lt;shop.Order&gt; =
+        Ok(shop.Order(id = "collected", lines = requests.tryToList()?))
+
+    // Each answer is sent as soon as its request has arrived.
+    fun echo(requests: Seq&lt;shop.Test1, any Error&gt;): Seq&lt;shop.Test1, any Error&gt; =
+        requests.map { r -&gt; shop.Test1(a = r.a * 10) }
 }
 
 fun main(): Result&lt;Unit, HttpError&gt; {
     let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
-    let serving = async { server.serve(shop.shopRouter(Shop()), connections = 4) }
+    let serving = async { server.serve(shop.shopRouter(Shop()), connections = 6) }
     let pooled = shop.ShopClient("http://127.0.0.1:${server.port}", timeout = 5s)
     let client: any shop.Shop = pooled
     match client.place(shop.Order(lines = [shop.OrderLine("tea", 2)])) {
@@ -641,28 +687,57 @@ fun main(): Result&lt;Unit, HttpError&gt; {
         Ok(o) -&gt; print("unexpected $o")
         Err(e) -&gt; print(e.message)
     }
-    // Streams, as whole lists: server, client and both ways.
-    match client.watch(shop.Customer(name = "ana")) {
+    // Streams: server, client and both ways.
+    match client.watch(shop.Customer(name = "ana")).take(4).tryToList() {
         Ok(orders) -&gt; print(orders.map { o -&gt; "${o.id} ${o.status}" })
         Err(e) -&gt; print("failed: ${e.message}")
     }
-    match client.collect([shop.OrderLine("tea", 1), shop.OrderLine("milk", 3)]) {
+    match client.collect(Seq.of([shop.OrderLine("tea", 1), shop.OrderLine("milk", 3)]).mapError&lt;any Error&gt; { e -&gt; e }) {
         Ok(o) -&gt; print("${o.id} ${o.lines}")
         Err(e) -&gt; print("failed: ${e.message}")
     }
-    match client.echo([shop.Test1(a = 1), shop.Test1(a = 2), shop.Test1(a = 3)]) {
-        Ok(xs) -&gt; print(xs.map { x -&gt; x.a })
-        Err(e) -&gt; print("failed: ${e.message}")
+    // Each request waits for the answer to the one before: only a call
+    // whose messages go out and come in as they are made gets through.
+    let answered = Channel&lt;Int&gt;(4)
+    let requests: Seq&lt;shop.Test1, any Error&gt; = seq {
+        var a = 1
+        while a &lt;= 3 {
+            yield(shop.Test1(a = a))
+            let got = answered.receive() ?? break
+            a = got / 10 + 1
+        }
     }
+    var echoed = List&lt;Int&gt;()
+    for x in client.echo(requests) {
+        echoed.add(x.a)
+        answered.send(x.a)
+    }
+    print(echoed)
     let missing = grpc.call("http://127.0.0.1:${server.port}", "/shop.v1.Shop/Nope", Bytes.empty())
     print(missing)
-    // The health service answers SERVING (1).
     // gRPC-Web over HTTP/1.1: the message, then the status as a last frame.
     let web = http.send("POST", "http://127.0.0.1:${server.port}/shop.v1.Shop/Place", grpc.frame(shop.Order(lines = [shop.OrderLine("tea", 1)]).encode()), http.Headers().with("content-type", "application/grpc-web+proto"))?
     print("${web.status} ${web.header("content-type") ?? ""} ${web.body.count}")
     print((web.body.drop(web.body.count - 15).decodeUtf8() ?? "").trim())
+    // A streaming call over gRPC-Web is answered whole.
+    let webEcho = http.send("POST", "http://127.0.0.1:${server.port}/shop.v1.Shop/Echo", grpc.frameAll([shop.Test1(a = 4).encode(), shop.Test1(a = 5).encode()]), http.Headers().with("content-type", "application/grpc-web+proto"))?
+    print("${webEcho.status} ${webEcho.body.count}")
+    // Reflection, as grpcurl asks it: the services, then the file that
+    // declares one.
+    let reflection = http.Client(priorKnowledge = true)
+    let ask = grpc.ProtoWriter()
+    ask.string(7, "*")
+    let about = grpc.ProtoWriter()
+    about.string(4, "shop.v1.Shop")
+    let answers = grpc.streamOn(reflection, "http://127.0.0.1:${server.port}", "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo", Seq.of([ask.toBytes(), about.toBytes()]).mapError&lt;any Error&gt; { e -&gt; e }).tryToList()
+    match answers {
+        Ok(all) -&gt; print("reflection: ${all.count} answers, ${all[0].count} and ${all[1].count} bytes")
+        Err(e) -&gt; print("failed: ${e.message}")
+    }
+    reflection.close()
+    // The health service answers SERVING (1).
     print((grpc.call("http://127.0.0.1:${server.port}", "/grpc.health.v1.Health/Check", Bytes.empty()).ok() ?? Bytes.empty()).hex())
-    // Both calls went over one kept connection.
+    // The calls went over one kept connection.
     print("opened ${pooled.opened()}")
     pooled.close()
     let _ = await serving
@@ -679,7 +754,7 @@ grpc-status:0
 0801
 opened 1</div></div>
 <h2 id="graphql">GraphQL</h2>
-<p>A <code>@GraphQL</code> class's <code>@Query</code> and <code>@Mutation</code> methods are the root fields. The schema comes from the types, <code>enum</code>s with data become unions, <code>@Batch</code> fields load a whole level in one call, and results carry only the fields selected, through aliases, fragments, variables and directives.</p>
+<p>A <code>@GraphQL</code> class's <code>@Query</code>, <code>@Mutation</code> and <code>@Subscription</code> methods are the root fields. A subscription returns a <code>Seq</code> of events, served over WebSocket (<code>graphql-transport-ws</code>) at the same path and over server-sent events at <code>path/stream</code>. The schema comes from the types, <code>enum</code>s with data become unions, <code>@Batch</code> fields load a whole level in one call, and results carry only the fields selected, through aliases, fragments, variables and directives.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@GraphQL
 shared class TodoGraph() {
     var items: List&lt;Todo&gt; = []
@@ -768,6 +843,7 @@ true</div></div>
 <li><a href="#typed-http-clients">Typed HTTP clients</a></li>
 <li><a href="#patch-partial-updates">PATCH: partial updates</a></li>
 <li><a href="#timeouts-and-failures">Timeouts and failures</a></li>
+<li><a href="#streamed-bodies">Streamed bodies</a></li>
 <li><a href="#server-sent-events-and-websockets">Server-sent events and WebSockets</a></li>
 <li><a href="#tls-http2-and-http3">TLS, HTTP/2 and HTTP/3</a></li>
 <li><a href="#grpc">gRPC</a></li>

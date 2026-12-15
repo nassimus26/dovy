@@ -2,4 +2,12 @@
 
 [[package]]
 name     = "greetings"
+source   = "path+../greetings"
+
+[[package]]
+name     = "greetings"
+source   = "path+/Users/mk/StudioProjects/dovy/.claude/worktrees/agent-a285543f401d0c243/tutorials/code/10-dependencies/app/../greetings"
+
+[[package]]
+name     = "greetings"
 source   = "path+/home/user/dovy/tutorials/code/10-dependencies/app/../greetings"

@@ -6,7 +6,7 @@
 
 import syntax.{Kind}
 import types.{Type, TypeKind, adtType, primitive, intBits, intSigned, ERROR, UNIT, NEVER, BOOL, INT}
-import hir.{AdtKind, isTypeNode}
+import hir.{AdtKind, isTypeNode, closestName}
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_CONST, MEMBER_VARIANT}
 
 // The names a pattern binds. Inside the second and later alternatives of
@@ -175,7 +175,7 @@ extend BodyCk {
                             if u != null {
                                 result = u
                             } else {
-                                error(body.exprs[b].start, "the arms of this `match` have different types: `${show(r)}` and `${show(t)}`")
+                                error(body.exprs[b].start, "the arms of this `match` have different types: `${show(r)}` and `${show(t)}`", body.exprs[b].end, "every arm must give a value of the same type")
                                 result = ERROR
                             }
                         }
@@ -215,7 +215,7 @@ extend BodyCk {
         let t = if allNever then NEVER else if expect.kind == X_DISCARD then UNIT else if expect.kind == X_TY then expect.ty else result ?? NEVER
         if scrutinee < 0 {
             if not hasElse {
-                error(start, "a `match` without a subject needs an `else` arm")
+                error(start, "a `match` without a subject needs an `else` arm", end, "add `else -> ...` as the last arm")
             }
         } else if sty != null and sty.kind != TypeKind.Error and sty != NEVER {
             var before: List<Int> = []
@@ -224,7 +224,7 @@ extend BodyCk {
                 let a = arms[i]
                 if a.pat >= 0 and not bad.contains(i) {
                     if not reachable(sty, before, a.pat) {
-                        error(body.pats[a.pat].start, "this arm never matches: the arms above it cover every value it would")
+                        error(body.pats[a.pat].start, "this arm never matches: the arms above it cover every value it would", body.pats[a.pat].end, "remove it, or move it above the arm that covers it")
                     }
                     if a.guard < 0 {
                         before.add(a.pat)
@@ -242,9 +242,9 @@ extend BodyCk {
             if missing != null {
                 let at = body.exprs[scrutinee].start
                 if missing != "" {
-                    error(at, "`match` does not handle every case: `$missing` is missing")
+                    error(at, "`match` does not handle every case: `$missing` is missing", body.exprs[scrutinee].end, "add an arm for it, or end with `else -> ...`")
                 } else {
-                    error(at, "`match` on `${show(sty)}` does not handle every value")
+                    error(at, "`match` on `${show(sty)}` does not handle every value", body.exprs[scrutinee].end, "end it with `else -> ...`")
                 }
             }
         }
@@ -440,7 +440,7 @@ extend BodyCk {
                     out.add(pattern(alt, t, b))
                     for name in first.names {
                         if not b.names.contains(name) {
-                            error(tree.starts[alt], "`$name` is bound in the first alternative but not in this one")
+                            errorAt(alt, "`$name` is bound in the first alternative but not in this one", "every alternative of `|` binds the same names")
                         }
                     }
                 }
@@ -541,7 +541,7 @@ extend BodyCk {
                 p.b = m.id
                 return patId()
             }
-            unknownVariant(adt, name, nameAt)
+            unknownVariant(adt, name, nameAt, nameEnd)
             return simplePat(P_WILD, t, node)
         }
         let found = ck.cx.lookup(file, name)
@@ -553,7 +553,7 @@ extend BodyCk {
                 return patId()
             }
         } else if found != null and found.kind == ITEM_ADT {
-            let to = namedType(found.id, nameAt)
+            let to = namedType(found.id, nameAt, nameEnd)
             if to.kind != TypeKind.Error and testable(t, to, nameAt, nameEnd) {
                 let p = allocPat(P_TYPE, t, start, end)
                 p.target = to
@@ -567,19 +567,19 @@ extend BodyCk {
                 return patId()
             }
         } else if found != null and found.kind == ITEM_TRAIT {
-            error(nameAt, "`$name` is a trait: a value is tested for a type, not for a trait")
+            error(nameAt, "`$name` is a trait: a value is tested for a type, not for a trait", nameEnd, "test for the types that implement it")
         } else if t.kind == TypeKind.Error {
         } else {
-            error(nameAt, "`$name` is not a variant, constant or type of `${show(t)}`")
+            error(nameAt, "`$name` is not a variant, constant or type of `${show(t)}`", nameEnd, "a name that binds the value starts with a lowercase letter")
         }
         return simplePat(P_WILD, t, node)
     }
 
     // The type a pattern names without type arguments, `is Admin`.
-    internal fun namedType(adt: Int, at: Int): Type {
+    internal fun namedType(adt: Int, at: Int, atEnd: Int): Type {
         let def = program.adts[adt]
         if def.generics.count > 0 {
-            error(at, "`${def.name}` takes type arguments, so the test names them")
+            error(at, "`${def.name}` takes type arguments, so the test names them", atEnd, "in a `match` arm: `is ${def.name}<...>`")
             return ERROR
         }
         return types.app(adt, [])
@@ -593,11 +593,11 @@ extend BodyCk {
         let fs = show(from)
         let ts = show(to)
         if types.inner(to) != null {
-            error(at, "a value is tested for `$ts` without the `?`")
+            error(at, "a value is tested for `$ts` without the `?`", atEnd, "test for null with `== null`")
             return false
         }
         if types.hasParams(to) {
-            error(at, "`$ts` names a type parameter, which is not known at run time")
+            error(at, "`$ts` names a type parameter, which is not known at run time", atEnd, "test for a type the program names, or add a bound and call the trait's members")
             return false
         }
         let inner = types.inner(from) ?? from
@@ -607,7 +607,7 @@ extend BodyCk {
         if inner == to {
             if inner == from {
                 let article = if ts.startsWith("A") or ts.startsWith("E") or ts.startsWith("I") or ts.startsWith("O") or ts.startsWith("a") or ts.startsWith("e") or ts.startsWith("i") or ts.startsWith("o") then "an" else "a"
-                ck.cx.warn(file, at, atEnd, "this is always $article `$ts`, so the test is always true")
+                ck.cx.warn(file, at, atEnd, "this is always $article `$ts`, so the test is always true", "remove the test")
             }
             return true
         }
@@ -618,7 +618,8 @@ extend BodyCk {
             if up != null and up == inner {
                 return true
             }
-            error(at, "${pronoun(fs)} `$fs` is never ${pronoun(ts)} `$ts`")
+            let help = if program.adts[a].open then "only a subclass of `$fs` can be tested for" else "`$fs` is not `open`, so nothing else is ${pronoun(fs)} `$fs`"
+            error(at, "${pronoun(fs)} `$fs` is never ${pronoun(ts)} `$ts`", atEnd, help)
             return false
         }
         let d = types.dynOf(inner)
@@ -626,10 +627,10 @@ extend BodyCk {
             if self.implements(to, d) {
                 return true
             }
-            error(at, "`$ts` does not implement `${self.showTrait(d)}`, so ${pronoun(fs)} `$fs` is never one")
+            error(at, "`$ts` does not implement `${self.showTrait(d)}`, so ${pronoun(fs)} `$fs` is never one", atEnd, "only a type that implements the trait can be in an `any` value")
             return false
         }
-        error(at, "${pronoun(fs)} `$fs` is always ${pronoun(fs)} `$fs`, never ${pronoun(ts)} `$ts`")
+        error(at, "${pronoun(fs)} `$fs` is always ${pronoun(fs)} `$fs`, never ${pronoun(ts)} `$ts`", atEnd, "types are tested on classes that have subclasses, on `any` values and on nullable values")
         return false
     }
 
@@ -652,7 +653,7 @@ extend BodyCk {
         let binds = Binds()
         let pat = self.pattern(pnode, t, binds)
         if binds.names.count > 0 {
-            error(tree.starts[pnode], "`is` cannot bind `${binds.names[0]}`: it would exist only where the test is true")
+            errorAt(pnode, "`is` cannot bind `${binds.names[0]}`: it would exist only where the test is true", "use `match`, or test the type and use the variable itself, which is narrowed")
             return errorExpr(start, end)
         }
         let p = body.pats[pat]
@@ -706,7 +707,8 @@ extend BodyCk {
         let inner = types.inner(from) ?? from
         let held = types.dynOf(inner) != null or isDyn(inner)
         if ((to.kind == TypeKind.Int or to.kind == TypeKind.Float) and not held) or from.kind == TypeKind.Int or from.kind == TypeKind.Float {
-            error(start, "numbers convert with the type's name, not `as`")
+            let ts = show(to)
+            error(start, "numbers convert with the type's name, not `as`", end, "write `${ts}(x)`, which fails when the value does not fit, or `${ts}.wrapping(x)`")
             return errorExpr(start, end)
         }
         let result = if optional then types.nullable(to) else to
@@ -752,8 +754,13 @@ extend BodyCk {
         return if "AEIOaeio".contains(first) and name.byteCount > 0 then "an" else "a"
     }
 
-    internal fun unknownVariant(adt: Int, name: String, at: Int) {
-        error(at, "`$name` is not a variant of `${program.adts[adt].name}`")
+    internal fun unknownVariant(adt: Int, name: String, at: Int, atEnd: Int = -1) {
+        var vnames: List<String> = []
+        for v in program.adts[adt].variants {
+            vnames.add(v.name)
+        }
+        let close = closestName(name, vnames)
+        error(at, "`$name` is not a variant of `${program.adts[adt].name}`", atEnd, if close != null then "did you mean `$close`?" else "")
     }
 
     // Bind `name` to a new local (or, in a later alternative of `|`, the
@@ -771,7 +778,7 @@ extend BodyCk {
                 i += 1
             }
             if i == first.names.count {
-                error(at, "`$name` is not bound in the first alternative")
+                error(at, "`$name` is not bound in the first alternative", help = "every alternative of `|` binds the same names")
                 return -1
             }
             let other = first.tys[i]
@@ -782,6 +789,8 @@ extend BodyCk {
         } else {
             local = body.locals.count
             body.locals.add(LocalDef(name, t, false, false))
+            body.locals[local].defStart = at
+            body.locals[local].defEnd = at + name.byteCount
         }
         binds.names.add(name)
         binds.locals.add(local)
@@ -836,7 +845,7 @@ extend BodyCk {
             max = Lit(L_CHAR, 0x10FFFF, "")
         } else {
             if t.kind != TypeKind.Error {
-                error(start, "a range pattern needs integers or characters")
+                error(start, "a range pattern needs integers or characters", end)
             }
             return simplePat(P_WILD, ERROR, node)
         }
@@ -850,7 +859,7 @@ extend BodyCk {
         } else if inclusive {
             hi = max
         } else {
-            error(start, "`..<` needs an upper bound")
+            error(start, "`..<` needs an upper bound", end, "write `..` for a range with no upper bound")
             inclusive = true
         }
         if lo == null {
@@ -860,7 +869,7 @@ extend BodyCk {
         let numeric = (lo.kind == L_INT and hiv.kind == L_INT) or (lo.kind == L_CHAR and hiv.kind == L_CHAR)
         if not numeric {
             if t.kind != TypeKind.Error {
-                error(start, "a range pattern needs integers or characters")
+                error(start, "a range pattern needs integers or characters", end)
             }
             return simplePat(P_WILD, ERROR, node)
         }
@@ -970,7 +979,7 @@ extend BodyCk {
                             if binds.rests[k + 2] == before.count and binds.rests[k + 3] == after.count {
                                 whole = binds.rests[k + 1]
                             } else {
-                                error(at, "`...$name` leaves out other elements here than in the first alternative")
+                                error(at, "`...$name` leaves out other elements here than in the first alternative", help = "give each alternative as many elements before and after the `...`")
                             }
                             break
                         }
@@ -1090,13 +1099,14 @@ extend BodyCk {
                 let fname = tree.textOf(n)
                 seenNamed = true
                 if not named {
-                    error(tree.starts[n], "the fields of `$cname` have no names; match them in order")
+                    errorAt(n, "the fields of `$cname` have no names; match them in order")
                     pattern(p, ERROR, binds)
                     continue
                 }
                 index = names.indexOf(fname) ?? -1
                 if index < 0 {
-                    error(tree.starts[n], "`$cname` has no field `$fname`")
+                    let close = closestName(fname, names)
+                    errorAt(n, "`$cname` has no field `$fname`", if close != null then "did you mean `$close`?" else "")
                     pattern(p, ERROR, binds)
                     continue
                 }
@@ -1118,7 +1128,7 @@ extend BodyCk {
             if isClass {
                 // `_` does not read the field.
                 if tree.kinds[p] != Kind.WILDCARD_PAT {
-                    checkVis(adt, fname, tree.starts[f])
+                    checkVis(adt, fname, tree.starts[f], tree.ends[f])
                 }
                 index = header[index]
             }
@@ -1132,7 +1142,8 @@ extend BodyCk {
         let givenAll = seenNamed or fieldNodes.count == 0 or positional == fieldTys.count
         if not givenAll {
             let n = fieldTys.count
-            error(start, "`$cname` has $n field${if n == 1 then "" else "s"}, and this pattern gives $positional")
+            let help = if named and n > 0 then "match the fields you need by name, as in `$cname(${names[0]} = x)`, or use `_` for the others" else "use `_` for the fields you do not need"
+            error(start, "`$cname` has $n field${if n == 1 then "" else "s"}, and this pattern gives $positional", end, help)
         }
         let p = allocPat(if variant >= 0 then P_VARIANT else P_FIELDS, t, start, end)
         p.a = adt
@@ -1166,11 +1177,11 @@ extend BodyCk {
                 if kind == AdtKind.Value or kind == AdtKind.Class {
                     return [id, -1]
                 }
-                error(at, "`$name` is an enum")
+                error(at, "`$name` is an enum", tree.ends[segs[0]], "match one of its variants")
                 return null
             }
             if e >= 0 {
-                unknownVariant(e, name, at)
+                unknownVariant(e, name, at, tree.ends[segs[0]])
             } else if t.kind != TypeKind.Error {
                 error(at, "cannot find `$name`")
             }
@@ -1183,7 +1194,7 @@ extend BodyCk {
                 let found = ck.cx.qualifiedItem(file, pkg, tname)
                 if found == null {
                     if ck.cx.qualifiedWhy != "" {
-                        error(tree.starts[segs[1]], ck.cx.qualifiedWhy)
+                        errorAt(segs[1], ck.cx.qualifiedWhy, ck.cx.qualifiedHelp)
                     }
                     return null
                 }
@@ -1248,7 +1259,8 @@ extend BodyCk {
         }
         if parts == null {
             if t.kind != TypeKind.Error {
-                error(start, "`${show(t)}` cannot be taken apart into ${inside.count} parts")
+                let help = if a >= 0 and program.adts[a].kind == AdtKind.Class then "a class is taken apart by its header fields with `@Data` on `${program.adts[a].name}`" else "a tuple pattern matches a tuple or a value, by position"
+                error(start, "`${show(t)}` cannot be taken apart into ${inside.count} parts", end, help)
             }
             for p in inside {
                 pattern(p, ERROR, binds)
@@ -1257,7 +1269,7 @@ extend BodyCk {
         }
         if parts.count != inside.count {
             let n = parts.count
-            error(start, "`${show(t)}` has $n part${if n == 1 then "" else "s"}, and this pattern gives ${inside.count}")
+            error(start, "`${show(t)}` has $n part${if n == 1 then "" else "s"}, and this pattern gives ${inside.count}", end, "use `_` for the parts you do not need")
             for p in inside {
                 pattern(p, ERROR, binds)
             }

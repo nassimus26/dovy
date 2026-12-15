@@ -12,30 +12,31 @@
 internal const PREFACE: String = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 
 // Frame types.
-const DATA: Int = 0
-const HEADERS: Int = 1
-const PRIORITY: Int = 2
-const RST_STREAM: Int = 3
-const SETTINGS: Int = 4
-const PUSH_PROMISE: Int = 5
-const PING: Int = 6
-const GOAWAY: Int = 7
-const WINDOW_UPDATE: Int = 8
-const CONTINUATION: Int = 9
+internal const DATA: Int = 0
+internal const HEADERS: Int = 1
+internal const PRIORITY: Int = 2
+internal const RST_STREAM: Int = 3
+internal const SETTINGS: Int = 4
+internal const PUSH_PROMISE: Int = 5
+internal const PING: Int = 6
+internal const GOAWAY: Int = 7
+internal const WINDOW_UPDATE: Int = 8
+internal const CONTINUATION: Int = 9
 
 // Flags.
-const END_STREAM: Int = 1
-const ACK: Int = 1
-const END_HEADERS: Int = 4
-const PADDED: Int = 8
-const PRIORITY_FLAG: Int = 0x20
+internal const END_STREAM: Int = 1
+internal const ACK: Int = 1
+internal const END_HEADERS: Int = 4
+internal const PADDED: Int = 8
+internal const PRIORITY_FLAG: Int = 0x20
 
 // Error codes.
-const NO_ERROR: Int = 0
-const PROTOCOL_ERROR: Int = 1
-const FLOW_CONTROL_ERROR: Int = 3
-const FRAME_SIZE_ERROR: Int = 6
-const COMPRESSION_ERROR: Int = 9
+internal const NO_ERROR: Int = 0
+internal const PROTOCOL_ERROR: Int = 1
+internal const FLOW_CONTROL_ERROR: Int = 3
+internal const FRAME_SIZE_ERROR: Int = 6
+internal const COMPRESSION_ERROR: Int = 9
+internal const CANCEL: Int = 8
 
 const DEFAULT_WINDOW: Int = 65535
 const MAX_WINDOW: Int = 2147483647
@@ -48,7 +49,9 @@ internal value H2Failure(code: Int, message: String)
 internal value Frame(kind: Int, flags: Int, stream: Int, payload: Bytes)
 
 // A handler's response, sent back to the connection's fiber.
-internal value H2Done(stream: Int, method: String, response: Response)
+// `part` says which part of it this is: the whole response, or for a
+// streamed route its head, a piece of its body or its end (`PART_*`).
+internal value H2Done(stream: Int, method: String, response: Response, part: Int = 0)
 
 // How long the connection's fiber waits for a frame before it looks for
 // finished handlers again, while some run.
@@ -61,6 +64,15 @@ internal class H2Stream(internal var sendWindow: Int) {
     internal var body = List<u8>()
     internal var ended = false
     internal var trailers: List<Header> = []
+    // Reset by the peer.
+    internal var reset = false
+    // A streamed route's handler has started on it: the body goes to
+    // `inbox` as it arrives, through `pending` while the handler is behind.
+    internal var started = false
+    internal var inbox: Channel<Bytes>? = null
+    internal var state: ExchangeState? = null
+    internal var pending = List<Bytes>()
+    internal var endPending = false
 }
 
 internal fun frameBytes(kind: Int, flags: Int, stream: Int, payload: Bytes): Bytes {
@@ -101,6 +113,11 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
     var blockStream = 0
     var block = List<u8>()
     var blockEnds = false
+    // Server: streams whose request headers came without the end of the
+    // request, which a streamed route starts on before the body is in.
+    internal var opened = List<Int>()
+    // Client: streams the server reset, kept for their `ClientStream`.
+    internal var gone = Map<Int, H2Stream>()
 
     internal fun send(kind: Int, flags: Int, stream: Int, payload: Bytes): Result<Unit, H2Failure> {
         return match conn.write(frameBytes(kind, flags, stream, payload)) {
@@ -229,7 +246,21 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
                 if f.stream == 0 or f.payload.count != 4 {
                     return Err(H2Failure(PROTOCOL_ERROR, "a malformed RST_STREAM"))
                 }
-                _ = streams.remove(f.stream)
+                let s = streams.remove(f.stream)
+                if s != null {
+                    s.reset = true
+                    let inbox = s.inbox
+                    if inbox != null {
+                        inbox.close()
+                    }
+                    let state = s.state
+                    if state != null {
+                        state.cancel()
+                    }
+                    if not isServer {
+                        gone.set(f.stream, s)
+                    }
+                }
             }
             4 -> onSettings(f)?
             5 -> {
@@ -279,16 +310,27 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
                 return Err(H2Failure(PROTOCOL_ERROR, "DATA on stream ${f.stream}, which is not open"))
             }
         }
-        // The whole frame counts against the windows, padding included.
+        // The whole frame counts against the windows, padding included. A
+        // streamed handler that is behind gets its stream's window back
+        // only as it takes the body.
+        let behind = s != null and s.started and not deliver(s, data)
         if f.payload.count > 0 {
             var p = ByteBuffer()
             p.addU32(f.payload.count, true)
             send(WINDOW_UPDATE, 0, 0, p.toBytes())?
-            if s != null and f.flags & END_STREAM == 0 {
+            if s != null and f.flags & END_STREAM == 0 and not behind {
                 send(WINDOW_UPDATE, 0, f.stream, p.toBytes())?
             }
         }
         if s == null or s.ended {
+            return Ok(Unit)
+        }
+        if s.started {
+            if f.flags & END_STREAM != 0 {
+                s.ended = true
+                s.endPending = true
+                flushStream(f.stream, s)?
+            }
             return Ok(Unit)
         }
         if s.body.count + data.count > limit {
@@ -356,6 +398,9 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             }
             s.headers = headers
             s.gotHeaders = true
+            if isServer and not blockEnds {
+                opened.add(id)
+            }
         } else if not blockEnds {
             return Err(H2Failure(PROTOCOL_ERROR, "trailers that do not end the stream"))
         } else {
@@ -363,7 +408,59 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
         }
         if blockEnds {
             s.ended = true
-            ready.add(id)
+            if s.started {
+                s.endPending = true
+                flushStream(id, s)?
+            } else {
+                ready.add(id)
+            }
+        }
+        return Ok(Unit)
+    }
+
+    // Hand `data` to a streamed handler: false if it is behind and the
+    // data waits in `pending`.
+    internal fun deliver(s: H2Stream, data: Bytes): Bool {
+        if data.isEmpty {
+            return s.pending.isEmpty
+        }
+        let inbox = s.inbox ?? return true
+        if s.pending.isEmpty and inbox.trySend(data) {
+            return true
+        }
+        s.pending.add(data)
+        return false
+    }
+
+    // Move what waits for a streamed handler to its inbox as it makes
+    // room, giving the stream's window back, and close the inbox at the
+    // end of the body.
+    internal fun flushStream(id: Int, s: H2Stream): Result<Unit, H2Failure> {
+        let inbox = s.inbox ?? return Ok(Unit)
+        var freed = 0
+        while s.pending.count > 0 {
+            if not inbox.trySend(s.pending[0]) {
+                break
+            }
+            freed += s.pending.removeAt(0).count
+        }
+        if freed > 0 and not s.ended and streams.get(id) != null {
+            var p = ByteBuffer()
+            p.addU32(freed, true)
+            send(WINDOW_UPDATE, 0, id, p.toBytes())?
+        }
+        if s.pending.isEmpty and s.endPending {
+            s.endPending = false
+            inbox.close()
+        }
+        return Ok(Unit)
+    }
+
+    internal fun flushAll(): Result<Unit, H2Failure> {
+        for (id, s) in streams.entries {
+            if s.started and (s.pending.count > 0 or s.endPending) {
+                flushStream(id, s)?
+            }
         }
         return Ok(Unit)
     }
@@ -472,7 +569,18 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
     internal fun serveAll(router: Router): Result<Unit, H2Failure> {
         sendSettings()?
         let handlers = TaskScope()
-        let result = serveLoop(router, handlers, Channel<H2Done>(1024))
+        let done = Channel<H2Done>(1024)
+        let result = serveLoop(router, handlers, done)
+        for (_, s) in streams.entries {
+            let state = s.state
+            if state != null {
+                state.cancel()
+            }
+            let inbox = s.inbox
+            if inbox != null {
+                inbox.close()
+            }
+        }
         handlers.close()
         return result
     }
@@ -480,6 +588,11 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
     internal fun serveLoop(router: Router, handlers: TaskScope, done: Channel<H2Done>): Result<Unit, H2Failure> {
         var running = 0
         while true {
+            while opened.count > 0 {
+                if begin(opened.removeAt(0), router, handlers, done)? {
+                    running += 1
+                }
+            }
             while ready.count > 0 {
                 if begin(ready.removeAt(0), router, handlers, done)? {
                     running += 1
@@ -487,9 +600,12 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             }
             while true {
                 let d = done.tryReceive() ?? break
-                running -= 1
-                finish(d.stream, d.method, d.response)?
+                if d.part == PART_WHOLE or d.part == PART_END {
+                    running -= 1
+                }
+                sendPart(d)?
             }
+            flushAll()?
             if goingAway and streams.isEmpty and running == 0 {
                 break
             }
@@ -510,7 +626,7 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
     // and malformed requests are answered here.
     internal fun begin(id: Int, router: Router, handlers: TaskScope, done: Channel<H2Done>): Result<Bool, H2Failure> {
         let s = streams.get(id)
-        if s == null {
+        if s == null or s.started {
             return Ok(false)
         }
         var method = ""
@@ -541,7 +657,32 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
         let q = target.__find("?", 0)
         let path = if q < 0 { target } else { target.__slice(0, q) }
         let query = if q < 0 { "" } else { target.__slice(q + 1, target.byteCount) }
-        let request = Request(method, percentDecode(path), query, headers, Bytes(s.body), Map(), "HTTP/2.0")
+        let request = Request(method, percentDecode(path), query, headers, if s.ended { Bytes(s.body) } else { Bytes.empty() }, Map(), "HTTP/2.0")
+        let streamed = router.streamFor(request)
+        if streamed != null {
+            // The handler starts now, and the body follows it as it comes.
+            let (handler, params) = streamed
+            let inbox = Channel<Bytes>(16)
+            let state = ExchangeState()
+            s.started = true
+            s.inbox = inbox
+            s.state = state
+            if not s.body.isEmpty {
+                _ = deliver(s, Bytes(s.body))
+                s.body = List<u8>()
+            }
+            s.endPending = s.ended
+            flushStream(id, s)?
+            let req = request.withParams(params)
+            handlers.spawn {
+                runExchange(handler, Exchange(req, inbox, done, id, state))
+            }
+            return Ok(true)
+        }
+        if not s.ended {
+            // A route that takes its body whole waits for the end of it.
+            return Ok(false)
+        }
         let stream = router.eventsFor(request)
         if stream != null {
             let (handler, params) = stream
@@ -591,6 +732,76 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
         }
         _ = streams.remove(id)
         return Ok(Unit)
+    }
+
+    // Send a part of a handler's response, unless the client reset its
+    // stream.
+    internal fun sendPart(d: H2Done): Result<Unit, H2Failure> {
+        if d.part == PART_WHOLE {
+            return finish(d.stream, d.method, d.response)
+        }
+        let s = streams.get(d.stream) ?? return Ok(Unit)
+        if d.part == PART_HEAD {
+            var out = List<Header>()
+            out.add(Header(":status", "${d.response.status}"))
+            for h in d.response.headers.entries {
+                if not connectionSpecific(h.name) and not sameName(h.name, "Content-Length") {
+                    out.add(Header(h.name.lower(), h.value))
+                }
+            }
+            return sendHeaders(d.stream, out, false)
+        }
+        if d.part == PART_DATA {
+            return match sendData(d.stream, d.response.body, false) {
+                Ok(_) -> Ok(Unit)
+                // Reset by the client while the body was being sent.
+                Err(e) -> if e.code == -1 and streams.get(d.stream) == null { Ok(Unit) } else { Err(e) }
+            }
+        }
+        let trailers = d.response.trailers.entries
+        if trailers.isEmpty {
+            send(DATA, END_STREAM, d.stream, Bytes.empty())?
+        } else {
+            var t = List<Header>()
+            for h in trailers {
+                t.add(Header(h.name.lower(), h.value))
+            }
+            sendHeaders(d.stream, t, true)?
+        }
+        if not s.ended {
+            // The response ended before the request: the rest of it is
+            // not wanted (RFC 9113, 8.1).
+            var p = ByteBuffer()
+            p.addU32(NO_ERROR, true)
+            send(RST_STREAM, 0, d.stream, p.toBytes())?
+            let inbox = s.inbox
+            if inbox != null {
+                inbox.close()
+            }
+        }
+        _ = streams.remove(d.stream)
+        return Ok(Unit)
+    }
+
+    // As a client: open a stream for `method` on `u`, sending its headers
+    // and leaving its body open.
+    internal fun startStream(method: String, u: Url, origin: Url, headers: Headers): Result<Int, H2Failure> {
+        var out = List<Header>()
+        out.add(Header(":method", method))
+        out.add(Header(":scheme", origin.scheme))
+        let standard = (origin.scheme == "https" and origin.port == 443) or (origin.scheme == "http" and origin.port == 80)
+        out.add(Header(":authority", if standard { origin.host } else { "${origin.host}:${origin.port}" }))
+        out.add(Header(":path", u.target))
+        for h in headers.entries {
+            if not connectionSpecific(h.name) and not sameName(h.name, "Content-Length") {
+                out.add(Header(h.name.lower(), h.value))
+            }
+        }
+        let id = if lastStream == 0 { 1 } else { lastStream + 2 }
+        lastStream = id
+        streams.set(id, H2Stream(peerInitialWindow))
+        sendHeaders(id, out, false)?
+        return Ok(id)
     }
 
     // As a client: the preface and this side's settings.

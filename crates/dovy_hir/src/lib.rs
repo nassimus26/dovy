@@ -19,11 +19,12 @@ mod bodies;
 mod check;
 mod collect;
 pub mod comptime;
+mod consume;
 mod derive;
 mod diff;
 mod docquery;
 mod docrepo;
-mod effects;
+pub mod effects;
 pub mod embed;
 mod exhaust;
 pub mod facts;
@@ -603,6 +604,8 @@ pub struct TraitMember {
     pub getter: bool,
     /// A `mut fun`: it may change the value it is called on.
     pub mutates: bool,
+    /// A `static fun`: called on a type, `T.parse(s)` (chapter 5.2).
+    pub is_static: bool,
 }
 
 /// A type's implementation of a trait.
@@ -2135,6 +2138,7 @@ fn build_facts_at_compile_time(cx: &collect::Cx, diags: &mut Vec<Diagnostic>) {
 /// `project_bodies` share them, so the dumps compare what `dovy check` runs.
 fn after_bodies(cx: &mut collect::Cx, diags: &mut Vec<Diagnostic>, needs_main: bool) {
     annotations::must_use(&cx.hir, diags);
+    consume::check(&cx.hir, diags);
     if needs_main && cx.hir.entry.is_none() && diags.is_empty() {
         diags.push(Diagnostic {
             file: 0,

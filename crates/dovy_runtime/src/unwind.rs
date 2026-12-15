@@ -15,6 +15,8 @@
 //! of Dovy code (`main` returning to the runtime) is printed, and the
 //! program exits with a failure status.
 
+use core::sync::atomic::{AtomicPtr, Ordering};
+
 use crate::{ATOMIC, FAILURE_STATUS, Header, Str, TypeInfo, sys, trace};
 
 /// A failure block: the header, then the text, which the block owns, and
@@ -29,6 +31,12 @@ struct Failure {
     len: usize,
     message_len: usize,
     cancel: u64,
+    /// Failures of sibling tasks that came after this one (chapter 11.3),
+    /// newest first: failure blocks chained by this same field.
+    also: AtomicPtr<u8>,
+    /// Bit 0: the first failure of a call's tasks, which its owner raises
+    /// itself, so a task's drop never reports it.
+    flags: u64,
 }
 
 const PREFIX: &[u8] = b"failure: ";
@@ -40,6 +48,7 @@ unsafe extern "C" fn drop_failure(h: *mut Header, _list: *mut crate::cycles::Blo
         if !(*f).text.is_null() {
             sys::dealloc((*f).text);
         }
+        crate::dovy_rt_release((*f).also.load(Ordering::Acquire));
     }
 }
 
@@ -97,6 +106,8 @@ fn new_failure(message: &[u8], at: Option<At<'_>>) -> *mut u8 {
             len: text.len,
             message_len: message.len(),
             cancel: 0,
+            also: AtomicPtr::new(core::ptr::null_mut()),
+            flags: 0,
         });
     }
     block
@@ -105,7 +116,7 @@ fn new_failure(message: &[u8], at: Option<At<'_>>) -> *mut u8 {
 /// The failure of a cancelled fiber: `timed out` for a timeout, with the
 /// timer's number, or `cancelled`.
 pub fn cancellation(reason: u64) -> *mut u8 {
-    let message: &[u8] = if reason == crate::fiber::CANCELLED { b"cancelled" } else { b"timed out" };
+    let message: &[u8] = if reason >= crate::fiber::TASK_FAILED { b"cancelled" } else { b"timed out" };
     let f = new_failure(message, None);
     // SAFETY: a fresh failure block.
     unsafe { (*f.cast::<Failure>()).cancel = reason };
@@ -182,8 +193,100 @@ pub(crate) fn uncaught(failure: *mut u8) -> ! {
     unsafe {
         let f = failure.cast::<Failure>();
         sys::write_stderr(core::slice::from_raw_parts((*f).text, (*f).len));
+        let mut also = Buf { ptr: core::ptr::null_mut(), len: 0, cap: 0 };
+        also_text(f, &mut also);
+        if also.len > 0 {
+            sys::write_stderr(core::slice::from_raw_parts(also.ptr, also.len));
+        }
     }
     sys::exit(FAILURE_STATUS)
+}
+
+/// The failures attached to `f`, oldest first, one `also failed: ` line
+/// each with its message.
+///
+/// # Safety
+/// `f` must be a failure block.
+unsafe fn also_text(f: *mut Failure, out: &mut Buf) {
+    // SAFETY: guaranteed by the caller; attached failures are never
+    // detached before `f` dies.
+    unsafe {
+        let mut items = alloc_free_list();
+        let mut a = (*f).also.load(Ordering::Acquire).cast::<Failure>();
+        while !a.is_null() {
+            items.push(a);
+            a = (*a).also.load(Ordering::Acquire).cast();
+        }
+        for a in items.iter().rev() {
+            out.push(b"also failed in a sibling task: ");
+            let t = core::slice::from_raw_parts((*a).text, (*a).len);
+            let start = PREFIX.len().min(t.len());
+            let end = (start + (*a).message_len).min(t.len());
+            out.push(&t[start..end]);
+            out.push(b"\n");
+        }
+        if !items.buf.ptr.is_null() {
+            sys::dealloc(items.buf.ptr);
+        }
+    }
+}
+
+/// A small list of failure pointers outside the counted heap.
+struct Items {
+    buf: Buf,
+}
+
+impl Items {
+    fn push(&mut self, f: *mut Failure) {
+        self.buf.push(&(f as usize).to_ne_bytes());
+    }
+
+    fn iter(&self) -> impl DoubleEndedIterator<Item = *mut Failure> + '_ {
+        let n = self.buf.len / core::mem::size_of::<usize>();
+        (0..n).map(move |i| {
+            let mut w = [0u8; core::mem::size_of::<usize>()];
+            // SAFETY: `i` is below the number of words pushed.
+            let src = unsafe { core::slice::from_raw_parts(self.buf.ptr.add(i * w.len()), w.len()) };
+            w.copy_from_slice(src);
+            usize::from_ne_bytes(w) as *mut Failure
+        })
+    }
+}
+
+fn alloc_free_list() -> Items {
+    Items { buf: Buf { ptr: core::ptr::null_mut(), len: 0, cap: 0 } }
+}
+
+/// Why a failure is a cancellation (a timer's number, `CANCELLED` or
+/// `SIBLING_FAILED`), or 0 for a real failure.
+pub fn cancel_reason(failure: *mut u8) -> u64 {
+    // SAFETY: a failure block.
+    unsafe { (*failure.cast::<Failure>()).cancel }
+}
+
+/// Mark `failure` as the first failure of a call's tasks: its owner
+/// raises it, so the task's drop does not report it.
+pub fn mark_owned(failure: *mut u8) {
+    // SAFETY: a failure block; only fibers holding `LOCK` set flags.
+    unsafe { (*failure.cast::<Failure>()).flags |= 1 };
+}
+
+/// Attach a sibling's later failure `second` (borrowed) to `first`, as
+/// a copy of its message. Called with the scheduler's lock held.
+pub fn attach(first: *mut u8, second: *mut u8) {
+    // SAFETY: failure blocks; `also` only grows, under the scheduler's lock.
+    unsafe {
+        let s = second.cast::<Failure>();
+        let t = core::slice::from_raw_parts((*s).text, (*s).len);
+        let start = PREFIX.len().min(t.len());
+        let end = (start + (*s).message_len).min(t.len());
+        let copy = new_failure(&t[start..end], None);
+        let f = first.cast::<Failure>();
+        let c = copy.cast::<Failure>();
+        (*c).also.store((*f).also.load(Ordering::Acquire), Ordering::Release);
+        (*f).also.store(copy, Ordering::Release);
+        (*s).flags |= 1;
+    }
 }
 
 /// `fail(message)`: the failure, which the caller raises.
@@ -312,6 +415,28 @@ pub extern "C" fn dovy_rt_fiber_wait_value(fiber: usize) -> *mut u8 {
     crate::fiber::fiber_wait(fiber)
 }
 
+/// The wait for a task at the end of the block that started it, or as
+/// that block is left early: a failure, or null (chapter 11.3).
+///
+/// # Safety
+/// `task` must be null or a task block, whose fiber is at `fiber_at`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_task_wait_value(task: *mut u8, fiber_at: usize) -> *mut u8 {
+    if task.is_null() {
+        return crate::fiber::task_end_wait(0);
+    }
+    // A task something else also holds, such as a list it was added to,
+    // is waited for when that lets go of it: only the last holder waits.
+    // SAFETY: guaranteed by the caller; the count word is read atomically.
+    let count = unsafe { core::sync::atomic::AtomicU64::from_ptr(task.cast::<u64>()).load(Ordering::Acquire) };
+    if count & crate::STRONG > 1 {
+        return crate::fiber::task_end_wait(0);
+    }
+    // SAFETY: guaranteed by the caller.
+    let f = unsafe { *task.add(fiber_at).cast::<usize>() };
+    crate::fiber::task_end_wait(f)
+}
+
 /// `waitUntil`: a failure, or null.
 ///
 /// # Safety
@@ -368,7 +493,7 @@ pub unsafe extern "C" fn dovy_rt_task_failure(slot: *mut usize) -> *mut u8 {
             *slot |= 1;
             crate::dovy_rt_retain(f as *mut u8);
         }
-        f as *mut u8
+        crate::fiber::seen_by_owner(f as *mut u8)
     }
 }
 
@@ -385,8 +510,17 @@ pub unsafe extern "C" fn dovy_rt_failure_text(failure: *mut u8, part: u32, out: 
         let start = PREFIX.len();
         let end = start + (*f).message_len;
         let bytes = if part == 0 { &text[start..end] } else { &text[end + 1..] };
+        let mut extra = Buf { ptr: core::ptr::null_mut(), len: 0, cap: 0 };
+        if part == 1 {
+            extra.push(bytes);
+            also_text(f, &mut extra);
+        }
+        let bytes = if part == 1 { core::slice::from_raw_parts(extra.ptr, extra.len) } else { bytes };
         let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
         out.write(crate::new_str(bytes.len(), |b| b.copy_from_slice(bytes)));
+        if !extra.ptr.is_null() {
+            sys::dealloc(extra.ptr);
+        }
     }
 }
 
@@ -408,7 +542,9 @@ pub unsafe extern "C" fn dovy_rt_task_drop_failure(slot: *mut usize) {
         }
         // A task its scope cancelled ends with that cancellation, which
         // is no news to anyone.
-        let cancelled = (*f.cast::<Failure>()).cancel == crate::fiber::CANCELLED;
+        // A failure its owner raises itself or got attached to the first
+        // one is not reported again either.
+        let cancelled = (*f.cast::<Failure>()).cancel != 0 || (*f.cast::<Failure>()).flags & 1 != 0;
         if word & 1 == 0 && !cancelled {
             uncaught(f);
         }

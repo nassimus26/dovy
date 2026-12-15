@@ -85,6 +85,10 @@ pub enum RuntimeFn {
     WeakRelease
     WeakLoad
     FiberStart
+    TaskWait
+    TaskFailed
+    CatchEnter
+    CatchLeave
     FiberWait
     FiberJoin
     Sleep
@@ -228,6 +232,10 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.WeakRelease -> "dovy_rt_weak_release"
     RuntimeFn.WeakLoad -> "dovy_rt_weak_load"
     RuntimeFn.FiberStart -> "dovy_rt_fiber_start"
+    RuntimeFn.TaskWait -> "dovy_rt_task_wait"
+    RuntimeFn.TaskFailed -> "dovy_rt_task_failed"
+    RuntimeFn.CatchEnter -> "dovy_rt_catch_enter"
+    RuntimeFn.CatchLeave -> "dovy_rt_catch_leave"
     RuntimeFn.FiberWait -> "dovy_rt_fiber_wait"
     RuntimeFn.FiberJoin -> "dovy_rt_fiber_join"
     RuntimeFn.Sleep -> "dovy_rt_sleep"
@@ -369,6 +377,10 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_weak_release"] = RuntimeFn.WeakRelease
     out["dovy_rt_weak_load"] = RuntimeFn.WeakLoad
     out["dovy_rt_fiber_start"] = RuntimeFn.FiberStart
+    out["dovy_rt_task_wait"] = RuntimeFn.TaskWait
+    out["dovy_rt_task_failed"] = RuntimeFn.TaskFailed
+    out["dovy_rt_catch_enter"] = RuntimeFn.CatchEnter
+    out["dovy_rt_catch_leave"] = RuntimeFn.CatchLeave
     out["dovy_rt_fiber_wait"] = RuntimeFn.FiberWait
     out["dovy_rt_fiber_join"] = RuntimeFn.FiberJoin
     out["dovy_rt_sleep"] = RuntimeFn.Sleep
@@ -518,7 +530,11 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_weak_retain"] = signature([MTy.Ptr], null)
     out["dovy_rt_weak_release"] = signature([MTy.Ptr], null)
     out["dovy_rt_weak_load"] = signature([MTy.Ptr], MTy.Ptr)
-    out["dovy_rt_fiber_start"] = signature([MTy.Ptr, MTy.Ptr], MTy.Ptr)
+    out["dovy_rt_fiber_start"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr], MTy.Ptr)
+    out["dovy_rt_task_wait"] = signature([MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_task_failed"] = signature([MTy.Ptr], null)
+    out["dovy_rt_catch_enter"] = signature(none, MTy.I64)
+    out["dovy_rt_catch_leave"] = signature([MTy.I64], null)
     out["dovy_rt_fiber_wait"] = signature([MTy.Ptr], null)
     out["dovy_rt_fiber_join"] = signature([MTy.Ptr], null)
     out["dovy_rt_sleep"] = signature([MTy.I64], null)
@@ -588,4 +604,4 @@ pub fun runtimeSignature(symbol: String): Signature? = SIGNATURES[symbol]
 
 // Whether a runtime function may raise a failure: `Rethrow`, and the
 // functions that park, which fail when the fiber is cancelled (11.4).
-pub fun runtimeRaises(symbol: String): Bool = symbol == "dovy_rt_rethrow" or symbol == "dovy_rt_sleep" or symbol == "dovy_rt_fiber_wait" or symbol == "dovy_rt_monitor_wait" or symbol == "dovy_rt_monitor_rewait" or symbol == "dovy_rt_check_cancelled"
+pub fun runtimeRaises(symbol: String): Bool = symbol == "dovy_rt_rethrow" or symbol == "dovy_rt_sleep" or symbol == "dovy_rt_fiber_wait" or symbol == "dovy_rt_task_wait" or symbol == "dovy_rt_monitor_wait" or symbol == "dovy_rt_monitor_rewait" or symbol == "dovy_rt_check_cancelled"

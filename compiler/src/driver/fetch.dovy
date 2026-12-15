@@ -219,7 +219,7 @@ internal fun resolvePrefix(url: String, prefix: String, cache: String): Result<S
 }
 
 // A temporary directory in the cache, unique to this build and `what`.
-fun scratchDir(cache: String, what: String): Result<String, String> {
+internal fun scratchDir(cache: String, what: String): Result<String, String> {
     let stamp = "${os.env("PPID") ?? ""}${hexDigest(what.bytes()).__slice(0, 12)}"
     let tmp = joinPath(joinPath(cache, "src"), "fetch-$stamp")
     removeTree(tmp)
@@ -232,7 +232,7 @@ fun scratchDir(cache: String, what: String): Result<String, String> {
 
 // Unpack the files under `dir` of `commit` into `tmp`; false when the
 // commit has no directory `dir`.
-fun unpackInto(url: String, commit: String, dir: String, cache: String, tmp: String): Result<Bool, String> {
+internal fun unpackInto(url: String, commit: String, dir: String, cache: String, tmp: String): Result<Bool, String> {
     let gitDir = "--git-dir=${cacheRepo(url, cache)?}"
     let treeish = if dir == "" then commit else "$commit:$dir"
     let found = os.run("git", [gitDir, "cat-file", "-e", treeish]).ok()

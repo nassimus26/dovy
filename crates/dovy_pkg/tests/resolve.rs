@@ -170,7 +170,8 @@ fn branches_commits_paths_and_bad_tags() {
     assert_eq!(by("lib").version.as_deref(), Some("1.1.0"));
     assert_eq!(by("follow").branch.as_deref(), Some("main"));
     assert_eq!(by("pinned").commit.as_deref(), Some(head.trim()));
-    assert!(by("local").source.starts_with("path+"));
+    // Relative to the project, so the lock file is the same everywhere.
+    assert_eq!(by("local").source, "path+../local");
     let text = std::fs::read_to_string(p.dir.join("dovy.lock")).unwrap();
     assert!(text.contains("checksum = \"sha256:"), "{text}");
 }

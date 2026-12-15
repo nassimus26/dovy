@@ -61,7 +61,7 @@ extend Collector {
             let k = tree.kinds[at]
             if tree.isToken(at) and not isTrivia(k) and k != Kind.ON_KW and k != Kind.COMMA and text != "on" {
                 if not TARGETS.contains(text) {
-                    problem(file, tree, at, "`$text` is not a kind of declaration")
+                    problem(file, tree, at, "`$text` is not a kind of declaration", "an annotation is used on ${TARGETS.join(", ")}")
                 } else if out.contains(text) {
                     problem(file, tree, at, "`$text` is listed twice")
                 } else {
@@ -195,7 +195,7 @@ extend Collector {
             return -1
         }
         if got != null and got.kind != ANNOTATION {
-            problem(file, tree, last, "`$name` is not an annotation")
+            problem(file, tree, last, "`$name` is not an annotation", "declare one with `annotation $name`")
             return -1
         }
         if got == null {
@@ -215,7 +215,7 @@ extend Collector {
             } else if LATER_ANNOTATIONS.contains(name) {
                 problem(file, tree, node, "`@$name` is not compiled yet")
             } else {
-                problem(file, tree, last, "there is no annotation `$name`")
+                problem(file, tree, last, "there is no annotation `$name`", "declare it: `annotation $name`, or import the package that does")
             }
             return -1
         }
@@ -223,7 +223,23 @@ extend Collector {
         let def = program.annotationDefs[ann]
         if def.limited and not def.targets.contains(target) {
             let what = if target == "Import" then "an import" else "a ${target.lower()}"
-            problem(file, tree, node, "`@$name` is not used on $what")
+            var allowed: List<String> = []
+            for t in def.targets {
+                allowed.add(if t == "Import" then "an import" else "a ${t.lower()}")
+            }
+            var shownAllowed = ""
+            if allowed.count == 1 {
+                shownAllowed = allowed[0]
+            } else if allowed.count > 1 {
+                var head: List<String> = []
+                var k = 0
+                while k + 1 < allowed.count {
+                    head.add(allowed[k])
+                    k += 1
+                }
+                shownAllowed = "${head.join(", ")} or ${allowed[allowed.count - 1]}"
+            }
+            problem(file, tree, node, "`@$name` is not used on $what", "it is declared for $shownAllowed")
             return -1
         }
         var given: List<Int> = []
@@ -261,7 +277,7 @@ extend Collector {
                 if named < 0 and not seenNamed and positional == 0 and tree.kinds[expr] == Kind.RANGE_EXPR and lo >= 0 and hi >= 0 {
                     let ends = tree.nodes(expr)
                     if ends.count != 2 or tree.token(expr, Kind.DOT2) < 0 {
-                        problem(file, tree, a, "`@$name` takes an inclusive range with both ends, such as `3..30`")
+                        problem(file, tree, a, "`@$name` takes an inclusive range with both ends, such as `3..30`", "for one bound, name it: `min = 3` or `max = 30`")
                         ok = false
                         continue
                     }

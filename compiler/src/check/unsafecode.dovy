@@ -98,7 +98,7 @@ extend BodyCk {
             return self.errorExpr(start, end)
         }
         if args.count != 1 {
-            self.error(start, "`String.fromC` takes the C string")
+            self.error(start, "`String.fromC` takes the C string", end, "`String.fromC(p)`, with `p` a `c.Str`")
             return self.errorExpr(start, end)
         }
         let node = self.argExpr(args[0])
@@ -115,7 +115,7 @@ extend BodyCk {
         }
         if t != adtType(cstr) and not bytes and t.kind != TypeKind.Error {
             let shown = self.show(t)
-            self.error(body.exprs[p].start, "`String.fromC` reads a `c.Str`, and this is ${articled(shown)}")
+            self.error(body.exprs[p].start, "`String.fromC` reads a `c.Str`, and this is ${articled(shown)}", body.exprs[p].end, "pass a `c.Str`, or a `Ptr<c.Char>` or `Ptr<u8>` to bytes ending in a zero byte")
         }
         let b = self.alloc(E_BUILTIN, STR, start, end)
         b.a = BI_FROM_C
@@ -125,7 +125,7 @@ extend BodyCk {
 
     internal fun needsUnsafe(what: String, at: Int) {
         if unsafeDepth == 0 {
-            self.error(at, "$what only inside `unsafe { ... }`")
+            self.error(at, "$what only inside `unsafe { ... }`", help = "the compiler cannot check what C does with memory; wrap the call in `unsafe`, once, in a safe function")
         }
     }
 
@@ -198,7 +198,7 @@ extend BodyCk {
             return
         }
         let shown = self.show(t)
-        self.error(at, "a `Ptr<$shown>` cannot be read or written: ${articled(shown)} has no C layout")
+        self.error(at, "a `Ptr<$shown>` cannot be read or written: ${articled(shown)} has no C layout", help = "point to numbers, `Bool`, `Char`, other pointers or `@Layout(C)` values")
     }
 }
 
@@ -219,7 +219,7 @@ extend BodyCk {
         let def = program.funcs[f]
         let name = def.name
         if def.kind != FuncKind.Free or def.generics.count > 0 {
-            error(start, "`$name` cannot be called by C")
+            error(start, "`$name` cannot be called by C", end, "C calls a top-level function without type parameters")
             return errorExpr(start, end)
         }
         if fty.kind != TypeKind.Fn {
@@ -239,7 +239,7 @@ extend BodyCk {
         }
         if not same {
             let got = types.function(params, def.ret)
-            error(start, "`$name` is a `${show(got)}`, but C calls a `${show(fty)}` here")
+            error(start, "`$name` is a `${show(got)}`, but C calls a `${show(fty)}` here", end, "a C callback has exactly the parameter and result types C calls it with")
             return errorExpr(start, end)
         }
         let e = alloc(E_CCALLBACK, want, start, end)
@@ -295,7 +295,9 @@ extend BodyCk {
             ok = self.isPointer(t) or (adt >= 0 and self.program.adts[adt].kind == AdtKind.Enum and self.ck.cx.layoutC(adt) and self.ck.cx.intBacked(adt))
         }
         if not ok {
-            self.error(at, "a value of the type `${self.show(t)}` cannot be one of C's variable arguments")
+            let sadt = self.types.adtOf(t)
+            let help = if t == STR then "pass `text.toC()`, a `c.Str`, for a `%s`" else if sadt >= 0 and self.ck.cx.layoutC(sadt) and self.program.adts[sadt].kind == AdtKind.Value then "pass its address, `Ptr<T>`, or its fields one by one" else "C's variable arguments are numbers, `Bool`, pointers, `c.Str` and `@Layout(C)` enums"
+            self.error(at, "a value of the type `${self.show(t)}` cannot be one of C's variable arguments", help = help)
         }
         return ok
     }
