@@ -21,7 +21,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `math` | Functions, constants, `BigInt`, `Decimal`, `Rational`, `Complex`, `random`, `simd` (portable vectors, stable from the first release), `diff` (automatic differentiation) |
 | `time` | `Instant`, `Duration`, `Date`, `Time`, `DateTime`, `ZonedDateTime`, `TimeZone`, formatting |
 | `io` | `Reader`, `Writer`, buffering, `stdin`, `stdout`, `stderr` |
-| `fs` | `Path`, `File`, directories, `walk` over a tree, watching, temporary files, positional and direct I/O, durability (17.10) |
+| `fs` | `Path`, `File`, the standard streams as files (`fs.stdin()`, `fs.stdout()`, `fs.stderr()`), directories, `walk` over a tree, watching, temporary files, positional and direct I/O, durability (17.10) |
 | `net` | TCP, UDP, Unix sockets; DNS with record queries (`net.dns`); TLS 1.3 and 1.2 with session inspection and X.509 validation (`net.tls`); QUIC (`net.quic`) (17.11). Each is a package of its own, compiled only when imported |
 | `http` | Client, server, routing, middleware, HTTP/1.1, HTTP/2 and HTTP/3, WebSocket, server-sent events |
 | `json`, `toml`, `yaml`, `csv`, `xml` | Parsing and writing; `@Derive` support |
@@ -291,6 +291,40 @@ On Linux these go through `io_uring` and park only the fiber ([11.1](11-concurre
 **Views of bytes.** A `value` whose fields are all fixed-size numbers, arrays of them, or other such values has a canonical little-endian layout ([29.3](29-distributed-execution.md#293-what-may-cross-machines)). For exactly those types, `bytes.view<T>(at = offset)` reads a `T` in place and `bytes.viewList<T>(at = offset, count = n)` gives a read-only list over the bytes, without copying; length and alignment are checked once, when the view is made, and `bytes.write(at = offset, value)` writes one back into a mutable buffer. No pointer and no unsafe code is involved, and a type with any other field is rejected at compile time with the field named.
 
 **Status (bytes):** `Bytes` and `ByteBuffer` are in the prelude: `Bytes` from a list, hexadecimal text or a string (`s.bytes()`), with indexing, `slice`, `take`, `drop`, `+`, `indexOf`, `startsWith`, `decodeUtf8`, `hex`, and integers read at an offset in either byte order (`readU16(at, bigEndian = true)` and the 8-, 32- and 64-bit forms), with `readI64s(at, count)` reading many little-endian 64-bit integers at once into a `List<Int>` (one copy by the runtime, `run/bytes_read_i64s.dovy`); `ByteBuffer` appends bytes, text and integers and writes integers in place, and `toBytes()` shares its bytes until either side changes. The `fs` package reads and writes whole files as bytes (`fs.readBytes`, `fs.writeBytes`) and `File` reads and writes them at the cursor or at an offset (`readBytes`, `writeBytes`, `readBytesAt`, `writeBytesAt`); the `net` package's sockets read and write `Bytes`. `File.open(path, direct = true)` and `File.update(path, direct = true)` bypass the page cache (`O_DIRECT` on Linux and FreeBSD, `F_NOCACHE` on macOS), with offsets and counts checked against `fs.DIRECT_ALIGNMENT` (4096) and the transfer done through an aligned buffer of the runtime, so any `Bytes` serves; `file.allocate(offset, length)` reserves space (`posix_fallocate`, `F_PREALLOCATE` on macOS) and grows the file to the end of it; `sync` uses `F_FULLFSYNC` on macOS. The `memory` package has `Budget(limit, name, parent)` with nested children, `reserve` giving a `Lease` that returns its bytes on `close()`, at the end of `use` or when its last reference goes away, `resize`, `buffer(size)` for a zeroed buffer paid for by the budget, and its use, peak and refusals; `Bytes.zeros(n)` makes a buffer. Tested by `run/bytes.dovy` and `run/memory_budget.dovy` in every build and the reference interpreter. `file.readInto(buffer, offset = at)` appends to the caller's `ByteBuffer`, from `at` or from the cursor without one, and returns the count read, so one buffer serves a loop of reads; `memory.stats()` gives the bytes of the allocator's chunks and of the pages given to each size class, counted per page and never per block, so allocating costs nothing more (the reference interpreter has no pool and reports none) (`run/systems_core.dovy`). `fs.walk` is as described below, a lazy iterator of `WalkEntry` whose links are told apart with `lstat`, loops found by device and file number, on macOS, Linux on x86-64 and AArch64 (`run/fs_walk.dovy`); it holds the sorted names of each directory on the current path, so its memory is the depth times the widest directory. `bytes.view<T>(at)` reads a value in place and `bytes.viewList<T>(at, count)` gives a `ViewList` that shares the bytes and reads each element when asked; `buffer.write(at, value)` writes one into a `ByteBuffer`. The canonical layout puts each field, in order, at the next multiple of its alignment (a number's size, a value's largest field's) and rounds the whole up to its alignment, as C does, little-endian; fields are integers of every width, `f32`, `f64`, `Bool` and such values, others rejected at compile time with the field named; offsets are checked against the alignment and the length once, when the view is made (`run/bytes_views.dovy`). `Bytes.allocate(size, hugePages = true)` asks Linux for transparent huge pages under the whole 2 MiB pages of the buffer before it is touched, and is an ordinary buffer elsewhere. `budget.stats()` gives a `BudgetStats` tree (limit, use, peak and refusals, with the children still alive), and `memory.stats().budgets` the trees of the budgets without a parent that have reserved or have children; budgets are listed weakly, so listing keeps none alive; `memory.stats().fiber` gives the calling fiber's share, the bytes the allocator took while it ran (pages for small blocks and whole large blocks, counted where the allocator leaves its fast path, so the paths that allocate and free stay as they were) and its stack (`run/memory_budget.dovy`). Not yet: arenas charged to a budget, budgets as metrics, huge pages on macOS and Windows, which need them at allocation and a privilege, and `Bytes.aligned`, which direct I/O does not need since its transfers go through an aligned buffer of the runtime; slices copy ([25.10](25-semantics.md#2510-conformance-suite)).
+
+**The standard streams.** `fs.stdin()`, `fs.stdout()` and `fs.stderr()` are the program's standard input, output and error as files, the same on every system (a program does not open `/dev/stdin`, which only Unix has). They carry bytes as they are, with no translation of line endings, so a program can speak a framed protocol over them, as a language server does:
+
+```kotlin dovy
+import fs
+
+fun main() {
+    let input = fs.stdin()
+    let out = fs.stdout()
+    var length = 0
+    while true {
+        let line = (input.readLine().ok() ?? "") ?? ""
+        if line == "" {
+            break
+        }
+        if line.startsWith("Content-Length:") {
+            length = line.drop(15).trim().toInt() ?? 0
+        }
+    }
+    var body = ""
+    while body.byteCount < length {
+        let more = input.read(length - body.byteCount).ok() ?? ""
+        if more == "" {
+            break
+        }
+        body = body + more
+    }
+    out.write("Content-Length: ${body.byteCount}\r\n\r\n$body").ok()
+}
+```
+
+On the standard input `read(max)` and `readBytes(max)` give what has arrived, at most `max` bytes, without waiting for more, and nothing at the end of the input; text is never cut inside a character. `readLine`, `readAll`, `lines()` and `chunks()` work as on any file. A file keeps what its `readLine` read ahead and gives it to its next `read` or `readBytes`, so a program reads its input through one file, or through the prelude's `readLine()`, not through several. What is written to `fs.stdout()` appears at once, after everything `print` wrote. Closing one of the three files, by `use`, `finish()` or the end of its owner, leaves the stream open.
+
+**Status (standard streams):** compiled, on Unix and Windows (the runtime maps the files to the process's standard handles), and in the reference interpreter. Tested by `run/fs_stdin.dovy`; the language server of the compiler written in Dovy reads its messages through `fs.stdin()`.
 
 **Walking a tree.** `fs.walk(root, maxDepth = null, followLinks = false, sameDevice = false)` is a lazy `Seq` over everything under `root`, parents before their contents and names in sorted order, so two runs give the same sequence. Each element is `Entry(path, kind, depth)` or `Failed(path, error)`: a directory that cannot be read, or an entry that vanished, is reported in place and the walk goes on. Symbolic links are reported and not followed; with `followLinks = true` a directory already on the current path, known by its device and file number, is reported as `Failed` with `LinkLoop` instead of being entered again. `skip = { entry -> ... }` prunes a directory before it is read. Memory is proportional to the depth, not to the size of the tree.
 

@@ -25,21 +25,21 @@ pub enum Level { Trace, Debug, Info, Warn, Error, Off }
 pub fun levelName(level: Level): String = match level {
     Level.Trace -> "trace"
     Level.Debug -> "debug"
-    Level.Info -> "info"
-    Level.Warn -> "warn"
+    Level.Info  -> "info"
+    Level.Warn  -> "warn"
     Level.Error -> "error"
-    Level.Off -> "off"
+    Level.Off   -> "off"
 }
 
 // The level named `name`, in any case, or null.
 pub fun parseLevel(name: String): Level? = match name.trim().lower() {
-    "trace" -> Level.Trace
-    "debug" -> Level.Debug
-    "info" -> Level.Info
+    "trace"            -> Level.Trace
+    "debug"            -> Level.Debug
+    "info"             -> Level.Info
     "warn" | "warning" -> Level.Warn
-    "error" -> Level.Error
-    "off" | "none" -> Level.Off
-    _ -> null
+    "error"            -> Level.Error
+    "off" | "none"     -> Level.Off
+    _                  -> null
 }
 
 // One named field of a record, its value already written as text.
@@ -205,7 +205,8 @@ pub value Logger(pub name: String, pub fields: List<Field> = []) {
     pub fun with(more: List<Field>): Logger = Logger(name, joined(fields, more))
 
     // A logger under this one: `orders` gives `orders.db`.
-    pub fun child(part: String): Logger = Logger(if name.isEmpty { part } else { "$name.$part" }, fields)
+    pub fun child(part: String): Logger =
+        Logger(if name.isEmpty { part } else { "$name.$part" }, fields)
 
     pub fun isEnabled(level: Level): Bool = enabled(level, name)
 
@@ -294,7 +295,11 @@ pub fun error(message: lazy String, fields: List<Field> = []) {
 
 // The fields of the `withFields` blocks around the caller.
 // They go with remote tasks to the node they run on (29.4).
-lazy let contextFields: ContextKey<List<Field>> = __travellingKey<List<Field>>("log.fields", { v -> binary.encodeWire(v) }, { a -> binary.decodeWire<List<Field>>(a.data).ok() })
+lazy let contextFields: ContextKey<List<Field>> = __travellingKey<List<Field>>(
+    "log.fields",
+    { v -> binary.encodeWire(v) },
+    { a -> binary.decodeWire<List<Field>>(a.data).ok() },
+)
 
 // Runs `body` with `fields` added to every record logged inside it, in
 // this fiber and in the tasks started there (chapter 11.9): a request's
@@ -319,7 +324,8 @@ fun emit(given: Record) {
         s(record)
         return
     }
-    __fs(2, "/dev/stderr", formatRecord(record, settings.currentFormat(), settings.timeShown()) + "\n")
+    // The standard error by its number, the same on every system.
+    __fs(13, "2", formatRecord(record, settings.currentFormat(), settings.timeShown()) + "\n")
 }
 
 // A record as one line of text or JSON, without the line ending.
@@ -428,7 +434,7 @@ pub fun jsonString(text: String): String {
                 0x0A -> "\\n"
                 0x0D -> "\\r"
                 0x09 -> "\\t"
-                _ -> "\\u00${hexDigit(b / 16)}${hexDigit(b % 16)}"
+                _    -> "\\u00${hexDigit(b / 16)}${hexDigit(b % 16)}"
             })
             start = i + 1
         }
