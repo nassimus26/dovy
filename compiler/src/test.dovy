@@ -622,7 +622,7 @@ fun runnerSource(tests: List<TestDecl>, toRun: List<Int>, jobs: Int, failFast: B
     let s = StringBuilder()
     s.append(RUNNER_HEAD)
     for k in toRun {
-        s.append("\nfun __outcome_$k(): String {\n    match ${testFnName(k)}() {\n        Ok(_) -> return \"\"\n        Err(e) -> return __describe(e)\n    }\n}\n")
+        s.append("\nfun __outcome_$k(): String {\n    match ${testFnName(k)}() {\n        Ok(_) -> return \"\"\n        Err(e) -> return __describe(e) + __errorTrace()\n    }\n}\n")
     }
     // Waves: parallel tests in groups of `jobs`, then each `@Serial` one
     // alone.

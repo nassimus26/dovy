@@ -2270,7 +2270,11 @@ mod trace {
     /// as its frame pointer is that stack pointer (`llvm.frameaddress`),
     /// with the saved frame pointer somewhere above. The system unwinds
     /// the frame from there. Code without unwind information (or an
-    /// unknown `pc`) is read as a plain frame record.
+    /// unknown `pc`) is read as a plain frame record, and so is code that
+    /// sets its frame register before the rest of its prologue (the native
+    /// code generators of both compilers: `push rbp; mov rbp, rsp` first),
+    /// whose frame pointer is that register: the system's unwind from it
+    /// would undo the later steps from the wrong stack pointer.
     #[cfg(all(windows, target_arch = "x86_64"))]
     fn caller(pc: usize, fp: usize) -> Option<(usize, usize)> {
         use core::ffi::c_void;
@@ -2291,10 +2295,12 @@ mod trace {
         // Rip at 0xF8.
         #[repr(C, align(16))]
         struct Context([u8; 1232]);
-        /// The function holding `pc`, its image, and the distance from the
+        /// The function holding `pc`, its image, the distance from the
         /// stack pointer after its prologue to its frame register (`rbp`),
-        /// when it keeps one.
-        fn function(pc: usize) -> Option<(*mut u32, u64, Option<usize>)> {
+        /// when it keeps one, and whether it keeps a frame record at its
+        /// frame register (the register is set before the prologue's last
+        /// step).
+        fn function(pc: usize) -> Option<(*mut u32, u64, Option<usize>, bool)> {
             let mut base = 0u64;
             // SAFETY: a lookup in the loaded images' tables.
             let entry = unsafe { RtlLookupFunctionEntry(pc as u64, &mut base, core::ptr::null_mut()) };
@@ -2304,13 +2310,17 @@ mod trace {
             // SAFETY: `RUNTIME_FUNCTION` is begin, end and the unwind
             // information's address, image-relative; that information's
             // fourth byte is the frame register (low half, 5 for `rbp`)
-            // and its offset in 16-byte units (high half).
-            let frame = unsafe {
+            // and its offset in 16-byte units (high half). Its codes
+            // follow, last step of the prologue first: the third byte
+            // counts them, the low half of a code's second byte is its
+            // operation (3 sets the frame register).
+            let (frame, codes, last) = unsafe {
                 let info = (base as usize + entry.add(2).read() as usize) as *const u8;
-                info.add(3).read()
+                (info.add(3).read(), info.add(2).read(), info.add(5).read() & 15)
             };
             let offset = (frame & 15 == 5).then_some(usize::from(frame >> 4) * 16);
-            Some((entry, base, offset))
+            let record = offset == Some(0) && codes > 0 && last != 3;
+            Some((entry, base, offset, record))
         }
         let plain = || {
             // SAFETY: as on the other systems.
@@ -2319,7 +2329,17 @@ mod trace {
         if pc == 0 {
             return plain();
         }
-        let Some((entry, base, offset)) = function(pc) else { return plain() };
+        // The caller's frame pointer, from its frame register `bp`.
+        let from = |bp: usize, ret: usize| match function(ret) {
+            Some((_, _, Some(off), false)) => bp.wrapping_sub(off),
+            _ => bp,
+        };
+        let Some((entry, base, offset, record)) = function(pc) else { return plain() };
+        if record {
+            // SAFETY: as on the other systems.
+            let (bp, ret) = unsafe { (*(fp as *const usize), *(fp as *const usize).add(1)) };
+            return Some((from(bp, ret), ret));
+        }
         let mut ctx = Context([0; 1232]);
         let put = |ctx: &mut Context, at: usize, v: usize| ctx.0[at..at + 8].copy_from_slice(&(v as u64).to_le_bytes());
         put(&mut ctx, 0xF8, pc);
@@ -2345,7 +2365,8 @@ mod trace {
         // The caller's frame pointer in the same terms: its frame register
         // less its offset, or its stack pointer.
         let next = match function(ret) {
-            Some((_, _, Some(off))) => bp.wrapping_sub(off),
+            Some((_, _, Some(off), false)) => bp.wrapping_sub(off),
+            Some((_, _, _, true)) => bp,
             _ => sp,
         };
         Some((next, ret))

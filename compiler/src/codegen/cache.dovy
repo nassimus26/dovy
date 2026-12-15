@@ -37,8 +37,9 @@ pub class ObjectCache(pub dir: String) {
 
     pub get on: Bool = dir != ""
 
-    // Where the entry `key` is kept.
-    pub fun path(key: String): String = fs.join(dir, key)
+    // Where the entry `key` is kept. An object entry (a bare key) ends in
+    // `.o`: MSVC's link.exe takes a file with no extension for `key.obj`.
+    pub fun path(key: String): String = fs.join(dir, if key.__find(".", 0) >= 0 then key else "$key.o")
 
     // The path of the entry `key`, if the cache holds it.
     pub fun find(key: String): String? {

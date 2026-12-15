@@ -209,7 +209,11 @@ impl FnLower<'_, '_> {
     pub(super) fn err_trace_intrinsic(&mut self) {
         let r = self.func.ret_local.expect("`__errorTrace` gives a string");
         let out = Place::local(r, self.func.locals[r.0 as usize]);
-        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::ErrTrace), args: vec![Operand::Addr(out)] });
+        self.push(Stmt::Call {
+            dest: None,
+            callee: Callee::Runtime(RuntimeFn::ErrTrace),
+            args: vec![Operand::Addr(out)],
+        });
         self.term(Terminator::Return);
     }
 

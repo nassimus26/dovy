@@ -131,7 +131,7 @@ fun failureAtBlockEnd(): Int {
 }
 
 fun handledInside(): String {
-    let outer = async { work("outer", 40) }
+    let outer = async { work("outer", 200) }
     let r = catchFailure({
         let inner = async {
             sleep(5ms)

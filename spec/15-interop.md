@@ -299,7 +299,69 @@ fun count(text: String): Result<Int, RustError<tokenizers.Error>> {
 
 ## 15.5 Java
 
-`import java "org.apache.pdfbox.pdmodel" as pd` imports a Java package from the jars declared in `[java-dependencies]` ([12.11](12-modules-and-packages.md#1211-foreign-dependencies)). It starts a JVM inside the process on first use and calls it through JNI; the JDK and the jars are fetched by `dovy` and shipped with the release build. It exists so that migrated code can keep using Java libraries that have no Dovy equivalent yet. It costs the JVM's memory and startup, so the migration report lists every remaining use.
+### Using Java libraries
+
+`import java "org.apache.pdfbox.pdmodel" as pd` imports a Java package from the jars declared in `[java-dependencies]` ([12.11](12-modules-and-packages.md#1211-foreign-dependencies)), typed from the jars' own class files: classes, constructors, methods, fields and generics, with checked exceptions as `Result` errors and `AutoCloseable` objects usable with `use`. Nobody installs a JVM, and in the default mode no JVM runs at all.
+
+```kotlin dovy
+import java "org.apache.pdfbox.pdmodel" as pd
+
+fun pages(path: String): Result<Int> {
+    use doc = pd.PDDocument.load(path)?
+    return Ok(doc.getNumberOfPages())
+}
+```
+
+```toml
+[java]
+jdk = "21"                          # pinned and downloaded by dovy; "system" uses JAVA_HOME
+mode = "native"                     # the default; "jvm" for every jar, or per dependency
+
+[java-dependencies]
+pdfbox = "org.apache.pdfbox:pdfbox:3.0.3"
+groovy = { coordinates = "org.apache.groovy:groovy:4.0.24", mode = "jvm" }
+```
+
+A Java library runs in one of two ways, chosen per dependency:
+
+- **Compiled ahead of time (`mode = "native"`, the default).** `dovy build` compiles the jars, with only the classes and methods the program reaches, into a native library with GraalVM Native Image, which `dovy` downloads and pins like the JDK. It generates the entry points for exactly the members the Dovy program uses (Native Image's `@CEntryPoint` methods, one per member), so Dovy calls the library through the C ABI as it calls C (15.2): no JVM, no class loading and no warm-up at run time, the library's own garbage collector inside it, and one executable to ship. Reflection, resources and proxies that the library needs are found by running its use under Native Image's tracing agent where the library does not ship that configuration itself (the same agent the Java migration index uses, 16.3), and are kept in `java-config/` beside `dovy.toml` for review.
+- **In a JVM inside the process (`mode = "jvm"`).** For a library Native Image cannot compile (one that generates bytecode at run time or loads classes it cannot know of), the program starts a JVM inside its own process on first use and calls it through JNI. In development it is the pinned JDK from `dovy`'s cache. A release build ships a runtime made by `jlink` with only the modules the jars use, in `lib/java/` next to the executable, so the machine that runs the program needs nothing installed. It costs the JVM's memory and start-up, and `dovy build` says which dependencies need it and why.
+
+Either way the program sees the same typed package, and a dependency moves from one mode to the other with no change to the code. Calls are made from a fiber like any foreign call (15.8): a long Java call holds its carrier, as a long C call does. Java objects held by Dovy are released with their last Dovy reference. A Java exception that the member declares is a `Result` error with its class, message and Java stack; any other fails the calling fiber. Migrated code keeps using the Java libraries that have no Dovy equivalent yet this way, and the migration report lists every remaining use (16.7).
+
+- Status: not implemented yet. The bridge is built with the migration demo (Phase 6), which needs it to keep unmapped Java libraries working and to run a service's original tests against its migrated program; `dovy add --java` comes with the other one-step commands (Phase 7).
+
+### Exposing Dovy to Java
+
+A project with `[lib] type = "java"` is a library for the JVM: Java, Kotlin, Scala and every other JVM language call it as an ordinary dependency, with no JNI code, no header and no native build written by anyone.
+
+```kotlin dovy
+// dovy.toml: [lib] type = "java", and [lib.java] group = "com.acme", artifact = "textkit"
+@Export
+pub fun tokenize(text: String): List<String> = text.split(" ")
+
+@Export
+pub value Span(start: Int, end: Int)
+
+@Export
+pub fun widen(s: Span, by: Int): Result<Span, TextError> { ... }
+```
+
+```java
+import com.acme.textkit.Textkit;
+import com.acme.textkit.Span;
+
+List<String> words = Textkit.tokenize("one import away");
+Span wider = Textkit.widen(new Span(4, 9), 2);     // an Err throws TextkitException
+```
+
+- **What is built.** `dovy build` builds the C library of 15.2 (the `@Export` functions behind the C ABI, with its header) for each target in `[lib.java] targets` (by default the six desktop and server targets: Linux, macOS and Windows on x86-64 and Arm), and a jar, `target/java/<artifact>-<version>.jar`, with a `pom.xml`. The jar holds the generated Java classes and each target's native library under `META-INF/native/<os>-<arch>/`, which the classes extract once into a cache directory and load on first use, so the jar is the only thing a Java project adds. `dovy publish --maven` deploys the jar and its pom to a Maven repository (Maven Central, or the one `[lib.java] repository` names), signed as Maven Central requires.
+- **The Java side calls through the Foreign Function and Memory API** (`java.lang.foreign`, final since Java 22): the generated classes hold one `MethodHandle` per exported function, made by `Linker.nativeLinker()` from the library's symbols, with the struct layouts of 25.8 as `MemoryLayout`s, as `jextract` would write them, but wrapped in a typed API so that Java code never sees a `MemorySegment`. `[lib.java] release` below 22 (down to 8) generates the same Java API over JNI instead: `dovy` writes the JNI glue in C and compiles it into the native library with clang, so the jar works on older JVMs and on Android, where the same glue is packaged as an AAR with a `.so` per Android ABI, the form the Android library target of 23.2 takes. The choice changes no line of Dovy or of the Java code that calls it.
+- **Types.** `Int` and the fixed-size integers are `long`, `int`, `short` and `byte`, unsigned ones as the next wider signed type where they fit; `f64`, `f32` and `Bool` are `double`, `float` and `boolean`; `String` is `java.lang.String`, copied once as UTF-8 each way; `T?` is a nullable reference (`@Nullable`, boxed for primitives); `List<T>` is a `java.util.List<T>`, and a list of numbers is also accepted and returned as a primitive array (`long[]`, `double[]`) copied in one block; `Bytes` is `byte[]` and, for a call that only reads, a `java.nio.ByteBuffer` read in place; `Map<String, V>` is a `java.util.Map`; an exported `value` is a Java record with the same fields; an exported enum without payloads is a Java `enum`; a `Result<T, E>` returns `T` and throws `<Artifact>Exception`, a checked exception carrying the error's text and, for an exported error enum, its variant; a failure of the Dovy function throws `<Artifact>Failure`, an unchecked exception with the failure's message and Dovy's stack. Other exported classes are Java objects holding the Dovy reference, released by `close()` (`AutoCloseable`) or, failing that, by a `Cleaner` when the Java object is collected.
+- **Threads.** Any Java thread, virtual threads included, may call in. The call runs on a fiber of Dovy's runtime, which starts at the first call on threads of its own, as for any C caller (15.2), so a Dovy function that parks never blocks a carrier of the JVM; the Java thread waits for the result. Calls from many Java threads run in parallel.
+- **Callbacks.** An exported function may take a function type (`(String) -> Bool`); Java passes a lambda of the matching generated functional interface, called back through an upcall stub (FFM) or a cached JNI reference, on the calling fiber's carrier.
+- **Both ways in one process.** A Dovy program that embeds a JVM with `import java` and a Java program that loads a Dovy library use the same runtime rules: one Dovy runtime per process, one JVM per process.
+- Status: not implemented yet (Phase 7). What it builds on is implemented: `@Export`, the C library kind with its generated header, C calling Dovy from threads Dovy did not start, and structs by value at the C boundary (15.2).
 
 ## 15.6 C++
 
@@ -371,7 +433,7 @@ python = { package = "scikit-learn", versions = ">=1.4,<2", module = "sklearn", 
 - **Importing.** `import py "sklearn"` then binds the native package's facade, `learn.compat.sklearn`, which has the Python names in Dovy's shape (`LogisticRegression(maxIter = 200)`, `fit`, `predict`, `score`) and returns Dovy tensors. New code may as well write `import learn` directly; the facade exists so that code written against the Python API, migrated code first of all ([chapter 16](16-migration.md)), uses the native library unchanged.
 - **Gaps.** When the program uses a name the native library does not cover, the compiler says which, with the warning `native-gap`, and that name alone goes to the foreign library: `dovy` installs it, and values cross without a copy (tensors and arrays through DLPack and the buffer protocol, 15.9). A program with no gap ships no interpreter for it. `native = "only"` on the dependency turns gaps into errors; `native = false` uses the foreign library everywhere, and `[package] prefer-native = false` does so for every dependency.
 - **Seeing it.** `dovy tree --native` lists each foreign dependency, its native replacement, the names the program uses from it, and which of them still go to the foreign library. `dovy build --size-report` ([23.7](23-targets-and-execution.md#237-startup-and-footprint-targets)) counts what each foreign runtime still adds.
-- Status: not implemented yet (Phase 7). The native libraries themselves are built in their own phases: the drivers in Phase 2; `tensor`, `ml` and `learn` with Dovy-AI and the database with Dovy-DB, both products of the Ecosystem, Phase 5.
+- Status: not implemented yet (Phase 7). The native libraries themselves are built in their own phases: the drivers in Phase 3; `tensor`, `ml` and `learn` with Dovy-AI and the database with Dovy-DB, both products of the Ecosystem, Phase 5.
 
 ---
 

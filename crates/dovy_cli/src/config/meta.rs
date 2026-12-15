@@ -88,6 +88,10 @@ pub struct Prop {
     pub owner: String,
     /// Where the field is declared: file and name.
     pub def: Option<(usize, TextRange)>,
+    /// The field: its type and index.
+    pub field: Option<(AdtId, usize)>,
+    /// The key is the field's own name (no `@Name`, no `@Naming`).
+    pub follows_name: bool,
 }
 
 /// A table of settings: a nested configuration value.
@@ -97,6 +101,8 @@ pub struct Group {
     pub ty: String,
     pub doc: Option<String>,
     pub def: Option<(usize, TextRange)>,
+    pub field: Option<(AdtId, usize)>,
+    pub follows_name: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -142,6 +148,30 @@ pub fn rename(name: &str, style: &str) -> String {
     out
 }
 
+/// A kebab-case key back in camel case: `max-size` is `maxSize`.
+pub fn rename_back(key: &str) -> String {
+    let lower;
+    let key = if key.chars().any(|c| c.is_ascii_lowercase()) {
+        key
+    } else {
+        lower = key.to_ascii_lowercase();
+        &lower
+    };
+    let mut out = String::new();
+    let mut up = false;
+    for c in key.chars() {
+        if c == '-' || c == '_' {
+            up = true;
+        } else if up {
+            out.extend(c.to_uppercase());
+            up = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 impl Prop {
     /// The key as files are recommended to write it: `pool.max-size`.
     pub fn kebab(&self) -> String {
@@ -164,6 +194,18 @@ impl Meta {
     pub fn renamed(&self, path: &[String]) -> Option<&Prop> {
         let n = norm_path(path);
         self.props.iter().find(|p| p.renamed.iter().any(|r| norm_path(r) == n))
+    }
+
+    /// The keys a field is read under (one for each place its type is
+    /// used), and whether each follows the field's name.
+    pub fn keys_of_field(&self, adt: AdtId, index: usize) -> Vec<(Vec<String>, bool)> {
+        let id = Some((adt, index));
+        self.props
+            .iter()
+            .filter(|p| p.field == id)
+            .map(|p| (p.path.clone(), p.follows_name))
+            .chain(self.groups.iter().filter(|g| g.field == id).map(|g| (g.path.clone(), g.follows_name)))
+            .collect()
     }
 
     pub fn group(&self, path: &[String]) -> Option<&Group> {
@@ -502,7 +544,10 @@ impl Collect<'_> {
             if anns.iter().any(|a| a.name == "Skip") {
                 continue;
             }
-            let given = anns.iter().find(|a| a.name == "Name").and_then(first_string).unwrap_or(fname.clone());
+            let named = anns.iter().find(|a| a.name == "Name").and_then(first_string);
+            let follows_name = named.is_none() && naming == "Camel";
+            let given = named.unwrap_or(fname.clone());
+            let field_id = def.fields.iter().position(|f| f.name == fname).map(|i| (adt, i));
             let key = rename(&given, &naming);
             let mut path = prefix.clone();
             path.push(key);
@@ -522,6 +567,8 @@ impl Collect<'_> {
                         ty: self.hir.show(fdef.ty),
                         doc: gdoc,
                         def: place,
+                        field: field_id,
+                        follows_name,
                     });
                 }
                 self.walk(inner, path, env, depth + 1);
@@ -574,6 +621,8 @@ impl Collect<'_> {
                 env: env_name,
                 owner: owner.clone(),
                 def: place,
+                field: field_id,
+                follows_name,
             });
         }
     }
@@ -605,7 +654,14 @@ pub fn collect(hir: &Hir, files: &[Source]) -> Meta {
             root.map(|r| r.split('.').filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default();
         if !prefix.is_empty() && c.meta.group(&prefix).is_none() {
             let ty = crate::lsp::short_type_name(&hir.adt(a).name).to_string();
-            c.meta.groups.push(Group { path: prefix.clone(), ty, doc: doc_before(&node), def: None });
+            c.meta.groups.push(Group {
+                path: prefix.clone(),
+                ty,
+                doc: doc_before(&node),
+                def: None,
+                field: None,
+                follows_name: false,
+            });
         }
         c.walk(a, prefix, &env, 0);
     }

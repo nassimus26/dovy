@@ -25,10 +25,11 @@ pub fn embedded(file: usize, path: &str) -> Option<Result<Vec<u8>, String>> {
 }
 
 /// The paths a source text embeds: the string literals given to `embed(`
-/// and `embedBytes(`, as written between the quotes.
+/// and `embedBytes(`, and the `schema` of a `@GraphQLClient` (24.5), as
+/// written between the quotes.
 pub fn embed_paths(text: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for word in ["embed(\"", "embedBytes(\""] {
+    for word in ["embed(\"", "embedBytes(\"", "GraphQLClient(schema = \""] {
         let mut rest = text;
         while let Some(at) = rest.find(word) {
             let before = rest[..at].chars().next_back();

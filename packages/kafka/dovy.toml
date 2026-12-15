@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Nassim MOUALEK
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-# The Kafka client (Phase 2 step 9): librdkafka's C API, with fibers in
+# The Kafka client (Phase 3 step 9): librdkafka's C API, with fibers in
 # place of its callbacks.
 [package]
 name = "kafka"

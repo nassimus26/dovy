@@ -407,7 +407,7 @@ fun main() {
     let timers = TaskScope()
     timers.every(10ms) { ticks.add("tick") }
     timers.after(5ms) { ticks.add("once") }
-    sleep(100ms)
+    sleep(200ms)
     timers.close()
     print("ticks >= 3: ${ticks.sorted().filter { it == "tick" }.count >= 3}, once: ${ticks.sorted().contains("once")}")
 

@@ -1,0 +1,468 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Configuration metadata (chapter 24.3) read from the checked program
+// and its source: every setting the `@Derive(Config)` types read. A port
+// of `collect` of crates/dovy_cli/src/config/meta.rs. A type's
+// declaration is the one the first pass read it from.
+
+import configfiles.{Meta, Prop, Group, SettingKind, KindTag, kindOf, kindHolding, enumKind, rename}
+import syntax.{Tree, Kind}
+import types.{Type, TypeKind}
+
+// An annotation as written: its name, and its arguments' nodes, each
+// with its name when given as `name = value`.
+value CfgAnn(name: String, names: List<String?>, args: List<Int>)
+
+// The name after the last dot outside brackets: `List<Int>.second`.
+fun cfgShortName(name: String): String {
+    var depth = 0
+    var cut = 0
+    var i = 0
+    while i < name.byteCount {
+        let c = name.__byte(i)
+        if c == 0x3C or c == 0x28 {
+            depth += 1
+        } else if c == 0x3E or c == 0x29 {
+            depth -= 1
+        } else if c == 0x2E and depth == 0 {
+            cut = i + 1
+        }
+        i += 1
+    }
+    return name.__slice(cut, name.byteCount)
+}
+
+fun cfgAfterDot(name: String): String {
+    let dot = name.lastIndexOf(".") ?? return name
+    return name.__slice(dot.byte + 1, name.byteCount)
+}
+
+fun cfgAnnotations(tree: Tree, node: Int): List<CfgAnn> {
+    var out: List<CfgAnn> = []
+    for a in tree.nodes(node) {
+        if tree.kinds[a] != Kind.ANNOTATION {
+            continue
+        }
+        let path = tree.child(a, Kind.PATH)
+        let name = if path < 0 then "" else tree.textOf(path)
+        var names: List<String?> = []
+        var args: List<Int> = []
+        let list = tree.child(a, Kind.ARG_LIST)
+        if list >= 0 {
+            for arg in tree.nodes(list) {
+                if tree.kinds[arg] != Kind.ARG {
+                    continue
+                }
+                let named = tree.child(arg, Kind.NAME)
+                var expr = -1
+                for n in tree.nodes(arg) {
+                    if tree.kinds[n] != Kind.NAME {
+                        expr = n
+                    }
+                }
+                if expr < 0 {
+                    continue
+                }
+                names.add(if named < 0 then null else tree.textOf(named))
+                args.add(expr)
+            }
+        }
+        out.add(CfgAnn(cfgAfterDot(name), names, args))
+    }
+    return out
+}
+
+fun cfgAnnotation(anns: List<CfgAnn>, name: String): CfgAnn? {
+    for a in anns {
+        if a.name == name {
+            return a
+        }
+    }
+    return null
+}
+
+// The text of a string literal, or null when `node` is none.
+fun cfgString(tree: Tree, node: Int): String? {
+    if tree.kinds[node] != Kind.STRING_LIT {
+        return null
+    }
+    var out = StringBuilder()
+    var at = tree.first(node)
+    while at >= 0 {
+        if tree.isToken(at) and tree.kinds[at] == Kind.STR_TEXT {
+            out.append(tree.textOf(at))
+        }
+        at = tree.next(at)
+    }
+    return out.build()
+}
+
+fun cfgInt(tree: Tree, node: Int): Int? {
+    var out = StringBuilder()
+    let text = tree.textOf(node)
+    var i = 0
+    while i < text.byteCount {
+        let c = text.__byte(i)
+        if c != 0x5F and c != 0x20 and not (c >= 0x09 and c <= 0x0D) {
+            out.append(text.__slice(i, i + 1))
+        }
+        i += 1
+    }
+    let t = out.build()
+    return (if t.startsWith("+") then t.__slice(1, t.byteCount) else t).toInt(10)
+}
+
+fun cfgFirstString(tree: Tree, a: CfgAnn?): String? {
+    let ann = a ?? return null
+    if ann.args.count == 0 {
+        return null
+    }
+    return cfgString(tree, ann.args[0])
+}
+
+// The `///` comment right before `node`.
+fun cfgDocBefore(tree: Tree, node: Int): String? {
+    let parent = tree.parents[node]
+    if parent < 0 {
+        return null
+    }
+    // The elements before `node` in its parent, nearest last.
+    var before: List<Int> = []
+    var at = tree.first(parent)
+    while at >= 0 and at != node {
+        before.add(at)
+        at = tree.next(at)
+    }
+    var lines: List<String> = []
+    var i = before.count - 1
+    while i >= 0 {
+        let k = tree.kinds[before[i]]
+        if k == Kind.DOC_COMMENT {
+            var t = tree.textOf(before[i])
+            var slashes = 0
+            while slashes < t.byteCount and t.__byte(slashes) == 0x2F {
+                slashes += 1
+            }
+            lines.insert(0, t.__slice(slashes, t.byteCount).trim())
+        } else if k != Kind.NEWLINE and k != Kind.WHITESPACE {
+            break
+        }
+        i -= 1
+    }
+    let doc = lines.join(" ").trim()
+    return if doc == "" then null else doc
+}
+
+class ConfigCollect(c: Collector) {
+    var meta = Meta()
+    var names = c.program.names()
+
+    internal fun result(): Meta = meta
+
+    // The declaration of `adt`, or none.
+    internal fun decl(adt: Int): AdtSyntax? {
+        for s in c.syntax {
+            if s.id == adt {
+                return s
+            }
+        }
+        return null
+    }
+
+    internal fun isConfig(adt: Int): Bool {
+        for d in c.deriveFormats {
+            if d.adt == adt and d.name == "Config" {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun show(ty: Type): String = c.program.types.show(ty, names)
+
+    // The kind of a setting of type `ty`, and whether it may be null.
+    fun kindOfType(ty: Type): (SettingKind, Bool) {
+        let types = c.program.types
+        let inner = types.inner(ty)
+        if inner != null {
+            return (kindOfType(inner).0, true)
+        }
+        if ty.kind == TypeKind.Bool {
+            return (kindOf(KindTag.Bool), false)
+        }
+        if ty.kind == TypeKind.Str or ty.kind == TypeKind.Char {
+            return (kindOf(KindTag.Str), false)
+        }
+        if ty.kind == TypeKind.Int {
+            return (kindOf(KindTag.Int), false)
+        }
+        if ty.kind == TypeKind.Float {
+            return (kindOf(KindTag.Float), false)
+        }
+        let adt = types.adtOf(ty)
+        if adt < 0 {
+            return (kindOf(KindTag.Other), false)
+        }
+        let def = c.program.adts[adt]
+        let name = cfgShortName(def.name)
+        let args = types.argsOf(ty)
+        if name == "Duration" {
+            return (kindOf(KindTag.Duration), false)
+        }
+        if (name == "List" or name == "Set") and args.count == 1 {
+            return (kindHolding(KindTag.List, kindOfType(args[0]).0), false)
+        }
+        if name == "Map" and args.count == 2 {
+            return (kindHolding(KindTag.Map, kindOfType(args[1]).0), false)
+        }
+        if def.kind == AdtKind.Enum {
+            var variants: List<String> = []
+            for v in def.variants {
+                variants.add(v.name)
+            }
+            return (enumKind(variants), false)
+        }
+        if def.kind == AdtKind.Value and def.fields.count == 1 and not isConfig(adt) {
+            return (kindOfType(def.fields[0].ty).0, false)
+        }
+        return (kindOf(KindTag.Other), false)
+    }
+
+    // A type whose fields are tables of settings, or -1.
+    internal fun nested(written: Type): Int {
+        let types = c.program.types
+        let ty = types.inner(written) ?? written
+        let adt = types.adtOf(ty)
+        if adt < 0 {
+            return -1
+        }
+        let def = c.program.adts[adt]
+        if types.argsOf(ty).count > 0 or cfgShortName(
+            def.name,
+        ) == "Duration" or def.kind == AdtKind.Enum {
+            return -1
+        }
+        let plain = def.kind == AdtKind.Value and def.fields.count == 1 and not isConfig(adt)
+        return if plain then -1 else adt
+    }
+
+    internal fun addGroup(
+        path: List<String>,
+        ty: String,
+        doc: String?,
+        file: Int,
+        start: Int,
+        end: Int,
+    ) {
+        let g = Group(path, ty)
+        g.doc = doc
+        g.defFile = file
+        g.defStart = start
+        g.defEnd = end
+        meta.groups.add(g)
+    }
+
+    internal fun hasGroup(path: List<String>): Bool = meta.group(path) != null
+
+    internal fun walk(adt: Int, prefix: List<String>, env: String, depth: Int) {
+        if depth > 8 {
+            return
+        }
+        let written = decl(adt) ?? return
+        let tree = written.tree
+        let def = c.program.adts[adt]
+        let owner = cfgShortName(def.name)
+        let typeAnns = cfgAnnotations(tree, written.node)
+        var naming = "Camel"
+        let namingAnn = cfgAnnotation(typeAnns, "Naming")
+        if namingAnn != null and namingAnn.args.count > 0 {
+            naming = cfgAfterDot(tree.textOf(namingAnn.args[0]))
+        }
+        let header = tree.child(written.node, Kind.HEADER)
+        if header < 0 {
+            return
+        }
+        for field in tree.nodes(header) {
+            if tree.kinds[field] != Kind.FIELD {
+                continue
+            }
+            let nameNode = tree.child(field, Kind.NAME)
+            if nameNode < 0 {
+                continue
+            }
+            let fname = tree.textOf(nameNode)
+            var fty: Type? = null
+            for f in def.fields {
+                if fty == null and f.name == fname {
+                    fty = f.ty
+                }
+            }
+            let ty = fty ?? continue
+            let anns = cfgAnnotations(tree, field)
+            if cfgAnnotation(anns, "Skip") != null {
+                continue
+            }
+            let named = cfgFirstString(tree, cfgAnnotation(anns, "Name"))
+            let follows = named == null and naming == "Camel"
+            let given = named ?? fname
+            var path: List<String> = []
+            for k in prefix {
+                path.add(k)
+            }
+            path.add(rename(given, naming))
+            // The default: the first node after `=`.
+            var default: String? = null
+            var at = tree.first(field)
+            var afterEq = false
+            while at >= 0 and default == null {
+                if afterEq and not tree.isToken(at) {
+                    default = tree.textOf(at)
+                }
+                if tree.isToken(at) and tree.kinds[at] == Kind.EQ {
+                    afterEq = true
+                }
+                at = tree.next(at)
+            }
+            let doc = cfgDocBefore(tree, field)
+            let inner = nested(ty)
+            if inner >= 0 {
+                if not hasGroup(path) {
+                    var gdoc = doc
+                    if gdoc == null {
+                        let innerDecl = decl(inner)
+                        if innerDecl != null {
+                            gdoc = cfgDocBefore(innerDecl.tree, innerDecl.node)
+                        }
+                    }
+                    addGroup(
+                        path,
+                        show(ty),
+                        gdoc,
+                        written.file,
+                        tree.starts[nameNode],
+                        tree.ends[nameNode],
+                    )
+                    meta.groups[meta.groups.count - 1].follows = follows
+                }
+                walk(inner, path, env, depth + 1)
+                continue
+            }
+            let kind = kindOfType(ty)
+            var min: Int? = null
+            var max: Int? = null
+            let range = cfgAnnotation(anns, "Range")
+            if range != null {
+                var i = 0
+                while i < range.args.count {
+                    let n = range.args[i]
+                    let named = range.names[i]
+                    if named == "min" {
+                        min = cfgInt(tree, n)
+                    } else if named == "max" {
+                        max = cfgInt(tree, n)
+                    } else if tree.kinds[n] == Kind.RANGE_EXPR {
+                        let ends = tree.nodes(n)
+                        let exclusive = tree.textOf(n).contains("..<")
+                        min = if ends.count > 0 then cfgInt(tree, ends[0]) else null
+                        max = null
+                        if ends.count > 1 {
+                            let top = cfgInt(tree, ends[1])
+                            if top != null {
+                                max = if exclusive then top - 1 else top
+                            }
+                        }
+                    }
+                    i += 1
+                }
+            }
+            var renamed: List<List<String>> = []
+            for a in anns {
+                if a.name == "Renamed" {
+                    let old = cfgFirstString(tree, a)
+                    if old != null {
+                        renamed.add(old.split("."))
+                    }
+                }
+            }
+            var envParts: List<String> = []
+            for k in path {
+                envParts.add(rename(k, "ScreamingSnake").replace("-", "_"))
+            }
+            if meta.prop(path) != null {
+                continue
+            }
+            let p = Prop(path, kind.0, show(ty))
+            p.required = default == null and not kind.1
+            p.default = default
+            p.doc = doc
+            p.hidden = cfgAnnotation(anns, "Hidden") != null
+            p.min = min
+            p.max = max
+            p.renamed = renamed
+            let deprecated = cfgAnnotation(anns, "Deprecated")
+            if deprecated != null {
+                p.deprecated = cfgFirstString(tree, deprecated) ?? ""
+            }
+            p.fixed = cfgAnnotation(anns, "Fixed") != null
+            p.env = "${env}_${envParts.join("_")}"
+            p.owner = owner
+            p.defFile = written.file
+            p.defStart = tree.starts[nameNode]
+            p.defEnd = tree.ends[nameNode]
+            p.follows = follows
+            meta.props.add(p)
+        }
+    }
+}
+
+// The metadata of every configuration type the first pass `c` read.
+internal fun configMetaOf(c: Collector): Meta {
+    let collect = ConfigCollect(c)
+    var configs: List<Int> = []
+    for d in c.deriveFormats {
+        if d.name == "Config" {
+            configs.add(d.adt)
+        }
+    }
+    // A configuration type held in a field of another is read there, unless
+    // it names its own root.
+    var held: Set<Int> = Set()
+    for a in configs {
+        for f in c.program.adts[a].fields {
+            let inner = collect.nested(f.ty)
+            if inner >= 0 {
+                held.add(inner)
+            }
+        }
+    }
+    for a in configs {
+        let written = collect.decl(a) ?? continue
+        let anns = cfgAnnotations(written.tree, written.node)
+        let root = cfgFirstString(written.tree, cfgAnnotation(anns, "ConfigRoot"))
+        if root == null and held.contains(a) {
+            continue
+        }
+        let env = cfgFirstString(written.tree, cfgAnnotation(anns, "Prefix")) ?? "APP"
+        var prefix: List<String> = []
+        if root != null {
+            for part in root.split(".") {
+                if part != "" {
+                    prefix.add(part)
+                }
+            }
+        }
+        if prefix.count > 0 and not collect.hasGroup(prefix) {
+            collect.addGroup(
+                prefix,
+                cfgShortName(c.program.adts[a].name),
+                cfgDocBefore(written.tree, written.node),
+                -1,
+                0,
+                0,
+            )
+        }
+        collect.walk(a, prefix, env, 0)
+    }
+    return collect.result()
+}

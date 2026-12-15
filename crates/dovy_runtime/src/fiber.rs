@@ -2191,8 +2191,11 @@ fn cancelled() -> *mut u8 {
     // SAFETY: the running fiber, and its worker, live for the call;
     // `cancel` is a `u64` read atomically.
     let quiet = unsafe {
-        AtomicU64::from_ptr(&raw mut (*me).cancel).load(Ordering::Acquire) == 0
-            && clock(w) < (*w).due.load(Ordering::Acquire)
+        AtomicU64::from_ptr(&raw mut (*me).cancel).load(Ordering::Acquire) == 0 && {
+            // Nothing due: no clock read.
+            let due = (*w).due.load(Ordering::Acquire);
+            due == u64::MAX || clock(w) < due
+        }
     };
     if quiet {
         return null_mut();

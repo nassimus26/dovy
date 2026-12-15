@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// seq: a lazy `Seq` pipeline over SIZE numbers, mapped, filtered, mapped
+// again and folded, with no list in between. The collections suite of
+// 27.9 and 28.11: a fused `Seq` pipeline against the hand-written loop.
+
+const SIZE: Int = 1000
+
+fun main() {
+    let total = Seq.iterate(0) { i -> i + 1 }
+        .take(SIZE)
+        .map { i -> i * 3 + 1 }
+        .filter { x -> x % 5 != 0 }
+        .map { x -> x % 1009 }
+        .fold(0) { acc, x -> acc + x }
+    print(total)
+}
