@@ -28,15 +28,16 @@
 // one `[python] version` pins), and a release build ships its packages
 // and pinned interpreter beside the executable (driver/pyenv.dovy).
 //
-// Not yet: C libraries built from source, Python extension modules,
-// profiles, `--explain`, and Windows outside a Visual Studio developer
-// prompt.
+// `--explain` writes what the optimizer did beside the executable, and
+// `--pgo record|PATH` records or follows a profile (chapter 27.3). On
+// Windows, MSVC's linker is found without a Visual Studio prompt
+// (driver/msvc.dovy).
 
-import codegen.{buildObject, buildParts, buildQuick, bytesKey, cacheKey, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
-import driver.{loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, updateProject, targetTriple, targetName, toolchainFor, BuildUnit, Fetching, Toolchain}
+import codegen.{buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
+import driver.{msvcLinker, loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, updateProject, fetchProject, targetTriple, targetName, toolchainFor, BuildUnit, Fetching, Toolchain}
 import fs
 import lower.{checkUnitProgram, Checked}
-import driver.{render, renderWarning, colored, Diagnostic}
+import driver.{render, renderWarning, colored, importForExamples, Diagnostic}
 import hir.Problem
 import syntax.Tree
 import mir.{cover, hexOf, optimize, readMir, writeMir, Program, SourceFile, textOf}
@@ -57,6 +58,10 @@ internal class BuildRequest(pub path: String) {
     pub var offline = false
     // `--target`: the triple to build for, or empty for this machine's.
     pub var target: String = ""
+    // `--explain`: what the optimizer did, written beside the executable.
+    pub var explain = false
+    // `--pgo record` or `--pgo PATH` (release builds, chapter 27.3).
+    pub var pgo: String = ""
     pub var std: String = ""
     pub var prelude: String = ""
     pub var runtime: String = ""
@@ -68,6 +73,8 @@ internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
     var output = ""
     var release = false
     var offline = false
+    var explain = false
+    var pgo = ""
     var target = ""
     var std = os.env("DOVY_STD") ?? ""
     var prelude = os.env("DOVY_PRELUDE") ?? ""
@@ -80,7 +87,9 @@ internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
             release = true
         } else if a == "--offline" {
             offline = true
-        } else if a == "-o" or a == "--std" or a == "--prelude" or a == "--runtime" or a == "--target" {
+        } else if a == "--explain" {
+            explain = true
+        } else if a == "-o" or a == "--std" or a == "--prelude" or a == "--runtime" or a == "--target" or a == "--pgo" {
             if i + 1 >= args.count {
                 return Err("`$a` needs a value")
             }
@@ -88,6 +97,8 @@ internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
                 output = value
             } else if a == "--target" {
                 target = targetTriple(value)?
+            } else if a == "--pgo" {
+                pgo = value
             } else if a == "--std" {
                 std = value
             } else if a == "--prelude" {
@@ -107,7 +118,7 @@ internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
     }
     let p = path
     if p == null {
-        return Err("usage: dovyc build PATH -o OUT [--release] [--offline] [--target NAME] [--std DIR] [--prelude DIR] [--runtime DIR]")
+        return Err("usage: dovyc build PATH -o OUT [--release] [--offline] [--target NAME] [--explain] [--pgo record|PATH] [--std DIR] [--prelude DIR] [--runtime DIR]")
     }
     // The repository around the executable: compiler/... beside std/ and crates/.
     let home = repositoryHome()
@@ -117,6 +128,8 @@ internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
     r.release = release
     r.offline = offline
     r.target = target
+    r.explain = explain
+    r.pgo = pgo
     r.std = if std != "" then std else fs.join(home, "std")
     r.prelude = if prelude != "" then prelude else fs.join(home, "crates/dovy_hir/src")
     r.runtime = runtime
@@ -192,6 +205,38 @@ internal fun updateCommand(args: List<String>): Int {
         }
     }
     match updateProject(".", names, offline) {
+        Ok(_)  -> return 0
+        Err(e) -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+}
+
+// `dovyc fetch [--target T]... [--offline]`: the exit status.
+internal fun fetchCommand(args: List<String>): Int {
+    var targets: List<String> = []
+    var offline = false
+    var i = 1
+    while i < args.count {
+        let a = args[i]
+        if a == "--offline" {
+            offline = true
+        } else if a == "--target" and i + 1 < args.count {
+            targets.add(args[i + 1])
+            i += 1
+        } else if a.startsWith("--target=") {
+            targets.add(a.drop(9))
+        } else if a.startsWith("-") {
+            printError("error: unknown option `$a`")
+            return 2
+        } else {
+            printError("error: `dovyc fetch` takes no path; run it in the project")
+            return 2
+        }
+        i += 1
+    }
+    match fetchProject(".", targets, offline) {
         Ok(_)  -> return 0
         Err(e) -> {
             printError("error: $e")
@@ -302,26 +347,49 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     let outDir = if extension != "" then extension else parentOf(request.output)
     if outDir != "" {
         match fs.createDir(outDir, parents = true) {
-            Ok(_) -> {}
+            Ok(_)  -> {}
             Err(e) -> return Err("cannot create $outDir: ${e.message}")
         }
     }
     // Where the objects go: beside the executable, or in the module's directory.
     let base = if extension != "" then fs.join(extension, unit.name) else request.output
+    // `--pgo` and `--explain` (chapter 27.3): a profile recorded or used,
+    // and the report's file, beside the executable.
+    let profile = profileOf(request, unit)?
+    let recording = profile.0
+    let explain = if request.explain then fs.join(if parentOf(request.output) == "" then "." else parentOf(request.output), "${unit.name}.explain.txt") else null
+    if recording != null and (unit.library or extension != "") {
+        return Err("`--pgo record` records a program's runs; a C library has none of its own")
+    }
     let finish = { objects: List<String> ->
-        linkOrExtension(unit, objects, runtime, extension, request.output, triple, libs)
+        if recording != null and extension == "" then linkRecording(objects, runtime, request.output, triple, libs) else linkOrExtension(unit, objects, runtime, extension, request.output, triple, libs)
+    }
+    // What a build that explains or follows a profile says when it is done.
+    let done = { ->
+        if explain != null {
+            printError("explain: $explain")
+        }
+        if recording != null {
+            printError("pgo: each run writes its profile into $recording; then build with `--release --pgo $recording`")
+        }
     }
     // The build cache: a build whose inputs are those of the last build
     // of the same output links that build's objects again, and nothing
     // else is done.
     let layoutText = unitLayout(unit)
-    let cache = if os.env("DOVY_KEEP_LLVM") != null then ObjectCache("") else openCache(if unit.outDir == "" then "" else fs.join(unit.outDir, "dovyc-cache"))
+    // A build that explains itself or follows a profile is made afresh:
+    // the report is written by the build, and the profile is not part of
+    // the cache's keys.
+    let cache = if os.env("DOVY_KEEP_LLVM") != null or explain != null or profile.0 != null or profile.1 != null then ObjectCache("") else openCache(if unit.outDir == "" then "" else fs.join(unit.outDir, "dovyc-cache"))
     var fingerprint = ""
     var stampPath = ""
+    if cache.on {
+        cache.salt = compilerIdentity(cache)
+    }
     // An extension module is linked again each time: the record names
     // an executable.
     if cache.on and extension == "" {
-        fingerprint = unitFingerprint(request, unit, tests, layoutText, runtime, libs, triple)
+        fingerprint = unitFingerprint(cache, request, unit, tests, layoutText, runtime, libs, triple)
         stampPath = cache.path(cacheKey(["output", absolutePath(request.output), "${request.release}"]) + ".stamp")
         let again = linkedAgain(cache, stampPath, fingerprint, runtime, request.output, triple, libs)
         if again {
@@ -394,18 +462,27 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         // Dev builds: the native code generator, and clang without
         // optimization on every core for what it leaves (which asks clang
         // for the processor's dot product instructions, when it is run).
-        let quick = buildQuick(program, triple, null, unit.name, os.cpuCount(), optimizedFunctions(unit, program), cache)?
+        let optimized = optimizedFunctions(unit, program)
+        let report = explain
+        if report != null and not optimized.contains(true) {
+            if fs.writeText(report, "The dev build of `${unit.name}` compiled nothing with LLVM, so there is nothing to explain.\nBuild with --release, or mark the functions to optimize @Optimize (chapter 21.8).\n").ok() == null {
+                return Err("cannot write $report")
+            }
+        }
+        let quick = buildQuick(program, triple, null, unit.name, os.cpuCount(), optimized, cache, explain)?
         times.mark("objects")
         let linked = finish(quick.objects)
         times.mark("link")
         if linked.isOk() {
             remember(cache, stampPath, fingerprint, quick.objects, warnings)
+            done()
         }
         quick.remove()
         return linked
     }
     let dot = dotFeatures(null, triple)
-    let parts = releaseParts(program, os.cpuCount())
+    // A profile and the report need the program whole, as in `dovy`.
+    let parts = if explain != null or profile.0 != null or profile.1 != null then null else releaseParts(program, os.cpuCount())
     if parts != null {
         // A large program: its parts compiled at once, one per core.
         var irs: List<String> = []
@@ -453,6 +530,9 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     if object.count == 0 {
         var options = BuildOptions(unit.name)
         options.release = true
+        options.explain = explain
+        options.profileRecord = profile.0
+        options.profileUse = profile.1
         object = buildObject(program, ir, triple, options)?
         cache.put(key, object)
     }
@@ -465,6 +545,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     times.mark("link")
     if linked.ok() != null {
         remember(cache, stampPath, fingerprint, [objectPath], warnings)
+        done()
     }
     if linked.ok() != null and extension == "" {
         shipPython(unit, request.output)?
@@ -571,8 +652,16 @@ fun link(objects: List<String>, runtime: String, output: String, triple: String,
             }
         }
     } else if triple.contains("-windows-msvc") {
-        program = linker ?? "link.exe"
         args = ["/NOLOGO", "/SUBSYSTEM:CONSOLE", "/DEBUG", "/INCREMENTAL:NO", "/OPT:REF", "/OUT:$output"]
+        // Outside a Visual Studio prompt, the linker and the system's
+        // libraries are found where Visual Studio installed them.
+        if linker != null {
+            program = linker
+        } else {
+            let msvc = msvcLinker(triple)?
+            program = msvc.program
+            args.addAll(msvc.libPaths)
+        }
         args.addAll(objects)
         args.addAll([
             runtime,
@@ -613,11 +702,10 @@ fun link(objects: List<String>, runtime: String, output: String, triple: String,
 // the prelude, the unit's layout (its packages, scopes, features and
 // embedded files) and every file's path and text. The environment
 // variables that change what is built are part of it.
-fun unitFingerprint(request: BuildRequest, unit: BuildUnit, tests: TestBuild?, layout: String, runtime: String, libs: List<String>, triple: String): String {
+fun unitFingerprint(cache: ObjectCache, request: BuildRequest, unit: BuildUnit, tests: TestBuild?, layout: String, runtime: String, libs: List<String>, triple: String): String {
     var parts: List<String> = ["dovyc build cache 1", triple, "${request.release}", request.prelude, runtime, "${fs.size(runtime).ok() ?? -1}", libs.join(" "), layout]
     // This compiler: a build by another one is not reused.
-    let exe = os.executablePath() ?? ""
-    parts.add(if exe == "" then "" else bytesKey(fs.readBytes(exe).ok() ?? Bytes.empty()))
+    parts.add(cache.salt)
     for name in ["DOVY_MIXED", "DOVY_NATIVE", "DOVY_MIR_TEXT", "DOVY_DIRECT_IR", "DOVY_UNITS", "DOVY_UNIT_MIN", "DOVY_LINKER", "DOVY_CLANG"] {
         parts.add("$name=${os.env(name) ?? "-"}")
     }
@@ -635,6 +723,32 @@ fun unitFingerprint(request: BuildRequest, unit: BuildUnit, tests: TestBuild?, l
         parts.add(f.text)
     }
     return cacheKey(parts)
+}
+
+// This compiler, as a key: the hash of its executable, part of every key
+// of the cache. Hashing tens of megabytes at each build costs a few
+// tenths of a second, so the hash is kept with the executable's path,
+// size and time, and read back while they have not changed.
+fun compilerIdentity(cache: ObjectCache): String {
+    let exe = os.executablePath() ?? ""
+    if exe == "" {
+        return ""
+    }
+    let identity = { -> bytesKey(fs.readBytes(exe).ok() ?? Bytes.empty()) }
+    // Where the time cannot be read, the executable is hashed each time.
+    let time = fs.modified(exe).ok() ?? return identity()
+    let seen = "$exe ${fs.size(exe).ok() ?? -1} $time"
+    let record = cache.path(cacheKey(["compiler", exe]) + ".stamp")
+    let lines = (fs.readText(record).ok() ?? "").split("\n")
+    if lines.count >= 2 and lines[0] == seen and lines[1].byteCount == 64 {
+        return lines[1]
+    }
+    let hash = identity()
+    let tmp = "$record.tmp${__wallNanos()}"
+    if fs.writeText(tmp, "$seen\n$hash\n").ok() != null {
+        let _ = fs.rename(tmp, record)
+    }
+    return hash
 }
 
 // Link `output` again from the objects of its last build, when that
@@ -751,6 +865,11 @@ internal fun reported(checked: Checked, unit: BuildUnit, trees: List<Tree>, disp
             if w.file < unit.files.count and unit.files[w.file].generated {
                 continue
             }
+            // An import that only the file's documentation examples use
+            // is used (18.6).
+            if w.file < unit.files.count and importForExamples(unit.files[w.file].text, w.message) {
+                continue
+            }
             let text = renderWarning(diagnostic(w), color)
             shown.append(text)
             printRendered(text)
@@ -793,4 +912,136 @@ fun spanEnd(tree: Tree, start: Int): Int {
         i += 1
     }
     return start
+}
+
+// What `--pgo` asks for, as `dovy` reads it: the directory a recording
+// program writes its profiles into (`target/pgo` in a project,
+// `NAME.pgo` beside a single file), or the merged profile to optimize
+// with (a recording or a raw profile merged into the build directory).
+fun profileOf(request: BuildRequest, unit: BuildUnit): Result<(String?, String?), String> {
+    if request.pgo == "" {
+        return Ok((null, null))
+    }
+    if not request.release {
+        return Err("`--pgo` is for release builds: add `--release`")
+    }
+    if request.pgo == "record" {
+        let dir = absolutePath(if unit.root != "" then fs.join(unit.root, "target/pgo") else fs.join(parentOf(request.path), "${unit.name}.pgo"))
+        match fs.createDir(dir, parents = true) {
+            Ok(_)  -> {}
+            Err(e) -> return Err("cannot create $dir: ${e.message}")
+        }
+        return Ok((dir, null))
+    }
+    if request.pgo == "auto" {
+        return Err("`--pgo auto` records the project's benchmarks, which arrive with `dovy bench`; until then, build with `--pgo record`, run the program on typical work, and build with the recording")
+    }
+    let out = if unit.outDir != "" then unit.outDir else "."
+    match fs.createDir(out, parents = true) {
+        Ok(_)  -> {}
+        Err(e) -> return Err("cannot create $out: ${e.message}")
+    }
+    let merged = mergeProfiles(absolutePath(request.pgo), absolutePath(fs.join(out, "${unit.name}.profdata")))?
+    return Ok((null, merged))
+}
+
+// The profile to optimize with, from what `--pgo` names: a merged
+// `.profdata` as it is, or raw profiles (a `.profraw`, or a directory of
+// them) merged into `merged` by `llvm-profdata`.
+fun mergeProfiles(path: String, merged: String): Result<String, String> {
+    if not fs.exists(path) {
+        return Err("no profile at $path")
+    }
+    let directory = fs.isDirectory(path)
+    if not directory and not path.endsWith(".profraw") {
+        return Ok(path)
+    }
+    var raw: List<String> = []
+    if directory {
+        for name in fs.list(path).ok() ?? [] {
+            if name.endsWith(".profraw") {
+                raw.add(fs.join(path, name))
+            }
+        }
+        raw.sort()
+        if raw.isEmpty {
+            return Err("$path holds no profile: run the program built with `--pgo record` first, then build with `--pgo $path`")
+        }
+    } else {
+        raw.add(path)
+    }
+    let tool = findProfdata()?
+    var args = tool.drop(1)
+    args.addAll(["merge", "-o", merged])
+    args.addAll(raw)
+    let out = match os.run(tool[0], args) {
+        Ok(o)  -> o
+        Err(e) -> return Err("cannot run ${tool.join(" ")}: ${e.message}")
+    }
+    if not out.success {
+        return Err("merging the profile failed (${tool.join(" ")}):\n${out.stderr}")
+    }
+    return Ok(merged)
+}
+
+// `llvm-profdata` from the same LLVM as clang: `DOVY_PROFDATA`, beside
+// clang, through `xcrun` on macOS, then by clang's major version.
+fun findProfdata(): Result<List<String>, String> {
+    let given = os.env("DOVY_PROFDATA")
+    if given != null {
+        return Ok([given])
+    }
+    let clang = findClang()?
+    var candidates: List<List<String>> = []
+    let dir = parentOf(clang)
+    if dir != "" {
+        candidates.add([fs.join(dir, "llvm-profdata")])
+    }
+    if os.target().contains("apple") {
+        candidates.add(["xcrun", "llvm-profdata"])
+    }
+    let version = (os.run(clang, ["--version"]).ok()?.stdout) ?? ""
+    let words = version.split(" ")
+    var i = 0
+    while i + 1 < words.count {
+        if words[i] == "version" {
+            let major = words[i + 1].split(".")[0]
+            if major.toInt() != null {
+                candidates.add(["llvm-profdata-$major"])
+            }
+            break
+        }
+        i += 1
+    }
+    candidates.add(["llvm-profdata"])
+    for c in candidates {
+        var args = c.drop(1)
+        args.add("--version")
+        let ok = os.run(c[0], args).ok()?.success ?? false
+        if ok {
+            return Ok(c)
+        }
+    }
+    return Err("profile-guided builds need `llvm-profdata` from the same LLVM as clang; install it, or set DOVY_PROFDATA")
+}
+
+// Link a program that records its profile when it runs: clang links it
+// with LLVM's profile runtime (`-fprofile-generate`), as `dovy` does.
+fun linkRecording(objects: List<String>, runtime: String, output: String, triple: String, libs: List<String>): Result<Unit, String> {
+    if triple.contains("windows") {
+        return Err("`--pgo record` is not supported on Windows yet")
+    }
+    let program = os.env("DOVY_LINKER") ?? findClang()?
+    var args = ["-fprofile-generate"]
+    args.addAll(objects)
+    args.addAll([runtime, "-o", output])
+    args.addAll(libs)
+    let out = match os.run(program, args) {
+        Ok(o)  -> o
+        Err(e) -> return Err("cannot run $program: ${e.message}")
+    }
+    if not out.success {
+        return Err("linking failed ($program):\n${out.stderr}")
+    }
+    return Ok(Unit)
 }

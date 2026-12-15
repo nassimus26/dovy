@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A scope closing cancels its tasks even when they are inside timeouts
+// that fire at the same moment (11.4): the timeout takes only its own
+// cancellation as handled, and the scope's follows, including one that
+// comes while a `close()` holds it back. Tasks run nested timeouts that
+// fire often, on every carrier, and the scope closes at varied moments;
+// a cancellation lost there would leave `close` waiting for ever.
+fun main() {
+    for round in 0..<40 {
+        let scope = TaskScope()
+        let ch = Channel<Int>(4)
+        for f in 0..<12 {
+            scope.spawn {
+                var i = 0
+                while true {
+                    let n = (f * 7 + i) % 5
+                    _ = timeout(Duration(n * 20000 + 3000)) {
+                        _ = timeout(Duration(n * 15000 + 2000)) {
+                            _ = Deadline.current()
+                            _ = ch.receive()
+                        }
+                    }
+                    i += 1
+                }
+            }
+        }
+        sleep(Duration((round % 7) * 30000 + 1000))
+        scope.close()
+        ch.close()
+    }
+    print("every scope closed")
+}

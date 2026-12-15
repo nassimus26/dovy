@@ -58,6 +58,11 @@ fun alignUp(n: Int, to: Int): Int = (n + to - 1) / to * to
 // program's other objects, 2 by everyone).
 internal class MachSection(pub segment: String, pub name: String, pub bytes: ByteBuffer, pub align: Int) {
     pub var relocs: List<(Int, String)> = []
+    // 8-byte words holding an address in a section of the object, by the
+    // section's number (1 the code): the offset there is in the word.
+    pub var sectionRelocs: List<(Int, Int)> = []
+    // The section's attributes (S_ATTR_DEBUG for debug information).
+    pub var flags: Int = 0
     pub var symbols: List<(String, Int, Int)> = []
 }
 
@@ -184,6 +189,10 @@ internal fun writeMachO(text: ByteBuffer, rodata: ByteBuffer, relocs: List<Nativ
             er.addU32(offset)
             er.addU32((bySymbol[name] ?? 0) | (3 << 25) | (1 << 27) | (ARM64_RELOC_UNSIGNED << 28))
         }
+        for (offset, sect) in e.sectionRelocs {
+            er.addU32(offset)
+            er.addU32(sect | (3 << 25) | (ARM64_RELOC_UNSIGNED << 28))
+        }
         relocBytes.add(er)
     }
     var relocOffs: List<Int> = []
@@ -231,7 +240,7 @@ internal fun writeMachO(text: ByteBuffer, rodata: ByteBuffer, relocs: List<Nativ
         out.addU32(if nRelocs == 0 then 0 else relocOffs[k])
         out.addU32(nRelocs)
         // The code: S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS.
-        out.addU32(if k == 0 then 0x80000400 else 0)
+        out.addU32(if k == 0 then 0x80000400 else if k == 1 then 0 else extra[k - 2].flags)
         out.addU32(0)
         out.addU32(0)
         out.addU32(0)
@@ -296,4 +305,56 @@ internal fun tablesMachO(data: ByteBuffer, defined: List<(String, Int)>, refs: L
         s.relocs.add((offset, name))
     }
     return writeMachO(ByteBuffer(), ByteBuffer(), [], [], [], [s])
+}
+
+const S_ATTR_DEBUG: Int = 0x02000000
+// A frame kept by x29 and x30 alone, as every function of the Arm64 code
+// generator keeps it.
+const UNWIND_ARM64_MODE_FRAME: Int = 0x04000000
+
+// __LD,__compact_unwind: for each function (where it starts and how long
+// it is), the frame it keeps; the linker turns them into __unwind_info,
+// which debuggers, profilers and the system's unwinder read.
+internal fun compactUnwind(fns: List<(Int, Int)>): MachSection {
+    var s = MachSection("__LD", "__compact_unwind", ByteBuffer(), 3)
+    s.flags = S_ATTR_DEBUG
+    for (offset, size) in fns {
+        s.sectionRelocs.add((s.bytes.count, 1))
+        s.bytes.addI64(offset)
+        s.bytes.addU32(size)
+        s.bytes.addU32(UNWIND_ARM64_MODE_FRAME)
+        // No personality and no language data.
+        s.bytes.addI64(0)
+        s.bytes.addI64(0)
+    }
+    return s
+}
+
+// The DWARF sections of debugout.dovy as Mach-O's __DWARF sections: an
+// address in the code is held in the word with a relocation against the
+// code's section, and an offset in another debug section is held as is
+// (dsymutil reads each object's debug information on its own). The
+// `.eh_frame` is left out: __compact_unwind says the same.
+internal fun machDebugSections(sections: List<ExtraSection>): List<MachSection> {
+    var out: List<MachSection> = []
+    for e in sections {
+        if e.name == ".eh_frame" {
+            continue
+        }
+        var bytes = e.bytes
+        var code: List<(Int, Int)> = []
+        for r in e.relocs {
+            if r.target == ".text" {
+                bytes.writeI64(r.offset, r.addend)
+                code.add((r.offset, 1))
+            } else {
+                bytes.writeU32(r.offset, r.addend)
+            }
+        }
+        var m = MachSection("__DWARF", "__${e.name.__slice(1, e.name.byteCount)}", bytes, 0)
+        m.flags = S_ATTR_DEBUG
+        m.sectionRelocs = code
+        out.add(m)
+    }
+    return out
 }

@@ -1,0 +1,45 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// At the end of the program the garbage cycles still alive are freed,
+// then each `lazy let`'s value is released (3.1), the most recent first,
+// so that the leak check sees only real leaks. A `close()` that runs then
+// may read a `lazy let`: one in a cycle finds it as it was, and one
+// released after it finds it computed again, never a freed value; what is
+// computed again is released in turn.
+
+lazy let names = ContextKey<String>()
+
+fun closing(label: String) {
+    names.with("closing $label") {
+        print(names.get() ?? "none")
+    }
+}
+
+shared class Holder(pub label: String) : Closeable {
+    pub fun close() {
+        closing(label)
+    }
+}
+
+class Link(label: String) : Closeable {
+    pub var other: Link? = null
+
+    pub fun close() {
+        closing(label)
+    }
+}
+
+lazy let holder = Holder("holder")
+
+fun main() {
+    let h = holder
+    names.with("main") {
+        print("${names.get() ?? "none"} with ${h.label}")
+    }
+    // A cycle, left for the end.
+    let a = Link("a")
+    let b = Link("b")
+    a.other = b
+    b.other = a
+}

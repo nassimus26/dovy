@@ -39,6 +39,13 @@ const SLICE: u64 = 1000;
 const GAP: u64 = 128;
 /// The stack of each fiber's thread: reserved, not touched.
 const FIBER_STACK: usize = 256 << 20;
+/// The most fibers alive at once. Each has a thread of its own, and an
+/// operating system takes only so many in one process: macOS stops at
+/// 6144, and its kernel can panic well before that when they all wait.
+const MAX_FIBERS: usize = 2048;
+/// Fibers wait on one of these condition variables, chosen by their
+/// number, so that passing the baton wakes a few threads, not all.
+const WAKE_GROUPS: usize = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Park {
@@ -58,6 +65,9 @@ pub(crate) struct Fiber {
     waiter: Option<usize>,
     parked: Option<Park>,
     cancel: u64,
+    /// As in the runtime: a cancellation that came while `cancel` held a
+    /// timeout's, which follows when that timeout ends; 0 if none.
+    queued_cancel: u64,
     /// The lock depth to restore when it gets a lock back.
     depth: u64,
     /// Its state while another fiber runs.
@@ -101,10 +111,15 @@ pub(crate) enum End {
     Error(Error),
 }
 
-#[derive(Default)]
 pub(crate) struct Baton {
     run: Mutex<usize>,
-    cv: Condvar,
+    cvs: Vec<Condvar>,
+}
+
+impl Default for Baton {
+    fn default() -> Baton {
+        Baton { run: Mutex::new(0), cvs: (0..WAKE_GROUPS).map(|_| Condvar::new()).collect() }
+    }
 }
 
 /// The scheduler's state, kept in the machine.
@@ -131,6 +146,10 @@ pub(crate) struct Sched {
     pub end: Option<End>,
     pub stopping: bool,
     baton: Arc<Baton>,
+    /// Fibers started and not done, the main one aside.
+    live: usize,
+    /// Done fibers whose threads are not joined yet.
+    ended: Vec<usize>,
 }
 
 impl Sched {
@@ -151,6 +170,8 @@ impl Sched {
             end: None,
             stopping: false,
             baton: Arc::new(Baton::default()),
+            live: 0,
+            ended: Vec::new(),
         }
     }
 
@@ -193,7 +214,7 @@ unsafe impl Send for Shared {}
 fn give(baton: &Baton, to: usize, m: *mut ()) {
     std::hint::black_box(m);
     *baton.run.lock().unwrap() = to;
-    baton.cv.notify_all();
+    baton.cvs[to % WAKE_GROUPS].notify_all();
 }
 
 /// Wait until fiber `me` holds the baton; the machine may have changed.
@@ -201,7 +222,7 @@ fn wait_for(baton: &Baton, me: usize, m: *mut ()) {
     std::hint::black_box(m);
     let mut run = baton.run.lock().unwrap();
     while *run != me {
-        run = baton.cv.wait(run).unwrap();
+        run = baton.cvs[me % WAKE_GROUPS].wait(run).unwrap();
     }
     drop(run);
     std::hint::black_box(m);
@@ -274,12 +295,29 @@ impl Machine<'_> {
     }
 
     fn cancel_fiber(&mut self, f: usize, reason: u64) {
+        // As in the runtime: a scope's or a task's cancellation goes further
+        // than a timeout's, and an outer timeout's (a smaller number) than
+        // an inner one's.
+        fn outranks(a: u64, b: u64) -> bool {
+            let rank = |r: u64| {
+                if r == 0 {
+                    0
+                } else if r >= TASK_FAILED {
+                    r
+                } else {
+                    (1 << 62) - r.min(1 << 61)
+                }
+            };
+            rank(a) > rank(b)
+        }
         let fb = &mut self.sched.fibers[f];
         if fb.done {
             return;
         }
         if fb.cancel == 0 {
             fb.cancel = reason;
+        } else if fb.cancel < TASK_FAILED && outranks(reason, fb.cancel) && outranks(reason, fb.queued_cancel) {
+            fb.queued_cancel = reason;
         }
         match fb.parked {
             None | Some(Park::None) | Some(Park::Lock) => {}
@@ -403,6 +441,13 @@ impl Machine<'_> {
     // ------------------------------------------------------- operations
 
     pub(crate) fn fiber_start(&mut self, entry: u64, arg: u64, owned: bool) -> Result<u64, Raise> {
+        self.join_ended();
+        if self.sched.live >= MAX_FIBERS {
+            return Err(Raise::Error(Error::Unsupported(format!(
+                "more than {MAX_FIBERS} fibers at once: the interpreter gives each fiber a thread of its own; \
+                 build the program to run more"
+            ))));
+        }
         let id = self.sched.fibers.len();
         let me = self.sched.cur;
         let context = self.sched.fibers[me].context;
@@ -422,6 +467,7 @@ impl Machine<'_> {
             })
             .map_err(|e| Raise::Error(Error::Unsupported(format!("a thread for a fiber: {e}"))))?;
         self.sched.fibers[id].thread = Some(thread);
+        self.sched.live += 1;
         self.make_ready(id);
         Ok(handle(id))
     }
@@ -625,8 +671,11 @@ impl Machine<'_> {
     pub(crate) fn timeout_disarm(&mut self, id: u64) {
         self.sched.timers.retain(|t| t.id != id);
         let me = self.sched.cur;
-        if self.sched.fibers[me].cancel == id {
-            self.sched.fibers[me].cancel = 0;
+        let fb = &mut self.sched.fibers[me];
+        if fb.cancel == id {
+            fb.cancel = std::mem::take(&mut fb.queued_cancel);
+        } else if fb.queued_cancel == id {
+            fb.queued_cancel = 0;
         }
     }
 
@@ -754,6 +803,24 @@ impl Machine<'_> {
         }
     }
 
+    /// Join the threads of done fibers that have finished, so that their
+    /// stacks go.
+    fn join_ended(&mut self) {
+        let mut i = 0;
+        while i < self.sched.ended.len() {
+            let id = self.sched.ended[i];
+            let finished = self.sched.fibers[id].thread.as_ref().is_none_or(|t| t.is_finished());
+            if finished {
+                if let Some(t) = self.sched.fibers[id].thread.take() {
+                    let _ = t.join();
+                }
+                self.sched.ended.swap_remove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
     // --------------------------------------------------------- the end
 
     /// After `main`: stop every fiber still running, one at a time, and
@@ -804,6 +871,8 @@ fn fiber_main(m: &mut Machine<'static>, id: usize, entry: u64, arg: u64) {
     };
     m.sched.fibers[id].done = true;
     m.sched.fibers[id].parked = None;
+    m.sched.live -= 1;
+    m.sched.ended.push(id);
     if let Some(w) = m.sched.fibers[id].waiter.take() {
         m.make_ready(w);
     }

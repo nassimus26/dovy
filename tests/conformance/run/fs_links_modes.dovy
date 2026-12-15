@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Symbolic links and permission bits (chapter 17.10): `fs.symlink`,
+// `fs.readLink`, `fs.isLink`, `fs.mode` and `fs.setMode`. Windows makes
+// links only where the user may, and keeps one permission, the owner's
+// write bit: the program prints what every system gives.
+
+import fs
+import os
+
+const WINDOWS: Bool = Target.os() == "windows"
+
+// The kind of a failure, or null after a success.
+fun kindOf<T>(r: Result<T, fs.IoError>): fs.IoErrorKind? = match r {
+    Ok(_)  -> null
+    Err(e) -> e.kind
+}
+
+fun links(dir: String) {
+    let file = fs.join(dir, "data.txt")
+    let link = fs.join(dir, "link.txt")
+    match fs.symlink("data.txt", link) {
+        Ok(_)  -> {}
+        Err(e) -> {
+            // Without the right to make links, on Windows.
+            print(
+                "links: ${if WINDOWS and e.kind == fs.IoErrorKind.PermissionDenied { "not allowed here" } else { e.message }}",
+            )
+            return
+        }
+    }
+    print("link: ${fs.isLink(link)} file: ${fs.isLink(file)} missing: ${fs.isLink(fs.join(dir, "none"))}")
+    print("leads to: ${fs.readLink(link).ok() ?? "?"}")
+    print("read through: ${fs.readText(link).ok() ?? "?"}")
+    print("again: ${kindOf(fs.symlink("data.txt", link)) == fs.IoErrorKind.AlreadyExists}")
+    print("not a link: ${fs.readLink(file).isErr()}")
+    // A link to a directory, and one that leads nowhere.
+    let sub = fs.join(dir, "sub")
+    fs.createDir(sub).ok() ?? fail("createDir")
+    fs.writeText(fs.join(sub, "inner.txt"), "inner").ok() ?? fail("write")
+    let dirLink = fs.join(dir, "sub-link")
+    fs.symlink("sub", dirLink).ok() ?? fail("link to a directory")
+    print("directory: ${fs.isDirectory(dirLink)} ${fs.readText(fs.join(dirLink, "inner.txt")).ok() ?? "?"}")
+    let dangling = fs.join(dir, "dangling")
+    fs.symlink("nowhere", dangling).ok() ?? fail("dangling link")
+    print("dangling: link ${fs.isLink(dangling)} exists ${fs.exists(dangling)} to ${fs.readLink(dangling).ok() ?? "?"}")
+    // Removing a link leaves what it leads to.
+    for l in [link, dirLink, dangling] {
+        fs.remove(l).ok() ?? fail("remove $l")
+    }
+    print("after: ${fs.readText(file).ok() ?? "?"} ${fs.exists(fs.join(sub, "inner.txt"))}")
+}
+
+fun octal(n: Int): String = "${n / 64 % 8}${n / 8 % 8}${n % 8}"
+
+fun modes(dir: String) {
+    let file = fs.join(dir, "data.txt")
+    fs.setMode(file, 0o644).ok() ?? fail("setMode")
+    let plain = fs.mode(file).ok() ?? fail("mode")
+    print("writable: ${plain & 0o200 != 0}")
+    fs.setMode(file, 0o444).ok() ?? fail("setMode")
+    let locked = fs.mode(file).ok() ?? fail("mode")
+    print("read-only: ${locked & 0o200 == 0} ${fs.appendText(file, "more").isErr() or os.env("USER") == "root" or os.env("HOME") == "/root"}")
+    fs.setMode(file, 0o755).ok() ?? fail("setMode")
+    let run = fs.mode(file).ok() ?? fail("mode")
+    print("bits: ${if WINDOWS { "755" } else { octal(run) }}")
+    print("of a directory: ${(fs.mode(dir).ok() ?? 0) & 0o200 != 0}")
+    print("missing: ${kindOf(fs.mode(fs.join(dir, "none"))) == fs.IoErrorKind.NotFound} ${fs.setMode(fs.join(dir, "none"), 0o600).isErr()}")
+}
+
+fun main() {
+    let dir = fs.join(os.tempDir(), "dovy-links-modes-${__wallNanos()}")
+    fs.createDir(dir, parents = true).ok() ?? fail("createDir")
+    fs.writeText(fs.join(dir, "data.txt"), "data").ok() ?? fail("write")
+    links(dir)
+    modes(dir)
+    fs.remove(fs.join(fs.join(dir, "sub"), "inner.txt")).ok()
+    fs.removeDir(fs.join(dir, "sub")).ok()
+    fs.remove(fs.join(dir, "data.txt")).ok() ?? fail("remove")
+    fs.removeDir(dir).ok() ?? fail("removeDir")
+    print("done")
+}

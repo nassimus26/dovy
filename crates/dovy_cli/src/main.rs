@@ -996,6 +996,13 @@ fn check_and_lower(
     if diags.is_empty() {
         MANIFEST.with(|m| *m.borrow_mut() = dovy_hir::manifest::cluster_manifest(&hir));
         for d in hir.warnings.iter().filter(|d| !unit.files.get(d.file).is_some_and(|f| f.generated)) {
+            // An import that only the file's documentation examples use
+            // is used (18.6).
+            let for_examples =
+                unit.files.get(d.file).is_some_and(|f| docexamples::import_for_examples(&f.text, &d.message));
+            if for_examples {
+                continue;
+            }
             eprint!(
                 "{}",
                 diag::render_warning(&diag::Diagnostic {
@@ -1019,7 +1026,7 @@ fn check_and_lower(
             .map(|f| dovy_mir::SourceFile { display: f.display.clone(), path: f.path.display().to_string() })
             .chain([dovy_mir::SourceFile { display: PRELUDE_NAME.into(), path: PRELUDE_NAME.into() }])
             .collect();
-        // Native targets are 64-bit; WebAssembly (4-byte pointers) arrives in Phase 9.
+        // Native targets are 64-bit; WebAssembly (4-byte pointers) arrives in Phase 7.
         let program = timings::time("lower", || dovy_mir::lower::lower(&hir, &[unit.name.as_str()], 8, files, &locate));
         if std::env::var_os("DOVY_DUMP_MIR").is_some() {
             eprintln!("{program}");
