@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Updates in place (27.8): `scaledAdd(k, other, j)` makes a tensor
+// `self * k + other * j` and `scaleBy(k)` `self * k` in its own buffer,
+// with no new tensor when the buffer is not shared; a shared buffer is
+// copied first, so another holder keeps its values. Transposed views and
+// other element types work too. `ml`'s optimizers update this way.
+
+import ml.{Parameter, SGD}
+import tensor.{Tensor, tensor, randn}
+
+fun main() {
+    var a = tensor([1.0, 2.0, 3.0, 4.0], [2, 2])
+    let kept = a
+    a.scaledAdd(2.0, tensor([1.0, 1.0, 1.0, 1.0], [2, 2]), 0.5)
+    print(a.toList())
+    print(kept.toList())
+    a.scaleBy(0.5)
+    print(a.toList())
+
+    // A transposed view: written as a new contiguous tensor.
+    var t = tensor([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], [2, 3]).t
+    t.scaledAdd(1.0, tensor([10.0, 10.0, 10.0, 10.0, 10.0, 10.0], [3, 2]), 1.0)
+    print(t.shape)
+    print(t.toList())
+
+    var n = tensor([1, 2, 3], [3])
+    n.scaledAdd(3, tensor([1, 1, 1], [3]), -1)
+    print(n.toList())
+
+    let x: Tensor<f32> = randn([4, 3], seed = 1)
+    let p = Parameter(x)
+    p.grad = randn([4, 3], seed = 2)
+    let before = p.value
+    let want = (before - p.grad * f32(0.1)).toList()
+    SGD([p], rate = f32(0.1)).step()
+    print(p.value.toList() == want)
+    print(before.toList() == x.toList())
+}

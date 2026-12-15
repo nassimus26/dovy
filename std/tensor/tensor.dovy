@@ -7,7 +7,7 @@
 // `@` for the matrix product, reductions along an axis and the functions
 // a network needs (`exp`, `relu`, `softmax`). Element-wise work and the
 // matrix product run on `Simd` lanes when the operands are contiguous.
-// Fusion, GPUs and the MLIR backend come later (Phase 7); this is the
+// Fusion, GPUs and the MLIR backend come later (Phase 5); this is the
 // type they build on, with the same API.
 //
 // Tensors are made by the package's functions (`tensor`, `matrix`,
@@ -584,6 +584,40 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     pub fun mul(other: T): Tensor<T> = withScalar(other, 2)
     pub fun div(other: T): Tensor<T> = withScalar(other, 3)
     pub fun neg(): Tensor<T> = withScalar(kind.zero - kind.one, 2)
+
+    // --- In place (27.8) ---
+
+    // `self * k + other * j`, written into this tensor's own elements:
+    // in place when its buffer is not shared (10.3), so an optimizer's
+    // step makes no new tensor for its parameters and moments. A shared
+    // buffer is copied first, so whoever else holds it keeps its values.
+    pub mut fun scaledAdd(k: T, other: Tensor<T>, j: T) {
+        if dims != other.dims or not isContiguous or not other.isContiguous {
+            let next = self * k + other * j
+            data = next.data
+            steps = next.steps
+            start = next.start
+            return
+        }
+        let shift = other.start - start
+        for i in start..<start + count {
+            data[i] = data[i] * k + other.data[i + shift] * j
+        }
+    }
+
+    // `self * k`, in place as `scaledAdd`.
+    pub mut fun scaleBy(k: T) {
+        if not isContiguous {
+            let next = self * k
+            data = next.data
+            steps = next.steps
+            start = next.start
+            return
+        }
+        for i in start..<start + count {
+            data[i] = data[i] * k
+        }
+    }
 
     // `max(x, 0)` for every element.
     pub fun relu(): Tensor<T> {

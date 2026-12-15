@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Checkpoint` and `@MemoryBudget(bytes)` on calls made in a loop (27.8):
+// each iteration's call is run again by the pullback's loop when its
+// pullback was not kept, and the gradients are the same.
+
+import math.diff.{valueAndGrad}
+import tensor.{Tensor, randn}
+
+@Differentiable
+fun block(x: Tensor<f64>, w: Tensor<f64>): Tensor<f64> = ((x @ w).tanh() @ w.t).relu() + x
+
+@Checkpoint
+@Differentiable
+fun saved(x: Tensor<f64>, w: Tensor<f64>): Tensor<f64> = ((x @ w).tanh() @ w.t).relu() + x
+
+@Differentiable
+fun unlimited(x: Tensor<f64>, w: Tensor<f64>): f64 {
+    var h = x
+    for _ in 0..<4 {
+        h = block(h, w)
+    }
+    return (h * h).mean().item()
+}
+
+@Differentiable
+fun checkpointed(x: Tensor<f64>, w: Tensor<f64>): f64 {
+    var h = x
+    for _ in 0..<4 {
+        h = saved(h, w)
+    }
+    return (h * h).mean().item()
+}
+
+// Room for two of the four iterations' pullbacks.
+@MemoryBudget(800)
+@Differentiable
+fun some(x: Tensor<f64>, w: Tensor<f64>): f64 {
+    var h = x
+    for _ in 0..<4 {
+        h = block(h, w)
+    }
+    return (h * h).mean().item()
+}
+
+fun main() {
+    let x: Tensor<f64> = randn([4, 3], seed = 1)
+    let w: Tensor<f64> = randn([3, 5], seed = 2)
+    let (v, g) = valueAndGrad(unlimited)(x, w)
+    let (v1, g1) = valueAndGrad(checkpointed)(x, w)
+    print(v == v1 and g.0.toList() == g1.0.toList() and g.1.toList() == g1.1.toList())
+    for _ in 0..<3 {
+        let (v2, g2) = valueAndGrad(some)(x, w)
+        print(v == v2 and g.0.toList() == g2.0.toList() and g.1.toList() == g2.1.toList())
+    }
+}

@@ -22,7 +22,7 @@ def browser():
 
 def visit(client, path='', **params):
     data = urllib.parse.urlencode(params).encode() if params else None
-    with client.open(base + path, data, timeout=5) as r:
+    with client.open(urllib.parse.urljoin(base, path) if path else base, data, timeout=18) as r:
         return r.read().decode()
 
 def post(client, path, **params):
@@ -31,13 +31,19 @@ def post(client, path, **params):
     return visit(client, path, csrf=csrf, **params)
 
 def link():
-    return re.findall(r'https://dovy.cc/newsletter.php(\?key=[a-f0-9]+)', mail.read_text())[-1]
+    return re.findall(r'https://dovy.cc/(newsletter(?:-admin)?[.]php\?key=[a-f0-9]+)', mail.read_text())[-1]
 
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
     www = root / 'www'
     www.mkdir()
+    (root / '.dovy-owner-email').write_text('owner@example.org\n')
+    shutil.copy(site / 'site-mail.php', www)
+    shutil.copy(site / 'community.php', www)
     shutil.copy(site / 'newsletter.php', www)
+    shutil.copy(site / 'newsletter-admin.php', www)
+    shutil.copytree(site / 'DvAdmin', www / 'DvAdmin')
+    shutil.copytree(site / 'DovyAdmin', www / 'DovyAdmin')
     mail = root / 'outbox'
     capture = root / 'capture.sh'
     capture.write_text('cat >> "' + str(mail) + '"\n')
@@ -71,9 +77,39 @@ with tempfile.TemporaryDirectory() as work:
         assert 'Check your email' in visit(reader,email=address.upper())
         assert 'subscribed to' in post(reader,link())
         assert address not in visit(reader,'?admin')
-        assert 'site owner' in post(owner,'?admin',email=address)
-        assert 'To: nmoualek@dovy.cc' in mail.read_text()
+        login_page = '/DvAdmin/'
+        assert 'current-password' in visit(owner, '/DovyAdmin/')
+        password = 'local-test-only'
+        subprocess.run(['php','-r','file_put_contents($argv[1], password_hash($argv[2], PASSWORD_DEFAULT));',
+                        str(root / '.dovy-newsletter/admin.hash'),password],check=True)
+        client = browser()
+        assert 'current-password' in visit(client,login_page)
+        assert 'Incorrect' in post(client,login_page, username='dvAdmin', password=password)
+        assert 'Incorrect' in post(client,login_page, username='DvAdmin', password='wrong')
+        dashboard = post(client,login_page,username='DvAdmin',password=password)
+        assert address in dashboard and 'community.php?admin' in dashboard
+        forum = '/community.php?admin'
+        assert 'Verified members' in visit(client,forum)
+        with sqlite3.connect(root / '.dovy-community/forum.sqlite') as forum_db:
+            forum_db.execute("INSERT INTO member(email,handle) VALUES ('member@example.org','Test_member')")
+        assert 'Granted forum admin rights to @Test_member' in post(client,forum,action='grant',id=1)
+        assert 'Revoked forum admin rights for @Test_member' in post(client,forum,action='revoke',id=1)
+        assert address not in visit(browser(),login_page)
+        assert 'current-password' in post(client,login_page)
+        try:
+            visit(client,'/community.php?admin')
+            raise AssertionError('Forum access survived site logout')
+        except HTTPError as err:
+            assert err.code == 403
+        admin = visit(owner,'newsletter-admin.php')
+        assert 'Email me a sign-in link' in admin and 'Subscribe' not in admin and 'type="email"' not in admin
+        sent = post(owner,'newsletter-admin.php',email=address)
+        assert 'sent to the site owner' in sent and 'Subscribe' not in sent
+        assert 'To: owner@example.org' in mail.read_text()
+        assert 'From: Dovy <nmoualek@dovy.cc>' in mail.read_text()
         login = link()
+        assert login.startswith('newsletter-admin.php?key=')
+        assert '>Sign in<' in visit(owner,login)
         assert post(owner,login).count(address) == 1
         assert 'invalid' in visit(reader,login)
         assert address not in visit(owner,'?admin&find=other')
@@ -83,7 +119,7 @@ with tempfile.TemporaryDirectory() as work:
         assert address in visit(owner,'?admin')
         assert 'unsubscribed' in post(reader,leave)
         assert address not in visit(owner,'?admin')
-        assert 'sign-in link' in post(owner,'?admin')
+        assert 'current-password' in post(owner,'?admin')
         assert 'Check your email' in visit(reader,email=address)
         with db:
             db.execute('update invitation set expires=0')
