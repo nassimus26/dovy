@@ -1663,8 +1663,50 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return exprStmt(self.setterCall(f, recv, value, start, end))
         }
         if opKind == Kind.QUESTION2_EQ {
-            self.notYet(tree.starts[op], "`??=` on a property with a setter")
-            return null
+            // `{ tmp = recv; if tmp.x == null { tmp.x$set(v) } }` (7.6).
+            if types.inner(t) == null {
+                if t.kind != TypeKind.Error {
+                    error(tree.starts[op], "`??=` sets what may be null, and this is ${articled(show(t))}, never null")
+                }
+                return null
+            }
+            let value = expr(rhs, want(t))
+            if not ok {
+                return null
+            }
+            let rt = ty(recv)
+            let tmp = temp(rt)
+            var stmts: List<Stmt> = [Stmt(S_LET, tmp, recv, -1)]
+            let base = localExpr(tmp, start, end)
+            if te.kind == E_CALL {
+                let c = alloc(E_CALL, t, start, end)
+                c.a = te.a
+                c.b = base
+                c.tys = te.tys
+            } else {
+                let fe = alloc(E_FIELD, t, start, end)
+                fe.a = base
+                fe.b = te.b
+            }
+            let read = body.exprs.count - 1
+            let cond = alloc(E_IS_NULL, BOOL, start, end)
+            cond.a = read
+            cond.flag = false
+            let condId = body.exprs.count - 1
+            let r = localExpr(tmp, start, end)
+            let call = self.setterCall(f, r, value, start, end)
+            let thenBlock = alloc(E_BLOCK, UNIT, start, end)
+            thenBlock.stmts = [exprStmt(call)]
+            thenBlock.a = -1
+            let thenId = body.exprs.count - 1
+            let e = alloc(E_IF, UNIT, start, end)
+            e.a = condId
+            e.b = thenId
+            e.c = -1
+            stmts.add(exprStmt(body.exprs.count - 1))
+            let blk = alloc(E_BLOCK, UNIT, start, end)
+            blk.stmts = stmts
+            return exprStmt(body.exprs.count - 1)
         }
         if not ok {
             return null
