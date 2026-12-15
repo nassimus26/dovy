@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The optimizer inside the backward pass (27.8): `valueAndStep(f,
+// optimizer)` runs one training step in which the optimizer is given each
+// parameter's gradient as soon as the backward pass completes it, so the
+// gradients of the whole model never exist at once. The steps equal
+// those taken with the gradients from `valueAndGrad`, for `SGD` with
+// momentum and for `Adam`, over several steps; `wrt` leaves the inputs
+// out.
+
+import math.diff.{valueAndGrad, valueAndStep}
+import ml.{Parameter, SGD, Adam}
+import tensor.{Tensor, randn}
+
+@Differentiable
+fun twoLayers(
+    w1: Tensor<f32>,
+    b1: Tensor<f32>,
+    w2: Tensor<f32>,
+    x: Tensor<f32>,
+    y: Tensor<f32>,
+): f32 {
+    let h = (x @ w1 + b1).tanh()
+    let d = h @ w2 - y
+    return (d * d).mean().item()
+}
+
+// A parameter used by nothing: its gradient is zeros.
+@Differentiable
+fun unused(w: Tensor<f32>, v: Tensor<f32>, x: Tensor<f32>): f32 = (x @ w).sum().item()
+
+fun close(a: List<Parameter>, b: List<Parameter>): Bool {
+    for (i, p) in a.indexed() {
+        let diff = (p.value - b[i].value).toList()
+        let small = diff.all { it < f32(1e-6) and it > f32(-1e-6) }
+        if not small {
+            return false
+        }
+    }
+    return true
+}
+
+fun fresh(): List<Parameter> = [
+    Parameter(randn([3, 4], seed = 1)),
+    Parameter(randn([4], seed = 2)),
+    Parameter(randn([4, 2], seed = 3)),
+]
+
+fun main() {
+    let x: Tensor<f32> = randn([5, 3], seed = 4)
+    let y: Tensor<f32> = randn([5, 2], seed = 5)
+
+    let fused = fresh()
+    let plain = fresh()
+    let sgd = SGD(fused, rate = f32(0.1), momentum = f32(0.9))
+    let sgd2 = SGD(plain, rate = f32(0.1), momentum = f32(0.9))
+    var same = true
+    for _ in 0..<5 {
+        let l = valueAndStep(twoLayers, sgd, wrt = (0, 1, 2))(
+            fused[0].value,
+            fused[1].value,
+            fused[2].value,
+            x,
+            y,
+        )
+        let (l2, (g1, g2, g3)) = valueAndGrad(twoLayers, wrt = (0, 1, 2))(
+            plain[0].value,
+            plain[1].value,
+            plain[2].value,
+            x,
+            y,
+        )
+        sgd2.stepWith([g1, g2, g3])
+        same = same and l == l2
+    }
+    print(same and close(fused, plain))
+
+    let a = fresh()
+    let a2 = fresh()
+    let adam = Adam(a, rate = f32(0.01))
+    let adam2 = Adam(a2, rate = f32(0.01))
+    var first = f32(0)
+    var last = f32(0)
+    for i in 0..<20 {
+        let l =
+            valueAndStep(twoLayers, adam, wrt = (0, 1, 2))(a[0].value, a[1].value, a[2].value, x, y)
+        let (_, (g1, g2, g3)) =
+            valueAndGrad(twoLayers, wrt = (0, 1, 2))(a2[0].value, a2[1].value, a2[2].value, x, y)
+        adam2.stepWith([g1, g2, g3])
+        if i == 0 {
+            first = l
+        }
+        last = l
+    }
+    print(close(a, a2))
+    print(last < first)
+
+    let u = [Parameter(randn([3, 2], seed = 6)), Parameter(randn([3, 2], seed = 7))]
+    let before = u[1].value.toList()
+    let s = SGD(u, rate = f32(0.5))
+    let value = valueAndStep(unused, s, wrt = (0, 1))(u[0].value, u[1].value, x)
+    print(u[1].value.toList() == before and value == (x @ randn([3, 2], seed = 6)).sum().item())
+}
