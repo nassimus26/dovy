@@ -14,7 +14,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 1.6 Operators and punctuation | none |
 | 1.7 Statement termination | none |
 | 2.1 Overview | none |
-| 2.2 Primitive types | run/bigint.dovy, run/char_conversions.dovy, run/decimal.dovy |
+| 2.2 Primitive types | run/bigint.dovy, run/char_conversions.dovy, run/decimal.dovy, run/explicit_overflow.dovy |
 | 2.3 Strings | run/min_max_edit_distance.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_slice_boundary.dovy, run/unicode_text.dovy |
 | 2.4 Value types *(Locked)* | none |
 | 2.5 Classes *(Locked)* | none |
@@ -44,7 +44,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 4.3 Methods | run/element_lists.dovy, errors/element_lists.dovy |
 | 4.4 Properties | run/setters_lazy_fields.dovy, errors/setters_lazy_fields.dovy |
 | 4.5 Static members | none |
-| 4.6 Nested types | none |
+| 4.6 Nested types | run/nested_types.dovy |
 | 4.7 Extending a type | run/extend_blocks.dovy, run/operator_overloads.dovy, run/simd_scalar.dovy, errors/extend_blocks.dovy, errors/operator_overloads.dovy |
 | 4.8 Generated members | run/data.dovy, run/maps.dovy, run/recursive_eq.dovy, errors/data.dovy, errors/derive.dovy |
 | 4.9 Operators on your own types | run/extend_traits.dovy, errors/extend_blocks.dovy |
@@ -68,7 +68,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.3 Arithmetic | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 | 7.4 Comparison, equality and identity | run/nullable_equality.dovy |
 | 7.5 Logic | none |
-| 7.6 Bitwise | run/null_assign.dovy, errors/null_assign.dovy |
+| 7.6 Bitwise | run/null_assign.dovy, run/setter_null_assign.dovy, errors/null_assign.dovy |
 | 7.7 Null and error operators *(Locked)* | run/optional_index.dovy, errors/optional_index.dovy |
 | 7.8 Ranges | run/range_values.dovy, errors/range_values.dovy |
 | 7.9 Membership | run/membership.dovy, errors/membership.dovy |
@@ -105,12 +105,13 @@ with no program is a gap of the suite (chapter 25.10).
 | 10.11 Why safe code is memory safe without a borrow checker | none |
 | 10.12 Owners, the cycle collector and destruction | run/close_failure.dovy, run/destruction.dovy, run/dying_retain.dovy, errors/use.dovy |
 | 10.13 Objects and other machines | none |
+| 10.14 Types that must be consumed | errors/must_consume.dovy |
 | 11.1 Fibers | run/preemption.dovy, run/read_line.dovy, run/threads.dovy |
 | 11.2 `async` and `await` | run/par_map_race.dovy |
-| 11.3 Structured concurrency | run/par_errors.dovy, run/scopes.dovy, errors/tasks.dovy |
+| 11.3 Structured concurrency | run/par_errors.dovy, run/scopes.dovy, run/structured_concurrency.dovy, errors/tasks.dovy |
 | 11.4 Cancellation and timeouts | run/cancellation.dovy |
 | 11.5 What may cross fibers | run/http_server.dovy |
-| 11.6 `shared class` | run/channels.dovy, run/locked.dovy, run/many_waiters.dovy, errors/locks.dovy, errors/locks_function_values.dovy |
+| 11.6 `shared class` | run/channels.dovy, run/lock_queue.dovy, run/locked.dovy, run/many_waiters.dovy, errors/locks.dovy, errors/locks_function_values.dovy, errors/no_suspend.dovy |
 | 11.7 Channels | run/channels.dovy, run/select.dovy |
 | 11.8 Classic shared-memory concurrency | run/deadlock.dovy |
 | 11.9 Context values | run/scopes.dovy |
@@ -155,6 +156,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 15.7 WebAssembly and JavaScript | none |
 | 15.8 Foreign calls and fibers | run/c_callbacks.dovy, run/c_calls.dovy |
 | 15.9 Safety at the boundary | run/c_callback_failure.dovy |
+| 15.10 Native Dovy libraries first | none |
 | 16.1 The promise | none |
 | 16.2 Pipeline | none |
 | 16.3 Analyses | none |
@@ -171,8 +173,8 @@ with no program is a gap of the suite (chapter 25.10).
 | 17.1 Principles | none |
 | 17.2 Modules | run/cli_args.dovy, run/compress_brotli.dovy, run/compress_gzip.dovy, run/compress_zstd.dovy, run/fs_files.dovy, run/fs_open_files.dovy, run/mail_smtp.dovy, run/ml_layers.dovy, run/ml_xor.dovy, run/net_sockets.dovy, run/objectstore_sigv4.dovy, run/parquet_files.dovy, run/term_output.dovy, run/uuid_versions.dovy |
 | 17.3 Collections | run/list_helpers.dovy, run/min_max_edit_distance.dovy, run/sort_radix.dovy |
-| 17.4 Strings | run/chars_cursor.dovy, run/format_integers.dovy, run/min_max_edit_distance.dovy, run/regex.dovy, run/regex_runtime_pattern.dovy, run/regex_search.dovy, run/split_pieces.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_case_ascii.dovy, run/string_parse.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
-| 17.5 A web service | run/http2.dovy, run/http3.dovy, run/http_client_pool.dovy, run/http_keep_alive.dovy, run/http_middleware.dovy, run/http_server.dovy, run/http_timeout.dovy, run/https.dovy, run/server_events.dovy, run/websocket.dovy |
+| 17.4 Strings | run/chars_cursor.dovy, run/edit_distance_blocks.dovy, run/format_integers.dovy, run/min_max_edit_distance.dovy, run/regex.dovy, run/regex_runtime_pattern.dovy, run/regex_search.dovy, run/split_pieces.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_case_ascii.dovy, run/string_parse.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
+| 17.5 A web service | run/http2.dovy, run/http3.dovy, run/http_client_pool.dovy, run/http_keep_alive.dovy, run/http_middleware.dovy, run/http_server.dovy, run/http_streams.dovy, run/http_timeout.dovy, run/https.dovy, run/server_events.dovy, run/websocket.dovy |
 | 17.6 Time | run/time_calendar.dovy, run/time_format.dovy, run/time_zones.dovy, errors/time_literals.dovy |
 | 17.7 Logging and observability | run/observability.dovy |
 | 17.8 What is written in Dovy, and what is bound | run/crypto.dovy, run/https.dovy, run/quic.dovy, run/quic_keys.dovy, run/tls.dovy |
@@ -273,17 +275,17 @@ with no program is a gap of the suite (chapter 25.10).
 | 27.1 The rule | none |
 | 27.2 Targets | none |
 | 27.3 The release backend | run/int_sum_blocks.dovy |
-| 27.4 Checks that cost nothing in hot loops | run/bounded_counters.dovy, run/counted_while.dovy, run/generic_for.dovy, run/index_helpers.dovy, run/list_add_moves.dovy, run/list_element_ranges.dovy, run/loop_index_proven.dovy, run/map_update.dovy, run/small_loops.dovy, run/string_append.dovy, run/sum_blocks.dovy |
+| 27.4 Checks that cost nothing in hot loops | run/bounded_counters.dovy, run/carried_elements.dovy, run/counted_while.dovy, run/generic_for.dovy, run/index_helpers.dovy, run/list_add_moves.dovy, run/list_element_ranges.dovy, run/loop_index_proven.dovy, run/map_update.dovy, run/small_loops.dovy, run/string_append.dovy, run/sum_blocks.dovy |
 | 27.5 SIMD: portable vectors, first class from the first release | run/extend_traits.dovy, run/simd.dovy, run/simd_auto.dovy, run/simd_bits.dovy, run/simd_compare.dovy, run/simd_convert_lossy.dovy, run/simd_dot_exact.dovy, run/simd_dot_width.dovy, run/simd_fma.dovy, run/simd_gather.dovy, run/simd_gather_outside.dovy, run/simd_lanes.dovy, run/simd_live_lanes.dovy, run/simd_scalar.dovy, run/simd_shuffle_outside.dovy, errors/simd.dovy |
 | 27.6 Tensors | none |
 | 27.7 GPU programming | none |
-| 27.8 Automatic differentiation | run/autodiff.dovy, run/autodiff_gather.dovy, run/autodiff_index.dovy, run/autodiff_mesh.dovy, run/autodiff_scatter.dovy, run/ml_functional.dovy, run/ml_tasks.dovy, errors/autodiff_mesh.dovy |
+| 27.8 Automatic differentiation | run/autodiff.dovy, run/autodiff_gather.dovy, run/autodiff_index.dovy, run/autodiff_mesh.dovy, run/autodiff_scatter.dovy, run/autodiff_step.dovy, run/autodiff_wrt.dovy, run/ml_functional.dovy, run/ml_tasks.dovy, errors/autodiff_mesh.dovy, errors/autodiff_step.dovy, errors/autodiff_wrt.dovy |
 | 27.9 Benchmark gates | none |
 | 27.10 Web and I/O | none |
 | 27.11 What is written where | none |
 | 28.1 Principles | none |
 | 28.2 Traits | run/array_traits.dovy, run/collection_build.dovy, run/collection_traits.dovy, run/growable_insert.dovy, run/list_search.dovy, errors/collection_traits.dovy |
-| 28.3 The collections | run/bytes.dovy, run/collection_build.dovy, run/collection_literals.dovy, run/collections_cache_pressure.dovy, run/collections_keyed.dovy, run/collections_linked.dovy, run/collections_persistent.dovy, run/collections_persistent_split.dovy, run/collections_queues.dovy, run/collections_sorted.dovy, run/collections_sorted_views.dovy, run/collections_special.dovy, run/collections_trie_views.dovy, run/collections_weak_cache.dovy, run/lists.dovy, run/map_queue.dovy, run/map_slots.dovy, run/map_update.dovy, run/maps.dovy |
+| 28.3 The collections | run/bytes.dovy, run/collection_build.dovy, run/collection_literals.dovy, run/collections_cache_pressure.dovy, run/collections_keyed.dovy, run/collections_linked.dovy, run/collections_persistent.dovy, run/collections_persistent_split.dovy, run/collections_pool.dovy, run/collections_queues.dovy, run/collections_sorted.dovy, run/collections_sorted_views.dovy, run/collections_special.dovy, run/collections_trie_views.dovy, run/collections_weak_cache.dovy, run/lists.dovy, run/map_queue.dovy, run/map_slots.dovy, run/map_update.dovy, run/maps.dovy |
 | 28.4 Thread-safe collections | run/sync_collections.dovy, run/sync_lockfree.dovy, run/sync_sorted_order.dovy |
 | 28.5 Pipelines on collections | run/collection_build.dovy, run/fuse.dovy, run/fuse_collect_strings.dovy, run/fuse_count_strings.dovy, run/fuse_failures.dovy, run/fuse_fold_strings.dovy |
 | 28.6 Sequences: lazy, pull-based streams | run/seq.dovy |
@@ -316,4 +318,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.8 Tooling | none |
 | 30.9 What it builds on | none |
 
-122 of 309 sections named; 87 programs name no section.
+124 of 311 sections named; 88 programs name no section.

@@ -331,7 +331,7 @@ pub class Checker(pub cx: Collected) {
                     let field = tree.firstNode(at)
                     let base = if field >= 0 and tree.kinds[field] == Kind.FIELD_EXPR then tree.firstNode(field) else -1
                     let nameN = if base >= 0 then tree.child(field, Kind.NAME_REF) else -1
-                    if base >= 0 and tree.kinds[base] == Kind.PATH_EXPR and nameN >= 0 and not ["annotation", "implements"].contains(tree.textOf(nameN)) {
+                    if base >= 0 and tree.kinds[base] == Kind.PATH_EXPR and nameN >= 0 and not ["annotation", "implements", "construct"].contains(tree.textOf(nameN)) {
                         skip.add(base)
                     }
                 }
@@ -1663,8 +1663,50 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return exprStmt(self.setterCall(f, recv, value, start, end))
         }
         if opKind == Kind.QUESTION2_EQ {
-            self.notYet(tree.starts[op], "`??=` on a property with a setter")
-            return null
+            // `{ tmp = recv; if tmp.x == null { tmp.x$set(v) } }` (7.6).
+            if types.inner(t) == null {
+                if t.kind != TypeKind.Error {
+                    error(tree.starts[op], "`??=` sets what may be null, and this is ${articled(show(t))}, never null")
+                }
+                return null
+            }
+            let value = expr(rhs, want(t))
+            if not ok {
+                return null
+            }
+            let rt = ty(recv)
+            let tmp = temp(rt)
+            var stmts: List<Stmt> = [Stmt(S_LET, tmp, recv, -1)]
+            let base = localExpr(tmp, start, end)
+            if te.kind == E_CALL {
+                let c = alloc(E_CALL, t, start, end)
+                c.a = te.a
+                c.b = base
+                c.tys = te.tys
+            } else {
+                let fe = alloc(E_FIELD, t, start, end)
+                fe.a = base
+                fe.b = te.b
+            }
+            let read = body.exprs.count - 1
+            let cond = alloc(E_IS_NULL, BOOL, start, end)
+            cond.a = read
+            cond.flag = false
+            let condId = body.exprs.count - 1
+            let r = localExpr(tmp, start, end)
+            let call = self.setterCall(f, r, value, start, end)
+            let thenBlock = alloc(E_BLOCK, UNIT, start, end)
+            thenBlock.stmts = [exprStmt(call)]
+            thenBlock.a = -1
+            let thenId = body.exprs.count - 1
+            let e = alloc(E_IF, UNIT, start, end)
+            e.a = condId
+            e.b = thenId
+            e.c = -1
+            stmts.add(exprStmt(body.exprs.count - 1))
+            let blk = alloc(E_BLOCK, UNIT, start, end)
+            blk.stmts = stmts
+            return exprStmt(body.exprs.count - 1)
         }
         if not ok {
             return null
@@ -3159,6 +3201,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // A top-level declaration named here, reporting it when it is private
     // to another file.
     internal fun itemHere(name: String, at: Int): ItemRef? {
+        let nested = ck.cx.nestedHere(selfAdt, name)
+        if nested >= 0 {
+            return ItemRef(ITEM_ADT, nested)
+        }
         let found = ck.cx.lookup(file, name) ?? return null
         let why = ck.cx.privateWhy(file, name)
         if why != "" {
@@ -5862,6 +5908,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if first < 0 or nameN < 0 {
                 return -1
             }
+            // `Outer.Inner`, a type declared inside a type (4.6).
+            let fk = tree.kinds[first]
+            if (fk == Kind.PATH_EXPR or fk == Kind.FIELD_EXPR) and packageBase(first) < 0 {
+                let outer = staticBase(first)
+                if outer >= 0 and ck.cx.nestedOf(outer, tree.textOf(nameN)) >= 0 {
+                    return self.nestedPath(outer, nameN)
+                }
+            }
             let pkg = packageBase(first)
             if pkg < 0 {
                 return -1
@@ -5879,8 +5933,23 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if selfAdt >= 0 and ck.cx.member(selfAdt, name) != null {
             return -1
         }
-        let found = ck.cx.lookup(file, name) ?? return -1
+        let found = ck.cx.lookupScoped(file, name, selfAdt) ?? return -1
         return if found.kind == ITEM_ADT then found.id else -1
+    }
+
+    // `Outer.name` at `node`: the type `name` declared in `outer`, or -1,
+    // reporting one private to `outer` named outside it.
+    internal fun nestedPath(outer: Int, node: Int): Int {
+        let name = tree.textOf(node)
+        let inner = ck.cx.nestedOf(outer, name)
+        if inner < 0 {
+            return -1
+        }
+        if not ck.cx.nestedVisible(inner, selfAdt, file) {
+            let o = program.adts[outer].name
+            errorAt(node, "`$o.$name` is private to `$o`", "mark it `pub` to use it outside `$o`")
+        }
+        return inner
     }
 
     // `base` names an imported package, as in `pg.connect()`: a local, a
@@ -5947,6 +6016,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let adt = staticBase(base)
         if adt >= 0 and bk == Kind.PATH_EXPR {
             itemHere(program.adts[adt].name, tree.starts[base])
+        }
+        // `Outer.Inner(...)`: a nested type's constructor (4.6).
+        if adt >= 0 and ck.cx.member(adt, name) == null and ck.cx.nestedOf(adt, name) >= 0 {
+            let inner = self.nestedPath(adt, nameN)
+            return itemCall(if inner >= 0 then ItemRef(ITEM_ADT, inner) else null, name, nameAt, args, start, end, expect)
         }
         if adt >= 0 {
             let m = ck.cx.member(adt, name) ?? {
@@ -6397,6 +6471,34 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             // `v.mul<f64>(2.0)`: the implementation for that right operand.
             explicitTargs = null
             return self.operatorByName(opk, recv, given[0], args, start, end)
+        }
+        if opk >= 0 and self.operatorChoices(opk, rt).count > 1 and args.count == 1 and tree.child(args[0], Kind.NAME) < 0 {
+            // `x.matmul(y)`: a right operand that is not a number literal
+            // picks the implementation by its own type, as the operator
+            // would; a literal could take several and stays ambiguous.
+            let node = tree.firstNode(args[0])
+            if node >= 0 and not isNumberLiteral(node) {
+                let r = expr(node, INFER)
+                let rhs = ty(r)
+                if rhs.kind == TypeKind.Error {
+                    return errorExpr(start, end)
+                }
+                let choices = self.operatorChoices(opk, rt)
+                if choices.contains(rhs) {
+                    operatorRhs = rhs
+                    let found = self.operatorImpl(opk, rt)
+                    operatorRhs = null
+                    let o = found ?? return errorExpr(start, end)
+                    return self.operatorCall(o, recv, r, start, end)
+                }
+                let tn = self.operatorTrait(opk) ?? ""
+                var offered: List<String> = []
+                for c in choices {
+                    offered.add("`$tn<${show(c)}>`")
+                }
+                error(start, "`${show(rt)}` does not implement `$tn<${show(rhs)}>`", end, "`${show(rt)}` implements ${offered.join(" and ")}")
+                return errorExpr(start, end)
+            }
         }
         if opk >= 0 and self.operatorChoices(opk, rt).count > 1 {
             let first = show(self.operatorChoices(opk, rt)[0])

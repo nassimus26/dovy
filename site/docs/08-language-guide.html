@@ -301,6 +301,27 @@ fun main() {
     print("${p.age} ${p.greeting}")
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 41 Hello, Ada</div></div>
+<p>A type can declare the types it works with in its body. Inside it they go by their short name; elsewhere they are <code>Outer.Inner</code>, and only a <code>pub</code> one is seen outside:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Graph {
+    pub value Edge(pub from: Int, pub to: Int)
+    var edges: List&lt;Edge&gt; = []
+
+    pub fun link(from: Int, to: Int) {
+        edges.add(Edge(from, to))
+    }
+
+    pub fun first(): Edge = edges[0]
+}
+
+fun main() {
+    let g = Graph()
+    g.link(1, 2)
+    let e: Graph.Edge = g.first()
+    print(e.to)
+    print(Graph.Edge(3, 4))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+2
+Graph.Edge(from=3, to=4)</div></div>
 <h2 id="nullable-types-and-errors">Nullable types and errors</h2>
 <p><code>T?</code> may be <code>null</code>. <code>?.</code> reads through it and <code>??</code> gives a fallback. Errors are values of <code>Result&lt;T, E&gt;</code>, and <code>?</code> returns the error to the caller.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value BadPort(text: String) : Error {

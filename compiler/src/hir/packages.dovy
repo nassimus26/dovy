@@ -23,12 +23,28 @@ internal const IMPORT_STAR: Int = 2
 
 // An import of `file`: from package `pkg`, the declaration `name` (for
 // `IMPORT_NAME`), bound in the file as `bind`.
-internal value Import(file: Int, kind: Int, pkg: Int, name: String, bind: String, public: Bool, start: Int, end: Int)
+internal value Import(
+    file: Int,
+    kind: Int,
+    pkg: Int,
+    name: String,
+    bind: String,
+    public: Bool,
+    start: Int,
+    end: Int,
+)
 
 // A project in a build with dependencies (chapter 12.4): its packages'
 // names start with `prefix`, and it imports each dependency by a key,
 // which stands for that dependency's prefix.
-pub value ProjectScope(prefix: String, name: String, migrated: Bool, pythonModule: Bool, depKeys: List<String>, depPrefixes: List<String>)
+pub value ProjectScope(
+    prefix: String,
+    name: String,
+    migrated: Bool,
+    pythonModule: Bool,
+    depKeys: List<String>,
+    depPrefixes: List<String>,
+)
 
 // Where each file of a check belongs: its package and its project. Empty
 // lists put every file in the root package of one project.
@@ -86,7 +102,9 @@ internal class Packages {
             return true
         }
         for i in imports {
-            if i.file == file and i.pkg >= 0 and i.pkg < names.count and (names[i.pkg] == "std.python" or names[i.pkg].endsWith(".std.python")) {
+            if i.file == file and i.pkg >= 0 and i.pkg < names.count and (
+                names[i.pkg] == "std.python" or names[i.pkg].endsWith(".std.python")
+            ) {
                 return true
             }
         }
@@ -168,7 +186,8 @@ internal class Packages {
         return out
     }
 
-    internal fun scopeOfFile(file: Int): Int = if file < fileScope.count and fileScope[file] < scopes.count then fileScope[file] else -1
+    internal fun scopeOfFile(file: Int): Int =
+        if file < fileScope.count and fileScope[file] < scopes.count then fileScope[file] else -1
 
     // The package an import path names from `file`: a package of the
     // file's own project, or of one of its dependencies by its key.
@@ -262,7 +281,8 @@ internal class Packages {
     }
 
     // Whether `pkg` belongs to the project of `file`.
-    internal fun sameProject(file: Int, pkg: Int): Bool = pkg != prelude and (fileScope.count == 0 or scopeOf(pkg) == scopeOfFile(file))
+    internal fun sameProject(file: Int, pkg: Int): Bool =
+        pkg != prelude and (fileScope.count == 0 or scopeOf(pkg) == scopeOfFile(file))
 
     // A name `file` imports.
     internal fun imported(file: Int, name: String): Item? {
@@ -348,7 +368,8 @@ internal fun packagesOf(files: List<Tree>, layout: Layout): Packages {
     p.scopes = layout.scopes
     var file = 0
     while file < files.count {
-        let name = if file + 1 == files.count then PRELUDE_PACKAGE else if file < layout.packages.count then layout.packages[file] else ""
+        let name =
+            if file + 1 == files.count then PRELUDE_PACKAGE else if file < layout.packages.count then layout.packages[file] else ""
         var id = p.find(name)
         if id < 0 {
             p.names.add(name)
@@ -575,6 +596,33 @@ extend Collector {
         }
     }
 
+    // Why a package of C bindings does not bind `name`, which its header
+    // declares: the `// - \`name\`: why` lines that end the package.
+    internal fun unboundHelp(pkg: Int, name: String): String {
+        if not pkgs.foreignPkgs.contains(pkg) {
+            return ""
+        }
+        var first = 0
+        while first < pkgs.filePkg.count and pkgs.filePkg[first] != pkg {
+            first += 1
+        }
+        if first >= pkgs.filePkg.count or first >= files.count {
+            return ""
+        }
+        var why = ""
+        for line in files[first].text.lines() {
+            if not line.startsWith("// - `") {
+                continue
+            }
+            let rest = line.__slice(6, line.byteCount)
+            let parts = rest.split("`: ")
+            if parts.count > 1 and parts[0] == name {
+                why = rest.__slice(name.byteCount + 3, rest.byteCount)
+            }
+        }
+        return if why == "" then "" else "the header declares it, but it is not bound yet: $why (chapter 15.2)"
+    }
+
     // `pkg.name`, written in `file` with `pkg` an imported package,
     // recording a problem when the package has no such public declaration.
     internal fun qualifiedItem(file: Int, tree: Tree, at: Int, pkg: Int, name: String): Item? {
@@ -585,7 +633,7 @@ extend Collector {
         let shown = pkgs.shown(pkg)
         let how = pkgs.declared[pkg].declared[name]
         if how == null {
-            problem(file, tree, at, "$shown has no `$name`")
+            problem(file, tree, at, "$shown has no `$name`", unboundHelp(pkg, name))
         } else if how.vis == Vis.Internal {
             problem(file, tree, at, "`$name` is `internal` to $shown", "mark it `pub` to use it from another package")
         } else {
