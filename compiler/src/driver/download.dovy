@@ -1,0 +1,60 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Downloads over `https://` with the standard library's HTTP client, as
+// crates/dovy_pkg/src/archive.rs `fetch` makes them with reqwest:
+// redirects followed (ten at most), at most 4 GiB, and a status that is
+// not a success refused with the same message.
+
+import http.{Client, reason}
+
+const MAX_REDIRECTS: Int = 10
+
+// Where `location` points from `url`: itself when absolute, else on the
+// same origin.
+fun redirected(url: String, location: String): String {
+    if location.contains("://") {
+        return location
+    }
+    let scheme = url.__find("://", 0)
+    let hostEnd = url.__find("/", scheme + 3)
+    let origin = if hostEnd < 0 then url else url.__slice(0, hostEnd)
+    if location.startsWith("/") {
+        return origin + location
+    }
+    let slash = (url.lastIndexOf("/")?.byte ?? -1)
+    return if slash > scheme + 2 then url.__slice(0, slash + 1) + location else "$origin/$location"
+}
+
+// The bytes at `url`, or why they could not be downloaded.
+internal fun downloadBytes(url: String): Result<Bytes, String> {
+    let client = Client(maxBody = 4294967296)
+    let got = downloadWith(client, url)
+    client.close()
+    return got
+}
+
+fun downloadWith(client: Client, url: String): Result<Bytes, String> {
+    var at = url
+    var hops = 0
+    while true {
+        let r = match client.get(at) {
+            Ok(r)  -> r
+            Err(e) -> return Err("cannot download $url: ${e.message}")
+        }
+        if r.status >= 300 and r.status < 400 and r.status != 304 {
+            let location = r.headers.get("Location") ?? return Err("cannot download $url: the server answered ${r.status} ${reason(r.status)}")
+            hops += 1
+            if hops > MAX_REDIRECTS {
+                return Err("cannot download $url: too many redirects")
+            }
+            at = redirected(at, location)
+            continue
+        }
+        if not r.isSuccess {
+            return Err("cannot download $url: the server answered ${r.status} ${reason(r.status)}")
+        }
+        return Ok(r.body)
+    }
+    return Err("cannot download $url")
+}
