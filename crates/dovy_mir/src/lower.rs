@@ -1515,6 +1515,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             optimize: l.hir.has_builtin(hir::Annotated::Func(id), "Optimize"),
             inline: l.inline_hint(id),
             hot: l.hir.has_builtin(hir::Annotated::Func(id), "Hot"),
+            no_alloc: l.hir.has_builtin(hir::Annotated::Func(id), "NoAlloc"),
+            no_fail: l.hir.has_builtin(hir::Annotated::Func(id), "NoFail"),
             fields: Default::default(),
             vcalls: Default::default(),
             field_at: Default::default(),
