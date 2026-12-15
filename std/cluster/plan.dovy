@@ -21,12 +21,19 @@
 // it on every device `n - 1` times it, and adding partial products `n - 1`
 // times the product, for `n` devices.
 
+import tensor.{Tensor}
+
 /// A result in a `Plan`, not yet computed. Its operators record steps of
 /// the plan, so ordinary tensor code builds the graph: with `x`, `w1` and
 /// `w2` from `plan.input`, `((x @ w1).relu() @ w2).run()` chooses the
 /// shardings of `x @ w1`, its `relu` and the product for the whole
 /// expression, then computes it.
-pub value Planned(internal plan: Plan, internal index: Int, pub shape: List<Int>) : Add, Sub, Mul, MatMul {
+pub value Planned(internal plan: Plan, internal index: Int, pub shape: List<Int>) :
+    Add, Sub, Mul, MatMul,
+    Add<ShardedTensor, Planned>, Sub<ShardedTensor, Planned>, Mul<ShardedTensor, Planned>, MatMul<ShardedTensor, Planned>,
+    Add<Tensor<f32>, Planned>, Sub<Tensor<f32>, Planned>, Mul<Tensor<f32>, Planned>, MatMul<Tensor<f32>, Planned>,
+    Mul<f32, Planned>
+{
     pub fun add(other: Planned): Planned = plan.sum(self, other)
 
     pub fun sub(other: Planned): Planned = plan.difference(self, other)
@@ -34,6 +41,26 @@ pub value Planned(internal plan: Plan, internal index: Int, pub shape: List<Int>
     pub fun mul(other: Planned): Planned = plan.product(self, other)
 
     pub fun matmul(other: Planned): Planned = plan.matmul(self, other)
+
+    // A sharded tensor made in the body becomes an input of the plan, a
+    // plain tensor a constant sharded when the plan runs.
+    pub fun add(other: ShardedTensor): Planned = plan.sum(self, plan.input(other))
+
+    pub fun sub(other: ShardedTensor): Planned = plan.difference(self, plan.input(other))
+
+    pub fun mul(other: ShardedTensor): Planned = plan.product(self, plan.input(other))
+
+    pub fun matmul(other: ShardedTensor): Planned = plan.matmul(self, plan.input(other))
+
+    pub fun add(other: Tensor<f32>): Planned = plan.sum(self, plan.constant(other))
+
+    pub fun sub(other: Tensor<f32>): Planned = plan.difference(self, plan.constant(other))
+
+    pub fun mul(other: Tensor<f32>): Planned = plan.product(self, plan.constant(other))
+
+    pub fun matmul(other: Tensor<f32>): Planned = plan.matmul(self, plan.constant(other))
+
+    pub fun mul(x: f32): Planned = plan.scaled(self, x)
 
     pub fun relu(): Planned = plan.relu(self)
 
@@ -56,7 +83,7 @@ pub value Planned(internal plan: Plan, internal index: Int, pub shape: List<Int>
 
 // An operation of a plan: "input", "matmul", "add", "sub", "mul", "relu",
 // "tanh", "exp" or "scale".
-value PlanStep(op: String, args: List<Int>, shape: List<Int>, input: ShardedTensor?, x: f32)
+value PlanStep(op: String, args: List<Int>, shape: List<Int>, input: ShardedTensor?, x: f32, constant: Tensor<f32>? = null)
 
 // How a result comes out on an axis: `how` is "input", "reshard" (from
 // the other axis), "rows", "cols", "inner" or "same" (element-wise, its
@@ -67,12 +94,22 @@ value Choice(how: String, cost: Int)
 /// the shardings that move the fewest elements.
 pub class Plan(internal mesh: Mesh) {
     var steps: List<PlanStep> = []
+    var problem = ""
     var made: Map<String, ShardedTensor> = Map()
     var lines: List<String> = []
     var seen: List<Int> = []
 
     /// A sharded matrix the plan starts from, as it is sharded now.
-    pub fun input(t: ShardedTensor): Planned = add(PlanStep("input", [], t.shape, t, f32(0)))
+    pub fun input(t: ShardedTensor): Planned {
+        if t.mesh.id != mesh.id {
+            problem = "a tensor of another mesh in a plan"
+        }
+        return add(PlanStep("input", [], t.shape, t, f32(0)))
+    }
+
+    /// A tensor of this machine, sharded on the mesh when the plan runs, by
+    /// rows or by columns as the plan prefers.
+    pub fun constant(t: Tensor<f32>): Planned = add(PlanStep("constant", [], t.shape, null, f32(0), t))
 
     /// `a @ b`.
     pub fun matmul(a: Planned, b: Planned): Planned = add(PlanStep("matmul", [a.index, b.index], [a.shape[0], b.shape[1]], null, f32(0)))
@@ -115,6 +152,9 @@ pub class Plan(internal mesh: Mesh) {
             if s.op == "input" {
                 axes.add((s.input ?? fail("input")).axis)
                 costs.add(0)
+            } else if s.op == "constant" {
+                axes.add(0)
+                costs.add(planElements(s.shape))
             } else if s.op == "matmul" {
                 let a = s.args[0]
                 let b = s.args[1]
@@ -153,6 +193,9 @@ pub class Plan(internal mesh: Mesh) {
     pub fun run(out: Planned, axis: Int? = null): Result<ShardedTensor, MeshError> {
         if axis != null and axis != 0 and axis != 1 {
             return Err(MeshError(MeshErrorKind.Shape, "axis $axis of a matrix"))
+        }
+        if problem != "" {
+            return Err(MeshError(MeshErrorKind.Shape, problem))
         }
         for s in steps {
             if s.shape.count != 2 {
@@ -215,6 +258,10 @@ pub class Plan(internal mesh: Mesh) {
         if s.op == "input" {
             return if (s.input ?? fail("input")).axis == o { Choice("input", 0) } else { Choice("input", never) }
         }
+        if s.op == "constant" {
+            // Sent from here either way.
+            return Choice("constant", planElements(s.shape))
+        }
         if s.op == "matmul" {
             let a = best[s.args[0]]
             let b = best[s.args[1]]
@@ -260,6 +307,8 @@ pub class Plan(internal mesh: Mesh) {
         let way = if o == 0 { "rows" } else { "columns" }
         if c.how == "input" {
             lines.add("input $i by $way")
+        } else if c.how == "constant" {
+            lines.add("constant $i sent by $way")
         } else if c.how == "reshard" {
             describe(best, i, not onColumns)
             lines.add("reshard $i to $way")
@@ -299,6 +348,8 @@ pub class Plan(internal mesh: Mesh) {
         var t: ShardedTensor? = null
         if c.how == "input" {
             t = s.input
+        } else if c.how == "constant" {
+            t = mesh.shard(s.constant ?? fail("constant"), o)?
         } else if c.how == "reshard" {
             let other = realize(best, i, 1 - o)?
             t = other.resharded(o)?
