@@ -297,6 +297,36 @@ fun main() {
 Graph.Edge(from=3, to=4)
 ```
 
+A trait can be declared there too, and goes by the same rules: `Visitor` inside, `Parser.Visitor` outside, as a parent, a bound or `any Parser.Visitor`.
+
+```kotlin dovy
+class Parser(source: String) {
+    pub trait Visitor {
+        fun visit(c: Char): String
+    }
+
+    pub fun walk(v: any Visitor): List<String> {
+        var out: List<String> = []
+        for c in source.chars() {
+            out.add(v.visit(c))
+        }
+        return out
+    }
+}
+
+class Upper : Parser.Visitor {
+    fun visit(c: Char): String = "$c".upper()
+}
+
+fun main() {
+    print(Parser("ab").walk(Upper()))
+}
+```
+
+```text
+[A, B]
+```
+
 `static` members belong to the type, not to each value. A `static const` is computed by the compiler; a `static lazy let` is computed the first time it is read, once. A type has no `static var`: state that changes lives in a `shared class` or an `Atomic` held by a `static lazy let`.
 
 ```kotlin dovy

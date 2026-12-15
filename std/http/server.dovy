@@ -608,6 +608,9 @@ pub fun routesOf<A>(app: A): Router {
 
 // A server bound to its address.
 pub shared class Listening(internal listener: TcpListener, internal workers: Int, internal maxBody: Int, internal tls: TlsServerConfig? = null) : Closeable {
+    // The connections being served, so `close` can end the idle ones.
+    internal let open: OpenConnections = OpenConnections()
+
     // The port it listens on.
     pub get port: Int = (listener.localAddress().ok()?.port) ?? 0
 
@@ -618,6 +621,7 @@ pub shared class Listening(internal listener: TcpListener, internal workers: Int
         let queue = Channel<TcpStream>(capacity = workers)
         let limit = maxBody
         let secure = tls
+        let served = open
         var tasks: List<Task<Unit>> = []
         for w in 0..<workers {
             tasks.add(async {
@@ -626,7 +630,13 @@ pub shared class Listening(internal listener: TcpListener, internal workers: Int
                     if conn == null {
                         break
                     }
-                    serveConnection(conn, router, limit, secure)
+                    let id = served.add(conn)
+                    if id >= 0 {
+                        serveConnection(conn, router, limit, secure, served, id)
+                        served.remove(id)
+                    } else {
+                        conn.close()
+                    }
                 }
             })
         }
@@ -640,23 +650,17 @@ pub shared class Listening(internal listener: TcpListener, internal workers: Int
                     accepted += 1
                 }
                 Err(e) -> {
-                    failure = netFailure(e)
+                    // Closed by `close`: a stop, not a failure.
+                    if not served.isClosing() {
+                        failure = netFailure(e)
+                    }
                     break
                 }
             }
         }
         queue.close()
-        if failure != null {
-            // The listener was closed, or failed: the connections still
-            // open end too, kept-alive ones included, whose clients may
-            // never close them.
-            for t in tasks {
-                t.cancel()
-            }
-        } else {
-            for t in tasks {
-                await t
-            }
+        for t in tasks {
+            await t
         }
         let f = failure
         if f != null {
@@ -665,15 +669,73 @@ pub shared class Listening(internal listener: TcpListener, internal workers: Int
         return Ok(Unit)
     }
 
-    // Stop listening: `serve` then ends every connection it still serves,
-    // a kept-alive one waiting for its next request included, and returns.
+    // Stop: no connection is accepted any more, and each kept-alive
+    // connection waiting for its next request is closed, so `serve`
+    // returns once the requests being answered are done. A client that
+    // keeps its connections open does not keep the server running.
     pub fun close() {
+        let idle = open.shut()
         listener.close()
+        for conn in idle {
+            conn.close()
+        }
+    }
+}
+
+// The connections a server serves, each idle (waiting for a request) or
+// answering one.
+internal shared class OpenConnections() {
+    var next = 0
+    var conns = Map<Int, TcpStream>()
+    var busy = Map<Int, Bool>()
+    var closing = false
+
+    // Its number, or -1 once the server is closing.
+    internal fun add(conn: TcpStream): Int {
+        if closing {
+            return -1
+        }
+        next += 1
+        conns[next] = conn
+        return next
+    }
+
+    internal fun remove(id: Int) {
+        _ = conns.remove(id)
+        _ = busy.remove(id)
+    }
+
+    internal fun isClosing(): Bool = closing
+
+    // A request arrived on connection `id`.
+    internal fun answering(id: Int) {
+        busy[id] = true
+    }
+
+    // Connection `id` answered its request; false when the server is
+    // closing, so the connection ends rather than wait for another.
+    internal fun answered(id: Int): Bool {
+        _ = busy.remove(id)
+        return not closing
+    }
+
+    // The idle connections, for the closing server to close; the busy
+    // ones end after their answer.
+    internal fun shut(): List<TcpStream> {
+        closing = true
+        var idle = List<TcpStream>()
+        for id in conns.keys {
+            let c = conns[id]
+            if c != null and busy[id] == null {
+                idle.add(c)
+            }
+        }
+        return idle
     }
 }
 
 // Serve one connection's requests until either side closes it.
-internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure: TlsServerConfig?) {
+internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure: TlsServerConfig?, served: OpenConnections? = null, id: Int = 0) {
     var tlsStream: TlsStream? = null
     if secure != null {
         match TlsStream.accept(tcp, secure) {
@@ -719,10 +781,13 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
         if request == null {
             break
         }
+        // An HTTP/2 connection carries many requests at once: it is not
+        // waited for when the server closes.
         if request.version == "HTTP/2.0" {
             H2Conn(conn, wire, true, limit).serve(router)
             return
         }
+        served?.answering(id)
         let connection = (request.header("Connection") ?? "").lower()
         let keepAlive = if request.version == "HTTP/1.0" { connection == "keep-alive" } else { connection != "close" }
         let upgrade = router.socketFor(request)
@@ -775,6 +840,9 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
             if not streamedOverHttp1(conn, request.withParams(params), handler, keepAlive) or not keepAlive {
                 break
             }
+            if not (served?.answered(id) ?? true) {
+                break
+            }
             continue
         }
         let response = router.handle(request)
@@ -785,6 +853,9 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
             }
         }
         if not keepAlive {
+            break
+        }
+        if not (served?.answered(id) ?? true) {
             break
         }
     }
