@@ -1,16 +1,8 @@
 /* The proofs of concept: Dovy-DB, Dovy-Cache, Dovy-Stream, Dovy-AI and
    Dovy-UI. Used by poc.html and by the showcase band of index.html. Each
    product has its own colour (--p), readable in both themes. */
-.p-db     { --p: #1f7ae0; --p2: #00c8f2; }
-.p-cache  { --p: #e0364b; --p2: #ff7a59; }
-.p-stream { --p: #d96a00; --p2: #ffb020; }
-.p-ai     { --p: #7c4dff; --p2: #c86bff; }
-.p-ui     { --p: #0a9d6a; --p2: #3ddc97; }
-:root:not([data-theme="light"]) .p-db     { --p: #4aa3ff; }
-:root:not([data-theme="light"]) .p-cache  { --p: #ff5a6e; }
-:root:not([data-theme="light"]) .p-stream { --p: #ff9a2e; }
-:root:not([data-theme="light"]) .p-ai     { --p: #a585ff; }
-:root:not([data-theme="light"]) .p-ui     { --p: #34d399; }
+.p-db, .p-cache, .p-stream, .p-ai, .p-ui, .lib-name { --p: #7c4dff; --p2: #a46bff; }
+:root:not([data-theme="light"]) :is(.p-db, .p-cache, .p-stream, .p-ai, .p-ui, .lib-name) { --p: #a585ff; --p2: #c4a8ff; }
 
 .p-name { font-weight: 800; letter-spacing: -.01em; color: var(--p); }
 .p-grad { background: linear-gradient(90deg, var(--p), var(--p2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
@@ -65,7 +57,7 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 .poc-overall { display: inline-flex; align-items: center; gap: 14px; margin-top: 26px; padding: 10px 18px; border-radius: 999px;
   background: var(--surface); border: 1px solid var(--line); font-size: .9rem; color: var(--ink-2); }
 .poc-overall .track { width: 160px; height: 8px; border-radius: 99px; background: var(--line); overflow: hidden; }
-.poc-overall .track i { display: block; height: 100%; background: linear-gradient(90deg, #1f7ae0, #e0364b, #d96a00, #7c4dff, #0a9d6a); }
+.poc-overall .track i { display: block; height: 100%; background: var(--cyan-deep); }
 .poc-overall b { color: var(--ink); }
 
 .poc-why { padding: 40px 0 24px; }
@@ -143,11 +135,7 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 
 /* Coloured names: products in the roadmap row, and each library its own colour. */
 .ph-poc .poc-title { font-size: 1.02rem; margin-right: 4px; white-space: nowrap; }
-.ph-poc li { padding: 6px 0 6px 12px; border-left: 3px solid var(--p); }
-.ph-poc li .st { color: var(--p) !important; }
-.lib-name { color: var(--l); font-weight: 700; }
-:root:not([data-theme="light"]) .lib-name { color: color-mix(in srgb, var(--l) 80%, #fff); }
-.libs li { border-left: 3px solid var(--l, var(--line)); }
+.lib-name { color: var(--p); font-weight: 700; }
 .hero .poc-chips { gap: 6px; font-size: .84rem; }
 .hero .poc-chip { padding: 3px 9px; }
 .links a.p-name, :root:not([data-theme="light"]) .links a.p-name { color: var(--p); }
