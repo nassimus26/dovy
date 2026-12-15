@@ -19,8 +19,8 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261215mid">
-<link rel="stylesheet" href="ecosystem.css?v=20261215j">
+<link rel="stylesheet" href="style.css?v=20261215ix">
+<link rel="stylesheet" href="ecosystem.css?v=20261215k">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -42,6 +42,7 @@
       <a href="#ai" class="p-ai p-name">AI</a>
       <a href="#ui" class="p-ui p-name">UI</a>
       <a href="docs/index.html">Documentation</a>
+      <a href="interop.html">Interop</a>
       <a href="index.html#benchmarks">Benchmarks</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -72,6 +73,25 @@
         <article class="card"><div class="card-head"><h3>Drop-in, not a new silo</h3></div><p>Each product speaks an existing protocol: PostgreSQL's wire protocol, Redis's RESP, Kafka's protocol. Your drivers, clients and tools connect unchanged.</p></article>
         <article class="card"><div class="card-head"><h3>One cluster runtime underneath</h3></div><p>The database, the cache and the broker share Dovy's own membership, Raft consensus, write-ahead log and automatic rebalancing, tested in replayable simulations of crashes and partitions.</p></article>
         <article class="card"><div class="card-head"><h3>Measured in the open</h3></div><p>Every product is benchmarked against the leader it replaces, on published machines and versions. Wins and losses both go on the page.</p></article>
+      </div>
+    </div>
+  </section>
+
+  <section class="interop-band" id="interop">
+    <div class="wrap">
+      <div class="interop-inner">
+        <div>
+          <span class="kicker">Interoperability</span>
+          <h2>Bring the libraries you already use</h2>
+          <p>Every product here, and every program you write, can call the code that already exists. A C header is one <code>import c</code>, a Python package one <code>import py</code> with typed bindings, and Rust crates are next. Where Dovy has rewritten a library, the native version will take over by itself, with the original as the fallback.</p>
+          <p class="interop-cta"><a class="btn primary" href="interop.html">See how interoperability works</a></p>
+        </div>
+        <ul class="interop-langs">
+          <li><code>import c "sqlite3.h"</code><span class="st done">C · works</span></li>
+          <li><code>import python.pandas</code><span class="st done">Python · works</span></li>
+          <li><code>import rust "serde_json"</code><span class="st plan">Rust · planned</span></li>
+          <li><code>[lib] type = "c"</code><span class="st done">Export · works</span></li>
+        </ul>
       </div>
     </div>
   </section>
@@ -305,6 +325,7 @@
     </div>
     <div class="foot-links">
       <a href="index.html">Home</a>
+      <a href="interop.html">Interoperability</a>
       <a href="index.html#newsletter">Newsletter</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>

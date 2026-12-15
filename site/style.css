@@ -470,3 +470,8 @@ table.data thead th { color: var(--ink-2); font-weight: 600; }
   .home-nav .gh { justify-self: start; }
   .nav-toggle:not([hidden])[aria-expanded="false"] + .links { display: none; }
 }
+/* Laptop widths: every home link, Interop included, on one line. */
+@media (min-width: 1200px) and (max-width: 1399px) {
+  .home-nav { padding-inline: 16px; gap: 12px; }
+  .home-nav .links { gap: 8px 11px; font-size: .88rem; }
+}

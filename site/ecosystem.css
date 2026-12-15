@@ -144,3 +144,22 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 
 /* A wider home header, so every link fits on one line on a laptop. */
 .home-nav { max-width: 1335px; }
+
+/* The interoperability band of ecosystem.html, linking to interop.html. */
+.interop-band { --p: #0088c8; --p2: #00b8f0; padding: 48px 0; border-top: 1px solid var(--line); background:
+  radial-gradient(600px 280px at 90% 0%, color-mix(in srgb, var(--cyan) 12%, transparent), transparent 70%), var(--band); }
+:root:not([data-theme="light"]) .interop-band { --p: #468cd3; --p2: #00a8f0; }
+.interop-inner { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(280px, .75fr); gap: 36px; align-items: center; }
+@media (max-width: 900px) { .interop-inner { grid-template-columns: 1fr; gap: 20px; } }
+.interop-band .kicker { display: inline-flex; align-items: center; gap: 10px; font-size: .78rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--p); }
+.interop-band .kicker::before { content: ""; width: 26px; height: 3px; border-radius: 3px; background: var(--p); }
+.interop-band h2 { margin: .3em 0 .3em; }
+.interop-band p { color: var(--ink-2); margin: 0; max-width: 680px; }
+.interop-band .interop-cta { margin-top: 18px; }
+.interop-langs { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.interop-langs li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 12px;
+  background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--p); }
+.interop-langs code { font-size: .82rem; }
+.interop-langs .st { flex: none; font-size: .75rem; font-weight: 700; }
+.interop-langs .st.done { color: var(--done); }
+.interop-langs .st.plan { color: var(--plan); }
