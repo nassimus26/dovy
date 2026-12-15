@@ -14,7 +14,12 @@ import types.{Type, TypeKind, UNIT, NEVER, BOOL, F64, F32, intBits}
 // An edit of one file: the bytes replaced, and the new text.
 internal value Edit(internal file: Int, internal start: Int, internal end: Int, internal text: String)
 
-internal class Action(internal title: String, internal kind: String, internal problem: Int, internal edits: List<Edit>, internal preferred: Bool)
+internal class Action(internal title: String, internal kind: String, internal problem: Int, internal edits: List<Edit>, internal preferred: Bool) {
+    // A quick fix's class (`FixClass` of actions.rs): "proven" when the
+    // program does the same after it, "compiles" when someone has to
+    // choose it; "" for a refactoring.
+    internal var fixClass: String = ""
+}
 
 // Every problem of the program's files: the checker's, then the lints.
 internal fun problemsOf(a: Analysis, checked: Checked): List<LspProblem> {
@@ -540,24 +545,24 @@ internal fun actionsAt(a: Analysis, problems: List<LspProblem>, file: Int, s: In
         let help = p.help ?? ""
         let name = between(help, "did you mean `", "`?")
         if name != null {
-            add(&out, "Change to `${name}`", [Edit(file, p.start, p.end, name)], true, i)
+            add(&out, "Change to `${name}`", [Edit(file, p.start, p.end, name)], true, i, "compiles")
         }
         if help == "remove the import" {
-            add(&out, "Remove the import", removeImport(a, file, p.start, p.end), true, i)
+            add(&out, "Remove the import", removeImport(a, file, p.start, p.end), true, i, "proven")
         }
         if p.message.startsWith("`match` does not handle every") {
-            add(&out, "Add the missing arms", missingArms(a, file, p.start, p.end), true, i)
+            add(&out, "Add the missing arms", missingArms(a, file, p.start, p.end), true, i, "compiles")
         }
         if p.message.startsWith("the result of this call is dropped") {
-            add(&out, "Drop it with `let _ =`", [Edit(file, p.start, p.start, "let _ = ")], true, i)
+            add(&out, "Drop it with `let _ =`", [Edit(file, p.start, p.start, "let _ = ")], true, i, "proven")
         }
         if p.message.contains("is private to") and help.startsWith("mark it `pub`") {
-            add(&out, "Make it `pub`", makePub(a, file, p.start), false, i)
+            add(&out, "Make it `pub`", makePub(a, file, p.start), false, i, "compiles")
         }
         let code = p.code ?? ""
         if code == "unused-binding" {
             let text = a.text(file, p.start, p.end)
-            add(&out, "Rename to `_$text`", renameAll(a, file, p.start, "_$text"), false, i)
+            add(&out, "Rename to `_$text`", renameAll(a, file, p.start, "_$text"), false, i, "proven")
         } else if code == "possible-cycle" {
             let tree = a.files[file].tree
             let field = ancestorOf(tree, nodeIn(a, file, p.start, p.end), [Kind.FIELD, Kind.BODY_FIELD])
@@ -565,7 +570,7 @@ internal fun actionsAt(a: Analysis, problems: List<LspProblem>, file: Int, s: In
                 var j = field
                 while j < tree.afters[field] {
                     if tree.isToken(j) and tree.kinds[j] == Kind.VAR_KW {
-                        add(&out, "Make it `weak`", [Edit(file, tree.starts[j], tree.starts[j], "weak ")], false, i)
+                        add(&out, "Make it `weak`", [Edit(file, tree.starts[j], tree.starts[j], "weak ")], false, i, "compiles")
                         break
                     }
                     j += 1
@@ -577,7 +582,7 @@ internal fun actionsAt(a: Analysis, problems: List<LspProblem>, file: Int, s: In
             if decl >= 0 {
                 for c in childrenOf(tree, decl) {
                     if tree.isToken(c) and tree.kinds[c] == Kind.CLASS_KW {
-                        add(&out, "Make it a `value`", [Edit(file, tree.starts[c], tree.ends[c], "value")], false, i)
+                        add(&out, "Make it a `value`", [Edit(file, tree.starts[c], tree.ends[c], "value")], false, i, "compiles")
                         break
                     }
                 }
@@ -606,9 +611,11 @@ internal fun actionsAt(a: Analysis, problems: List<LspProblem>, file: Int, s: In
     return out
 }
 
-fun add(out: inout List<Action>, title: String, edits: List<Edit>, preferred: Bool, problem: Int) {
+fun add(out: inout List<Action>, title: String, edits: List<Edit>, preferred: Bool, problem: Int, fixClass: String) {
     if edits.count > 0 {
-        out.add(Action(title, "quickfix", problem, edits, preferred))
+        let action = Action(title, "quickfix", problem, edits, preferred)
+        action.fixClass = fixClass
+        out.add(action)
     }
 }
 

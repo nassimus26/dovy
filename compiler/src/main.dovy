@@ -231,6 +231,12 @@ fun main(given: List<String>): Int {
     if args.count >= 1 and args[0] == "lsp" {
         return lspCommand(args)
     }
+    if args.count >= 1 and args[0] == "fix" {
+        return fixCommand(args)
+    }
+    if args.count >= 1 and args[0] == "check" and args.contains("--json") {
+        return checkJsonCommand(args)
+    }
     if args.count >= 3 and args[0] == "incremental" {
         return incrementalCheck(args[1], args.drop(2))
     }
