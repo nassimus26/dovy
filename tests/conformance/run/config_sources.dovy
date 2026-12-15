@@ -1,0 +1,100 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Configuration sources (chapter 24.3): YAML, JSON and properties files,
+// profile groups and includes, several profiles in order, imports,
+// relaxed keys, renamed keys, placeholders, the secrets directory, lists
+// by index, durations, a configuration root, overrides, two formats of
+// one name, and reloading with fixed settings.
+
+import config
+import config.{Sources}
+import fs
+
+enum Mode {
+    Normal
+    ReadOnly
+}
+
+value Pool(@Range(1..500) pub maxSize: Int = 20, @Renamed("pool.max-idle") pub minIdle: Int = 2, pub idleTimeout: Duration = 5min)
+
+@Prefix("SHOP")
+value Shop(
+    @Fixed pub port: Int = 8080,
+    pub url: String = "",
+    @Hidden pub password: String = "",
+    pub mode: Mode = Mode.Normal,
+    pub hosts: List<String> = [],
+    pub greeting: String = "",
+    pub pool: Pool = Pool(),
+)
+
+@Derive(Config)
+@ConfigRoot("pool")
+value PoolOnly(pub maxSize: Int = 1, pub minIdle: Int = 0)
+
+fun show<T>(r: Result<T, config.ConfigError>, dir: String) {
+    print("$r".replace(dir, "<dir>"))
+}
+
+fun write(path: String, text: String) {
+    let _ = fs.writeText(path, text)
+}
+
+fun main() {
+    let dir = fs.join("/tmp", "dovy-config-sources-${__wallNanos()}")
+    let _ = fs.createDir(dir)
+    let _ = fs.createDir("$dir/secrets")
+    write("$dir/app.yaml", """
+        port: 9000
+        url: "postgres://\${host:localhost}/shop"
+        greeting: "hello \$\${name}"
+        pool:
+          max-size: 30
+          max_idle: 4
+          idle-timeout: 90s
+        dovy:
+          import: [shared.properties, "?missing.toml"]
+          profiles:
+            include: [base]
+            groups:
+              prod: [eu, metrics]
+        """)
+    write("$dir/shared.properties", "# shared\nmode=read-only\nhosts[0]=a\nhosts[1]=b\n")
+    write("$dir/app.eu.json", "{\"pool\": {\"maxSize\": 40}}")
+    write("$dir/app.metrics.toml", "[pool]\nMAX_SIZE = 50\n")
+    write("$dir/secrets/password", "s3cret\n")
+    write("$dir/extra.toml", "greeting = \"\${env:GREETING:hi} from \${pool.max-size}\"\n")
+    let env = ["SHOP_HOSTS_0": "x", "SHOP_HOSTS_1": "y", "host": "db"]
+    let s = Sources(dir = dir, profile = "prod", env = env, args = [], files = ["$dir/extra.toml"], secrets = "$dir/secrets")
+    print(config.profiles(s))
+    print(config.profiles(Sources(dir = dir, env = ["DOVY_PROFILE": "dev"], args = ["--profile", "test,eu"])))
+    show(config.load<Shop>(s), dir)
+    print((config.explain<Shop>(s).ok() ?? "").replace(dir, "<dir>"))
+    show(config.load<PoolOnly>(s), dir)
+    show(config.load<Shop>(Sources(dir = dir, profile = "dev,eu", env = [:], args = [], overrides = ["pool.max-size": "7"])), dir)
+    // Placeholders that cannot be resolved.
+    write("$dir/bad.toml", "url = \"\${nope}\"\ngreeting = \"\${url}\"\n")
+    show(config.load<Shop>(Sources(dir = dir, profile = "dev", env = [:], args = [], files = ["$dir/bad.toml"])), dir)
+    write("$dir/loop.toml", "url = \"\${greeting}\"\ngreeting = \"\${url}\"\n")
+    show(config.load<Shop>(Sources(dir = dir, profile = "dev", env = [:], args = [], files = ["$dir/loop.toml"])), dir)
+    show(config.load<Shop>(Sources(dir = dir, profile = "dev", env = [:], args = ["--pool.idle-timeout", "soon"])), dir)
+    // Reloading: a fixed setting keeps its value, the others change.
+    let live = config.watch<Shop>(Sources(dir = dir, profile = "dev", env = [:], args = [])).ok() ?? return
+    live.onChange { old, new -> print("changed: ${old.pool.maxSize} -> ${new.pool.maxSize}") }
+    show(live.reload(), dir)
+    write("$dir/app.dev.toml", "port = 1\n[pool]\nmax-size = 77\n")
+    show(live.reload(), dir)
+    print("${live.current.port} ${live.current.pool.maxSize} ${live.needsRestart}")
+    write("$dir/app.dev.toml", "[pool]\nmax-size = 999\n")
+    show(live.reload(), dir)
+    print(live.current.pool.maxSize)
+    // One name in two formats.
+    write("$dir/app.toml", "port = 1\n")
+    show(config.load<Shop>(Sources(dir = dir, profile = "dev", env = [:], args = [])), dir)
+    for f in ["app.yaml", "app.toml", "app.dev.toml", "shared.properties", "app.eu.json", "app.metrics.toml", "extra.toml", "bad.toml", "loop.toml", "secrets/password"] {
+        let _ = fs.remove("$dir/$f")
+    }
+    let _ = fs.removeDir("$dir/secrets")
+    let _ = fs.removeDir(dir)
+}

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! C libraries built from source by `dovyc build`
-//! (`compiler/src/driver/cbuild.dovy`, roadmap Phase 3 step 5) are checked
+//! (`compiler/src/driver/cbuild.dovy`, roadmap Phase 4 step 5) are checked
 //! against `dovy build` (`crates/dovy_cli/src/cbuild.rs`): a project whose
 //! `[c-dependencies]` name two Git repositories (CMake with options, and
 //! Make) and a source archive (Make). Both compilers must print the same,

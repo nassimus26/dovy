@@ -295,7 +295,7 @@ fun count(text: String): Result<Int, RustError<tokenizers.Error>> {
 - **Threads.** A type that is not `Send` stays on the fiber that made it: it cannot be captured by another fiber or stored in a `shared` object (a compile error), and the fiber stays on its carrier while it holds one. Crates built on Tokio get a Tokio runtime of their own, started on its own threads at the first call that needs it; their futures are awaited from fibers like any other.
 - **Panics.** A panic is caught at the bridge and becomes a failure of the calling fiber (9.6), with the panic's message and Rust's backtrace in the trace; it never unwinds through Dovy frames. A crate built with `panic = "abort"` ends the process, as it would in Rust.
 - **The C ABI by hand still works.** A crate that already exports an `extern "C"` API, or a Dovy program that prefers to write one, uses `@Foreign` as for C (15.2), and Rust code can call Dovy through `@Export` and `[lib] type = "c"`.
-- Status: not implemented yet (Phase 9).
+- Status: not implemented yet (Phase 7).
 
 ## 15.5 Java
 
@@ -371,7 +371,7 @@ python = { package = "scikit-learn", versions = ">=1.4,<2", module = "sklearn", 
 - **Importing.** `import py "sklearn"` then binds the native package's facade, `learn.compat.sklearn`, which has the Python names in Dovy's shape (`LogisticRegression(maxIter = 200)`, `fit`, `predict`, `score`) and returns Dovy tensors. New code may as well write `import learn` directly; the facade exists so that code written against the Python API, migrated code first of all ([chapter 16](16-migration.md)), uses the native library unchanged.
 - **Gaps.** When the program uses a name the native library does not cover, the compiler says which, with the warning `native-gap`, and that name alone goes to the foreign library: `dovy` installs it, and values cross without a copy (tensors and arrays through DLPack and the buffer protocol, 15.9). A program with no gap ships no interpreter for it. `native = "only"` on the dependency turns gaps into errors; `native = false` uses the foreign library everywhere, and `[package] prefer-native = false` does so for every dependency.
 - **Seeing it.** `dovy tree --native` lists each foreign dependency, its native replacement, the names the program uses from it, and which of them still go to the foreign library. `dovy build --size-report` ([23.7](23-targets-and-execution.md#237-startup-and-footprint-targets)) counts what each foreign runtime still adds.
-- Status: not implemented yet (Phase 9). The native libraries themselves are built in their own phases: `tensor`, `ml` and `learn` in Phase 7, the drivers in Phase 2, Dovy-DB in Phase 5.
+- Status: not implemented yet (Phase 7). The native libraries themselves are built in their own phases: the drivers in Phase 2; `tensor`, `ml` and `learn` with Dovy-AI and the database with Dovy-DB, both products of the Ecosystem, Phase 5.
 
 ---
 

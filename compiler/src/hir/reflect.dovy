@@ -55,9 +55,18 @@ extend Collector {
                 candidates.add(ReflectCandidate(f - 1, spot.file, tree, spot.node, names))
             }
         }
+        // The static properties of traits, which `T.name` may read (5.2).
+        var props: Map<String, Bool> = [:]
+        for t in program.traits {
+            for m in t.members {
+                if m.getter and m.isStatic {
+                    props[m.name] = true
+                }
+            }
+        }
         var found: List<Int> = []
         for c in candidates {
-            if reflects(c.tree, c.node, c.names) {
+            if reflects(c.tree, c.node, c.names, props) {
                 found.add(c.func)
             }
         }
@@ -154,21 +163,38 @@ extend Collector {
 // The calls reflection answers on a type, `T.annotation<A>()`.
 internal const META_CALLS: List<String> = ["annotation", "implements", "construct"]
 
+// What reflection reads on a type, `T.name` (13.4).
+internal const META_PROPS: List<String> = ["name", "qualifiedName", "kind", "inner", "constructor", "fields", "variants", "typeArgs"]
+
 // `comptime for`, `comptime if`, or a type parameter used as a value
 // (`T.fields`, `T.name`).
-fun reflects(tree: Tree, node: Int, params: List<String>): Bool {
+fun reflects(tree: Tree, node: Int, params: List<String>, props: Map<String, Bool>): Bool {
     var at = node
     let end = tree.afters[node]
     // `T` in a call `T.name(...)` other than a reflection call: a static
     // function of a bound of `T` (chapter 5.2).
     var skip: List<Int> = []
+    var callees: List<Int> = []
     while at < end {
         if not tree.isToken(at) {
-            if tree.kinds[at] == Kind.CALL_EXPR {
+            let k = tree.kinds[at]
+            if k == Kind.CALL_EXPR {
                 let field = tree.firstNode(at)
+                if field >= 0 and tree.kinds[field] == Kind.FIELD_EXPR {
+                    callees.add(field)
+                }
                 let base = if field >= 0 and tree.kinds[field] == Kind.FIELD_EXPR then tree.firstNode(field) else -1
                 let name = if base >= 0 then tree.child(field, Kind.NAME_REF) else -1
                 if base >= 0 and tree.kinds[base] == Kind.PATH_EXPR and name >= 0 and not META_CALLS.contains(tree.textOf(name)) {
+                    skip.add(base)
+                }
+            }
+            if k == Kind.FIELD_EXPR and not callees.contains(at) {
+                // `T.name` where `name` is a static property of a trait,
+                // which reflection does not read (chapter 5.2).
+                let base = tree.firstNode(at)
+                let nameN = tree.child(at, Kind.NAME_REF)
+                if base >= 0 and tree.kinds[base] == Kind.PATH_EXPR and nameN >= 0 and props.containsKey(tree.textOf(nameN)) {
                     skip.add(base)
                 }
             }

@@ -333,7 +333,7 @@ pub fun toolchainFor(triple: String): Result<Toolchain, String> {
     tc.cross = true
     let name = targetNameOf(triple)
     if triple.startsWith("wasm32") {
-        return Err("building for $name arrives with the WebAssembly targets (Phase 9 of the roadmap)")
+        return Err("building for $name arrives with the WebAssembly targets (Phase 7 of the roadmap)")
     }
     tc.clang = llvmTool("clang") ?? return Err(missingTool("clang", name))
     let linker = if triple.contains("windows-msvc") then "lld-link" else "ld.lld"

@@ -689,6 +689,7 @@ impl<'a> BodyCk<'a> {
         };
         let outer_test = std::mem::replace(&mut cx.in_test_body, matches!(source, Source::Test { .. }));
         let outer_generated = std::mem::replace(&mut cx.in_generated_body, matches!(source, Source::Generated { .. }));
+        let outer_trait = std::mem::replace(&mut cx.in_trait, self_trait);
         let mut ck = BodyCk {
             cx,
             file,
@@ -830,6 +831,7 @@ impl<'a> BodyCk<'a> {
         }
         ck.cx.in_test_body = outer_test;
         ck.cx.in_generated_body = outer_generated;
+        ck.cx.in_trait = outer_trait;
         // Generated code has the position of what asked for it.
         if let Some(at) = generated_at {
             for e in &mut ck.body.exprs {
@@ -1577,7 +1579,9 @@ impl<'a> BodyCk<'a> {
             let Some((f, getter)) = self.bound_member(self_param, name) else {
                 return self.trait_static(t, name, true).map(|(f, _)| Member::StaticGetter(f));
             };
-            return Some(if getter {
+            return Some(if getter && self.is_static_member(f) {
+                Member::StaticGetter(f)
+            } else if getter {
                 Member::Getter(f)
             } else if self.is_static_member(f) {
                 Member::Static(f)
@@ -1618,7 +1622,7 @@ impl<'a> BodyCk<'a> {
         if self.lookup_local(&name).is_some() || self.member(&name).is_some() {
             return None;
         }
-        match self.cx.lookup(self.file, &name) {
+        match self.cx.lookup_scoped(self.file, &name, self.self_adt) {
             Some(Item::Trait(t)) => Some(t),
             _ => None,
         }
@@ -5272,8 +5276,8 @@ impl<'a> BodyCk<'a> {
         if name == "Unit" && self.cx.lookup(self.file, &name).is_none() {
             return self.alloc(ExprKind::Lit(Lit::Unit), Ty::Unit, range);
         }
-        let found = match self.cx.nested_here(self.self_adt, &name) {
-            Some(inner) => Some(Item::Adt(inner)),
+        let found = match self.cx.nested_item_here(self.self_adt, &name) {
+            Some(inner) => Some(inner),
             None => self.cx.item(self.file, &name, range),
         };
         self.item_value(found, &name, range, expect, false)
@@ -5468,7 +5472,16 @@ impl<'a> BodyCk<'a> {
                 let base = self.alloc(ExprKind::Local(s), self_ty, range);
                 self.finish_call(f, Some(base), &[], range, Expect::Infer)
             }
-            Member::StaticGetter(f) => self.finish_call(f, None, &[], range, Expect::Infer),
+            Member::StaticGetter(f) => {
+                // A trait's static property (5.2), read on the type at hand.
+                let on = match (self.self_trait, self.self_adt) {
+                    (Some(t), _) => Ty::Param(self.cx.hir.trait_def(t).self_param),
+                    (_, Some(adt)) => self.cx.hir.self_ty(adt),
+                    _ => Ty::Error,
+                };
+                self.type_targs = self.static_targs(f, on);
+                self.finish_call(f, None, &[], range, Expect::Infer)
+            }
             Member::Method(_) | Member::Static(_) => {
                 self.error_help(range, format!("`{name}` is a function"), format!("call it: `{name}(...)`"));
                 self.error_expr(range)
@@ -6638,8 +6651,8 @@ impl<'a> BodyCk<'a> {
                 if let Some((adt, v)) = self.expected_variant(expect, &name) {
                     return self.variant_call(adt, v, &args, range, expect);
                 }
-                let found = match self.cx.nested_here(self.self_adt, &name) {
-                    Some(inner) => Some(Item::Adt(inner)),
+                let found = match self.cx.nested_item_here(self.self_adt, &name) {
+                    Some(inner) => Some(inner),
                     None => self.cx.item(self.file, &name, name_range),
                 };
                 self.item_call(found, &name, name_range, &args, range, expect, false)
@@ -6740,6 +6753,10 @@ impl<'a> BodyCk<'a> {
             let found = self.cx.qualified_item(self.file, pkg, &name, name_range);
             return self.item_call(found, &name, name_range, args, range, expect, true);
         }
+        // `Trait.Inner(...)`: a type declared inside a trait (5.2).
+        if let Some(inner) = self.trait_nested_base(&base, &name, name_range) {
+            return self.item_call(Some(Item::Adt(inner)), &name, name_range, args, range, expect, true);
+        }
         if base.kind() == PATH_EXPR
             && base.text() == "String"
             && name == "fromC"
@@ -6763,7 +6780,7 @@ impl<'a> BodyCk<'a> {
         }
         if let Some(adt) = self.static_base(&base) {
             let adt_name = self.cx.hir.adts[adt.0 as usize].name.clone();
-            if base.kind() == PATH_EXPR && !self.cx.nested_in.contains_key(&adt) {
+            if base.kind() == PATH_EXPR && !self.cx.is_nested(adt) {
                 self.cx.item(self.file, &adt_name, base.text_range());
             }
             // `Outer.Inner(...)`: a nested type's constructor (4.6).
@@ -7187,6 +7204,28 @@ impl<'a> BodyCk<'a> {
         }
     }
 
+    /// `Trait.name` with `base` naming a trait that declares a type `name`
+    /// (chapter 5.2): that type.
+    fn trait_nested_base(&mut self, base: &SyntaxNode, name: &str, range: TextRange) -> Option<AdtId> {
+        if !matches!(base.kind(), PATH_EXPR | FIELD_EXPR) || self.package_base(base).is_some() {
+            return None;
+        }
+        let outer @ Item::Trait(t) = self.static_scope_within(base, 0)? else { return None };
+        self.cx.trait_nested.get(&(t, name.to_string()))?;
+        self.used_trait(base, t);
+        match self.cx.nested_item_path(self.file, outer, name, range, self.self_adt)? {
+            Item::Adt(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    /// A trait declared at the top level, named at `base`, is used there.
+    fn used_trait(&mut self, base: &SyntaxNode, t: TraitId) {
+        if base.kind() == PATH_EXPR && !self.cx.trait_outer.contains_key(&t) {
+            self.cx.item(self.file, &base.text().to_string(), base.text_range());
+        }
+    }
+
     fn static_base(&mut self, base: &SyntaxNode) -> Option<AdtId> {
         self.static_base_within(base, 0)
     }
@@ -7196,18 +7235,31 @@ impl<'a> BodyCk<'a> {
     const NESTED_TYPE_DEPTH: u32 = 16;
 
     fn static_base_within(&mut self, base: &SyntaxNode, depth: u32) -> Option<AdtId> {
+        match self.static_scope_within(base, depth)? {
+            Item::Adt(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    /// The type or trait that `base` names, as the base of `X.name`: a
+    /// type, or a type or trait declared inside one (4.6, 5.2).
+    fn static_scope_within(&mut self, base: &SyntaxNode, depth: u32) -> Option<Item> {
         if base.kind() == FIELD_EXPR {
             let first = base.children().next()?;
             let name_node = child(base, NAME_REF)?;
             let name = name_node.text().to_string();
-            // `Outer.Inner`, a type declared inside a type (4.6).
+            // `Outer.Inner`, a type or trait declared inside a type or a
+            // trait (4.6, 5.2).
             if matches!(first.kind(), PATH_EXPR | FIELD_EXPR)
                 && depth < Self::NESTED_TYPE_DEPTH
                 && self.package_base(&first).is_none()
-                && let Some(outer) = self.static_base_within(&first, depth + 1)
-                && self.cx.nested.contains_key(&(outer, name.clone()))
+                && let Some(outer) = self.static_scope_within(&first, depth + 1)
+                && self.cx.nested_of(outer, &name).is_some()
             {
-                return self.cx.nested_path(self.file, outer, &name, name_node.text_range(), self.self_adt);
+                if let Item::Trait(t) = outer {
+                    self.used_trait(&first, t);
+                }
+                return self.cx.nested_item_path(self.file, outer, &name, name_node.text_range(), self.self_adt);
             }
             // `module.Class`, a class of a stubbed Python module (15.3).
             if first.kind() == PATH_EXPR {
@@ -7217,13 +7269,13 @@ impl<'a> BodyCk<'a> {
                     && self.cx.lookup(self.file, &module).is_none()
                     && let Some(Item::Adt(id)) = self.cx.pkgs.python_class(self.file, &module, &name)
                 {
-                    return Some(id);
+                    return Some(Item::Adt(id));
                 }
             }
             // `pkg.Type`, with `pkg` an imported package.
             let pkg = self.package_base(&first)?;
             return match self.cx.pkgs.exported(pkg, &name) {
-                Some(Item::Adt(id)) => Some(id),
+                Some(Item::Adt(id)) => Some(Item::Adt(id)),
                 _ => None,
             };
         }
@@ -7235,7 +7287,7 @@ impl<'a> BodyCk<'a> {
             return None;
         }
         match self.cx.lookup_scoped(self.file, &name, self.self_adt) {
-            Some(Item::Adt(id)) => Some(id),
+            Some(found @ (Item::Adt(_) | Item::Trait(_))) => Some(found),
             _ => None,
         }
     }
@@ -8586,11 +8638,28 @@ impl<'a> BodyCk<'a> {
             self.error(name_range, format!("`{tname}` has no static value `{name}`"));
             return self.error_expr(range);
         }
+        // `T.name`, a static property of a bound of `T` (5.2).
+        if let Some(p) = self.type_param_base(&base) {
+            match self.bound_member(p, &name) {
+                Some((f, true)) if self.is_static_member(f) => {
+                    self.type_targs = self.static_targs(f, Ty::Param(p));
+                    return self.finish_call(f, None, &[], range, expect);
+                }
+                Some(_) => {
+                    let pname = self.cx.hir.params[p.0 as usize].name.clone();
+                    self.error(name_range, format!("`{name}` belongs to each `{pname}`, not to the type"));
+                }
+                None => self.unknown_param_member(p, &name, name_range),
+            }
+            return self.error_expr(range);
+        }
         if let Some(adt) = self.static_base(&base) {
             match self.cx.members[adt.0 as usize].get(&name).copied() {
                 Some(Member::Variant(v)) => return self.variant_value(adt, v, range, expect),
                 Some(Member::StaticGetter(f)) => {
                     self.check_vis(adt, &name, name_range);
+                    let on = self.cx.hir.self_ty(adt);
+                    self.type_targs = self.static_targs(f, on);
                     return self.finish_call(f, None, &[], range, expect);
                 }
                 Some(Member::Static(_)) => {
@@ -8849,6 +8918,15 @@ impl<'a> BodyCk<'a> {
                 }
             },
             Ty::Param(p) => match self.bound_member(p, &name) {
+                Some((f, true)) if self.is_static_member(f) => {
+                    let pname = self.cx.hir.params[p.0 as usize].name.clone();
+                    self.error_help(
+                        name_range,
+                        format!("`{name}` is a static property, read on the type"),
+                        format!("write `{pname}.{name}`"),
+                    );
+                    self.error_expr(range)
+                }
                 Some((f, true)) => self.finish_call(f, Some(base), &[], range, Expect::Infer),
                 Some((_, false)) => {
                     self.error_help(name_range, format!("`{name}` is a function"), format!("call it: `{name}(...)`"));

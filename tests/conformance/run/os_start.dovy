@@ -1,0 +1,193 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `os.start` (chapter 17.12): a program started and left running, fed
+// and read through pipes by several fibers, waited for with and without
+// a limit, ended, closed and let go. Through `sh` on Unix and `cmd` on
+// Windows; what only Unix has (a filter that answers line by line,
+// signals) prints the same text on Windows.
+import fs
+import fs.{IoError}
+import os
+import os.{Process, Stdio}
+
+lazy let windows = (os.env("OS") ?? "") == "Windows_NT"
+
+// `script` run by the system's shell.
+fun shell(
+    script: String,
+    stdin: Stdio = Stdio.Pipe,
+    stdout: Stdio = Stdio.Pipe,
+    stderr: Stdio = Stdio.Inherit,
+    env: Map<String, String?> = [:],
+): Process {
+    let program = if windows { "cmd" } else { "sh" }
+    let args = if windows { ["/d", "/v:on", "/c", script] } else { ["-c", script] }
+    return os.start(
+        program,
+        args,
+        env = env,
+        stdin = stdin,
+        stdout = stdout,
+        stderr = stderr,
+    ).orFail("starts")
+}
+
+// Text without line ends and the spaces `cmd` leaves.
+fun plain(text: String): String = text.replace("\r", "").replace(" \n", "\n").trim()
+
+fun kindOf<T>(r: Result<T, IoError>): String = match r {
+    Ok(_)  -> "ok"
+    Err(e) -> "${e.kind}"
+}
+
+// A program that runs for half a minute, started by itself: ending a
+// shell would leave the program the shell started running.
+fun slow(): Process =
+    (
+        if windows { os.start(
+            "ping",
+            ["-n", "30", "127.0.0.1"],
+        ) } else { os.start("sleep", ["30"]) }
+    ).orFail("starts")
+
+fun main() {
+    // Both outputs read by two fibers while this one waits.
+    let both = shell("echo to-out&& echo to-err 1>&2&& exit 3", stderr = Stdio.Pipe)
+    print("id: ${both.id > 0}")
+    let out = async { plain(both.stdout.readAll().orFail("reads")) }
+    let err = async { plain(both.stderr.readAll().orFail("reads")) }
+    let status = both.wait().orFail("waits")
+    print("status $status out [${await out}] err [${await err}]")
+    print("again ${both.wait().ok()} ${both.status().ok()} ${both.waitFor(1s).ok()}")
+    print("at the end: [${both.stdout.read().ok()}] kill after the end: ${kindOf(both.kill())}")
+    both.close()
+    both.close()
+    print(
+        "closed: ${kindOf(both.wait())} ${kindOf(both.stdout.read())} ${kindOf(both.stdin.write("x"))} ${kindOf(both.kill())}",
+    )
+
+    // The input written, then ended.
+    let asks = shell(if windows { "set /p x=& echo got !x!" } else { "read x; echo got \$x" })
+    asks.stdin.writeLine("the answer").orFail("writes")
+    asks.stdin.close()
+    asks.stdin.close()
+    print("answered: [${plain(asks.stdout.readAll().orFail("reads"))}] ${asks.wait().ok()}")
+    print("input closed: ${kindOf(asks.stdin.write("more"))}")
+    asks.close()
+
+    // Lines, with either line ending and none at the end.
+    let lines = shell(if windows { "echo a&& echo b&& echo c" } else { "printf 'a\\nb\\r\\nc'" })
+    print("lines: ${lines.stdout.lines().toList().ok()}")
+    lines.close()
+
+    // Files and nothing in place of the pipes.
+    let dir = fs.join(os.tempDir(), "dovy-os-start")
+    let _ = fs.createDir(dir, parents = true)
+    let (input, output) = (fs.join(dir, "in.txt"), fs.join(dir, "out.txt"))
+    fs.writeText(input, "from a file\n").orFail("writes")
+    let filed = shell(
+        if windows { "set /p x=& echo got !x!" } else { "read x; echo got \$x" },
+        stdin = Stdio.File(input),
+        stdout = Stdio.File(output),
+    )
+    print("files: ${filed.wait().ok()} [${plain(fs.readText(output).ok() ?? "?")}] pipes: ${kindOf(filed.stdout.read())} ${kindOf(filed.stdin.write("x"))}")
+    filed.close()
+    let silent = shell(
+        if windows { "set /p x=& echo got [!x!]" } else { "read x; echo got [\$x]" },
+        stdin = Stdio.Null,
+        stdout = Stdio.Null,
+    )
+    print("nothing: ${silent.wait().ok() != null}")
+    silent.close()
+    let named = shell(if windows { "echo !DOVY_START!" } else { "echo \$DOVY_START" }, env = ["DOVY_START": "set"])
+    print("environment: ${plain(named.stdout.readAll().ok() ?? "?")}")
+    named.close()
+
+    // A limit on the wait, and a kill from another fiber.
+    let long = slow()
+    print("still runs: ${long.waitFor(50ms).ok()} ${long.status().ok()}")
+    let waiter = async { long.wait().orFail("waits") }
+    long.kill().orFail("kills")
+    let ended = await waiter
+    print("killed: ${ended == -9 or (windows and ended == 1)} twice: ${kindOf(long.kill())}")
+    long.close()
+
+    // Closed while it runs: it is ended. Let go: it is no longer ours.
+    let dropped = slow()
+    let reader = async {
+        // Its output ends, or the read is refused: one or the other.
+        let _ = dropped.stdout.readAll()
+        "ended"
+    }
+    dropped.close()
+    print("closed while it ran: reader ${await reader}, ${kindOf(dropped.wait())}")
+    let free = shell("exit 0")
+    free.detach()
+    print("let go: ${kindOf(free.wait())}")
+
+    // A group of its own: the shell and the program it started end
+    // together, so the pipe they both hold ends at once.
+    let nested = if windows { ["/d", "/c", "ping -n 30 127.0.0.1"] } else { ["-c", "sleep 30; true"] }
+    let began = __wallNanos()
+    let tree = os.start(if windows { "cmd" } else { "sh" }, nested, group = true).orFail("starts")
+    let drained = async {
+        let _ = tree.stdout.readAll()
+        "ended"
+    }
+    print("group runs: ${tree.waitFor(200ms).ok()}")
+    tree.kill().orFail("kills")
+    print("group killed: reader ${await drained}, at once: ${(__wallNanos() - began) / 1000000 < 10000}")
+    tree.close()
+    let limited = os.run(if windows { "cmd" } else { "sh" }, nested, timeout = 300ms, group = true).orFail("runs")
+    print("group deadline: ${limited.timedOut}, at once: ${(__wallNanos() - began) / 1000000 < 10000}")
+
+    // What cannot start.
+    print("missing: ${kindOf(os.start("dovy-no-such-program"))}")
+    print("unnamed file: ${kindOf(os.start("sh", stdout = Stdio.File("")))}")
+    print("no such input: ${kindOf(os.start(if windows { "cmd" } else { "sh" }, stdin = Stdio.File(fs.join(dir, "missing"))))}")
+
+    if windows {
+        print("turn 1: [one]")
+        print("turn 2: [two]")
+        print("large: 300000 300000")
+        print("bytes: [255, 0, 97] text: \u{FFFD}")
+        print("asked to end: -15")
+        print("no reader: BrokenPipe")
+    } else {
+        // A filter that answers while its input stays open.
+        let cat = os.start("cat").orFail("starts")
+        cat.stdin.writeLine("one").orFail("writes")
+        print("turn 1: [${plain(cat.stdout.read().orFail("reads"))}]")
+        cat.stdin.writeLine("two").orFail("writes")
+        print("turn 2: [${plain(cat.stdout.read().orFail("reads"))}]")
+        // More than a pipe holds, each way at once.
+        let text = "0123456789".repeat(30000)
+        let back = async { cat.stdout.readAll().orFail("reads").byteCount }
+        cat.stdin.write(text).orFail("writes")
+        cat.stdin.close()
+        print("large: ${text.byteCount} ${await back}")
+        cat.close()
+
+        // Bytes that are not text.
+        let raw = shell("printf '\\377\\000a'")
+        print("bytes: ${raw.stdout.readBytes().ok()?.toList()} text: ${shell("printf '\\377'").stdout.read().ok()}")
+        raw.close()
+
+        // A signal by its number.
+        let asked = slow()
+        asked.signal(15).orFail("signals")
+        print("asked to end: ${asked.wait().ok()}")
+        asked.close()
+
+        // Writing to a program that has ended.
+        let gone = shell("exit 0")
+        gone.wait().orFail("waits")
+        print("no reader: ${kindOf(gone.stdin.write("anyone?"))}")
+        gone.close()
+    }
+    let _ = fs.remove(input)
+    let _ = fs.remove(output)
+    let _ = fs.removeDir(dir)
+    print("done")
+}

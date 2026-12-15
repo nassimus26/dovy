@@ -84,7 +84,7 @@ internal const VARIANT: Int = 4
 internal const STATIC_GETTER: Int = 5
 
 // The kind of a trait's default member, as a member of a type that takes it.
-internal fun defaultKind(m: TraitMember): Int = if m.getter then GETTER else if m.isStatic then STATIC else METHOD
+internal fun defaultKind(m: TraitMember): Int = if m.getter and m.isStatic then STATIC_GETTER else if m.getter then GETTER else if m.isStatic then STATIC else METHOD
 
 // What an enum can be backed by, besides C's integer types.
 const BACKING_TYPES: List<String> = ["Int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "String"]
@@ -155,6 +155,19 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var nested: Map<String, Int> = [:]
     internal var nestedIn: Map<Int, Int> = [:]
     internal var nestedPub: Map<Int, Bool> = [:]
+    // The types declared inside a trait (5.2), by "trait.name"; each
+    // one's trait, and whether it is `pub` rather than private to it.
+    internal var traitNested: Map<String, Int> = [:]
+    internal var traitNestedIn: Map<Int, Int> = [:]
+    internal var traitNestedPub: Map<Int, Bool> = [:]
+    // The trait whose members are being read or checked, whose nested
+    // types are named by their short name there (5.2), or -1.
+    internal var inTrait = -1
+    // The traits declared inside a type (4.6), by "type.name"; each one's
+    // type, and whether it is `pub` rather than private to it.
+    internal var nestedTraits: Map<String, Int> = [:]
+    internal var traitOuter: Map<Int, Int> = [:]
+    internal var traitOuterPub: Map<Int, Bool> = [:]
     internal var setters: Map<Int, Map<String, Int>> = [:]
     // The getter of each `lazy let` field of a class (chapter 4.1): where
     // it is declared, and its hidden field.
@@ -184,7 +197,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // The types in the order they are declared, then superclasses first.
     internal var syntax: List<AdtSyntax> = []
     // The traits in the order they are declared.
-    var traitSyntax: List<AdtSyntax> = []
+    internal var traitSyntax: List<AdtSyntax> = []
     // The `extend Type : Trait` blocks, of declared types and of
     // built-in ones, handled once every type has its members.
     var traitExtends: List<AdtSyntax> = []
@@ -627,25 +640,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 if not declare(file, tree, name, at) {
                     continue
                 }
-                let id = program.traits.count
-                let generics = typeParams(file, tree, decl)
-                // `Self` inside the trait: a type that implements it.
-                let selfParam = program.params.count
-                var args: List<Type> = []
-                for g in generics {
-                    args.add(paramType(g))
-                }
-                let me = GenericParam("Self")
-                me.bounds.add(TraitRef(id, args))
-                program.params.add(me)
-                // A default may name `Self`.
-                for g in generics {
-                    let pending = pendingDefaults[g]
-                    if pending != null {
-                        pending.scope.add(selfParam)
-                    }
-                }
-                program.traits.add(TraitDef(name, generics, selfParam))
+                let id = self.pushTrait(file, tree, decl, name)
                 namesOf(file).items[name] = Item(TRAIT, id)
                 traitSyntax.add(AdtSyntax(id, file, tree, decl))
             }
@@ -786,42 +781,211 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
     }
 
-    // The type named `name` declared inside `selfAdt` or a type around
-    // it, the nearest first (chapter 4.6), or -1.
-    internal fun nestedHere(selfAdt: Int, name: String): Int {
-        var at = selfAdt
-        while at >= 0 {
-            let found = nested["$at.$name"]
+    // A new trait named `name`, with its type parameters and `Self`, and
+    // without its members.
+    fun pushTrait(file: Int, tree: Tree, decl: Int, name: String): Int {
+        let id = program.traits.count
+        let generics = typeParams(file, tree, decl)
+        // `Self` inside the trait: a type that implements it.
+        let selfParam = program.params.count
+        var args: List<Type> = []
+        for g in generics {
+            args.add(paramType(g))
+        }
+        let me = GenericParam("Self")
+        me.bounds.add(TraitRef(id, args))
+        program.params.add(me)
+        // A default may name `Self`.
+        for g in generics {
+            let pending = pendingDefaults[g]
+            if pending != null {
+                pending.scope.add(selfParam)
+            }
+        }
+        program.traits.add(TraitDef(name, generics, selfParam))
+        return id
+    }
+
+    // The traits declared inside a type (4.6), and the types inside them,
+    // for every type declared so far and those that adds.
+    fun declareNestedTraits() {
+        var i = 0
+        while i < syntax.count {
+            let outer = syntax[i].id
+            let file = syntax[i].file
+            let tree = syntax[i].tree
+            let node = syntax[i].node
+            i += 1
+            let body = tree.child(node, Kind.BODY)
+            if body < 0 {
+                continue
+            }
+            for m in tree.nodes(body) {
+                if tree.kinds[m] != Kind.TRAIT_DECL {
+                    continue
+                }
+                let at = tree.child(m, Kind.NAME)
+                if at < 0 {
+                    continue
+                }
+                let name = tree.textOf(at)
+                let outerName = program.adts[outer].name
+                let key = "$outer.$name"
+                if nested.containsKey(key) or nestedTraits.containsKey(key) {
+                    problem(file, tree, at, "`$name` is declared twice in `$outerName`")
+                    continue
+                }
+                let id = self.pushTrait(file, tree, m, "$outerName.$name")
+                nestedTraits[key] = id
+                traitOuter[id] = outer
+                traitOuterPub[id] = visOf(tree, m) != Vis.Private
+                self.declareTraitNested(file, tree, m, id)
+                traitSyntax.add(AdtSyntax(id, file, tree, m))
+            }
+        }
+    }
+
+    // The types declared in the body of the trait `decl` (chapter 5.2),
+    // and theirs: each is named `Trait.Name`, and seen by its short name
+    // in the trait's own members.
+    fun declareTraitNested(file: Int, tree: Tree, decl: Int, outer: Int) {
+        let body = tree.child(decl, Kind.BODY)
+        if body < 0 {
+            return
+        }
+        for m in tree.nodes(body) {
+            let kind = match tree.kinds[m] {
+                Kind.VALUE_DECL -> AdtKind.Value
+                Kind.CLASS_DECL -> AdtKind.Class
+                Kind.ENUM_DECL -> AdtKind.Enum
+                _ -> continue
+            }
+            let at = tree.child(m, Kind.NAME)
+            if at < 0 {
+                continue
+            }
+            let name = tree.textOf(at)
+            let outerName = program.traits[outer].name
+            let key = "$outer.$name"
+            if traitNested.containsKey(key) {
+                problem(file, tree, at, "`$name` is declared twice in `$outerName`")
+                continue
+            }
+            let id = self.pushAdt(file, tree, m, kind, "$outerName.$name")
+            traitNested[key] = id
+            traitNestedIn[id] = outer
+            traitNestedPub[id] = visOf(tree, m) != Vis.Private
+            self.declareNested(file, tree, m, id)
+        }
+    }
+
+    // The type or trait whose code is checked: `selfAdt`, else the trait
+    // whose members are read or checked.
+    internal fun scopeStart(selfAdt: Int): Item? {
+        if selfAdt >= 0 {
+            return Item(ADT, selfAdt)
+        }
+        return if inTrait >= 0 then Item(TRAIT, inTrait) else null
+    }
+
+    // The type or trait that declares `s`, a nested type or trait.
+    internal fun scopeParent(s: Item): Item? {
+        if s.kind == ADT {
+            let o = nestedIn[s.id]
+            if o != null {
+                return Item(ADT, o)
+            }
+            let t = traitNestedIn[s.id] ?? return null
+            return Item(TRAIT, t)
+        }
+        if s.kind == TRAIT {
+            let a = traitOuter[s.id] ?? return null
+            return Item(ADT, a)
+        }
+        return null
+    }
+
+    // Whether the nested type or trait `s` is `pub` rather than private
+    // to what declares it.
+    internal fun scopePub(s: Item): Bool {
+        if s.kind == TRAIT {
+            return traitOuterPub[s.id] ?? false
+        }
+        if nestedIn.containsKey(s.id) {
+            return nestedPub[s.id] ?? false
+        }
+        return traitNestedPub[s.id] ?? false
+    }
+
+    // What `outer`, a type or a trait, declares under `name`: a type, or
+    // a trait declared in a type (chapters 4.6 and 5.2).
+    internal fun nestedOfItem(outer: Item, name: String): Item? {
+        if outer.kind == ADT {
+            let a = nested["${outer.id}.$name"]
+            if a != null {
+                return Item(ADT, a)
+            }
+            let t = nestedTraits["${outer.id}.$name"] ?? return null
+            return Item(TRAIT, t)
+        }
+        if outer.kind == TRAIT {
+            let a = traitNested["${outer.id}.$name"] ?? return null
+            return Item(ADT, a)
+        }
+        return null
+    }
+
+    // The type or trait named `name` declared inside `selfAdt` (or the
+    // trait being checked) or around it, the nearest first (4.6).
+    internal fun nestedItemHere(selfAdt: Int, name: String): Item? {
+        var at = self.scopeStart(selfAdt)
+        while at != null {
+            let s = at ?? break
+            let found = self.nestedOfItem(s, name)
             if found != null {
                 return found
             }
-            at = nestedIn[at] ?? -1
+            at = self.scopeParent(s)
         }
-        return -1
+        return null
     }
 
-    // `name` as seen inside `selfAdt`: a nested type, else an item.
-    internal fun lookupScoped(file: Int, name: String, selfAdt: Int): Item? {
-        let n = self.nestedHere(selfAdt, name)
-        return if n >= 0 then Item(ADT, n) else lookup(file, name)
+    // The type named `name` declared there, as `nestedItemHere`, or -1.
+    internal fun nestedHere(selfAdt: Int, name: String): Int {
+        let found = self.nestedItemHere(selfAdt, name) ?? return -1
+        return if found.kind == ADT then found.id else -1
     }
 
-    // Whether `adt` is `outer` or declared inside it.
-    internal fun inside(adt: Int, outer: Int): Bool {
-        var at = adt
-        while at >= 0 {
-            if at == outer {
+    // Whether code in `selfAdt`, or in the members of the trait being
+    // checked, is inside `outer`, a type or a trait.
+    internal fun insideScope(selfAdt: Int, outer: Item): Bool {
+        var at = self.scopeStart(selfAdt)
+        while at != null {
+            let s = at ?? break
+            if s.kind == outer.kind and s.id == outer.id {
                 return true
             }
-            at = nestedIn[at] ?? -1
+            at = self.scopeParent(s)
         }
         return false
     }
 
+    // `name` as seen inside `selfAdt`: a nested type or trait, else an
+    // item.
+    internal fun lookupScoped(file: Int, name: String, selfAdt: Int): Item? = self.nestedItemHere(selfAdt, name) ?? lookup(file, name)
+
     // Whether code inside `selfAdt`, in test code when `tests`, may name
-    // the nested type `inner`.
-    internal fun nestedVisible(inner: Int, selfAdt: Int, tests: Bool): Bool =
-        (nestedPub[inner] ?? true) or self.inside(selfAdt, nestedIn[inner] ?? -1) or tests
+    // the nested type or trait `inner`.
+    internal fun nestedItemVisible(inner: Item, selfAdt: Int, tests: Bool): Bool {
+        let outer = self.scopeParent(inner) ?? return true
+        return self.scopePub(inner) or self.insideScope(selfAdt, outer) or tests
+    }
+
+    // The same for the nested type `inner`.
+    internal fun nestedVisible(inner: Int, selfAdt: Int, tests: Bool): Bool = self.nestedItemVisible(Item(ADT, inner), selfAdt, tests)
+
+    // The name of a type or a trait.
+    internal fun outerName(outer: Item): String = if outer.kind == TRAIT then program.traits[outer.id].name else program.adts[outer.id].name
 
     // Whether `file` is test code of a `dovy test` run.
     internal fun testFile(file: Int): Bool = layout.tests and file >= 0 and file < layout.testFiles.count and layout.testFiles[file]
@@ -1477,7 +1641,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             var missing: List<String> = []
             for member in program.traits[tr.id].members {
                 let mine = names[member.name]
-                if mine != null and mine.kind == STATIC and member.isStatic {
+                if mine != null and mine.kind == STATIC and member.isStatic and not member.getter {
+                    funcs.add(mine.id)
+                    continue
+                }
+                if mine != null and mine.kind == STATIC_GETTER and member.isStatic and member.getter {
                     funcs.add(mine.id)
                     continue
                 }
@@ -1784,6 +1952,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         self.note(file, tree, node, ON_TRAIT, id, 0, "Type")
         scope = def.generics
         scope.add(def.selfParam)
+        inTrait = id
         // A repository's parent gives its members, written out (24.6).
         let fromParent = inheritedTree(file, def.name)
         let parents = tree.child(node, Kind.PARENTS)
@@ -1898,10 +2067,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 var isStatic = false
                 if modifiers >= 0 {
                     mutates = mt.token(modifiers, Kind.MUT_KW) >= 0
-                    isStatic = what == Kind.FUN_DECL and mt.token(modifiers, Kind.STATIC_KW) >= 0
+                    isStatic = mt.token(modifiers, Kind.STATIC_KW) >= 0
                     let allowed = if what == Kind.FUN_DECL then Kind.MUT_KW else Kind.OVERRIDE_KW
-                    let alsoAllowed = if what == Kind.FUN_DECL then Kind.STATIC_KW else Kind.OVERRIDE_KW
-                    if hasOtherToken3(mt, modifiers, Kind.OVERRIDE_KW, allowed, alsoAllowed) {
+                    if hasOtherToken3(mt, modifiers, Kind.OVERRIDE_KW, allowed, Kind.STATIC_KW) {
                         continue
                     }
                 }
@@ -1911,6 +2079,13 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 }
                 if twice {
                     problem(file, mt, at, "`$name` is declared twice in `${def.name}`")
+                    continue
+                }
+                // `T.name` and the like are what reflection reads on a type
+                // parameter (13.4), so a static property cannot take their
+                // names.
+                if what == Kind.PROPERTY and isStatic and META_PROPS.contains(name) {
+                    problem(file, mt, at, "`T.$name` is what reflection reads on a type", "give the static property another name")
                     continue
                 }
                 var func = -1
@@ -1935,6 +2110,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         def.members = members
         scope = []
+        inTrait = -1
     }
 
     // The class an entry of a parent list names, or -1.
@@ -3187,7 +3363,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                         continue
                     }
                 }
-                let what = if member.getter then "property" else if member.isStatic then "static function" else "method"
+                let what = if member.getter and member.isStatic then "static property" else if member.getter then "property" else if member.isStatic then "static function" else "method"
                 if isOperator and not member.getter {
                     var chosen = -1
                     if mine != null and mine.kind == METHOD and takes(mine.id, rhs) {
@@ -3220,11 +3396,13 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 if mine != null {
                     if mine.kind == METHOD and not member.getter and not member.isStatic {
                         imp = mine.id
-                    } else if mine.kind == STATIC and member.isStatic {
+                    } else if mine.kind == STATIC and member.isStatic and not member.getter {
                         imp = mine.id
-                    } else if mine.kind == GETTER and member.getter {
+                    } else if mine.kind == STATIC_GETTER and member.isStatic and member.getter {
                         imp = mine.id
-                    } else if mine.kind == FIELD and member.getter {
+                    } else if mine.kind == GETTER and member.getter and not member.isStatic {
+                        imp = mine.id
+                    } else if mine.kind == FIELD and member.getter and not member.isStatic {
                         // A field read through the trait: a method that
                         // gives it.
                         let field = def.fields[mine.id]
@@ -3421,6 +3599,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         self.readImports()
         declareTraits()
         declareAdts()
+        // The types declared inside a trait (5.2), after every other type.
+        for t in traitSyntax {
+            self.declareTraitNested(t.file, t.tree, t.node, t.id)
+        }
+        self.declareNestedTraits()
         declareAliases()
         topLevel()
         for t in traitSyntax {
