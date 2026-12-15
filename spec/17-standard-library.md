@@ -479,13 +479,75 @@ fun build(log: String): Result<Bool, IoError> {
 - The program gets no descriptor or handle of the caller's besides its three standard streams: on Linux and FreeBSD the pipes are made close-on-exec atomically, Apple systems start it with `POSIX_SPAWN_CLOEXEC_DEFAULT`, and Windows makes the handles inheritable only while one program at a time is started. It starts with no signal blocked and `SIGPIPE` at its default.
 - On Unix it is started with `posix_spawnp`; on Windows with `CreateProcessW`, its command line quoted as the C runtime reads it back.
 
+### Programs that keep running
+
+`os.start` starts a program and gives back at once, with a `Process` to drive it: write to its input, read its outputs as they come, wait for it, end it.
+
+```kotlin dovy
+import os
+import os.{Stdio}
+import fs.{IoError}
+
+// Sorts lines with the system's `sort`, reading its errors meanwhile.
+fun sorted(lines: List<String>): Result<List<String>, IoError> {
+    let sort = os.start("sort", stderr = Stdio.Pipe)?
+    let complaints = async { sort.stderr.readAll() }
+    let feeding = async {
+        for line in lines {
+            let _ = sort.stdin.writeLine(line)
+        }
+        sort.stdin.close()
+    }
+    let out = sort.stdout.lines().toList()
+    await feeding
+    let status = sort.wait()
+    let said = await complaints
+    sort.close()
+    if status? != 0 {
+        print("sort failed: ${said?}")
+    }
+    return out
+}
+```
+
+`os.start(program, args, dir, env, clearEnv, stdin, stdout, stderr)` takes the program, arguments, directory and environment as `os.run` does, and fails with the same errors. Each of the three streams is a `Stdio`:
+
+| `Stdio` | The program's stream is |
+|---|---|
+| `Pipe` | A pipe to the caller, written or read through the `Process` (the default for `stdin` and `stdout`) |
+| `Inherit` | The caller's own stream (the default for `stderr`) |
+| `Null` | Nothing: an input at its end, an output that is dropped |
+| `File(path)` | A file: read as the input, made or emptied as an output |
+
+A `Process` is a value holding the program's `id` (its process number) and a handle the runtime checks: it is copied freely and **every fiber may use it**, which is the point. One fiber reads the output while another writes the input and a third waits or ends the program.
+
+| Member | What it does |
+|---|---|
+| `stdin.write(text)`, `writeLine(text)`, `writeBytes(bytes)` | Write all of it to the program's input, waiting while the program does not read. `BrokenPipe` once the program has closed its input or ended |
+| `stdin.close()` | End the program's input: many programs work only once they have read it all |
+| `stdout.read(max)`, `stderr.read(max)` | What the program has written, up to about `max` bytes of text, waiting until there is some; `""` once the program has closed the stream, at the latest when it ends. Bytes that are not UTF-8 are each replaced by U+FFFD and no character is cut |
+| `readBytes(max)` | The same as `Bytes`, unchanged |
+| `readAll()` | Everything until the stream ends |
+| `lines()` | A `Seq<String, IoError>` of lines without their endings (`\n` or `\r\n`), ending with the stream |
+| `stdout.close()`, `stderr.close()` | Stop reading: a program that writes on gets an error, or `SIGPIPE` |
+| `wait()` | Wait for the program to end and give its status: what it exited with, or on Unix minus the signal that ended it. Asked again, it answers the same |
+| `waitFor(timeout)` | The same for no longer than `timeout`: `null` if the program still runs |
+| `status()` | The status if the program has ended, `null` while it runs, without waiting |
+| `kill()` | End it at once (`SIGKILL`, `TerminateProcess`). No error for a program that has ended |
+| `signal(number)` | Send a signal by its number on Unix (15, `SIGTERM`, asks a program to end); `Unsupported` on Windows |
+| `close()` | Give the program up: it is killed if it still runs, its pipes are closed, and the system's record of it is released |
+| `detach()` | Give it up and let it run on: the pipes are closed and it is no longer waited for |
+
+- **Every started program is given up once**, with `close()` or `detach()`. Until then the runtime keeps its pipes and its exit status, and on Unix the system keeps a record of a program that has ended. After it every use of the `Process`, from any fiber or copy, is an `IoError` of kind `Closed`, and never touches another program that got the same process number: the handle counts the programs started. Closing again does nothing.
+- A stream that is not a pipe answers `Closed`.
+- **Read what you asked for.** A pipe holds some tens of kilobytes. A program that writes more to an output nobody reads waits, and never ends: read each piped output in a fiber of its own while another waits or writes, as above, or send the output to `Stdio.Null`, `Stdio.Inherit` or a file. `os.run` does this by itself and is the simpler call when the program only has to run to its end.
+- `kill()` and `close()` end the program that was started, not the programs it started itself: those keep running and keep the pipes open, so a read of the output ends only when they do. Start a program directly rather than through a shell when it has to be ended.
+- A wait or a read parks the calling fiber and holds one of the runtime's I/O threads (at most 1,024) for as long as it takes.
+- A wait, a read or a write is not interrupted when its fiber is cancelled or its `timeout` block ends ([11.4](11-concurrency.md)): the cancellation shows when the call returns. Use `waitFor`, or end the program from another fiber, which makes every call on it return.
+
 `os.target()` names the target the program was built for as LLVM and Rust spell it (`x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`), when it runs; `Target.os()` and `Target.arch()` give the system and architecture at compile time. A program run by the reference interpreter is on the interpreter's machine. `os.cpuCount()` is the number of processors the system has online, at least 1: how many tasks of computation can run at once (the Dovy compiler sizes its parallel builds with it). Tested by `run/os_target.dovy`.
 
-*Status (17.12): implemented in the runtime for Linux, macOS, FreeBSD and Windows, and in the reference interpreter. Tested by `run/os_run.dovy` (status, both outputs, arguments with spaces and quotes, input and output larger than a pipe at once, the environment set, removed, inherited and cleared, the working directory, the deadline and the kill, missing programs, bytes that are not UTF-8, a NUL in an argument) in every build and the interpreter, through `sh` on Unix and `cmd` on Windows, and by `run/os_run_redirect.dovy` (each output to a file, to the caller's stream or collected, a file that cannot be made, and a file read by another fiber while the program runs). Not yet: a `Process` handle to stream input and output through pipes while the program runs, wait for it later and send it a signal; killing what the program itself started (a process group, a Windows job object); reading bytes rather than text; resource limits.*
-
----
-
-This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.
+*Status (17.12): implemented in the runtime for Linux, macOS, FreeBSD and Windows, and in the reference interpreter. Tested by `run/os_run.dovy` (status, both outputs, arguments with spaces and quotes, input and output larger than a pipe at once, the environment set, removed, inherited and cleared, the working directory, the deadline and the kill, missing programs, bytes that are not UTF-8, a NUL in an argument) in every build and the interpreter, through `sh` on Unix and `cmd` on Windows, and by `run/os_run_redirect.dovy` (each output to a file, to the caller's stream or collected, a file that cannot be made, and a file read by another fiber while the program runs). `os.start` is implemented the same way (the runtime's table of started programs, one spawn shared with `os.run`) and tested by `run/os_start.dovy` in every build and the interpreter, and on Windows under Wine: two fibers reading both outputs while a third waits, input written and ended, lines, files and nothing in place of the pipes, the environment, a limited wait, a kill from another fiber, a program closed while a fiber reads it, one let go, every use after `close()`, what cannot start, and on Unix a filter answering turn by turn, 300 KB each way at once, bytes that are not text, a signal, and a write to a program that has ended. Not yet: killing what the program itself started (a process group, a Windows job object); `os.run` giving bytes rather than text; resource limits; pipes waited for through the poller instead of an I/O thread each; a pseudo-terminal.*
 
 ## 17.13 Archives
 
@@ -538,3 +600,7 @@ The entries before the refused one stay on disk: unpack into a directory of its 
 The whole archive is in memory, twice with its unpacked files while they are written: `archive` is for packages, toolchains and bundles, not for backups of many gigabytes.
 
 *Status (17.13): implemented in Dovy (`std/archive/tar.dovy`) over `fs`. Tested by `run/archive_tar.dovy` in every build and the interpreter (round trip with long names, unpacking with `strip`, hard links, each refusal, archives that are cut or are not tar), and against archives made by GNU tar and bsdtar in the three formats by the tests of the Dovy-written compiler, which unpacks its downloads with it. Not yet: entries read one at a time from a file without holding the archive in memory, sparse files, extended attributes and owners restored, zip archives.*
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

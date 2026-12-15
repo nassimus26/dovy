@@ -132,19 +132,277 @@ pub fun run(
     return Ok(Output(head[0].toInt() ?? -1, out, err, head[1] == "1"))
 }
 
-// The runtime's operation (`dovy_rt_fs`).
+/// What one of the three standard streams of a started program is.
+pub enum Stdio {
+    /// A pipe to this program, which writes the input or reads the output
+    /// through the `Process`.
+    Pipe
+    /// This process's own stream.
+    Inherit
+    /// Nothing: an input that is at its end, an output that is dropped.
+    Null
+    /// The file at `path`: read as the input, made or emptied as an
+    /// output.
+    File(path: String)
+
+    internal get code: Int = match self {
+        Pipe    -> 0
+        Inherit -> 1
+        File(_) -> 2
+        Null    -> 3
+    }
+
+    internal get file: String = match self {
+        File(path) -> path
+        _          -> ""
+    }
+}
+
+/// Start `program` with `args` and give back at once, while it runs: the
+/// `Process` writes to it, reads from it, waits for it and ends it.
+///
+/// `dir`, `env` and `clearEnv` are those of `run`, and so are the errors.
+/// `stdin`, `stdout` and `stderr` say what each of the program's streams
+/// is; the default is a pipe for the input and the output, and this
+/// process's own standard error.
+///
+/// A started program is given up with `close()` (which ends it if it
+/// still runs) or `detach()` (which lets it run): until then the runtime
+/// keeps its pipes open and its exit status.
+pub fun start(
+    program: String,
+    args: List<String> = [],
+    dir: String = "",
+    env: Map<String, String?> = [:],
+    clearEnv: Bool = false,
+    stdin: Stdio = Stdio.Pipe,
+    stdout: Stdio = Stdio.Pipe,
+    stderr: Stdio = Stdio.Inherit,
+): Result<Process, IoError> {
+    for s in [stdin, stdout, stderr] {
+        if s.code == 2 and s.file == "" {
+            return Err(IoError(IoErrorKind.InvalidData, program))
+        }
+    }
+    var request = field("-1") + field(if clearEnv { "1" } else { "0" })
+    request = request + field("${100 + stdin.code + 4 * stdout.code + 16 * stderr.code}")
+    request = request + field(dir) + field(program) + field("${args.count}")
+    for a in args {
+        request = request + field(a)
+    }
+    request = request + field("${env.count}")
+    for (name, value) in env {
+        if name == "" or name.contains("=") {
+            return Err(IoError(IoErrorKind.InvalidData, program))
+        }
+        if value != null {
+            request = request + field("$name=$value")
+        } else {
+            request = request + field(name)
+        }
+    }
+    request = request + field(stdin.file) + field(stdout.file) + field(stderr.file)
+    // `HANDLE PID IN OUT ERR`.
+    let answer = child(START, request, "", program)?
+    let parts = answer.split(" ")
+    return Ok(Process(parts[0].toInt() ?? 0, parts[1].toInt() ?? 0, program))
+}
+
+/// A program started by `start`. It is a value: every fiber may hold it,
+/// so one reads the program's output while another feeds its input and a
+/// third waits for it or ends it.
+pub value Process(internal handle: Int, pub id: Int, pub program: String) {
+    /// The program's standard input, when it is a pipe.
+    pub get stdin: ProcessInput = ProcessInput(handle, program)
+
+    /// The program's standard output, when it is a pipe.
+    pub get stdout: ProcessOutput = ProcessOutput(handle, 1, program)
+
+    /// The program's standard error, when it is a pipe.
+    pub get stderr: ProcessOutput = ProcessOutput(handle, 2, program)
+
+    /// Wait until the program has ended and give its exit status: what it
+    /// exited with, or on Unix minus the signal that ended it. Asked
+    /// again, the status is the same.
+    ///
+    /// A program that waits for the end of its input ends only once
+    /// `stdin.close()` was called, and one that writes more than a pipe
+    /// holds ends only while another fiber reads it.
+    pub fun wait(): Result<Int, IoError> {
+        let text = child(WAIT, "$handle", "-1", program)?
+        return Ok(text.toInt() ?? -1)
+    }
+
+    /// The same, for no longer than `timeout`: null when the program
+    /// still runs then.
+    pub fun waitFor(timeout: Duration): Result<Int?, IoError> {
+        let millis = if timeout.nanos <= 0 { 0 } else { (timeout.nanos + 999999) / 1000000 }
+        let text = child(WAIT, "$handle", "$millis", program)?
+        return Ok(text.toInt())
+    }
+
+    /// The exit status if the program has ended, null while it runs.
+    pub fun status(): Result<Int?, IoError> = waitFor(Duration(0))
+
+    /// End the program at once (`SIGKILL`, or `TerminateProcess` on
+    /// Windows). Nothing happens to one that has ended.
+    pub fun kill(): Result<Unit, IoError> {
+        child(SIGNAL, "$handle", "0", program)?
+        return Ok(Unit)
+    }
+
+    /// Send the program a signal by its number (15 is `SIGTERM`, which
+    /// asks it to end). Windows has no signals: `Unsupported` there.
+    pub fun signal(number: Int): Result<Unit, IoError> {
+        if number <= 0 {
+            return Err(IoError(IoErrorKind.InvalidData, program))
+        }
+        child(SIGNAL, "$handle", "$number", program)?
+        return Ok(Unit)
+    }
+
+    /// Give the program up: it is ended if it still runs, and its pipes
+    /// are closed. Every other use of the `Process` is `Closed` after
+    /// that; closing again does nothing.
+    pub fun close() {
+        let _ = child(CLOSE, "$handle 3", "", program)
+    }
+
+    /// Give the program up and let it run on: its pipes are closed, and
+    /// it is no longer waited for.
+    pub fun detach() {
+        let _ = child(CLOSE, "$handle 4", "", program)
+    }
+}
+
+/// The standard input of a started program.
+pub value ProcessInput(internal handle: Int, internal program: String) {
+    /// Write text, all of it: this waits while the program does not read.
+    /// `BrokenPipe` when the program has closed its input or has ended.
+    pub fun write(text: String): Result<Unit, IoError> {
+        child(WRITE, "$handle", text, program)?
+        return Ok(Unit)
+    }
+
+    pub fun writeLine(text: String = ""): Result<Unit, IoError> = write("$text\n")
+
+    pub fun writeBytes(bytes: Bytes): Result<Unit, IoError> = write(__string(bytes.toList()))
+
+    /// End the program's input. Closing again does nothing.
+    pub fun close() {
+        let _ = child(CLOSE, "$handle 0", "", program)
+    }
+}
+
+/// The standard output or the standard error of a started program.
+pub value ProcessOutput(internal handle: Int, internal which: Int, internal program: String) {
+    /// What the program has written, up to about `max` bytes of text,
+    /// waiting until there is some: "" once the program has closed the
+    /// stream, which it does at the latest when it ends. A byte that is
+    /// not UTF-8 is replaced by U+FFFD, and no character is cut.
+    pub fun read(max: Int = 65536): Result<String, IoError> =
+        child(READ, "$handle $which", "$max", program)
+
+    /// The same as bytes, unchanged; empty at the end.
+    pub fun readBytes(max: Int = 65536): Result<Bytes, IoError> {
+        let data = child(READ + BINARY, "$handle $which", "$max", program)?
+        return Ok(data.bytes())
+    }
+
+    /// Everything the program writes until it closes the stream.
+    pub fun readAll(): Result<String, IoError> {
+        var all = StringBuilder()
+        while true {
+            let chunk = read()?
+            if chunk == "" {
+                break
+            }
+            all.append(chunk)
+        }
+        return Ok(all.build())
+    }
+
+    /// What the program writes line by line, without the line endings, as
+    /// a sequence that ends when the program closes the stream.
+    pub fun lines(): Seq<String, IoError> {
+        let reader = LineReader(self)
+        return Seq<String, IoError>.pulling({ -> reader.next() })
+    }
+
+    /// Stop reading: a program that writes on gets an error or ends
+    /// (`SIGPIPE`). Closing again does nothing.
+    pub fun close() {
+        let _ = child(CLOSE, "$handle $which", "", program)
+    }
+}
+
+// The lines of a stream: what was read past the last line given.
+class LineReader(from: ProcessOutput) {
+    var pending = ""
+    var atEnd = false
+
+    internal fun next(): Result<String?, IoError> {
+        var searched = 0
+        while true {
+            let at = pending.__find("\n", searched)
+            if at >= 0 {
+                let end = if at > 0 and pending.__byte(at - 1) == 13 { at - 1 } else { at }
+                let line = pending.__slice(0, end)
+                pending = pending.__slice(at + 1, pending.byteCount)
+                return Ok(line)
+            }
+            if atEnd {
+                if pending == "" {
+                    return Ok(null)
+                }
+                let line = pending
+                pending = ""
+                return Ok(line)
+            }
+            searched = pending.byteCount
+            let chunk = from.read()?
+            if chunk == "" {
+                atEnd = true
+            } else {
+                pending = pending + chunk
+            }
+        }
+        return Ok(null)
+    }
+}
+
+// One operation on a started program.
+fun child(op: Int, a: String, b: String, program: String): Result<String, IoError> {
+    let text = __fs(op, a, b)
+    let status = __fsStatus()
+    if status != 0 {
+        return Err(failure(status, program))
+    }
+    return Ok(text)
+}
+
+// The runtime's operations (`dovy_rt_fs`).
 const RUN: Int = 28
+const START: Int = 34
+const READ: Int = 35
+const WRITE: Int = 36
+const CLOSE: Int = 37
+const WAIT: Int = 38
+const SIGNAL: Int = 39
+const BINARY: Int = 1000
 
 // `LENGTH:TEXT`, the length in bytes.
 fun field(text: String): String = "${text.byteCount}:$text"
 
 fun failure(status: Int, program: String): IoError {
     let kind = match status / 10000 {
-        1 -> IoErrorKind.NotFound
-        2 -> IoErrorKind.PermissionDenied
-        7 -> IoErrorKind.InvalidData
-        8 -> IoErrorKind.Unsupported
-        _ -> IoErrorKind.Other
+        1  -> IoErrorKind.NotFound
+        2  -> IoErrorKind.PermissionDenied
+        7  -> IoErrorKind.InvalidData
+        8  -> IoErrorKind.Unsupported
+        10 -> IoErrorKind.Closed
+        13 -> IoErrorKind.BrokenPipe
+        _  -> IoErrorKind.Other
     }
     return IoError(kind, program, status % 10000)
 }

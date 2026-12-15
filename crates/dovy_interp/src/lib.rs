@@ -17,6 +17,7 @@
 //! and lists. What it does not model yet (fibers, C calls, the clock) it
 //! reports as unsupported rather than guessing.
 
+mod child;
 mod fibers;
 
 use std::collections::HashMap;
@@ -1724,6 +1725,25 @@ impl<'p> Machine<'p> {
                     self.stdin_at += n;
                     self.fs_status = 0;
                     self.new_str(arg(0)?, &got)?;
+                    return Ok(None);
+                }
+                // A started program (`os.start`): while it has no answer
+                // the other fibers run.
+                if (34..=39).contains(&(op % 1000)) {
+                    let begun = std::time::Instant::now();
+                    let (mut attempt, mut ticket) = (0u32, 0usize);
+                    let (status, text) = loop {
+                        if let Some(answer) = child::op(op, &a, &b, attempt, &mut ticket, begun.elapsed()) {
+                            break answer;
+                        }
+                        attempt += 1;
+                        self.sleep(200_000)?;
+                        // The interpreter's clock is not the machine's:
+                        // the program gets real time to answer.
+                        std::thread::sleep(std::time::Duration::from_micros(u64::from(attempt.min(20)) * 100));
+                    };
+                    self.fs_status = status;
+                    self.new_str(out, &text)?;
                     return Ok(None);
                 }
                 let (status, text) = if std_stream {
