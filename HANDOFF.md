@@ -176,8 +176,9 @@ that compares their dumps.
      turns it off. Calling a C-function-pointer field `f(x)` now works in
      both compilers.
    Left: the
-   bench gates' timings on dovyc builds on the reference machine; C
-   libraries (`[lib] type = "c"`); a cheaper key for native parts.
+   bench gates' timings on dovyc builds on the reference machine; a
+   cheaper key for native parts (C libraries are built since 15 Dec, by
+   the driver's `clib.dovy`).
    Python extension modules (`[lib] type = "python"`) are built on macOS and Linux
    (`compiler/src/driver/pyext.dovy`, test `selfhost_python`: same C code,
    the module imported from Python answers the same; checked on macOS only,
@@ -500,12 +501,29 @@ that compares their dumps.
    the lists of `vector_bytes` in main.rs: a processor added to one goes
    into the other; `native` asks clang what this machine has), release
    builds and the optimized part of dev builds are compiled for the
-   processor, and the bill names it. Still only in `dovy`: `cluster`,
-   `db`, `migrate`, `jupyter`, `dap`, and of `build` the options
-   `--cluster-manifest`, `--group` and `-p` and the `Built` line
-   (CLAIMED 15 Dec 22:40Z by the thread on branch
-   `claude/project-thread-sv90ll`). Idea
-   beyond them: `dovyc build` through the query session.
+   processor, and the bill names it.
+   `dovyc build` builds what is not one program as `dovy` does (15 Dec):
+   a C library (`compiler/src/clib.dovy`, the port of clib.rs: archive,
+   shared library, exports list and header; the MSVC branch is written
+   and not run here), a package without `src/main.dovy` (checked,
+   `Checked package`), the members of a workspace with `--group` and
+   `-p` (`buildSelected` in build.dovy; `dovyc run -p` too), with
+   `--cluster-manifest` and the `Built PATH` lines; a single file's
+   program goes to the working directory, its release build to
+   `release/`. `dovyc cluster manifest|check` is
+   `compiler/src/clustercmd.dovy` with `compiler/src/check/manifestcmp.dovy`
+   (`compare` of manifest.rs). Test:
+   `dovyc_builds_libraries_and_members_as_dovy_does` in selfhost_unit.
+   Fixed in `dovy` on the way: `build --group ... --cluster-manifest`
+   gave every member the manifest of the last one built.
+   `selfhost_llvm`'s byte comparison of objects failed wherever
+   libLLVM is found (Linux with llvm-18): through LLVM's C API `dovyc`
+   writes the same code into an object laid out otherwise (no
+   `.llvm_addrsig`, the trace table before the debug lines), so that
+   test now runs `dovyc object` with `DOVY_LLVM=clang`; and at `-O1`
+   the C API path unrolled and interleaved loops, which clang does not
+   (`llvmc.dovy` now turns both off there). Still only in `dovy`: `db`, `migrate`, `jupyter`, `dap`.
+   Idea beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
    the program's `@Derive(Config)` types and `dovyc lsp` publishes their

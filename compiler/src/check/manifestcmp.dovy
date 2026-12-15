@@ -1,0 +1,272 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Two cluster manifests compared (chapter 29.8), as `compare` of
+// crates/dovy_hir/src/manifest.rs: what a rolling upgrade from one build
+// to the other would break, with the direction.
+
+// Whether `text` is a cluster manifest.
+// The first line of a manifest (`HEADER` of manifest.dovy).
+const MANIFEST_FIRST_LINE: String = "dovy-cluster-manifest 1"
+
+pub fun isManifest(text: String): Bool = text.split("\n")[0] == MANIFEST_FIRST_LINE
+
+// An entry of a manifest: `method Book.place` and what follows the name.
+value ManifestEntry(key: String, shape: String)
+
+// The entries of a manifest, sorted by their keys.
+fun manifestEntries(text: String): List<ManifestEntry> {
+    var out: List<ManifestEntry> = []
+    var seen: Map<String, Int> = [:]
+    let lines = text.split("\n")
+    var i = 1
+    while i < lines.count {
+        let l = lines[i]
+        i += 1
+        if l == "" {
+            continue
+        }
+        var space = 0
+        while space < l.byteCount and l.__byte(space) != 32 {
+            space += 1
+        }
+        if space >= l.byteCount {
+            continue
+        }
+        let kind = l.__slice(0, space)
+        let rest = l.__slice(space + 1, l.byteCount)
+        var cut = 0
+        while cut < rest.byteCount and rest.__byte(cut) != 40 and rest.__byte(cut) != 32 {
+            cut += 1
+        }
+        var shape = rest.__slice(cut, rest.byteCount)
+        while shape.startsWith(" = ") {
+            shape = shape.__slice(3, shape.byteCount)
+        }
+        let entry = ManifestEntry("$kind ${rest.__slice(0, cut)}", shape)
+        // A key written twice keeps its last line.
+        let at = seen[entry.key]
+        if at != null {
+            out[at] = entry
+        } else {
+            seen[entry.key] = out.count
+            out.add(entry)
+        }
+    }
+    let sorted = out.sortedWith { a, b -> a.key.compare(b.key) }
+    return sorted
+}
+
+fun kindOf(key: String): String = key.split(" ")[0]
+
+fun nameOf(key: String): String {
+    let parts = key.split(" ")
+    return if parts.count < 2 then key else parts.drop(1).join(" ")
+}
+
+// What a rolling upgrade from the build of `old` to that of `new` would
+// break, one finding per line, with the direction: old to new is a call
+// or value from an old node reaching a new one. Empty when the two can
+// run side by side.
+pub fun compareManifests(old: String, new: String): List<String> {
+    let before = manifestEntries(old)
+    let after = manifestEntries(new)
+    var olds: Map<String, String> = [:]
+    for e in before {
+        olds[e.key] = e.shape
+    }
+    var news: Map<String, String> = [:]
+    for e in after {
+        news[e.key] = e.shape
+    }
+    var out: List<String> = []
+    for e in before {
+        let kind = kindOf(e.key)
+        let name = nameOf(e.key)
+        let now = news[e.key]
+        if now == null {
+            if kind != "type" {
+                out.add(
+                    "$kind `$name` is gone in the new build: old to new, its calls get `Gone`; remove its callers first",
+                )
+            }
+        } else if now == e.shape {
+        } else if kind == "task" {
+            out.add("remote task `$name` changed, from `${e.shape}` to `$now`: tasks are known by their place in the build, so mixed builds cannot run them; name the work with a published object")
+        } else if kind == "type" {
+            let line = typeChange(name, e.shape, now)
+            if line != null {
+                out.add(line)
+            }
+        } else {
+            let parts = name.split(".")
+            out.add("$kind `$name` changed, from `${e.shape}` to `$now`: incompatible both ways; add a new method, such as `${parts[parts.count - 1]}V2`, instead")
+        }
+    }
+    for e in after {
+        if olds[e.key] != null or e.key.startsWith("type ") {
+            continue
+        }
+        let kind = kindOf(e.key)
+        let name = nameOf(e.key)
+        if kind == "task" {
+            out.add("remote task `$name` is new: new to old, an old node does not have it and answers `Gone`")
+        } else {
+            out.add("$kind `$name` is new: new to old, old nodes answer `Gone`; upgrade every node before calling it")
+        }
+    }
+    return out
+}
+
+// How a type's change breaks the exchange of its values, in each
+// direction; null when values still pass both ways.
+fun typeChange(name: String, before: String, after: String): String? {
+    let oldToNew = shapeReadable(before, after)
+    let newToOld = shapeReadable(after, before)
+    if oldToNew == null and newToOld == null {
+        return null
+    }
+    if oldToNew == null {
+        return "type `$name` changed: old to new is compatible; new to old is not, since $newToOld: upgrade the readers first"
+    }
+    if newToOld == null {
+        return "type `$name` changed: new to old is compatible; old to new is not, since $oldToNew: upgrade the writers first"
+    }
+    return "type `$name` changed, from `$before` to `$after`: incompatible both ways: old to new, $oldToNew; new to old, $newToOld"
+}
+
+// Why values written with shape `from` cannot be read with shape `to`,
+// or null when they can: every field the reader needs is sent or has a
+// default, fields both know have one type, and every variant sent is
+// known to the reader.
+fun shapeReadable(from: String, to: String): String? {
+    let sentFields = shapeItems(from, "value(")
+    let readFields = shapeItems(to, "value(")
+    if sentFields != null and readFields != null {
+        return fieldsReadable(sentFields, readFields, "")
+    }
+    if sentFields != null or readFields != null {
+        return "one is a value and the other an enum"
+    }
+    let sent = shapeItems(from, "enum(")
+    let read = shapeItems(to, "enum(")
+    if sent == null or read == null {
+        return if from == to then null else "`$from` is read as `$to`"
+    }
+    var known: Map<String, List<String>> = [:]
+    for v in read {
+        let parsed = variantOf(v)
+        known[parsed.name] = parsed.fields
+    }
+    for v in sent {
+        let parsed = variantOf(v)
+        let fields = known[parsed.name] ?? return "the reader does not know the variant `${parsed.name}`"
+        let why = fieldsReadable(parsed.fields, fields, " of `${parsed.name}`")
+        if why != null {
+            return why
+        }
+    }
+    return null
+}
+
+value ManifestVariant(name: String, fields: List<String>)
+
+fun variantOf(v: String): ManifestVariant {
+    var open = 0
+    while open < v.byteCount and v.__byte(open) != 40 {
+        open += 1
+    }
+    if open >= v.byteCount {
+        return ManifestVariant(v.trim(), [])
+    }
+    var rest = v.__slice(open + 1, v.byteCount)
+    if rest.endsWith(")") {
+        rest = rest.__slice(0, rest.byteCount - 1)
+    }
+    return ManifestVariant(v.__slice(0, open).trim(), splitTop(rest))
+}
+
+// The items of a shape `value(...)` or `enum(...)` with that prefix.
+fun shapeItems(shape: String, prefix: String): List<String>? {
+    if not shape.startsWith(prefix) or not shape.endsWith(")") or shape.byteCount < prefix.byteCount + 1 {
+        return null
+    }
+    return splitTop(shape.__slice(prefix.byteCount, shape.byteCount - 1))
+}
+
+// A field as the manifest writes it: its wire key (the `#id`, else the
+// name), its name, its type and whether it has a default.
+value ManifestField(key: String, name: String, ty: String, hasDefault: Bool)
+
+fun keyedFields(fields: List<String>): List<ManifestField> {
+    var out: List<ManifestField> = []
+    var seen: Map<String, Int> = [:]
+    for f in fields {
+        let parts = f.split(": ")
+        if parts.count < 2 {
+            continue
+        }
+        let head = parts[0]
+        var ty = parts.drop(1).join(": ")
+        var hasDefault = false
+        if ty.endsWith(" = default") {
+            ty = ty.__slice(0, ty.byteCount - 10)
+            hasDefault = true
+        }
+        let named = head.split("#")
+        let field = if named.count > 1 then ManifestField("#${named.drop(1).join("#")}", named[0], ty, hasDefault) else ManifestField(head, head, ty, hasDefault)
+        let at = seen[field.key]
+        if at != null {
+            out[at] = field
+        } else {
+            seen[field.key] = out.count
+            out.add(field)
+        }
+    }
+    let sorted = out.sortedWith { a, b -> a.key.compare(b.key) }
+    return sorted
+}
+
+fun fieldsReadable(sent: List<String>, read: List<String>, of: String): String? {
+    var written: Map<String, String> = [:]
+    for f in keyedFields(sent) {
+        written[f.key] = f.ty
+    }
+    for f in keyedFields(read) {
+        let t = written[f.key]
+        if t != null {
+            if t != f.ty {
+                return "field `${f.name}`$of is a `$t` written and a `${f.ty}` read"
+            }
+        } else if not f.hasDefault {
+            return "the reader needs field `${f.name}`$of, which is not sent and has no default"
+        }
+    }
+    return null
+}
+
+// The parts of `s` separated by commas outside parentheses and angle
+// brackets.
+fun splitTop(s: String): List<String> {
+    var out: List<String> = []
+    var depth = 0
+    var start = 0
+    var i = 0
+    while i < s.byteCount {
+        let b = s.__byte(i)
+        if b == 40 or b == 60 or b == 91 {
+            depth += 1
+        } else if b == 41 or b == 62 or b == 93 {
+            depth -= 1
+        } else if b == 44 and depth == 0 {
+            out.add(s.__slice(start, i).trim())
+            start = i + 1
+        }
+        i += 1
+    }
+    let last = s.__slice(start, s.byteCount).trim()
+    if last != "" {
+        out.add(last)
+    }
+    return out
+}
