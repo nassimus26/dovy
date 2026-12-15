@@ -75,7 +75,7 @@ Ranked by gain for Dovy's users over cost. Gain names what improves; cost is S (
 - Portable SIMD with a target-chosen width (Zig `@Vector`, Mojo `SIMD[type, width]`): `Simd<T, N>`, `Simd<T, auto>`, `lanes` (spec 27.5).
 - Implicit context (Odin): context values (spec 11.9). `@MustUse` (Swift, Rust): spec 13.2. Deterministic cleanup and fallible completion (Zig `defer`/`errdefer`, Mk `onerr`): `use`, `Closeable`, `Finish` (spec 9.7).
 - Explicit allocation for firmware (Zig, Hare): `@Heap`, `@NoAlloc` on embedded targets (spec 23.8); proposal 5 extends `@NoAlloc` to every target.
-- C++ interop (Carbon): already on the roadmap (Phase 11).
+- C++ interop (Carbon): already on the roadmap (Phase 8).
 
 ## Sources
 
