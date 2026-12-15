@@ -1,0 +1,274 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The bank: many clients move money between accounts while auditors read
+// every account at a snapshot. Money is never made or lost: every audit
+// sums to the opening total and finds no negative balance, and at the end
+// each account holds its opening balance plus exactly the transfers that
+// were acknowledged, before and after the database is closed and opened
+// again. Run at serializable and repeatable read with plain reads and
+// writes, and at read committed with `select ... for update` (row locks
+// taken in random order, so deadlocks happen and must be broken).
+
+import dovydb.*
+
+pub enum BankMode { Serializable, RepeatableRead, ReadCommittedLocks }
+
+pub value BankConfig(
+    pub accounts: Int = 100,
+    pub clients: Int = 16,
+    pub auditors: Int = 2,
+    pub duration: Duration = 2s,
+    pub mode: BankMode = BankMode.Serializable,
+    pub seed: Int = 1,
+    pub opening: Int = 1000,
+)
+
+internal fun modeName(m: BankMode): String = match m {
+    BankMode.Serializable -> "serializable"
+    BankMode.RepeatableRead -> "repeatable read"
+    BankMode.ReadCommittedLocks -> "read committed + for update"
+}
+
+internal fun levelOf(m: BankMode): Isolation = match m {
+    BankMode.Serializable -> Isolation.Serializable
+    BankMode.RepeatableRead -> Isolation.RepeatableRead
+    BankMode.ReadCommittedLocks -> Isolation.ReadCommitted
+}
+
+// What the acknowledged transfers did to each account.
+shared class Ledger(n: Int) {
+    var deltas: List<Int> = (0..<n).toList().map { _ -> 0 }
+
+    internal fun move(from: Int, to: Int, amount: Int) {
+        deltas[from] -= amount
+        deltas[to] += amount
+    }
+
+    internal fun all(): List<Int> = deltas
+}
+
+internal fun balanceOf(v: Bytes?): Int? {
+    let b = v ?? return null
+    return (b.decodeUtf8() ?? "").toInt()
+}
+
+// What a failed transaction step means: an abort the workload expects
+// (counted, and the transfer is given up), or a failure.
+internal fun expected(e: DbError): String? = match e.kind {
+    DbErrorKind.Conflict -> "conflicts"
+    DbErrorKind.Deadlock -> "deadlocks"
+    DbErrorKind.Locked -> "locked"
+    DbErrorKind.LockTimeout -> "lock timeouts"
+    else -> null
+}
+
+// Sum every account at one snapshot, checking none is negative or
+// missing: the total, or null after reporting a failure.
+internal fun audit(db: Database, accounts: Int, stats: Stats, what: String): Int? {
+    let t = db.begin(Isolation.RepeatableRead)
+    let rows = match t.scan("acct/".bytes(), "acct0".bytes()) {
+        Ok(r) -> r
+        Err(e) -> {
+            t.rollback()
+            stats.failure("$what: scan failed: ${e.message}")
+            return null
+        }
+    }
+    t.rollback()
+    if rows.count != accounts {
+        stats.failure("$what: ${rows.count} accounts, not $accounts")
+        return null
+    }
+    var total = 0
+    for (k, v) in rows {
+        let b = balanceOf(v) ?? {
+            stats.failure("$what: unreadable balance at ${k.decodeUtf8() ?? "?"}")
+            return null
+        }
+        if b < 0 {
+            stats.failure("$what: negative balance $b at ${k.decodeUtf8() ?? "?"}")
+        }
+        total += b
+    }
+    return total
+}
+
+// Each account's balance, by number.
+internal fun balances(db: Database, accounts: Int): List<Int?> {
+    let t = db.begin(Isolation.RepeatableRead)
+    var out = List<Int?>()
+    for i in 0..<accounts {
+        out.add(balanceOf(t.get(numbered("acct/", i)).ok() ?? null))
+    }
+    t.rollback()
+    return out
+}
+
+// One transfer: true when it was acknowledged.
+internal fun transfer(db: Database, c: BankConfig, rng: Rng, stats: Stats, ledger: Ledger): Bool {
+    let a = rng.next(c.accounts)
+    var b = rng.next(c.accounts - 1)
+    if b >= a {
+        b += 1
+    }
+    let amount = 1 + rng.next(50)
+    let t = db.begin(levelOf(c.mode))
+    let started = now()
+    var keys = [numbered("acct/", a), numbered("acct/", b)]
+    if c.mode == BankMode.ReadCommittedLocks {
+        for k in keys {
+            match t.lockRow("acct", k, RowLock.Update) {
+                Ok(_) -> {}
+                Err(e) -> {
+                    t.rollback()
+                    stats.count(expected(e) ?? {
+                        stats.failure("lock failed: ${e.message}")
+                        "errors"
+                    })
+                    return false
+                }
+            }
+        }
+    }
+    var values = List<Int>()
+    for k in keys {
+        match t.get(k) {
+            Ok(v) -> {
+                let n = balanceOf(v) ?? {
+                    t.rollback()
+                    stats.failure("account ${k.decodeUtf8() ?? "?"} unreadable or missing in a transfer")
+                    return false
+                }
+                values.add(n)
+            }
+            Err(e) -> {
+                t.rollback()
+                stats.count(expected(e) ?? {
+                    stats.failure("read failed: ${e.message}")
+                    "errors"
+                })
+                return false
+            }
+        }
+    }
+    if values[0] < amount {
+        t.rollback()
+        stats.count("refused (funds)")
+        return false
+    }
+    let writes = [(keys[0], values[0] - amount), (keys[1], values[1] + amount)]
+    for (k, v) in writes {
+        match t.put(k, "$v".bytes()) {
+            Ok(_) -> {}
+            Err(e) -> {
+                t.rollback()
+                stats.count(expected(e) ?? {
+                    stats.failure("write failed: ${e.message}")
+                    "errors"
+                })
+                return false
+            }
+        }
+    }
+    match t.commit() {
+        Ok(_) -> {
+            ledger.move(a, b, amount)
+            stats.latency(now() - started)
+            stats.count("transfers")
+            return true
+        }
+        Err(e) -> {
+            stats.count(expected(e) ?? {
+                stats.failure("commit failed: ${e.message}")
+                "errors"
+            })
+            return false
+        }
+    }
+}
+
+// Open the accounts, run the clients and auditors, check, reopen, check
+// again.
+pub fun bank(dir: String, c: BankConfig, options: Options = Options()): Report {
+    let stats = Stats()
+    let ledger = Ledger(c.accounts)
+    let settings = "${modeName(c.mode)}, ${c.clients} clients, ${c.accounts} accounts, ${c.auditors} auditors, seed ${c.seed}"
+    var db = match Database.open(dir, options) {
+        Ok(d) -> d
+        Err(e) -> {
+            stats.failure("open: ${e.message}")
+            return reportOf("bank", settings, stats, now())
+        }
+    }
+    var i = 0
+    while i < c.accounts {
+        let t = db.begin()
+        let end = min(c.accounts, i + 1000)
+        for j in i..<end {
+            _ = t.put(numbered("acct/", j), "${c.opening}".bytes())
+        }
+        _ = t.commit()
+        i = end
+    }
+    let total = c.accounts * c.opening
+    let start = now()
+    let deadline = start + c.duration.nanos
+    let scope = TaskScope()
+    let serving = db
+    for w in 0..<c.clients {
+        let seed = c.seed * 1000003 + w
+        scope.spawn {
+            let rng = Rng.seeded(seed)
+            while now() < deadline {
+                _ = transfer(serving, c, rng, stats, ledger)
+            }
+        }
+    }
+    for _ in 0..<c.auditors {
+        scope.spawn {
+            while now() < deadline {
+                let sum = audit(serving, c.accounts, stats, "audit")
+                if sum != null and sum != total {
+                    stats.failure("an audit summed to $sum, not $total")
+                }
+                stats.count("audits")
+                sleep(1ms)
+            }
+        }
+    }
+    scope.join()
+    let report = reportOf("bank", settings, stats, start)
+    // Every account holds its opening balance plus what the acknowledged
+    // transfers moved, before and after a reopen.
+    for round in 0..<2 {
+        let what = if round == 0 { "at the end" } else { "after reopening" }
+        let sum = audit(db, c.accounts, stats, what)
+        if sum != null and sum != total {
+            stats.failure("$what the accounts summed to $sum, not $total")
+        }
+        let now = balances(db, c.accounts)
+        let deltas = ledger.all()
+        var wrong = 0
+        for k in 0..<c.accounts {
+            let expect = c.opening + deltas[k]
+            if now[k] != expect {
+                wrong += 1
+                if wrong <= 5 {
+                    stats.failure("$what account $k holds ${now[k] ?? -1}, the acknowledged transfers give $expect")
+                }
+            }
+        }
+        db.close()
+        if round == 0 {
+            db = match Database.open(dir, options) {
+                Ok(d) -> d
+                Err(e) -> {
+                    stats.failure("reopen: ${e.message}")
+                    break
+                }
+            }
+        }
+    }
+    return Report(report.workload, report.settings, report.seconds, report.operations, report.p50, report.p99, report.p999, report.maxMicros, stats.counters(), stats.failureList())
+}

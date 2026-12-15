@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import dovydb.*
+
+fun r(key: Int, seen: List<Int>): Mop = Mop(false, key, 0, seen)
+
+fun a(key: Int, element: Int): Mop = Mop(true, key, element)
+
+fun t(id: Int, mops: List<Mop>, began: Int = 0, acked: Int = 1): Txn = Txn(id, mops, true, began, acked)
+
+fun kinds(found: Anomalies): List<String> {
+    var out = List<String>()
+    for (k, _) in found.counts {
+        if not k.startsWith("allowed") {
+            out.add(k)
+        }
+    }
+    out.sort()
+    return out
+}
+
+test "the checker passes a serial history" {
+    let h = [t(1, [a(0, 1), a(1, 2)]), t(2, [r(0, [1]), a(0, 3)]), t(3, [r(0, [1, 3]), r(1, [2])])]
+    assert kinds(check(h, [0: [1, 3], 1: [2]], Isolation.Serializable)) == []
+}
+
+test "the checker finds write skew (G2), allowed below serializable" {
+    // T1 reads key 0 empty and appends to 1; T2 reads key 1 empty and
+    // appends to 0.
+    let h = [t(1, [r(0, []), a(1, 1)]), t(2, [r(1, []), a(0, 2)])]
+    let finals = [0: [2], 1: [1]]
+    assert kinds(check(h, finals, Isolation.Serializable)) == ["G2 cycle"]
+    assert kinds(check(h, finals, Isolation.RepeatableRead)) == []
+}
+
+test "the checker finds a lost update (G-single), forbidden at repeatable read" {
+    // Both read key 0 empty and append to it: T2 read before T1's
+    // append, yet comes after it.
+    let h = [t(1, [r(0, []), a(0, 1)]), t(2, [r(0, []), a(0, 2)])]
+    let finals = [0: [1, 2]]
+    assert kinds(check(h, finals, Isolation.RepeatableRead)) == ["G-single cycle"]
+    assert kinds(check(h, finals, Isolation.ReadCommitted)) == []
+}
+
+test "the checker finds G0 and G1c cycles, forbidden everywhere" {
+    // Write cycle: keys 0 and 1 ordered T1 before T2 and T2 before T1.
+    let g0 = [t(1, [a(0, 1), a(1, 2)]), t(2, [a(0, 3), a(1, 4)])]
+    assert kinds(check(g0, [0: [1, 3], 1: [4, 2]], Isolation.ReadCommitted)) == ["G0 cycle"]
+    // T2 reads T1's append, T1 reads T2's.
+    let g1c = [t(1, [a(0, 1), r(1, [2])]), t(2, [a(1, 2), r(0, [1])])]
+    assert kinds(check(g1c, [0: [1], 1: [2]], Isolation.ReadCommitted)) == ["G1c cycle"]
+}
+
+test "the checker finds aborted reads, lost appends, bad orders, stale and internal reads" {
+    let aborted = Txn(1, [a(0, 1)], false, 0, -1)
+    assert kinds(check([aborted, t(2, [r(0, [1])])], [0: [1]], Isolation.ReadCommitted)).contains("G1a aborted read")
+    assert kinds(check([t(1, [a(0, 1)])], [0: []], Isolation.ReadCommitted)) == ["lost append"]
+    let h = [t(1, [a(0, 1)]), t(2, [a(0, 2)]), t(3, [r(0, [2])]), t(4, [r(0, [1, 2])])]
+    assert kinds(check(h, [0: [1, 2]], Isolation.ReadCommitted)).contains("incompatible order")
+    let stale = [t(1, [a(0, 1)], 0, 5), t(2, [r(0, [])], 10, 11)]
+    assert kinds(check(stale, [0: [1]], Isolation.ReadCommitted)) == ["stale read"]
+    let ownRead = [t(1, [a(0, 1), r(0, [])])]
+    assert kinds(check(ownRead, [0: [1]], Isolation.ReadCommitted)) == ["internal"]
+    // An intermediate read: T1 appends twice to key 0 in one transaction.
+    let g1b = [t(1, [Mop(true, 0, 1), Mop(true, 0, 2)]), t(2, [r(0, [1])])]
+    assert kinds(check(g1b, [0: [1, 2]], Isolation.ReadCommitted)).contains("G1b intermediate read")
+}
+
+test "list-append histories at every level show only the anomalies the level allows" {
+    for level in [Isolation.Serializable, Isolation.RepeatableRead, Isolation.ReadCommitted] {
+        let report = appendWorkload(freshDir("append"), AppendConfig(keys = 6, clients = 24, duration = 1500ms, level = level, seed = 21))
+        print(report.line())
+        for f in report.failures {
+            print("  $f")
+        }
+        assert report.ok
+        assert report.counters["committed"] ?? 0 > 100
+    }
+}

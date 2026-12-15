@@ -1,0 +1,622 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// List-append histories checked for isolation anomalies, in the manner of
+// Elle (Kingsbury and Alvaro, VLDB 2020). Each key holds a list; a
+// transaction reads some keys and appends a unique element to others.
+// Because every element is unique and lists only grow, the longest read
+// of a key gives its version order, and every read names exactly the
+// transaction it read from. That recovers the dependency graph of the
+// committed transactions without trusting the database:
+//
+//   ww  T1 -> T2   T2 appended right after T1 in a key's order
+//   wr  T1 -> T2   T2 read a list whose last element T1 appended
+//   rw  T1 -> T2   T1 read a list that T2's element came next after
+//
+// Serializable histories have no cycle at all (G0, G1c, G-single, G2);
+// snapshot isolation (repeatable read) allows only cycles with two or
+// more adjacent rw edges (write skew, G2-item); read committed allows
+// those and G-single but no G0 or G1c. Every level forbids reading an
+// aborted append (G1a), an intermediate state (G1b), a list that is not
+// a prefix of the key's order (incompatible order), losing an
+// acknowledged append, and reading older data than what had been
+// acknowledged before the transaction began (a stale read, which one
+// node must never give).
+
+import dovydb.*
+
+// One step of a transaction: a read of a key (and the list it saw) or an
+// append of an element to a key.
+pub value Mop(pub append: Bool, pub key: Int, pub element: Int = 0, pub seen: List<Int> = [])
+
+// A transaction as the client saw it: its steps, whether it committed,
+// and when it began and was acknowledged (monotonic nanoseconds).
+pub value Txn(pub id: Int, pub mops: List<Mop>, pub committed: Bool, pub began: Int, pub acked: Int)
+
+// The anomalies found, by name, with a few examples each.
+pub class Anomalies() {
+    pub var counts: Map<String, Int> = Map()
+    pub var examples: List<String> = []
+
+    pub fun add(kind: String, what: String) {
+        counts[kind] = (counts[kind] ?? 0) + 1
+        if examples.count < 20 {
+            examples.add("$kind: $what")
+        }
+    }
+
+    pub fun count(kind: String): Int = counts[kind] ?? 0
+
+    pub get total: Int {
+        var n = 0
+        for (_, v) in counts {
+            n += v
+        }
+        return n
+    }
+}
+
+// The edge kinds of the dependency graph.
+const WW: Int = 0
+const WR: Int = 1
+const RW: Int = 2
+
+internal value Edge(internal to: Int, internal kind: Int)
+
+// Check `history` (every transaction the clients ran, committed or not)
+// at `level`, with `finals` the lists a last read gave once every client
+// had finished.
+pub fun check(history: List<Txn>, finals: Map<Int, List<Int>>, level: Isolation): Anomalies {
+    let found = Anomalies()
+    // Who appended each element, and whether that committed.
+    var appender = Map<Int, Int>()
+    var appenderCommitted = Map<Int, Bool>()
+    var byId = Map<Int, Int>()
+    for i in 0..<history.count {
+        let t = history[i]
+        byId[t.id] = i
+        var appendedHere = Set<Int>()
+        for m in t.mops {
+            if m.append {
+                if appender.containsKey(m.element) {
+                    found.add("duplicate element", "element ${m.element} appended twice")
+                }
+                appender[m.element] = t.id
+                appenderCommitted[m.element] = t.committed
+            }
+        }
+        // Internal consistency: a read after the transaction's own appends
+        // to a key ends with them, in order.
+        var own = Map<Int, List<Int>>()
+        for m in t.mops {
+            if m.append {
+                var l = own[m.key] ?? []
+                l.add(m.element)
+                own[m.key] = l
+                appendedHere.add(m.element)
+            } else if t.committed {
+                let mine = own[m.key] ?? []
+                if not mine.isEmpty {
+                    let tail: List<Int> = if m.seen.count >= mine.count { m.seen.drop(m.seen.count - mine.count) } else { [] }
+                    if tail != mine {
+                        found.add("internal", "T${t.id} read ${m.seen} of key ${m.key} after appending $mine")
+                    }
+                }
+            }
+        }
+    }
+    // The version order of each key: the longest list any committed read
+    // or the final read saw; every other read must be a prefix of it.
+    var order = Map<Int, List<Int>>()
+    for (k, l) in finals {
+        order[k] = l
+    }
+    for t in history {
+        if not t.committed {
+            continue
+        }
+        for m in t.mops {
+            if not m.append {
+                let current = order[m.key] ?? []
+                if m.seen.count > current.count {
+                    order[m.key] = m.seen
+                }
+            }
+        }
+    }
+    for t in history {
+        if not t.committed {
+            continue
+        }
+        for m in t.mops {
+            if m.append {
+                continue
+            }
+            let longest = order[m.key] ?? []
+            if m.seen.count > longest.count or longest.take(m.seen.count) != m.seen {
+                found.add("incompatible order", "T${t.id} read ${m.seen} of key ${m.key}; the key's order is $longest")
+            }
+            var seenHere = Set<Int>()
+            for e in m.seen {
+                if seenHere.contains(e) {
+                    found.add("duplicate element", "T${t.id} read ${m.seen} of key ${m.key}")
+                }
+                seenHere.add(e)
+                let w = appender[e]
+                if w == null {
+                    found.add("garbage read", "T${t.id} read element $e that no transaction appended")
+                } else if not (appenderCommitted[e] ?? false) and w != t.id {
+                    found.add("G1a aborted read", "T${t.id} read element $e of T$w, which aborted")
+                }
+            }
+            // G1b: the last element read is not the last that its writer
+            // appended to the key.
+            if not m.seen.isEmpty {
+                let last = m.seen[m.seen.count - 1]
+                let w = appender[last] ?? -1
+                if w != t.id {
+                    let at = longest.indexOf(last) ?? -1
+                    if at >= 0 and at + 1 < longest.count and appender[longest[at + 1]] == w {
+                        found.add("G1b intermediate read", "T${t.id} read key ${m.key} up to $last, but T$w appended after it too")
+                    }
+                }
+            }
+        }
+    }
+    // Every acknowledged append is in its key's final list, and no aborted
+    // one is.
+    for t in history {
+        for m in t.mops {
+            if not m.append {
+                continue
+            }
+            let fin = finals[m.key] ?? []
+            let present = fin.contains(m.element)
+            if t.committed and not present {
+                found.add("lost append", "T${t.id}'s acknowledged append of ${m.element} to key ${m.key} is missing")
+            }
+            if not t.committed and present {
+                found.add("G1a aborted write kept", "T${t.id} was refused, but its element ${m.element} is in key ${m.key}")
+            }
+        }
+    }
+    // Stale reads: a transaction that began after an append to a key was
+    // acknowledged must see that element when it reads the key.
+    var ackOf = Map<Int, Int>()
+    for t in history {
+        if t.committed {
+            for m in t.mops {
+                if m.append {
+                    ackOf[m.element] = t.acked
+                }
+            }
+        }
+    }
+    // For each key, the earliest acknowledgement at or after each
+    // position of its order: non-decreasing, so a binary search finds the
+    // newest position acknowledged before a time.
+    var earliest = Map<Int, List<Int>>()
+    for (k, l) in order {
+        var from: List<Int> = l.map { _ -> 0 }
+        var least = 9223372036854775807
+        var i = l.count - 1
+        while i >= 0 {
+            least = min(least, ackOf[l[i]] ?? 9223372036854775807)
+            from[i] = least
+            i -= 1
+        }
+        earliest[k] = from
+    }
+    for t in history {
+        if not t.committed {
+            continue
+        }
+        for m in t.mops {
+            if m.append {
+                continue
+            }
+            let from = earliest[m.key] ?? []
+            // The newest position acknowledged before t began, or -1.
+            var lo = 0
+            var hi = from.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if from[mid] < t.began {
+                    lo = mid + 1
+                } else {
+                    hi = mid
+                }
+            }
+            let need = lo - 1
+            if need >= m.seen.count {
+                found.add("stale read", "T${t.id} read ${m.seen.count} elements of key ${m.key}, but ${need + 1} were acknowledged before it began")
+            }
+        }
+    }
+    // The dependency graph of the committed transactions.
+    var edges = Map<Int, List<Edge>>()
+    fun edge(a: Int, b: Int, kind: Int) {
+        if a == b {
+            return
+        }
+        var l = edges[a] ?? []
+        l.add(Edge(b, kind))
+        edges[a] = l
+    }
+    for (_, l) in order {
+        for i in 1..<l.count {
+            let a = appender[l[i - 1]] ?? continue
+            let b = appender[l[i]] ?? continue
+            edge(a, b, WW)
+        }
+    }
+    for t in history {
+        if not t.committed {
+            continue
+        }
+        for m in t.mops {
+            if m.append {
+                continue
+            }
+            let longest = order[m.key] ?? []
+            if not m.seen.isEmpty {
+                let w = appender[m.seen[m.seen.count - 1]] ?? -1
+                if w >= 0 {
+                    edge(w, t.id, WR)
+                }
+            }
+            // The append right after what t saw, unless t made it.
+            var i = m.seen.count
+            while i < longest.count {
+                let w = appender[longest[i]] ?? -1
+                if w != t.id {
+                    if w >= 0 {
+                        edge(t.id, w, RW)
+                    }
+                    break
+                }
+                i += 1
+            }
+        }
+    }
+    cycles(edges, level, found)
+    return found
+}
+
+// Find the strongly connected components (Tarjan's algorithm, written
+// with a stack so long histories do not recurse deeply), and in each the
+// worst kind of cycle the level forbids.
+internal fun cycles(edges: Map<Int, List<Edge>>, level: Isolation, found: Anomalies) {
+    var index = Map<Int, Int>()
+    var low = Map<Int, Int>()
+    var onStack = Set<Int>()
+    var stack = List<Int>()
+    var next = 0
+    var components = List<List<Int>>()
+    for (root, _) in edges {
+        if index.containsKey(root) {
+            continue
+        }
+        // Frames of (node, position in its edge list).
+        var frames: List<(Int, Int)> = [(root, 0)]
+        index[root] = next
+        low[root] = next
+        next += 1
+        stack.add(root)
+        onStack.add(root)
+        while not frames.isEmpty {
+            let (v, at) = frames[frames.count - 1]
+            let out = edges[v] ?? []
+            if at < out.count {
+                frames[frames.count - 1] = (v, at + 1)
+                let w = out[at].to
+                if not index.containsKey(w) {
+                    index[w] = next
+                    low[w] = next
+                    next += 1
+                    stack.add(w)
+                    onStack.add(w)
+                    frames.add((w, 0))
+                } else if onStack.contains(w) {
+                    low[v] = min(low[v] ?? 0, index[w] ?? 0)
+                }
+                continue
+            }
+            frames.removeAt(frames.count - 1)
+            if not frames.isEmpty {
+                let (parent, _) = frames[frames.count - 1]
+                low[parent] = min(low[parent] ?? 0, low[v] ?? 0)
+            }
+            if low[v] == index[v] {
+                var comp = List<Int>()
+                while true {
+                    let w = stack[stack.count - 1]
+                    stack.removeAt(stack.count - 1)
+                    onStack.remove(w)
+                    comp.add(w)
+                    if w == v {
+                        break
+                    }
+                }
+                if comp.count > 1 {
+                    components.add(comp)
+                }
+            }
+        }
+    }
+    for comp in components {
+        let inside = Set.of(comp)
+        let kind = classify(edges, inside)
+        let forbidden = match level {
+            Isolation.Serializable -> true
+            Isolation.RepeatableRead -> kind != "G2"
+            Isolation.ReadCommitted -> kind == "G0" or kind == "G1c"
+        }
+        if forbidden {
+            var shown = comp.take(8).map { "T$it" }.join(", ")
+            if comp.count > 8 {
+                shown = shown + ", ..."
+            }
+            found.add("$kind cycle", "${comp.count} transactions: $shown")
+        } else {
+            found.add("allowed $kind cycle", "${comp.count} transactions")
+        }
+    }
+}
+
+// The worst cycle inside one component: G0 (write cycles only), G1c
+// (write and read dependencies), G-single (exactly one anti-dependency)
+// or G2 (more).
+internal fun classify(edges: Map<Int, List<Edge>>, inside: Set<Int>): String {
+    if hasCycleWith(edges, inside, [WW]) {
+        return "G0"
+    }
+    if hasCycleWith(edges, inside, [WW, WR]) {
+        return "G1c"
+    }
+    // G-single: an rw edge a -> b with b reaching a by ww and wr edges.
+    for a in inside {
+        for e in edges[a] ?? [] {
+            if e.kind == RW and inside.contains(e.to) and reaches(edges, inside, e.to, a, [WW, WR]) {
+                return "G-single"
+            }
+        }
+    }
+    return "G2"
+}
+
+internal fun reaches(edges: Map<Int, List<Edge>>, inside: Set<Int>, from: Int, to: Int, kinds: List<Int>): Bool {
+    var seen = Set<Int>()
+    var todo = [from]
+    seen.add(from)
+    while not todo.isEmpty {
+        let v = todo[todo.count - 1]
+        todo.removeAt(todo.count - 1)
+        if v == to {
+            return true
+        }
+        for e in edges[v] ?? [] {
+            if kinds.contains(e.kind) and inside.contains(e.to) and not seen.contains(e.to) {
+                seen.add(e.to)
+                todo.add(e.to)
+            }
+        }
+    }
+    return false
+}
+
+internal fun hasCycleWith(edges: Map<Int, List<Edge>>, inside: Set<Int>, kinds: List<Int>): Bool {
+    // A cycle exists when some node reaches itself again.
+    var done = Set<Int>()
+    for start in inside {
+        if done.contains(start) {
+            continue
+        }
+        for e in edges[start] ?? [] {
+            if kinds.contains(e.kind) and inside.contains(e.to) and reaches(edges, inside, e.to, start, kinds) {
+                return true
+            }
+        }
+        done.add(start)
+    }
+    return false
+}
+
+// ---------------------------------------------------------------- workload
+
+pub value AppendConfig(
+    pub keys: Int = 10,
+    pub clients: Int = 16,
+    pub duration: Duration = 2s,
+    pub level: Isolation = Isolation.Serializable,
+    pub maxSteps: Int = 4,
+    pub seed: Int = 1,
+)
+
+shared class Recorder() {
+    var txns: List<Txn> = []
+    var nextId = 0
+
+    internal fun id(): Int {
+        nextId += 1
+        return nextId
+    }
+
+    var keyCount = 0
+
+    internal fun add(t: Txn) {
+        txns.add(t)
+    }
+
+    internal fun used(n: Int) {
+        keyCount = max(keyCount, n)
+    }
+
+    internal get keys: Int = keyCount
+
+    internal fun all(): List<Txn> = txns
+}
+
+internal fun listOf(v: Bytes?): List<Int> {
+    let b = v ?? return []
+    let text = b.decodeUtf8() ?? ""
+    if text == "" {
+        return []
+    }
+    var out = List<Int>()
+    for part in text.split(",") {
+        out.add(part.toInt() ?? -1)
+    }
+    return out
+}
+
+internal fun appendKey(k: Int): Bytes = numbered("list/", k)
+
+// One random transaction; recorded whatever its end.
+internal fun appendTxn(db: Database, c: AppendConfig, rng: Rng, rec: Recorder, stats: Stats) {
+    let id = rec.id()
+    // Taken before the transaction starts, so whatever was acknowledged
+    // before this moment must be in its snapshot.
+    let began = now()
+    let t = db.begin(c.level)
+    var mops = List<Mop>()
+    var appended = Set<Int>()
+    let steps = 1 + rng.next(c.maxSteps)
+    // Keys rotate, as Elle's do, so no list grows long: each generation
+    // of `keys` keys takes about 20 transactions per key.
+    let base = (id / (c.keys * 20)) * c.keys
+    rec.used(base + c.keys)
+    var error: DbError? = null
+    for s in 0..<steps {
+        let key = base + rng.next(c.keys)
+        let k = appendKey(key)
+        if rng.next(2) == 0 {
+            match t.get(k) {
+                Ok(v) -> mops.add(Mop(false, key, 0, listOf(v)))
+                Err(e) -> {
+                    error = e
+                    break
+                }
+            }
+        } else {
+            if appended.contains(key) {
+                continue
+            }
+            appended.add(key)
+            let element = id * 16 + s
+            // Read committed appends as `update ... set l = l || x` does:
+            // the row is locked first, so the append is atomic.
+            if c.level == Isolation.ReadCommitted {
+                match t.lockRow("list", k, RowLock.NoKeyUpdate) {
+                    Ok(_) -> {}
+                    Err(e) -> {
+                        error = e
+                        break
+                    }
+                }
+            }
+            let current = match t.get(k) {
+                Ok(v) -> v
+                Err(e) -> {
+                    error = e
+                    break
+                }
+            }
+            let text = current?.decodeUtf8() ?? ""
+            let next = if text == "" { "$element" } else { "$text,$element" }
+            match t.put(k, next.bytes()) {
+                Ok(_) -> mops.add(Mop(true, key, element))
+                Err(e) -> {
+                    error = e
+                    break
+                }
+            }
+        }
+    }
+    let failedStep = error
+    if failedStep != null {
+        t.rollback()
+        stats.count(expected(failedStep) ?? {
+            stats.failure("T$id step failed: ${failedStep.message}")
+            "errors"
+        })
+        rec.add(Txn(id, mops, false, began, -1))
+        return
+    }
+    match t.commit() {
+        Ok(_) -> {
+            let acked = now()
+            stats.latency(acked - began)
+            stats.count("committed")
+            rec.add(Txn(id, mops, true, began, acked))
+        }
+        Err(e) -> {
+            stats.count(expected(e) ?? {
+                stats.failure("T$id commit failed: ${e.message}")
+                "errors"
+            })
+            // A refused commit wrote nothing: none of its elements may
+            // show up (acked 0 marks it definitely refused).
+            rec.add(Txn(id, mops, false, began, 0))
+        }
+    }
+}
+
+pub fun appendWorkload(dir: String, c: AppendConfig, options: Options = Options()): Report {
+    let stats = Stats()
+    let rec = Recorder()
+    let level = isolationLabel(c.level)
+    let settings = "$level, ${c.clients} clients, ${c.keys} keys, up to ${c.maxSteps} steps, seed ${c.seed}"
+    let db = match Database.open(dir, options) {
+        Ok(d) -> d
+        Err(e) -> {
+            stats.failure("open: ${e.message}")
+            return reportOf("list-append", settings, stats, now())
+        }
+    }
+    let start = now()
+    let deadline = start + c.duration.nanos
+    let scope = TaskScope()
+    for w in 0..<c.clients {
+        let seed = c.seed * 7919 + w
+        scope.spawn {
+            let rng = Rng.seeded(seed)
+            while now() < deadline {
+                appendTxn(db, c, rng, rec, stats)
+            }
+        }
+    }
+    scope.join()
+    let report = reportOf("list-append", settings, stats, start)
+    var finals = Map<Int, List<Int>>()
+    let t = db.begin(Isolation.RepeatableRead)
+    for k in 0..<rec.keys {
+        finals[k] = listOf(t.get(appendKey(k)).ok() ?? null)
+    }
+    t.rollback()
+    db.close()
+    let history = rec.all()
+    let checkStart = now()
+    let found = check(history, finals, c.level)
+    stats.count("check ms", (now() - checkStart) / 1000000)
+    stats.count("history", history.count)
+    for (kind, n) in found.counts {
+        if kind.startsWith("allowed") {
+            stats.count(kind, n)
+        } else {
+            stats.count("anomaly: $kind", n)
+        }
+    }
+    for ex in found.examples {
+        if not ex.startsWith("allowed") {
+            stats.failure(ex)
+        }
+    }
+    return Report(report.workload, report.settings, report.seconds, report.operations, report.p50, report.p99, report.p999, report.maxMicros, stats.counters(), stats.failureList())
+}
+
+pub fun isolationLabel(level: Isolation): String = match level {
+    Isolation.Serializable -> "serializable"
+    Isolation.RepeatableRead -> "repeatable read"
+    Isolation.ReadCommitted -> "read committed"
+}
