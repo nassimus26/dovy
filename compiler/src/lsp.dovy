@@ -19,7 +19,7 @@
 // and Windows, where standard input is not read as a file.
 
 import configfiles
-import configfiles.{Meta, Severity, Format, formatOf, isConfigFile, projectFiles, keysOf}
+import configfiles.{Meta, Severity, formatOf, isConfigFile, projectFiles, keysOf}
 import driver.{loadUnit, unitLayout, findRoot, restd, BuildUnit, SourceFile, shownOf}
 import fs
 import fs.File

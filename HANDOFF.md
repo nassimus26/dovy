@@ -387,8 +387,9 @@ that compares their dumps.
    their warnings are shown again with a cached build. Known difference:
    a TOML or JSON file that does not parse is reported in the words of
    the standard library's parser, not the Rust crates' (`toml`,
-   `serde_json`). Not ported: `dovy config metadata` and `dovy config
-   schema`. Fixed in `dovy` with it: the place of a problem on a line
+   `serde_json`). `dovyc config metadata` and `dovyc config schema`
+   (`compiler/src/configcmd.dovy`, `configfiles/describe.dovy`) write
+   the same JSON, compared at the end of the same `selfhost_test`. Fixed in `dovy` with it: the place of a problem on a line
    longer than 160 characters named the column in the shortened line.
 4. **CI and Windows** (this file's author). Done: CI is split. Pushes to lane
    branches run only linux-x64; main and manual runs run all 12 jobs. A manual run
