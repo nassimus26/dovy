@@ -275,6 +275,43 @@ Err(pool.maxSize: must be at most 500 (from env SHOP_POOL_MAX_SIZE))
 Err(database_url: missing, and no source sets it)
 ```
 
+The files may be TOML, YAML (`app.yaml`), JSON or Java properties, so a Spring Boot service keeps its `application.yml` with `Sources(name = "application")`. Beyond the example above:
+
+- **Profiles.** `DOVY_PROFILE=prod,eu` reads `app.prod.*` then `app.eu.*`; `dovy.profiles.groups` in `app.*` expands one profile into several, and `dovy.profiles.include` adds profiles to every run.
+- **Keys** are relaxed (`max-size`, `maxSize`, `MAX_SIZE`), `@Renamed("pool.max-idle")` keeps reading an old key with a warning, and `dovy.import = ["shared.toml", "?local.toml"]` reads more files.
+- **Placeholders** in strings: `"postgres://${host:localhost}/shop"`, `${env:NAME}`, `${file:/run/secrets/db}`; a cycle is reported with its keys.
+- **Secrets.** `Sources(secrets = "/run/secrets")` reads one file per setting, as Kubernetes and Docker mount them, and masks them in `explain`.
+- **Values** are read as their field's type: enum variants by name (`read-only` for `ReadOnly`), durations as `90s` or `1h30min`, lists as arrays, `APP_HOSTS_0` and `APP_HOSTS_1`, or comma-separated.
+- **Reloading.** `config.watch<T>()` gives a `Live<T>`: `reload()` reads every source again, keeps the last good configuration when the new one fails, runs the `onChange` handlers, and leaves `@Fixed` settings at their start-up value, listing them in `needsRestart`.
+
+### Checked in the editor and at build time
+
+Mark a configuration type `@Derive(Config)` and the compiler knows its settings. `dovy check`, `dovy build` and `dovy test` read every file of `config/` against them, and the language server shows the same problems in the editor as you type, completes keys and values (with each field's `///` documentation, type and default) and goes from a key to its field. With `config/app.toml` holding
+
+```toml
+port = 70000
+api-key = "plain"
+mode = "Fast"
+
+[pool]
+max-sise = 3
+```
+
+`dovy check` stops on the mistakes before the program ever runs:
+
+```text
+error: must be at most 65535
+ --> config/app.toml:1:8
+warning: `api-key` is a secret (`@Hidden`), written here in plain text
+help: read it from the environment or a file: "${env:SHOP_API_KEY}" or "${file:/run/secrets/api-key}"
+error: expected one of `Normal`, `ReadOnly`, found `Fast`
+ --> config/app.toml:3:8
+error: no setting `pool.max-sise` in the program's configuration types
+help: did you mean `max-size`?
+```
+
+`dovy config metadata` prints every setting with its type, default, documentation, environment variable and option, and `dovy config schema` writes a JSON Schema for editors without the Dovy plugin.
+
 ## Dependency injection
 
 `@Component` classes and `@Provides` functions form a graph that the compiler wires: `wire<T>()` builds `T` and everything it needs, checked at compile time, so a missing dependency is a compile error rather than a crash at startup. Components can be bound under their traits, have a shared or per-dependent scope (`@Component(scope = Each)`), be chosen by profile and conditions, and providers may fail with a `Result`.

@@ -5218,6 +5218,14 @@ pub annotation Url on Field
 /// The prefix of a configuration type's environment variables (24.3).
 pub annotation Prefix(name: String) on Type
 
+/// The table of the configuration files a configuration type is read from
+/// (24.3): `@ConfigRoot("pool")` reads `[pool]`.
+pub annotation ConfigRoot(path: String) on Type
+
+/// A setting that keeps its start-up value when the configuration is
+/// reloaded: a change to it needs a restart (24.3).
+pub annotation Fixed on Field
+
 /// Dependency injection (24.4): a type `wire<T>()` builds, under its own
 /// type and the traits it implements, with its header parameters as its
 /// dependencies.
@@ -5497,8 +5505,10 @@ pub annotation ManyToMany(through: String, by: String = "", to: String = "") on 
 /// the field and then the value's field: `address.city` is `addressCity`.
 pub annotation Embedded on Field
 
-/// The column this field had before it was renamed, so that `dovy db diff`
-/// renames the column instead of adding one.
+/// The name this field had before it was renamed: for a database column,
+/// `dovy db diff` renames the column instead of adding one (24.6); for a
+/// setting, the old key (`"pool.max-idle"`) is still read, with a warning
+/// naming the new one (24.3).
 pub annotation Renamed(from: String) on Field
 
 /// A field counting the updates of a row: an update needs the count it
