@@ -1,21 +1,28 @@
 # Status
 
-Dovy-Stream, step 5.3 of the [roadmap](../../spec/roadmap.md), is planned: 0% of its broker is built (checked on 2026-12-15). It comes after the compiler written in Dovy (Phase 4, about 97%), which has priority, and reuses the cluster runtime, consensus and write-ahead log that Dovy-DB already runs on.
+Dovy-Stream, step 5.3 of the [roadmap](../../spec/roadmap.md), is about 25% built (checked on 2026-12-15). Its broker runs as one node: Kafka's clients and tools connect to it unchanged, and its partitions are stored in Dovy-DB. Replication by Raft across nodes comes next.
 
 ## Works today
 
 | Feature | Where | Tested by |
 |---|---|---|
-| The Kafka client: producers with idempotence and transactions, consumers in groups with committed offsets, topic administration, librdkafka's mock cluster | `packages/kafka` | `packages/kafka/src/lib_test.dovy` |
-| What the broker will run on: SWIM membership, Raft with thousands of groups per node (`cluster.consensus`, `RaftHost`), replicated state machines, `cluster.rebalancing`, deterministic simulation, the `objectstore` package | `std/cluster`, `std/objectstore` | Dovy-DB's cluster tests and the conformance suite |
+| The broker on one node: Kafka's wire protocol (18 APIs, [Compatibility](compatibility.md)), one fiber per connection, fetches that wait for the next produce | `stream/broker/src/server.dovy`, `wire.dovy` | `stream/broker/src/server_test.dovy` |
+| Partitions as logs on Dovy-DB: each record batch one key of the database, written through its write-ahead log and synced before the produce is acknowledged; an index of the batches loaded at start | `stream/broker/src/log.dovy`, `batch.dovy`, `topics.dovy` | the same, including a restart that keeps the log and the offsets |
+| Record batches kept as producers wrote them (any compression), checked by their CRC-32C, given their offsets without being decoded | `stream/broker/src/batch.dovy` | lz4 batches from confluent-kafka, `stream/tests/clients.py` |
+| Idempotent producers: producer ids that survive a restart, retried batches recognised among the last five and not stored twice, sequence gaps refused | `stream/broker/src/log.dovy`, `offsets.dovy` | librdkafka and confluent-kafka with idempotence on |
+| Consumer groups: the classic protocol (join, sync, heartbeat, leave), rebalancing when members come and go or miss their session, committed offsets kept in Dovy-DB | `stream/broker/src/groups.dovy`, `offsets.dovy` | two consumers sharing four partitions, then one taking all; Kafka's `kafka-consumer-groups.sh` |
+| Topics: created by the admin API or on first use, deleted with their data; retention by time and size; `DeleteRecords` | `stream/broker/src/topics.dovy`, `server.dovy` | `server_test.dovy`, kafka-python's admin client, `kafka-topics.sh` |
+| The `dovy-stream` command | `stream/server` | `stream/tests/clients.py` against it |
+| The Kafka client for Dovy programs: producers with idempotence and transactions, consumers in groups with committed offsets, topic administration, librdkafka's mock cluster | `packages/kafka` | `packages/kafka/src/lib_test.dovy`, and the broker's own tests |
+| What the cluster will run on: SWIM membership, Raft with thousands of groups per node (`cluster.consensus`, `RaftHost`), replicated state machines, `cluster.rebalancing`, deterministic simulation, the `objectstore` package | `std/cluster`, `std/objectstore` | Dovy-DB's cluster tests and the conformance suite |
 
 ## Planned, in order
 
-| Item | Weight |
-|---|---|
-| The broker: topics as partitioned logs on Dovy-DB's write-ahead log, replicated by Raft, reassigned when a node joins or is lost; Kafka's wire protocol (produce, fetch, metadata, admin, consumer groups with rebalancing and committed offsets); retention by time and size; log compaction | 45% |
-| Guarantees: idempotent and transactional producers, exactly-once reads with transactions, tiered storage to object storage, and the `kafka` package tested against the broker | 35% |
-| Simulated fault runs replayable from a seed; Kafka clients' test suites run against it; benchmarks against Kafka published with the cases Dovy loses; this documentation completed | 20% |
+| Item | Weight | Done |
+|---|---|---|
+| The broker: topics as partitioned logs on Dovy-DB's write-ahead log, replicated by Raft, reassigned when a node joins or is lost; Kafka's wire protocol (produce, fetch, metadata, admin, consumer groups with rebalancing and committed offsets); retention by time and size; log compaction | 45% | 40%: the protocol, groups, offsets and retention on one node. Left: replication by Raft and reassignment, log compaction, the flexible versions of every API, fetch sessions |
+| Guarantees: idempotent and transactional producers, exactly-once reads with transactions, tiered storage to object storage, and the `kafka` package tested against the broker | 35% | 20%: idempotent producers, and the `kafka` package tested against the broker. Left: transactions and `read_committed`, tiered storage |
+| Simulated fault runs replayable from a seed; Kafka clients' test suites run against it; benchmarks against Kafka published with the cases Dovy loses; this documentation completed | 20% | 0% |
 
 ## Done when
 

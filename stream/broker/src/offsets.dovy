@@ -1,0 +1,134 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Committed offsets of consumer groups, and producer ids: both kept in
+// the database, and in memory for reads.
+
+import dovydb.{Database, DbError, Change}
+
+internal value Committed(internal offset: Int, internal metadata: String?)
+
+internal fun offsetKey(group: String, topic: String, partition: Int): Bytes {
+    let b = ByteBuffer()
+    b.addText("o")
+    b.addText(group)
+    b.add(u8(0))
+    b.addText(topic)
+    b.add(u8(0))
+    be4(b, partition)
+    return b.toBytes()
+}
+
+internal fun encodeCommitted(c: Committed): Bytes {
+    let w = Writer()
+    w.int64(c.offset)
+    w.nullableString(c.metadata)
+    return w.toBytes()
+}
+
+internal value OffsetKey(internal group: String, internal topic: String, internal partition: Int)
+
+internal shared class Offsets(internal db: Database) {
+    var all: Map<OffsetKey, Committed> = Map()
+
+    internal fun get(group: String, topic: String, partition: Int): Committed? = all[OffsetKey(group, topic, partition)]
+
+    // The partitions a group has offsets for, by topic.
+    internal fun ofGroup(group: String): List<(String, Int, Committed)> {
+        var out = List<(String, Int, Committed)>()
+        for (k, c) in all {
+            if k.group == group {
+                out.add((k.topic, k.partition, c))
+            }
+        }
+        return out
+    }
+
+    internal fun groupNames(): Set<String> {
+        var out: Set<String> = Set()
+        for (k, _) in all {
+            out.add(k.group)
+        }
+        return out
+    }
+
+    internal fun remember(group: String, topic: String, partition: Int, c: Committed) {
+        all[OffsetKey(group, topic, partition)] = c
+    }
+
+    internal fun forgetTopic(topic: String) {
+        var kept: Map<OffsetKey, Committed> = Map()
+        for (k, c) in all {
+            if k.topic != topic {
+                kept[k] = c
+            }
+        }
+        all = kept
+    }
+}
+
+// Store the commits of one request in one write, then remember them.
+internal fun commitOffsets(offsets: Offsets, group: String, commits: List<(String, Int, Committed)>): Result<Unit, DbError> {
+    var writes = List<Change>()
+    for (t, p, c) in commits {
+        writes.add(Change(offsetKey(group, t, p), encodeCommitted(c)))
+    }
+    offsets.db.applyWrites(writes)?
+    for (t, p, c) in commits {
+        offsets.remember(group, t, p, c)
+    }
+    return Ok(())
+}
+
+internal fun loadOffsets(db: Database, into: Offsets): Result<Unit, DbError> {
+    for (k, v) in scanKeys(db, "o".bytes(), "p".bytes())? {
+        let rest = k.drop(1)
+        let g = rest.indexOf(u8(0)) ?? continue
+        let t = rest.indexOf(u8(0), g + 1) ?? continue
+        if rest.count != t + 5 {
+            continue
+        }
+        let group = rest.slice(0, g).decodeUtf8() ?? continue
+        let topic = rest.slice(g + 1, t).decodeUtf8() ?? continue
+        let r = Reader(v)
+        let offset = r.int64()
+        let meta = r.nullableString()
+        into.remember(group, topic, rest.readU32(t + 1, true), Committed(offset, meta))
+    }
+    return Ok(())
+}
+
+// Producer ids, handed out from blocks the database records, so an id is
+// never given twice, even after a crash.
+internal const ID_BLOCK: Int = 1000
+
+internal shared class ProducerIds(internal db: Database) {
+    var next = 0
+    var reserved = 0
+
+    internal fun restore(from: Int) {
+        next = from
+        reserved = from
+    }
+
+    @ParksLocked
+    internal fun take(): Result<Int, DbError> {
+        if next >= reserved {
+            let w = Writer()
+            w.int64(reserved + ID_BLOCK)
+            db.applyWrites([Change("mproducer-ids".bytes(), w.toBytes())])?
+            reserved += ID_BLOCK
+        }
+        let id = next
+        next += 1
+        return Ok(id)
+    }
+}
+
+internal fun loadProducerIds(db: Database, into: ProducerIds): Result<Unit, DbError> {
+    let v = readKey(db, "mproducer-ids".bytes())?
+    if v != null and v.count == 8 {
+        into.restore(v.readI64(0, true))
+    }
+    return Ok(())
+}
