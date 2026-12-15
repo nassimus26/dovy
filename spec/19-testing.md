@@ -243,14 +243,19 @@ bench "parsing a large document" {
 | `dovy test --release` | The same tests against the optimized build |
 | `dovy test --jobs 4` | At most 4 tests at once; the default is the number of cores |
 | `dovy test --fail-fast` | Stop at the first failure |
-| `dovy test --changed` | Only tests affected by uncommitted changes, found from the dependency graph |
+| `dovy test --changed` | Only tests affected by uncommitted changes, found from the dependency graph of the packages |
 | `dovy test --coverage` | Line and branch coverage, as a report, in the editor, or as LCOV |
 | `dovy test --coverage-min 80` | Fail when coverage is below 80% |
-| `dovy test --doc` | Only documentation examples |
+| `dovy test --doc` | Only documentation examples ([18.6](18-tooling.md#186-documentation)) |
 | `dovy test --tag slow`, `--skip-tag slow` | Select by `@Tag` |
 | `dovy test --format teamcity` | Results as TeamCity service messages on standard output, as each test ends, for IDE test trees |
 
 **Status:** `dovy test --coverage` measures line coverage of the project's own files, outside its tests: the compiler marks the first statement of each source line in each block, the test binary records the lines that run, and a statement counts as run when any line it spans ran. It prints the share per file with the lines not run, and writes `target/test/lcov.info`; `--coverage-min` fails the run below its percentage. Branch coverage and the editor view are not done yet.
+
+- **`--release`** builds the tests and the program with the release backend, so `@When(profile = "release")` holds; the runner and its objects are in `target/test/release`, and the reports stay in `target/test`.
+- **`--changed`** reads the uncommitted changes from Git (`git status`: modified, added, renamed and untracked files), so the project must be in a Git repository. A test is affected when a changed Dovy file of the build is in the test's package or in a package that package imports, directly or through other packages; the files of path dependencies count like the project's own. Any other changed file under the project's directory (the manifest, the lock file, embedded data, schemas, a deleted source file) affects every test, except Markdown files and what is under `target/`. The tests left out count as filtered out, and a line on standard error says what was found (`--changed: 2 changed files in the build`). It combines with filters and tags.
+
+**Status (`--release`, `--changed`, `--doc`):** implemented in `dovy test` and in the test command of the compiler written in Dovy, with the same reports (`selfhost_test`). `--changed` works on packages, not yet on single declarations.
 
 - `@Ignore("reason")` skips a test. `@When(...)` restricts it to a platform.
 - Every test has a time limit of 60 seconds, changed per test with `@Timeout(d)` or for the project in `dovy.toml`. A test that hits it fails with the stack of every fiber it started.

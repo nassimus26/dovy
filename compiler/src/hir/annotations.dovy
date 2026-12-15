@@ -207,7 +207,7 @@ extend Collector {
                 if on != ON_ADT {
                     problem(file, tree, node, "`@$name` is written on a `value` or `enum` declaration")
                 }
-            } else if name == "Differentiable" or name == "Derivative" or name == "Checkpoint" {
+            } else if name == "Differentiable" or name == "Derivative" or name == "Checkpoint" or name == "MemoryBudget" {
                 // Read by the derivatives (diff.dovy).
                 if target != "Function" {
                     problem(file, tree, node, "`@$name` is written on a function")

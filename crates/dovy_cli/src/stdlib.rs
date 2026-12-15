@@ -191,7 +191,7 @@ pub(crate) fn modules() -> BTreeSet<&'static str> {
 /// The path of each import in `text`: `time` for `import time.{Date}`,
 /// `net.tls` for `import net.tls.{TlsConfig}`, `orders.Order` for
 /// `import orders.Order`.
-fn imported(text: &str) -> Vec<&str> {
+pub(crate) fn imported(text: &str) -> Vec<&str> {
     text.lines()
         .filter_map(|l| {
             let l = l.trim_start();

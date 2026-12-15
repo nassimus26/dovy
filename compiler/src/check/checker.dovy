@@ -3217,6 +3217,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 }
             }
         }
+        let py = self.pythonModule(name, start, end)
+        if py >= 0 {
+            return py
+        }
         if name == "Unit" and ck.cx.lookup(file, name) == null {
             let e = alloc(E_LIT, UNIT, start, end)
             e.lit = UNIT_LIT
