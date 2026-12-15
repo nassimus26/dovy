@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Styling and animation · Dovy-UI documentation</title>
+<meta name="description" content="Styles are values: a theme is a set of typed tokens, components read tokens and never raw values, and a change of theme restyles an application at once.">
+<link rel="canonical" href="https://dovy.cc/dovy-ui/styling-and-animation.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-ui/styling-and-animation.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-UI documentation, Styling and animation">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Styling and animation · Dovy-UI documentation">
+<meta property="og:description" content="Styles are values: a theme is a set of typed tokens, components read tokens and never raw values, and a change of theme restyles an application at once.">
+<meta property="og:url" content="https://dovy.cc/dovy-ui/styling-and-animation.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Styling and animation",
+  "description": "Styles are values: a theme is a set of typed tokens, components read tokens and never raw values, and a change of theme restyles an application at once.",
+  "url": "https://dovy.cc/dovy-ui/styling-and-animation.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-UI", "url": "https://dovy.cc/dovy-ui/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-UI documentation", "item": "https://dovy.cc/dovy-ui/index.html"}, {"@type": "ListItem", "position": 3, "name": "Styling and animation", "item": "https://dovy.cc/dovy-ui/styling-and-animation.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-UI documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-UI</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="components-and-state.html">Components and state</a></li>
+<li><a href="layout.html">Layout</a></li>
+<li><a href="styling-and-animation.html" aria-current="page">Styling and animation</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="rendering.html">Rendering</a></li>
+<li><a href="platforms.html">Platforms</a></li>
+<li><a href="the-web.html">The web</a></li>
+<li><a href="testing-and-tools.html">Testing and tools</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-UI documentation</a></p>
+<h1>Styling and animation</h1>
+<p class="hero-lead">Styles are values: a theme is a set of typed tokens, components read tokens and never raw values, and a change of theme restyles an application at once.</p>
+</header>
+<div class="note"><strong>Planned.</strong> Dovy-UI is specified (<a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md">chapter 30 of the specification</a>) and not built yet. The examples on this page show the toolkit as it is designed; they do not compile yet.</div>
+<h2 id="themes">Themes</h2>
+<p>A <code>Theme</code> holds colors, a type scale, shapes, spacing and motion as typed tokens. Light, dark and high-contrast variants follow the system setting unless the application chooses one.</p>
+<p>Dovy-UI has one design system by default, its own, the same on every platform. An application may supply its own theme, or a platform-flavored one, <code>ui.theme.cupertino</code> or <code>ui.theme.material</code>, without changing its components.</p>
+<h2 id="animation">Animation</h2>
+<p><code>animate(value, spec)</code> interpolates a change of state with springs or curves, at the display's refresh rate, and respects the system's reduced-motion setting.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let brand = Theme.light.copy(
+    colors = Theme.light.colors.copy(primary = Color.hex("#3355FF")),
+    shapes = Shapes(corner = 12.dp),
+)
+
+fun main() = ui.run(Window("Shop", theme = brand) { App() })
+
+@View
+fun Badge(count: Int) {
+    let scale = animate(if count &gt; 0 { 1.0 } else { 0.0 }, Spring.bouncy)   // respects reduced motion
+    Text("$count", modifier = Modifier.scale(scale.value).background(Tokens.primary))
+}</code></pre></div>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="layout.html"><small>Previous</small>Layout</a><a class="next" href="rendering.html"><small>Next</small>Rendering</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#themes">Themes</a></li>
+<li><a href="#animation">Animation</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

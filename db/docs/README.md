@@ -1,6 +1,6 @@
 # Dovy DB documentation
 
-The documentation of the database written in Dovy, the first product of the Dovy ecosystem (Phase 5 of the [roadmap](../../spec/roadmap.md)). Its design, the reasons behind it and the features of Dovy it relies on are in [the design](../../docs/first-projects/01-sharded-database.md); this folder is the database's own documentation, for the people who run it and build on it. It grows with the code: each part is written when that part of the database is built.
+The documentation of the database written in Dovy, the first product of the Dovy ecosystem (Phase 5 of the [roadmap](../../spec/roadmap.md)). Its design, the reasons behind it and the features of Dovy it relies on are in [the design](../../docs/first-projects/01-sharded-database.md); this folder is the database's own documentation, for the people who run it and build on it. It grows with the code: each part is written when that part of the database is built. The same pages are on the website at [dovy.cc/dovy-db](https://dovy.cc/dovy-db/index.html).
 
 | Part | Covers | Status |
 |---|---|---|
@@ -16,7 +16,8 @@ The documentation of the database written in Dovy, the first product of the Dovy
 | Reactive API | Watches of keys and rows, live queries and live SQL: changes pushed to readers as they commit | [Written](reactive.md); aggregates, the other models and the wire protocol planned |
 | Clusters | Nodes, ranges, replication, rebalancing, failures, rolling upgrades | [Written](clusters.md) |
 | Operations | Configuration, monitoring, metrics and traces, capacity | [Written](operations.md); metrics and traces export planned |
-| Reference | SQL dialect, wire protocols, configuration keys, command-line tools, error codes | [SQL reference](sql-reference.md) written; the rest planned |
+| Reference | SQL dialect, wire protocols, configuration keys, command-line tools, error codes | [SQL reference](sql-reference.md) and [API reference](api-reference.md) written; the rest planned |
+| Status | What is done and what is left | [Written](status.md) |
 
 ## Licence
 

@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clusters · Dovy-Cache documentation</title>
+<meta name="description" content="A Dovy-Cache cluster spreads its keys over its nodes by hash slot, keeps each slot range on several nodes with Raft, and moves slots by itself when a node joins or is lost. Clients written for Redis Cluster connect unchanged.">
+<link rel="canonical" href="https://dovy.cc/dovy-cache/clusters.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-cache/clusters.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-Cache documentation, Clusters">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Clusters · Dovy-Cache documentation">
+<meta property="og:description" content="A Dovy-Cache cluster spreads its keys over its nodes by hash slot, keeps each slot range on several nodes with Raft, and moves slots by itself when a node joins or is lost. Clients written for Redis Cluster connect unchanged.">
+<meta property="og:url" content="https://dovy.cc/dovy-cache/clusters.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Clusters",
+  "description": "A Dovy-Cache cluster spreads its keys over its nodes by hash slot, keeps each slot range on several nodes with Raft, and moves slots by itself when a node joins or is lost. Clients written for Redis Cluster connect unchanged.",
+  "url": "https://dovy.cc/dovy-cache/clusters.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-Cache", "url": "https://dovy.cc/dovy-cache/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-Cache documentation", "item": "https://dovy.cc/dovy-cache/index.html"}, {"@type": "ListItem", "position": 3, "name": "Clusters", "item": "https://dovy.cc/dovy-cache/clusters.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-Cache documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-Cache</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-types.html">Data types</a></li>
+<li><a href="expiry-and-eviction.html">Expiry and eviction</a></li>
+<li><a href="transactions-and-scripts.html">Transactions and scripts</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="clusters.html" aria-current="page">Clusters</a></li>
+<li><a href="persistence.html">Persistence</a></li>
+<li><a href="caching-in-services.html">Caching in services</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="commands.html">Commands</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Cache documentation</a></p>
+<h1>Clusters</h1>
+<p class="hero-lead">A Dovy-Cache cluster spreads its keys over its nodes by hash slot, keeps each slot range on several nodes with Raft, and moves slots by itself when a node joins or is lost. Clients written for Redis Cluster connect unchanged.</p>
+</header>
+<div class="note"><strong>Planned.</strong> The cluster is specified and not built yet. What it runs on, the cluster runtime, Raft consensus and <code>cluster.rebalancing</code>, is built and already carries Dovy-DB's clusters.</div>
+<h2 id="slots">Slots</h2>
+<p>The key space is cut into 16,384 hash slots, as in Redis Cluster: a key's slot is the CRC16 of the key (or of its hash tag, the part between <code>{</code> and <code>}</code>) modulo 16,384. Slots are grouped into ranges, and each range is owned by one Raft group.</p>
+<h2 id="replication-with-raft">Replication with Raft</h2>
+<p>Each slot range has a leader and followers, as many as the replication factor asks (three by default). A write is acknowledged once a majority of the range's replicas has it, so it survives the loss of any minority. Reads go to the leader under its lease, so they are never stale; <code>READONLY</code> lets a client read from followers when it accepts slightly stale data, as in Redis Cluster.</p>
+<p>When a leader's node is lost, the range's followers elect a new leader within an election timeout, and clients that asked the old one are redirected. There is no separate sentinel process.</p>
+<h2 id="rebalancing">Rebalancing</h2>
+<p>The cluster watches its members with <code>cluster.rebalancing</code> of the standard library, the same watch Dovy-DB uses:</p>
+<ul>
+<li><strong>A node joins.</strong> The coordinating node moves slot ranges onto it until every node holds about the same share.</li>
+<li><strong>A node is lost</strong> for longer than a grace period. Each range it held is re-replicated on the live nodes, so the replication factor comes back. A restart or a short cut moves nothing.</li>
+<li><strong>A slot moves</strong> key by key while the cluster serves. A client asking the old owner for a key that already moved gets <code>ASK</code> and asks the new owner once; once the whole slot has moved, clients get <code>MOVED</code> and update their slot map. Nothing is lost and nothing is served twice.</li>
+</ul>
+<h2 id="clients">Clients</h2>
+<p><code>CLUSTER SLOTS</code>, <code>CLUSTER SHARDS</code>, <code>CLUSTER NODES</code>, <code>MOVED</code>, <code>ASK</code>, <code>ASKING</code> and <code>READONLY</code> behave as in Redis Cluster, so cluster-aware clients route by slot as they do with Redis.</p>
+<h2 id="tested-like-the-database">Tested like the database</h2>
+<p>The cluster's tests run in deterministic simulations replayable from a seed: lost and delayed messages, partitions, crashes, restarts and disk faults, with a node lost and a node added under load. Existing Redis clients' cluster test suites run against a three-node cluster that loses a node and keeps serving.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="transactions-and-scripts.html"><small>Previous</small>Transactions and scripts</a><a class="next" href="persistence.html"><small>Next</small>Persistence</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#slots">Slots</a></li>
+<li><a href="#replication-with-raft">Replication with Raft</a></li>
+<li><a href="#rebalancing">Rebalancing</a></li>
+<li><a href="#clients">Clients</a></li>
+<li><a href="#tested-like-the-database">Tested like the database</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

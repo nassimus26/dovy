@@ -1,5 +1,7 @@
 # Getting started
 
+This page takes Dovy-DB from nothing to a running database: embedded in a Dovy program, then served over PostgreSQL's protocol, then reached from `psql` or any PostgreSQL driver.
+
 ## Embedding the database
 
 Add the packages to `dovy.toml`. These paths are for a program inside this repository; a project outside it names the repository instead (see [Building by module](../../docs/03-building-by-module.md)).
@@ -12,7 +14,7 @@ dovydb_sql = { path = "db/sql" }
 
 Open a directory, then run SQL in a session:
 
-```kotlin
+```kotlin dovy
 import dovydb.*
 import dovydb_sql.*
 
@@ -35,7 +37,7 @@ A statement outside a transaction block commits by itself. `begin`, `commit`, `r
 
 Without SQL, the engine is a transactional, ordered key-value store:
 
-```kotlin
+```kotlin dovy
 let t = db.begin()
 t.put("user/42".bytes(), "Ada".bytes())?
 let name = t.get("user/42".bytes())?
@@ -47,7 +49,7 @@ t.commit()?
 
 ## Running the server
 
-```kotlin
+```kotlin dovy
 import dovydb.*
 import dovydb_server.*
 import net.tls.{TlsServerConfig}
