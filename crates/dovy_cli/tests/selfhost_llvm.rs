@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The release backend of the compiler written in Dovy
-//! (`compiler/src/codegen/`, roadmap Phase 3 step 4) is checked against
+//! (`compiler/src/codegen/`, roadmap Phase 4 step 4) is checked against
 //! this one's (`dovy_codegen_llvm`). `dovy mir-text` writes a lowered
 //! program, `dovy llvm-ir` the LLVM IR this compiler's backend writes for
 //! it, and `dovyc llvm-ir` must write the same IR, byte for byte, from the
@@ -473,7 +473,7 @@ fn the_dovy_compiler_builds_programs_that_run() {
 
 /// The Dovy compiler builds itself (a dev build, by its own code
 /// generator), and the compiler it built builds itself again to the same
-/// bytes (the fixed point of Phase 3).
+/// bytes (the fixed point of Phase 4).
 fn compiles_itself_to_a_fixed_point(exe: &Path, runtime: &Path, dir: &Path) {
     let build = |compiler: &Path, out: &Path| {
         let b = Command::new(compiler)

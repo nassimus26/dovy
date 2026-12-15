@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Nassim MOUALEK
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-# The core of Dovy-DB (Phase 4, D1): the storage engine, the write-ahead
+# The core of Dovy-DB (Phase 5, step 5.1, D1): the storage engine, the write-ahead
 # log, MVCC transactions and the catalog that every data model plugs into.
 [package]
 name = "dovydb_core"
