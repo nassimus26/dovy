@@ -646,8 +646,17 @@ pub shared class Listening(internal listener: TcpListener, internal workers: Int
             }
         }
         queue.close()
-        for t in tasks {
-            await t
+        if failure != null {
+            // The listener was closed, or failed: the connections still
+            // open end too, kept-alive ones included, whose clients may
+            // never close them.
+            for t in tasks {
+                t.cancel()
+            }
+        } else {
+            for t in tasks {
+                await t
+            }
         }
         let f = failure
         if f != null {
@@ -656,6 +665,8 @@ pub shared class Listening(internal listener: TcpListener, internal workers: Int
         return Ok(Unit)
     }
 
+    // Stop listening: `serve` then ends every connection it still serves,
+    // a kept-alive one waiting for its next request included, and returns.
     pub fun close() {
         listener.close()
     }
