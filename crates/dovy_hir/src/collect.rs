@@ -999,7 +999,8 @@ impl Cx {
             let (name, self_param, outer) = (def.name.clone(), def.self_param, def.generics.len() + 1);
             let problem = def.members.iter().find_map(|m| {
                 if m.is_static {
-                    return Some(format!("its member `{}` is a static function, called on a type", m.name));
+                    let what = if m.getter { "property, read" } else { "function, called" };
+                    return Some(format!("its member `{}` is a static {what} on a type", m.name));
                 }
                 let f = &self.hir.funcs[m.func.0 as usize];
                 if f.generics.len() > outer {
@@ -3002,7 +3003,8 @@ fn extend_with_traits(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: AdtId) {
         let mut missing = Vec::new();
         for (mname, mfunc, required, getter, is_static) in members {
             match names.get(&mname).copied() {
-                Some(Member::Static(f)) if is_static => funcs.push(f),
+                Some(Member::Static(f)) if is_static && !getter => funcs.push(f),
+                Some(Member::StaticGetter(f)) if is_static && getter => funcs.push(f),
                 Some(Member::Method(f)) if !getter && !is_static => {
                     if cx.ret_state[f.0 as usize] == RetState::Infer
                         && cx.ret_state[mfunc.0 as usize] == RetState::Known
@@ -4051,11 +4053,7 @@ fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
                                     None,
                                 );
                             }
-                            STATIC_KW if m.kind() == FUN_DECL => is_static = true,
-                            STATIC_KW => {
-                                cx.not_yet(file, t.text_range(), "a static property in a trait");
-                                ok = false;
-                            }
+                            STATIC_KW => is_static = true,
                             MUT_KW if m.kind() == FUN_DECL => {}
                             _ => {
                                 cx.not_yet(file, t.text_range(), &format!("`{}` in a trait", t.text()));
@@ -4071,6 +4069,18 @@ fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
                         continue;
                     }
                     let getter = m.kind() == PROPERTY;
+                    // `T.name` and the like are what reflection reads on a
+                    // type parameter (13.4), so a static property cannot
+                    // take their names.
+                    if getter && is_static && crate::reflect::META_PROPS.contains(&mname.as_str()) {
+                        cx.error(
+                            file,
+                            mrange,
+                            format!("`T.{mname}` is what reflection reads on a type"),
+                            Some("give the static property another name".into()),
+                        );
+                        continue;
+                    }
                     let func = if getter {
                         if child(&m, RECEIVER).is_some() {
                             cx.not_yet(file, m.text_range(), "an extension property");
@@ -4389,7 +4399,9 @@ fn mdef_mutates(cx: &Cx, tr: &TraitRef, member: FuncId) -> bool {
 
 /// A trait's default member, as a member of a type that takes it.
 fn default_member(getter: bool, is_static: bool, f: FuncId) -> Member {
-    if getter {
+    if getter && is_static {
+        Member::StaticGetter(f)
+    } else if getter {
         Member::Getter(f)
     } else if is_static {
         Member::Static(f)
@@ -4568,7 +4580,9 @@ fn adt_impls(
                     None => {}
                 }
             }
-            let what = if getter {
+            let what = if getter && is_static {
+                "static property"
+            } else if getter {
                 "property"
             } else if is_static {
                 "static function"
@@ -4606,9 +4620,10 @@ fn adt_impls(
             }
             let imp = match own.get(&mname).copied() {
                 Some(Member::Method(f)) if !getter && !is_static => Some(f),
-                Some(Member::Static(f)) if is_static => Some(f),
-                Some(Member::Getter(f)) if getter => Some(f),
-                Some(Member::Field(index)) if getter => Some(field_getter(cx, id, file, index, trange)),
+                Some(Member::Static(f)) if is_static && !getter => Some(f),
+                Some(Member::StaticGetter(f)) if is_static && getter => Some(f),
+                Some(Member::Getter(f)) if getter && !is_static => Some(f),
+                Some(Member::Field(index)) if getter && !is_static => Some(field_getter(cx, id, file, index, trange)),
                 Some(_) => {
                     cx.error(
                         file,

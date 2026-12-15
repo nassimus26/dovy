@@ -84,7 +84,7 @@ internal const VARIANT: Int = 4
 internal const STATIC_GETTER: Int = 5
 
 // The kind of a trait's default member, as a member of a type that takes it.
-internal fun defaultKind(m: TraitMember): Int = if m.getter then GETTER else if m.isStatic then STATIC else METHOD
+internal fun defaultKind(m: TraitMember): Int = if m.getter and m.isStatic then STATIC_GETTER else if m.getter then GETTER else if m.isStatic then STATIC else METHOD
 
 // What an enum can be backed by, besides C's integer types.
 const BACKING_TYPES: List<String> = ["Int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "String"]
@@ -1452,7 +1452,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             var missing: List<String> = []
             for member in program.traits[tr.id].members {
                 let mine = names[member.name]
-                if mine != null and mine.kind == STATIC and member.isStatic {
+                if mine != null and mine.kind == STATIC and member.isStatic and not member.getter {
+                    funcs.add(mine.id)
+                    continue
+                }
+                if mine != null and mine.kind == STATIC_GETTER and member.isStatic and member.getter {
                     funcs.add(mine.id)
                     continue
                 }
@@ -1873,10 +1877,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 var isStatic = false
                 if modifiers >= 0 {
                     mutates = mt.token(modifiers, Kind.MUT_KW) >= 0
-                    isStatic = what == Kind.FUN_DECL and mt.token(modifiers, Kind.STATIC_KW) >= 0
+                    isStatic = mt.token(modifiers, Kind.STATIC_KW) >= 0
                     let allowed = if what == Kind.FUN_DECL then Kind.MUT_KW else Kind.OVERRIDE_KW
-                    let alsoAllowed = if what == Kind.FUN_DECL then Kind.STATIC_KW else Kind.OVERRIDE_KW
-                    if hasOtherToken3(mt, modifiers, Kind.OVERRIDE_KW, allowed, alsoAllowed) {
+                    if hasOtherToken3(mt, modifiers, Kind.OVERRIDE_KW, allowed, Kind.STATIC_KW) {
                         continue
                     }
                 }
@@ -1886,6 +1889,13 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 }
                 if twice {
                     problem(file, mt, at, "`$name` is declared twice in `${def.name}`")
+                    continue
+                }
+                // `T.name` and the like are what reflection reads on a type
+                // parameter (13.4), so a static property cannot take their
+                // names.
+                if what == Kind.PROPERTY and isStatic and META_PROPS.contains(name) {
+                    problem(file, mt, at, "`T.$name` is what reflection reads on a type", "give the static property another name")
                     continue
                 }
                 var func = -1
@@ -3162,7 +3172,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                         continue
                     }
                 }
-                let what = if member.getter then "property" else if member.isStatic then "static function" else "method"
+                let what = if member.getter and member.isStatic then "static property" else if member.getter then "property" else if member.isStatic then "static function" else "method"
                 if isOperator and not member.getter {
                     var chosen = -1
                     if mine != null and mine.kind == METHOD and takes(mine.id, rhs) {
@@ -3195,11 +3205,13 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 if mine != null {
                     if mine.kind == METHOD and not member.getter and not member.isStatic {
                         imp = mine.id
-                    } else if mine.kind == STATIC and member.isStatic {
+                    } else if mine.kind == STATIC and member.isStatic and not member.getter {
                         imp = mine.id
-                    } else if mine.kind == GETTER and member.getter {
+                    } else if mine.kind == STATIC_GETTER and member.isStatic and member.getter {
                         imp = mine.id
-                    } else if mine.kind == FIELD and member.getter {
+                    } else if mine.kind == GETTER and member.getter and not member.isStatic {
+                        imp = mine.id
+                    } else if mine.kind == FIELD and member.getter and not member.isStatic {
                         // A field read through the trait: a method that
                         // gives it.
                         let field = def.fields[mine.id]

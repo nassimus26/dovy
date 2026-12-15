@@ -440,6 +440,24 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 7
 0</div></div>
+<p>A <code>static get</code> works the same way, read without parentheses: <code>Celsius.symbol</code>, or <code>T.symbol</code> on a type parameter.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Temperature {
+    static get symbol: String
+    get degrees: Float
+}
+
+value Celsius(degrees: Float) : Temperature {
+    pub static get symbol: String = "C"
+}
+
+fun show&lt;T: Temperature&gt;(t: T): String = "${t.degrees} ${T.symbol}"
+
+fun main() {
+    print(Celsius.symbol)
+    print(show(Celsius(21.5)))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+C
+21.5 C</div></div>
 <p>A trait may hold constants too, one value for the trait whatever implements it: <code>static const</code> computed by the compiler, <code>static lazy let</code> on first read. Its members name them by their short name; elsewhere they are read through the trait, and only the <code>pub</code> ones.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Shape {
     pub static const MAX_SIDES: Int = 12

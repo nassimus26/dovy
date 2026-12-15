@@ -902,7 +902,7 @@ internal fun Collector.checkDyn() {
         var why = ""
         for m in def.members {
             if m.isStatic {
-                why = "its member `${m.name}` is a static function, called on a type"
+                why = "its member `${m.name}` is a static ${if m.getter then "property, read" else "function, called"} on a type"
                 break
             }
             let f = program.funcs[m.func]

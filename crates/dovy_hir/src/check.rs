@@ -1576,7 +1576,9 @@ impl<'a> BodyCk<'a> {
             let Some((f, getter)) = self.bound_member(self_param, name) else {
                 return self.trait_static(t, name, true).map(|(f, _)| Member::StaticGetter(f));
             };
-            return Some(if getter {
+            return Some(if getter && self.is_static_member(f) {
+                Member::StaticGetter(f)
+            } else if getter {
                 Member::Getter(f)
             } else if self.is_static_member(f) {
                 Member::Static(f)
@@ -5467,7 +5469,16 @@ impl<'a> BodyCk<'a> {
                 let base = self.alloc(ExprKind::Local(s), self_ty, range);
                 self.finish_call(f, Some(base), &[], range, Expect::Infer)
             }
-            Member::StaticGetter(f) => self.finish_call(f, None, &[], range, Expect::Infer),
+            Member::StaticGetter(f) => {
+                // A trait's static property (5.2), read on the type at hand.
+                let on = match (self.self_trait, self.self_adt) {
+                    (Some(t), _) => Ty::Param(self.cx.hir.trait_def(t).self_param),
+                    (_, Some(adt)) => self.cx.hir.self_ty(adt),
+                    _ => Ty::Error,
+                };
+                self.type_targs = self.static_targs(f, on);
+                self.finish_call(f, None, &[], range, Expect::Infer)
+            }
             Member::Method(_) | Member::Static(_) => {
                 self.error_help(range, format!("`{name}` is a function"), format!("call it: `{name}(...)`"));
                 self.error_expr(range)
@@ -8585,11 +8596,28 @@ impl<'a> BodyCk<'a> {
             self.error(name_range, format!("`{tname}` has no static value `{name}`"));
             return self.error_expr(range);
         }
+        // `T.name`, a static property of a bound of `T` (5.2).
+        if let Some(p) = self.type_param_base(&base) {
+            match self.bound_member(p, &name) {
+                Some((f, true)) if self.is_static_member(f) => {
+                    self.type_targs = self.static_targs(f, Ty::Param(p));
+                    return self.finish_call(f, None, &[], range, expect);
+                }
+                Some(_) => {
+                    let pname = self.cx.hir.params[p.0 as usize].name.clone();
+                    self.error(name_range, format!("`{name}` belongs to each `{pname}`, not to the type"));
+                }
+                None => self.unknown_param_member(p, &name, name_range),
+            }
+            return self.error_expr(range);
+        }
         if let Some(adt) = self.static_base(&base) {
             match self.cx.members[adt.0 as usize].get(&name).copied() {
                 Some(Member::Variant(v)) => return self.variant_value(adt, v, range, expect),
                 Some(Member::StaticGetter(f)) => {
                     self.check_vis(adt, &name, name_range);
+                    let on = self.cx.hir.self_ty(adt);
+                    self.type_targs = self.static_targs(f, on);
                     return self.finish_call(f, None, &[], range, expect);
                 }
                 Some(Member::Static(_)) => {
@@ -8848,6 +8876,15 @@ impl<'a> BodyCk<'a> {
                 }
             },
             Ty::Param(p) => match self.bound_member(p, &name) {
+                Some((f, true)) if self.is_static_member(f) => {
+                    let pname = self.cx.hir.params[p.0 as usize].name.clone();
+                    self.error_help(
+                        name_range,
+                        format!("`{name}` is a static property, read on the type"),
+                        format!("write `{pname}.{name}`"),
+                    );
+                    self.error_expr(range)
+                }
                 Some((f, true)) => self.finish_call(f, Some(base), &[], range, Expect::Infer),
                 Some((_, false)) => {
                     self.error_help(name_range, format!("`{name}` is a function"), format!("call it: `{name}(...)`"));
