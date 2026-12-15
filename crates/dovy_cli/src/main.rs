@@ -9,6 +9,7 @@ mod cbom;
 mod cbuild;
 mod changed;
 mod cimport;
+mod config;
 mod clib;
 mod coverage;
 mod dap;
@@ -195,6 +196,11 @@ enum Command {
     Jupyter {
         #[command(subcommand)]
         action: jupyter::JupyterAction,
+    },
+    /// Describe the program's configuration settings (chapter 24.3).
+    Config {
+        #[command(subcommand)]
+        action: config::ConfigAction,
     },
     /// Manage database migrations and see repositories' SQL (chapter 24.6).
     Db {
@@ -491,6 +497,7 @@ fn command(cli: Cli) -> ExitCode {
         Command::Cache { action: CacheAction::Clean } => done(deps::cache_clean()),
         Command::Cluster { action } => cluster(&action),
         Command::Db { action } => done(db::run(&action)),
+        Command::Config { action } => done(config::run(&action)),
         Command::Jupyter { action } => jupyter::run(&action).map_err(Failure::from),
         Command::Migrate { action: Some(action), .. } => done(migrate::run(&action)),
         Command::Migrate { action: None, args } => done(migrate::migrate(&args)),
@@ -1013,6 +1020,19 @@ fn check_and_lower(
                 })
             );
         }
+        // The configuration files, against the program's configuration
+        // types (24.3).
+        if let Some(root) = &unit.root {
+            let srcs: Vec<config::meta::Source<'_>> = parses
+                .iter()
+                .zip(&unit.files)
+                .map(|(p, f)| config::meta::Source { text: &f.text, root: p.syntax() })
+                .collect();
+            let meta = config::meta::collect(&hir, &srcs);
+            if config_problems(&config::check_project(&meta, root), root) > 0 {
+                return Err(Failure::Reported);
+            }
+        }
         // Lowering asks for the position of every expression: each file's
         // line starts are found once, then searched.
         let lines: Vec<diag::Lines> = sources.iter().map(|s| diag::Lines::new(s.text)).collect();
@@ -1050,6 +1070,28 @@ fn check_and_lower(
     }
     eprintln!("error: could not compile `{}`: {errors} error{}", unit.name, if errors == 1 { "" } else { "s" });
     Err(Failure::Reported)
+}
+
+/// Print the problems of configuration files; the number of errors.
+fn config_problems(found: &[(PathBuf, String, Vec<config::Problem>)], root: &Path) -> usize {
+    let mut errors = 0;
+    for (path, text, problems) in found {
+        let shown = path.strip_prefix(root).unwrap_or(path).display().to_string();
+        let source = diag::Source { path: &shown, text };
+        for p in problems {
+            let d = diag::Diagnostic { source: &source, range: p.range, message: &p.message, help: p.help.as_deref() };
+            if p.severity == config::Severity::Error {
+                errors += 1;
+                eprint!("{}", diag::render(&d));
+            } else {
+                eprint!("{}", diag::render_warning(&d));
+            }
+        }
+    }
+    if errors > 0 {
+        eprintln!("error: the configuration files have {errors} error{}", if errors == 1 { "" } else { "s" });
+    }
+    errors
 }
 
 #[derive(clap::Subcommand, Debug)]
