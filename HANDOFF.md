@@ -111,8 +111,9 @@ that compares their dumps.
    (ELF writer for a64); per-part cache keys for native objects; the bench
    gates' timings on dovyc builds on the reference machine; Windows outside
    a VS prompt; LLVM through its C API; profiles and `--explain` in `dovyc build`.
-   The Dovy checker lacks `T.construct` on a type parameter
-   (`run/reflection_construct` fails in dovyc builds: lane 2).
+   `T.construct` on a type parameter works in dovyc builds again
+   (`run/reflection_construct`, dev and release, 2026-12-15): the static-call
+   skip of 5.2 had taken `T.construct` for a static call in both checkers.
 2. **Type checking** (`compiler/src/check`, plus the language additions).
    The checker is ported; `selfhost` compares `bodies`, `evaluated` and
    problems. The language additions done on 2026-12-14 include labelled loops,
@@ -150,8 +151,8 @@ that compares their dumps.
    back after the wrap).
    Then `static const` and `static lazy let` in a trait (5.2,
    `run/trait_constants`: `Cx::trait_statics`, Dovy `traitStatics`).
-   Left: traits with fields (5.3, other session), `static get` and nested
-   types in a trait (5.2).
+   Left: traits with fields (5.3, other session), `static get` (claimed by
+   the lane 2 agent session on 2026-12-15) and nested types in a trait (5.2).
    Each addition: both checkers (Rust `crates/dovy_hir/src/check.rs`, Dovy
    `compiler/src/check/`), `dovy bodies|evaluated F` equal to `dovyc bodies|evaluated
    crates/dovy_hir/src F`, a `tests/conformance/run/` program agreeing in `run`,
