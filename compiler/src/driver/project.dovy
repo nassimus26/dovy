@@ -7,6 +7,7 @@
 // crates/dovy_cli/src/project.rs, `load`.
 
 import fs
+import os
 
 // A source file of the unit.
 pub class SourceFile(pub path: String, pub text: String, pub package: String) {
@@ -39,6 +40,8 @@ pub class BuildUnit(pub name: String) {
     // Where build output goes: `target/dev` of the project, or
     // `.dovy-build` beside a single file's executable.
     pub var outDir: String = ""
+    // The triple the unit is built for.
+    pub var target: String = os.target()
     // A C library or Python module, built from `src/lib.dovy`.
     pub var library: Bool = false
     pub var pythonModule: Bool = false
@@ -231,6 +234,12 @@ internal fun foreignImport(text: String): String? {
 pub class Fetching {
     pub var offline: Bool = false
     pub var update: List<String>? = null
+    // The triple to build for (`--target`); empty for this machine's.
+    pub var target: String = ""
+
+    // The triple built for.
+    pub get triple: String = if target == "" then os.target() else target
+    pub get cross: Bool = target != "" and target != os.target()
 }
 
 // Find the project or file to build: a `.dovy` file, or a directory in a
@@ -244,6 +253,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
         }
         let unit = BuildUnit(packageName(fileStem(path)))
         unit.outDir = joinPath(tempDir(), ".dovy-build")
+        unit.target = how.triple
         let file = SourceFile(absolute(path), text, "")
         file.script = true
         unit.files.add(file)
@@ -257,7 +267,9 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     let top = graph.packages[0].manifest
     let unit = BuildUnit(packageName(top.name))
     unit.root = root
-    unit.outDir = joinPath(joinPath(root, "target"), "dev")
+    unit.outDir =
+        if how.cross then joinPath(joinPath(joinPath(root, "target"), targetNameOf(how.triple)), "dev") else joinPath(joinPath(root, "target"), "dev")
+    unit.target = how.triple
     unit.graph = graph
     unit.releaseDeps = top.releaseDeps
     loadMigrations(unit)?
@@ -311,7 +323,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     unit.cLibs = cLibraries(root, cDeps, how)?
     // The environment of `[python-dependencies]` and the pinned
     // interpreter, for the machine this compiler runs on.
-    let host = hostTargetName()
+    let host = targetNameOf(how.triple)
     let python = pyEnvironment(root, graph, how.offline, how.update, host)?
     unit.pythonHome = pinnedPython(root, graph, how.offline, null, host)?
     if unit.pythonModule {

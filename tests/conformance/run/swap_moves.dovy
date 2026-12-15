@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Swapping two variables moves their values (chapter 27.4): `t = a`,
+// `a = b`, `b = t` counts no reference, whether the variables hold lists,
+// strings or objects, and whether or not they are changed in place
+// around the swap. What they hold, and who else holds it, stays right.
+
+class Box(pub var n: Int)
+
+// Two rows that take turns, as in a table filled row by row.
+fun rows(): Int {
+    var prev = List<Int>()
+    var curr = List<Int>()
+    for j in 0..8 {
+        prev.add(j)
+        curr.add(0)
+    }
+    for i in 1..20 {
+        curr[0] = i
+        for j in 1..8 {
+            curr[j] = min(prev[j], curr[j - 1]) + prev[j - 1] % 3
+        }
+        let swap = prev
+        prev = curr
+        curr = swap
+    }
+    return prev[8] + curr[8]
+}
+
+// A third variable keeps one of the lists across the swaps.
+fun kept(): String {
+    var a = [1, 2, 3]
+    var b = [10, 20]
+    let first = a
+    for _ in 0..<5 {
+        let t = a
+        a = b
+        b = t
+        a.add(a.count)
+    }
+    return "$a $b $first"
+}
+
+fun texts(): String {
+    var a = "left"
+    var b = "right"
+    for i in 0..<3 {
+        let t = a
+        a = b
+        b = t
+        a += "$i"
+    }
+    return "$a $b"
+}
+
+fun objects(): Int {
+    var a = Box(1)
+    var b = Box(2)
+    let seen = a
+    for _ in 0..<7 {
+        let t = a
+        a = b
+        b = t
+        a.n += 10
+    }
+    return a.n * 1000 + b.n * 10 + seen.n
+}
+
+// A swap whose middle may fail: the values are released once each.
+fun risky(limit: Int): Int {
+    var a = [1]
+    var b = [2]
+    for i in 0..<limit {
+        let t = a
+        a = b
+        b = t
+        b.add(100 / (3 - i))
+    }
+    return a.count + b.count
+}
+
+fun main() {
+    print(rows())
+    print(kept())
+    print(texts())
+    print(objects())
+    print(risky(3))
+    print(risky(4))
+}
