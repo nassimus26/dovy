@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// json: SIZE records written as one JSON document by the standard
+// library's derived encoder and read back by its decoder, then summed.
+// The runtime suite of 27.9: JSON with the library a program uses.
+
+import json
+
+const SIZE: Int = 1000
+
+value Rec(pub id: Int, pub name: String, pub tags: List<String>, pub score: f64, pub active: Bool)
+
+fun main() {
+    var recs = List<Rec>()
+    for i in 0..<SIZE {
+        recs.add(Rec(i, "item \"$i\"", ["t${i % 5}", "u${i % 3}"], Float(i % 1000) / 8.0, i % 2 == 0))
+    }
+    let text = json.encode(recs)
+    let back = json.decode<List<Rec>>(text).ok() ?? []
+    var ids = 0
+    var chars = 0
+    var tags = 0
+    var score = 0.0
+    var active = 0
+    for r in back {
+        ids += r.id
+        chars += r.name.byteCount
+        tags += r.tags.count
+        score += r.score
+        if r.active {
+            active += 1
+        }
+    }
+    print("${text.byteCount} ${back.count} $ids $chars $tags ${Int(score * 8.0)} $active")
+}

@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// set: SIZE pseudo-random integers added to a set, membership asked for
+// a range of them, every third removed, and the rest counted. The
+// collections suite of 27.9 and 28.11: `Set` insertion and lookup.
+
+const SIZE: Int = 1000
+
+fun main() {
+    var s: Set<Int> = Set()
+    var x = 1
+    for _ in 0..<SIZE {
+        x = x * 48271 % 2147483647
+        s.add(x % (SIZE * 2))
+    }
+    var hits = 0
+    for k in 0..<SIZE * 2 {
+        if s.contains(k) {
+            hits += 1
+        }
+    }
+    for k in 0..<SIZE * 2 {
+        if k % 3 == 0 {
+            s.remove(k)
+        }
+    }
+    var sum = 0
+    for k in s {
+        sum += k % 1000
+    }
+    print("$hits ${s.count} $sum")
+}

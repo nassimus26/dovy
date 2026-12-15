@@ -23,7 +23,7 @@
 import check.{E_LIT, E_LOCAL, E_LAMBDA, E_CALL, E_BUILTIN, E_LIFT, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF}
 import check.{S_LET, S_EXPR, L_INT, U_NEG, BI_BYTE_COUNT, B_ADD, B_SUB, B_MUL, B_DIV, B_REM, B_POW, B_SHL, B_SHR, B_MAT_MUL}
 import hir.{FuncKind}
-import types.{Type, TypeKind, INT, FLOAT, STR}
+import types.{Type, TypeKind, INT, FLOAT, STR, NEVER, BOOL, CHAR}
 import mir.{BinOp, Callee, Const, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator}
 import mir.{localPlace, runtimeSymbol, LIST_LEN}
 
@@ -958,5 +958,348 @@ extend FnLower {
             i += 1
         }
         return expr(x.a)
+    }
+
+    // A read of a `const` whose value is a literal: a call of a function
+    // with no parameters whose body is that literal.
+    fun literalConst(e: Int): Bool {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b >= 0 or not x.items.isEmpty {
+            return false
+        }
+        let def = l.hir.funcs[x.a]
+        if def.params.count > 0 or def.generics.count > 0 or def.kind != FuncKind.Free {
+            return false
+        }
+        let b = l.bodyOf(x.a) ?? return false
+        return b.root >= 0 and b.exprs[b.root].kind == E_LIT
+    }
+
+    // `recv.name(args)` for a member of the prelude's `Seq` that a fused
+    // sequence is made of, with every argument written and in order:
+    // `map`, `filter` and `take`; the ends `fold`, `forEach` and
+    // `countAll` of a sequence that cannot fail; and the sources
+    // `Seq.iterate`, `Seq.of` and `List.lazy`. The receiver of a static
+    // member is -1.
+    fun seqCall(e: Int): ListCall? {
+        let x = body.exprs[e]
+        if x.kind != E_CALL {
+            return null
+        }
+        let def = l.hir.funcs[x.a]
+        if l.funcFile(x.a) != l.preludeFile or not x.more.isEmpty {
+            return null
+        }
+        let short = lastName(def.name)
+        var names: List<String> = []
+        if (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and isSeq(def.owner) and x.b >= 0 {
+            names = ["map", "filter", "take"]
+        } else if def.kind == FuncKind.Static and isSeq(def.owner) and x.b < 0 {
+            names = ["iterate", "of"]
+        } else if (def.kind == FuncKind.Extension or def.kind == FuncKind.Getter) and x.b >= 0 {
+            let a = l.adtOf(def.recv)
+            let targs = l.tys.argsOf(def.recv)
+            if a >= 0 and isSeq(a) and targs.count > 1 and targs[1] == NEVER {
+                // The ends of a sequence whose error type is `Never`.
+                names = ["fold", "forEach", "countAll"]
+            } else if a >= 0 and a == l.list {
+                names = ["lazy"]
+            }
+        }
+        if not names.contains(short) {
+            return null
+        }
+        var args: List<Int> = []
+        var at = 0
+        while args.count < x.items.count and at < 64 {
+            var i = 0
+            while i < x.items.count {
+                if x.places[i] == at {
+                    args.add(x.items[i])
+                }
+                i += 1
+            }
+            at += 1
+        }
+        return ListCall(short, x.b, args)
+    }
+
+    fun isSeq(a: Int): Bool = a >= 0 and l.hir.adts[a].name == "Seq"
+
+    // Whether a fused sequence's elements and results can be `t`: a
+    // number, a `Bool` or a `Char`.
+    fun seqSimple(t: Type): Bool = (t.kind == TypeKind.Int or t.kind == TypeKind.Float or t == BOOL or t == CHAR) and l.mty(t) != null
+
+    // A chain over a `Seq` that cannot fail, made and run in the same
+    // expression, as one loop (chapter 28.5): `Seq.iterate(seed) { .. }`,
+    // `Seq.of(list)` or `list.lazy()`, then `map`, `filter` and `take`
+    // in any order, ending in `fold`, `forEach` or `countAll`. A sequence
+    // runs element by element already, so the loop does what the chain
+    // does in the same order, failures included: each `take` is asked
+    // before anything upstream of it is pulled, `iterate`'s step runs
+    // only for an element that is pulled, and the arguments are
+    // computed in the order the chain is made. The lambdas are written
+    // in place and only compute, and every element and result is a
+    // number, a `Bool` or a `Char`, so nothing in the loop is counted.
+    // True, with the value left in `fusedValue`.
+    internal fun seqFused(e: Int): Bool {
+        if not stageExprs.isEmpty {
+            return false
+        }
+        let call = seqCall(e) ?? return false
+        let name = call.name
+        let args = call.args
+        var end = End(END_LEN, -1, -1)
+        if name == "fold" and args.count == 2 {
+            end = End(END_FOLD, args[0], args[1])
+        } else if name == "forEach" and args.count == 1 {
+            end = End(END_FOR_EACH, args[0], -1)
+        } else if name == "countAll" and args.count == 0 {
+            end = End(END_LEN, -1, -1)
+        } else {
+            return false
+        }
+        let k = end.kind
+        if call.recv < 0 {
+            return false
+        }
+        // Stages: kind 0 map, 1 filter, 2 take; the lambda or the count.
+        var kinds: List<Int> = []
+        var parts: List<Int> = []
+        var source = call.recv
+        var seed = -1
+        var step = -1
+        var list = -1
+        while true {
+            let inner = seqCall(source) ?? return false
+            let n = inner.name
+            let a = inner.args
+            if n == "map" and inner.recv >= 0 and a.count == 1 {
+                kinds.add(0)
+                parts.add(a[0])
+            } else if n == "filter" and inner.recv >= 0 and a.count == 1 {
+                kinds.add(1)
+                parts.add(a[0])
+            } else if n == "take" and inner.recv >= 0 and a.count == 1 {
+                kinds.add(2)
+                parts.add(a[0])
+            } else if n == "iterate" and inner.recv < 0 and a.count == 2 {
+                seed = a[0]
+                step = a[1]
+                break
+            } else if n == "of" and inner.recv < 0 and a.count == 1 {
+                list = a[0]
+                break
+            } else if n == "lazy" and inner.recv >= 0 and a.count == 0 {
+                list = inner.recv
+                break
+            } else {
+                return false
+            }
+            source = inner.recv
+        }
+        kinds = kinds.reversed()
+        parts = parts.reversed()
+        var lambdas: List<Int> = []
+        var counts: List<Int> = []
+        var i = 0
+        while i < kinds.count {
+            if kinds[i] == 2 {
+                counts.add(parts[i])
+            } else {
+                lambdas.add(parts[i])
+            }
+            i += 1
+        }
+        if step >= 0 {
+            lambdas.add(step)
+        }
+        if k == END_FOLD {
+            lambdas.add(end.b)
+        }
+        for f in lambdas {
+            if not pureLambda(f) {
+                return false
+            }
+        }
+        // What is computed before the loop only computes too, so the
+        // order it runs in beside the lambdas cannot be seen.
+        var before: List<Int> = []
+        if seed >= 0 {
+            before.add(seed)
+        }
+        for n in counts {
+            before.add(n)
+        }
+        if k == END_FOLD {
+            before.add(end.a)
+        }
+        for x in before {
+            if not pure(x) and not literalConst(x) {
+                return false
+            }
+        }
+        // An action can change a variable a stage reads.
+        if k == END_FOR_EACH {
+            for f in lambdas {
+                if readsVariable(body.exprs[f].a) {
+                    return false
+                }
+            }
+        }
+        let seqTy = ty(call.recv)
+        if l.adtOf(seqTy) < 0 or l.tys.argsOf(seqTy).isEmpty {
+            return false
+        }
+        let elem = l.tys.argsOf(seqTy)[0]
+        var tys: List<Type> = [elem]
+        if list >= 0 {
+            tys.add(l.listElem(ty(list)) ?? return false)
+        }
+        if k == END_FOLD {
+            tys.add(ty(end.a))
+            tys.add(ty(e))
+        }
+        for f in lambdas {
+            let x = body.exprs[f]
+            if x.kind != E_LAMBDA {
+                return false
+            }
+            for p in x.items {
+                tys.add(localTys[p])
+            }
+            tys.add(ty(x.a))
+        }
+        for n in counts {
+            tys.add(ty(n))
+        }
+        for t in tys {
+            if not seqSimple(t) {
+                return false
+            }
+        }
+        for f in lambdas {
+            self.giveLambdaLocals(f)
+        }
+        let elemM = l.mty(elem) ?? return false
+        let num = Num.Int(64, true)
+        let st = l.noSite()
+        // The source's state, in the order the chain is made: the seed or
+        // the list, then each `take`'s count, then what the end starts
+        // with.
+        let cur = temp(elemM)
+        let started = temp(MTy.I8)
+        var block = -1
+        var n = intOp(0, MTy.I64)
+        var at = cur
+        if seed >= 0 {
+            let v = expr(seed)
+            assign(cur, Rvalue.Use(op(v, elemM)))
+            assign(started, Rvalue.Use(intOp(0, MTy.I8)))
+        }
+        if list >= 0 {
+            let v = expr(list)
+            block = self.ptrLocal(op(v, MTy.Ptr))
+            n = self.listLen(Operand.Copy(localPlace(block, MTy.Ptr)))
+            at = temp(MTy.I64)
+            assign(at, Rvalue.Use(intOp(0, MTy.I64)))
+        }
+        var lefts: List<Place> = []
+        for c in counts {
+            let v = expr(c)
+            let left = temp(MTy.I64)
+            assign(left, Rvalue.Use(op(v, MTy.I64)))
+            lefts.add(left)
+        }
+        var action = Val.None
+        if k == END_FOR_EACH {
+            let v = expr(end.a)
+            action = pin(v, ty(end.a))
+        }
+        let accTy = if k == END_FOLD then ty(e) else INT
+        let accM = l.mty(accTy) ?? return false
+        let acc = temp(accM)
+        var first = intOp(0, accM)
+        if k == END_FOLD {
+            let v = expr(end.a)
+            first = op(v, accM)
+        }
+        assign(acc, Rvalue.Use(first))
+
+        let head = newBlock()
+        let exit = newBlock()
+        let pull = newBlock()
+        termTo(Terminator.Goto(head), head)
+        // Every `take` is asked before anything is pulled.
+        for left in lefts {
+            let more = compute(MTy.I8, Rvalue.Bin(BinOp.Gt, num, Operand.Copy(left), intOp(0, MTy.I64), st))
+            let go = newBlock()
+            termTo(Terminator.Branch(more, go, exit), go)
+        }
+        termTo(Terminator.Goto(pull), pull)
+        var current = temp(elemM)
+        if block >= 0 {
+            let more = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, num, Operand.Copy(at), n, st))
+            let bodyB = newBlock()
+            termTo(Terminator.Branch(more, bodyB, exit), bodyB)
+            let place = self.elemPlace(Operand.Copy(localPlace(block, MTy.Ptr)), Operand.Copy(at), elem) ?? return false
+            assign(current, Rvalue.Use(Operand.Copy(place)))
+            assign(at, Rvalue.Bin(BinOp.Add, num, Operand.Copy(at), intOp(1, MTy.I64), st))
+        } else {
+            // `iterate`: the seed first, then the step of the element
+            // before, run only when the next element is pulled.
+            let again = newBlock()
+            let once = newBlock()
+            let join = newBlock()
+            termTo(Terminator.Branch(Operand.Copy(started), again, once), again)
+            let made = apply(step, [cur])
+            assign(cur, Rvalue.Use(op(made, elemM)))
+            termTo(Terminator.Goto(join), once)
+            assign(started, Rvalue.Use(intOp(1, MTy.I8)))
+            termTo(Terminator.Goto(join), join)
+            assign(current, Rvalue.Use(Operand.Copy(cur)))
+        }
+        // A cancellation leaves as it is.
+        poll()
+        var stageTy = elem
+        var li = 0
+        i = 0
+        while i < kinds.count {
+            let f = parts[i]
+            if kinds[i] == 0 {
+                let made = apply(f, [current])
+                let m = l.mty(ty(body.exprs[f].a)) ?? return false
+                let t = temp(m)
+                assign(t, Rvalue.Use(op(made, m)))
+                current = t
+                stageTy = ty(body.exprs[f].a)
+            } else if kinds[i] == 1 {
+                let kv = apply(f, [current])
+                let keep = op(kv, MTy.I8)
+                let go = newBlock()
+                termTo(Terminator.Branch(keep, go, head), go)
+            } else {
+                // Above zero, asked at the head: one less cannot fail.
+                let left = lefts[li]
+                li += 1
+                assign(left, Rvalue.Bin(BinOp.SubWrap, num, Operand.Copy(left), intOp(1, MTy.I64), st))
+            }
+            i += 1
+        }
+        if k == END_FOLD {
+            let v = apply(end.b, [acc, current])
+            assign(acc, Rvalue.Use(op(v, accM)))
+        } else if k == END_FOR_EACH {
+            callClosure(action, ty(end.a), Val.Op(Operand.Copy(current)), stageTy)
+        } else {
+            assign(acc, Rvalue.Bin(BinOp.Add, num, Operand.Copy(acc), intOp(1, MTy.I64), st))
+        }
+        termTo(Terminator.Goto(head), exit)
+        if k == END_FOR_EACH {
+            fusedValue = Val.None
+        } else {
+            fusedValue = Val.Op(Operand.Copy(acc))
+        }
+        return true
     }
 }

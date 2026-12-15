@@ -172,6 +172,96 @@ fun clientClasses(tree: Tree): String {
     return out.build()
 }
 
+// The literal string argument of an annotation, as written, quotes and raw
+// marker included, or null.
+internal fun annotationLiteral(tree: Tree, a: Int): String? {
+    let list = tree.child(a, Kind.ARG_LIST)
+    if list < 0 {
+        return null
+    }
+    var at = list + 1
+    while at < tree.afters[list] {
+        if not tree.isToken(at) and tree.kinds[at] == Kind.STRING_LIT {
+            return tree.textOf(at)
+        }
+        at += 1
+    }
+    return null
+}
+
+// The class implementing each `@GraphQLClient` trait of a file, and the
+// constants that check its operations against the schema while the
+// program is compiled (24.5), as text (`graphql_client_classes`).
+fun graphqlClientClasses(tree: Tree): String {
+    var out = StringBuilder()
+    for decl in tree.nodes(0) {
+        if tree.kinds[decl] != Kind.TRAIT_DECL {
+            continue
+        }
+        let client = annotationNamed(tree, decl, "GraphQLClient")
+        if client < 0 {
+            continue
+        }
+        let schema = annotationString(tree, client) ?? ""
+        let nameAt = tree.child(decl, Kind.NAME)
+        if nameAt < 0 {
+            continue
+        }
+        let name = tree.textOf(nameAt)
+        var methods: List<String> = []
+        var checks = StringBuilder()
+        let body = tree.child(decl, Kind.BODY)
+        let funs = if body >= 0 then tree.nodes(body) else []
+        for member in funs {
+            if tree.kinds[member] != Kind.FUN_DECL {
+                continue
+            }
+            let op = annotationNamed(tree, member, "Operation")
+            if op < 0 {
+                continue
+            }
+            let query = annotationLiteral(tree, op) ?? continue
+            let fnameAt = tree.child(member, Kind.NAME)
+            if fnameAt < 0 {
+                continue
+            }
+            let fname = tree.textOf(fnameAt)
+            let retAt = tree.child(member, Kind.RET_TYPE)
+            var ret = if retAt >= 0 then tree.textOf(retAt).trim() else ""
+            while ret.startsWith(":") {
+                ret = ret.__slice(1, ret.byteCount)
+            }
+            ret = ret.trim()
+            let ok = resultOk(ret) ?? continue
+            var params: List<String> = []
+            var names: List<String> = []
+            var vars: List<String> = []
+            for list in tree.nodes(member) {
+                if tree.kinds[list] != Kind.PARAM_LIST {
+                    continue
+                }
+                for p in tree.nodes(list) {
+                    if tree.kinds[p] != Kind.PARAM {
+                        continue
+                    }
+                    let pnameAt = tree.child(p, Kind.NAME)
+                    if pnameAt < 0 {
+                        continue
+                    }
+                    params.add(tree.text.__slice(tree.starts[pnameAt], tree.ends[p]))
+                    let pname = tree.textOf(pnameAt)
+                    vars.add("graphql.variable(\"$pname\", $pname)")
+                    names.add("\"$pname\"")
+                }
+            }
+            methods.add("    pub fun $fname(${params.join(", ")}): $ret {\n        return Ok(graphql.call<$ok>(url, $query, [${vars.join(", ")}], headers)?)\n    }\n")
+            checks.append("\nconst __gql_${name}_$fname: Bool = graphql.checkOperation<$ok>(embed(\"$schema\"), $query, [${names.join(", ")}])\n")
+        }
+        out.append("\n// Generated for `@GraphQLClient` on `$name` (chapter 24.5).\npub class ${name}Client(pub url: String, pub headers: Map<String, String> = [:]) : $name {\n${methods.join("\n")}}\n${checks.build()}")
+    }
+    return out.build()
+}
+
 // The files with the classes generated for `@HttpClient` and
 // `@Repository` traits added at their end, and the members each
 // repository trait's parent gives it, by file and name.
@@ -192,7 +282,7 @@ internal fun withGeneratedFor(files: List<Tree>, schema: Schema): GeneratedFiles
     var anyGen = false
     for tree in files {
         anyRepo = anyRepo or tree.text.contains("@Repository")
-        anyGen = anyGen or tree.text.contains("@HttpClient") or tree.text.contains("@Repository")
+        anyGen = anyGen or tree.text.contains("@HttpClient") or tree.text.contains("@Repository") or tree.text.contains("@GraphQLClient")
     }
     if anyGen and anyRepo {
         let checks = loadedChecks(files)
@@ -206,7 +296,7 @@ internal fun withGeneratedFor(files: List<Tree>, schema: Schema): GeneratedFiles
     var file = 0
     for tree in files {
         file += 1
-        if not tree.text.contains("@HttpClient") and not tree.text.contains("@Repository") {
+        if not tree.text.contains("@HttpClient") and not tree.text.contains("@Repository") and not tree.text.contains("@GraphQLClient") {
             out.files.add(tree)
             continue
         }
@@ -221,7 +311,7 @@ internal fun withGeneratedFor(files: List<Tree>, schema: Schema): GeneratedFiles
             out.errors.add(e)
             out.errorFiles.add(file - 1)
         }
-        let extra = clientClasses(tree) + repos.classes
+        let extra = clientClasses(tree) + graphqlClientClasses(tree) + repos.classes
         if extra == "" {
             out.files.add(tree)
             continue
