@@ -686,6 +686,11 @@ pub class Collected(c: Collector) {
                 of = b.target
             }
         }
+        for b in c.soas {
+            if b.builder == adt {
+                of = b.target
+            }
+        }
         let at = adtStart(of)
         if at < 0 or not end {
             return at

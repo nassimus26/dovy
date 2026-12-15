@@ -1,0 +1,60 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@NoAlloc` and `@NoFail` (11.6): a function so marked must not allocate,
+// or must not fail, through any call it may make; the error names the
+// path and where it happens. What cannot fail does not count: a loop's
+// counter stepped after its test, wrapping arithmetic, a division by a
+// constant other than 0 and -1.
+
+fun sumWrapping(xs: List<Int>): Int {
+    var s = 0
+    for x in xs {
+        s = s.wrappingAdd(x)
+    }
+    return s
+}
+
+@NoAlloc
+@NoFail
+fun total(xs: List<Int>): Int = sumWrapping(xs)
+
+@NoAlloc
+@NoFail
+fun triangle(n: Int): Int {
+    var t = 0
+    for i in 0..<n {
+        t = t.wrappingAdd(i / 2)
+    }
+    return t
+}
+
+fun label(n: Int): String = "n = $n"
+
+@NoAlloc
+fun describe(n: Int): Int = label(n).byteCount
+
+fun scaled(n: Int): Int = n * 3
+
+@NoFail
+fun mix(n: Int): Int = n / 2 + 1
+
+@NoFail
+fun triple(n: Int): Int = scaled(n).wrappingAdd(1)
+
+@NoFail
+fun pick(xs: List<Int>, i: Int): Int = xs[i]
+
+@NoAlloc
+@NoFail
+fun apply(f: (Int) -> Int, n: Int): Int = f(n)
+
+fun main() {
+    print(total([1, 2, 3]))
+    print(triangle(5))
+    print(describe(4))
+    print(mix(5))
+    print(triple(6))
+    print(pick([7], 0))
+    print(apply({ it }, 8))
+}

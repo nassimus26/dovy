@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What `@Soa` refuses (chapter 4.8): a class, an enum and a value type
+// without fields.
+
+@Soa
+class Body(var x: f64)
+
+@Soa
+enum Shape {
+    Dot
+}
+
+@Soa
+value Empty()
+
+fun main() {
+}

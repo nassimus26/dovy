@@ -263,6 +263,9 @@ pub class Function(pub name: String, pub symbol: String) {
     pub var inline: Inline = Inline.Default
     pub var optimize: Bool = false
     pub var hot: Bool = false
+    // `@NoAlloc` and `@NoFail` (chapter 11.6), proved by `effectBreaches`.
+    pub var noAlloc: Bool = false
+    pub var noFail: Bool = false
     // `Idiom::DotAccumulate`, the one idiom there is.
     pub var dotAccumulate: Bool = false
     pub var ret: MTy? = null
