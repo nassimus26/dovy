@@ -102,11 +102,13 @@
       </ul>
       <div class="bench-callout">
         <div class="big">2.4×</div>
-        <p><strong>SQLite's durable commit rate with 16 concurrent writers</strong>, thanks to group commit (first benchmark, same machine and same driver program). Point reads, bulk loads and scans are still slower today; the block cache and streaming scans that close the gap are next, and the figures are in <a href="https://github.com/nassimus26/dovy/blob/main/db/docs/storage-format.md">the storage guide</a>.</p>
+        <p><strong>SQLite's durable commit rate with 16 concurrent writers</strong>, thanks to group commit (first benchmark, same machine and same driver program). Point reads, bulk loads and scans are still slower today; the block cache and streaming scans that close the gap are next, and the figures are in <a href="dovy-db/storage-format.html">the storage guide</a>.</p>
       </div>
       <div class="product-links">
-        <a class="btn" href="https://github.com/nassimus26/dovy/blob/main/db/docs/overview.md">Overview</a>
-        <a class="btn" href="https://github.com/nassimus26/dovy/blob/main/db/docs/getting-started.md">Getting started</a>
+        <a class="btn" href="dovy-db/index.html">Documentation</a>
+        <a class="btn" href="dovy-db/overview.html">Overview</a>
+        <a class="btn" href="dovy-db/getting-started.html">Getting started</a>
+        <a class="btn" href="dovy-db/transactions.html">Transactions</a>
         <a class="btn" href="https://github.com/nassimus26/dovy/tree/main/db">Source</a>
       </div>
     </div>
@@ -140,6 +142,11 @@
         <div class="big">vs Redis</div>
         <p><strong>Redis clients' own test suites run against it</strong>, and the benchmark against Redis is published with every case Dovy loses.</p>
       </div>
+      <div class="product-links">
+        <a class="btn" href="dovy-cache/index.html">Documentation</a>
+        <a class="btn" href="dovy-cache/overview.html">Overview</a>
+        <a class="btn" href="dovy-cache/getting-started.html">Getting started</a>
+      </div>
     </div>
   </section>
 
@@ -170,6 +177,11 @@
       <div class="bench-callout">
         <div class="big">vs Kafka</div>
         <p><strong>Throughput and latency measured against Kafka</strong> on the same machines, published with the cases Dovy loses.</p>
+      </div>
+      <div class="product-links">
+        <a class="btn" href="dovy-stream/index.html">Documentation</a>
+        <a class="btn" href="dovy-stream/overview.html">Overview</a>
+        <a class="btn" href="dovy-stream/getting-started.html">Getting started</a>
       </div>
     </div>
   </section>
@@ -218,6 +230,8 @@
         <li class="plan" style="--l:#ff6b4a"><span><b class="lib-name">scikit-learn</b>, native port</span><span class="st">Planned</span></li>
       </ul>
       <div class="product-links">
+        <a class="btn" href="dovy-ai/index.html">Documentation</a>
+        <a class="btn" href="dovy-ai/getting-started.html">Getting started</a>
         <a class="btn" href="docs/23-data-science-libraries.html">Data science libraries</a>
         <a class="btn" href="https://github.com/nassimus26/dovy/blob/main/docs/first-projects/02-genta-rewrite.md">The genta rewrite</a>
       </div>
@@ -248,6 +262,11 @@
         <li class="plan"><strong>Small on the web</strong><span>WebAssembly into a canvas, within a 1.5 MB budget.</span></li>
         <li class="plan"><strong>A fast loop</strong><span>Live reload, <code>@Preview</code>, golden-image tests and an inspector.</span></li>
       </ul>
+      <div class="product-links">
+        <a class="btn" href="dovy-ui/index.html">Documentation</a>
+        <a class="btn" href="dovy-ui/overview.html">Overview</a>
+        <a class="btn" href="dovy-ui/components-and-state.html">Components and state</a>
+      </div>
     </div>
   </section>
 
