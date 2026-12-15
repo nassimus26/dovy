@@ -65,7 +65,8 @@ internal fun packageDir(name: String): String {
 
 // A registry's name for a package: a lowercase identifier of at most 64
 // characters.
-fun isIndexName(s: String): Bool = s.byteCount <= 64 and s.byteCount > 0 and isAsciiNameStart(s.__byte(0)) and isPackageName(s)
+fun isIndexName(s: String): Bool =
+    s.byteCount <= 64 and s.byteCount > 0 and isAsciiNameStart(s.__byte(0)) and isPackageName(s)
 
 fun isAsciiNameStart(b: Int): Bool = (b >= 97 and b <= 122) or b == 95
 
@@ -74,7 +75,9 @@ fun isLowerHex(s: String, upper: Bool): Bool {
     var i = 0
     while i < b.count {
         let c = Int(b[i])
-        if not ((c >= 48 and c <= 57) or (c >= 97 and c <= 102) or (upper and c >= 65 and c <= 70)) {
+        if not (
+            (c >= 48 and c <= 57) or (c >= 97 and c <= 102) or (upper and c >= 65 and c <= 70)
+        ) {
             return false
         }
         i += 1
@@ -85,11 +88,23 @@ fun isLowerHex(s: String, upper: Bool): Bool {
 // Parse a version's file (`parse_entry`).
 internal fun parseEntry(text: String): Result<Entry, String> {
     let tree = match toml.parse(text) {
-        Ok(t) -> t
+        Ok(t)  -> t
         Err(e) -> return Err("not valid TOML: ${e.message}")
     }
     let t = tableOf(tree) ?? return Err("not valid TOML")
-    let known = ["name", "version", "repository", "dir", "tag", "commit", "checksum", "description", "keywords", "license", "yanked"]
+    let known = [
+        "name",
+        "version",
+        "repository",
+        "dir",
+        "tag",
+        "commit",
+        "checksum",
+        "description",
+        "keywords",
+        "license",
+        "yanked",
+    ]
     for m in t {
         if not known.contains(m.key) {
             return Err("unknown key `${m.key}`")
@@ -108,7 +123,10 @@ internal fun parseEntry(text: String): Result<Entry, String> {
         return Err("`commit` is a full commit hash: 40 lowercase hex digits")
     }
     let checksum = need(t, "checksum")?
-    if not checksum.startsWith("sha256:") or checksum.byteCount != 71 or not isLowerHex(checksum.drop(7), true) {
+    if not checksum.startsWith("sha256:") or checksum.byteCount != 71 or not isLowerHex(
+        checksum.drop(7),
+        true,
+    ) {
         return Err("`checksum` is `sha256:` and 64 hex digits")
     }
     let e = Entry(name, version, repository)
@@ -120,7 +138,7 @@ internal fun parseEntry(text: String): Result<Entry, String> {
                     e.keywords.add(stringOf(x) ?? return Err("`keywords` lists strings"))
                 }
             }
-            else -> return Err("`keywords` lists strings")
+            else                   -> return Err("`keywords` lists strings")
         }
     }
     let y = memberOf(t, "yanked")
@@ -149,7 +167,11 @@ fun optStr(t: List<JsonMember>, key: String): Result<String?, String> {
 // The index repository of a registry: the default one for null, else a
 // name from `declared` (a manifest's `[registries]`), then from
 // `~/.dovy/config.toml` (`index_url`).
-internal fun indexUrl(name: String?, declared: List<(String, String)>, home: String): Result<String, String> {
+internal fun indexUrl(
+    name: String?,
+    declared: List<(String, String)>,
+    home: String,
+): Result<String, String> {
     let n = name ?? DEFAULT_REGISTRY
     for d in declared {
         if d.0 == n {
@@ -164,7 +186,9 @@ internal fun indexUrl(name: String?, declared: List<(String, String)>, home: Str
     if n == DEFAULT_REGISTRY {
         return Ok((normalizeUrl(os.env("DOVY_REGISTRY") ?? DEFAULT_INDEX)?).0)
     }
-    return Err("no registry named `$n`: name its index under [registries] in dovy.toml or ~/.dovy/config.toml, like `$n = \"github.com/acme/dovy-index\"`")
+    return Err(
+        "no registry named `$n`: name its index under [registries] in dovy.toml or ~/.dovy/config.toml, like `$n = \"github.com/acme/dovy-index\"`",
+    )
 }
 
 // `[registries]` in `~/.dovy/config.toml`.
@@ -193,11 +217,45 @@ internal class Index(pub url: String, pub commit: String, pub cache: String) {
         for f in files {
             let text = f.bytes.decodeUtf8() ?? ""
             match parseEntry(text) {
-                Ok(e) -> out.add(e)
+                Ok(e)  -> out.add(e)
                 Err(e) -> return Err("the registry index $url has a bad entry ${f.path}: $e")
             }
         }
         return Ok(out.sortedWith { a, b -> b.version.compare(a.version) })
+    }
+
+    // Every package of the index, by name, the versions of each newest
+    // first. A bad entry is skipped here; the index's checks keep them
+    // out.
+    pub fun packages(): Result<List<List<Entry>>, String> {
+        let files = filesIfAny(url, commit, "packages", cache)? ?? return Ok([])
+        var all: List<Entry> = []
+        for f in files {
+            if not f.path.endsWith(".toml") {
+                continue
+            }
+            let e = parseEntry(f.bytes.decodeUtf8() ?? "").ok()
+            if e != null {
+                all.add(e)
+            }
+        }
+        let sorted = all.sortedWith { a, b ->
+            let names = compareBytes(a.name, b.name)
+            if names != 0 then names else b.version.compare(a.version)
+        }
+        var out: List<List<Entry>> = []
+        var group: List<Entry> = []
+        for e in sorted {
+            if group.count > 0 and group[0].name != e.name {
+                out.add(group)
+                group = []
+            }
+            group.add(e)
+        }
+        if group.count > 0 {
+            out.add(group)
+        }
+        return Ok(out)
     }
 }
 
@@ -221,6 +279,6 @@ internal fun openIndex(url: String, cache: String, offline: Bool, fresh: Bool): 
     }
     return match gitFetch(url, "refs/heads/$INDEX_BRANCH", cache) {
         Ok(commit) -> Ok(Index(url, commit, cache))
-        Err(e) -> Err("cannot read the registry index $url: $e")
+        Err(e)     -> Err("cannot read the registry index $url: $e")
     }
 }

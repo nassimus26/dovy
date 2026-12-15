@@ -1282,6 +1282,7 @@ fn dovyc_edits_the_dependencies_as_dovy_does() {
                 .current_dir(&app)
                 .env("PWD", &app)
                 .env("DOVY_HOME", side.join("home"))
+                .env("DOVY_REGISTRY", format!("file://{}", base.join("index").display()))
                 .env("NO_COLOR", "1")
                 .output()
                 .expect("runs");
@@ -1313,8 +1314,38 @@ fn dovyc_edits_the_dependencies_as_dovy_does() {
         "{added:?}"
     );
     assert_eq!(step(&["add", &lib]).0, Some(1));
-    // A requirement, a name, a branch, features, tests only.
     assert_eq!(step(&["remove", "lib"]).1, "Removed lib\n");
+    // The same package from a registry, by its name alone, and found by
+    // a word of its description.
+    let field = |key: &str| {
+        let line = added.2.lines().find(|l| l.starts_with(key)).unwrap_or_default();
+        line.split('"').nth(1).unwrap_or_default().to_string()
+    };
+    let index = base.join("index");
+    std::fs::create_dir_all(&index).unwrap();
+    git_in(&index, &["init", "-q"]);
+    write(
+        &index,
+        "packages/li/lib/0.3.1.toml",
+        &format!(
+            "name = \"lib\"\nversion = \"0.3.1\"\nrepository = \"{lib}\"\ntag = \"v0.3.1\"\ncommit = \"{}\"\nchecksum = \"{}\"\ndescription = \"A library of greetings, with a description long enough to be cut where the terminal ends, and then some more\"\nkeywords = [\"hello\"]\n",
+            field("commit"),
+            field("checksum")
+        ),
+    );
+    git_in(&index, &["add", "-A"]);
+    git_in(&index, &["commit", "-q", "-m", "index"]);
+    let found = step(&["search", "Greetings", "hello"]);
+    assert!(found.1.starts_with("lib   0.3.1       A library of greetings") && found.1.contains("...\n"), "{found:?}");
+    assert!(step(&["search", "nothing"]).1.starts_with("No package matches `nothing` in "));
+    let named = step(&["add", "lib"]);
+    assert!(named.1 == "Added lib 0.3.1\n" && named.2.contains("\nlib = \"0.3\"\n"), "{named:?}");
+    assert_eq!(step(&["add", "lib@0.3", "--name", "same", "--features", "x"]).0, Some(0));
+    assert_eq!(step(&["add", "lib@9"]).0, Some(1));
+    assert_eq!(step(&["add", "unknown"]).0, Some(1));
+    assert_eq!(step(&["remove", "same"]).0, Some(0));
+    assert_eq!(step(&["remove", "lib"]).1, "Removed lib\n");
+    // A requirement, a name, a branch, features, tests only.
     let old = step(&["add", &format!("{lib}@0.2"), "--name", "old", "--features", "a,b"]);
     assert!(old.1 == "Added old 0.2.0\n" && old.2.contains("features = [\"a\", \"b\"] }"), "{old:?}");
     let dev = step(&["add", &tip, "--branch", "main", "--dev"]);
@@ -1343,6 +1374,76 @@ fn dovyc_edits_the_dependencies_as_dovy_does() {
     assert_eq!(step(&["remove", "nothing"]).0, Some(1));
     let last = step(&["remove", "old"]);
     assert!(last.2.starts_with("# The application.\n[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n# What it needs.\n[dependencies]\n\n[features]\nfast = []\n\n[dev-dependencies]\n\n# The end.\n"), "{last:?}");
+}
+
+/// `doc --openapi` and `doc --graphql` write the same documents in both
+/// compilers.
+#[test]
+fn dovyc_writes_api_documents_as_dovy_does() {
+    if cfg!(windows) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    // The runtime library with `crypto`, which `web` needs.
+    let hello = base.join("runtime");
+    write(
+        &hello,
+        "hello.dovy",
+        "import crypto\n\nfun main() {\n    print(crypto.sha256(Bytes.of([u8(1)])).count)\n}\n",
+    );
+    let built =
+        Command::new(env!("CARGO_BIN_EXE_dovy")).args(["build", "hello.dovy"]).current_dir(&hello).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let shop = base.join("shop");
+    write(&shop, "dovy.toml", "[package]\nname = \"shop\"\nversion = \"2.1.0\"\nedition = \"2027\"\n");
+    write(
+        &shop,
+        "src/main.dovy",
+        "import web\n\nvalue Item(pub id: Int, pub name: String)\n\n@Controller(\"/items\")\nshared class Items() {\n    @Get(\"/{id}\")\n    fun find(id: Int): Item? = null\n}\n\nfun main() {\n    print(\"serving\")\n}\n",
+    );
+    write(
+        &shop,
+        "src/admin/admin.dovy",
+        "import web\n\n@Controller(\"/admin\")\npub shared class Admin() {\n    @Get(\"/{id}\")\n    fun find(id: Int): String = \"x\"\n}\n",
+    );
+    let graph = base.join("graph");
+    write(&graph, "dovy.toml", "[package]\nname = \"graph\"\nversion = \"1.0.0\"\nedition = \"2027\"\n");
+    write(
+        &graph,
+        "src/main.dovy",
+        "import graphql\nimport http\nimport json\n\nvalue Item(pub id: Int, pub name: String?)\n\n@GraphQL\nshared class Shop() {\n    @Query\n    fun items(first: Int = 10): List<Item> = []\n}\n\nfun main() {\n    print(\"serving\")\n}\n",
+    );
+    let step = |at: &Path, args: &[&str]| -> (Option<i32>, String, String) {
+        let mut results = Vec::new();
+        for who in ["rust", "dovy"] {
+            let mut cmd = if who == "rust" {
+                Command::new(env!("CARGO_BIN_EXE_dovy"))
+            } else {
+                let mut c = Command::new(&exe);
+                c.env("DOVY_STD", root().join("std"))
+                    .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+                    .env("DOVY_RUNTIME_DIR", hello.join(".dovy-build"));
+                c
+            };
+            let run = cmd.args(args).current_dir(at).env("PWD", at).env("NO_COLOR", "1").output().expect("runs");
+            results.push((
+                run.status.code(),
+                String::from_utf8_lossy(&run.stdout).to_string(),
+                String::from_utf8_lossy(&run.stderr).to_string(),
+            ));
+        }
+        assert_eq!(results[0], results[1], "{args:?}: `dovy` (left) and `dovyc` (right) differ");
+        results.pop().unwrap()
+    };
+    let api = step(&shop, &["doc", "--openapi", "--title", "The \"shop\""]);
+    assert!(api.0 == Some(0) && api.1.contains("\"/admin/{id}\"") && api.1.contains("The \\\"shop\\\""), "{api:?}");
+    let sdl = step(&graph, &["doc", "--graphql"]);
+    assert!(sdl.1.contains("type Query {\n  items(first: Int! = 10): [Item!]!\n}"), "{sdl:?}");
+    assert_eq!(step(&shop, &["doc"]).0, Some(1));
+    assert_eq!(step(&shop, &["doc", "--graphql"]).0, Some(1));
+    assert_eq!(step(&graph, &["doc", "--openapi"]).0, Some(1));
 }
 
 /// The files under `dir` with their texts, sorted.

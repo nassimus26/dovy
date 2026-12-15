@@ -218,6 +218,101 @@ fun stringArray(items: List<String>): String {
     return "[${parts.join(", ")}]"
 }
 
+// The registries the project around `start` declares, if it is one.
+fun declaredRegistries(start: String): List<(String, String)> {
+    let root = findRoot(start).ok() ?? return []
+    let text = fs.readText(joinPath(root, "dovy.toml")).ok() ?? return []
+    let m = parseManifest(text, root).ok() ?? return []
+    return m.registries
+}
+
+fun asciiLower(s: String): String {
+    var out = StringBuilder()
+    var run = 0
+    var i = 0
+    while i < s.byteCount {
+        let b = s.__byte(i)
+        if b >= 65 and b <= 90 {
+            out.append(s.__slice(run, i))
+            out.append("abcdefghijklmnopqrstuvwxyz".__slice(b - 65, b - 64))
+            run = i + 1
+        }
+        i += 1
+    }
+    out.append(s.__slice(run, s.byteCount))
+    return out.build()
+}
+
+// `dovy search WORDS`: the packages of the registry that match every
+// word, by name, keyword or description, best first (an exact name, then
+// a name that contains a word, then the rest), a line each; then what to
+// say on standard error.
+pub fun searchRegistry(start: String, query: List<String>, registry: String?, offline: Bool): Result<(String, String), String> {
+    let url = indexUrl(registry, declaredRegistries(start), dovyHome())?
+    let index = openIndex(url, joinPath(dovyHome(), "cache"), offline, not offline)?
+    var words: List<String> = []
+    for part in query {
+        for w in blankSeparated(part) {
+            words.add(asciiLower(w))
+        }
+    }
+    var hits: List<(Int, Entry)> = []
+    for versions in index.packages()? {
+        var shown: Entry? = null
+        for e in versions {
+            if shown == null and not e.yanked and not e.version.isPre() {
+                shown = e
+            }
+        }
+        let e = shown ?? versions[0]
+        let text = asciiLower("${e.name} ${e.keywords.join(" ")} ${e.description}").replace("_", " ")
+        var all = true
+        var named = false
+        for w in words {
+            if not text.contains(w.replace("_", " ")) and not e.name.contains(w) {
+                all = false
+            }
+            if e.name.contains(w) {
+                named = true
+            }
+        }
+        if not all {
+            continue
+        }
+        hits.add((if words.count == 1 and e.name == words[0] then 0 else if named then 1 else 2, e))
+    }
+    if hits.count == 0 {
+        return Ok(("", "No package matches `${query.join(" ")}` in ${index.url}"))
+    }
+    let ordered = hits.sortedWith { a, b -> if a.0 != b.0 then a.0 - b.0 else compareBytes(a.1.name, b.1.name) }
+    var width = 4
+    for h in ordered {
+        if h.1.name.byteCount > width {
+            width = h.1.name.byteCount
+        }
+    }
+    var out = ""
+    for h in ordered {
+        let e = h.1
+        var line = "${padded(e.name, width)}  ${padded(e.version.text(), 10)}  ${e.description}"
+        if line.byteCount > 110 {
+            // The first 107 characters.
+            var cut = 0
+            var chars = 0
+            while cut < line.byteCount and chars < 107 {
+                cut += 1
+                while cut < line.byteCount and line.__byte(cut) >= 128 and line.__byte(cut) < 192 {
+                    cut += 1
+                }
+                chars += 1
+            }
+            line = line.__slice(0, cut) + "..."
+        }
+        out += "$line\n"
+    }
+    return Ok((out, "\nAdd one with `dovy add <name>`."))
+}
+
 // The manifest entry of `dovy add NAME[@REQUIREMENT]`, a package of the
 // registry: the newest published version's line when no requirement is
 // given (`registry_dep`).
@@ -227,15 +322,7 @@ fun registryEntry(root: String, a: AddRequest, spec: String, offline: Bool): Res
     }
     let cut = splitOnce(spec, "@")
     let package = if cut != null then cut.0 else spec
-    var declared: List<(String, String)> = []
-    let text = fs.readText(joinPath(root, "dovy.toml")).ok()
-    if text != null {
-        let m = parseManifest(text, root).ok()
-        if m != null {
-            declared = m.registries
-        }
-    }
-    let url = indexUrl(a.registry, declared, dovyHome())?
+    let url = indexUrl(a.registry, declaredRegistries(root), dovyHome())?
     let index = openIndex(url, joinPath(dovyHome(), "cache"), offline, not offline)?
     let versions = index.versions(package)?
     if versions.count == 0 {
