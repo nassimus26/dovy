@@ -1166,7 +1166,7 @@ extend BodyCk {
                     return [e, m.id]
                 }
             }
-            let found = ck.cx.lookup(file, name)
+            let found = ck.cx.lookupScoped(file, name, selfAdt)
             if found != null and found.kind == ITEM_ADT {
                 let id = found.id
                 let kind = program.adts[id].kind
@@ -1203,11 +1203,20 @@ extend BodyCk {
                 }
                 return variantOf(t, found.id, tname, tree.starts[segs[0]], tree.textOf(segs[2]), tree.starts[segs[2]])
             }
+            // `Outer.Inner.Variant` (4.6).
+            let outer = ck.cx.lookupScoped(file, tree.textOf(segs[0]), selfAdt)
+            if outer != null and outer.kind == ITEM_ADT and ck.cx.nestedOf(outer.id, tree.textOf(segs[1])) >= 0 {
+                let id = self.nestedPath(outer.id, segs[1])
+                if id < 0 {
+                    return null
+                }
+                return variantOf(t, id, tree.textOf(segs[1]), tree.starts[segs[0]], tree.textOf(segs[2]), tree.starts[segs[2]])
+            }
         }
         if segs.count == 2 {
             let tname = tree.textOf(segs[0])
             let tat = tree.starts[segs[0]]
-            let found = ck.cx.lookup(file, tname)
+            let found = ck.cx.lookupScoped(file, tname, selfAdt)
             if found == null or found.kind != ITEM_ADT {
                 error(tat, "cannot find the type `$tname`")
                 return null

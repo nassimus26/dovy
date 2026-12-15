@@ -191,6 +191,12 @@ pub(crate) struct Cx {
     pub scope: Vec<ParamId>,
     /// The type aliases, by [`Item::Alias`].
     pub aliases: Vec<Alias>,
+    /// The types declared inside a type (chapter 4.6), by the outer type
+    /// and the short name.
+    pub nested: HashMap<(AdtId, String), AdtId>,
+    /// Each nested type's outer type, and whether it is `pub` (seen where
+    /// the outer type is) rather than private to the outer type.
+    pub nested_in: HashMap<AdtId, (AdtId, bool)>,
     /// Bounds written on type parameters, resolved once every trait and
     /// type is known: the parameter, its file, the `BOUND` node and the
     /// type parameters in scope there.
@@ -322,6 +328,93 @@ impl Cx {
             return self.test_items.get(name).or_else(|| self.pkgs.items[self.pkgs.prelude].get(name)).copied();
         }
         None
+    }
+
+    /// The type named `name` declared inside `self_adt` or a type around
+    /// it, the nearest first (chapter 4.6).
+    pub fn nested_here(&self, self_adt: Option<AdtId>, name: &str) -> Option<AdtId> {
+        let mut at = self_adt?;
+        loop {
+            if let Some(&id) = self.nested.get(&(at, name.to_string())) {
+                return Some(id);
+            }
+            at = self.nested_in.get(&at)?.0;
+        }
+    }
+
+    /// `name` as seen inside `self_adt`: a nested type, else an item.
+    pub fn lookup_scoped(&self, file: usize, name: &str, self_adt: Option<AdtId>) -> Option<Item> {
+        self.nested_here(self_adt, name).map(Item::Adt).or_else(|| self.lookup(file, name))
+    }
+
+    /// `A.B.C` naming a type declared inside a type, or none.
+    fn nested_type_path(&mut self, file: usize, names: &[SyntaxNode], self_adt: Option<AdtId>) -> Option<AdtId> {
+        let Some(Item::Adt(mut at)) = self.lookup_scoped(file, &names[0].text().to_string(), self_adt) else {
+            return None;
+        };
+        if !self.nested.contains_key(&(at, names[1].text().to_string())) {
+            return None;
+        }
+        for n in &names[1..] {
+            at = self.nested_path(file, at, &n.text().to_string(), n.text_range(), self_adt)?;
+        }
+        Some(at)
+    }
+
+    /// `A.B` names no type: `A` is a type declaring no `B`, or unknown.
+    fn no_nested_type(&mut self, file: usize, names: &[SyntaxNode], self_adt: Option<AdtId>) {
+        let first = names[0].text().to_string();
+        match self.lookup_scoped(file, &first, self_adt) {
+            Some(Item::Adt(mut at)) => {
+                for n in &names[1..] {
+                    let name = n.text().to_string();
+                    match self.nested.get(&(at, name.clone())) {
+                        Some(&inner) => at = inner,
+                        None => {
+                            let o = self.hir.adts[at.0 as usize].name.clone();
+                            self.error(file, n.text_range(), format!("`{o}` declares no type `{name}`"), None);
+                            return;
+                        }
+                    }
+                }
+            }
+            _ => self.error(file, names[0].text_range(), format!("unknown type `{first}`"), None),
+        }
+    }
+
+    /// Whether `adt` is `outer` or declared inside it.
+    pub fn inside(&self, adt: Option<AdtId>, outer: AdtId) -> bool {
+        let mut at = adt;
+        while let Some(a) = at {
+            if a == outer {
+                return true;
+            }
+            at = self.nested_in.get(&a).map(|n| n.0);
+        }
+        false
+    }
+
+    /// `Outer.name`, the type `name` declared in `outer`, reporting one
+    /// that is private to `outer` used outside it.
+    pub fn nested_path(
+        &mut self,
+        file: usize,
+        outer: AdtId,
+        name: &str,
+        range: TextRange,
+        self_adt: Option<AdtId>,
+    ) -> Option<AdtId> {
+        let &inner = self.nested.get(&(outer, name.to_string()))?;
+        if !self.nested_in[&inner].1 && !self.inside(self_adt, outer) && !self.test_access(file) {
+            let o = self.hir.adts[outer.0 as usize].name.clone();
+            self.error(
+                file,
+                range,
+                format!("`{o}.{name}` is private to `{o}`"),
+                Some(format!("mark it `pub` to use it outside `{o}`")),
+            );
+        }
+        Some(inner)
     }
 
     /// Whether code in `file` is test code, which sees every declaration
@@ -570,7 +663,14 @@ impl Cx {
                 {
                     return t;
                 }
+                // `Outer.Inner` (4.6).
+                let nested = if names.len() >= 2 && self.pkgs.alias(file, &names[0].text().to_string()).is_none() {
+                    self.nested_type_path(file, &names, self_adt)
+                } else {
+                    None
+                };
                 let qualifier = match names.len() {
+                    _ if nested.is_some() => None,
                     1 => None,
                     2 => match self.pkgs.alias(file, &names[0].text().to_string()) {
                         Some(pkg) => Some(pkg),
@@ -603,12 +703,12 @@ impl Cx {
                             };
                         }
                         None => {
-                            self.not_yet(file, node.text_range(), "a type nested in another");
+                            self.no_nested_type(file, &names, self_adt);
                             return Ty::Error;
                         }
                     },
                     _ => {
-                        self.not_yet(file, node.text_range(), "a type nested in another");
+                        self.no_nested_type(file, &names, self_adt);
                         return Ty::Error;
                     }
                 };
@@ -621,6 +721,7 @@ impl Cx {
                     ty
                 };
                 let found = match qualifier {
+                    _ if let Some(inner) = nested => Some(Item::Adt(inner)),
                     Some(pkg) => self.qualified_item(file, pkg, &name, names[1].text_range()),
                     None => {
                         if let Some(p) = self.scope.iter().rev().find(|p| self.hir.params[p.0 as usize].name == name) {
@@ -643,7 +744,10 @@ impl Cx {
                         if let Some(ty) = Ty::primitive(&name) {
                             return plain(self, ty);
                         }
-                        self.item(file, &name, node.text_range())
+                        match self.nested_here(self_adt, &name) {
+                            Some(inner) => Some(Item::Adt(inner)),
+                            None => self.item(file, &name, node.text_range()),
+                        }
                     }
                 };
                 match found.as_ref() {
@@ -1454,6 +1558,8 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         primitive_impls: Vec::new(),
         builtin_extends: Vec::new(),
         aliases: Vec::new(),
+        nested: HashMap::new(),
+        nested_in: HashMap::new(),
         inherited,
         applies: Vec::new(),
         registries: Vec::new(),
@@ -1548,6 +1654,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                 cx.hir.generated.push((id, node.text().to_string()));
                 adts.push(AdtSyntax { id: b, file, node });
             }
+            declare_nested(&mut cx, file, &decl, id, &mut adts);
         }
     }
     // Type aliases, once every type and trait has its name: each is
@@ -2177,6 +2284,41 @@ fn declare_adt(cx: &mut Cx, file: usize, decl: &SyntaxNode, kind: AdtKind) -> Op
     if !declare(cx, file, &name, range) {
         return None;
     }
+    let id = push_adt(cx, file, decl, kind, name.clone());
+    let pkg = cx.pkgs.pkg_of(file);
+    cx.pkgs.vis[pkg].entry(name.clone()).or_insert((vis_of(decl), file));
+    cx.insert_item(file, name, Item::Adt(id));
+    Some(id)
+}
+
+/// The types declared in the body of `decl`, the type `outer` (chapter
+/// 4.6), and theirs: each is named `Outer.Name`, and seen by its short
+/// name inside `outer`.
+fn declare_nested(cx: &mut Cx, file: usize, decl: &SyntaxNode, outer: AdtId, adts: &mut Vec<AdtSyntax>) {
+    let Some(body) = child(decl, BODY) else { return };
+    for m in body.children() {
+        let kind = match m.kind() {
+            VALUE_DECL => AdtKind::Value,
+            CLASS_DECL => AdtKind::Class,
+            ENUM_DECL => AdtKind::Enum,
+            _ => continue,
+        };
+        let Some((name, range)) = name_of(&m) else { continue };
+        let outer_name = cx.hir.adts[outer.0 as usize].name.clone();
+        if cx.nested.contains_key(&(outer, name.clone())) {
+            cx.error(file, range, format!("`{name}` is declared twice in `{outer_name}`"), None);
+            continue;
+        }
+        let id = push_adt(cx, file, &m, kind, format!("{outer_name}.{name}"));
+        cx.nested.insert((outer, name), id);
+        cx.nested_in.insert(id, (outer, !matches!(vis_of(&m), Vis::Private)));
+        adts.push(AdtSyntax { id, file, node: m.clone() });
+        declare_nested(cx, file, &m, id, adts);
+    }
+}
+
+/// A new type named `name`, without its members.
+fn push_adt(cx: &mut Cx, file: usize, decl: &SyntaxNode, kind: AdtKind, name: String) -> AdtId {
     let id = AdtId(cx.hir.adts.len() as u32);
     let generics = type_params(cx, file, decl);
     let shared = modifiers(decl).iter().any(|t| t.kind() == SHARED_KW);
@@ -2200,10 +2342,7 @@ fn declare_adt(cx: &mut Cx, file: usize, decl: &SyntaxNode, kind: AdtKind) -> Op
     if vis_of(decl) == Vis::PubRead {
         cx.read_only.insert(id);
     }
-    let pkg = cx.pkgs.pkg_of(file);
-    cx.pkgs.vis[pkg].entry(name.clone()).or_insert((vis_of(decl), file));
-    cx.insert_item(file, name, Item::Adt(id));
-    Some(id)
+    id
 }
 
 /// Record a top-level name, or report that it is taken.
@@ -3264,6 +3403,8 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                     fields.push(FieldDef { name: fname, ty, mutable, weak });
                 }
                 INIT_BLOCK | SETTER => {}
+                // Declared with the types (4.6).
+                VALUE_DECL | CLASS_DECL | ENUM_DECL => {}
                 ERROR => {}
                 k => cx.not_yet(file, m.text_range(), describe(k)),
             }

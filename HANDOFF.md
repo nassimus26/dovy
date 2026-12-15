@@ -131,8 +131,13 @@ that compares their dumps.
    `run/delegation`).
    Working branch: `claude/type-checking`. How gaps were found: compile
    each `kotlin dovy` block of `spec/02`-`11` with `dovy check` and look for
-   "not compiled yet". Left, in that order: traits
-   with fields (5.3), nested types,
+   "not compiled yet". Done from the cloud thread "Port function-body type
+   checking" on 2026-12-15: `x.p ??= v` through a setter, and nested types
+   (4.6, `run/nested_types`: `Outer.Inner`, short names inside, private
+   unless `pub`; traits nested in a type are not compiled yet).
+   In progress: `static const` and `static lazy let` in types (4.5), same
+   thread, since 2026-12-15 08:10Z.
+   Left, in that order: traits with fields (5.3),
    `show()` naming the dynamic class (MIR/runtime), wrapping `mut fun`s (13).
    Each addition: both checkers (Rust `crates/dovy_hir/src/check.rs`, Dovy
    `compiler/src/check/`), `dovy bodies|evaluated F` equal to `dovyc bodies|evaluated
@@ -166,16 +171,20 @@ that compares their dumps.
    `Problem(.., help)`); `dovyc test` checks the program without its tests
    first, as `dovy test` does. Test: the last one of `selfhost_test`,
    which compares `dovy build` and `dovyc build` on every program of
-   `tests/conformance/errors` and `crates/dovy_cli/tests/warnings` (one known
-   difference: `c_import`, the help on an unbound C declaration). An error
+   `tests/conformance/errors` and `crates/dovy_cli/tests/warnings` (no known
+   difference left). An error
    given only a start is underlined over the outermost syntax node there
    (`spanEnd` in `build.dovy`); pass the end at the error when it differs.
    C dependencies built from source are ported for Git repositories and
    source archives (`compiler/src/driver/cbuild.dovy`: CMake, Meson,
    `configure`, Make, the sandbox, `[[foreign]]` lock entries, the same
    `~/.dovy/cache/c/<hash>` directories as `dovy`, so each compiler reuses
-   the other's builds). Test: `selfhost_cbuild`. Not ported: vcpkg and
-   Conan (refused with a message), builds for another target, and
+   the other's builds). vcpkg ports and Conan references are installed
+   the same way (`vcpkgInstall`, `conanInstall`; same cache keys, lock
+   entries and messages). Test: `selfhost_cbuild` (its Conan test needs
+   `conan` on PATH, its vcpkg test `VCPKG_ROOT` naming a bootstrapped
+   vcpkg; a clone of github.com/microsoft/vcpkg bootstraps in a minute).
+   Not ported: builds for another target, and
    `--offline`/`dovy update`, which `dovyc` does not have. `BUILDER` in
    cbuild.dovy carries the toolchain version: bump it with
    `CARGO_PKG_VERSION`, or the cache keys differ.
@@ -191,8 +200,15 @@ that compares their dumps.
    Both share one `Foreign` with `parseForeign`/`writeForeign` (lock.dovy)
    and `fetchArchive`/`unpackArchive` (pyenv.dovy); each reads the lock
    file again before writing, so neither drops the other's entries.
-   Left for Phase 3 step 5, in this order: vcpkg and Conan C sources;
-   queries after checking (MIR and codegen per function).
+   Queries after checking are done (`compiler/src/query/session.dovy`):
+   `program` lowers the checked unit, `skeleton` is what every function's
+   code reads of the rest, `mir:SYMBOL` and `code:SYMBOL` give one
+   function's MIR text and LLVM IR (`Session.loadBuild`, `mir`, `code`,
+   `target`); the test is in `query_test.dovy`. `dovyc build` does not go
+   through the session yet: it keeps its own cache of parts.
+   Left for Phase 3 step 5: environments and C libraries for other
+   targets, `--offline` and `dovy update` in dovyc, a streaming process
+   API for TeamCity, `dovyc lsp` on Windows.
 4. **CI and Windows** (this file's author). Done: CI is split. Pushes to lane
    branches run only linux-x64; main and manual runs run all 12 jobs. A manual run
    can take a `probe` input that runs one command on one runner (see
@@ -231,6 +247,13 @@ that compares their dumps.
      build of `cluster_simulation` went from 38.9 s to 8.9 s on windows-x64;
      cargo's own build time there did not change (2m16s).
      This is most of the macos-x64 time too (conformance dev/mixed shards).
+   - 15 Dec: CI runs on main are no longer cancelled by newer pushes
+     (`cancel-in-progress` only off main). Lanes pushed to main every few
+     minutes, so every full run was cancelled and main had no finished run
+     after 01:26Z on 15 Dec. GitHub keeps the newest waiting push per
+     group, so main now gets a full result about every hour. The failures
+     of that last finished run (`cargo fmt` in selfhost_test.rs,
+     `errors/reflection_construct.err`) were already fixed on main.
    Left:
    - A second, older leak in `cluster_shard_moves`, about 1 run in 1,500
      with `DOVY_THREADS=2`: 3 blocks, the storage of the map of the

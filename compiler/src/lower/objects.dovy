@@ -9,9 +9,9 @@
 import check.{Body, Expr}
 import check.{E_LOCAL, E_BLOCK, E_NEW}
 import hir.{AdtKind, FuncKind}
-import types.{Type, TypeKind, STR}
 import mir.{Abi, BinOp, Block, Callee, Const, Function, Loc, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Statement, Stmt, Terminator, TypeInfo}
 import mir.{localPlace, runtimeSymbol, hexOf, sizeClass, OBJECT_HEADER, LIST_LEN, LIST_ELEMS}
+import types.{Type, TypeKind, STR}
 
 internal const WORK_DROP: Int = 2
 internal const WORK_TRACE: Int = 3
@@ -491,9 +491,9 @@ extend Lower {
                                 s.kind = Stmt.Call(dest, Callee.Runtime(into), more)
                             }
                         }
-                        else -> {}
+                        else                   -> {}
                     }
-                    else -> {}
+                    else                          -> {}
                 }
             }
         }
@@ -642,7 +642,7 @@ extend Lower {
         if k == TypeKind.Nullable or isClass(ty) or isList(ty) {
             match v {
                 Val.Op(o) -> visitCall(b, visitor, o)
-                else -> {}
+                else      -> {}
             }
             return
         }
@@ -741,7 +741,9 @@ extend FnLower {
     // The header of a new heap block holding a `t`.
     internal fun header(obj: Place, t: Type) {
         let a = l.adtOf(t)
-        let shared = a >= 0 and l.hir.adts[a].shared
+        // A task is counted atomically too: a scope keeps its tasks in a
+        // shared object, and fibers on two carriers may release one at once.
+        let shared = a >= 0 and (l.hir.adts[a].shared or a == l.task)
         assign(obj.field(0, MTy.I64), Rvalue.Use(intOp(if shared then 1 + ATOMIC else 1, MTy.I64)))
         let i = l.typeInfo(t)
         assign(obj.field(8, MTy.Ptr), Rvalue.Use(if i != null then Operand.Const(Const.TypeInfo(i)) else intOp(0, MTy.Ptr)))

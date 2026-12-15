@@ -173,7 +173,7 @@ p.age = 37                // runs the guard
 
 The guard runs on every write, including the value passed to the constructor. Callers still write `p.age = 37`, so a guard can be added later without changing them.
 
-**Status:** setters and guards are implemented in classes (`run/setters_lazy_fields.dovy`, `errors/setters_lazy_fields.dovy`). A setter is a method `Type.name$set` taking the new value, with the type of its property or field, which must be written. `x.name = v` calls it, and `x.name op= v` reads the property once, on `x` evaluated once, then calls it. Every write of a guarded field goes through its guard, inside the class too, except the guard's own writes of the field (`field`, or the field by name on `self`); the constructor runs the guards of the class and of its superclasses after the fields are stored, in field order. Not yet: `x.name ??= v` on a property with a setter, and modifiers (`override`, `open`) on a setter.
+**Status:** setters and guards are implemented in classes (`run/setters_lazy_fields.dovy`, `errors/setters_lazy_fields.dovy`). A setter is a method `Type.name$set` taking the new value, with the type of its property or field, which must be written. `x.name = v` calls it, and `x.name op= v` reads the property once, on `x` evaluated once, then calls it. Every write of a guarded field goes through its guard, inside the class too, except the guard's own writes of the field (`field`, or the field by name on `self`); the constructor runs the guards of the class and of its superclasses after the fields are stored, in field order. `x.name ??= v` evaluates `x` once and calls the setter only when the property is null (`run/setter_null_assign.dovy`). Not yet: modifiers (`override`, `open`) on a setter.
 
 A method with no parameters keeps its parentheses. The convention: a property for something that is cheap and has no side effects, a method for anything else.
 
@@ -204,6 +204,11 @@ let t: Parser.Token = Plus
 ```
 
 A type declared inside another is namespaced by it. It has no hidden reference to an instance of the outer type; if it needs one, it takes it as a field.
+
+- Inside the outer type (its members and the other types nested in it), a nested type is named by its short name: `Token.Plus`, `Position(1, 1)`. Elsewhere it is `Parser.Token`, in types, constructor calls (`Graph.Edge(7, 8)`), variants and patterns (`Parser.Token.Number(n)`). Nesting goes to any depth, and an enum or a value can hold types too.
+- A nested type without a modifier is private to its outer type: `Parser.Position` outside `Parser` is an error. A `pub` one is seen wherever the outer type is, and an import of the outer type brings it along.
+- Its name is `Outer.Inner` in messages and in generated `show()`: `Graph.Edge(from=1, to=2)`.
+- Status: implemented in both checkers (`run/nested_types.dovy`, `errors/nested_types.dovy`). A nested type does not see the outer type's type parameters; traits nested in a type are not compiled yet.
 
 ## 4.7 Extending a type
 

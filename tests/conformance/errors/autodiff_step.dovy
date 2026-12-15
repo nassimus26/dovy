@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `valueAndStep` trains `Tensor` parameters of a function with a scalar
+// result (27.8).
+
+import math.diff.{valueAndStep}
+import ml.{Parameter, SGD}
+import tensor.{Tensor, zeros}
+
+@Differentiable
+fun scaled(w: Tensor<f32>, k: f32): f32 = (w * k).sum().item()
+
+@Differentiable
+fun doubled(w: Tensor<f32>): Tensor<f32> = w * f32(2)
+
+fun main() {
+    let p = Parameter(zeros<f32>([2]))
+    let opt = SGD([p])
+    print(valueAndStep(scaled, opt)(p.value, f32(2)))
+    print(valueAndStep(doubled, opt)(p.value))
+    print(valueAndStep(scaled, opt, wrt = 0)(p.value, f32(2)))
+}
