@@ -806,7 +806,28 @@ let amounts = d.filter { it.country == "FR" }.map { it.amount * 2 }.collect()   
 let total = d.map { it.amount }.reduce { x, y -> x + y }                          // Ok(56)
 ```
 
-A stage function that may park must be `@Idempotent`, since a partition whose node is lost runs again elsewhere. Tensors can be sharded the same way over a `Mesh` of devices on several nodes, for training models that do not fit one machine ([AI and numbers](13-ai-and-numbers.md)).
+A stage function that may park must be `@Idempotent`, since a partition whose node is lost runs again elsewhere.
+
+## Tensors across machines
+
+A `Mesh` is a set of devices on several nodes. A tensor is split over it along an axis with `t.shard(mesh, axis)`, or copied to every device with `mesh.replicate(t)`; operations then run where the shards are, and `gather()` brings the whole tensor back. `f32` and `f64` tensors both work.
+
+```kotlin dovy preview
+import cluster.{shard}
+
+let mesh = a.mesh(nodes, perNode = 2)                 // two devices on each node
+let x = mesh.replicate(input)?                        // the same input on every device
+let w1 = layer1.shard(mesh, axis = 1)?                // split by columns
+let w2 = layer2.shard(mesh, axis = 0)?                // split by rows
+// A tensor-parallel layer: each device works on its slice, and the
+// only communication is one allReduce at the end.
+let product = x.matmulSharded(w1)?                    // split by columns, no communication
+let hidden = product.relu()?
+let partial = hidden.matmulLocal(w2)?                 // a partial sum on each device
+let out = partial.allReduce()?
+```
+
+When two operands are split differently, the operation moves data between the nodes itself: `a.add(b)` reshards `b` to match `a`, `resharded(axis)` moves a tensor to another axis, and `matmulSharded` on two sharded tensors gathers the right side where it is needed. The collectives `allGather`, `reduceScatter`, `allReduce` and `broadcast` go node to node, and `@Differentiable` functions get gradients through all of them ([AI and numbers](13-ai-and-numbers.md)).
 
 ## Testing a cluster
 
