@@ -3943,6 +3943,19 @@ impl<'a> BodyCk<'a> {
         {
             list = it;
         }
+        // `for x in text.split(sep)`: the pieces one at a time, with no
+        // list holding them all (17.4).
+        if let ExprKind::Call { func, receiver: Some(text), ref args, ref defaults, .. } = self.body.expr(list).kind
+            && args.len() == 1
+            && defaults.is_empty()
+            && self.cx.hir.func(func).name == "String.split"
+            && self.ty(text) == Ty::Str
+        {
+            let separator = args[0].1;
+            if let Some(pieces) = self.prelude_call("__splitting", vec![text, separator], self.range(list)) {
+                list = pieces;
+            }
+        }
         let lt = self.ty(list);
         self.for_loaded = self.loaded_of(list);
         // A map gives its entries, `(key, value)`, in insertion order.
@@ -6804,7 +6817,41 @@ impl<'a> BodyCk<'a> {
             return self
                 .safe_access(recv, range, |ck, r| ck.method_of(r, &name, name_range, args, range, Expect::Infer));
         }
-        self.method_of(recv, &name, name_range, args, range, expect)
+        let call = self.method_of(recv, &name, name_range, args, range, expect);
+        self.append_slice(call)
+    }
+
+    /// `sb.append(text.slice(from, until))` on a `StringBuilder` becomes
+    /// `sb.__appendSlice(text, from, until)`: the bytes are copied from
+    /// where they are, with no string made for the slice (17.4).
+    fn append_slice(&mut self, call: ExprId) -> ExprId {
+        let ExprKind::Call { func, receiver: Some(sb), ref args, ref defaults, .. } = *self.kind(call) else {
+            return call;
+        };
+        if args.len() != 1 || !defaults.is_empty() || self.cx.hir.func(func).name != "StringBuilder.append" {
+            return call;
+        }
+        let ExprKind::Call { func: slice, receiver: Some(text), args: ref parts, defaults: ref left, .. } =
+            *self.kind(args[0].1)
+        else {
+            return call;
+        };
+        if self.cx.hir.func(slice).name != "String.slice" || self.ty(text) != Ty::Str {
+            return call;
+        }
+        let (parts, left) = (parts.clone(), left.clone());
+        let name = match (parts.len(), left.as_slice()) {
+            (2, []) => "__appendSlice",
+            (1, [1]) => "__appendSliceToEnd",
+            _ => return call,
+        };
+        let Some((adt, _)) = self.cx.hir.adt_of(self.ty(sb)) else { return call };
+        let Some(Member::Method(f)) = self.cx.members[adt.0 as usize].get(name).copied() else { return call };
+        let mut args = vec![(0, text)];
+        args.extend(parts.iter().map(|&(p, e)| (p + 1, e)));
+        self.body.exprs[call.0 as usize].kind =
+            ExprKind::Call { func: f, receiver: Some(sb), args, defaults: Vec::new(), targs: Vec::new() };
+        call
     }
 
     /// `recv.name(args)`, with `recv` checked.

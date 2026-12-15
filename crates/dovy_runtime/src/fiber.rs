@@ -782,6 +782,13 @@ pub struct Worker {
     sim: *mut Sim,
     /// The next worker outside the pool, for searches of every timer.
     next_pinned: *mut Worker,
+    /// Fibers its fibers started that are not queued yet, oldest first,
+    /// linked by `next`, and how many: only this thread touches them,
+    /// and it queues them under `LOCK` before it switches fibers or once
+    /// there are [`SPAWN_BATCH`] (see [`dovy_rt_fiber_start`]).
+    spawned_head: *mut Fiber,
+    spawned_tail: *mut Fiber,
+    spawned_len: usize,
 }
 
 /// A deterministic simulation (chapter 19.9): a carrier of its own whose
@@ -1080,6 +1087,9 @@ unsafe fn new_worker(w: *mut Worker) {
             pinned: false,
             sim: null_mut(),
             next_pinned: null_mut(),
+            spawned_head: null_mut(),
+            spawned_tail: null_mut(),
+            spawned_len: 0,
         });
         (*w).base.worker = w;
         (*w).current = &raw mut (*w).base;
@@ -1330,7 +1340,7 @@ fn lock() {
     // SAFETY: `LOCK` is set by `init`.
     unsafe {
         for _ in 0..100 {
-            if sys::try_lock(LOCK) {
+            if !sys::looks_locked(LOCK) && sys::try_lock(LOCK) {
                 stats::acquired(site);
                 return;
             }
@@ -1921,8 +1931,11 @@ fn cancelled() -> *mut u8 {
     // SAFETY: the running fiber, and its worker, live for the call;
     // `cancel` is a `u64` read atomically.
     let quiet = unsafe {
-        AtomicU64::from_ptr(&raw mut (*me).cancel).load(Ordering::Acquire) == 0
-            && clock(w) < (*w).due.load(Ordering::Acquire)
+        AtomicU64::from_ptr(&raw mut (*me).cancel).load(Ordering::Acquire) == 0 && {
+            // Nothing waits on a timer of this worker: no clock to read.
+            let due = (*w).due.load(Ordering::Acquire);
+            due == u64::MAX || clock(w) < due
+        }
     };
     if quiet {
         return null_mut();
@@ -1967,6 +1980,7 @@ fn park_locked() {
     // SAFETY: `LOCK` is held until the switch; fibers stay on their
     // worker, so only this thread resumes `me`.
     unsafe {
+        queue_spawned(w);
         if (*me).done {
             (*w).zombie = me;
         }
@@ -2241,6 +2255,17 @@ fn ticker(_: *mut u8) {
             let (mut busy, mut any) = (false, false);
             for i in 0..STARTED {
                 let w = WORKERS.add(i);
+                // Fibers started on it and not queued yet wait as the
+                // ready ones do: its fiber is preempted after its slice,
+                // and queues them (a racy read, as a hint).
+                if !(*w).idle && !core::ptr::read_volatile(&raw const (*w).spawned_head).is_null() {
+                    busy = true;
+                    if now.saturating_sub((*w).slice_start) >= SLICE {
+                        (*w).preempt = true;
+                    }
+                    any |= (*w).preempt;
+                    continue;
+                }
                 if (*w).idle || (*w).ready_len == 0 {
                     (*w).preempt = false;
                     continue;
@@ -2315,6 +2340,7 @@ pub extern "C" fn dovy_rt_preempt_poll() {
         if (*w).preempt {
             (*w).preempt = false;
             refresh_preempt();
+            queue_spawned(w);
             let me = (*w).current;
             if (*w).ready_len > 0 {
                 make_ready(me);
@@ -2360,12 +2386,62 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
     unreachable!("a finished fiber was resumed")
 }
 
+/// How many fibers a carrier's fibers start before it queues them: a
+/// loop that starts a task per item takes `LOCK` once for this many,
+/// instead of once each while the carriers that run them take it too.
+const SPAWN_BATCH: usize = 32;
+
 /// Start a fiber running `entry(arg)` on the next worker.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u8, owned: usize) -> *mut Fiber {
     // A task, which its owner waits for when it drops it.
     crate::dovy_rt_effect_new();
     let f = crate::raw_alloc(core::mem::size_of::<Fiber>()).cast::<Fiber>();
+    let w = worker();
+    // SAFETY: `f` is fresh memory for a `Fiber`; `w` is this thread's
+    // worker, whose spawned list only this thread touches.
+    unsafe {
+        // On a carrier of the started pool, outside a simulation, the new
+        // fiber waits in the carrier's own list, which this thread queues
+        // under `LOCK` before it runs any other fiber (`park_locked`) or
+        // once it is full: until then nothing else can see the fiber but
+        // its task, whose await and cancel take `LOCK` and find it ready
+        // to run. The `STARTED` read is a racy hint: the pool only grows.
+        if !w.is_null()
+            && !(*w).pinned
+            && (*w).sim.is_null()
+            && !(*w).current.is_null()
+            && core::ptr::read_volatile(&raw const STARTED) == COUNT
+            && COUNT > 1
+            // Every carrier is busy, so none could start it sooner, and
+            // the ticker is awake to preempt a creator that neither parks
+            // nor starts more (racy reads, as hints; see `ticker`).
+            && core::ptr::read_volatile(&raw const RUNNING) >= COUNT
+            && !core::ptr::read_volatile(&raw const TICKER_IDLE)
+        {
+            let me = (*w).current;
+            let context = (*me).context;
+            crate::dovy_rt_retain(context);
+            f.write(Fiber { entry, arg, worker: w, off_cpu: true, fresh: true, context, ..thread_fiber() });
+            if owned != 0 {
+                (*f).owner = me;
+                (*f).owner_region = (*me).region;
+            }
+            if (*w).spawned_tail.is_null() {
+                (*w).spawned_head = f;
+            } else {
+                (*(*w).spawned_tail).next = f;
+            }
+            (*w).spawned_tail = f;
+            (*w).spawned_len += 1;
+            if (*w).spawned_len >= SPAWN_BATCH {
+                lock();
+                queue_spawned(w);
+                unlock();
+            }
+            return f;
+        }
+    }
     lock();
     // SAFETY: `f` is fresh memory for a `Fiber`, and `LOCK` is held.
     unsafe {
@@ -2379,24 +2455,67 @@ pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u
         crate::dovy_rt_retain(context);
         f.write(Fiber { entry, arg, worker: w, off_cpu: true, fresh: true, context, ..thread_fiber() });
         if owned != 0 && !me.is_null() {
-            // A task of its creator's call: a failure of one cancels the
-            // others started in the same catch region (chapter 11.3).
             (*f).owner = me;
             (*f).owner_region = (*me).region;
-            (*f).sibling_next = (*me).tasks;
-            if !(*me).tasks.is_null() {
-                (*(*me).tasks).sibling_prev = f;
-            }
-            (*me).tasks = f;
         }
-        list_fiber(f);
-        if !(*w).sim.is_null() {
-            (*(*w).sim).fibers += 1;
-        }
+        enlist(f);
     }
     make_ready(f);
     unlock();
     f
+}
+
+/// Make the fiber `f`, just started, known: to its owner, whose failure
+/// or cancellation reaches it from now on, and to debuggers. `LOCK` held.
+///
+/// # Safety
+/// `f` must be a fiber `dovy_rt_fiber_start` made, in no list yet.
+unsafe fn enlist(f: *mut Fiber) {
+    // SAFETY: guaranteed by the caller; `LOCK` is held.
+    unsafe {
+        let o = (*f).owner;
+        if !o.is_null() {
+            // A task of its creator's call: a failure of one cancels the
+            // others started in the same catch region (chapter 11.3).
+            (*f).sibling_next = (*o).tasks;
+            if !(*o).tasks.is_null() {
+                (*(*o).tasks).sibling_prev = f;
+            }
+            (*o).tasks = f;
+            // A sibling that failed while `f` waited to be queued did not
+            // cancel it: as if it failed just before `f` started.
+        }
+        list_fiber(f);
+        let w = (*f).worker;
+        if !(*w).sim.is_null() {
+            (*(*w).sim).fibers += 1;
+        }
+    }
+}
+
+/// Queue the fibers waiting in `w`'s spawned list, in the order they were
+/// started. `LOCK` held, by `w`'s thread.
+///
+/// # Safety
+/// `w` must be this thread's worker, or null.
+unsafe fn queue_spawned(w: *mut Worker) {
+    // SAFETY: guaranteed by the caller; `LOCK` is held.
+    unsafe {
+        if w.is_null() || (*w).spawned_head.is_null() {
+            return;
+        }
+        let mut f = (*w).spawned_head;
+        (*w).spawned_head = null_mut();
+        (*w).spawned_tail = null_mut();
+        (*w).spawned_len = 0;
+        while !f.is_null() {
+            let next = (*f).next;
+            (*f).next = null_mut();
+            enlist(f);
+            make_ready(f);
+            f = next;
+        }
+    }
 }
 
 /// Wait until the fiber has finished; then the current fiber owns what
