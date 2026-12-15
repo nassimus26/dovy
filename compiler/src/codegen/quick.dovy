@@ -68,11 +68,11 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
         fast = fast or o
     }
     // The functions the quick code generator compiles itself, on x86-64
-    // Linux and on Arm64 macOS and Linux (`DOVY_NATIVE=0` leaves every
+    // Linux and Windows and on Arm64 macOS and Linux (`DOVY_NATIVE=0` leaves every
     // function to clang).
     let chooseStart = __monotonicNanos()
     let wanted = (os.env("DOVY_NATIVE") ?? "") != "0"
-    let x64 = triple.startsWith("x86_64") and triple.contains("-linux") and wanted
+    let x64 = triple.startsWith("x86_64") and (triple.contains("-linux") or coff) and wanted
     let a64 = (triple.startsWith("arm64") or triple.startsWith("aarch64")) and (darwin or triple.contains("-linux")) and wanted
     let native = x64 or a64
     var natively: List<Bool> = []
@@ -86,7 +86,7 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
     for o in optimized {
         var own = false
         if native and not o {
-            let gap = if a64 then nativeGapA64(program, program.functions[f], darwin) else nativeGap(program, program.functions[f])
+            let gap = if a64 then nativeGapA64(program, program.functions[f], darwin) else nativeGap(program, program.functions[f], coff)
             own = gap == null
             if gap != null and report {
                 gaps[gap] = (gaps[gap] ?? 0) + 1
@@ -214,7 +214,7 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
     // from the cache: an edit compiles a part again, not the program.
     let keyedNative = cache.on and nativePrimary and not fast
     if keyedNative {
-        let parts = nativeParts(program, natively, triple, a64, darwin, suffix, dir, cache)
+        let parts = nativeParts(program, natively, triple, a64, darwin, suffix, dir, cache, coff)
         match parts {
             Ok(list) -> {
                 // One trace table for them all: every function in them
@@ -231,7 +231,7 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
             Err(e)   -> { failure = e }
         }
     } else if anyNative {
-        match (if a64 then nativeObjectA64(program, natively, nativePrimary, darwin) else nativeObject(program, natively, nativePrimary)) {
+        match (if a64 then nativeObjectA64(program, natively, nativePrimary, darwin) else nativeObject(program, natively, nativePrimary, win = coff)) {
             Ok(made) -> {
                 let at = fs.join(dir, "native.$suffix")
                 let writeStart = __monotonicNanos()
@@ -350,7 +350,8 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
         let tableObject = fs.join(dir, "tables.$suffix")
         lapNative("trace tables", tablesStart)
         if native {
-            match fs.writeBytes(tableObject, if a64 and darwin then tablesMachO(sink.data, sink.defined, sink.refs) else tablesElf(sink.data, sink.defined, sink.refs, if a64 then EM_AARCH64 else EM_X86_64)) {
+            let tableBytes = if a64 and darwin then tablesMachO(sink.data, sink.defined, sink.refs) else if coff then tablesCoff(sink.data, sink.defined, sink.refs) else tablesElf(sink.data, sink.defined, sink.refs, if a64 then EM_AARCH64 else EM_X86_64)
+            match fs.writeBytes(tableObject, tableBytes) {
                 Ok(_)  -> {}
                 Err(e) -> return Err("cannot write $tableObject: ${e.message}")
             }
@@ -460,7 +461,7 @@ const NATIVE_PARTS: Int = 64
 // marks): each part's object, its cache key and what its trace table
 // needs, then the object of the program's data and entry points, which is
 // made each time (key "").
-fun nativeParts(program: Program, natively: List<Bool>, triple: String, a64: Bool, darwin: Bool, suffix: String, dir: String, cache: ObjectCache): Result<List<(String, String, DebugInfo)>, String> {
+fun nativeParts(program: Program, natively: List<Bool>, triple: String, a64: Bool, darwin: Bool, suffix: String, dir: String, cache: ObjectCache, win: Bool = false): Result<List<(String, String, DebugInfo)>, String> {
     let keysStart = __monotonicNanos()
     let funcNames = keyFunctionNames(program)
     let skeleton = cacheKey([programSkeleton(program, funcNames)])
@@ -497,7 +498,7 @@ fun nativeParts(program: Program, natively: List<Bool>, triple: String, a64: Boo
                 continue
             }
         }
-        let built = if a64 then nativeObjectA64(program, mask, false, darwin, indexBySymbol = true) else nativeObject(program, mask, false, indexBySymbol = true)
+        let built = if a64 then nativeObjectA64(program, mask, false, darwin, indexBySymbol = true) else nativeObject(program, mask, false, indexBySymbol = true, win = win)
         let (bytes, info) = built?
         let at = fs.join(dir, "native$k.$suffix")
         match fs.writeBytes(at, bytes) {
@@ -516,7 +517,7 @@ fun nativeParts(program: Program, natively: List<Bool>, triple: String, a64: Boo
     for _ in natively {
         none.add(false)
     }
-    let primary = if a64 then nativeObjectA64(program, none, true, darwin) else nativeObject(program, none, true)
+    let primary = if a64 then nativeObjectA64(program, none, true, darwin) else nativeObject(program, none, true, win = win)
     let (bytes, info) = primary?
     let at = fs.join(dir, "native.$suffix")
     match fs.writeBytes(at, bytes) {
