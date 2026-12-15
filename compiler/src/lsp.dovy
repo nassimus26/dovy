@@ -193,12 +193,24 @@ internal fun uriToPath(uri: String): String? {
     for b in bytes {
         out.add(u8(b))
     }
-    return out.decodeUtf8()
+    let path = out.decodeUtf8() ?? return null
+    // `/C:/Users/...` on Windows.
+    if WINDOWS {
+        let trimmed = if path.startsWith("/") then path.drop(1) else path
+        if trimmed.byteCount > 1 and trimmed.__byte(1) == 58 {
+            return trimmed.replace("/", "\\")
+        }
+    }
+    return path
 }
 
 // The `file:` URI of a path.
 internal fun pathToUri(path: String): String {
-    let s = path.replace("\\", "/")
+    // Windows' verbatim paths, `\\?\C:\..` and `\\?\UNC\server\..`, as the
+    // plain paths editors know.
+    let plainPath =
+        if path.startsWith("\\\\?\\UNC\\") then "\\\\${path.drop(8)}" else if path.startsWith("\\\\?\\") then path.drop(4) else path
+    let s = plainPath.replace("\\", "/")
     let out = StringBuilder()
     out.append("file://")
     if not s.startsWith("/") {
