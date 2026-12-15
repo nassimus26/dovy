@@ -176,8 +176,9 @@ that compares their dumps.
      turns it off. Calling a C-function-pointer field `f(x)` now works in
      both compilers.
    Left: the
-   bench gates' timings on dovyc builds on the reference machine; C
-   libraries (`[lib] type = "c"`); a cheaper key for native parts.
+   bench gates' timings on dovyc builds on the reference machine; a
+   cheaper key for native parts (C libraries are built since 15 Dec, by
+   the driver's `clib.dovy`).
    Python extension modules (`[lib] type = "python"`) are built on macOS and Linux
    (`compiler/src/driver/pyext.dovy`, test `selfhost_python`: same C code,
    the module imported from Python answers the same; checked on macOS only,
@@ -495,11 +496,31 @@ that compares their dumps.
    `driver/objfile.dovy` reads, `Timings.report` in build.dovy): the
    same parts, reasons, phases and messages, compared by the same test.
    Checking and lowering are one step in `dovyc`, counted as `check`.
-   Still only in `dovy`: `cluster`, `db`, `migrate`, `jupyter`, `dap`,
-   and of `build` the options `--cpu` (CLAIMED 15 Dec 21:10Z by the
-   thread on branch `claude/project-thread-sv90ll`),
-   `--cluster-manifest`, `--group` and `-p`. Idea
-   beyond them: `dovyc build` through the query session.
+   `dovyc build --cpu NAME` is done (15 Dec): `Layout.vectorBytes`
+   gives `Simd<T, auto>` its width (`vectorBytes` in build.dovy holds
+   the lists of `vector_bytes` in main.rs: a processor added to one goes
+   into the other; `native` asks clang what this machine has), release
+   builds and the optimized part of dev builds are compiled for the
+   processor, and the bill names it.
+   `dovyc build` builds what is not one program as `dovy` does (15 Dec):
+   a C library (`compiler/src/clib.dovy`, the port of clib.rs: archive,
+   shared library, exports list and header; the MSVC branch is written
+   and not run here), a package without `src/main.dovy` (checked,
+   `Checked package`), the members of a workspace with `--group` and
+   `-p` (`buildSelected` in build.dovy; `dovyc run -p` too), with
+   `--cluster-manifest` and the `Built PATH` lines; a single file's
+   program goes to the working directory, its release build to
+   `release/`. Test:
+   `dovyc_builds_libraries_and_members_as_dovy_does` in selfhost_unit
+   (it also compares `cluster manifest|check`, which the code
+   generation lane ported in `compiler/src/clustercmd.dovy`).
+   Fixed in `dovy` on the way: `build --group ... --cluster-manifest`
+   gave every member the manifest of the last one built.
+   Still only in `dovy`: `migrate`, `jupyter`, `dap`, and `db`
+   (CLAIMED 15 Dec by the thread on branch
+   `claude/project-thread-sv90ll`, with the check of repositories
+   against `migrations/`, which `dovyc build` does not make yet).
+   Idea beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
    the program's `@Derive(Config)` types and `dovyc lsp` publishes their
