@@ -650,7 +650,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
             return Ok(Unit)
         }
     }
-    let saved = savedUnit(request.prelude, layoutText, texts)
+    let saved = savedUnit(request.prelude, layoutText, texts, unit.migrationTexts)
     // `@When(profile = "release")` (chapter 12.7).
     saved.layout.release = request.release
     saved.layout.vectorBytes = vectorBytes(triple, request.cpu)
@@ -1144,7 +1144,7 @@ internal fun checkProgram(request: BuildRequest, unit: BuildUnit): Result<Unit, 
     for f in unit.files {
         texts.add(f.text)
     }
-    let saved = savedUnit(request.prelude, unitLayout(unit), texts)
+    let saved = savedUnit(request.prelude, unitLayout(unit), texts, unit.migrationTexts)
     // `@When(profile = "release")` (chapter 12.7).
     saved.layout.release = request.release
     let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name, false)

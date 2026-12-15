@@ -2563,3 +2563,81 @@ internal fun loadedChecks(files: List<Tree>): FileErrors {
     }
     return FileErrors(errors, inFile)
 }
+
+// A method of a repository's generated class, with the SQL it runs.
+pub value RepoMethod(pub name: String, pub sql: List<String>)
+
+// A repository and its methods that run SQL.
+pub value RepoQueries(pub name: String, pub methods: List<RepoMethod>)
+
+// Every `@Repository` of `files`, with each method of its generated
+// class and the SQL that method runs (`dovy db queries`; `queries` of
+// crates/dovy_hir/src/repo.rs).
+pub fun repositoryQueries(files: List<Tree>, migrations: List<Migration>): List<RepoQueries> {
+    let schema = schemaOf(migrations)
+    var out: List<RepoQueries> = []
+    for tree in files {
+        let generated = repositoryClasses(tree, files, schema)
+        let classes = generated.classes.split("\npub class ")
+        var c = 1
+        while c < classes.count {
+            let cls = classes[c]
+            c += 1
+            var end = 0
+            while end < cls.byteCount and (isNameByte(cls.__byte(end)) and cls.__byte(end) < 0x80) {
+                end += 1
+            }
+            var name = cls.__slice(0, end)
+            if name.endsWith("Impl") {
+                name = name.__slice(0, name.byteCount - 4)
+            }
+            var methods: List<RepoMethod> = []
+            let parts = cls.split("\n    pub fun ")
+            var m = 1
+            while m < parts.count {
+                let text = parts[m]
+                m += 1
+                let sql = sqlLiterals(text)
+                if not sql.isEmpty {
+                    methods.add(RepoMethod(text.split("(")[0], sql))
+                }
+            }
+            out.add(RepoQueries(name, methods))
+        }
+    }
+    return out
+}
+
+// The string literals of `text` that are SQL statements, each once.
+fun sqlLiterals(text: String): List<String> {
+    var sql: List<String> = []
+    var at = 0
+    while at < text.byteCount {
+        if text.__byte(at) != 0x22 {
+            at += 1
+            continue
+        }
+        let start = at + 1
+        var end = start
+        while end < text.byteCount and text.__byte(end) != 0x22 {
+            end += if text.__byte(end) == 0x5C then 2 else 1
+        }
+        if end > text.byteCount {
+            end = text.byteCount
+        }
+        let lit = text.__slice(start, end)
+        let lower = lit.trimStart().lower()
+        var statement = false
+        for k in ["select ", "insert ", "update ", "delete "] {
+            if lower.startsWith(k) {
+                statement = true
+            }
+        }
+        let read = unescape(lit)
+        if statement and not sql.contains(read) {
+            sql.add(read)
+        }
+        at = end + 1
+    }
+    return sql
+}

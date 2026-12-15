@@ -88,7 +88,7 @@ fun manifestOf(path: String, given: List<String>): Result<String, String> {
     for f in unit.files {
         texts.add(f.text)
     }
-    let saved = savedUnit(request.prelude, unitLayout(unit), texts)
+    let saved = savedUnit(request.prelude, unitLayout(unit), texts, unit.migrationTexts)
     let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name, false)
     if not reported(checked, unit, saved.files, saved.displays) {
         return Err("")
