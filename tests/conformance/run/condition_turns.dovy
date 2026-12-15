@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Fibers waiting on one condition of a `shared class` are woken a few
+// at a time to check it, as many as there are carriers, and each one
+// that finds it true wakes the next when its method returns (chapter
+// 11.6). However few are woken at once, none is left waiting: one call
+// that makes the condition true for sixty waiters serves all sixty, and
+// a waiter that a timeout cancels on its way to check the condition
+// does not hold back the others.
+
+shared class Permits {
+    var free = 0
+
+    pub fun take() {
+        waitUntil { free > 0 }
+        free -= 1
+    }
+
+    pub fun give(count: Int) {
+        free += count
+    }
+
+    pub get left: Int = free
+}
+
+fun main() {
+    // One call gives sixty permits to sixty waiting fibers.
+    let permits = Permits()
+    var takers: List<Task<Int>> = []
+    for i in 0..<60 {
+        takers.add(async {
+            permits.take()
+            i
+        })
+    }
+    sleep(2ms)
+    permits.give(60)
+    var sum = 0
+    for taker in takers {
+        sum += await taker
+    }
+    print("$sum ${permits.left}")
+
+    // Permits given one at a time to fibers of which half give up early:
+    // every permit is taken once or left, and the fibers still waiting
+    // are served when the rest is given.
+    let slow = Permits()
+    var jobs: List<Task<Bool>> = []
+    for i in 0..<40 {
+        jobs.add(async {
+            let done = timeout(if i % 2 == 0 { 300us } else { 5s }) {
+                slow.take()
+                true
+            }
+            done ?? false
+        })
+    }
+    for _ in 0..<20 {
+        slow.give(1)
+        sleep(100us)
+    }
+    slow.give(40)
+    var taken = 0
+    for job in jobs {
+        if await job {
+            taken += 1
+        }
+    }
+    print("${taken + slow.left == 60} ${taken >= 20}")
+}

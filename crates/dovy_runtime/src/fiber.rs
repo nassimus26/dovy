@@ -315,6 +315,15 @@ pub struct Fiber {
     /// key, itself when alone. Only the first of a ring is in the lock's
     /// `waiting` list.
     same_key: u64,
+    /// On the first fiber of a ring: how many fibers of the ring were
+    /// woken to check the condition and have not checked it yet
+    /// ([`requeue_waiting`]). It moves with the first place.
+    ring_out: u32,
+    /// The lock and the key of the ring this fiber was woken from, until
+    /// it has checked the condition (it waits again, or its method
+    /// returns): null when it owes no such count.
+    woke_m: *mut Monitor,
+    woke_key: u64,
     same_next: *mut Fiber,
     same_prev: *mut Fiber,
     wake_turn: u64,
@@ -835,6 +844,9 @@ const fn thread_fiber() -> Fiber {
         wake_at: 0,
         wake_slot: 0,
         same_key: 0,
+        ring_out: 0,
+        woke_m: null_mut(),
+        woke_key: 0,
         same_next: null_mut(),
         same_prev: null_mut(),
         wake_turn: 0,
@@ -3401,6 +3413,7 @@ unsafe fn wait_add(m: *mut Monitor, f: *mut Fiber, key: u64, front: bool) {
                 (*last).same_next = f;
                 (*first).same_prev = f;
                 if front {
+                    (*f).ring_out = core::mem::replace(&mut (*first).ring_out, 0);
                     (*f).next = (*first).next;
                     (*first).next = null_mut();
                     AtomicPtr::from_ptr(link).store(f, Ordering::SeqCst);
@@ -3411,6 +3424,7 @@ unsafe fn wait_add(m: *mut Monitor, f: *mut Fiber, key: u64, front: bool) {
         }
         (*f).same_next = f;
         (*f).same_prev = f;
+        (*f).ring_out = 0;
         AtomicPtr::from_ptr(link).store(f, Ordering::SeqCst);
     }
 }
@@ -3438,6 +3452,7 @@ unsafe fn wait_remove(m: *mut Monitor, f: *mut Fiber) {
             if next == f {
                 AtomicPtr::from_ptr(link).store(after, Ordering::SeqCst);
             } else {
+                (*next).ring_out = (*f).ring_out;
                 (*next).next = after;
                 AtomicPtr::from_ptr(link).store(next, Ordering::SeqCst);
             }
@@ -3456,7 +3471,7 @@ unsafe fn wait_remove(m: *mut Monitor, f: *mut Fiber) {
 ///
 /// # Safety
 /// The lock of the queues of `m` held; `m` is a live lock.
-unsafe fn requeue_waiting(m: *mut Monitor) {
+unsafe fn requeue_waiting(m: *mut Monitor, limit: bool) {
     // SAFETY: guaranteed by the caller; the lists hold live fibers.
     unsafe {
         let mut f = (*m).waiting;
@@ -3469,13 +3484,29 @@ unsafe fn requeue_waiting(m: *mut Monitor) {
         while !f.is_null() {
             let after = (*f).next;
             let (next, prev) = ((*f).same_next, (*f).same_prev);
+            let out = (*f).ring_out;
+            if limit && next != f && out >= ring_wakes() {
+                // Enough fibers of this ring are on their way to check
+                // the condition: what they find, this one would find.
+                (*f).next = null_mut();
+                *stay_last = f;
+                stay_last = &raw mut (*f).next;
+                f = after;
+                continue;
+            }
             if next != f {
                 (*prev).same_next = next;
                 (*next).same_prev = prev;
                 (*next).next = null_mut();
+                (*next).ring_out = if limit { out + 1 } else { out };
                 *stay_last = next;
                 stay_last = &raw mut (*next).next;
+                if limit {
+                    (*f).woke_m = m;
+                    (*f).woke_key = (*f).same_key;
+                }
             }
+            (*f).ring_out = 0;
             (*f).same_next = null_mut();
             (*f).same_prev = null_mut();
             (*f).parked = Park::None;
@@ -3484,6 +3515,38 @@ unsafe fn requeue_waiting(m: *mut Monitor) {
             f = after;
         }
         AtomicPtr::from_ptr(&raw mut (*m).waiting).store(stay, Ordering::SeqCst);
+    }
+}
+
+/// How many fibers of one ring may be on their way to check its
+/// condition at once: as many as there are carriers to run them. More
+/// would queue behind them and find what they found; fewer leaves
+/// carriers without work when each fiber woken has a long job to do.
+fn ring_wakes() -> u32 {
+    // SAFETY: a racy read of the carriers' count, as a hint.
+    (unsafe { core::ptr::read_volatile(&raw const STARTED) } as u32).max(1)
+}
+
+/// The fiber `me`, woken from a ring of `m`, has checked the condition
+/// (it waits again or its method returns): the ring may wake another.
+///
+/// # Safety
+/// The lock of the queues of `m` held; `me` is the running fiber.
+unsafe fn ring_checked(m: *mut Monitor, me: *mut Fiber) {
+    // SAFETY: guaranteed by the caller; the list holds live fibers.
+    unsafe {
+        if (*me).woke_m != m {
+            return;
+        }
+        (*me).woke_m = null_mut();
+        let mut f = (*m).waiting;
+        while !f.is_null() {
+            if (*f).same_key == (*me).woke_key {
+                (*f).ring_out = (*f).ring_out.saturating_sub(1);
+                return;
+            }
+            f = (*f).next;
+        }
     }
 }
 
@@ -3723,7 +3786,8 @@ pub unsafe extern "C" fn dovy_rt_monitor_exit(obj: *mut u8) {
             // The object may have changed: the waiting conditions are
             // checked again, each under the lock in turn.
             let at = mlock(m);
-            requeue_waiting(m);
+            ring_checked(m, current());
+            requeue_waiting(m, !locked);
             let woken = take_next(m);
             munlock(at);
             if !woken.is_null() {
@@ -3772,8 +3836,9 @@ pub unsafe extern "C" fn monitor_wait(obj: usize, key: u64, again: bool) -> *mut
         // thousand fibers that come to receive from an empty channel do
         // not each wake one of the others.
         let unchanged = again || (key & WAIT_FIRST != 0 && depth == 1);
+        ring_checked(m, me);
         if !unchanged {
-            requeue_waiting(m);
+            requeue_waiting(m, !locked);
         }
         wait_add(m, me, key, again);
         owner(m).store(null_mut(), Ordering::SeqCst);
