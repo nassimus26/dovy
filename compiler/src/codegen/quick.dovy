@@ -40,16 +40,16 @@ pub class QuickObjects(pub dir: String) {
 // functions' names rather than by size, so that an edit changes few of
 // them, and a part whose IR and flags are those of an earlier build takes
 // its object from the cache.
-pub fun buildQuick(program: Program, triple: String, dot: DotFeatures?, moduleName: String, count: Int, optimized: List<Bool>, cache: ObjectCache = ObjectCache("")): Result<QuickObjects, String> {
+pub fun buildQuick(program: Program, triple: String, dot: DotFeatures?, moduleName: String, count: Int, optimized: List<Bool>, cache: ObjectCache = ObjectCache(""), explain: String? = null): Result<QuickObjects, String> {
     let made = QuickObjects(scratchDir(moduleName)?)
-    let result = buildQuickIn(program, triple, dot, moduleName, if count < 1 then 1 else count, optimized, made, cache)
+    let result = buildQuickIn(program, triple, dot, moduleName, if count < 1 then 1 else count, optimized, made, cache, explain)
     if result.isErr() {
         made.remove()
     }
     return result
 }
 
-fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleName: String, count: Int, optimized: List<Bool>, made: QuickObjects, cache: ObjectCache): Result<QuickObjects, String> {
+fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleName: String, count: Int, optimized: List<Bool>, made: QuickObjects, cache: ObjectCache, explain: String?): Result<QuickObjects, String> {
     // clang is looked for only when something needs it: a dev build that
     // is native throughout runs no tool but the linker.
     var clang = ""
@@ -253,7 +253,7 @@ fun buildQuickIn(program: Program, triple: String, given: DotFeatures?, moduleNa
     var optimizedObject: String? = null
     if fast {
         let at = fs.join(dir, "optimized.$suffix")
-        match buildOptimized(program, triple, dot, moduleName, index, optimized, at) {
+        match buildOptimized(program, triple, dot, moduleName, index, optimized, at, explain) {
             Ok(_)  -> { optimizedObject = at }
             Err(e) -> { failure = e }
         }
@@ -421,13 +421,14 @@ fun partInfo(program: Program, path: String): Result<DebugInfo, String> {
 
 // The object of the functions `functions` marks, optimized as a release
 // build's part `index` (the last), written to `path`.
-fun buildOptimized(program: Program, triple: String, dot: DotFeatures, moduleName: String, index: Int, functions: List<Bool>, path: String): Result<Unit, String> {
+fun buildOptimized(program: Program, triple: String, dot: DotFeatures, moduleName: String, index: Int, functions: List<Bool>, path: String, explain: String? = null): Result<Unit, String> {
     let ir = emitPart(program, triple, dot, SplitPart(index, functions, false), quick = true)?
     var options = BuildOptions(moduleName)
     options.release = true
     options.split = true
     options.partIndex = index
     options.partCount = index + 1
+    options.explain = explain
     let bytes = buildObject(program, ir, triple, options)?
     return match fs.writeBytes(path, bytes) {
         Ok(_)  -> Ok(Unit)
