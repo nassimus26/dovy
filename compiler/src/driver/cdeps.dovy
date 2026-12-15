@@ -236,7 +236,11 @@ internal class CLibs {
 // The C libraries of every package's `[c-dependencies]` (`c_libraries`):
 // the installed ones found, the others built (cbuild.dovy) and pinned in
 // the lock file of `root`, which is written when they change.
-internal fun cLibraries(root: String, deps: List<CDep>): Result<CLibs, String> {
+internal fun cLibraries(
+    root: String,
+    deps: List<CDep>,
+    how: Fetching = Fetching(),
+): Result<CLibs, String> {
     let libs = systemLibs(deps)?
     var all = true
     for d in deps {
@@ -249,7 +253,7 @@ internal fun cLibraries(root: String, deps: List<CDep>): Result<CLibs, String> {
     }
     let lockPath = joinPath(root, "dovy.lock")
     let old = fs.readText(lockPath).ok() ?? ""
-    let built = buildCLibs(deps, parseForeign(old)?)?
+    let built = buildCLibs(deps, parseForeign(old)?, how)?
     libs.cflags = prepended(built.cflags, libs.cflags)
     libs.link = prepended(built.link, libs.link)
     // Entries of other kinds (Python packages, interpreters) stay as they

@@ -1003,3 +1003,110 @@ fn dovyc_resolves_git_and_registry_dependencies_as_dovy_does() {
     assert!(failures.is_empty(), "{} cases differ:\n{}", failures.len(), failures.join("\n"));
     assert!(resolved_ok >= 20, "only {resolved_ok} cases resolved");
 }
+
+/// `dovyc update` moves packages as `dovy update` does (all of them, or
+/// the named ones; version requirements to the newest tag that fits,
+/// branches to their tip), says the same, and writes the same lock file;
+/// and `--offline` gives the same answers from the cache, or the same
+/// refusal without it.
+#[test]
+fn dovyc_updates_and_works_offline_as_dovy_does() {
+    if cfg!(windows) || Command::new("git").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    let url = |name: &str| format!("file://{}", base.join(name).display());
+    let lib = base.join("lib");
+    tagged_repo(&lib, "lib", "", &[("0.2.0", "v0.2.0")]);
+    let tip = base.join("tip");
+    tagged_repo(&tip, "tip", "", &[("1.0.0", "v1.0.0")]);
+    // The runtime library `dovy build` writes beside its objects, for
+    // `dovyc build` to link with.
+    let hello = base.join("runtime");
+    write(&hello, "hello.dovy", "fun main() {\n    print(\"hello\")\n}\n");
+    let built =
+        Command::new(env!("CARGO_BIN_EXE_dovy")).args(["build", "hello.dovy"]).current_dir(&hello).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let runtime = hello.join(".dovy-build");
+    let manifest = format!(
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nlib = {{ git = \"{}\", version = \"0.2\" }}\ntip = {{ git = \"{}\", branch = \"main\" }}\n",
+        url("lib"),
+        url("tip")
+    );
+    for who in ["rust", "dovy"] {
+        let app = base.join(format!("app-{who}"));
+        write(&app, "dovy.toml", &manifest);
+        write(&app, "src/main.dovy", "fun main() {\n    print(\"x\")\n}\n");
+    }
+    // One step by both compilers: what each said and the lock it left.
+    let step = |what: &str, rust_args: &[&str], dovy_args: &[&str], fresh_home: bool| -> (bool, String, String) {
+        let mut results = Vec::new();
+        for who in ["rust", "dovy"] {
+            let app = base.join(format!("app-{who}"));
+            let home = base.join(format!("home-{who}{}", if fresh_home { "-empty" } else { "" }));
+            let mut cmd = if who == "rust" {
+                let mut c = Command::new(env!("CARGO_BIN_EXE_dovy"));
+                c.args(rust_args);
+                c
+            } else {
+                let mut c = Command::new(&exe);
+                c.args(dovy_args)
+                    .env("DOVY_STD", root().join("std"))
+                    .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+                    .env("DOVY_RUNTIME_DIR", &runtime);
+                c
+            };
+            let run = cmd.current_dir(&app).env("PWD", &app).env("DOVY_HOME", &home).output().expect("runs");
+            let text = String::from_utf8_lossy(&run.stderr).to_string();
+            let said: Vec<&str> = text
+                .lines()
+                .filter(|l| ["error: ", "warning: ", "Updated ", "Added "].iter().any(|p| l.starts_with(p)))
+                .collect();
+            let lock = std::fs::read_to_string(app.join("dovy.lock")).unwrap_or_default();
+            results.push((run.status.success(), said.join("\n"), lock));
+        }
+        assert_eq!(results[0], results[1], "{what}: `dovy` (left) and `dovyc` (right) differ");
+        results.pop().unwrap()
+    };
+    // Nothing locked yet: an update adds both.
+    let first = step("first update", &["update"], &["update"], false);
+    assert!(first.0 && first.1.contains("Added lib 0.2.0") && first.1.contains("Added tip "), "{first:?}");
+    // Both repositories move.
+    for (repo, name, version) in [(&lib, "lib", "0.2.1"), (&tip, "tip", "1.0.1")] {
+        write(repo, "dovy.toml", &format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n"));
+        git_in(repo, &["commit", "-q", "-am", version]);
+        git_in(repo, &["tag", "-a", &format!("v{version}"), "-m", version]);
+    }
+    // Offline, an update has only what the cache holds.
+    step("offline update", &["--offline", "update"], &["update", "--offline"], false);
+    // One package by name: the other stays.
+    let one = step("update tip", &["update", "tip"], &["update", "tip"], false);
+    assert!(one.0 && one.1.contains("Updated tip ") && !one.1.contains("lib"), "{one:?}");
+    assert!(one.2.contains("tag      = \"v0.2.0\""), "{one:?}");
+    // All of them.
+    let all = step("update", &["update"], &["update"], false);
+    assert!(all.0 && all.1.contains("Updated lib 0.2.0 -> 0.2.1"), "{all:?}");
+    // Nothing left to move.
+    let none = step("update again", &["update"], &["update"], false);
+    assert!(none.0 && none.1.is_empty(), "{none:?}");
+    // An offline build finds everything in the cache, and without the
+    // cache it is refused as `dovy` refuses it.
+    let offline = step(
+        "offline build",
+        &["--offline", "build", "-o", "app.out"],
+        &["build", ".", "--offline", "-o", "app.out"],
+        false,
+    );
+    assert!(offline.0, "{offline:?}");
+    // A build from the cache keeps the commits of branches in the lock.
+    assert_eq!(offline.2, none.2, "an offline build changed the lock file");
+    let refused = step(
+        "offline build without a cache",
+        &["--offline", "build", "-o", "app.out"],
+        &["build", ".", "--offline", "-o", "app.out"],
+        true,
+    );
+    assert!(!refused.0 && refused.1.contains("offline"), "{refused:?}");
+}
