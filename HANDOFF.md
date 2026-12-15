@@ -470,10 +470,27 @@ that compares their dumps.
    For them std `crypto` gained ML-DSA-65 (`SigningKey.generateMlDsa65`,
    `toDer`; a key of another algorithm is refused) and `Bytes` gained
    `base64` and `fromBase64` in the prelude (six std packages still
-   carry a private copy to replace). Still only in `dovy`: the bill of
-   materials (`build --sbom`, `sbom`; CLAIMED 15 Dec 20:10Z by the
-   thread on branch `claude/project-thread-sv90ll`) and `cluster`,
-   `db`, `migrate`, `jupyter`, `dap`. Idea
+   carry a private copy to replace). The bill of materials is
+   done too (15 Dec): `dovyc build --sbom [cyclonedx|spdx|none]` (release
+   builds write CycloneDX unasked), `--provenance`, `[build] embed-sbom`
+   and `dovyc sbom BINARY` write the documents `dovy` writes, but for the
+   hash of each compiler's own program, compared by
+   `dovyc_writes_the_bill_of_materials_as_dovy_does`.
+   `driver/bill.dovy` is sbom.rs, `compiler/src/sbom.dovy` holds what
+   needs the MIR (reached packages, cbom.rs's cryptography: a new
+   algorithm of `crypto` goes into both tables), `driver/objfile.dovy`
+   reads the symbols and sections of ELF, Mach-O and PE programs, and
+   `driver/rtparts.dovy` is written by `compiler/tools/components.py`
+   from the runtime's sources (a test says when it is out of date).
+   Checked by hand only: the bill of a `windows-x64-gnu` build and the
+   section of a Mach-O object. Known differences: a program linked by
+   MSVC lists the runtime's `core` alone (`dovyc` writes no linker map),
+   there is no `dovy:cpu` (`dovyc build` has no `--cpu`), and a wrong
+   `--sbom` format is refused before the build. `dovyc build` now takes
+   the working directory's project when no path is given and puts a
+   project's program in `target/dev` (or `release`) without `-o`, as
+   `dovy build`. Still only in `dovy`: `cluster`, `db`, `migrate`,
+   `jupyter`, `dap`. Idea
    beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against

@@ -30,6 +30,17 @@ pub class Scope(pub prefix: String, pub name: String) {
     pub var deps: List<(String, String)> = []
     pub var migrated: Bool = false
     pub var pythonModule: Bool = false
+    // What the bill of materials lists of a package (chapter 18.12): its
+    // name as its manifest writes it, its version and license, and its
+    // entry of the lock file. `listed` is false for the scopes that are no
+    // package of the graph (a single file, the standard library).
+    pub var listed: Bool = false
+    pub var declared: String = ""
+    pub var version: String? = null
+    pub var source: String? = null
+    pub var commit: String? = null
+    pub var checksum: String? = null
+    pub var license: String? = null
 }
 
 pub class BuildUnit(pub name: String) {
@@ -72,6 +83,9 @@ pub class BuildUnit(pub name: String) {
     pub var pythonHome: Pinned? = null
     // A Python extension module's C code (chapter 15.3).
     pub var pythonC: String = ""
+    // `[build] embed-sbom`: the bill of materials goes inside the program
+    // (chapter 18.12).
+    pub var embedSbom: Bool = false
 }
 
 // A package name from a file or directory name: `hello-world` is
@@ -288,6 +302,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     unit.graph = graph
     unit.releaseDeps = top.releaseDeps
     unit.runners = top.runners
+    unit.embedSbom = top.embedSbom
     loadMigrations(unit)?
     unit.features = enabledFeatures(top.features, [], false)?
     let src = joinPath(root, "src")
@@ -327,6 +342,14 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
         }
         scope.migrated = p.manifest.migrated
         scope.pythonModule = i == 0 and (p.manifest.libType ?? "") == "python"
+        scope.listed = true
+        scope.declared = p.manifest.name
+        let locked = p.locked
+        scope.version = locked?.version ?? p.manifest.version?.text()
+        scope.source = locked?.source
+        scope.commit = locked?.commit
+        scope.checksum = locked?.checksum
+        scope.license = p.manifest.license
         unit.scopes.add(scope)
         i += 1
     }

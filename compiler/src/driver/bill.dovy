@@ -1,0 +1,580 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The bill of materials and the provenance of a build (chapter 18.12), as
+// crates/dovy_cli/src/sbom.rs writes them: the same entries, in the same
+// order, as the same JSON.
+//
+// The compiler knows every input of a build, so it writes them down: the
+// compiler, the runtime and the parts of it that were linked, every
+// package with its source, commit and checksum, every C library and
+// Python package from the lock file, the target and the build options.
+// Only what is in the output is listed: the caller says which packages
+// have a function the program reaches.
+//
+// The files hold no clock and no machine name unless `SOURCE_DATE_EPOCH`
+// gives a date, so the same build writes the same bytes.
+
+import compress
+import fs
+import json
+import json.{JsonMember, JsonValue}
+import os
+
+// The version of the toolchain, as the bill names its tool.
+pub const TOOLCHAIN_VERSION: String = "0.1.1"
+
+const TOOLCHAIN_LICENSE: String = "MIT OR Apache-2.0"
+
+// The sections that hold the bill inside a program: in its own segment on
+// macOS, and on Linux a section no segment loads.
+const BILL_SECTION_MACHO: String = "__sbom"
+const BILL_SECTION_ELF: String = ".dovy_sbom"
+
+// What the build was asked to do, as the bill records it.
+pub class BillOptions(pub release: Bool, pub target: String) {
+    // `--pgo`, as given.
+    pub var pgo: String = ""
+}
+
+// One entry of the bill, before it is written in either format.
+pub class BillEntry(pub kind: String, pub name: String) {
+    pub var version: String? = null
+    pub var source: String? = null
+    pub var commit: String? = null
+    pub var sha256: String? = null
+    pub var license: String? = null
+    pub var purl: String? = null
+    pub var properties: List<(String, String)> = []
+}
+
+// Everything the bill lists, in a fixed order.
+pub class Bill(pub root: BillEntry) {
+    pub var entries: List<BillEntry> = []
+    pub var properties: List<(String, String)> = []
+    // The algorithms and protocols the program reaches, as CycloneDX
+    // components.
+    pub var crypto: List<JsonValue> = []
+}
+
+// An object whose members are written sorted by key, as `serde_json`
+// writes its maps.
+pub class JsonFields {
+    var keys: List<String> = []
+    var values: List<JsonValue> = []
+
+    pub fun put(key: String, value: JsonValue): JsonFields {
+        for i in 0..<keys.count {
+            if keys[i] == key {
+                values[i] = value
+                return self
+            }
+        }
+        keys.add(key)
+        values.add(value)
+        return self
+    }
+
+    pub fun text(key: String, value: String): JsonFields = put(key, JsonValue.Str(value))
+
+    pub fun build(): JsonValue {
+        var order: List<Int> = []
+        for i in 0..<keys.count {
+            order.add(i)
+        }
+        order.sortBy { i -> keys[i] }
+        var members: List<JsonMember> = []
+        for i in order {
+            members.add(JsonMember(keys[i], values[i]))
+        }
+        return JsonValue.Object(members)
+    }
+}
+
+// `SOURCE_DATE_EPOCH` as an RFC 3339 date, when it is set.
+fun sourceDate(): String? {
+    let secs = (os.env("SOURCE_DATE_EPOCH") ?? return null).trim().toInt() ?? return null
+    return rfc3339(secs)
+}
+
+fun floorDiv(a: Int, b: Int): Int {
+    let q = a / b
+    return if a % b != 0 and (a < 0) != (b < 0) then q - 1 else q
+}
+
+fun twoDigits(n: Int): String = if n < 10 then "0$n" else "$n"
+
+// Seconds since 1970 as `YYYY-MM-DDTHH:MM:SSZ`.
+pub fun rfc3339(secs: Int): String {
+    let days = floorDiv(secs, 86400)
+    let rest = secs - days * 86400
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719468
+    let era = floorDiv(z, 146097)
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 then mp + 3 else mp - 9
+    let y = yoe + era * 400 + (if m <= 2 then 1 else 0)
+    var year = "$y"
+    while year.byteCount < 4 {
+        year = "0$year"
+    }
+    return "$year-${twoDigits(m)}-${twoDigits(d)}T${twoDigits(rest / 3600)}:${twoDigits(rest % 3600 / 60)}:${twoDigits(rest % 60)}Z"
+}
+
+// A UUID made from a hash, so that the same bill gets the same serial
+// number: version 8 (custom), RFC 9562 variant.
+fun uuidOf(hex: String): String =
+    "${hex.__slice(0, 8)}-${hex.__slice(8, 12)}-8${hex.__slice(13, 16)}-a${hex.__slice(17, 20)}-${hex.__slice(20, 32)}"
+
+fun withoutStart(text: String, start: String): String =
+    if text.startsWith(start) then text.__slice(start.byteCount, text.byteCount) else text
+
+// A package URL for a Git source on a forge `purl` knows.
+pub fun packageUrl(source: String, version: String?): String? {
+    if not source.startsWith("git+") {
+        return null
+    }
+    let rest = withoutStart(withoutStart(source, "git+"), "https://")
+    var kind = ""
+    for forge in [("github.com/", "github"), ("gitlab.com/", "gitlab"), ("bitbucket.org/", "bitbucket")] {
+        if kind == "" and rest.startsWith(forge.0) {
+            kind = forge.1
+        }
+    }
+    if kind == "" {
+        return null
+    }
+    var path = rest.__slice(rest.__find("/", 0) + 1, rest.byteCount)
+    while path.endsWith("/") {
+        path = path.__slice(0, path.byteCount - 1)
+    }
+    while path.endsWith(".git") {
+        path = path.__slice(0, path.byteCount - 4)
+    }
+    return if version != null then "pkg:$kind/$path@$version" else "pkg:$kind/$path"
+}
+
+fun readProgram(exe: String): Result<Bytes, String> {
+    match fs.readBytes(exe) {
+        Ok(b)  -> return Ok(b)
+        Err(e) -> return Err("cannot read $exe: ${e.message}")
+    }
+}
+
+// The bill of the program `exe` built from `unit`. `used` says, for each
+// scope of the unit, whether the program reaches one of its functions.
+pub fun collectBill(unit: BuildUnit, used: List<Bool>, exe: String, opts: BillOptions): Result<Bill, String> {
+    let bytes = readProgram(exe)?
+    let first = if unit.scopes.count > 0 and unit.scopes[0].listed then unit.scopes[0] else null
+    let root = BillEntry("application", unit.name)
+    root.version = first?.version
+    root.sha256 = hexDigest(bytes)
+    root.license = first?.license
+    let bill = Bill(root)
+    // The packages with a function the program reaches.
+    var i = 1
+    while i < unit.scopes.count {
+        let p = unit.scopes[i]
+        let reached = i < used.count and used[i]
+        i += 1
+        if not p.listed or not reached {
+            continue
+        }
+        let e = BillEntry("library", p.declared)
+        e.version = p.version
+        e.source = p.source
+        let source = p.source
+        if source != null {
+            e.purl = packageUrl(source, p.version)
+        }
+        e.commit = p.commit
+        e.sha256 = p.checksum
+        e.license = p.license
+        e.properties = [("dovy:kind", "dovy")]
+        bill.entries.add(e)
+    }
+    let std = BillEntry("library", "dovy-std")
+    std.version = TOOLCHAIN_VERSION
+    std.license = TOOLCHAIN_LICENSE
+    std.properties = [("dovy:kind", "standard library")]
+    bill.entries.add(std)
+    let runtime = BillEntry("library", "dovy-runtime")
+    runtime.version = TOOLCHAIN_VERSION
+    runtime.license = TOOLCHAIN_LICENSE
+    for part in runtimeComponents(bytes) {
+        runtime.properties.add(("dovy:runtime-component", part))
+    }
+    bill.entries.add(runtime)
+    // C libraries and Python packages, from the lock file.
+    var lockSum: String? = null
+    if unit.root != "" {
+        let text = fs.readText(joinPath(unit.root, "dovy.lock")).ok()
+        if text != null {
+            lockSum = hexDigest(text.bytes())
+            let python = pythonUsed(unit)
+            for f in parseForeign(text)? {
+                if f.kind != "c" and not (f.kind == "python" and python) {
+                    continue
+                }
+                let e = BillEntry("library", f.name)
+                e.version = f.version ?? f.tag
+                e.source = f.source
+                e.commit = f.commit
+                e.sha256 = f.sha256
+                if f.kind == "python" {
+                    let v = f.version
+                    e.purl = if v != null then "pkg:pypi/${f.name}@$v" else "pkg:pypi/${f.name}"
+                }
+                e.properties = [("dovy:kind", f.kind)]
+                bill.entries.add(e)
+            }
+        }
+    }
+    // C libraries found on the system, which the lock file does not pin.
+    for flag in unit.cLibs.link {
+        if not flag.startsWith("-l") {
+            continue
+        }
+        let lib = flag.__slice(2, flag.byteCount)
+        var listed = false
+        for e in bill.entries {
+            if e.name == lib {
+                listed = true
+            }
+        }
+        if listed {
+            continue
+        }
+        let e = BillEntry("library", lib)
+        e.source = "system"
+        e.properties = [("dovy:kind", "c")]
+        bill.entries.add(e)
+    }
+    bill.properties.add(("dovy:target", opts.target))
+    bill.properties.add(("dovy:mode", if opts.release then "release" else "dev"))
+    if opts.pgo != "" {
+        bill.properties.add(("dovy:pgo", if opts.pgo == "record" then "record" else "profile"))
+    }
+    let sum = lockSum
+    if sum != null {
+        bill.properties.add(("dovy:lock-sha256", sum))
+    }
+    return Ok(bill)
+}
+
+fun pairs(items: List<(String, String)>): List<JsonValue> {
+    var out: List<JsonValue> = []
+    for p in items {
+        out.add(JsonFields().text("name", p.0).text("value", p.1).build())
+    }
+    return out
+}
+
+fun cyclonedxComponent(e: BillEntry, ref: String): JsonValue {
+    let c = JsonFields()
+    c.text("type", e.kind).text("bom-ref", ref).text("name", e.name)
+    let version = e.version
+    if version != null {
+        c.text("version", version)
+    }
+    let sha = e.sha256
+    if sha != null {
+        c.put("hashes", JsonValue.Array([JsonFields().text("alg", "SHA-256").text("content", sha).build()]))
+    }
+    let license = e.license
+    if license != null {
+        c.put("licenses", JsonValue.Array([JsonFields().text("expression", license).build()]))
+    }
+    let purl = e.purl
+    if purl != null {
+        c.text("purl", purl)
+    }
+    var props = pairs(e.properties)
+    let commit = e.commit
+    if commit != null {
+        props.add(JsonFields().text("name", "dovy:commit").text("value", commit).build())
+    }
+    let source = e.source
+    if source != null {
+        let url = withoutStart(source, "git+")
+        if url.contains("://") {
+            let kind = if source.startsWith("git+") then "vcs" else "distribution"
+            c.put("externalReferences", JsonValue.Array([JsonFields().text("type", kind).text("url", url).build()]))
+        }
+        props.add(JsonFields().text("name", "dovy:source").text("value", source).build())
+    }
+    if not props.isEmpty {
+        c.put("properties", JsonValue.Array(props))
+    }
+    return c.build()
+}
+
+fun textsOf(items: List<String>): JsonValue {
+    var out: List<JsonValue> = []
+    for s in items {
+        out.add(JsonValue.Str(s))
+    }
+    return JsonValue.Array(out)
+}
+
+// The bill as a CycloneDX 1.6 document.
+pub fun cyclonedx(bill: Bill): JsonValue {
+    var refs: List<String> = []
+    var components: List<JsonValue> = []
+    var i = 0
+    for e in bill.entries {
+        refs.add("${e.name}-$i")
+        components.add(cyclonedxComponent(e, refs[i]))
+        i += 1
+    }
+    for c in bill.crypto {
+        match c.get("bom-ref") {
+            JsonValue.Str(r) -> refs.add(r)
+            else             -> {}
+        }
+        components.add(c)
+    }
+    let metadata = JsonFields()
+    let date = sourceDate()
+    if date != null {
+        metadata.text("timestamp", date)
+    }
+    let tool = JsonFields().text("type", "application").text("name", "dovy").text("version", TOOLCHAIN_VERSION).build()
+    metadata.put("tools", JsonFields().put("components", JsonValue.Array([tool])).build())
+    metadata.put("component", cyclonedxComponent(bill.root, "root"))
+    metadata.put("properties", JsonValue.Array(pairs(bill.properties)))
+    let bom = JsonFields()
+    bom.text("bomFormat", "CycloneDX").text("specVersion", "1.6").put("version", JsonValue.Integer(1))
+    bom.put("metadata", metadata.build()).put("components", JsonValue.Array(components))
+    bom.put("dependencies", JsonValue.Array([JsonFields().text("ref", "root").put("dependsOn", textsOf(refs)).build()]))
+    // The serial number is the hash of everything else.
+    let serial = "urn:uuid:${uuidOf(hexDigest(bom.build().show().bytes()))}"
+    return bom.text("serialNumber", serial).build()
+}
+
+fun spdxId(text: String): String {
+    let out = StringBuilder()
+    for ch in text.chars() {
+        let kept = (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '.' or ch == '-'
+        out.append(if kept then "$ch" else "-")
+    }
+    return out.build()
+}
+
+fun spdxPackage(e: BillEntry, id: String): JsonValue {
+    let p = JsonFields()
+    p.text("name", e.name).text("SPDXID", id)
+    let version = e.version
+    if version != null {
+        p.text("versionInfo", version)
+    }
+    let source = e.source
+    p.text("downloadLocation", if source != null and source.contains("://") then source else "NOASSERTION")
+    p.put("filesAnalyzed", JsonValue.Bool(false))
+    p.text("licenseConcluded", "NOASSERTION")
+    p.text("licenseDeclared", e.license ?? "NOASSERTION")
+    p.text("copyrightText", "NOASSERTION")
+    let sha = e.sha256
+    if sha != null {
+        p.put("checksums", JsonValue.Array([JsonFields().text("algorithm", "SHA256").text("checksumValue", sha).build()]))
+    }
+    let purl = e.purl
+    if purl != null {
+        let reference = JsonFields().text("referenceCategory", "PACKAGE-MANAGER").text("referenceType", "purl").text("referenceLocator", purl)
+        p.put("externalRefs", JsonValue.Array([reference.build()]))
+    }
+    var notes: List<String> = []
+    for prop in e.properties {
+        notes.add("${prop.0}=${prop.1}")
+    }
+    let commit = e.commit
+    if commit != null {
+        notes.add("dovy:commit=$commit")
+    }
+    if not notes.isEmpty {
+        p.text("comment", notes.join("; "))
+    }
+    return p.build()
+}
+
+// The bill as an SPDX 2.3 document.
+pub fun spdx(bill: Bill): JsonValue {
+    var packages = [spdxPackage(bill.root, "SPDXRef-Package-root")]
+    var relationships = [
+        JsonFields().text("spdxElementId", "SPDXRef-DOCUMENT").text("relationshipType", "DESCRIBES").text("relatedSpdxElement", "SPDXRef-Package-root").build(),
+    ]
+    var i = 0
+    for e in bill.entries {
+        let id = "SPDXRef-Package-${spdxId(e.name)}-$i"
+        packages.add(spdxPackage(e, id))
+        relationships.add(JsonFields().text("spdxElementId", "SPDXRef-Package-root").text("relationshipType", "CONTAINS").text("relatedSpdxElement", id).build())
+        i += 1
+    }
+    var notes: List<String> = []
+    for prop in bill.properties {
+        notes.add("${prop.0}=${prop.1}")
+    }
+    let comment = notes.join("; ")
+    let body = JsonFields().put("packages", JsonValue.Array(packages)).put("relationships", JsonValue.Array(relationships)).text("comment", comment)
+    let hash = hexDigest(body.build().show().bytes())
+    let creation = JsonFields()
+    // SPDX requires a date: without SOURCE_DATE_EPOCH, the start of 1970.
+    creation.text("created", sourceDate() ?? rfc3339(0)).put("creators", textsOf(["Tool: dovy-$TOOLCHAIN_VERSION"])).text("comment", comment)
+    let doc = JsonFields()
+    doc.text("spdxVersion", "SPDX-2.3").text("dataLicense", "CC0-1.0").text("SPDXID", "SPDXRef-DOCUMENT").text("name", bill.root.name)
+    doc.text("documentNamespace", "https://spdx.org/spdxdocs/${spdxId(bill.root.name)}-${uuidOf(hash)}")
+    doc.put("creationInfo", creation.build()).put("packages", JsonValue.Array(packages)).put("relationships", JsonValue.Array(relationships))
+    return doc.build()
+}
+
+// The path of a file written beside the output: `<output>.<suffix>`.
+pub fun besideProgram(exe: String, suffix: String): String = "$exe.$suffix"
+
+// Write `text` and a line end into `path`.
+pub fun writeRecord(path: String, doc: JsonValue): Result<Unit, String> {
+    match fs.writeText(path, doc.pretty() + "\n") {
+        Ok(_)  -> return Ok(Unit)
+        Err(e) -> return Err("cannot write $path: ${e.message}")
+    }
+}
+
+fun forwardSlashes(path: String): String = path.replace("\\", "/")
+
+// Write `<exe>.provenance.json`: an in-toto statement whose predicate is
+// SLSA provenance 1.0, with the hash of the output, of every source file
+// and of the manifest and lock file, the compiler, and the command.
+pub fun writeProvenance(unit: BuildUnit, exe: String, opts: BillOptions, command: List<String>): Result<Unit, String> {
+    let bytes = readProgram(exe)?
+    var deps: List<JsonValue> = []
+    var paths: List<(String, String)> = []
+    if unit.root != "" {
+        for f in ["dovy.toml", "dovy.lock"] {
+            if isFile(joinPath(unit.root, f)) {
+                paths.add((joinPath(unit.root, f), f))
+            }
+        }
+    }
+    var files: List<SourceFile> = []
+    for f in unit.files {
+        if not f.generated and isFile(f.path) {
+            files.add(f)
+        }
+    }
+    var last = ""
+    let ordered = files.sortedWith { a, b -> comparePaths(a.path, b.path) }
+    for f in ordered {
+        if f.path == last {
+            continue
+        }
+        last = f.path
+        paths.add((f.path, shownOf(f)))
+    }
+    for p in paths {
+        let data = match fs.readBytes(p.0) {
+            Ok(b)  -> b
+            Err(e) -> return Err("cannot read ${p.0}: ${e.message}")
+        }
+        // Inside a project, a path from its root; a single file, as it
+        // was named.
+        var uri = p.1
+        if unit.root != "" {
+            uri = p.0
+            for sep in ["/", "\\"] {
+                if uri.startsWith(unit.root + sep) {
+                    uri = uri.__slice(unit.root.byteCount + 1, uri.byteCount)
+                }
+            }
+        }
+        deps.add(JsonFields().text("uri", forwardSlashes(uri)).put("digest", JsonFields().text("sha256", hexDigest(data)).build()).build())
+    }
+    deps.add(JsonFields().text("uri", "pkg:generic/dovy@$TOOLCHAIN_VERSION").put("annotations", JsonFields().text("role", "compiler").build()).build())
+    let metadata = JsonFields()
+    let date = sourceDate()
+    if date != null {
+        metadata.text("startedOn", date).text("finishedOn", date)
+    }
+    let parameters = JsonFields().put("command", textsOf(command)).text("target", opts.target).put("release", JsonValue.Bool(opts.release))
+    let definition = JsonFields().text("buildType", "https://dovy-lang.org/build/v1").put("externalParameters", parameters.build()).put("resolvedDependencies", JsonValue.Array(deps))
+    let details = JsonFields().put("builder", JsonFields().text("id", "https://dovy-lang.org/dovy@$TOOLCHAIN_VERSION").build()).put("metadata", metadata.build())
+    let subject = JsonFields().text("name", fileName(exe)).put("digest", JsonFields().text("sha256", hexDigest(bytes)).build())
+    let statement = JsonFields()
+    statement.text("_type", "https://in-toto.io/Statement/v1").put("subject", JsonValue.Array([subject.build()]))
+    statement.text("predicateType", "https://slsa.dev/provenance/v1")
+    statement.put("predicate", JsonFields().put("buildDefinition", definition.build()).put("runDetails", details.build()).build())
+    return writeRecord(besideProgram(exe, "provenance.json"), statement.build())
+}
+
+// `[build] embed-sbom`: the CycloneDX bill of the program as linked,
+// gzipped. It lists everything the file beside it lists but the hash of
+// the program, which a file cannot hold of itself.
+pub fun embeddedBill(bill: Bill): Bytes {
+    bill.root.sha256 = null
+    return compress.gzip(cyclonedx(bill).show().bytes())
+}
+
+// An object file whose one section holds `bill`, written as `base` and an
+// ending, and assembled with the C compiler driver.
+pub fun billSection(bill: Bytes, base: String, triple: String): Result<String, String> {
+    if triple != os.target() or triple.contains("windows") {
+        return Err("[build] embed-sbom is not supported for $triple yet; the bill beside the program lists the same")
+    }
+    let data = "$base.sbom.gz"
+    let asm = "$base.sbom.s"
+    let out = "$base.sbom.o"
+    if fs.writeBytes(data, bill).ok() == null {
+        return Err("cannot write $data")
+    }
+    // On Linux the section is not allocated, so it is in the file and in
+    // no segment; `R` (retain) keeps `--gc-sections` from dropping it,
+    // and the empty GNU-stack note keeps the stack non-executable.
+    let section = if triple.contains("apple") then ".section __DOVY,$BILL_SECTION_MACHO,regular,no_dead_strip" else ".section .note.GNU-stack,\"\",@progbits\n.section $BILL_SECTION_ELF,\"R\",@progbits"
+    let path = forwardSlashes(data).replace("\"", "\\\"")
+    if fs.writeText(asm, "$section\n.incbin \"$path\"\n").ok() == null {
+        return Err("cannot write $asm")
+    }
+    let cc = os.env("DOVY_LINKER") ?? "cc"
+    let result = match os.run(cc, ["-c", asm, "-o", out]) {
+        Ok(o)  -> o
+        Err(e) -> return Err("cannot run $cc: ${e.message}")
+    }
+    if not result.success {
+        return Err("assembling the bill of materials failed:\n${result.stderr}")
+    }
+    return Ok(out)
+}
+
+// The bill stored inside the program `bytes`, if it has one.
+pub fun readEmbeddedBill(bytes: Bytes): Result<String?, String> {
+    let data = programSection(bytes, [BILL_SECTION_MACHO, BILL_SECTION_ELF]) ?? return Ok(null)
+    let text = match compress.gunzip(data) {
+        Ok(b)  -> b.decodeUtf8()
+        Err(e) -> return Err("the bill of materials inside the program is damaged: ${e.message}")
+    }
+    if text == null {
+        return Err("the bill of materials inside the program is damaged: it is not UTF-8 text")
+    }
+    match json.parse(text) {
+        Ok(doc) -> return Ok(doc.pretty() + "\n")
+        Err(e)  -> return Err(e.message)
+    }
+}
+
+// `dovy sbom <binary>`: the bill of materials of a built program, from
+// inside it (`embed-sbom`), or else from the file beside it.
+pub fun showBill(binary: String): Result<String, String> {
+    let bytes = readProgram(binary)?
+    let inside = readEmbeddedBill(bytes)?
+    if inside != null {
+        return Ok(inside)
+    }
+    let path = besideProgram(binary, "sbom.json")
+    let text = fs.readText(path).ok()
+    if text == null {
+        return Err("$binary has no bill of materials inside it or beside it ($path); `dovy build --release` writes one, and `[build] embed-sbom = true` stores one inside")
+    }
+    return Ok(text)
+}

@@ -1,0 +1,377 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the driver reads in a linked program: the names of its symbols and
+// the bytes of a section, in the three formats programs are linked in
+// (ELF, Mach-O and PE, 64 bits, little endian). The bill of materials
+// (chapter 18.12) lists the components of the runtime found among the
+// symbols, as `runtime_components` of crates/dovy_cli/src/size.rs does,
+// and `dovyc sbom` reads the bill a program holds in a section.
+//
+// A file that is cut short or is none of the three has no symbols and no
+// sections: nothing here fails on what it reads.
+
+// The number of `size` bytes at `at`, or 0 past the end.
+fun objRead(b: Bytes, at: Int, size: Int): Int {
+    if at < 0 or at + size > b.count {
+        return 0
+    }
+    if size == 1 {
+        return b.readU8(at)
+    }
+    if size == 2 {
+        return b.readU16(at)
+    }
+    if size == 4 {
+        return b.readU32(at)
+    }
+    // Offsets and sizes: a file is far below 2^63 bytes.
+    return b.readU32(at) + b.readU32(at + 4) % 2147483648 * 4294967296
+}
+
+// The text at `at` up to a zero byte, at most `most` bytes when given.
+fun objText(b: Bytes, at: Int, most: Int = -1): String {
+    if at < 0 or at >= b.count {
+        return ""
+    }
+    var end = at
+    let stop = if most >= 0 and at + most < b.count then at + most else b.count
+    while end < stop and b.readU8(end) != 0 {
+        end += 1
+    }
+    return b.slice(at, end).decodeUtf8() ?? ""
+}
+
+fun isElf(b: Bytes): Bool =
+    b.count >= 64 and b.readU32(0) == 0x464c457f and b.readU8(4) == 2 and b.readU8(5) == 1
+
+fun isMachO(b: Bytes): Bool = b.count >= 32 and b.readU32(0) == 0xfeedfacf
+
+// Where the COFF header of a PE file is, or -1.
+fun peHeader(b: Bytes): Int {
+    if b.count < 64 or b.readU16(0) != 0x5a4d {
+        return -1
+    }
+    let at = b.readU32(0x3c)
+    if at + 24 > b.count or b.readU32(at) != 0x4550 {
+        return -1
+    }
+    return at + 4
+}
+
+// The symbols kept: the first of each address of a section.
+class ObjNames {
+    var seen: Set<String> = Set()
+    internal var names: List<String> = []
+
+    internal fun add(section: Int, address: Int, name: String) {
+        let key = "$section:$address"
+        if name == "" or seen.contains(key) {
+            return
+        }
+        seen.add(key)
+        names.add(name)
+    }
+}
+
+// The names of the functions and data of the program `b`: the symbols of
+// its symbol table that are defined in a section the file holds bytes
+// of. Zeroed memory takes no room in the file and is left out.
+pub fun programSymbols(b: Bytes): List<String> {
+    let out = ObjNames()
+    if isElf(b) {
+        elfSymbols(b, out)
+    } else if isMachO(b) {
+        machSymbols(b, out)
+    } else if peHeader(b) >= 0 {
+        peSymbols(b, out)
+    }
+    return out.names
+}
+
+fun elfSymbols(b: Bytes, out: ObjNames) {
+    let headers = objRead(b, 0x28, 8)
+    let size = objRead(b, 0x3a, 2)
+    let count = objRead(b, 0x3c, 2)
+    var s = 0
+    while s < count {
+        let h = headers + s * size
+        s += 1
+        // SHT_SYMTAB.
+        if objRead(b, h + 4, 4) != 2 {
+            continue
+        }
+        let table = objRead(b, h + 24, 8)
+        let bytes = objRead(b, h + 32, 8)
+        let strings = objRead(b, headers + objRead(b, h + 40, 4) * size + 24, 8)
+        var i = 1
+        while (i + 1) * 24 <= bytes {
+            let e = table + i * 24
+            i += 1
+            let kind = objRead(b, e + 4, 1) % 16
+            // Objects, functions, common blocks and indirect functions.
+            if kind != 1 and kind != 2 and kind != 5 and kind != 10 {
+                continue
+            }
+            let section = objRead(b, e + 6, 2)
+            if section == 0 or section >= 0xff00 or section >= count {
+                continue
+            }
+            // SHT_NOBITS: zeroed memory.
+            if objRead(b, headers + section * size + 4, 4) == 8 {
+                continue
+            }
+            out.add(section, objRead(b, e + 8, 8), objText(b, strings + objRead(b, e, 4)))
+        }
+    }
+}
+
+// A section of a Mach-O file: whether symbols in it count, its address
+// and where its bytes are.
+value MachSection(name: String, counted: Bool, address: Int, offset: Int, size: Int)
+
+fun machSections(b: Bytes): List<MachSection> {
+    var out: List<MachSection> = []
+    let commands = objRead(b, 16, 4)
+    var at = 32
+    var c = 0
+    while c < commands and at + 8 <= b.count {
+        let size = objRead(b, at + 4, 4)
+        // LC_SEGMENT_64.
+        if objRead(b, at, 4) == 0x19 {
+            let sections = objRead(b, at + 64, 4)
+            var k = 0
+            while k < sections {
+                let s = at + 72 + k * 80
+                k += 1
+                let flags = objRead(b, s + 64, 4)
+                let kind = flags % 256
+                let debug = objText(b, s + 16, 16) == "__DWARF" or flags / 0x02000000 % 2 == 1
+                // Zeroed and thread-local sections, and kinds unknown,
+                // hold no symbol that counts.
+                let counted = not debug and kind != 1 and kind != 0xc and kind != 0xf and (
+                    kind < 0x11 or kind == 0x14 or kind == 0x15 or kind == 0x16
+                )
+                out.add(
+                    MachSection(
+                        objText(b, s, 16),
+                        counted,
+                        objRead(b, s + 32, 8),
+                        objRead(b, s + 48, 4),
+                        objRead(b, s + 40, 8),
+                    ),
+                )
+            }
+        }
+        if size == 0 {
+            break
+        }
+        at += size
+        c += 1
+    }
+    return out
+}
+
+fun machSymbols(b: Bytes, out: ObjNames) {
+    let sections = machSections(b)
+    let commands = objRead(b, 16, 4)
+    var at = 32
+    var c = 0
+    while c < commands and at + 8 <= b.count {
+        let size = objRead(b, at + 4, 4)
+        // LC_SYMTAB.
+        if objRead(b, at, 4) == 2 {
+            let table = objRead(b, at + 8, 4)
+            let count = objRead(b, at + 12, 4)
+            let strings = objRead(b, at + 16, 4)
+            var i = 0
+            while i < count {
+                let e = table + i * 16
+                i += 1
+                let kind = objRead(b, e + 4, 1)
+                // No debugger's entries, and only what a section defines.
+                if kind >= 0x20 or kind / 2 % 8 != 7 {
+                    continue
+                }
+                let section = objRead(b, e + 5, 1)
+                if section == 0 or section > sections.count or not sections[section - 1].counted {
+                    continue
+                }
+                let name = objText(b, strings + objRead(b, e, 4))
+                let address = objRead(b, e + 8, 8)
+                // The assembler's own name for the start of a section.
+                if kind % 2 == 0 and address == sections[
+                    section - 1
+                ].address and isSectionLabel(name) {
+                    continue
+                }
+                out.add(section, address, name)
+            }
+        }
+        if size == 0 {
+            break
+        }
+        at += size
+        c += 1
+    }
+}
+
+// `ltmp` and digits.
+fun isSectionLabel(name: String): Bool {
+    if name.byteCount <= 4 or not name.startsWith("ltmp") {
+        return false
+    }
+    var i = 4
+    while i < name.byteCount {
+        let ch = name.__byte(i)
+        if ch < 48 or ch > 57 {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fun peSymbols(b: Bytes, out: ObjNames) {
+    let coff = peHeader(b)
+    let sectionCount = objRead(b, coff + 2, 2)
+    let table = objRead(b, coff + 8, 4)
+    let count = objRead(b, coff + 12, 4)
+    let sections = coff + 20 + objRead(b, coff + 16, 2)
+    let strings = table + count * 18
+    if table == 0 {
+        return
+    }
+    var i = 0
+    while i < count {
+        let e = table + i * 18
+        let aux = objRead(b, e + 17, 1)
+        i += 1 + aux
+        let storage = objRead(b, e + 16, 1)
+        // External, weak external and static symbols; a static one with
+        // a section's record names the section.
+        if storage != 2 and storage != 105 and storage != 3 {
+            continue
+        }
+        if storage == 3 and aux > 0 and objRead(b, e + 14, 2) == 0 {
+            continue
+        }
+        let section = objRead(b, e + 12, 2)
+        if section == 0 or section > sectionCount {
+            continue
+        }
+        let flags = objRead(b, sections + (section - 1) * 40 + 36, 4)
+        let code = flags / 0x20 % 2 == 1 or flags / 0x20000000 % 2 == 1
+        // Zeroed memory.
+        if not code and flags / 0x40 % 2 == 0 and flags / 0x80 % 2 == 1 {
+            continue
+        }
+        let name = if objRead(b, e, 4) == 0 then objText(
+            b,
+            strings + objRead(b, e + 4, 4),
+        ) else objText(b, e, 8)
+        out.add(section, objRead(b, e + 8, 4), name)
+    }
+}
+
+// The bytes of the first section of the program `b` named one of
+// `names`, or null when it has none.
+pub fun programSection(b: Bytes, names: List<String>): Bytes? {
+    if isElf(b) {
+        let headers = objRead(b, 0x28, 8)
+        let size = objRead(b, 0x3a, 2)
+        let count = objRead(b, 0x3c, 2)
+        let strings = objRead(b, headers + objRead(b, 0x3e, 2) * size + 24, 8)
+        var s = 1
+        while s < count {
+            let h = headers + s * size
+            s += 1
+            if not names.contains(objText(b, strings + objRead(b, h, 4))) {
+                continue
+            }
+            let at = objRead(b, h + 24, 8)
+            let bytes = objRead(b, h + 32, 8)
+            if objRead(b, h + 4, 4) == 8 or at + bytes > b.count {
+                return Bytes.empty()
+            }
+            return b.slice(at, at + bytes)
+        }
+        return null
+    }
+    if isMachO(b) {
+        for s in machSections(b) {
+            if names.contains(s.name) {
+                if s.offset == 0 or s.offset + s.size > b.count {
+                    return Bytes.empty()
+                }
+                return b.slice(s.offset, s.offset + s.size)
+            }
+        }
+    }
+    return null
+}
+
+// Whether `b` is a program of one of the formats read here.
+pub fun isProgram(b: Bytes): Bool = isElf(b) or isMachO(b) or peHeader(b) >= 0
+
+// The Rust module of a mangled runtime symbol: `fiber` in
+// `_RNvNtCs.._12dovy_runtime5fiber9hand_over`.
+fun rustModule(name: String): String? {
+    let mark = "12dovy_runtime"
+    let found = name.__find(mark, 0)
+    if found < 0 {
+        return null
+    }
+    var at = found + mark.byteCount
+    var n = 0
+    var digits = 0
+    while at < name.byteCount and name.__byte(at) >= 48 and name.__byte(at) <= 57 {
+        n = n * 10 + name.__byte(at) - 48
+        at += 1
+        digits += 1
+        if digits > 9 {
+            return null
+        }
+    }
+    if digits == 0 or at + n > name.byteCount {
+        return null
+    }
+    return name.__slice(at, at + n)
+}
+
+// The components of the runtime linked into the program `b`, sorted, as
+// the bill of materials names them (`runtime_components` of size.rs).
+pub fun runtimeComponents(b: Bytes): List<String> {
+    var parts: Map<String, String> = [:]
+    for entry in RUNTIME_PARTS {
+        let at = entry.__find(" ", 0)
+        parts[entry.__slice(0, at)] = entry.__slice(at + 1, entry.byteCount)
+    }
+    var out: List<String> = []
+    for symbol in programSymbols(b) {
+        // Mach-O puts `_` before a C name.
+        let plain =
+            if symbol.startsWith("_") and parts.containsKey(symbol.__slice(1, symbol.byteCount)) then symbol.__slice(1, symbol.byteCount) else symbol
+        var part = parts[plain]
+        if part == null {
+            let module = rustModule(plain) ?? continue
+            part = if ["fiber", "cycles", "io", "ffi", "unwind", "sys"].contains(module) then module else "lib"
+        }
+        let label = match part ?? "" {
+            "fiber"  -> "scheduler"
+            "cycles" -> "cycle-collector"
+            "io"     -> "io"
+            "ffi"    -> "c-calls"
+            "unwind" -> "stack-traces"
+            "sys"    -> "system"
+            else     -> "core"
+        }
+        if not out.contains(label) {
+            out.add(label)
+        }
+    }
+    if out.isEmpty {
+        out.add("core")
+    }
+    return out.sorted()
+}

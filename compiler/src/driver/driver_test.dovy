@@ -359,3 +359,36 @@ test "the public surface holds signatures, and says what a version breaks" {
     assert(githubNewFile("https://github.com/dovy-lang/index", "packages/ht/http/1.0.0.toml", "a = \"b\"\n") == "https://github.com/dovy-lang/index/new/main/packages/ht/http?filename=1.0.0.toml&value=a%20%3D%20%22b%22%0A")
     assert(githubNewFile("https://gitlab.com/a/b", "p/x.toml", "") == null)
 }
+
+test "the symbols of a program name the runtime's components" {
+    // This test's own program, in the format of the system it runs on.
+    let bytes = fs.readBytes(os.executablePath() ?? "").ok() ?? Bytes.empty()
+    assert isProgram(bytes)
+    let parts = runtimeComponents(bytes)
+    assert parts.contains("core")
+    let symbols = programSymbols(bytes)
+    // A program linked without a symbol table lists the core alone.
+    if not symbols.isEmpty {
+        assert parts.contains("scheduler")
+        assert parts == parts.sorted()
+    }
+    assert programSection(bytes, ["no such section"]) == null
+    // What is no program has no symbols and no sections.
+    let text = "not a program".bytes()
+    assert not isProgram(text)
+    assert programSymbols(text).isEmpty
+    assert programSection(text, [".text"]) == null
+    assert runtimeComponents(Bytes.empty()) == ["core"]
+}
+
+test "the bill of materials writes dates, package URLs and sorted members" {
+    assert rfc3339(0) == "1970-01-01T00:00:00Z"
+    assert rfc3339(1765324800) == "2025-12-10T00:00:00Z"
+    assert rfc3339(951782400 + 3661) == "2000-02-29T01:01:01Z"
+    assert rfc3339(-1) == "1969-12-31T23:59:59Z"
+    assert packageUrl("git+https://github.com/acme/orm", "0.9.1") == "pkg:github/acme/orm@0.9.1"
+    assert packageUrl("git+https://gitlab.com/acme/orm.git/", null) == "pkg:gitlab/acme/orm"
+    assert packageUrl("path+../x", null) == null
+    assert packageUrl("git+https://example.org/acme/orm", "1.0.0") == null
+    assert JsonFields().text("b", "1").put("a", JsonValue.Integer(2)).text("b", "3").build().show() == "{\"a\":2,\"b\":\"3\"}"
+}
