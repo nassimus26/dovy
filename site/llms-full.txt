@@ -238,7 +238,7 @@ language
 - Everything is private unless it says otherwise. A top-level declaration with no modifier is private to its *file*; `internal` opens it to the package (the directory), `pub` to everyone who imports it. Forgetting `internal` is the usual cause of "`helper` is private to the file that declares it".
 - Return types may be left out only on an expression body, and never on a `pub` or recursive function.
 - Extensions: `fun String.shout(): String = self + "!"` adds a method to any type; `extend T : Trait { ... }` implements a trait for a type you did not write, built-in types included (`extend Int : Describe { fun describe(): String = ... }`, then `5.describe()`, `T: Describe` and `any Describe` all work). `Show`, `Hash`, `Eq` and `Ord` of built-in types cannot be replaced.
-- Traits are interfaces and abstract classes at once (they may carry fields); there is no `interface` or `abstract`. `any Trait` is a boxed value of any implementing type; generics `fun f<T: Ord>(x: T)` are compiled per type. A trait's `static fun empty(): Self` is called on a type: `Total.empty()`, `T.empty()` in a generic function, `Self.empty()` inside the trait; never on a value, and such a trait cannot be used with `any`. Delegation: `class Car(engine: Engine) : Drivable by engine` forwards every member of `Drivable` that `Car` does not write to `engine` (a field, not `var`); replacing a forwarded member takes `override`.
+- Traits are interfaces and abstract classes at once (they may carry fields); there is no `interface` or `abstract`. `any Trait` is a boxed value of any implementing type; generics `fun f<T: Ord>(x: T)` are compiled per type. A trait's `static fun empty(): Self` is called on a type: `Total.empty()`, `T.empty()` in a generic function, `Self.empty()` inside the trait; never on a value, and such a trait cannot be used with `any`. A trait's `pub static const MAX: Int = 12` (or `static lazy let`) is one value for the trait: `MAX` inside it, `Shape.MAX` outside; never on an implementing type. Delegation: `class Car(engine: Engine) : Drivable by engine` forwards every member of `Drivable` that `Car` does not write to `engine` (a field, not `var`); replacing a forwarded member takes `override`.
 - Imports name packages: `import http.{Server, Router}`, `import json`. The prelude (`List`, `Map`, `Set`, `String`, `Result`, `Duration`, `print`...) needs no import.
 - Tests sit beside the code: `test "name" { assert 1 + 1 == 2 }`, run with `dovy test`.
 
@@ -715,6 +715,32 @@ fun main() {
 ```text
 7
 0
+```
+
+A trait may hold constants too, one value for the trait whatever implements it: `static const` computed by the compiler, `static lazy let` on first read. Its members name them by their short name; elsewhere they are read through the trait, and only the `pub` ones.
+
+```kotlin dovy
+trait Shape {
+    pub static const MAX_SIDES: Int = 12
+    static const UNIT = "cm"
+
+    fun sides(): Int
+    fun describe() = "${sides()} sides in $UNIT, at most $MAX_SIDES"
+}
+
+value Square(side: Int) : Shape {
+    fun sides() = 4
+}
+
+fun main() {
+    print(Square(2).describe())
+    print(Shape.MAX_SIDES)
+}
+```
+
+```text
+4 sides in cm, at most 12
+12
 ```
 
 A type can also implement a trait by handing it to a part it holds: `Drivable by engine` forwards every member of `Drivable` that the type does not write itself, and `override` replaces one.
@@ -2479,7 +2505,8 @@ A trait may contain:
 | Default property | `get label = name.upper()` | May replace it |
 | Required static function | `static fun parse(s: String): Self?` | Must provide it |
 | Fields | In the trait's header | Inherits them; see below |
-| Constants and nested types | `const`, nested declarations | |
+| Constants | `static const MAX: Int = 12`, `static lazy let` | Shares the trait's one value |
+| Nested types | nested declarations | |
 
 Rules:
 
@@ -2491,7 +2518,8 @@ Rules:
 - A trait may have type parameters: `trait Repository<T, Id>`.
 - A member that must not be replaced is written as an extension function on the types that implement the trait, `fun T.id<T: Shape>() = name.lower()`, which is dispatched statically ([3.8](https://dovy.cc/spec/03-bindings-and-functions.md#38-extension-functions)).
 - A static function of a trait is called on a type: on the implementing type, `Celsius.parse(s)`; on a type parameter bound by the trait, `T.parse(s)`, which a generic function calls once per type it is expanded for; and on `Self` in the trait's own default members, `Self.parse(s)`, or by its bare name. It has no `self`, so it is never `mut`, and a value of the trait does not reach it: `x.parse(s)` on a `T` is refused, and a trait with a static function cannot be used with `any`. A static function with a body is a default, which an implementing type may replace with `override static fun`.
-- Status: implemented: required members, defaults, properties, `mut fun`s, traits extending traits, type parameters, and static functions (`run/trait_static_functions.dovy`, `errors/trait_static_functions.dovy`). Not yet: static properties and constants in a trait, nested types in a trait, traits with fields (5.3).
+- A trait's `static const` and `static lazy let` are values of the trait itself, the same whatever implements it, so their type cannot name the trait's type parameters or `Self`. As in a type (4.5), the trait's own members name them by their short name and code elsewhere through the trait, `Shape.MAX_SIDES`; one without `pub` or `internal` is private to the trait. A trait extending it reads its visible ones by their short name too. An implementing type does not inherit them: `Square.MAX_SIDES` is not a member. They are computed once and never assigned, and there is no `static var` or `static let`.
+- Status: implemented: required members, defaults, properties, `mut fun`s, traits extending traits, type parameters, static functions (`run/trait_static_functions.dovy`, `errors/trait_static_functions.dovy`), and constants (`run/trait_constants.dovy`, `errors/trait_constants.dovy`). Not yet: static properties (`static get`) in a trait, nested types in a trait, traits with fields (5.3).
 
 ## 5.3 Traits with state
 

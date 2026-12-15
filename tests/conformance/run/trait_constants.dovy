@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Constants of a trait (spec 5.2): one value for the trait, whatever
+// implements it, named by its short name inside the trait and through the
+// trait outside. A trait extending it reads its `pub` ones by name too.
+
+trait Shape {
+    pub static const MAX_SIDES: Int = 12
+    static const UNIT = "cm"
+    pub static lazy let names: List<String> = ["triangle", "square", "pentagon"]
+
+    fun sides(): Int
+    fun valid(): Bool = sides() <= MAX_SIDES
+    fun describe(): String = "${sides()} sides in $UNIT, at most ${Shape.MAX_SIDES}"
+}
+
+trait Polygon : Shape {
+    fun nameOf(): String = if sides() - 3 < names.count then names[sides() - 3] else "polygon"
+}
+
+value Square(side: Int) : Polygon {
+    pub fun sides(): Int = 4
+}
+
+value Star(points: Int) : Shape {
+    pub fun sides(): Int = points * 2
+}
+
+fun allValid<T: Shape>(xs: List<T>): Bool = xs.all { it.valid() }
+
+fun main() {
+    print(Shape.MAX_SIDES)
+    print(Shape.names.count)
+    print(Square(2).describe())
+    print(Square(2).nameOf())
+    print(Star(5).valid())
+    print(Star(7).valid())
+    print(allValid([Star(3), Star(6)]))
+}
