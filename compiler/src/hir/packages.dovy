@@ -135,6 +135,39 @@ internal class Packages {
         return if f >= 0 and f < fileScope.count then fileScope[f] else -1
     }
 
+    // The package names `file` can import, for suggestions.
+    internal fun importable(file: Int): List<String> {
+        var out: List<String> = []
+        let s = scopeOfFile(file)
+        if s < 0 {
+            var i = 0
+            while i < names.count {
+                if names[i] != "" and i != prelude {
+                    out.add(names[i])
+                }
+                i += 1
+            }
+            return out
+        }
+        let scope = scopes[s]
+        var i = 0
+        while i < names.count {
+            let n = names[i]
+            if scopeOf(i) == s and n != "" and n != scope.prefix {
+                if scope.prefix == "" {
+                    out.add(n)
+                } else if n.startsWith("${scope.prefix}.") {
+                    out.add(n.__slice(scope.prefix.byteCount + 1, n.byteCount))
+                }
+            }
+            i += 1
+        }
+        for k in scope.depKeys {
+            out.add(k)
+        }
+        return out
+    }
+
     internal fun scopeOfFile(file: Int): Int = if file < fileScope.count and fileScope[file] < scopes.count then fileScope[file] else -1
 
     // The package an import path names from `file`: a package of the
@@ -420,7 +453,7 @@ extend Collector {
             return
         }
         if text.count < 2 {
-            problem(file, tree, path, "there is no package `$whole`")
+            problem(file, tree, path, "there is no package `$whole`", unknownPackageHelp(file, whole))
             return
         }
         var head: List<String> = []
@@ -441,9 +474,16 @@ extend Collector {
     fun package(file: Int, tree: Tree, at: Int, name: String): Int {
         let p = pkgs.findFrom(file, name)
         if p < 0 {
-            problem(file, tree, at, "there is no package `$name`")
+            problem(file, tree, at, "there is no package `$name`", unknownPackageHelp(file, name))
         }
         return p
+    }
+
+    // The help of "there is no package": the closest package `file` can
+    // import, or where a project's packages come from.
+    fun unknownPackageHelp(file: Int, name: String): String {
+        let close = closestName(name, pkgs.importable(file))
+        return if close != null then "did you mean `$close`?" else "a project's packages are the directories under `src/`"
     }
 
     // `import c "x.h" as x`: the `dovy` command has read the header into a
@@ -463,7 +503,7 @@ extend Collector {
         if lang != "c" and lang != "openapi" and lang != "proto" {
             let what = if lang == "java" then "Java" else if lang == "js" then "JavaScript" else if lang == "rust" then "Rust" else if lang == "cpp" then "C++" else ""
             if what == "" {
-                problem(file, tree, decl, "Dovy does not import from `$lang`")
+                problem(file, tree, decl, "Dovy does not import from `$lang`", "the languages are `c`, `cpp`, `py`, `java`, `rust` and `js` (chapter 15), and schemas are imported with `openapi` and `proto` (chapter 18.8)")
             } else {
                 problem(file, tree, decl, "importing from $what is not compiled yet")
             }
@@ -488,7 +528,7 @@ extend Collector {
             bind = if dot >= 0 then base.__slice(0, dot) else base
         }
         if not isIdentifier(bind) {
-            problem(file, tree, lit, "`$target` does not give a name to import it as")
+            problem(file, tree, lit, "`$target` does not give a name to import it as", "name it: `import $lang \"...\" as name`")
             return
         }
         var clean = StringBuilder()
@@ -502,7 +542,8 @@ extend Collector {
         let pkg = pkgs.findFrom(file, "__${lang}_${clean.build()}")
         if pkg < 0 {
             let what = if lang == "proto" then "the Protocol Buffers file" else if lang == "openapi" then "the OpenAPI document" else "the C header"
-            problem(file, tree, lit, "$what `$target` was not read")
+            let help = if lang == "proto" then "`import proto` is compiled by the `dovy` command, which reads the file" else if lang == "openapi" then "`import openapi` is compiled by the `dovy` command, which reads the document" else "`import c` is compiled by the `dovy` command, which reads the header with clang"
+            problem(file, tree, lit, "$what `$target` was not read", help)
             return
         }
         if not pkgs.foreignPkgs.contains(pkg) {
@@ -526,11 +567,11 @@ extend Collector {
             bind = parts[parts.count - 1]
         }
         if not isIdentifier(bind) {
-            problem(file, tree, lit, "`$target` does not give a name to import it as")
+            problem(file, tree, lit, "`$target` does not give a name to import it as", "name it: `import py \"...\" as name`")
             return
         }
         if pkgs.findFrom(file, "python") < 0 {
-            problem(file, tree, decl, "Python modules are imported through the standard library's `python` package, which is not available")
+            problem(file, tree, decl, "Python modules are imported through the standard library's `python` package, which is not available", "`import py` is compiled by the `dovy` command, which adds the package")
         }
     }
 
@@ -546,9 +587,9 @@ extend Collector {
         if how == null {
             problem(file, tree, at, "$shown has no `$name`")
         } else if how.vis == Vis.Internal {
-            problem(file, tree, at, "`$name` is `internal` to $shown")
+            problem(file, tree, at, "`$name` is `internal` to $shown", "mark it `pub` to use it from another package")
         } else {
-            problem(file, tree, at, "`$name` is private to its file in $shown")
+            problem(file, tree, at, "`$name` is private to its file in $shown", "mark it `pub` to use it from another package")
         }
         return null
     }
@@ -561,7 +602,7 @@ extend Collector {
         let own = namesOf(file)
         let how = own.declared[owner]
         if how != null and how.vis == Vis.Private and own.items.containsKey(owner) and how.file != file {
-            problem(file, tree, at, "`$owner` is private to the file that declares it")
+            problem(file, tree, at, "`$owner` is private to the file that declares it", "mark it `internal` to use it in the whole package, or `pub` to export it")
         }
         return found
     }

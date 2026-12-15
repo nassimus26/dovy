@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+import fs
 import json.{JsonValue}
 
 test "paths are normalized, joined and split as Rust's Path does" {
@@ -25,6 +26,11 @@ test "paths are normalized, joined and split as Rust's Path does" {
     assert comparePaths("/a/b", "/a/b/c") < 0
     // Part by part, not byte by byte, where `-` comes before `/`.
     assert comparePaths("/a/b-c", "/a/b/c") > 0
+    // Path dependencies are locked relative to the project.
+    assert relativePath("/w/app", "/w/app/../lib") == "../lib"
+    assert relativePath("/w/app", "/w/app/vendor/x") == "vendor/x"
+    assert relativePath("/w/app", "/w/app") == "."
+    assert relativePath("/w/app/", "/other/x") == "../../other/x"
 }
 
 test "versions and requirements match as in dovy_pkg" {
@@ -171,4 +177,65 @@ test "C literals become constants" {
     assert show("((void*)0)") == "none"
     assert show("FOO") == "none"
     assert rustDebugFloat(123456789012345680000.0) == "1.2345678901234568e20"
+}
+
+fun wsProject(root: String, path: String, name: String) {
+    let dir = joinPath(root, path)
+    fs.createDir(dir, parents = true).orFail("a directory")
+    fs.writeText(joinPath(dir, "dovy.toml"), "[package]\nname = \"$name\"\n").orFail("a manifest")
+}
+
+fun relTo(root: String, v: List<String>): List<String> = v.map { underRoot(it, root) }
+
+fun errorOf(r: Result<List<String>, String>): String = match r {
+    Ok(_) -> ""
+    Err(e) -> e
+}
+
+test "groups select members as workspace.rs selects them" {
+    if WINDOWS {
+        return Ok(Unit)
+    }
+    // Under the project's target/, which the tests run in.
+    let root = absolute(joinPath(workingDir(), "target/test/workspace-${__monotonicNanos()}"))
+    wsProject(root, "packages/sql-postgres", "postgres")
+    wsProject(root, "packages/sql-sqlite", "sqlite")
+    wsProject(root, "packages/kafka", "kafka")
+    wsProject(root, "db/server", "server")
+    fs.createDir(joinPath(root, "db/docs"), parents = true).orFail("a directory")
+    let text = "[workspace]\nmembers = [\"packages/*\", \"db/*\"]\n\n[workspace.groups]\ndrivers = [\"packages/sql-*\"]\nkafka = [\"packages/kafka\"]\ndb = [\"db/*\"]\ndefault = [\"drivers\"]\n"
+    let ws = parseWorkspace(text, root).orFail("a workspace") ?? fail("a [workspace]")
+    assert workspaceMemberList(ws).orFail("members").count == 4
+    assert relTo(root, selectMembers(ws, null, null).orFail("")) == ["packages/sql-postgres", "packages/sql-sqlite"]
+    assert relTo(root, selectMembers(ws, "kafka,db", null).orFail("")) == ["packages/kafka", "db/server"]
+    assert selectMembers(ws, "all", null).orFail("").count == 4
+    assert relTo(root, selectMembers(ws, null, "sqlite").orFail("")) == ["packages/sql-sqlite"]
+    assert relTo(root, selectMembers(ws, null, "db/server").orFail("")) == ["db/server"]
+    assert errorOf(selectMembers(ws, "nope", null)).contains("no group `nope`")
+    assert errorOf(selectMembers(ws, "nope", null)).contains("its groups are db, default, drivers, kafka, all")
+    assert errorOf(selectMembers(ws, null, "nope")).contains("no member `nope`")
+    let looping = "[workspace]\nmembers = [\"db/*\"]\n\n[workspace.groups]\na = [\"b\"]\nb = [\"a\"]\n"
+    let lw = parseWorkspace(looping, root).orFail("") ?? fail("")
+    assert errorOf(selectMembers(lw, "a", null)).contains("itself")
+    let outside = "[workspace]\nmembers = [\"db/*\"]\n\n[workspace.groups]\nk = [\"packages/kafka\"]\n"
+    let ow = parseWorkspace(outside, root).orFail("") ?? fail("")
+    assert errorOf(selectMembers(ow, "k", null)).contains("not a member")
+    match parseWorkspace("[workspace]\nmembers = [\"../x\"]\n", root) {
+        Ok(_) -> fail("`../x` is outside the workspace")
+        Err(e) -> {
+            assert e == "[workspace]: `../x` must be a path inside the workspace"
+        }
+    }
+    assert parseWorkspace("[package]\nname = \"a\"\n", root).orFail("a manifest") == null
+}
+
+test "foreign lock entries of C, Python and interpreters round trip" {
+    let text = "\n[[foreign]]\nkind     = \"c\"\nname     = \"zstd\"\nsource   = \"git+https://github.com/facebook/zstd\"\ntag      = \"v1.5.6\"\ncommit   = \"794ea1b0afca0f020f4e57b6732332231fb23c70\"\n\n[[foreign]]\nkind     = \"interpreter\"\nname     = \"cpython\"\nsource   = \"file:///x\"\nversion  = \"3.13.1\"\nartifacts = [\n    { target = \"linux-x64\", file = \"a.tar.gz\", sha256 = \"00\" },\n]\n\n[[foreign]]\nkind     = \"python\"\nname     = \"greet\"\nsource   = \"pypi\"\nversion  = \"1.0\"\nrequires = [\n    \"greet~=1.0\",\n]\nartifacts = [\n    { target = \"any\", file = \"greet-1.0-py3-none-any.whl\", sha256 = \"ab\" },\n    { target = \"macos-arm64\", file = \"g.whl\", sha256 = \"cd\" },\n]\n"
+    let entries = parseForeign(text).ok() ?? fail("the lock text does not parse")
+    assert entries.count == 3
+    assert writeForeign(entries.reversed()) == text
+    assert (entries[2].artifact("linux-x64")?.file ?? "") == "greet-1.0-py3-none-any.whl"
+    assert (entries[2].artifact("macos-arm64")?.file ?? "") == "g.whl"
+    assert otherForeign(text).startsWith("\n[[foreign]]\nkind     = \"interpreter\"")
+    assert pyNormalize("Foo__Bar.baz") == "foo-bar-baz"
 }

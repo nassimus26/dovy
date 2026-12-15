@@ -36,6 +36,12 @@ pub struct GateArgs {
     /// Fail when a gate fails. Without it, the report says which would.
     #[arg(long)]
     gate: bool,
+    /// Build the Dovy programs with this compiler instead of this one: the
+    /// compiler written in Dovy (`dovyc`), run as `COMPILER build main.dovy
+    /// -o release/main --release` with the environment of this command
+    /// (`DOVY_STD`, `DOVY_PRELUDE`, `DOVY_RUNTIME_DIR`).
+    #[arg(long)]
+    compiler: Option<PathBuf>,
 }
 
 struct Defaults {
@@ -98,7 +104,7 @@ pub fn run(args: &GateArgs) -> Result<ExitCode, String> {
         }
         eprintln!("{}: building", b.name);
         let work = scratch.join(&b.name);
-        let (dovy, reference, hash) = build(&args.suite, b, &defaults, &work)?;
+        let (dovy, reference, hash) = build(&args.suite, b, &defaults, &work, args.compiler.as_deref())?;
         let (want, _) = time_once(&reference, b.size)?;
         let (got, _) = time_once(&dovy, b.size)?;
         if let Err(why) = same_results(&want, &got, b.relative) {
@@ -213,7 +219,13 @@ fn posix_only(reference: &Path) -> bool {
 }
 
 /// Build the Dovy program with its size written in, and the reference.
-fn build(root: &Path, b: &Bench, d: &Defaults, work: &Path) -> Result<(PathBuf, PathBuf, String), String> {
+fn build(
+    root: &Path,
+    b: &Bench,
+    d: &Defaults,
+    work: &Path,
+    compiler: Option<&Path>,
+) -> Result<(PathBuf, PathBuf, String), String> {
     let dir = root.join(&b.dir);
     std::fs::create_dir_all(work).map_err(|e| format!("cannot create {}: {e}", work.display()))?;
     let source = std::fs::read_to_string(dir.join("main.dovy"))
@@ -226,17 +238,23 @@ fn build(root: &Path, b: &Bench, d: &Defaults, work: &Path) -> Result<(PathBuf, 
         .ok_or_else(|| format!("{}/main.dovy declares no `const SIZE: Int`", dir.display()))?;
     lines[at] = format!("const SIZE: Int = {}", b.size);
     std::fs::write(work.join("main.dovy"), lines.join("\n") + "\n").map_err(|e| e.to_string())?;
-    let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    let out = Command::new(&me)
-        .args(["build", "--release", "main.dovy"])
-        .current_dir(work)
-        .output()
-        .map_err(|e| format!("cannot run {}: {e}", me.display()))?;
+    let exe = if cfg!(windows) { "main.exe" } else { "main" };
+    let dovy = work.join("release").join(exe);
+    let me = match compiler {
+        Some(c) => c.to_path_buf(),
+        None => std::env::current_exe().map_err(|e| e.to_string())?,
+    };
+    let mut command = Command::new(&me);
+    if compiler.is_some() {
+        std::fs::create_dir_all(work.join("release")).map_err(|e| e.to_string())?;
+        command.args(["build", "main.dovy", "-o"]).arg(&dovy).arg("--release");
+    } else {
+        command.args(["build", "--release", "main.dovy"]);
+    }
+    let out = command.current_dir(work).output().map_err(|e| format!("cannot run {}: {e}", me.display()))?;
     if !out.status.success() {
         return Err(format!("{}: the release build failed:\n{}", b.name, String::from_utf8_lossy(&out.stderr)));
     }
-    let exe = if cfg!(windows) { "main.exe" } else { "main" };
-    let dovy = work.join("release").join(exe);
     let reference = work.join(if cfg!(windows) { "reference.exe" } else { "reference" });
     let out = Command::new(&d.cc)
         .args(&d.cflags)
