@@ -197,6 +197,15 @@ pub(crate) struct Cx {
     /// Each nested type's outer type, and whether it is `pub` (seen where
     /// the outer type is) rather than private to the outer type.
     pub nested_in: HashMap<AdtId, (AdtId, bool)>,
+    /// The types declared inside a trait (chapter 5.2), by the trait and
+    /// the short name.
+    pub trait_nested: HashMap<(TraitId, String), AdtId>,
+    /// Each type declared inside a trait: the trait, and whether it is
+    /// `pub` rather than private to the trait.
+    pub trait_nested_in: HashMap<AdtId, (TraitId, bool)>,
+    /// The trait whose members are being read or checked, whose nested
+    /// types are named by their short name there (chapter 5.2).
+    pub in_trait: Option<TraitId>,
     /// The `static const`s and `static lazy let`s of a trait (chapter
     /// 5.2), by the trait and the short name: the getter, and whether it
     /// is seen outside the trait (read as `Trait.NAME`) rather than
@@ -340,14 +349,80 @@ impl Cx {
 
     /// The type named `name` declared inside `self_adt` or a type around
     /// it, the nearest first (chapter 4.6).
+    /// Then, the type of that name declared inside the trait around them,
+    /// or whose members are being checked (chapter 5.2).
     pub fn nested_here(&self, self_adt: Option<AdtId>, name: &str) -> Option<AdtId> {
-        let mut at = self_adt?;
-        loop {
-            if let Some(&id) = self.nested.get(&(at, name.to_string())) {
+        let mut at = self_adt;
+        let mut trait_ = self.in_trait;
+        while let Some(a) = at {
+            if let Some(&id) = self.nested.get(&(a, name.to_string())) {
                 return Some(id);
             }
-            at = self.nested_in.get(&at)?.0;
+            if let Some(&(t, _)) = self.trait_nested_in.get(&a) {
+                trait_ = Some(t);
+                break;
+            }
+            at = self.nested_in.get(&a).map(|n| n.0);
         }
+        self.trait_nested.get(&(trait_?, name.to_string())).copied()
+    }
+
+    /// Whether `adt` is declared inside a type or a trait.
+    pub fn is_nested(&self, adt: AdtId) -> bool {
+        self.nested_in.contains_key(&adt) || self.trait_nested_in.contains_key(&adt)
+    }
+
+    /// The type `name` declared inside `outer`, a type or a trait, if any.
+    pub fn nested_of(&self, outer: Item, name: &str) -> Option<AdtId> {
+        match outer {
+            Item::Adt(a) => self.nested.get(&(a, name.to_string())).copied(),
+            Item::Trait(t) => self.trait_nested.get(&(t, name.to_string())).copied(),
+            _ => None,
+        }
+    }
+
+    /// Whether code in `self_adt`, or in the members of the trait being
+    /// checked, is inside the trait `t`.
+    pub fn inside_trait(&self, self_adt: Option<AdtId>, t: TraitId) -> bool {
+        if self.in_trait == Some(t) {
+            return true;
+        }
+        let mut at = self_adt;
+        while let Some(a) = at {
+            if let Some(&(o, _)) = self.trait_nested_in.get(&a) {
+                return o == t;
+            }
+            at = self.nested_in.get(&a).map(|n| n.0);
+        }
+        false
+    }
+
+    /// `Outer.name` where `outer` is a type or a trait, reporting a type
+    /// private to `outer` used outside it.
+    pub fn nested_item_path(
+        &mut self,
+        file: usize,
+        outer: Item,
+        name: &str,
+        range: TextRange,
+        self_adt: Option<AdtId>,
+    ) -> Option<AdtId> {
+        let t = match outer {
+            Item::Adt(a) => return self.nested_path(file, a, name, range, self_adt),
+            Item::Trait(t) => t,
+            _ => return None,
+        };
+        let &inner = self.trait_nested.get(&(t, name.to_string()))?;
+        if !self.trait_nested_in[&inner].1 && !self.inside_trait(self_adt, t) && !self.test_access(file) {
+            let o = self.hir.traits[t.0 as usize].name.clone();
+            self.error(
+                file,
+                range,
+                format!("`{o}.{name}` is private to `{o}`"),
+                Some(format!("mark it `pub` to use it outside `{o}`")),
+            );
+        }
+        Some(inner)
     }
 
     /// `name` as seen inside `self_adt`: a nested type, else an item.
@@ -357,13 +432,15 @@ impl Cx {
 
     /// `A.B.C` naming a type declared inside a type, or none.
     fn nested_type_path(&mut self, file: usize, names: &[SyntaxNode], self_adt: Option<AdtId>) -> Option<AdtId> {
-        let Some(Item::Adt(mut at)) = self.lookup_scoped(file, &names[0].text().to_string(), self_adt) else {
+        let first @ (Item::Adt(_) | Item::Trait(_)) =
+            self.lookup_scoped(file, &names[0].text().to_string(), self_adt)?
+        else {
             return None;
         };
-        if !self.nested.contains_key(&(at, names[1].text().to_string())) {
-            return None;
-        }
-        for n in &names[1..] {
+        self.nested_of(first, &names[1].text().to_string())?;
+        let mut at =
+            self.nested_item_path(file, first, &names[1].text().to_string(), names[1].text_range(), self_adt)?;
+        for n in &names[2..] {
             at = self.nested_path(file, at, &n.text().to_string(), n.text_range(), self_adt)?;
         }
         Some(at)
@@ -373,13 +450,17 @@ impl Cx {
     fn no_nested_type(&mut self, file: usize, names: &[SyntaxNode], self_adt: Option<AdtId>) {
         let first = names[0].text().to_string();
         match self.lookup_scoped(file, &first, self_adt) {
-            Some(Item::Adt(mut at)) => {
+            Some(mut at @ (Item::Adt(_) | Item::Trait(_))) => {
                 for n in &names[1..] {
                     let name = n.text().to_string();
-                    match self.nested.get(&(at, name.clone())) {
-                        Some(&inner) => at = inner,
+                    match self.nested_of(at, &name) {
+                        Some(inner) => at = Item::Adt(inner),
                         None => {
-                            let o = self.hir.adts[at.0 as usize].name.clone();
+                            let o = match at {
+                                Item::Trait(t) => self.hir.traits[t.0 as usize].name.clone(),
+                                Item::Adt(a) => self.hir.adts[a.0 as usize].name.clone(),
+                                _ => unreachable!(),
+                            };
                             self.error(file, n.text_range(), format!("`{o}` declares no type `{name}`"), None);
                             return;
                         }
@@ -999,7 +1080,8 @@ impl Cx {
             let (name, self_param, outer) = (def.name.clone(), def.self_param, def.generics.len() + 1);
             let problem = def.members.iter().find_map(|m| {
                 if m.is_static {
-                    return Some(format!("its member `{}` is a static function, called on a type", m.name));
+                    let what = if m.getter { "property, read" } else { "function, called" };
+                    return Some(format!("its member `{}` is a static {what} on a type", m.name));
                 }
                 let f = &self.hir.funcs[m.func.0 as usize];
                 if f.generics.len() > outer {
@@ -1575,6 +1657,9 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         nested: HashMap::new(),
         trait_statics: HashMap::new(),
         nested_in: HashMap::new(),
+        trait_nested: HashMap::new(),
+        trait_nested_in: HashMap::new(),
+        in_trait: None,
         inherited,
         applies: Vec::new(),
         registries: Vec::new(),
@@ -1671,6 +1756,10 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
             }
             declare_nested(&mut cx, file, &decl, id, &mut adts);
         }
+    }
+    // The types declared inside a trait (5.2), after every other type.
+    for (id, file, decl) in &traits {
+        declare_trait_nested(&mut cx, *file, decl, *id, &mut adts);
     }
     // Type aliases, once every type and trait has its name: each is
     // resolved when first named, so one may name another declared later.
@@ -2328,6 +2417,32 @@ fn declare_nested(cx: &mut Cx, file: usize, decl: &SyntaxNode, outer: AdtId, adt
         let id = push_adt(cx, file, &m, kind, format!("{outer_name}.{name}"));
         cx.nested.insert((outer, name), id);
         cx.nested_in.insert(id, (outer, !matches!(vis_of(&m), Vis::Private)));
+        adts.push(AdtSyntax { id, file, node: m.clone() });
+        declare_nested(cx, file, &m, id, adts);
+    }
+}
+
+/// The types declared in the body of the trait `decl` (chapter 5.2),
+/// and theirs: each is named `Trait.Name`, and seen by its short name in
+/// the trait's own members.
+fn declare_trait_nested(cx: &mut Cx, file: usize, decl: &SyntaxNode, outer: TraitId, adts: &mut Vec<AdtSyntax>) {
+    let Some(body) = child(decl, BODY) else { return };
+    for m in body.children() {
+        let kind = match m.kind() {
+            VALUE_DECL => AdtKind::Value,
+            CLASS_DECL => AdtKind::Class,
+            ENUM_DECL => AdtKind::Enum,
+            _ => continue,
+        };
+        let Some((name, range)) = name_of(&m) else { continue };
+        let outer_name = cx.hir.traits[outer.0 as usize].name.clone();
+        if cx.trait_nested.contains_key(&(outer, name.clone())) {
+            cx.error(file, range, format!("`{name}` is declared twice in `{outer_name}`"), None);
+            continue;
+        }
+        let id = push_adt(cx, file, &m, kind, format!("{outer_name}.{name}"));
+        cx.trait_nested.insert((outer, name), id);
+        cx.trait_nested_in.insert(id, (outer, !matches!(vis_of(&m), Vis::Private)));
         adts.push(AdtSyntax { id, file, node: m.clone() });
         declare_nested(cx, file, &m, id, adts);
     }
@@ -3002,7 +3117,8 @@ fn extend_with_traits(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: AdtId) {
         let mut missing = Vec::new();
         for (mname, mfunc, required, getter, is_static) in members {
             match names.get(&mname).copied() {
-                Some(Member::Static(f)) if is_static => funcs.push(f),
+                Some(Member::Static(f)) if is_static && !getter => funcs.push(f),
+                Some(Member::StaticGetter(f)) if is_static && getter => funcs.push(f),
                 Some(Member::Method(f)) if !getter && !is_static => {
                     if cx.ret_state[f.0 as usize] == RetState::Infer
                         && cx.ret_state[mfunc.0 as usize] == RetState::Known
@@ -4007,6 +4123,7 @@ fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
     let t = &cx.hir.traits[id.0 as usize];
     cx.scope = t.generics.clone();
     cx.scope.push(t.self_param);
+    cx.in_trait = Some(id);
     // The traits it extends: a type implementing it implements them too,
     // and their members are its members (chapter 5.2).
     if !cx.inherited.contains_key(&(file, tname.clone()))
@@ -4051,11 +4168,7 @@ fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
                                     None,
                                 );
                             }
-                            STATIC_KW if m.kind() == FUN_DECL => is_static = true,
-                            STATIC_KW => {
-                                cx.not_yet(file, t.text_range(), "a static property in a trait");
-                                ok = false;
-                            }
+                            STATIC_KW => is_static = true,
                             MUT_KW if m.kind() == FUN_DECL => {}
                             _ => {
                                 cx.not_yet(file, t.text_range(), &format!("`{}` in a trait", t.text()));
@@ -4071,6 +4184,18 @@ fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
                         continue;
                     }
                     let getter = m.kind() == PROPERTY;
+                    // `T.name` and the like are what reflection reads on a
+                    // type parameter (13.4), so a static property cannot
+                    // take their names.
+                    if getter && is_static && crate::reflect::META_PROPS.contains(&mname.as_str()) {
+                        cx.error(
+                            file,
+                            mrange,
+                            format!("`T.{mname}` is what reflection reads on a type"),
+                            Some("give the static property another name".into()),
+                        );
+                        continue;
+                    }
                     let func = if getter {
                         if child(&m, RECEIVER).is_some() {
                             cx.not_yet(file, m.text_range(), "an extension property");
@@ -4123,6 +4248,8 @@ fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
                     cx.trait_statics.insert((id, sname), (f, public));
                 }
                 BODY_FIELD | INIT_BLOCK => cx.not_yet(file, m.text_range(), "a trait with fields"),
+                // Declared with the types (5.2).
+                VALUE_DECL | CLASS_DECL | ENUM_DECL => {}
                 ERROR => {}
                 k => cx.not_yet(file, m.text_range(), describe(k)),
             }
@@ -4130,6 +4257,7 @@ fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
     }
     cx.hir.traits[id.0 as usize].members = members;
     cx.scope.clear();
+    cx.in_trait = None;
 }
 
 /// The first parent of an enum when it names a backing type, an integer
@@ -4389,7 +4517,9 @@ fn mdef_mutates(cx: &Cx, tr: &TraitRef, member: FuncId) -> bool {
 
 /// A trait's default member, as a member of a type that takes it.
 fn default_member(getter: bool, is_static: bool, f: FuncId) -> Member {
-    if getter {
+    if getter && is_static {
+        Member::StaticGetter(f)
+    } else if getter {
         Member::Getter(f)
     } else if is_static {
         Member::Static(f)
@@ -4568,7 +4698,9 @@ fn adt_impls(
                     None => {}
                 }
             }
-            let what = if getter {
+            let what = if getter && is_static {
+                "static property"
+            } else if getter {
                 "property"
             } else if is_static {
                 "static function"
@@ -4606,9 +4738,10 @@ fn adt_impls(
             }
             let imp = match own.get(&mname).copied() {
                 Some(Member::Method(f)) if !getter && !is_static => Some(f),
-                Some(Member::Static(f)) if is_static => Some(f),
-                Some(Member::Getter(f)) if getter => Some(f),
-                Some(Member::Field(index)) if getter => Some(field_getter(cx, id, file, index, trange)),
+                Some(Member::Static(f)) if is_static && !getter => Some(f),
+                Some(Member::StaticGetter(f)) if is_static && getter => Some(f),
+                Some(Member::Getter(f)) if getter && !is_static => Some(f),
+                Some(Member::Field(index)) if getter && !is_static => Some(field_getter(cx, id, file, index, trange)),
                 Some(_) => {
                     cx.error(
                         file,
