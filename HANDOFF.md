@@ -459,9 +459,11 @@ that compares their dumps.
    `driver/registry.dovy`) and `dovyc doc --openapi|--graphql`
    (`compiler/src/doc.dovy`, built like a test runner) are done as
    well, compared by the same test and by
-   `dovyc_writes_api_documents_as_dovy_does`. CLAIMED 15 Dec 19:50Z by
-   the thread on branch `claude/project-thread-sv90ll`: `dovyc release`
-   and `dovyc publish`. Still only in `dovy`:
+   `dovyc_writes_api_documents_as_dovy_does`. `dovyc release` and
+   `dovyc publish` are done (15 Dec; `driver/publish.dovy`, and
+   `driver/api.dovy`, the public surface a release may not break): same
+   commits, tags, manifest, registry entry and words as `dovy`, compared
+   by `dovyc_releases_and_publishes_as_dovy_does`. Still only in `dovy`:
    `sbom`, `sign`,
    `verify`, `release`, `publish` and the rest of chapter 18. Idea
    beyond them: `dovyc build` through the query session.

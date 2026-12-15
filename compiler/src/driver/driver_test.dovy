@@ -335,3 +335,27 @@ test "an edit of dovy.toml keeps the lines around it" {
     assert(tomlString("a\\b") == "'a\\b'")
     assert(tomlString("it's \"x\"") == "\"it's \\\"x\\\"\"")
 }
+
+test "the public surface holds signatures, and says what a version breaks" {
+    let v1 = "pub fun add(a: Int, b: Int): Int = a + b\nfun hidden(): Int = 1\npub value Point(x: Int, y: Int)\npub class Box {\n    pub var n: Int = 0\n    fun secret() {}\n    /// Gets it.\n    pub fun get(): Int { return n }\n}\npub enum Color { Red, Green }\npub trait Shape { fun area(): f64 }\npub let LIMIT: Int = 3\n"
+    let s = apiSurface([("json/lib.dovy", v1)])
+    assert(s.paths == ["json/Box", "json/Box.get", "json/Box.n", "json/Color", "json/Color.Green", "json/Color.Red", "json/LIMIT", "json/Point", "json/Shape", "json/Shape.area", "json/add"])
+    assert(s.of("json/add") == ["pub fun add ( a : Int , b : Int ) : Int"])
+    assert(s.of("json/LIMIT") == ["pub let LIMIT : Int"])
+    // Bodies, values and private code may change.
+    let same = v1.replace("a + b", "b + a").replace("{ return n }", "{\n        return n + 0\n    }").replace("= 3", "= 4").replace("fun hidden(): Int = 1", "fun hidden2(): Int = 2").replace("/// Gets it.", "// reads n") + "pub fun extra() {}\n"
+    assert(apiBreaking(s, apiSurface([("json/lib.dovy", same)])).count == 0)
+    // Removed and changed declarations break.
+    let v2 = v1.replace("pub fun add(a: Int, b: Int)", "pub fun add(a: Int, b: Int, c: Int)").replace("Red, ", "")
+    let broken = apiBreaking(s, apiSurface([("json/lib.dovy", v2)]))
+    assert(broken.count == 2)
+    assert(broken[0].startsWith("removed: json/Color.Red"))
+    assert(broken[1].startsWith("changed: json/add"))
+    let v = { t: String -> parseVersion(t) ?? Version(0, 0, 0, []) }
+    assert(apiMayBreak(v("1.4.0"), v("2.0.0")) and not apiMayBreak(v("1.4.0"), v("1.5.0")))
+    assert(apiMayBreak(v("0.4.2"), v("0.5.0")) and not apiMayBreak(v("0.4.2"), v("0.4.3")))
+    assert(manifestVersioned("[package]\nname = \"a\"\nversion   = \"0.1.0\" # v\n", "0.2.0") == Ok("[package]\nname = \"a\"\nversion   = \"0.2.0\"\n"))
+    assert(manifestVersioned("[package]\nname = \"a\"\n\n[dependencies]\n", "1.0.0") == Ok("[package]\nname = \"a\"\nversion = \"1.0.0\"\n\n[dependencies]\n"))
+    assert(githubNewFile("https://github.com/dovy-lang/index", "packages/ht/http/1.0.0.toml", "a = \"b\"\n") == "https://github.com/dovy-lang/index/new/main/packages/ht/http?filename=1.0.0.toml&value=a%20%3D%20%22b%22%0A")
+    assert(githubNewFile("https://gitlab.com/a/b", "p/x.toml", "") == null)
+}

@@ -1,0 +1,182 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A package's public API as text, for `dovy release` (chapter 12.4), as
+// crates/dovy_cli/src/api.rs reads it: every `pub` and `protected`
+// declaration of `src/`, with its signature, its body left out. Two
+// versions are compared by these signatures, so a removed or changed
+// declaration is a breaking change, and a new one is not. The surface is
+// read from the syntax alone: it needs no checking, and a previous
+// version is read from its tag as it was written.
+
+import syntax.{parse, Kind, Tree}
+
+// Each public declaration, by its path (`json/Parser.parse`), with its
+// signatures (several for overloads), in the order of the paths.
+internal class Surface {
+    pub var paths: List<String> = []
+    pub var signatures: List<List<String>> = []
+    var places: Map<String, Int> = [:]
+
+    pub fun add(path: String, signature: String) {
+        let at = places[path]
+        if at != null {
+            var all = signatures[at]
+            all.add(signature)
+            signatures[at] = all
+        } else {
+            places[path] = paths.count
+            paths.add(path)
+            signatures.add([signature])
+        }
+    }
+
+    pub fun of(path: String): List<String>? {
+        let at = places[path] ?? return null
+        return signatures[at]
+    }
+
+    // Paths and each one's signatures in byte order.
+    pub fun sort() {
+        var order: List<Int> = []
+        var i = 0
+        while i < paths.count {
+            order.add(i)
+            i += 1
+        }
+        let sorted = order.sortedWith { a, b -> compareBytes(paths[a], paths[b]) }
+        var newPaths: List<String> = []
+        var newSignatures: List<List<String>> = []
+        places = [:]
+        for o in sorted {
+            places[paths[o]] = newPaths.count
+            newPaths.add(paths[o])
+            newSignatures.add(signatures[o].sortedWith { a, b -> compareBytes(a, b) })
+        }
+        paths = newPaths
+        signatures = newSignatures
+    }
+}
+
+// The surface of a package's source files, given as paths relative to
+// `src/` with their text.
+internal fun apiSurface(files: List<(String, String)>): Surface {
+    let out = Surface()
+    for f in files {
+        let cut = rsplitOnce(f.0, "/")
+        let prefix = if cut != null and cut.0 != "" then "${cut.0}/" else ""
+        let tree = parse(f.1)
+        surfaceWalk(tree, 0, prefix, false, out)
+    }
+    out.sort()
+    return out
+}
+
+fun isDeclaration(kind: Kind): Bool {
+    let k = kind.name
+    return k.endsWith("_DECL") or k == "BODY_FIELD" or k == "TYPE_ALIAS" or k == "VARIANT"
+}
+
+fun isTrivia(kind: Kind): Bool =
+    kind == Kind.WHITESPACE or kind == Kind.NEWLINE or kind == Kind.COMMENT or kind == Kind.DOC_COMMENT
+
+fun isPublic(tree: Tree, n: Int): Bool {
+    for c in tree.nodes(n) {
+        if tree.kinds[c] == Kind.VISIBILITY and (tree.token(c, Kind.PUB_KW) >= 0 or tree.token(c, Kind.PROTECTED_KW) >= 0) {
+            return true
+        }
+    }
+    return false
+}
+
+fun apiName(tree: Tree, n: Int): String? {
+    var name = tree.child(n, Kind.NAME)
+    if name < 0 {
+        let bind = tree.child(n, Kind.BIND_PAT)
+        if bind >= 0 {
+            name = tree.child(bind, Kind.NAME)
+        }
+    }
+    return if name < 0 then null else tree.textOf(name)
+}
+
+// The declaration's text without its body, its initial value, comments,
+// or runs of whitespace.
+fun signatureOf(tree: Tree, n: Int): String {
+    let kind = tree.kinds[n].name
+    let stopAtEq = kind == "LET_DECL" or kind == "VAR_DECL" or kind == "BODY_FIELD"
+    var parts: List<String> = []
+    var c = tree.first(n)
+    while c >= 0 {
+        let k = tree.kinds[c]
+        if k == Kind.FUN_BODY or k == Kind.BODY or (stopAtEq and k == Kind.EQ) {
+            break
+        }
+        if tree.isToken(c) {
+            if not isTrivia(k) {
+                parts.add(tree.textOf(c))
+            }
+        } else {
+            var words: List<String> = []
+            var e = c + 1
+            while e < tree.afters[c] {
+                if tree.isToken(e) and not isTrivia(tree.kinds[e]) {
+                    words.add(tree.textOf(e))
+                }
+                e += 1
+            }
+            parts.add(words.join(" "))
+        }
+        c = tree.next(c)
+    }
+    return parts.join(" ")
+}
+
+fun surfaceWalk(tree: Tree, node: Int, prefix: String, allPublic: Bool, out: Surface) {
+    for c in tree.nodes(node) {
+        let kind = tree.kinds[c]
+        if not isDeclaration(kind) {
+            // Variants sit in a list inside an enum's body.
+            if kind == Kind.VARIANT_LIST {
+                surfaceWalk(tree, c, prefix, allPublic, out)
+            }
+            continue
+        }
+        if not (allPublic or isPublic(tree, c)) {
+            continue
+        }
+        let name = apiName(tree, c) ?? continue
+        out.add("$prefix$name", signatureOf(tree, c))
+        let body = tree.child(c, Kind.BODY)
+        if body >= 0 {
+            // A trait's members and an enum's variants are as public as it is.
+            surfaceWalk(tree, body, "$prefix$name.", kind == Kind.TRAIT_DECL or kind == Kind.ENUM_DECL, out)
+        }
+    }
+}
+
+// What `new` breaks of `old`: each declaration removed, or whose
+// signature changed, as a line.
+internal fun apiBreaking(old: Surface, new: Surface): List<String> {
+    var out: List<String> = []
+    var i = 0
+    while i < old.paths.count {
+        let path = old.paths[i]
+        let now = new.of(path)
+        if now == null {
+            out.add("removed: $path")
+        } else {
+            for s in old.signatures[i] {
+                if not now.contains(s) {
+                    out.add("changed: $path: `$s`${if now.count == 1 then " is now `${now[0]}`" else ""}")
+                }
+            }
+        }
+        i += 1
+    }
+    return out
+}
+
+// Whether going from `old` to `new` allows a breaking change: a new major
+// version, or before 1.0 a new minor one.
+internal fun apiMayBreak(old: Version, new: Version): Bool = if old.major == 0 then new.major > 0 or new.minor > old.minor else new.major > old.major

@@ -49,6 +49,11 @@ internal class Manifest(pub name: String) {
     pub var dovy: Req? = null
     pub var migrated: Bool = false
     pub var license: String? = null
+    // `[package] description`, `repository` and `keywords`: what `dovy
+    // publish` writes into the registry.
+    pub var description: String? = null
+    pub var repository: String? = null
+    pub var keywords: List<String> = []
     pub var injectProfile: String? = null
     pub var features: List<(String, List<String>)> = []
     pub var registries: List<(String, String)> = []
@@ -448,6 +453,8 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
         }
     }
     let repository = stringOf(memberOf(package, "repository"))
+    m.repository = repository
+    m.description = stringOf(memberOf(package, "description"))
     if repository != null {
         match normalizeUrl(repository) {
             Err(e) -> return Err("[package] repository: $e")
@@ -459,9 +466,7 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
         match keywords {
             JsonValue.Array(items) -> {
                 for x in items {
-                    if stringOf(x) == null {
-                        return Err("[package] keywords lists strings")
-                    }
+                    m.keywords.add(stringOf(x) ?? return Err("[package] keywords lists strings"))
                 }
             }
             else -> return Err("[package] keywords lists strings, like [\"web\", \"http\"]")
