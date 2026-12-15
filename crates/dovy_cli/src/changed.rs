@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! `dovy test --changed` (chapter 19.12): the tests that the uncommitted
 //! changes of the Git repository can affect.
 //!

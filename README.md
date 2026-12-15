@@ -301,7 +301,7 @@ Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hour
 | 1. Core language | Done | ✅ 100% | The whole language compiles and runs natively, with a debugger |
 | 2. Services | 3 to 5 days | 🔄 95% | A real web service in one binary at its performance targets, with release builds, SIMD and conveniences |
 | 3. Tools and plugins | 1 to 2 days | ✅ 100% | The language server and the IDE plugins for Android Studio, IntelliJ IDEA and VS Code |
-| 4. A Dovy compiler written in Dovy | 3 to 5 weeks | 🔄 98% | The compiler rewritten in Dovy in place of today's Rust one: it compiles itself, passes the whole conformance suite and builds programs faster than the Rust-written compiler |
+| 4. A Dovy compiler written in Dovy | 3 to 5 weeks | 🔄 99% | The compiler rewritten in Dovy in place of today's Rust one: it compiles itself, passes the whole conformance suite and builds programs faster than the Rust-written compiler |
 | 5. Ecosystem | the sum of its steps | 🔄 36% | Five products written in Dovy that prove it on real workloads, each a step of this phase |
 | 5.1 Database: Dovy-DB | 2 to 3 weeks | 🔄 98% | A multi-model transactional database written in Dovy, with row and column tables, isolation levels, row and table locks and deadlock detection, on one node and on a cluster |
 | 5.2 Distributed cache: Dovy-Cache | 2 to 3 weeks, after Phase 4 | ⬜ 0% | A distributed cache compatible with Redis clients, written in Dovy on the database's cluster runtime, rebalancing when a node joins or is lost, benchmarked against Redis |
@@ -309,7 +309,7 @@ Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hour
 | 5.4 Deep learning: Dovy-AI | 2 to 4 weeks | 🔄 35% | Dovy's own deep-learning stack, with native tensors, CUDA and Metal kernels and compiled autodiff, benchmarked against PyTorch |
 | 5.5 User interfaces: Dovy-UI | 3 to 5 weeks | ⬜ 0% | One UI toolkit drawing the same responsive interface on macOS, Windows, Linux, iOS, Android and the web ([chapter 30](spec/30-user-interfaces.md)) |
 | 6. Migration demo | 4 to 7 days | ⬜ 0% | A real Java service migrated, tests passing, benchmarks published |
-| 7. Usable 0.x | 2 to 4 weeks | 🔄 11% | WebAssembly, embedded targets, Rust crates and Python packages added in one step, native Dovy libraries first, JavaScript interop, stable APIs, outside users. Done: the package registry, serverless on Git (the package manager itself came with Phase 1) |
+| 7. Usable 0.x | 2 to 4 weeks | 🔄 12% | WebAssembly, embedded targets, Rust crates and Python packages added in one step, native Dovy libraries first, JavaScript interop, stable APIs, outside users. Done: the package registry, serverless on Git (the package manager itself came with Phase 1); most of configuration in depth (find usages and rename into config files, quick fixes, values per profile, background reload) |
 | 8. Stable release: every platform | 2 to 4 weeks | 🔄 8% | Every GPU backend, distributed pipelines and training, migration from PHP and Rust, full conformance suite, long-term support |
 | **Total to 1.0, code complete** | **about 6 to 7 months** | **about 47%** | Outside users and an outside security review set the final date |
 

@@ -845,3 +845,117 @@ fn migrated_code_shows_its_original() {
     c.request("hover in migrated code", "textDocument/hover", at(7, 11));
     c.finish();
 }
+
+/// Configuration files (24.3): their problems, and completion, hover and
+/// the declaration of a key at the start, the middle and the end of
+/// every line of the files of crates/dovy_cli/tests/settings, in the
+/// four formats; then a file edited, and one changed on disk.
+#[test]
+fn configuration_files_are_checked_and_completed() {
+    let fixtures = root().join("crates/dovy_cli/tests/settings");
+    let main = std::fs::read_to_string(fixtures.join("main.dovy")).unwrap();
+    for kind in ["errors", "warnings"] {
+        let (_dir, root) = project(&main);
+        std::fs::create_dir(root.join("config")).unwrap();
+        let mut files: Vec<(PathBuf, String)> = Vec::new();
+        for e in std::fs::read_dir(fixtures.join(kind).join("config")).unwrap().flatten() {
+            let to = root.join("config").join(e.file_name());
+            std::fs::copy(e.path(), &to).unwrap();
+            files.push((to.clone(), std::fs::read_to_string(&to).unwrap()));
+        }
+        files.sort();
+        let mut c =
+            Pair::start(&root, if kind == "errors" { "settings with errors" } else { "settings with warnings" });
+        c.request(
+            "initialize with watched files",
+            "initialize",
+            json!({
+                "processId": null,
+                "rootUri": uri(&root),
+                "capabilities": { "workspace": { "didChangeWatchedFiles": { "dynamicRegistration": true } } },
+            }),
+        );
+        c.notify("initialized", json!({}));
+        let a = c.rust.next();
+        let b = c.dovy.next();
+        c.rust.write(&json!({ "jsonrpc": "2.0", "id": a["id"], "result": null }));
+        c.dovy.write(&json!({ "jsonrpc": "2.0", "id": b["id"], "result": null }));
+        let mut requests = 0;
+        for (path, text) in &files {
+            let doc = uri(path);
+            c.open(&doc, text);
+            let found = c.diagnostics("problems of a configuration file", &doc);
+            if kind == "errors" {
+                assert!(!found.is_empty(), "{} has no problem", path.display());
+            }
+            for (line, written) in text.lines().enumerate() {
+                let length = written.len() as u32;
+                let mut columns = vec![0, length / 2, length];
+                columns.dedup();
+                for column in columns {
+                    let params = json!({ "textDocument": { "uri": doc }, "position": pos(line as u32, column) });
+                    c.request("completion in a configuration file", "textDocument/completion", params.clone());
+                    c.request("hover in a configuration file", "textDocument/hover", params.clone());
+                    c.request("declaration of a setting", "textDocument/definition", params.clone());
+                    c.request("usages of a setting", "textDocument/references", {
+                        let mut p = params.clone();
+                        p["context"] = json!({ "includeDeclaration": true });
+                        p
+                    });
+                    c.request("renaming a key", "textDocument/prepareRename", params.clone());
+                    c.request("renaming a key", "textDocument/rename", {
+                        let mut p = params.clone();
+                        p["newName"] = json!("renamed-key");
+                        p
+                    });
+                    c.request(
+                        "quick fixes in a configuration file",
+                        "textDocument/codeAction",
+                        json!({
+                            "textDocument": { "uri": doc },
+                            "range": { "start": pos(line as u32, 0), "end": pos(line as u32, length) },
+                            "context": { "diagnostics": [] },
+                        }),
+                    );
+                    requests += 7;
+                }
+            }
+        }
+        assert!(requests > 100, "only {requests} requests");
+        // Edited: the problems follow what the editor holds.
+        let (path, _) = files.iter().find(|(p, _)| p.extension().is_some_and(|x| x != "json")).unwrap();
+        let doc = uri(path);
+        c.change(&doc, 2, "port = 1\nmode = \"Fast\"\n\n[pool]\nmax-sise = 3\n");
+        c.diagnostics("problems after an edit", &doc);
+        // Changed on disk by another program, while it is not open.
+        c.notify("textDocument/didClose", json!({ "textDocument": { "uri": doc } }));
+        let other = root.join("config/late.yaml");
+        std::fs::write(&other, "port: none\npool:\n  max-size: 9000\n").unwrap();
+        c.notify("workspace/didChangeWatchedFiles", json!({ "changes": [{ "uri": uri(&other), "type": 1 }] }));
+        // A request makes both check again.
+        let main_doc = uri(&root.join("src/main.dovy"));
+        c.open(&main_doc, &main);
+        c.diagnostics("diagnostics of the program", &main_doc);
+        // Fields of the configuration types: hover, usages and renaming
+        // reach the configuration files.
+        for (line, written) in main.lines().enumerate() {
+            for (column, _) in written.match_indices("pub ") {
+                let params =
+                    json!({ "textDocument": { "uri": main_doc }, "position": pos(line as u32, column as u32 + 5) });
+                c.request("hover on a field", "textDocument/hover", params.clone());
+                c.request("usages of a field", "textDocument/references", {
+                    let mut p = params.clone();
+                    p["context"] = json!({ "includeDeclaration": true });
+                    p
+                });
+                c.request("renaming a field", "textDocument/rename", {
+                    let mut p = params;
+                    p["newName"] = json!("renamedField");
+                    p
+                });
+            }
+        }
+        c.diagnostics("problems of a file created on disk", &uri(&other));
+        c.finish();
+    }
+}

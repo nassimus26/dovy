@@ -59,9 +59,14 @@ fun main() {
     }
     let a = sim.at(0) ?? fail("a")
     _ = a.loadOf(a.node)
+    // Busy for 200 ms whatever the build: Windows counts processor time
+    // in steps of about 16 ms, which a short release loop stays under.
     var x = 0
-    for i in 0..<3000000 {
+    var i = 0
+    let until = __wallNanos() + 200000000
+    while __wallNanos() < until {
         x = (x * 31 + i) % 1000003
+        i += 1
     }
     sleep(Duration(150000000))
     let report = a.loadOf(a.node) ?? fail("load")
