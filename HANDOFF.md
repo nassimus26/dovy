@@ -221,7 +221,7 @@ that compares their dumps.
    cannot make symbolic links or set a file's mode (interpreter archives
    need both). `dovyc fetch [--target T]... [--offline]` is done
    (`fetchProject` in update.dovy; `selfhost_python`), and `--offline`
-   may come before the command as with `dovy`. Untyped `import py "m"` modules are bound as in Rust
+   may come before the command as with `dovy`. Claimed 12-15 by the cloud thread "Port MIR and ownership (Fable)": symbolic links and file modes in std `fs`, then a tar reader, so that dovyc unpacks archives without `tar`. Untyped `import py "m"` modules are bound as in Rust
    (`python.__module`, or the stub's typed binding).
    Both share one `Foreign` with `parseForeign`/`writeForeign` (lock.dovy)
    and `fetchArchive`/`unpackArchive` (pyenv.dovy); each reads the lock
