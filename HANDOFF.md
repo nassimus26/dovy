@@ -168,8 +168,12 @@ that compares their dumps.
    source archives (`compiler/src/driver/cbuild.dovy`: CMake, Meson,
    `configure`, Make, the sandbox, `[[foreign]]` lock entries, the same
    `~/.dovy/cache/c/<hash>` directories as `dovy`, so each compiler reuses
-   the other's builds). Test: `selfhost_cbuild`. Not ported: vcpkg and
-   Conan (refused with a message), builds for another target, and
+   the other's builds). vcpkg ports and Conan references are installed
+   the same way (`vcpkgInstall`, `conanInstall`; same cache keys, lock
+   entries and messages). Test: `selfhost_cbuild` (its Conan test needs
+   `conan` on PATH, its vcpkg test `VCPKG_ROOT` naming a bootstrapped
+   vcpkg; a clone of github.com/microsoft/vcpkg bootstraps in a minute).
+   Not ported: builds for another target, and
    `--offline`/`dovy update`, which `dovyc` does not have. `BUILDER` in
    cbuild.dovy carries the toolchain version: bump it with
    `CARGO_PKG_VERSION`, or the cache keys differ.
@@ -185,8 +189,8 @@ that compares their dumps.
    Both share one `Foreign` with `parseForeign`/`writeForeign` (lock.dovy)
    and `fetchArchive`/`unpackArchive` (pyenv.dovy); each reads the lock
    file again before writing, so neither drops the other's entries.
-   Left for Phase 3 step 5, in this order: vcpkg and Conan C sources;
-   queries after checking (MIR and codegen per function).
+   Left for Phase 3 step 5: queries after checking (MIR and codegen per
+   function).
 4. **CI and Windows** (this file's author). Done: CI is split. Pushes to lane
    branches run only linux-x64; main and manual runs run all 12 jobs. A manual run
    can take a `probe` input that runs one command on one runner (see
