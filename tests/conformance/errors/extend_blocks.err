@@ -8,13 +8,6 @@ error: `Point` does not implement the member `area` that `Area` requires
    |
 19 | extend Point : Area {
    |                ^^^^
-error: `Area` implemented for a built-in type is not compiled yet
-  --> extend_blocks.dovy:23:14
-   |
-23 | extend Int : Area {
-   |              ^^^^
-   |
-help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
 error: `static` in an `extend` block is not compiled yet
   --> extend_blocks.dovy:28:5
    |
@@ -34,4 +27,4 @@ error: no extension `mean` applies to a `List<f64>`
    |                 ^^^^
    |
 help: the extensions of that name: `List<Int>.mean`
-error: could not compile `extend_blocks`: 6 errors
+error: could not compile `extend_blocks`: 5 errors

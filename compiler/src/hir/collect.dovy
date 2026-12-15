@@ -184,6 +184,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // built-in ones, handled once every type has its members.
     var traitExtends: List<AdtSyntax> = []
     var builtinExtends: List<BuiltinExtend> = []
+    // The methods of `extend` blocks of built-in types that implement a
+    // member of one of their traits, by "file:start".
+    var builtinWritten: Set<String> = Set()
     // For a class with a superclass: the entry of its parent list, and
     // the superclass.
     var superNodes: Map<Int, Int> = [:]
@@ -1315,6 +1318,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 }
                 if same {
                     traitExtends.add(AdtSyntax(adt, file, tree, decl))
+                } else {
+                    problem(file, tree, tree.child(decl, Kind.PARENTS), "a trait implemented for one instantiation of a generic type is not compiled yet")
                 }
             } else if recv.kind != TypeKind.Error {
                 builtinExtends.add(BuiltinExtend(file, tree, decl, recv, own))
@@ -1482,6 +1487,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
 
     // `extend f64 : Mul<V, V> { fun mul(v: V): V = ... }`: an operator
     // trait for a built-in type. Its method is an extension of the type.
+    // Any other trait is implemented by `builtinTrait`.
     fun extendBuiltin(written: BuiltinExtend) {
         let file = written.file
         let tree = written.tree
@@ -1502,6 +1508,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 }
             }
         }
+        var traits = false
         for parent in tree.nodes(parents) {
             let named = typeNode(tree, parent)
             if tree.kinds[parent] != Kind.PARENT or named < 0 {
@@ -1512,25 +1519,128 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             let found = prelude.items[t.name]
             let isOperator = t.members.count == 1 and OPERATOR_METHODS.contains(t.members[0].name) and found != null and found.kind == TRAIT and found.id == tr.id
             if not isOperator {
-                problem(file, tree, named, "`${t.name}` implemented for a built-in type is not compiled yet")
+                self.builtinTrait(written, named, tr, methods, shown)
+                traits = true
                 continue
             }
             let wanted = t.members[0].name
-            for m in methods {
-                let at = tree.child(m, Kind.NAME)
-                if at >= 0 and tree.textOf(at) == wanted {
-                    let func = funSignature(file, tree, m, "$shown.$wanted", FuncKind.Extension, -1)
-                    if func >= 0 {
-                        self.note(file, tree, m, ON_FUNC, func, 0, "Function")
-                        program.funcs[func].recv = written.recv
-                        program.primitiveImpls.add(PrimitiveImpl(written.recv, tr, func, written.own))
-                    }
-                    break
+            var m = -1
+            for candidate in methods {
+                let at = tree.child(candidate, Kind.NAME)
+                if m < 0 and at >= 0 and tree.textOf(at) == wanted {
+                    m = candidate
                 }
+            }
+            if m < 0 {
+                problem(file, tree, named, "`$shown` does not implement the member `$wanted` that `${t.name}` requires")
+                continue
+            }
+            let func = funSignature(file, tree, m, "$shown.$wanted", FuncKind.Extension, -1)
+            if func >= 0 {
+                self.note(file, tree, m, ON_FUNC, func, 0, "Function")
+                program.funcs[func].recv = written.recv
+                program.primitiveImpls.add(PrimitiveImpl(written.recv, tr, func, written.own))
             }
             scope = written.own
         }
+        for m in methods {
+            let at = tree.child(m, Kind.NAME)
+            let name = if at >= 0 then tree.textOf(at) else ""
+            let used = at >= 0 and (OPERATOR_METHODS.contains(name) or (traits and builtinWritten.contains("$file:${tree.starts[m]}")))
+            if not used {
+                // A method of no trait: an extension of the type, as in a
+                // block without traits.
+                if at < 0 {
+                    continue
+                }
+                let id = funSignature(file, tree, m, "$shown.$name", FuncKind.Extension, -1)
+                if id >= 0 {
+                    self.note(file, tree, m, ON_FUNC, id, 0, "Function")
+                    program.funcs[id].recv = written.recv
+                    extensionsAt.add(ExtensionAt(name, id, file, tree, at))
+                }
+                scope = written.own
+            }
+        }
         scope = outer
+    }
+
+    // `extend Int : Describe { fun describe(): String = ... }`: a trait of
+    // any kind for a built-in type (4.7). Each member the block writes is
+    // a function of the type, reached through the trait, and the trait's
+    // defaults fill the rest.
+    fun builtinTrait(written: BuiltinExtend, named: Int, tr: TraitRef, methods: List<Int>, shown: String) {
+        let file = written.file
+        let tree = written.tree
+        let recv = written.recv
+        let t = program.traits[tr.id]
+        // The block's methods named by the trait belong to it, even when
+        // it cannot be implemented here.
+        for m in methods {
+            let at = tree.child(m, Kind.NAME)
+            if at >= 0 {
+                for member in t.members {
+                    if member.name == tree.textOf(at) {
+                        builtinWritten.add("$file:${tree.starts[m]}")
+                    }
+                }
+            }
+        }
+        if written.own.count > 0 {
+            problem(file, tree, named, "`${t.name}` implemented for a built-in type with type parameters is not compiled yet")
+            return
+        }
+        let found = prelude.items[t.name]
+        if (t.name == "Show" or t.name == "Hash" or t.name == "Eq" or t.name == "Ord") and found != null and found.kind == TRAIT and found.id == tr.id {
+            problem(file, tree, named, "`${t.name}` of a built-in type comes with the language", "wrap the value in a `value` type to give it another")
+            return
+        }
+        if program.builtinImpl(recv, tr.id) != null {
+            problem(file, tree, named, "`$shown` implements `${t.name}` already")
+            return
+        }
+        var funcs: List<Int> = []
+        var missing: List<String> = []
+        for member in t.members {
+            var m = -1
+            for candidate in methods {
+                let at = tree.child(candidate, Kind.NAME)
+                if m < 0 and at >= 0 and tree.textOf(at) == member.name {
+                    m = candidate
+                }
+            }
+            if m >= 0 and (member.getter or member.isStatic) {
+                let what = if member.getter then "a property" else "a `static fun`"
+                problem(file, tree, m, "$what of a trait implemented for a built-in type is not compiled yet")
+                funcs.add(member.func)
+            } else if m >= 0 {
+                let f = funSignature(file, tree, m, "$shown.${member.name}", FuncKind.Extension, -1)
+                if f >= 0 {
+                    self.note(file, tree, m, ON_FUNC, f, 0, "Function")
+                    program.funcs[f].recv = recv
+                    let mine = program.funcs[f]
+                    let theirs = program.funcs[member.func]
+                    if not mine.known and theirs.known {
+                        mine.ret = program.types.subst(theirs.ret, implBinds(recv, tr, member.func, f))
+                        mine.known = true
+                    }
+                    funcs.add(f)
+                } else {
+                    funcs.add(member.func)
+                }
+                scope = written.own
+            } else if member.required {
+                missing.add("`${member.name}`")
+                funcs.add(member.func)
+            } else {
+                funcs.add(member.func)
+            }
+        }
+        if missing.count > 0 {
+            let s = if missing.count == 1 then "" else "s"
+            problem(file, tree, named, "`$shown` does not implement the member$s ${missing.join(", ")} that `${t.name}` requires")
+        }
+        program.builtinImpls.add(BuiltinImpl(recv, Impl(tr, funcs)))
     }
 
     // The `main` of a script: its statements, with the command line as

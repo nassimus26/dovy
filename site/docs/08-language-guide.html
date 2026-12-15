@@ -539,6 +539,29 @@ hi!
 V(a=4, b=6)</div></div>
 <ul>
 <li><strong>Extensions</strong> add functions and properties to any type, including built-in ones; <code>extend T : Trait { }</code> implements a trait for a type you did not write.</li>
+</ul>
+<p>A trait of your own can be implemented for a built-in type too, and then works everywhere the trait does: on a value, through a bound, and as <code>any Trait</code>.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Describe {
+    fun describe(): String
+    fun loud(): String = describe() + "!"
+}
+
+extend Int : Describe {
+    fun describe(): String = "the number ${self}"
+}
+
+fun both&lt;T: Describe&gt;(a: T, b: T): String = a.describe() + ", " + b.describe()
+
+fun main() {
+    print(7.loud())
+    print(both(1, 2))
+    let things: List&lt;any Describe&gt; = [3, 4]
+    print(things[1].describe())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+the number 7!
+the number 1, the number 2
+the number 4</div></div>
+<ul>
 <li><strong>Operators</strong> come from traits: <code>Add</code>, <code>Mul</code> and the others, and one type can implement <code>Mul&lt;f64, V&gt;</code> beside <code>Mul</code> to take another right operand; called by name, the right operand's type picks it: <code>v.mul&lt;f64&gt;(2.0)</code> or <code>Mul&lt;f64&gt;.mul(v, 2.0)</code>.</li>
 </ul>
 <h2 id="compile-time-code">Compile-time code</h2>

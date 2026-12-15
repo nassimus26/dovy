@@ -49,6 +49,22 @@ extend Lower {
         if g >= targs.count {
             return null
         }
+        // A trait implemented for a built-in type in an `extend` block:
+        // the block's function, or the trait's default for this `Self`.
+        let builtin = hir.builtinImpl(targs[g], tr)
+        if builtin != null {
+            let target = builtin.funcs[def.index]
+            if target == f {
+                return Target(f, targs)
+            }
+            var t: List<Type> = []
+            var i = g + 1
+            while i < targs.count {
+                t.add(targs[i])
+                i += 1
+            }
+            return Target(target, t)
+        }
         let adt = adtOf(targs[g])
         if adt < 0 {
             return Target(f, targs)

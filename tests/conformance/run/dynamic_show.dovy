@@ -1,0 +1,37 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `show()` of a class in a line names the instance's own class (5.6):
+// held as its superclass, printed, interpolated or in a list, a `Dog` is
+// shown as a `Dog`, by its generated `show()` or the one it writes.
+
+@Data
+open class Animal(pub name: String)
+
+@Data
+class Dog(name: String, pub breed: String) : Animal(name)
+
+class Cat(name: String) : Animal(name) {
+    fun show(): String = "a cat called $name"
+}
+
+@Data
+open class Puppy(name: String) : Animal(name)
+
+@Data
+class Corgi(name: String) : Puppy(name)
+
+fun describe(a: Animal): String = "seen: $a"
+
+fun main() {
+    let a: Animal = Dog("rex", "lab")
+    print(a)
+    print(a.show())
+    let c: Animal = Cat("tom")
+    print(c)
+    let all: List<Animal> = [Animal("x"), Dog("d", "pug"), Cat("c"), Corgi("k")]
+    print(all)
+    print(describe(Corgi("ben")))
+    let p: Puppy = Corgi("sam")
+    print(p)
+}
