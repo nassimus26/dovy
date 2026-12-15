@@ -70,20 +70,12 @@ fun readUnit(preludeDir: String, dir: String): SavedUnit {
             sqls.add(fs.readText("$dir/migrations/${sqls.count}.sql").ok() ?? "")
         }
     }
-    let unit = savedUnit(preludeDir, text, texts)
-    var m = 0
-    for line in text.split("\n") {
-        if line.startsWith("migration ") {
-            unit.layout.migrations.add(Migration(line.drop(10), sqls[m]))
-            m += 1
-        }
-    }
-    return unit
+    return savedUnit(preludeDir, text, texts, sqls)
 }
 
-// A unit from its layout, as `unitLayout` writes it, and the texts of its
-// files in order; the prelude is added last.
-internal fun savedUnit(preludeDir: String, text: String, texts: List<String>): SavedUnit {
+// A unit from its layout, as `unitLayout` writes it, the texts of its
+// files in order and those of its migrations; the prelude is added last.
+internal fun savedUnit(preludeDir: String, text: String, texts: List<String>, sqls: List<String>): SavedUnit {
     let layout = Layout()
     var files: List<Tree> = []
     var displays: List<String> = []
@@ -109,6 +101,10 @@ internal fun savedUnit(preludeDir: String, text: String, texts: List<String>): S
             }
         } else if line.startsWith("features ") {
             layout.features = line.drop(9).split(",")
+        } else if line.startsWith("migration ") {
+            // The schema the repositories are checked against (24.6).
+            let m = layout.migrations.count
+            layout.migrations.add(Migration(line.drop(10), if m < sqls.count then sqls[m] else ""))
         } else if line.startsWith("target ") {
             let parts = line.drop(7).split(" ")
             if parts.count == 2 {
@@ -245,6 +241,9 @@ fun main(given: List<String>): Int {
     }
     if args.count >= 1 and (args[0] == "sign" or args[0] == "verify") {
         return signCommand(args)
+    }
+    if args.count >= 1 and args[0] == "db" {
+        return dbCommand(args)
     }
     if args.count >= 1 and args[0] == "cluster" {
         return clusterCommand(args)
@@ -606,6 +605,7 @@ fun main(given: List<String>): Int {
     print("       dovyc verify OUTPUT --key FILE")
     print("       dovyc sbom BINARY")
     print("       dovyc cluster manifest [PATH] | dovyc cluster check OLD NEW")
+    print("       dovyc db new NAME | migrate | status | queries | diff [NAME]")
     print("       dovyc update [NAME...] [--offline]")
     print("       dovyc fetch [--target T]... [--offline]")
     print("       dovyc fmt [--check] [PATH...]")

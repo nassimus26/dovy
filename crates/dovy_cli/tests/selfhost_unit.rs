@@ -2254,6 +2254,201 @@ fn dovyc_builds_libraries_and_members_as_dovy_does() {
     }
 }
 
+/// A project with migrations and a repository (chapter 24.6).
+const TODOS: &str = r#"import sql
+import sql.{Crud}
+
+@Table("todos")
+value Todo(@Id(generated = true) id: Int, title: String, done: Bool)
+
+@Repository
+trait TodoRepo : Crud<Todo, Int> {
+    fun findByDoneFalse(): Result<List<Todo>>
+
+    @Query("select id, title, done from todos where title like ? order by id")
+    fun titled(pattern: String): Result<List<Todo>>
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.migrate("migrations")?
+    let repo: any TodoRepo = TodoRepoImpl(db)
+    repo.insert(Todo(0, "milk", false))?
+    repo.insert(Todo(0, "bread", true))?
+    print((repo.findByDoneFalse()?).map { it.title })
+    print((repo.titled("b%")?).map { it.title })
+    return Ok(())
+}
+"#;
+
+/// `dovyc db` (chapter 24.6) answers as `dovy db` and leaves the same
+/// files, and a build by `dovyc` checks the repositories against the
+/// schema the migrations build, with the same errors.
+#[test]
+fn dovyc_manages_migrations_as_dovy_does() {
+    if cfg!(windows) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    let rust = PathBuf::from(env!("CARGO_BIN_EXE_dovy"));
+    let hello = base.join("runtime");
+    write(&hello, "plain.dovy", "fun main() {\n    print(1)\n}\n");
+    let built = Command::new(&rust).args(["build", "plain.dovy"]).current_dir(&hello).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let first = "create table todos (id integer primary key, title text not null);\n";
+    for who in ["rust", "dovy"] {
+        let at = base.join(who);
+        write(&at, "dovy.toml", "[package]\nname = \"todos\"\n");
+        write(&at, "migrations/0001_create_todos.sql", first);
+        write(&at, "migrations/0002_add_done.sql", "alter table todos add column done boolean;\n");
+        write(&at, "src/main.dovy", TODOS);
+    }
+    // `who` runs its compiler in its project: the exit status and both
+    // outputs, with the project's folder named `ROOT`.
+    let run = |who: &str, args: &[&str]| -> (Option<i32>, String, String) {
+        let at = base.join(who);
+        let mut cmd = if who == "rust" {
+            Command::new(&rust)
+        } else {
+            let mut c = Command::new(&exe);
+            c.env("DOVY_STD", root().join("std"))
+                .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+                .env("DOVY_RUNTIME_DIR", hello.join(".dovy-build"));
+            c
+        };
+        let out = cmd.args(args).current_dir(&at).env("PWD", &at).env("NO_COLOR", "1").output().expect("runs");
+        let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace(&at.display().to_string(), "ROOT");
+        (out.status.code(), shown(&out.stdout), shown(&out.stderr))
+    };
+    // Both compilers answer `args` alike: the status and what was printed.
+    let same = |args: &[&str]| -> (Option<i32>, String, String) {
+        let (a, b) = (run("rust", args), run("dovy", args));
+        assert_eq!(a, b, "{args:?}: `dovy` (left) and `dovyc` (right) differ");
+        b
+    };
+    // The same change to a file of both projects.
+    let put = |rel: &str, text: &str| {
+        for who in ["rust", "dovy"] {
+            write(&base.join(who), rel, text);
+        }
+    };
+
+    let (code, out, _) = same(&["db", "status"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(
+        out,
+        " pending  migrations/0001_create_todos.sql\n pending  migrations/0002_add_done.sql\n\ntable todos (id, title, done)\n"
+    );
+    let (code, out, _) = same(&["db", "migrate"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(out, "applied migrations/0001_create_todos.sql\napplied migrations/0002_add_done.sql\n");
+    assert_eq!(same(&["db", "migrate"]).1, "nothing to apply: 2 migration(s), all applied\n");
+    let (code, out, _) = same(&["db", "new", "Add due date"]);
+    assert_eq!((code, out.as_str()), (Some(0), "created migrations/0003_add_due_date.sql\n"));
+    put("migrations/0003_add_due_date.sql", "alter table todos add column due integer;\n");
+    let (_, out, _) = same(&["db", "status"]);
+    assert!(
+        out.contains(" applied  migrations/0002_add_done.sql\n pending  migrations/0003_add_due_date.sql\n"),
+        "{out}"
+    );
+    assert!(out.ends_with("table todos (id, title, done, due)\n"), "{out}");
+    // An applied migration that changed is refused, and shown.
+    put("migrations/0001_create_todos.sql", "create table todos (id integer primary key);\n");
+    let (code, _, err) = same(&["db", "migrate"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("migrations/0001_create_todos.sql changed after it was applied"), "{err}");
+    let (_, out, _) = same(&["db", "status"]);
+    assert!(out.starts_with("changed since applied  migrations/0001_create_todos.sql\n"), "{out}");
+    put("migrations/0001_create_todos.sql", first);
+
+    let (code, out, _) = same(&["db", "queries"]);
+    assert_eq!(code, Some(0));
+    assert!(out.starts_with("TodoRepo\n  find\n    select id, title, done from todos where id = ?\n"), "{out}");
+    assert!(out.contains("  titled\n    select id, title, done from todos where title like ? order by id\n"), "{out}");
+    // The mapped types against the migrations: a column no longer
+    // mapped, then new columns, a renamed one and new tables.
+    let (code, out, _) = same(&["db", "diff"]);
+    assert_eq!(code, Some(0));
+    assert!(
+        out.starts_with("created migrations/0004_update_schema.sql\n  -- `Todo` no longer maps the column `due`"),
+        "{out}"
+    );
+    for who in ["rust", "dovy"] {
+        for file in ["migrations/0003_add_due_date.sql", "migrations/0004_update_schema.sql", "target/db/applied"] {
+            std::fs::remove_file(base.join(who).join(file)).unwrap();
+        }
+    }
+    assert_eq!(same(&["db", "diff"]).1, "the migrations match the mapped types\n");
+    let model = TODOS
+        .replace(
+            "value Todo(@Id(generated = true) id: Int, title: String, done: Bool)",
+            "value Todo(@Id(generated = true) id: Int, @Renamed(\"title\") label: String, done: Bool, due: Int?, @Embedded owner: Owner, @ManyToMany(through = \"todo_tags\") tags: Rel<List<Tag>> = Rel())\n\nvalue Owner(name: String, email: String?)\n\n@Table(\"tags\")\nvalue Tag(@Id id: Int, label: String)",
+        )
+        .replace("import sql.{Crud}", "import sql.{Crud, Rel}");
+    assert_ne!(model, TODOS);
+    put("src/main.dovy", &model);
+    let (code, _, err) = same(&["db", "diff", "tags and owners"]);
+    assert_eq!(code, Some(0), "{err}");
+    let written =
+        |who: &str| std::fs::read_to_string(base.join(who).join("migrations/0003_tags_and_owners.sql")).unwrap();
+    assert_eq!(written("rust"), written("dovy"));
+    assert!(written("dovy").contains("create table todo_tags (todoId integer not null, tagId integer not null);\n"));
+    assert_eq!(same(&["db", "diff"]).1, "the migrations match the mapped types\n");
+    put("src/main.dovy", TODOS);
+    for who in ["rust", "dovy"] {
+        std::fs::remove_file(base.join(who).join("migrations/0003_tags_and_owners.sql")).unwrap();
+    }
+
+    // What is refused: a name with no letter, migrations that build no
+    // schema.
+    let (code, _, err) = same(&["db", "new", "___"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("is not a migration name"), "{err}");
+    let (code, out, _) = same(&["db", "new", "Été 2026!"]);
+    assert_eq!((code, out.as_str()), (Some(0), "created migrations/0003_t__2026.sql\n"));
+    put("migrations/0009_bad.sql", "create table (x);\n");
+    for args in [&["db", "status"][..], &["db", "migrate"], &["db", "diff"]] {
+        let (code, _, err) = same(args);
+        assert_eq!(code, Some(1), "{args:?}");
+        assert!(err.contains("migrations/0009_bad.sql: `create table` without a name"), "{args:?}: {err}");
+    }
+    for who in ["rust", "dovy"] {
+        std::fs::remove_file(base.join(who).join("migrations/0009_bad.sql")).unwrap();
+        std::fs::remove_file(base.join(who).join("migrations/0003_t__2026.sql")).unwrap();
+    }
+
+    // A build checks the repositories against the schema: a column and a
+    // table the migrations do not make, a field the table has not.
+    for (from, to, said) in [
+        (
+            "where title like",
+            "where titel like",
+            "`titled`: the table `todos` has no column `titel`; did you mean `title`?",
+        ),
+        (
+            "from todos where",
+            "from todo where",
+            "`titled`: no migration creates the table `todo`; did you mean `todos`?",
+        ),
+        ("done: Bool)", "done: Bool, due: Int)", "`Todo` has a field `due`, which the table `todos` has not"),
+        ("@Table(\"todos\")", "@Table(\"tasks\")", "`Todo` is mapped to the table `tasks`, which no migration creates"),
+    ] {
+        let changed = TODOS.replace(from, to);
+        assert_ne!(changed, TODOS);
+        put("src/main.dovy", &changed);
+        let (code, _, err) = same(&["build"]);
+        assert_eq!(code, Some(1), "{from}");
+        assert!(err.contains(said), "{from}: {err}");
+    }
+    put("src/main.dovy", TODOS);
+    for who in ["rust", "dovy"] {
+        let (code, out, err) = run(who, &["run"]);
+        assert_eq!((code, out.as_str()), (Some(0), "[milk]\n[bread]\n"), "{who}: {err}");
+    }
+}
+
 /// The table of the runtime's components `dovyc` reads the symbols of a
 /// program with is the one written from the runtime's sources.
 #[test]

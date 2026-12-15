@@ -516,10 +516,15 @@ that compares their dumps.
    generation lane ported in `compiler/src/clustercmd.dovy`).
    Fixed in `dovy` on the way: `build --group ... --cluster-manifest`
    gave every member the manifest of the last one built.
-   Still only in `dovy`: `migrate`, `jupyter`, `dap`, and `db`
-   (CLAIMED 15 Dec by the thread on branch
-   `claude/project-thread-sv90ll`, with the check of repositories
-   against `migrations/`, which `dovyc build` does not make yet).
+   `dovyc db new|migrate|status|queries|diff` is done (15 Dec):
+   `compiler/src/dbcmd.dovy` (db.rs), with `schemaTables` in
+   hir/schema.dovy and `repositoryQueries` in hir/repos.dovy. On the
+   way: `dovyc build`, `test` and `lsp` did not give the checker the
+   project's `migrations/` (`savedUnit` in main.dovy now takes their
+   texts), so a repository naming a column or a table no migration
+   makes was accepted; it is reported as by `dovy` now. Test:
+   `dovyc_manages_migrations_as_dovy_does` in selfhost_unit.
+   Still only in `dovy`: `migrate`, `jupyter`, `dap`.
    Idea beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
