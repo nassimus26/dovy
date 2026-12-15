@@ -2196,10 +2196,37 @@ pub value Map<K: Hash, V>(
 
     /// `map[key] = value`: adds the entry, or replaces its value.
     pub mut fun set(key: K, value: V) {
-        let at = find(key)
-        if at >= 0 {
-            pairs.__setSecond(at, value)
-            return
+        _ = put(key, value, true)
+    }
+
+    // Adds the entry and answers true, or, when the key has one, answers
+    // false after replacing its value if `replace` asks for it. The key
+    // is hashed and its place looked for once: the empty slot the search
+    // ends at is the one the new entry takes.
+    internal mut fun put(key: K, value: V, replace: Bool): Bool {
+        if slots.count == 0 {
+            rebuild()
+        }
+        let liveTag = mapTag(key.hash())
+        var i = mapStart(liveTag)
+        // The first slot of a removed entry met on the way, or -1.
+        var freed = -1
+        while true {
+            let slotValue = slots.__masked(i)
+            if slotValue >> 32 == liveTag {
+                let at = slotValue & 4294967295
+                if pairs[at].0 == key {
+                    if replace {
+                        pairs.__setSecond(at, value)
+                    }
+                    return false
+                }
+            } else if slotValue == 0 {
+                break
+            } else if slotValue == 1 and freed < 0 {
+                freed = i
+            }
+            i = (i + 1) & 4611686018427387903
         }
         // Only NaN differs from itself: it could never be found again.
         if key != key {
@@ -2207,18 +2234,19 @@ pub value Map<K: Hash, V>(
         }
         if (pairs.count + 1) * 4 > slots.count * 3 {
             rebuild()
+            freed = -1
+            i = mapStart(liveTag)
+            while slots.__masked(i) < 0 {
+                i = (i + 1) & 4611686018427387903
+            }
         }
-        let liveTag = mapTag(key.hash())
-        var i = mapStart(liveTag)
-        while slots.__masked(i) < 0 {
-            i = (i + 1) & 4611686018427387903
-        }
-        slots.__setMasked(i, (liveTag << 32) | pairs.count)
+        slots.__setMasked(if freed >= 0 { freed } else { i }, (liveTag << 32) | pairs.count)
         pairs.add((key, value))
         if entryLive.count > 0 {
             entryLive.add(true)
         }
         live += 1
+        return true
     }
 
     /// `map[key] = change(map[key])` with one lookup: `change` receives
@@ -2471,11 +2499,7 @@ pub value Set<T: Hash>(map: Map<T, Bool> = Map()) : MutableDistinct<T>, Buildabl
 
     /// Adds `element`; false when it was already there.
     pub mut fun add(element: T): Bool {
-        if map.containsKey(element) {
-            return false
-        }
-        map[element] = true
-        return true
+        return map.put(element, true, false)
     }
 
     /// Removes `element`; false when it was not there.

@@ -355,6 +355,59 @@ pub(crate) fn inherited_impls(cx: &mut Cx, id: AdtId, names: &HashMap<String, Me
 /// After every type's members are known: the method tables, and the
 /// function that builds each extended class's part of its subclasses.
 pub(crate) fn finish(cx: &mut Cx, adts: &[AdtSyntax]) {
+    tables(cx, adts);
+    let parent_of = |cx: &Cx, id: AdtId| cx.hir.adts[id.0 as usize].parent.and_then(|t| cx.hir.adt_of(t)).map(|x| x.0);
+    let classes = line_classes(cx, adts);
+    let mut parents: Vec<AdtId> = classes.iter().filter_map(|id| parent_of(cx, *id)).collect();
+    parents.sort_by_key(|a| a.0);
+    parents.dedup();
+    for p in parents {
+        parent_init(cx, p, adts);
+    }
+}
+
+/// The classes in a line: open, or below one.
+fn line_classes(cx: &Cx, adts: &[AdtSyntax]) -> Vec<AdtId> {
+    adts.iter()
+        .map(|a| a.id)
+        .filter(|id| {
+            let d = &cx.hir.adts[id.0 as usize];
+            d.kind == AdtKind::Class && (d.open || d.parent.is_some())
+        })
+        .collect()
+}
+
+/// The `show()` of a class in a line names its own class (5.6): each
+/// subclass's `show()`, generated or written, replaces its superclass's,
+/// so the generated one of an open class is open. Then the tables again,
+/// with `show` in them.
+pub(crate) fn open_shows(cx: &mut Cx, adts: &[AdtSyntax]) {
+    let parent_of = |cx: &Cx, id: AdtId| cx.hir.adts[id.0 as usize].parent.and_then(|t| cx.hir.adt_of(t)).map(|x| x.0);
+    let classes = line_classes(cx, adts);
+    let mut changed = false;
+    for &id in &classes {
+        let Some(p) = parent_of(cx, id) else { continue };
+        let (Some(&g), Some(&f)) = (cx.hir.show_methods.get(&p), cx.hir.show_methods.get(&id)) else { continue };
+        if f == g || cx.hir.overrides.contains_key(&f) {
+            continue;
+        }
+        cx.hir.virtuals.insert(g);
+        cx.hir.overrides.insert(f, g);
+        if cx.hir.adts[id.0 as usize].open {
+            cx.hir.virtuals.insert(f);
+        }
+        changed = true;
+    }
+    if changed {
+        tables(cx, adts);
+    }
+}
+
+/// The method table of each class in a line, and the calls that go
+/// through one.
+fn tables(cx: &mut Cx, adts: &[AdtSyntax]) {
+    cx.hir.dispatch.clear();
+    cx.hir.trait_entries.clear();
     let classes: Vec<AdtId> = adts
         .iter()
         .map(|a| a.id)
@@ -436,12 +489,6 @@ pub(crate) fn finish(cx: &mut Cx, adts: &[AdtSyntax]) {
             }
             at = p;
         }
-    }
-    let mut parents: Vec<AdtId> = classes.iter().filter_map(|id| parent_of(cx, *id)).collect();
-    parents.sort_by_key(|a| a.0);
-    parents.dedup();
-    for p in parents {
-        parent_init(cx, p, adts);
     }
 }
 

@@ -273,6 +273,9 @@ pub(crate) struct Cx {
     /// `extend f64 : Mul<V, V>` (4.9): the receiver, the trait, the method,
     /// and the block's type parameters.
     pub primitive_impls: Vec<(Ty, crate::TraitRef, FuncId, Vec<ParamId>)>,
+    /// The methods of `extend` blocks of built-in types that implement a
+    /// member of one of their traits, by file and range.
+    pub builtin_written: std::collections::HashSet<(usize, TextRange)>,
     /// Their blocks, read once the traits' members are known.
     pub builtin_extends: Vec<(usize, SyntaxNode, Ty, Vec<ParamId>)>,
     /// Annotations whose `apply` wraps a function or registers it (13.6).
@@ -1561,6 +1564,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         reflect: Default::default(),
         trait_extends: Vec::new(),
         primitive_impls: Vec::new(),
+        builtin_written: Default::default(),
         builtin_extends: Vec::new(),
         aliases: Vec::new(),
         nested: HashMap::new(),
@@ -1954,6 +1958,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     crate::derive::defaults(&mut cx, &shown);
     crate::derive::builders(&mut cx);
     crate::derive::shows(&mut cx, &shown);
+    crate::inherit::open_shows(&mut cx, &adts);
     crate::derive::enum_members(&mut cx, &shown);
     // Only a program that writes `dyn` somewhere reaches methods by name.
     if files.iter().any(|p| p.syntax().descendants().any(|n| n.kind() == DYN_TYPE)) {
@@ -2772,7 +2777,7 @@ fn extend_builtin(cx: &mut Cx, file: usize, decl: &SyntaxNode, recv: Ty, own: Ve
     let shown = cx.show(recv);
     let methods: Vec<SyntaxNode> =
         child(decl, BODY).map(|b| b.children().filter(|m| m.kind() == FUN_DECL).collect()).unwrap_or_default();
-    let mut reported = false;
+    let mut traits = false;
     for parent in parents.children().filter(|n| n.kind() == PARENT) {
         let Some(tnode) = parent.children().find(|n| is_type_node(n.kind())) else { continue };
         let Some(tr) = cx.resolve_trait_ref(file, &tnode, None) else { continue };
@@ -2782,8 +2787,8 @@ fn extend_builtin(cx: &mut Cx, file: usize, decl: &SyntaxNode, recv: Ty, own: Ve
             && OPERATOR_METHODS.contains(&def.members[0].name.as_str())
             && cx.prelude_item(&tname) == Some(Item::Trait(tr.trait_));
         if !operator {
-            cx.not_yet(file, tnode.text_range(), &format!("`{tname}` implemented for a built-in type"));
-            reported = true;
+            builtin_trait(cx, file, &tnode, recv, &own, tr, &methods);
+            traits = true;
             continue;
         }
         let mname = def.members[0].name.clone();
@@ -2803,13 +2808,128 @@ fn extend_builtin(cx: &mut Cx, file: usize, decl: &SyntaxNode, recv: Ty, own: Ve
         }
         cx.scope = own.clone();
     }
-    for m in methods.iter().filter(|_| !reported) {
-        let used = name_of(m).is_some_and(|(n, _)| OPERATOR_METHODS.contains(&n.as_str()));
+    for m in &methods {
+        let used = name_of(m).is_some_and(|(n, _)| {
+            OPERATOR_METHODS.contains(&n.as_str()) || (traits && cx.builtin_written.contains(&(file, m.text_range())))
+        });
         if !used {
-            cx.not_yet(file, m.text_range(), "a method beside the operator in an `extend` block of a built-in type");
+            // A method of no trait: an extension of the type, as in a
+            // block without traits.
+            let Some((name, range)) = name_of(m) else { continue };
+            let kind = FuncKind::Extension { recv, getter: false };
+            if let Some(id) = fun_signature(cx, file, m, format!("{shown}.{name}"), kind, None, false) {
+                annotations::note(cx, file, m, Annotated::Func(id), Target::Function);
+                add_extension(cx, file, m, name, range, id);
+            }
+            cx.scope = own.clone();
         }
     }
     cx.scope = outer;
+}
+
+/// `extend Int : Describe { fun describe(): String = ... }`: a trait of
+/// any kind for a built-in type (4.7). Each member the block writes is a
+/// function of the type, reached through the trait (a call on an `Int`, a
+/// `T: Describe` bound, an `any Describe`), and the trait's defaults fill
+/// the rest.
+fn builtin_trait(
+    cx: &mut Cx,
+    file: usize,
+    tnode: &SyntaxNode,
+    recv: Ty,
+    own: &[ParamId],
+    tr: crate::TraitRef,
+    methods: &[SyntaxNode],
+) {
+    let shown = cx.show(recv);
+    let tname = cx.hir.traits[tr.trait_.0 as usize].name.clone();
+    // The block's methods named by the trait belong to it, even when it
+    // cannot be implemented here.
+    for m in methods {
+        if name_of(m).is_some_and(|(n, _)| cx.hir.traits[tr.trait_.0 as usize].members.iter().any(|x| x.name == n)) {
+            cx.builtin_written.insert((file, m.text_range()));
+        }
+    }
+    if !own.is_empty() {
+        cx.not_yet(
+            file,
+            tnode.text_range(),
+            &format!("`{tname}` implemented for a built-in type with type parameters"),
+        );
+        return;
+    }
+    if language_trait(cx, tr.trait_) {
+        cx.error(
+            file,
+            tnode.text_range(),
+            format!("`{tname}` of a built-in type comes with the language"),
+            Some("wrap the value in a `value` type to give it another".into()),
+        );
+        return;
+    }
+    if cx.hir.builtin_impl(recv, tr.trait_).is_some() {
+        cx.error(file, tnode.text_range(), format!("`{shown}` implements `{tname}` already"), None);
+        return;
+    }
+    let members: Vec<(String, FuncId, bool, bool, bool)> = cx.hir.traits[tr.trait_.0 as usize]
+        .members
+        .iter()
+        .map(|m| (m.name.clone(), m.func, m.required, m.getter, m.is_static))
+        .collect();
+    let mut funcs = Vec::new();
+    let mut missing = Vec::new();
+    for (mname, mfunc, required, getter, is_static) in members {
+        let written = methods.iter().find(|m| name_of(m).is_some_and(|(n, _)| n == mname));
+        match written {
+            Some(m) if getter || is_static => {
+                let what = if getter { "a property" } else { "a `static fun`" };
+                cx.not_yet(file, m.text_range(), &format!("{what} of a trait implemented for a built-in type"));
+                funcs.push(mfunc);
+            }
+            Some(m) => {
+                let kind = FuncKind::Extension { recv, getter: false };
+                match fun_signature(cx, file, m, format!("{shown}.{mname}"), kind, None, false) {
+                    Some(f) => {
+                        annotations::note(cx, file, m, Annotated::Func(f), Target::Function);
+                        if cx.ret_state[f.0 as usize] == RetState::Infer
+                            && cx.ret_state[mfunc.0 as usize] == RetState::Known
+                        {
+                            let s = cx.hir.impl_subst(recv, &tr, mfunc, f);
+                            let ret = cx.hir.funcs[mfunc.0 as usize].ret;
+                            cx.hir.funcs[f.0 as usize].ret = cx.hir.subst(ret, &s);
+                            cx.ret_state[f.0 as usize] = RetState::Known;
+                        }
+                        funcs.push(f);
+                    }
+                    None => funcs.push(mfunc),
+                }
+                cx.scope = own.to_vec();
+            }
+            None if required => {
+                missing.push(mname);
+                funcs.push(mfunc);
+            }
+            None => funcs.push(mfunc),
+        }
+    }
+    if !missing.is_empty() {
+        let list = missing.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join(", ");
+        let s = if missing.len() == 1 { "" } else { "s" };
+        cx.error(
+            file,
+            tnode.text_range(),
+            format!("`{shown}` does not implement the member{s} {list} that `{tname}` requires"),
+            None,
+        );
+    }
+    cx.hir.builtin_impls.push((recv, Impl { trait_ref: tr, funcs }));
+}
+
+/// `Show`, `Hash`, `Eq` and `Ord`, which the language gives the built-in
+/// types that have them.
+fn language_trait(cx: &Cx, trait_: crate::TraitId) -> bool {
+    let name = &cx.hir.traits[trait_.0 as usize].name;
+    ["Show", "Hash", "Eq", "Ord"].contains(&name.as_str()) && cx.prelude_item(name) == Some(Item::Trait(trait_))
 }
 
 /// `extend Type : Trait { ... }` on a declared type: its methods become

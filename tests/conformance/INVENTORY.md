@@ -45,7 +45,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 4.4 Properties | run/setters_lazy_fields.dovy, errors/setters_lazy_fields.dovy |
 | 4.5 Static members | none |
 | 4.6 Nested types | run/nested_types.dovy |
-| 4.7 Extending a type | run/extend_blocks.dovy, run/operator_overloads.dovy, run/simd_scalar.dovy, errors/extend_blocks.dovy, errors/operator_overloads.dovy |
+| 4.7 Extending a type | run/builtin_traits.dovy, run/extend_blocks.dovy, run/operator_overloads.dovy, run/simd_scalar.dovy, errors/builtin_traits.dovy, errors/extend_blocks.dovy, errors/operator_overloads.dovy |
 | 4.8 Generated members | run/data.dovy, run/maps.dovy, run/recursive_eq.dovy, errors/data.dovy, errors/derive.dovy |
 | 4.9 Operators on your own types | run/extend_traits.dovy, errors/extend_blocks.dovy |
 | 5.1 The model in one table | none |
@@ -53,7 +53,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 5.3 Traits with state | none |
 | 5.4 Implementing and overriding | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 Delegation | run/delegation.dovy, errors/delegation.dovy |
-| 5.6 Class inheritance | run/inheritance.dovy, run/inherited_fields.dovy, errors/inherited_fields.dovy |
+| 5.6 Class inheritance | run/dynamic_show.dovy, run/inheritance.dovy, run/inherited_fields.dovy, errors/inherited_fields.dovy |
 | 5.7 Inheritance and composition | errors/inheritance.dovy |
 | 5.8 Closed hierarchies | run/trait_types.dovy |
 | 5.9 Using a trait as a type: `any` | none |
@@ -172,7 +172,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 16.13 What Dovy maintains | none |
 | 17.1 Principles | none |
 | 17.2 Modules | run/cli_args.dovy, run/compress_brotli.dovy, run/compress_gzip.dovy, run/compress_zstd.dovy, run/fs_files.dovy, run/fs_open_files.dovy, run/mail_smtp.dovy, run/ml_layers.dovy, run/ml_xor.dovy, run/net_sockets.dovy, run/objectstore_sigv4.dovy, run/parquet_files.dovy, run/term_output.dovy, run/uuid_versions.dovy |
-| 17.3 Collections | run/list_helpers.dovy, run/min_max_edit_distance.dovy, run/sort_radix.dovy |
+| 17.3 Collections | run/list_helpers.dovy, run/min_max_edit_distance.dovy, run/priority_order.dovy, run/sort_radix.dovy |
 | 17.4 Strings | run/chars_cursor.dovy, run/edit_distance_blocks.dovy, run/format_integers.dovy, run/min_max_edit_distance.dovy, run/regex.dovy, run/regex_runtime_pattern.dovy, run/regex_search.dovy, run/split_pieces.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_case_ascii.dovy, run/string_parse.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
 | 17.5 A web service | run/http2.dovy, run/http3.dovy, run/http_client_pool.dovy, run/http_keep_alive.dovy, run/http_middleware.dovy, run/http_server.dovy, run/http_streams.dovy, run/http_timeout.dovy, run/https.dovy, run/server_events.dovy, run/websocket.dovy |
 | 17.6 Time | run/time_calendar.dovy, run/time_format.dovy, run/time_zones.dovy, errors/time_literals.dovy |
@@ -181,7 +181,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 17.9 Stability | none |
 | 17.10 Files, bytes and memory for systems software | run/bytes.dovy, run/bytes_views.dovy, run/collections_cache_pressure.dovy, run/collections_weak_cache.dovy, run/fs_open_files.dovy, run/fs_walk.dovy, run/memory_budget.dovy |
 | 17.11 Reading what is not trusted | run/crypto_algorithms.dovy, run/der.dovy, run/keystore.dovy, run/net_dns.dovy, run/net_dns_encrypted.dovy, run/net_dnssec.dovy, run/os_run.dovy, run/tls_observe.dovy, run/x509_describe.dovy |
-| 17.12 Running programs | run/os_target.dovy |
+| 17.12 Running programs | run/os_run_redirect.dovy, run/os_target.dovy |
 | 18.1 The `dovy` command | none |
 | 18.2 Diagnostics | none |
 | 18.3 Formatter | none |
@@ -318,4 +318,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.8 Tooling | none |
 | 30.9 What it builds on | none |
 
-125 of 311 sections named; 91 programs name no section.
+125 of 311 sections named; 92 programs name no section.
