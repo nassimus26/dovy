@@ -14,10 +14,13 @@ import com.intellij.platform.lsp.api.ProjectWideLspClientDescriptor
 import com.intellij.platform.lsp.api.lsWidget.LspClientWidgetItem
 import org.jetbrains.plugins.textmate.api.TextMateBundleProvider
 
-/** Starts `dovy lsp` for a project when a `.dovy` file opens. */
+/**
+ * Starts `dovy lsp` for a project when a `.dovy` file or one of its
+ * configuration files (`config/app.toml` and the like, chapter 24.3) opens.
+ */
 class DovyLspServerSupportProvider : LspIntegrationProvider {
     override fun fileOpened(project: Project, file: VirtualFile, clientStarter: LspIntegrationProvider.LspClientStarter) {
-        if (file.isDovy() && DovySettings.getInstance().languageServer) {
+        if ((file.isDovy() || file.isDovyConfig()) && DovySettings.getInstance().languageServer) {
             clientStarter.ensureClientStarted(DovyLspServerDescriptor(project))
         }
     }
@@ -27,7 +30,7 @@ class DovyLspServerSupportProvider : LspIntegrationProvider {
 }
 
 class DovyLspServerDescriptor(project: Project) : ProjectWideLspClientDescriptor(project, "Dovy") {
-    override fun isSupportedFile(file: VirtualFile): Boolean = file.isDovy()
+    override fun isSupportedFile(file: VirtualFile): Boolean = file.isDovy() || file.isDovyConfig()
 
     override fun createCommandLine(): GeneralCommandLine =
         GeneralCommandLine(DovySettings.dovyExecutable(), "lsp")
@@ -35,7 +38,27 @@ class DovyLspServerDescriptor(project: Project) : ProjectWideLspClientDescriptor
             .withCharset(Charsets.UTF_8)
             .apply { project.basePath?.let { withWorkingDirectory(java.nio.file.Path.of(it)) } }
 
-    override fun getLanguageId(file: VirtualFile): String = "dovy"
+    override fun getLanguageId(file: VirtualFile): String =
+        when (file.extension) {
+            "toml" -> "toml"
+            "yaml", "yml" -> "yaml"
+            "json" -> "json"
+            "properties" -> "properties"
+            else -> "dovy"
+        }
+}
+
+/**
+ * A configuration file of a Dovy project: `config/*.toml`, `.yaml`, `.yml`,
+ * `.json` or `.properties` next to a `dovy.toml`. The language server checks
+ * it against the program's `@Derive(Config)` types and completes its keys
+ * and values.
+ */
+fun VirtualFile.isDovyConfig(): Boolean {
+    if (extension !in setOf("toml", "yaml", "yml", "json", "properties")) return false
+    val dir = parent ?: return false
+    if (dir.name != "config") return false
+    return dir.parent?.findChild("dovy.toml") != null
 }
 
 /**

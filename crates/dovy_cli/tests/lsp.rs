@@ -892,3 +892,97 @@ fn migrated_code_shows_its_original() {
     c.notify("exit", Value::Null);
     assert!(c.child.wait().unwrap().success());
 }
+
+const CONFIGURED: &str = r#"import config
+
+enum Mode {
+    Normal
+    ReadOnly
+}
+
+/// The connection pool.
+@Derive(Config)
+value PoolConfig(
+    /// Connections kept open at most.
+    @Range(1..500) pub maxSize: Int = 20,
+    pub idleTimeout: Duration = 5min,
+)
+
+@Derive(Config)
+value AppConfig(
+    /// The port the server listens on.
+    pub port: Int = 8080,
+    pub mode: Mode = Mode.Normal,
+    pub pool: PoolConfig = PoolConfig(),
+)
+
+fun main() {
+    print(config.load<AppConfig>())
+}
+"#;
+
+#[test]
+fn configuration_files_are_checked_and_completed() {
+    let (_dir, root) = project();
+    std::fs::write(root.join("src/main.dovy"), CONFIGURED).unwrap();
+    std::fs::create_dir(root.join("config")).unwrap();
+    let text = "port = \"x\"\nmode = \"Fast\"\n\n[pool]\nmax-sise = 3\nmax-size = 900\n";
+    let file = root.join("config/app.toml");
+    std::fs::write(&file, text).unwrap();
+    let doc = uri(&file);
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    c.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": doc, "languageId": "toml", "version": 1, "text": text } }),
+    );
+    let messages: Vec<String> =
+        c.diagnostics(&doc).iter().map(|d| d["message"].as_str().unwrap().to_string()).collect();
+    assert_eq!(
+        messages,
+        [
+            "expected a whole number, found a string",
+            "expected one of `Normal`, `ReadOnly`, found `Fast`",
+            "no setting `pool.max-sise` in the program's configuration types\nhelp: did you mean `max-size`?",
+            "must be at most 500",
+        ],
+    );
+    // Keys of the table the cursor is in, with their documentation.
+    let edited = "port = 1\n\n[pool]\n\n";
+    c.notify(
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": doc, "version": 2 }, "contentChanges": [{ "text": edited }] }),
+    );
+    assert_eq!(c.diagnostics(&doc), Vec::<Value>::new());
+    let r = c.request("textDocument/completion", json!({ "textDocument": { "uri": doc }, "position": pos(3, 0) }));
+    let items = r["items"].as_array().unwrap();
+    let labels: Vec<&str> = items.iter().map(|i| i["label"].as_str().unwrap()).collect();
+    assert_eq!(labels, ["max-size", "idle-timeout"]);
+    assert!(items[0]["documentation"]["value"].as_str().unwrap().contains("Connections kept open at most."));
+    // Values: the variants of an enum.
+    let r = c.request("textDocument/completion", json!({ "textDocument": { "uri": doc }, "position": pos(1, 0) }));
+    let labels: Vec<&str> = r["items"].as_array().unwrap().iter().map(|i| i["label"].as_str().unwrap()).collect();
+    assert!(labels.contains(&"port") && labels.contains(&"pool"), "{labels:?}");
+    let valued = "mode = \n";
+    c.notify(
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": doc, "version": 3 }, "contentChanges": [{ "text": valued }] }),
+    );
+    c.diagnostics(&doc);
+    let r = c.request("textDocument/completion", json!({ "textDocument": { "uri": doc }, "position": pos(0, 7) }));
+    let labels: Vec<&str> = r["items"].as_array().unwrap().iter().map(|i| i["label"].as_str().unwrap()).collect();
+    assert_eq!(labels, ["Normal", "ReadOnly"]);
+    // Hover and go to definition on a key.
+    let keyed = "port = 9000\n";
+    c.notify(
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": doc, "version": 4 }, "contentChanges": [{ "text": keyed }] }),
+    );
+    c.diagnostics(&doc);
+    let h = c.request("textDocument/hover", json!({ "textDocument": { "uri": doc }, "position": pos(0, 1) }));
+    let shown = h["contents"]["value"].as_str().unwrap();
+    assert!(shown.contains("The port the server listens on.") && shown.contains("Default: `8080`"), "{shown}");
+    let d = c.request("textDocument/definition", json!({ "textDocument": { "uri": doc }, "position": pos(0, 1) }));
+    assert_eq!(d["uri"], uri(&root.join("src/main.dovy")), "{d}");
+    assert_eq!(d["range"]["start"]["line"], 18, "{d}");
+}
