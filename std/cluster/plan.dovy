@@ -93,8 +93,10 @@ value Choice(how: String, cost: Int)
 /// Operations on sharded matrices recorded on `mesh`, run by `run` with
 /// the shardings that move the fewest elements.
 pub class Plan(internal mesh: Mesh) {
-    var steps: List<PlanStep> = []
+    internal var steps: List<PlanStep> = []
     var problem = ""
+    internal let id: String = mesh.fresh("plan")
+    var copied: Map<String, Int> = Map()
     var made: Map<String, ShardedTensor> = Map()
     var lines: List<String> = []
     var seen: List<Int> = []
@@ -112,13 +114,13 @@ pub class Plan(internal mesh: Mesh) {
     pub fun constant(t: Tensor<f32>): Planned = add(PlanStep("constant", [], t.shape, null, f32(0), t))
 
     /// `a @ b`.
-    pub fun matmul(a: Planned, b: Planned): Planned = add(PlanStep("matmul", [a.index, b.index], [a.shape[0], b.shape[1]], null, f32(0)))
+    pub fun matmul(a: Planned, b: Planned): Planned = add(PlanStep("matmul", [adopt(a), adopt(b)], [a.shape[0], b.shape[1]], null, f32(0)))
 
-    pub fun sum(a: Planned, b: Planned): Planned = add(PlanStep("add", [a.index, b.index], a.shape, null, f32(0)))
+    pub fun sum(a: Planned, b: Planned): Planned = add(PlanStep("add", [adopt(a), adopt(b)], a.shape, null, f32(0)))
 
-    pub fun difference(a: Planned, b: Planned): Planned = add(PlanStep("sub", [a.index, b.index], a.shape, null, f32(0)))
+    pub fun difference(a: Planned, b: Planned): Planned = add(PlanStep("sub", [adopt(a), adopt(b)], a.shape, null, f32(0)))
 
-    pub fun product(a: Planned, b: Planned): Planned = add(PlanStep("mul", [a.index, b.index], a.shape, null, f32(0)))
+    pub fun product(a: Planned, b: Planned): Planned = add(PlanStep("mul", [adopt(a), adopt(b)], a.shape, null, f32(0)))
 
     pub fun relu(a: Planned): Planned = add(PlanStep("relu", [a.index], a.shape, null, f32(0)))
 
@@ -128,6 +130,38 @@ pub class Plan(internal mesh: Mesh) {
 
     /// Every element of `a` times `x`.
     pub fun scaled(a: Planned, x: f32): Planned = add(PlanStep("scale", [a.index], a.shape, null, x))
+
+    // The step of `p` in this plan: when `p` was recorded in another plan,
+    // the steps it comes from are copied here first, so results of two
+    // plans can meet in one.
+    internal fun adopt(p: Planned): Int {
+        if p.plan.id == id {
+            return p.index
+        }
+        if p.plan.mesh.id != mesh.id {
+            problem = "results of two meshes in a plan"
+        }
+        return copyStep(p.plan, p.index)
+    }
+
+    internal fun copyStep(from: Plan, i: Int): Int {
+        let mark = "${from.id}/$i"
+        let done = copied.get(mark)
+        if done != null {
+            return done
+        }
+        let s = from.steps[i]
+        var args: List<Int> = []
+        for a in s.args {
+            args.add(copyStep(from, a))
+        }
+        if from.problem != "" {
+            problem = from.problem
+        }
+        steps.add(PlanStep(s.op, args, s.shape, s.input, s.x, s.constant))
+        copied[mark] = steps.count - 1
+        return steps.count - 1
+    }
 
     internal fun add(s: PlanStep): Planned {
         steps.add(s)

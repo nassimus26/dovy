@@ -4,7 +4,8 @@
 // One operator trait implemented twice, with different right operands
 // (4.7): the right operand's type picks the implementation. Called by
 // name, the trait's argument names it: `v.mul<f64>(k)` or
-// `Mul<f64>.mul(v, k)`.
+// `Mul<f64>.mul(v, k)`, or the argument's own type does when it is not
+// a number literal: `v.mul(k)`.
 
 value V(a: f64, b: f64) : Add, Mul, Mul<f64, V> {
     pub fun add(other: V): V = V(a + other.a, b + other.b)
@@ -27,4 +28,7 @@ fun main() {
     print(Mul<V>.mul(v, V(0.5, 0.5)))
     print(Add<V>.add(v, v))
     print(v.add<V>(v))
+    // A right operand that is not a number literal picks by its type.
+    print(v.mul(v))
+    print(v.mul(k))
 }

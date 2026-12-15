@@ -6721,6 +6721,41 @@ impl<'a> BodyCk<'a> {
         }
         if let Some(kind) = operator_of_method(&name)
             && self.operator_choices(kind, rt).len() > 1
+            && let [arg] = args
+            && arg.name().is_none()
+            && let Some(node) = arg.expr()
+            && !is_number_literal(&node)
+        {
+            // `x.matmul(y)`: a right operand that is not a number literal
+            // picks the implementation by its own type, as the operator
+            // would; a literal could take several and stays ambiguous.
+            let r = self.expr(&node, Expect::Infer);
+            let rhs = self.ty(r);
+            if rhs == Ty::Error {
+                return self.error_expr(range);
+            }
+            if self.operator_choices(kind, rt).contains(&rhs) {
+                self.operator_rhs = Some(rhs);
+                let found = self.operator_impl(kind, rt);
+                self.operator_rhs = None;
+                let Some((func, _, out, targs)) = found else { return self.error_expr(range) };
+                let call =
+                    ExprKind::Call { func, receiver: Some(recv), args: vec![(0, r)], defaults: Vec::new(), targs };
+                return self.alloc(call, out, range);
+            }
+            let (t, r) = (self.show(rt), self.show(rhs));
+            let (trait_name, _) = operator_trait(kind).unwrap_or_default();
+            let offered: Vec<String> =
+                self.operator_choices(kind, rt).iter().map(|c| format!("`{trait_name}<{}>`", self.show(*c))).collect();
+            self.error_help(
+                range,
+                format!("`{t}` does not implement `{trait_name}<{r}>`"),
+                format!("`{t}` implements {}", offered.join(" and ")),
+            );
+            return self.error_expr(range);
+        }
+        if let Some(kind) = operator_of_method(&name)
+            && self.operator_choices(kind, rt).len() > 1
         {
             let sym = operator_symbol(kind);
             let (trait_name, _) = operator_trait(kind).unwrap_or_default();

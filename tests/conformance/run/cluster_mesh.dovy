@@ -829,7 +829,15 @@ fun autoSharded(mesh: Mesh) {
     let pr = projected(x, w1, mesh, bias).ok() ?? fail("planned")
     let wantPr = ((xs.matmul(w1s) + bias) * f32(0.5)).relu().matmul(tensor(wavy(36, 3), [12, 3]))
     print(farthest((pr.gather().ok() ?? fail("gather")).toList(), wantPr.toList()) < f32(1e-4))
-    for t in [x, w1, w2, y, a, b, z, s1, s2, pr] {
+    // Outside @AutoShard: `@` of sharded tensors gives a planned value,
+    // and two plans meet in one when their results are combined.
+    let anywhere = ((x @ w1).relu() @ w2).run().ok() ?? fail("run")
+    print(farthest((anywhere.gather().ok() ?? fail("gather")).toList(), want.toList()) < f32(1e-4))
+    let twice = ((x @ w1) + (x @ w1)).run().ok() ?? fail("run")
+    print(farthest((twice.gather().ok() ?? fail("gather")).toList(), (xs.matmul(w1s) * f32(2)).toList()) < f32(1e-4))
+    let mixed = ((x @ w1) + a).run().ok() ?? fail("run")
+    print(farthest((mixed.gather().ok() ?? fail("gather")).toList(), (xs + xs.matmul(w1s)).toList()) < f32(1e-4))
+    for t in [x, w1, w2, y, a, b, z, s1, s2, pr, anywhere, twice, mixed] {
         t.free()
     }
 }
