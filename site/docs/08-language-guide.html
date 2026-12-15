@@ -322,6 +322,29 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 2
 Graph.Edge(from=3, to=4)</div></div>
+<p>A trait can be declared there too, and goes by the same rules: <code>Visitor</code> inside, <code>Parser.Visitor</code> outside, as a parent, a bound or <code>any Parser.Visitor</code>.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Parser(source: String) {
+    pub trait Visitor {
+        fun visit(c: Char): String
+    }
+
+    pub fun walk(v: any Visitor): List&lt;String&gt; {
+        var out: List&lt;String&gt; = []
+        for c in source.chars() {
+            out.add(v.visit(c))
+        }
+        return out
+    }
+}
+
+class Upper : Parser.Visitor {
+    fun visit(c: Char): String = "$c".upper()
+}
+
+fun main() {
+    print(Parser("ab").walk(Upper()))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[A, B]</div></div>
 <p><code>static</code> members belong to the type, not to each value. A <code>static const</code> is computed by the compiler; a <code>static lazy let</code> is computed the first time it is read, once. A type has no <code>static var</code>: state that changes lives in a <code>shared class</code> or an <code>Atomic</code> held by a <code>static lazy let</code>.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Color(pub r: Int, pub g: Int, pub b: Int) {
     pub static const BLACK: Color = Color(0, 0, 0)
