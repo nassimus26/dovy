@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The readers of configuration files, on the cases of
+// crates/dovy_cli/src/config/files.rs.
+
+fun paths(r: Read): List<String> {
+    var out: List<String> = []
+    for e in r.entries {
+        out.add(e.path.join("."))
+    }
+    return out
+}
+
+test "TOML tables and dotted keys" {
+    let text = "port = 8080\n[pool]\nmax-size = 5\nnested.deep = \"x\"\nhosts = [\"a\",\n  \"b\"]\n"
+    let r = read(text, Format.Toml)
+    assert r.errors.isEmpty
+    assert paths(r) == [
+        "port",
+        "pool",
+        "pool.max-size",
+        "pool.nested",
+        "pool.nested.deep",
+        "pool.hosts",
+    ]
+    let hosts = r.entries[5]
+    assert hosts.value.kind == VKind.Array and hosts.value.items.count == 2
+    assert text.__slice(r.entries[2].keyStart, r.entries[2].keyEnd) == "max-size"
+    assert not read("port = \n", Format.Toml).errors.isEmpty
+}
+
+test "YAML nesting and lists" {
+    let text = "server:\n  port: 8080\n  hosts:\n    - a\n    - b\nname: \"x\" # c\n"
+    let r = read(text, Format.Yaml)
+    assert paths(r) == ["server", "server.port", "server.hosts", "name"]
+    assert r.entries[2].value.kind == VKind.Array and r.entries[2].value.items.count == 2
+    assert r.entries[3].value.text == "x"
+    assert text.__slice(r.entries[1].value.start, r.entries[1].value.end) == "8080"
+}
+
+test "properties and JSON" {
+    let p = read("server.port=8080\nhosts[0] = a\n", Format.Properties)
+    assert paths(p) == ["server.port", "hosts"]
+    assert p.entries[1].value.kind == VKind.Array
+    let j = read("{\"a\": {\"b\": [1, 2], \"c\": true}}", Format.Json)
+    assert paths(j) == ["a.b", "a.c", "a"]
+    assert not read("{\"a\": }", Format.Json).errors.isEmpty
+}
+
+test "numbers as Rust reads them" {
+    assert isI64(
+        "-9223372036854775808",
+    ) and not isI64("9223372036854775808") and not isI64("1.0") and not isI64("+")
+    assert isF64("1.") and isF64(".5") and isF64("1e5") and isF64("-inf") and not isF64(".") and not isF64("1e")
+}

@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! `dovy fix` and `dovy check --json` (chapter 18.2): proven fixes are
+//! applied alone, fixes that only make the program compile are listed, and
+//! problems with one cause point at the first of them.
+
+use std::path::Path;
+use std::process::Command;
+
+const PROGRAM: &str = "import time.Instant
+
+@MustUse
+fun next(n: Int): Int = n + 1
+
+fun total(xs: List<Int>): Int {
+    var sum = 0
+    let unused = 3
+    for x in xs {
+        sum += x
+    }
+    next(sum)
+    return sum
+}
+
+fun main() {
+    let counts = [1, 2, 3]
+    print(totl(counts))
+    print(totl([4]))
+}
+";
+
+fn dovy(dir: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_dovy")).current_dir(dir).args(args).output().expect("runs dovy")
+}
+
+#[test]
+fn check_json_gives_fixes_their_class_and_groups_by_cause() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("main.dovy"), PROGRAM).unwrap();
+    let out = dovy(dir.path(), &["check", "--json", "main.dovy"]);
+    assert_eq!(out.status.code(), Some(1), "errors make the exit status 1");
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("JSON");
+    let problems = v["problems"].as_array().unwrap();
+    let find = |needle: &str| {
+        problems.iter().enumerate().filter(|(_, p)| p["message"].as_str().unwrap().contains(needle)).collect::<Vec<_>>()
+    };
+    let class = |p: &serde_json::Value| p["fixes"][0]["class"].as_str().unwrap().to_string();
+    let missing = find("cannot find `totl`");
+    assert_eq!(missing.len(), 2, "{v:#}");
+    assert_eq!(class(missing[0].1), "compiles");
+    assert_eq!(missing[0].1["cause"].as_u64(), Some(missing[0].0 as u64));
+    assert_eq!(missing[1].1["cause"].as_u64(), Some(missing[0].0 as u64), "the second use has the first as its cause");
+    assert_eq!(class(find("is imported but never used")[0].1), "proven");
+    assert_eq!(class(find("`unused` is never used")[0].1), "proven");
+    assert_eq!(class(find("the result of this call is dropped")[0].1), "proven");
+    assert_eq!(v["causes"].as_u64(), Some(problems.len() as u64 - 1));
+}
+
+#[test]
+fn fix_applies_proven_fixes_and_lists_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("main.dovy");
+    std::fs::write(&file, PROGRAM).unwrap();
+    let dry = dovy(dir.path(), &["fix", "--dry-run", "main.dovy"]);
+    assert!(dry.status.success());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), PROGRAM, "a dry run changes nothing");
+    let out = dovy(dir.path(), &["fix", "main.dovy"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let fixed = std::fs::read_to_string(&file).unwrap();
+    assert!(!fixed.contains("import time.Instant"), "{fixed}");
+    assert!(fixed.contains("let _unused = 3"), "{fixed}");
+    assert!(fixed.contains("let _ = next(sum)"), "{fixed}");
+    assert!(fixed.contains("totl(counts)"), "a fix that changes the program is not applied alone: {fixed}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("fix (compiles): Change to `total`"), "{stdout}");
+    let out = dovy(dir.path(), &["fix", "--compiles", "main.dovy"]);
+    assert!(out.status.success());
+    let run = dovy(dir.path(), &["run", "main.dovy"]);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "6\n4\n");
+}

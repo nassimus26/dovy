@@ -393,13 +393,15 @@ fn behaves_as_specified(program: &Path, out: &std::process::Output) -> Result<()
 /// does: the driver loads it with the standard library, lowering and the
 /// passes make its MIR, the backend its object, and `cc` links it with the
 /// runtime. The programs it builds behave as the conformance suite says,
-/// in dev and release builds. A sample of the suite, on x86-64 Linux:
-/// `DOVY_SELFHOST_ALL=1` takes every program. Programs that import C
-/// headers are left out: this compiler does not write their bindings yet.
+/// in dev and release builds. A sample of the suite, on x86-64 Linux and
+/// on Windows (x86-64 and Arm64), where dev builds go through the
+/// compiler's own code generators: `DOVY_SELFHOST_ALL=1` takes every
+/// program. Programs that import C headers are left out: this compiler
+/// does not write their bindings yet.
 #[test]
 fn the_dovy_compiler_builds_programs_that_run() {
-    if !(cfg!(target_os = "linux") && cfg!(target_arch = "x86_64")) {
-        eprintln!("selfhost build: SKIPPED, checked on x86-64 Linux");
+    if !((cfg!(target_os = "linux") && cfg!(target_arch = "x86_64")) || cfg!(windows)) {
+        eprintln!("selfhost build: SKIPPED, checked on x86-64 Linux and on Windows");
         return;
     }
     if dovy_codegen_llvm::find_clang().is_err() {
@@ -424,7 +426,7 @@ fn the_dovy_compiler_builds_programs_that_run() {
         // One program in three is built for release.
         let release = (if all { i } else { i / 20 }) % 3 == 1;
         let name = program.file_name().unwrap().to_str().unwrap();
-        let output = dir.path().join(program.file_stem().unwrap());
+        let output = dir.path().join(program.file_stem().unwrap()).with_extension(std::env::consts::EXE_EXTENSION);
         let mut build = Command::new(&exe);
         build.arg("build").arg(name).arg("-o").arg(&output).current_dir(&run);
         build.arg("--std").arg(root().join("std")).arg("--prelude").arg(root().join("crates/dovy_hir/src"));
@@ -435,7 +437,7 @@ fn the_dovy_compiler_builds_programs_that_run() {
         let b = build.output().expect("runs dovyc");
         let errors = String::from_utf8_lossy(&b.stderr);
         // The runtime with AWS-LC is written only by a build that needs it.
-        if errors.contains("no libdovy_runtime_crypto.a") {
+        if errors.contains("no libdovy_runtime_crypto.a") || errors.contains("no dovy_runtime_crypto.lib") {
             continue;
         }
         if !b.status.success() {
@@ -499,8 +501,11 @@ fn compiles_itself_to_a_fixed_point(exe: &Path, runtime: &Path, dir: &Path) {
         );
         std::fs::read(out).expect("the compiler was written")
     };
-    let first = dir.join("dovyc-1");
-    let second = dir.join("dovyc-2");
+    // One name in two folders: a Windows executable names its debug file.
+    let name = format!("dovyc{}", std::env::consts::EXE_SUFFIX);
+    let (first, second) = (dir.join("first").join(&name), dir.join("second").join(&name));
+    std::fs::create_dir_all(first.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(second.parent().unwrap()).unwrap();
     let one = build(exe, &first);
     let two = build(&first, &second);
     assert!(one == two, "the compiler the Dovy compiler built builds a different compiler");
@@ -535,7 +540,7 @@ fun main() {
 "#;
     let source = dir.join("debugged.dovy");
     std::fs::write(&source, PROGRAM).unwrap();
-    let output = dir.join("debugged");
+    let output = dir.join("debugged").with_extension(std::env::consts::EXE_EXTENSION);
     let b = Command::new(exe)
         .arg("build")
         .arg(&source)
@@ -550,6 +555,11 @@ fun main() {
         .output()
         .expect("runs dovyc");
     assert!(b.status.success(), "dovyc build failed:\n{}", String::from_utf8_lossy(&b.stderr));
+    if cfg!(windows) {
+        // No DWARF there: Windows debuggers read CodeView.
+        eprintln!("native debug information: SKIPPED on Windows");
+        return;
+    }
     if Command::new("gdb").arg("--version").output().is_err() {
         eprintln!("native debug information: SKIPPED, gdb is missing");
         return;

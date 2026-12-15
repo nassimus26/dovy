@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JavaScript and the browser from Dovy</title>
+<meta name="description" content="Browser APIs, JavaScript modules and TypeScript declarations for your exports, with the wasm32-web target. Planned.">
+<meta property="og:title" content="JavaScript and the browser from Dovy">
+<meta property="og:description" content="Browser APIs, JavaScript modules and TypeScript declarations for your exports, with the wasm32-web target. Planned.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:url" content="https://dovy.cc/interop/javascript.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<link rel="canonical" href="https://dovy.cc/interop/javascript.html">
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  // Dark by default; the reader's choice is remembered.
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css?v=20261215ix">
+<link rel="stylesheet" href="../ecosystem.css?v=20261215k">
+<link rel="stylesheet" href="../interop.css?v=20261215e">
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
+</head>
+<body class="ix">
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html" aria-current="page">Interop</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+
+<main id="top">
+  <div class="wrap crumbs"><a href="../interop.html">Interoperability</a> / JavaScript</div>
+  <section class="ix-sec" id="javascript">
+    <div class="wrap">
+      <span class="kicker">JavaScript and the browser</span>
+      <h2>JavaScript modules and browser APIs <span class="tag plan">Planned</span></h2>
+      <p class="pitch">With the <code>wasm32-web</code> target (Phase 7), the same Dovy code runs in the browser. Dovy calls browser APIs through the typed <code>web</code> package and JavaScript modules through <code>import js</code>; the other way, the build writes a JavaScript loader and TypeScript declarations for every <code>@Export</code>, so your front end calls Dovy with types.</p>
+      <div class="split">
+        <div class="code-card">
+          <div class="code-head"><span></span><span></span><span></span><em>profile.dovy (planned)</em></div>
+<pre><code class="dovy">import web.{document, fetch}
+import js "./chart.js" as chart
+
+@Export
+pub fun showUser(id: Int): Result&lt;Unit&gt; {
+    let user = fetch("/api/users/$id")?.json&lt;User&gt;()?
+    document.query("#name")?.text = user.name
+    Ok(Unit)
+}</code></pre>
+        </div>
+        <div class="code-card">
+          <div class="code-head"><span></span><span></span><span></span><em>terminal (planned)</em></div>
+<pre><code class="sh">$ dovy build --release --target wasm32-web
+  profile.wasm      the program
+  profile.js        a loader for the browser
+  profile.d.ts      TypeScript declarations for every @Export</code></pre>
+        </div>
+      </div>
+      <ul class="caps">
+        <li class="plan"><strong>One codebase, server and browser</strong><span>Validation, models and business rules written once, run natively on the server and as WebAssembly in the page.</span></li>
+        <li class="plan"><strong>Typed JavaScript</strong><span>Values from a JavaScript module are typed from its TypeScript declarations where they exist, and dynamic otherwise.</span></li>
+        <li class="plan"><strong>No copies for numbers</strong><span>Strings, lists and values cross by copy; large numeric buffers are shared as typed-array views.</span></li>
+      </ul>
+      <p class="note"><strong>Not on WebAssembly:</strong> the Python and Java bridges, and C libraries that are not compiled to WebAssembly. npm packages come from <code>[js-dependencies]</code> and are bundled with the loader.</p>
+    </div>
+  </section>
+
+  <section class="foundation band">
+    <div class="wrap">
+      <h2>Other languages</h2>
+      <p class="poc-chips lang-nav"><a class="poc-chip" href="c.html">C</a><a class="poc-chip" href="python.html">Python</a><a class="poc-chip" href="rust.html">Rust</a><a class="poc-chip" href="java.html">Java</a><a class="poc-chip" href="cpp.html">C++</a><a class="poc-chip on" href="javascript.html" aria-current="page">JavaScript</a></p>
+      <div class="cta">
+        <a class="btn primary" href="../interop.html">All of interoperability</a>
+        <a class="btn" href="../docs/15-interoperability.html">Interoperability guide</a>
+        <a class="btn ghost" href="https://github.com/nassimus26/dovy/blob/main/spec/15-interop.md">Specification, chapter 15</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <img class="foot-icon" src="../img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html">Home</a>
+      <a href="../ecosystem.html">Ecosystem</a>
+      <a href="../interop.html">Interoperability</a>
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js?v=20261215poc" defer></script>
+</body>
+</html>

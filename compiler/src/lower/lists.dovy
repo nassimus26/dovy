@@ -1260,12 +1260,20 @@ extend FnLower {
         } else if name == "__splitInto" {
             reserve(slot, lt, 0)
             push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.SplitInto)), [current, Operand.Addr(params[0]), Operand.Addr(params[1])]))
-        } else if name == "__appendString" {
-            // The string's bytes, with one reservation and one copy.
+        } else if name == "__appendString" or name == "__appendStringPart" {
+            // The string's bytes, with one reservation and one copy; with
+            // `Part`, the bytes `from..<until` alone, which the caller
+            // checked (`StringBuilder.append(s.slice(...))`, 17.4).
             let str = params[0]
             let pb = l.program.ptrBytes
-            let sptr = Operand.Copy(str.field(0, MTy.Ptr))
-            let slen = Operand.Copy(str.field(pb, MTy.I64))
+            var sptr = Operand.Copy(str.field(0, MTy.Ptr))
+            var slen = Operand.Copy(str.field(pb, MTy.I64))
+            if name == "__appendStringPart" {
+                let from = Operand.Copy(params[1])
+                let until = Operand.Copy(params[2])
+                sptr = compute(MTy.Ptr, Rvalue.Offset(sptr, from, 1))
+                slen = compute(MTy.I64, Rvalue.Bin(BinOp.Sub, Num.Int(64, false), until, from, l.noSite()))
+            }
             // One more than needed, so that an empty list gets storage
             // even for an empty string, which it then dereferences.
             let s = l.noSite()

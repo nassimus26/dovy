@@ -548,6 +548,9 @@ internal fun actionsAt(a: Analysis, problems: List<LspProblem>, file: Int, s: In
         if p.message.startsWith("`match` does not handle every") {
             add(&out, "Add the missing arms", missingArms(a, file, p.start, p.end), true, i)
         }
+        if p.message.startsWith("the result of this call is dropped") {
+            add(&out, "Drop it with `let _ =`", [Edit(file, p.start, p.start, "let _ = ")], true, i)
+        }
         if p.message.contains("is private to") and help.startsWith("mark it `pub`") {
             add(&out, "Make it `pub`", makePub(a, file, p.start), false, i)
         }

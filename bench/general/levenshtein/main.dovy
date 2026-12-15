@@ -9,6 +9,7 @@
 
 const SIZE: Int = 60
 
+@AsWritten
 fun distance(a: String, b: String): Int {
     let s = if a.byteCount <= b.byteCount { a } else { b }
     let t = if a.byteCount <= b.byteCount { b } else { a }
