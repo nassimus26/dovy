@@ -73,7 +73,7 @@ extend BodyCk {
             i += 1
         }
         let t = types.app(map, [kty, vty])
-        self.checkBounds("Map", program.adts[map].generics, [kty, vty], start)
+        self.checkBounds("Map", program.adts[map].generics, [kty, vty], start, end)
         let ctor = program.adts[map].ctor
         let set = ck.cx.member(map, "set")
         if set == null or set.kind != MEMBER_METHOD {

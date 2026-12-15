@@ -399,10 +399,19 @@ that compares their dumps.
    `integer_literals_too_large`, `main_result_unwritten`. How they were
    found: `compiler/tools/missing_diagnostics.py` lists the messages of
    `crates/dovy_hir` whose words are not in `compiler/src`; each
-   candidate is then a small program both compilers build. Still
-   `notPorted` (no message of its own) in the Dovy checker: calling a
-   tuple's element, type arguments on a trait member, and the
+   candidate is then a small program both compilers build. A third
+   round of 50 programs (15 Dec) found six more, now the same: type
+   arguments on a trait's method (`m.go<Int>(1)`, refused by `dovyc`),
+   a tuple's element called in place (`t.0(x)`; `dovy` accepted an
+   element that is not a function without a word), a modifier a method
+   does not take, the range of an unmet bound, a type that takes no
+   type arguments, a field read on the type. Programs:
+   `run/method_type_arguments`, `errors/call_mistakes`. Still
+   `notPorted` (no message of its own) in the Dovy checker: the
    reflection forms listed by `grep notPorted compiler/src/check`.
+   A single file's `.dovy-build` is beside the file with `dovy` and in
+   the temporary directory with `dovyc`, which shows in clang's message
+   for a C header that is not found.
    A generic function called with types that grow without end
    (`fun grow<T>(x: T, n: Int) = ... grow(Wrap(x), n - 1)`) made both
    compilers run without end; it is an error now (spec 2.13): lowering

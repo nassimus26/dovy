@@ -13,19 +13,19 @@ with no program is a gap of the suite (chapter 25.10).
 | 1.5 Literals | run/collection_literals.dovy, errors/integer_literals_too_large.dovy |
 | 1.6 Operators and punctuation | none |
 | 1.7 Statement termination | none |
-| 2.1 Overview | none |
+| 2.1 Overview | errors/call_mistakes.dovy |
 | 2.2 Primitive types | run/bigint.dovy, run/char_conversions.dovy, run/decimal.dovy, run/explicit_overflow.dovy, errors/integer_literals_too_large.dovy |
 | 2.3 Strings | run/min_max_edit_distance.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_slice_boundary.dovy, run/unicode_text.dovy |
 | 2.4 Value types *(Locked)* | none |
 | 2.5 Classes *(Locked)* | none |
-| 2.6 Enums | run/enum_backing.dovy, errors/enum_backing.dovy |
+| 2.6 Enums | run/enum_backing.dovy, run/method_type_arguments.dovy, errors/call_mistakes.dovy, errors/enum_backing.dovy |
 | 2.7 Tuples | run/tuples.dovy, errors/tuples.dovy |
 | 2.8 Arrays | run/arrays.dovy, errors/arrays.dovy |
 | 2.9 Nullable types *(Locked)* | none |
 | 2.10 Function types | none |
 | 2.11 `Unit` and `Never` | none |
 | 2.12 Type aliases | run/type_aliases.dovy, errors/type_aliases.dovy |
-| 2.13 Generics | run/type_param_defaults.dovy, errors/declaration_mistakes.dovy, errors/generic_grows_without_end.dovy |
+| 2.13 Generics | run/method_type_arguments.dovy, run/type_param_defaults.dovy, errors/call_mistakes.dovy, errors/declaration_mistakes.dovy, errors/generic_grows_without_end.dovy |
 | 2.14 Traits | run/arrays.dovy, run/operator_traits.dovy, run/primitive_operators.dovy, run/show.dovy, run/some_types.dovy, errors/primitive_operators.dovy, errors/some_types.dovy |
 | 2.15 The `dyn` type *(Locked as a feature)* | run/dyn.dovy, run/dyn_convert.dovy, run/dyn_methods.dovy, run/dyn_missing.dovy, run/dyn_operators.dovy, errors/dyn.dovy |
 | 2.16 Type tests and casts | run/cast_failure.dovy, run/type_tests.dovy, errors/type_tests.dovy |
@@ -40,10 +40,10 @@ with no program is a gap of the suite (chapter 25.10).
 | 3.8 Extension functions | run/extensions.dovy, errors/extensions.dovy |
 | 3.9 Program entry | run/main_args.dovy, run/main_status.dovy, errors/main.dovy, errors/main_result_unwritten.dovy |
 | 4.1 Fields | run/setters_lazy_fields.dovy, errors/declaration_mistakes.dovy, errors/member_mistakes.dovy, errors/setters_lazy_fields.dovy |
-| 4.2 Construction | run/inheritance.dovy, errors/member_mistakes.dovy |
+| 4.2 Construction | run/inheritance.dovy, errors/call_mistakes.dovy, errors/member_mistakes.dovy |
 | 4.3 Methods | run/element_lists.dovy, errors/declaration_mistakes.dovy, errors/element_lists.dovy |
 | 4.4 Properties | run/setters_lazy_fields.dovy, errors/declaration_mistakes.dovy, errors/setters_lazy_fields.dovy |
-| 4.5 Static members | run/static_members.dovy, errors/member_mistakes.dovy, errors/static_members.dovy |
+| 4.5 Static members | run/static_members.dovy, errors/call_mistakes.dovy, errors/member_mistakes.dovy, errors/static_members.dovy |
 | 4.6 Nested types | run/nested_traits.dovy, run/nested_types.dovy |
 | 4.7 Extending a type | run/builtin_traits.dovy, run/extend_blocks.dovy, run/operator_overloads.dovy, run/simd_scalar.dovy, errors/builtin_traits.dovy, errors/extend_blocks.dovy, errors/operator_overloads.dovy |
 | 4.8 Generated members | run/data.dovy, run/maps.dovy, run/recursive_eq.dovy, run/soa.dovy, errors/data.dovy, errors/derive.dovy, errors/member_mistakes.dovy, errors/soa.dovy |
@@ -324,4 +324,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 5.4 Deep learning: Dovy-AI: 35% | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 User interfaces: Dovy-UI: 0% | run/delegation.dovy, errors/delegation.dovy |
 
-132 of 317 sections named; 95 programs name no section.
+133 of 317 sections named; 95 programs name no section.
