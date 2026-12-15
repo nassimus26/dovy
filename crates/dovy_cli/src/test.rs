@@ -113,20 +113,37 @@ pub(crate) fn is_test_file(unit: &project::Unit, f: &project::File) -> bool {
 
 /// `dovy test` in the project at `dir`, or the current directory.
 fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode, Failure> {
-    for (on, what, when) in [
-        (args.release, "--release", "with the LLVM backend, in Phase 2"),
-        (args.changed, "--changed", "with the query graph's file dependencies, in Phase 2"),
-        (args.doc, "--doc", "with `dovy doc`, in Phase 2"),
-    ] {
-        if on {
-            return Err(format!("`dovy test {what}` arrives {when}").into());
-        }
-    }
+    // `--release` tests the optimized build (19.12), where
+    // `@When(profile = "release")` holds (12.7).
+    dovy_hir::facts::set_release(args.release);
     let deps = project::DepOptions { offline, dev: true, ..Default::default() };
     let tmp = std::env::temp_dir().join("dovy-test");
-    let unit = project::load(dir, crate::targets::host_triple(), &tmp, &deps)?;
+    let mut unit = project::load(dir, crate::targets::host_triple(), &tmp, &deps)?;
     let Some(root) = unit.root.clone() else { return Err("`dovy test` runs in a project".to_string().into()) };
-    let test_files: Vec<bool> = unit.files.iter().map(|f| is_test_file(&unit, f)).collect();
+    let mut test_files: Vec<bool> = unit.files.iter().map(|f| is_test_file(&unit, f)).collect();
+    // The examples in the documentation of the project's own files are
+    // tests too (18.6): one generated file for each file that has some,
+    // with the name and the path of its source, so that a failure and an
+    // editor's test tree point there.
+    let written = unit.files.len();
+    for i in 0..written {
+        let f = &unit.files[i];
+        let own = !f.generated && f.path.starts_with(&root) && unit.file_scope.get(i).is_none_or(|s| *s == 0);
+        let Some(text) = own.then(|| crate::docexamples::tests(&f.text)).flatten() else { continue };
+        let examples = project::File {
+            display: f.display.clone(),
+            path: f.path.clone(),
+            text,
+            package: f.package.clone(),
+            generated: true,
+            script: false,
+        };
+        unit.files.push(examples);
+        if !unit.file_scope.is_empty() {
+            unit.file_scope.push(0);
+        }
+        test_files.push(true);
+    }
 
     // The program alone: test code must not be needed to compile it.
     let mut program = unit.clone();
@@ -141,7 +158,15 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     let parses: Vec<_> = unit.files.iter().map(|f| f.parse()).collect();
     let tests = tests_in(&parses);
     let jobs = args.jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get())).max(1);
-    let selected = select(&tests, &unit, args);
+    // `--changed`: only the tests the uncommitted changes can affect.
+    let changed = if args.changed { Some(crate::changed::changed(&unit, &root)?) } else { None };
+    if let Some(c) = &changed {
+        eprintln!("{}", c.note);
+    }
+    let mut selected = select(&tests, &unit, args, changed.as_ref().map(|c| c.affected.as_slice()));
+    if args.doc {
+        selected.retain(|k| tests[*k].file >= written);
+    }
     let ignored: Vec<usize> =
         selected.iter().copied().filter(|k| tests[*k].ignore.is_some() && !exact(args, &tests[*k])).collect();
     let to_run: Vec<usize> = selected.iter().copied().filter(|k| !ignored.contains(k)).collect();
@@ -176,9 +201,12 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     }
 
     let out_dir = root.join("target").join("test");
-    view_unit.out_dir = out_dir.clone();
-    let exe = out_dir.join(project::exe_name(&format!("{}_test", unit.name), crate::targets::host_triple()));
-    crate::emit(&view_unit, &mir, &exe, false, &crate::Extra::default())?;
+    // The optimized runner and its objects go beside the dev ones; the
+    // reports stay in `target/test`.
+    let build_dir = if args.release { out_dir.join("release") } else { out_dir.clone() };
+    view_unit.out_dir = build_dir.clone();
+    let exe = build_dir.join(project::exe_name(&format!("{}_test", unit.name), crate::targets::host_triple()));
+    crate::emit(&view_unit, &mir, &exe, args.release, &crate::Extra::default())?;
 
     let tree = (args.format == Format::Teamcity).then(|| Tree::start(&unit, &tests, &to_run, &ignored));
     let started = std::time::Instant::now();
@@ -313,12 +341,15 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
 }
 
 /// The tests a run selects, by filter and tag, in order.
-fn select(tests: &[TestDecl], unit: &project::Unit, args: &TestArgs) -> Vec<usize> {
+fn select(tests: &[TestDecl], unit: &project::Unit, args: &TestArgs, affected: Option<&[bool]>) -> Vec<usize> {
     let any_exact = args.filter.as_ref().is_some_and(|f| tests.iter().any(|t| &t.name == f));
     (0..tests.len())
         .filter(|k| {
             let t = &tests[*k];
             if t.table {
+                return false;
+            }
+            if affected.is_some_and(|a| !a[t.file]) {
                 return false;
             }
             let package = &unit.files[t.file].package;
