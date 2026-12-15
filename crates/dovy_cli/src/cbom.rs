@@ -69,6 +69,7 @@ const ALGORITHMS: &[Algorithm] = &[
     a("ml-kem-768", "ML-KEM-768", "kem", "2.16.840.1.101.3.4.4.2", 192, 3, &["keygen", "encapsulate", "decapsulate"]),
     a("ml-kem-1024", "ML-KEM-1024", "kem", "2.16.840.1.101.3.4.4.3", 256, 5, &["keygen", "encapsulate", "decapsulate"]),
     a("ed25519", "Ed25519", "signature", "1.3.101.112", 128, 0, &["sign", "verify"]),
+    a("ml-dsa-65", "ML-DSA-65", "signature", "2.16.840.1.101.3.4.3.18", 192, 3, &["keygen", "sign", "verify"]),
     a("ecdsa-sha256", "ECDSA-SHA-256", "signature", "1.2.840.10045.4.3.2", 128, 0, &["sign", "verify"]),
     a("ecdsa-sha384", "ECDSA-SHA-384", "signature", "1.2.840.10045.4.3.3", 192, 0, &["sign", "verify"]),
     a("ecdsa-sha512", "ECDSA-SHA-512", "signature", "1.2.840.10045.4.3.4", 256, 0, &["sign", "verify"]),
