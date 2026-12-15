@@ -278,6 +278,7 @@ From the survey of newer languages of 14 December 2026 ([docs/research/language-
 | ⬜ | `@MustConsume` classes: every instance reaches a consuming method on every path | Austral, Swift, Blood | 9 | 0% |
 | ⬜ | `collections.Pool<T>` with generational `Handle<T>` | Vale, Blood, slotmap | 9 | 0% |
 | ⬜ | Levenshtein at C's speed (2.5x C on 14 December): forward a list element stored in one loop turn to the next turn's load, hoist the buffer of a list the loop does not resize, prove `j - 1` and `j` in range from `for j in 1..m` and a count of `m + 1` | bench | 2 | 0% |
+| ⬜ | Interpolation written straight into a `StringBuilder` or an output buffer, with no intermediate `String` (Zig formats into the buffer: `format` 0.31x and `append` 0.42x of Dovy's time on 14 December) | Zig | 2 | 0% |
 | ⬜ | Wavefront (anti-diagonal) `Simd` kernels for dynamic programming in `std.text` and the numeric package; the two-row Wagner-Fischer loop recognised by the compiler | Mk, parasail | 2 | 0% |
 | ⬜ | SwissTable control groups for `Map`/`Set`; `Simd` search in `String` and `Bytes` (`indexOf`, `indexOfAny`, `split`) | Mk, hashbrown, Go | 2 | 0% |
 | ⬜ | `@Soa` lists of values: one array per field | Jai, Odin, Zig | 9 | 0% |

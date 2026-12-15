@@ -171,8 +171,10 @@ that compares their dumps.
    Dovy 0.63 (2.5x C), Zig 0.94; cause and compiler fix in
    `bench/results/HISTORY.md` and a roadmap row.
    Zig programs now exist for every benchmark but `regex` (no std regex).
-   Next, in order: (a) a full `compare.py` run with Zig and README/site
-   figures (one was started 14 Dec; see `bench/results/HISTORY.md`); (b) Mk and Blood columns: Mk
+   Compiled-language run with Zig done 14 Dec (`bench/results/2026-12-14-compiled-linux-x64.md`:
+   C 1.08x, Zig 1.09x, Rust 1.20x, Go 1.57x of Dovy's time; `compare.py --languages`).
+   Next, in order: (a) the full 10-language run (about 4 h here; start it
+   with nohup and come back) and the README/site figures; (b) Mk and Blood columns: Mk
    needs LLVM 21 (the container has clang 18) and its signed installer
    script was refused by auto mode here, so build it on the owner's Mac or
    get clang 21 another way; Blood is pre-release research on LLVM 18;
