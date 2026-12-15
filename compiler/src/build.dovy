@@ -250,7 +250,8 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     var fingerprint = ""
     var stampPath = ""
     if cache.on {
-        fingerprint = unitFingerprint(request, unit, tests, layoutText, runtime, libs, triple)
+        cache.salt = compilerIdentity(cache)
+        fingerprint = unitFingerprint(cache, request, unit, tests, layoutText, runtime, libs, triple)
         stampPath = cache.path(cacheKey(["output", absolutePath(request.output), "${request.release}"]) + ".stamp")
         let again = linkedAgain(cache, stampPath, fingerprint, runtime, request.output, triple, libs)
         if again {
@@ -478,11 +479,10 @@ fun link(objects: List<String>, runtime: String, output: String, triple: String,
 // the prelude, the unit's layout (its packages, scopes, features and
 // embedded files) and every file's path and text. The environment
 // variables that change what is built are part of it.
-fun unitFingerprint(request: BuildRequest, unit: BuildUnit, tests: TestBuild?, layout: String, runtime: String, libs: List<String>, triple: String): String {
+fun unitFingerprint(cache: ObjectCache, request: BuildRequest, unit: BuildUnit, tests: TestBuild?, layout: String, runtime: String, libs: List<String>, triple: String): String {
     var parts: List<String> = ["dovyc build cache 1", triple, "${request.release}", request.prelude, runtime, "${fs.size(runtime).ok() ?? -1}", libs.join(" "), layout]
     // This compiler: a build by another one is not reused.
-    let exe = os.executablePath() ?? ""
-    parts.add(if exe == "" then "" else bytesKey(fs.readBytes(exe).ok() ?? Bytes.empty()))
+    parts.add(cache.salt)
     for name in ["DOVY_MIXED", "DOVY_NATIVE", "DOVY_MIR_TEXT", "DOVY_DIRECT_IR", "DOVY_UNITS", "DOVY_UNIT_MIN", "DOVY_LINKER", "DOVY_CLANG"] {
         parts.add("$name=${os.env(name) ?? "-"}")
     }
@@ -500,6 +500,32 @@ fun unitFingerprint(request: BuildRequest, unit: BuildUnit, tests: TestBuild?, l
         parts.add(f.text)
     }
     return cacheKey(parts)
+}
+
+// This compiler, as a key: the hash of its executable, part of every key
+// of the cache. Hashing tens of megabytes at each build costs a few
+// tenths of a second, so the hash is kept with the executable's path,
+// size and time, and read back while they have not changed.
+fun compilerIdentity(cache: ObjectCache): String {
+    let exe = os.executablePath() ?? ""
+    if exe == "" {
+        return ""
+    }
+    let identity = { -> bytesKey(fs.readBytes(exe).ok() ?? Bytes.empty()) }
+    // Where the time cannot be read, the executable is hashed each time.
+    let time = fs.modified(exe).ok() ?? return identity()
+    let seen = "$exe ${fs.size(exe).ok() ?? -1} $time"
+    let record = cache.path(cacheKey(["compiler", exe]) + ".stamp")
+    let lines = (fs.readText(record).ok() ?? "").split("\n")
+    if lines.count >= 2 and lines[0] == seen and lines[1].byteCount == 64 {
+        return lines[1]
+    }
+    let hash = identity()
+    let tmp = "$record.tmp${__wallNanos()}"
+    if fs.writeText(tmp, "$seen\n$hash\n").ok() != null {
+        let _ = fs.rename(tmp, record)
+    }
+    return hash
 }
 
 // Link `output` again from the objects of its last build, when that
