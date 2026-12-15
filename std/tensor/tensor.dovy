@@ -605,6 +605,21 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         }
     }
 
+    // `self + other`, in place as `scaledAdd`: how the derivatives the
+    // compiler writes add into an adjoint (27.8).
+    pub mut fun accumulate(other: Tensor<T>) {
+        if dims != other.dims or not isContiguous or not other.isContiguous {
+            let next = self + other
+            data = next.data
+            dims = next.dims
+            steps = next.steps
+            start = next.start
+            return
+        }
+        let (at, n) = (start, count)
+        addInto(&data, at, other.data, other.start, n)
+    }
+
     // `self * k`, in place as `scaledAdd`.
     pub mut fun scaleBy(k: T) {
         if not isContiguous {
@@ -657,6 +672,57 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
 
     // --- Gradients ---
     // What the derivatives the compiler writes (chapter 27.8) need.
+
+    // Fused backward kernels: `self` is the adjoint of an activation's
+    // result, and each gives the adjoint of its input in one pass over
+    // the elements, with no tensor made in between. Each computes exactly
+    // what the unfused expression would, element by element.
+
+    // `self * input.step()`: the adjoint of `relu`.
+    pub fun reluBackward(input: Tensor<T>): Tensor<T> {
+        let (zero, one) = (kind.zero, kind.one)
+        if dims != input.dims or not isContiguous or not input.isContiguous {
+            return self * input.step()
+        }
+        var out: List<T> = []
+        out.reserve(count)
+        let shift = input.start - start
+        for i in start..<start + count {
+            out.add(data[i] * (if input.data[i + shift] > zero { one } else { zero }))
+        }
+        return Tensor(out, dims, rowMajor(dims), 0, kind)
+    }
+
+    // `self - self * output * output`: the adjoint of `tanh`, from its
+    // result.
+    pub fun tanhBackward(output: Tensor<T>): Tensor<T> {
+        if dims != output.dims or not isContiguous or not output.isContiguous {
+            return self - self * output * output
+        }
+        var out: List<T> = []
+        out.reserve(count)
+        let shift = output.start - start
+        for i in start..<start + count {
+            let (d, y) = (data[i], output.data[i + shift])
+            out.add(d - d * y * y)
+        }
+        return Tensor(out, dims, rowMajor(dims), 0, kind)
+    }
+
+    // `self / (output + output)`: the adjoint of `sqrt`, from its result.
+    pub fun sqrtBackward(output: Tensor<T>): Tensor<T> {
+        if dims != output.dims or not isContiguous or not output.isContiguous {
+            return self / (output + output)
+        }
+        var out: List<T> = []
+        out.reserve(count)
+        let shift = output.start - start
+        for i in start..<start + count {
+            let y = output.data[i + shift]
+            out.add(data[i] / (y + y))
+        }
+        return Tensor(out, dims, rowMajor(dims), 0, kind)
+    }
 
     // Zeros of the same shape and element type.
     pub fun zerosLike(): Tensor<T> = Tensor(repeated(kind.zero, count), dims, rowMajor(dims), 0, kind)
@@ -1239,6 +1305,21 @@ fun lanewise<T: Add + Sub + Mul + Div>(a: List<T>, b: List<T>, op: Int, zero: T)
         i += 1
     }
     return out
+}
+
+// `c[co + i] += b[bo + i]` for `i` below `n`, eight lanes at a time.
+fun addInto<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, b: List<T>, bo: Int, n: Int) {
+    var i = 0
+    while i + LANES <= n {
+        let u: Simd<T, 8> = Simd.load(c, co + i)
+        let v: Simd<T, 8> = Simd.load(b, bo + i)
+        c.store(co + i, u + v)
+        i += LANES
+    }
+    while i < n {
+        c[co + i] = c[co + i] + b[bo + i]
+        i += 1
+    }
 }
 
 // `c[m, n] += a[m, k] @ b[k, n]`, row-major, from the offsets given, in
