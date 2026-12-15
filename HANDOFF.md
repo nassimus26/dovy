@@ -214,10 +214,14 @@ that compares their dumps.
    (`compiler/src/driver/pyenv.dovy`, test `selfhost_python`: same lock,
    `target/python`, unpacked interpreter, generated `python` package and
    messages as `dovy unit`; `dovyc build` links the interpreter and a
-   release ships `lib/python` and `lib/cpython`). Differences: downloads go
-   through `curl` and archives through `tar`; dovyc has no
-   `fetch --target` (a `build --target` makes that target's
-   environment). Untyped `import py "m"` modules are bound as in Rust
+   release ships `lib/python` and `lib/cpython`). Downloads go through
+   std's `http.Client` (`download.dovy`: redirects, 4 GiB, reqwest's
+   status message; test in `selfhost_cbuild`, skipped offline); archives
+   are still unpacked by `tar`, since std has no tar reader and `fs`
+   cannot make symbolic links or set a file's mode (interpreter archives
+   need both). `dovyc fetch [--target T]... [--offline]` is done
+   (`fetchProject` in update.dovy; `selfhost_python`), and `--offline`
+   may come before the command as with `dovy`. Untyped `import py "m"` modules are bound as in Rust
    (`python.__module`, or the stub's typed binding).
    Both share one `Foreign` with `parseForeign`/`writeForeign` (lock.dovy)
    and `fetchArchive`/`unpackArchive` (pyenv.dovy); each reads the lock
