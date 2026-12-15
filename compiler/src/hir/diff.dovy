@@ -189,6 +189,36 @@ fun listName(v: String): String {
     return "__l$t"
 }
 
+// `@MemoryBudget(bytes = n)` or `@MemoryBudget(n)`: the expression `n`,
+// or "".
+fun memoryBudget(tree: Tree, f: Int): String {
+    for a in tree.nodes(f) {
+        if tree.kinds[a] != Kind.ANNOTATION {
+            continue
+        }
+        let text = tree.textOf(a).trim()
+        if text != "@MemoryBudget" and not text.startsWith("@MemoryBudget(") {
+            continue
+        }
+        var inner = text.drop("@MemoryBudget".byteCount).trim()
+        if not inner.startsWith("(") or inner.byteCount < 2 or inner.__byte(inner.byteCount - 1) != 0x29 {
+            return ""
+        }
+        inner = inner.__slice(1, inner.byteCount - 1).trim()
+        if inner.startsWith("bytes") {
+            let rest = inner.drop(5).trim()
+            if rest.startsWith("=") {
+                inner = rest.drop(1)
+            }
+        }
+        return inner.trim()
+    }
+    return ""
+}
+
+// The bytes of one element of a tensor of `elem`.
+fun elemBytes(elem: String): Int = if elem == "f64" or elem == "Int" then 8 else if elem == "f16" or elem == "bf16" then 2 else 4
+
 // Marked `@Checkpoint`.
 fun isCheckpointed(tree: Tree, f: Int): Bool {
     for a in tree.nodes(f) {
@@ -298,6 +328,9 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
     internal var next: Int = 0
     internal var depth: Int = 0
     internal var hoisted: List<String> = []
+    // `@MemoryBudget(bytes)`: the bytes the forward pass may keep for the
+    // backward pass in the pullbacks of the calls it makes ("": none).
+    internal var budget: String = ""
     internal var mutable: List<String> = []
     internal var frame: Frame? = null
     internal var failed: String = ""
@@ -1797,8 +1830,24 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             // and the backward pass runs it again for its pullback, so what
             // it computed inside is not held between the two (27.8).
             let recompute = s.checkpoint and frame == null and depth == 0
+            // Under `@MemoryBudget`: the pullback is kept while the results
+            // of the calls kept so far fit the budget, and otherwise the
+            // backward pass runs the call again for it (27.8).
+            let budgeted = not recompute and frame == null and depth == 0 and budget != ""
+            let kept = "__kept$next"
             if recompute {
                 forward.add("let $t = $path($list)")
+            } else if budgeted {
+                if not hoisted.contains("var __kept = 0") {
+                    hoisted.add("var __kept = 0")
+                }
+                let grads = gradsType(s.params)
+                let ret = dtyText(s.ret)
+                let size = if s.ret.tensor then "$t.count * ${elemBytes(s.ret.elem)}" else "8"
+                let fresh = "__p$next"
+                forward.add("let ($t, $fresh) = ${path}__vjp($list)")
+                forward.add("var $kept: List<($ret) -> $grads> = []")
+                forward.add("if __kept + $size <= $budget {\n        __kept += $size\n        $kept.add($fresh)\n    }")
             } else if frame != null and depth == 0 {
                 let grads = gradsType(s.params)
                 let ret = dtyText(s.ret)
@@ -1852,6 +1901,8 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             backward.add("let $g = $pb(${adj(t)})")
             if recompute {
                 backward.add("let (_, $pb) = ${path}__vjp($list)")
+            } else if budgeted {
+                backward.add("let $pb = if $kept.count == 1 { $kept[0] } else { ${path}__vjp($list).1 }")
             }
             return dvar(t, s.ret.tensor)
         }
@@ -1968,6 +2019,7 @@ fun derivatives(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String
         }
     }
     let w = DiffWriter(sigs, returns, ret.elem)
+    w.budget = memoryBudget(tree, f)
     var i = 0
     while i < pnames.count {
         w.locals[pnames[i]] = if dtyConstant(ptys[i]) then DOp(pnames[i], false, false) else DOp(pnames[i], true, ptys[i].tensor, ptys[i].mesh)
