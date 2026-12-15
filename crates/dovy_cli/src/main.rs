@@ -969,6 +969,9 @@ fn write_unit(path: &Path, out: &Path, build: bool) -> Result<(), String> {
 /// How the prelude's file is named in messages and debug information.
 const PRELUDE_NAME: &str = "<prelude>";
 
+/// The help under a generic function whose instances have no end.
+const ENDLESS_HELP: &str = "a generic function is compiled once for each type it is called with, so one that calls itself with a larger type each time has no last copy; give it the growing value as a `dyn` trait value or a class";
+
 /// The MIR of a project as `dovy test` lowers it, without the runner.
 fn test_view(path: Option<&Path>, single_out: &Path) -> Result<dovy_mir::Program, Failure> {
     let deps = project::DepOptions { dev: true, ..deps_options() };
@@ -1067,6 +1070,27 @@ fn check_and_lower(
         let program = timings::time("lower", || dovy_mir::lower::lower(&hir, &[unit.name.as_str()], 8, files, &locate));
         if std::env::var_os("DOVY_DUMP_MIR").is_some() {
             eprintln!("{program}");
+        }
+        // A generic function called with types that grow without end
+        // (chapter 2.13).
+        if let Some(e) = &program.endless {
+            let file = (e.loc.file as usize).min(sources.len() - 1);
+            let text = sources[file].text;
+            let start = offset_of(text, e.loc.line as usize, e.loc.col as usize);
+            let short = e.name.rsplit('.').next().unwrap_or(&e.name);
+            let end = (start + short.len()).min(text.len());
+            let end = if text.get(start..end) == Some(short) { end } else { start };
+            eprint!(
+                "{}",
+                diag::render(&diag::Diagnostic {
+                    source: &sources[file],
+                    range: dovy_syntax::TextRange::new((start as u32).into(), (end as u32).into()),
+                    message: &format!("`{short}` is called with types that grow without end: `{}`", e.ty),
+                    help: Some(ENDLESS_HELP),
+                })
+            );
+            eprintln!("error: could not compile `{}`: 1 error", unit.name);
+            return Err(Failure::Reported);
         }
         // `@NoAlloc` and `@NoFail` (chapter 11.6), proved on the lowered
         // program.

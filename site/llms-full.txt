@@ -1730,6 +1730,7 @@ fun index<K, V>(items: List<V>, key: (V) -> K): Map<K, V>
 - Type arguments are inferred at call sites. They can be given explicitly: `parse<Int>(text)`.
 - A type parameter may have a default: `Result<T, E = any Error>`.
 - Generic code is specialized per type in every build, so `List<Point>` is flat and calls are direct ([21.5](https://dovy.cc/spec/21-implementation.md#215-generics)).
+- Because each type gets its own copy, a generic function cannot call itself with a larger type each time: `fun grow<T>(x: T, n: Int): Int = if n == 0 then 0 else grow(Wrap(x), n - 1)` would need a copy for `Wrap<T>`, `Wrap<Wrap<T>>` and so on without end. The compiler reports it once the type arguments nest 64 types deep, which no other program reaches; the growing value is passed as a `dyn` trait value or a class instead.
 - `Array<T, N>` shows the one kind of non-type parameter: a compile-time integer, declared `N: Int` (2.8).
 - There are no associated types. A trait that needs a related type takes it as a parameter: `Iterator<T>`.
 
