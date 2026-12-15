@@ -628,15 +628,26 @@ that compares their dumps.
      for a loaded macOS runner; the IntelliJ grammar table was stale.
      `run/fs_rename_open` passes on windows-x64 (probe 49547228251).
    Left:
-   - The Windows fixes above were checked by cross-compiling only
-     (`cargo check --target x86_64-pc-windows-gnu`): watch archive_tar
-     and the interpreter suite in the next windows jobs.
+   - Main run 49607278055 (2ba5acb) confirmed the fixes above on every
+     platform but one: the interpreter still failed `fs_links_modes` on
+     Windows; fixed since (a link to a directory goes through
+     `RemoveDirectoryW`; passed in windows-x64 probe). Also fixed since:
+     `dovyc lsp` read `file:///C:/...` as `/C:/...` (every selfhost_lsp
+     test failed on Windows), and `dovyc fmt --check` printed `/` where
+     `dovy fmt` prints `\` (selfhost_fmt). Still failing there, not this
+     lane's yet: `verify::tests::every_conformance_program_is_proven`
+     (linux), `site/llms-full.txt` out of date, `selfhost_llvm`
+     (linux-x64), "a cluster grows from 3 nodes to 6" on windows-x64
+     (serialization failures under load), and selfhost_test on
+     windows-arm64 (`annotations.dovy`, `code.dovy`: dovyc exits 1).
    - macos-arm64, release builds: `dev_and_release_builds_agree` seed 11
      fails because the trace of a list index out of range shows only
      `at List.get<Int> <prelude>:133` (dev and Linux show `at main`): the
      stack walk does not reach `main` from an inlined prelude frame there.
    - macos-x64 after the Cranelift change: in run 49547168598 its `Test`
-     step was still going after 2 h 35 min (macos-arm64: 1 h 54 min). Before
+     step was cancelled (by a push to the lane branch) after 2 h 40 min,
+     unfinished (macos-arm64: 1 h 54 min). Main run 49607278055 measures
+     it again (`Test` from 18:07 UTC; the job's limit is 23:03). Before
      it, `selfhost_lower` ran over 34 min there (1m46s on macos-arm64), and
      conformance shard 0/6 took 39 min dev, 56 min release, 99 min mixed.
      If still slow, give macos-x64 its own conformance job or skip `mixed`.
