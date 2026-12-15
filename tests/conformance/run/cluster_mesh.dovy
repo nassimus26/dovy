@@ -7,6 +7,7 @@
 import cluster
 import cluster.{Cluster, Node, Mesh, MeshErrorKind, Simulation, shard, Layer, Activation, Loss, Optimizer}
 import tensor.{Tensor, tensor, matrix}
+import ml.{Conv2d, MultiHeadAttention, Linear}
 
 // 0, k, 2k ... as `f32`s, `n` of them.
 fun counting(n: Int, k: Int = 1): List<f32> {
@@ -45,6 +46,8 @@ fun main() {
     optimizers(mesh)
     checkpoints(a, mesh, nodes)
     replicated(mesh)
+    convolutions(mesh)
+    attention(mesh)
     mesh.close()
     sim.close()
 }
@@ -533,4 +536,97 @@ fun replicated(mesh: Mesh) {
     print(near)
     two.free()
     one.free()
+}
+
+// Values -1 to 1 in steps, `n` of them, varied by `k`.
+fun wavy(n: Int, k: Int): List<f32> {
+    var out: List<f32> = []
+    for i in 0..<n {
+        out.add(f32((i * k + 3) % 9 - 4) * f32(0.125))
+    }
+    return out
+}
+
+// The mean squared error's gradient of `y` against `t`.
+fun mseGrad(y: Tensor<f32>, t: Tensor<f32>): Tensor<f32> = (y - t) * (f32(2) / f32(t.count))
+
+// A convolution then a dense layer, through a pipeline, against
+// `ml.Conv2d` and `ml.Linear` on one machine.
+fun convolutions(mesh: Mesh) {
+    let x = tensor(wavy(64, 5), [4, 1, 4, 4])
+    let t = tensor(wavy(12, 7), [4, 3])
+    let w1 = tensor(wavy(18, 4), [2, 1, 3, 3])
+    let b1 = tensor(wavy(2, 3), [2])
+    let w2 = tensor(wavy(96, 11), [32, 3])
+    let b2 = tensor(wavy(3, 2), [3])
+    let rate = f32(1) / f32(16)
+    let pipe = mesh.layered([Layer.conv(w1, b1, stride = 1, padding = 1), Layer(w2, b2, Activation.Identity)]).ok() ?? fail("pipeline")
+    let out = pipe.forward(x, micro = 2).ok() ?? fail("forward")
+    let loss = pipe.train(x, t, micro = 2, rate = rate).ok() ?? fail("train")
+    // The same here.
+    let conv = Conv2d(1, 2, 3, padding = 1)
+    conv.weight.value = w1
+    conv.bias.value = b1
+    let dense = Linear(32, 3)
+    dense.weight.value = w2.t.contiguous()
+    dense.bias.value = b2
+    let z1 = conv.forward(x)
+    let h1 = z1.relu()
+    let y = dense.forward(h1.reshaped([4, 32]))
+    print(farthest(out.toList(), y.toList()) < f32(1e-5))
+    var squared = f64(0)
+    for v in (y - t).toList() {
+        squared += f64(v) * f64(v)
+    }
+    print(farthest([loss], [f32(squared / f64(12))]) < f32(1e-5))
+    let dh = dense.backward(mseGrad(y, t)).reshaped([4, 2, 4, 4]) * z1.step()
+    _ = conv.backward(dh)
+    let got = pipe.layers().ok() ?? fail("layers")
+    let checks = [
+        farthest(got[0].weight.toList(), (w1 - conv.weight.grad * rate).toList()),
+        farthest((got[0].bias ?? fail("b1")).toList(), (b1 - conv.bias.grad * rate).toList()),
+        farthest(got[1].weight.toList(), (w2 - dense.weight.grad.t * rate).toList()),
+        farthest((got[1].bias ?? fail("b2")).toList(), (b2 - dense.bias.grad * rate).toList()),
+    ]
+    print(checks.map { it < f32(1e-5) })
+    pipe.free()
+}
+
+// Causal attention in two heads, then a dense layer, through a pipeline,
+// against `ml.MultiHeadAttention` and `ml.Linear` on one machine.
+fun attention(mesh: Mesh) {
+    let x = tensor(wavy(24, 5), [2, 3, 4])
+    let t = tensor(wavy(4, 3), [2, 2])
+    var ws: List<Tensor<f32>> = []
+    for k in 0..<4 {
+        ws.add(tensor(wavy(16, k + 2), [4, 4]))
+    }
+    let w2 = tensor(wavy(24, 7), [12, 2])
+    let rate = f32(1) / f32(16)
+    let pipe = mesh.layered([Layer.attention(ws[0], ws[1], ws[2], ws[3], heads = 2), Layer(w2, null, Activation.Identity)]).ok() ?? fail("pipeline")
+    let loss = pipe.train(x, t, micro = 2, rate = rate).ok() ?? fail("train")
+    // The same here.
+    let mha = MultiHeadAttention(4, 2)
+    let projections = [mha.query, mha.key, mha.value, mha.output]
+    for k in 0..<4 {
+        projections[k].weight.value = ws[k].t.contiguous()
+    }
+    let dense = Linear(12, 2)
+    dense.weight.value = w2.t.contiguous()
+    let a = mha.forward(x)
+    let y = dense.forward(a.reshaped([2, 12]))
+    var squared = f64(0)
+    for v in (y - t).toList() {
+        squared += f64(v) * f64(v)
+    }
+    print(farthest([loss], [f32(squared / f64(4))]) < f32(1e-5))
+    _ = mha.backward(dense.backward(mseGrad(y, t)).reshaped([2, 3, 4]))
+    let got = pipe.layers().ok() ?? fail("layers")
+    var checks: List<Bool> = []
+    for k in 0..<4 {
+        checks.add(farthest(got[0].tensors[k].toList(), (ws[k] - projections[k].weight.grad.t * rate).toList()) < f32(1e-5))
+    }
+    checks.add(farthest(got[1].weight.toList(), (w2 - dense.weight.grad.t * rate).toList()) < f32(1e-5))
+    print(checks)
+    pipe.free()
 }
