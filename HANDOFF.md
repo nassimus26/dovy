@@ -360,9 +360,12 @@ that compares their dumps.
    Seen, not fixed (type checker): `import time.{Duration}` is an error in
    `dovy` ("package `std.time` has no `Duration`") but only an unused
    import warning in `dovyc`.
-   Phase 4 step 5 is at 100%. Ideas beyond it: `dovyc test --target`,
-   `dovyc build` through the query session, `import c` for a Windows target
-   from another system (`long` is read with the host's width).
+   Phase 4 step 5 is at 100%. Ideas beyond it: `dovyc test --target`
+   (`dovy` has none either), `dovyc build` through the query session.
+   CLAIMED 15 Dec 14:40Z (thread "Port MIR and ownership (Fable)", branch
+   `claude/project-thread-sv90ll`): the configuration files of 24.3 in
+   `dovyc build`, `dovyc test` and `dovyc lsp` (a port of
+   `crates/dovy_cli/src/config`), which the roadmap leaves to Phase 4.
 4. **CI and Windows** (this file's author). Done: CI is split. Pushes to lane
    branches run only linux-x64; main and manual runs run all 12 jobs. A manual run
    can take a `probe` input that runs one command on one runner (see
