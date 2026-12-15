@@ -1522,6 +1522,19 @@ pub value ListIterator<T>(items: List<T>, at: Int) : Iterator<T> {
     }
 }
 
+/// The cursor of an indexed collection, such as the columns of an `@Soa`
+/// type (chapter 4.8): each element in index order, read with `get`.
+pub value IndexedIterator<T, S: Indexed<T>>(items: S, at: Int) : Iterator<T> {
+    /// The next element, or `null` at the end.
+    pub mut fun next(): T? {
+        if at >= items.count {
+            return null
+        }
+        at += 1
+        return items.get(at - 1)
+    }
+}
+
 // ------------------------------------------------------------------
 // The collection traits (chapter 28.2). One tree, read-only at each
 // level and mutable below it:
@@ -1978,6 +1991,16 @@ pub(read) value Simd<T, N: Int>() : Add, Add<T, Simd<T, N>>, Sub, Sub<T, Simd<T,
     pub fun mul(other: T): Simd<T, N> = intrinsic()
 
     pub fun div(other: T): Simd<T, N> = intrinsic()
+
+    /// `+`, `-` and `*` lane by lane, wrapping around on integer lanes
+    /// instead of failing, as `Int.wrappingAdd` does (17.1): no lane is
+    /// checked, so the loop stays short. Float lanes compute as `+`, `-`
+    /// and `*`.
+    pub fun wrappingAdd(other: Simd<T, N>): Simd<T, N> = intrinsic()
+
+    pub fun wrappingSub(other: Simd<T, N>): Simd<T, N> = intrinsic()
+
+    pub fun wrappingMul(other: Simd<T, N>): Simd<T, N> = intrinsic()
 
     /// `&`, `|`, `^`, `~`, `<<` and `>>`, lane by lane, on integer lanes
     /// only. A shift moves every lane by `bits`, which must be below the
@@ -2619,6 +2642,10 @@ fun __argAt(index: Int): String = intrinsic()
 fun __setExitStatus(code: Int): Unit = intrinsic()
 
 fun __printError(text: String): Unit = intrinsic()
+
+// The current fiber's error return trace (chapter 9.3): a line
+// `\n  at name  file:line` for each site, innermost first, or "".
+fun __errorTrace(): String = intrinsic()
 
 /// Print `text` and a line break on standard error, where warnings and
 /// diagnostics go, as `print` does on standard output.
@@ -5040,6 +5067,11 @@ pub annotation Data on Type
 /// `build()` (chapter 4.8).
 pub annotation Builder on Type
 
+/// Keep lists of a value type as one list per field: `@Soa value P(...)`
+/// declares `PSoa`, a growable list of `P` whose columns are its public
+/// fields, read and written as a `List<P>` is (chapter 4.8).
+pub annotation Soa on Type
+
 /// What `build()` of a generated builder reports.
 pub enum BuildError : Error {
     MissingField(name: String)
@@ -5581,6 +5613,17 @@ pub annotation Consumes on Function
 /// A function that never parks, through any call it may make: checked
 /// over the whole call graph, the error naming the path (chapter 11.6).
 pub annotation NoSuspend on Function
+
+/// A function that never allocates on Dovy's heap, through any call it
+/// may make: proved on the lowered program, the error naming the path
+/// (chapter 11.6).
+pub annotation NoAlloc on Function
+
+/// A function that never fails, through any call it may make: no `fail`,
+/// no check that can fail (overflow, division by zero, an index not
+/// proven in range, a lossy conversion, `require`, `assert`), proved on
+/// the lowered program (chapter 11.6).
+pub annotation NoFail on Function
 
 // `dyn` (chapter 2.15): a value of any type, with its fields and elements
 // reached by name at run time. Every type implements `Anything`, so any

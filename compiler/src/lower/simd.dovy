@@ -305,6 +305,14 @@ extend FnLower {
             } else if name == "convert" {
                 let x = Operand.Copy(laneAt(lanes, simdParam(0), i))
                 v = if to == num then Val.Op(x) else Val.Op(compute(numTy(to), Rvalue.Cast(num, to, x, s)))
+            } else if name == "wrappingAdd" or name == "wrappingSub" or name == "wrappingMul" {
+                // Lane by lane, wrapping around instead of failing (17.1);
+                // float lanes cannot overflow, and compute as `+`, `-`, `*`.
+                let int = isIntNum(num)
+                let m = if name == "wrappingAdd" then (if int then BinOp.AddWrap else BinOp.Add) else if name == "wrappingSub" then (if int then BinOp.SubWrap else BinOp.Sub) else (if int then BinOp.MulWrap else BinOp.Mul)
+                let x = op(at(laneAt(lanes, simdParam(0), i)), numTy(num))
+                let y = op(at(laneAt(lanes, simdParam(1), i)), numTy(num))
+                v = Val.Op(compute(numTy(num), Rvalue.Bin(m, num, x, y, s)))
             } else if name == "bitNot" or name == "neg" {
                 let o = op(at(laneAt(lanes, simdParam(0), i)), numTy(num))
                 v = Val.Op(compute(numTy(num), Rvalue.Un(if name == "neg" then UnOp.Neg else UnOp.Not, num, o, s)))

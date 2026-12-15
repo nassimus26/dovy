@@ -661,6 +661,10 @@ page for /b</div></div>
 <p>The same inference answers for any function. Mark one <code>@NoSuspend</code> and the compiler proves it never parks, through every call it makes; otherwise the error names the path:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">error: `bad` is `@NoSuspend`, but may park: bad → middle → slow → `sleep`</code></pre></div>
 <p><code>dovy check --effects NAME</code> prints what the functions called <code>NAME</code> may do, each effect with the call that brings it: whether it parks, the lock it holds, and the locks of other classes it may take.</p>
+<p><code>@NoAlloc</code> and <code>@NoFail</code> make the same promise for memory and failure: the function never allocates on Dovy's heap, or never fails, through every call it makes. They are for interrupt handlers, audio callbacks and real-time loops. The compiler proves them on the lowered program, so what it proved away does not count (a loop's counter, an index it proved in range), and the error names the path and the line:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">error: `describe` is `@NoAlloc`, but may allocate: describe → label → a new string (main.dovy:22)
+error: `mix` is `@NoFail`, but may fail: mix → an integer overflow (main.dovy:32)</code></pre></div>
+<p>Arithmetic that may overflow is a failure; <code>wrappingAdd</code>, <code>wrappingMul</code> and the like are not.</p>
 <p><strong>No lock-order cycles.</strong> While one object's lock is held, calling a method that takes another object's lock adds an edge between their classes. A cycle in that graph is a compile error, with both call paths:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">error: lock-order cycle: `Account` → `Ledger` → `Account`
   --&gt; ledger.dovy:30:9

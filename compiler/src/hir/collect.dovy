@@ -229,6 +229,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var backings: Map<Int, Backing> = [:]
     // Each builder with the type it builds.
     internal var builders: List<BuilderOf> = []
+    // The columns declared for each `@Soa` type, as `builders`.
+    internal var soas: List<BuilderOf> = []
     // The types declared `pub(read)`.
     internal var readOnly: List<Int> = []
     // The members of each type that are not public, with how far they
@@ -1007,11 +1009,34 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     self.declareBuilder(file, tree, decl, id)
                 }
                 self.declareNested(file, tree, decl, id)
+                self.declareSoa(file, tree, decl, id, kind)
             }
         }
     }
 
-    // `@Builder`: a value type declared next to the type `id`.
+    // `@Soa`: the columns of a value type, declared next to it.
+    fun declareSoa(file: Int, tree: Tree, decl: Int, id: Int, kind: AdtKind) {
+        let soa = soaOf(tree, decl, kind == AdtKind.Value) ?? return
+        if soa.refused != "" {
+            problem(file, tree, soa.at, soa.refused)
+            return
+        }
+        let written = parse(soa.text)
+        for node in written.nodes(0) {
+            if written.kinds[node] == Kind.VALUE_DECL {
+                let b = declareAdt(file, written, node, AdtKind.Value)
+                if b >= 0 {
+                    program.written.add(Written(id, written.textOf(node)))
+                    soas.add(BuilderOf(b, id, file))
+                }
+                program.generated.add(written)
+                return
+            }
+        }
+    }
+
+    // `@Builder` on the type `id` declared at `decl`: its builder, a value
+    // type declared next to it.
     fun declareBuilder(file: Int, tree: Tree, decl: Int, id: Int) {
         let builder = builderOf(tree, decl) ?? return
         if builder.refused != "" {
@@ -1033,7 +1058,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     builders.add(BuilderOf(b, id, file))
                 }
                 program.generated.add(written)
-                break
+                return
             }
         }
     }
@@ -1898,7 +1923,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         } else if ret == INT {
             body = "__setExitStatus(main($args))"
         } else if program.types.adtOf(ret) == program.result and program.types.argsOf(ret).count == 2 and program.types.argsOf(ret)[0].kind == TypeKind.Unit {
-            body = "match main($args) {\n        Ok(_) -> {}\n        Err(e) -> {\n            __printError(\"error: \${e.message}\")\n            __setExitStatus(1)\n        }\n    }"
+            body = "match main($args) {\n        Ok(_) -> {}\n        Err(e) -> {\n            __printError(\"error: \${e.message}\${__errorTrace()}\")\n            __setExitStatus(1)\n        }\n    }"
         } else {
             reportMain(id, "`main` returns `Unit`, `Int` or `Result<Unit>`, and this one returns `${program.types.show(ret, program.names())}`", "an `Int` is the exit status; an `Err` prints the error and exits with status 1")
             return id

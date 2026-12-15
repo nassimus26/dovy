@@ -1,0 +1,499 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// LLVM through its C API (chapter 21.8): the release backend's IR parsed,
+// optimized and compiled to an object inside the compiler, without
+// running clang. The library is LLVM's shared library of the same major
+// version as clang (whose IR the backend writes), loaded when the compiler
+// first needs it: `DOVY_LIBLLVM` names it, else it is looked for beside
+// clang's LLVM (`llvm-config --libdir`) and in the usual places. Without
+// it, or with `DOVY_LLVM=clang`, builds run clang as before; `--explain`
+// and profiles, which read clang's optimization records, always do.
+
+import fs
+import mir.{Program, textOf}
+import os
+
+// dlopen and dlsym (macOS and Linux), and their Windows counterparts.
+@When(os != "windows")
+@Foreign("dlopen")
+unsafe fun dlopen(path: c.Str?, flags: c.Int): Ptr<u8>?
+
+@When(os == "windows")
+@Foreign("LoadLibraryA")
+unsafe fun loadLibraryA(path: c.Str?): Ptr<u8>?
+
+@When(os != "windows")
+fun openLibrary(path: String): Ptr<u8>? = unsafe { dlopen(path.toC(), 2) }
+
+@When(os == "windows")
+fun openLibrary(path: String): Ptr<u8>? = unsafe { loadLibraryA(path.toC()) }
+
+@Foreign("malloc")
+unsafe fun malloc(n: c.Size): Ptr<u8>?
+
+@Foreign("free")
+unsafe fun free(p: Ptr<u8>?)
+
+// One declaration per signature the compiler calls through, each reading
+// a symbol's address as a function of that signature.
+@When(os != "windows")
+@Foreign("dlsym")
+unsafe fun symVoid(lib: Ptr<u8>?, name: c.Str): (@Convention(C) () -> Unit)?
+@When(os == "windows")
+@Foreign("GetProcAddress")
+unsafe fun symVoid(lib: Ptr<u8>?, name: c.Str): (@Convention(C) () -> Unit)?
+
+@When(os != "windows")
+@Foreign("dlsym")
+unsafe fun symMake(lib: Ptr<u8>?, name: c.Str): (@Convention(C) () -> Ptr<u8>?)?
+@When(os == "windows")
+@Foreign("GetProcAddress")
+unsafe fun symMake(lib: Ptr<u8>?, name: c.Str): (@Convention(C) () -> Ptr<u8>?)?
+
+@When(os != "windows")
+@Foreign("dlsym")
+unsafe fun symDrop(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (Ptr<u8>?) -> Unit)?
+@When(os == "windows")
+@Foreign("GetProcAddress")
+unsafe fun symDrop(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (Ptr<u8>?) -> Unit)?
+
+@When(os != "windows")
+@Foreign("dlsym")
+unsafe fun symGet(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (Ptr<u8>?) -> c.Str?)?
+@When(os == "windows")
+@Foreign("GetProcAddress")
+unsafe fun symGet(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (Ptr<u8>?) -> c.Str?)?
+
+// (path, out buffer, out message) and (string, out a, out b).
+@When(os != "windows")
+@Foreign("dlsym")
+unsafe fun symOut2(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int)?
+@When(os == "windows")
+@Foreign("GetProcAddress")
+unsafe fun symOut2(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int)?
+
+// LLVMParseIRInContext(context, buffer, out module, out message).
+@When(os != "windows")
+@Foreign("dlsym")
+unsafe fun symParse(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int)?
+@When(os == "windows")
+@Foreign("GetProcAddress")
+unsafe fun symParse(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int)?
+
+// LLVMCreateTargetMachine(target, triple, cpu, features, level, reloc, model).
+@When(os != "windows")
+@Foreign("dlsym")
+unsafe fun symMachine(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, c.Int, c.Int, c.Int) -> Ptr<u8>?)?
+@When(os == "windows")
+@Foreign("GetProcAddress")
+unsafe fun symMachine(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, c.Int, c.Int, c.Int) -> Ptr<u8>?)?
+
+// LLVMRunPasses(module, passes, machine, options): an error or null.
+@When(os != "windows")
+@Foreign("dlsym")
+unsafe fun symPasses(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> Ptr<u8>?)?
+@When(os == "windows")
+@Foreign("GetProcAddress")
+unsafe fun symPasses(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> Ptr<u8>?)?
+
+// LLVMTargetMachineEmitToFile(machine, module, file, kind, out message).
+@When(os != "windows")
+@Foreign("dlsym")
+unsafe fun symEmit(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, c.Int, Ptr<u8>?) -> c.Int)?
+@When(os == "windows")
+@Foreign("GetProcAddress")
+unsafe fun symEmit(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, c.Int, Ptr<u8>?) -> c.Int)?
+
+// LLVMPassBuilderOptionsSet...(options, flag).
+@When(os != "windows")
+@Foreign("dlsym")
+unsafe fun symFlag(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (Ptr<u8>?, c.Int) -> Unit)?
+@When(os == "windows")
+@Foreign("GetProcAddress")
+unsafe fun symFlag(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (Ptr<u8>?, c.Int) -> Unit)?
+
+// (a, b) -> Unit and (a) -> b.
+@When(os != "windows")
+@Foreign("dlsym")
+unsafe fun symPair(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (Ptr<u8>?, Ptr<u8>?) -> Unit)?
+@When(os == "windows")
+@Foreign("GetProcAddress")
+unsafe fun symPair(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (Ptr<u8>?, Ptr<u8>?) -> Unit)?
+
+@When(os != "windows")
+@Foreign("dlsym")
+unsafe fun symMap(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (Ptr<u8>?) -> Ptr<u8>?)?
+@When(os == "windows")
+@Foreign("GetProcAddress")
+unsafe fun symMap(lib: Ptr<u8>?, name: c.Str): (@Convention(C) (Ptr<u8>?) -> Ptr<u8>?)?
+
+// The functions of LLVM's C API that the compiler calls.
+internal value LlvmC(
+    lib: Ptr<u8>?,
+    pub major: Int,
+    contextCreate: @Convention(C) () -> Ptr<u8>?,
+    contextDispose: @Convention(C) (Ptr<u8>?) -> Unit,
+    bufferFromFile: @Convention(C) (Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int,
+    parse: @Convention(C) (Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int,
+    targetFromTriple: @Convention(C) (Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int,
+    createMachine: @Convention(C) (Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, c.Int, c.Int, c.Int) -> Ptr<u8>?,
+    disposeMachine: @Convention(C) (Ptr<u8>?) -> Unit,
+    machineLayout: @Convention(C) (Ptr<u8>?) -> Ptr<u8>?,
+    setLayout: @Convention(C) (Ptr<u8>?, Ptr<u8>?) -> Unit,
+    disposeLayout: @Convention(C) (Ptr<u8>?) -> Unit,
+    setTarget: @Convention(C) (Ptr<u8>?, Ptr<u8>?) -> Unit,
+    createPassOptions: @Convention(C) () -> Ptr<u8>?,
+    disposePassOptions: @Convention(C) (Ptr<u8>?) -> Unit,
+    loopVectorize: @Convention(C) (Ptr<u8>?, c.Int) -> Unit,
+    slpVectorize: @Convention(C) (Ptr<u8>?, c.Int) -> Unit,
+    runPasses: @Convention(C) (Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> Ptr<u8>?,
+    errorMessage: @Convention(C) (Ptr<u8>?) -> c.Str?,
+    disposeErrorMessage: @Convention(C) (Ptr<u8>?) -> Unit,
+    printModule: @Convention(C) (Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> c.Int,
+    emitToFile: @Convention(C) (Ptr<u8>?, Ptr<u8>?, Ptr<u8>?, c.Int, Ptr<u8>?) -> c.Int,
+    disposeModule: @Convention(C) (Ptr<u8>?) -> Unit,
+    disposeMessage: @Convention(C) (Ptr<u8>?) -> Unit
+) {
+    // The text of the LLVM message an out-parameter `slot` holds, freed
+    // with the slot.
+    fun message(slot: Ptr<u8>?): String {
+        if slot == null {
+            return ""
+        }
+        let p = unsafe { slot.cast<c.Str?>().read() }
+        unsafe { free(slot) }
+        if p == null {
+            return ""
+        }
+        let text = unsafe { String.fromC(p) }
+        unsafe { disposeMessage(p.bytes()) }
+        return text
+    }
+
+    // A word of memory for an out-parameter, null to start with.
+    fun slot(): Ptr<u8>? {
+        let p = unsafe { malloc(8) }
+        if p != null {
+            unsafe { p.cast<Int>().write(0) }
+        }
+        return p
+    }
+
+    fun take(p: Ptr<u8>?): Ptr<u8>? {
+        if p == null {
+            return null
+        }
+        let v = unsafe { p.cast<Ptr<u8>?>().read() }
+        unsafe { free(p) }
+        return v
+    }
+
+    // The module of the IR in the file `path`, in `context`.
+    fun load(context: Ptr<u8>?, path: String): Result<Ptr<u8>?, String> {
+        let buf = slot()
+        let msg = slot()
+        let failed = unsafe { bufferFromFile(path.toC().bytes(), buf, msg) } != 0
+        let buffer = take(buf)
+        let why = message(msg)
+        if failed {
+            return Err("LLVM cannot read $path: $why")
+        }
+        let mod = slot()
+        let msg2 = slot()
+        // The buffer becomes the module's.
+        let bad = unsafe { parse(context, buffer, mod, msg2) } != 0
+        let module = take(mod)
+        let error = message(msg2)
+        if bad {
+            return Err("LLVM cannot parse $path: $error")
+        }
+        return Ok(module)
+    }
+
+    // Give `module` the triple and data layout of the machine `tm`, as
+    // clang does before it optimizes: without the layout, LLVM's passes
+    // assume a generic target and give other code.
+    fun fit(module: Ptr<u8>?, tm: Ptr<u8>?, triple: String) {
+        unsafe {
+            setTarget(module, triple.toC().bytes())
+            let layout = machineLayout(tm)
+            setLayout(module, layout)
+            disposeLayout(layout)
+        }
+    }
+
+    // The target machine of `triple` for `cpu`, optimizing at `level`
+    // (0 to 3), with clang's default relocation model.
+    fun machine(triple: String, cpu: String, level: Int): Result<Ptr<u8>?, String> {
+        let t = slot()
+        let msg = slot()
+        let bad = unsafe { targetFromTriple(triple.toC().bytes(), t, msg) } != 0
+        let target = take(t)
+        let why = message(msg)
+        if bad {
+            return Err("LLVM has no target for $triple: $why")
+        }
+        // LLVMRelocPIC, as clang builds position-independent executables
+        // on macOS and Linux; the default (static) for Windows.
+        let reloc = if triple.contains("windows") then 0 else 2
+        let tm = unsafe { createMachine(target, triple.toC().bytes(), cpu.toC().bytes(), "".toC().bytes(), i32(level), i32(reloc), i32(0)) }
+        if tm == null {
+            return Err("LLVM cannot make a target machine for $triple")
+        }
+        return Ok(tm)
+    }
+
+    // Optimize the IR at `input` as `clang -O3` (or `-O1`) does, writing
+    // the optimized IR to `optimized`.
+    internal fun optimize(input: String, optimized: String, triple: String, cpu: String, release: Bool): Result<Unit, String> {
+        let context = unsafe { contextCreate() }
+        let result = optimizeIn(context, input, optimized, triple, cpu, release)
+        unsafe { contextDispose(context) }
+        return result
+    }
+
+    fun optimizeIn(context: Ptr<u8>?, input: String, optimized: String, triple: String, cpu: String, release: Bool): Result<Unit, String> {
+        let module = load(context, input)?
+        let tm = match machine(triple, cpu, if release then 3 else 1) {
+            Ok(m)  -> m
+            Err(e) -> {
+                unsafe { disposeModule(module) }
+                return Err(e)
+            }
+        }
+        fit(module, tm, triple)
+        let options = unsafe { createPassOptions() }
+        // clang's choices at -O2 and above, which LLVM leaves off.
+        if release {
+            unsafe {
+                loopVectorize(options, i32(1))
+                slpVectorize(options, i32(1))
+            }
+        }
+        let pipeline = if release then "default<O3>" else "default<O1>"
+        let error = unsafe { runPasses(module, pipeline.toC().bytes(), tm, options) }
+        unsafe { disposePassOptions(options) }
+        var failure: String? = null
+        if error != null {
+            let m = unsafe { errorMessage(error) }
+            if m != null {
+                failure = "LLVM's optimizer failed: ${unsafe { String.fromC(m) }}"
+                unsafe { disposeErrorMessage(m.bytes()) }
+            } else {
+                failure = "LLVM's optimizer failed"
+            }
+        } else {
+            let msg = slot()
+            let bad = unsafe { printModule(module, optimized.toC().bytes(), msg) } != 0
+            let why = message(msg)
+            if bad {
+                failure = "LLVM cannot write $optimized: $why"
+            }
+        }
+        unsafe {
+            disposeModule(module)
+            disposeMachine(tm)
+        }
+        let f = failure
+        return if f != null then Err(f) else Ok(Unit)
+    }
+
+    // Compile the (optimized) IR at `input` to the object `object`, with
+    // the code generator at `level` as clang's `-O3` or `-O1` sets it.
+    internal fun compile(input: String, object: String, triple: String, cpu: String, release: Bool): Result<Unit, String> {
+        let context = unsafe { contextCreate() }
+        let result = compileIn(context, input, object, triple, cpu, release)
+        unsafe { contextDispose(context) }
+        return result
+    }
+
+    fun compileIn(context: Ptr<u8>?, input: String, object: String, triple: String, cpu: String, release: Bool): Result<Unit, String> {
+        let module = load(context, input)?
+        let tm = match machine(triple, cpu, if release then 3 else 1) {
+            Ok(m)  -> m
+            Err(e) -> {
+                unsafe { disposeModule(module) }
+                return Err(e)
+            }
+        }
+        fit(module, tm, triple)
+        let msg = slot()
+        // LLVMObjectFile.
+        let bad = unsafe { emitToFile(tm, module, object.toC().bytes(), 1, msg) } != 0
+        let why = message(msg)
+        unsafe {
+            disposeModule(module)
+            disposeMachine(tm)
+        }
+        return if bad then Err("LLVM cannot compile $input: $why") else Ok(Unit)
+    }
+}
+
+// LLVM's C API, loaded once, of the same major version as `clang`, or
+// null when it is not to be used.
+internal fun llvmC(clang: String): LlvmC? {
+    if (os.env("DOVY_LLVM") ?? "") == "clang" {
+        return null
+    }
+    return loadLlvm(clangMajor(clang))
+}
+
+// The major version `clang --version` gives.
+fun clangMajor(clang: String): Int? {
+    let text = os.run(clang, ["--version"]).ok()?.stdout ?? ""
+    let words = text.split(" ")
+    var i = 0
+    while i + 1 < words.count {
+        if words[i] == "version" {
+            return words[i + 1].split(".")[0].toInt()
+        }
+        i += 1
+    }
+    return null
+}
+
+// The places LLVM's shared library of version `major` may be.
+fun llvmCandidates(major: Int?): List<String> {
+    var out: List<String> = []
+    let given = os.env("DOVY_LIBLLVM")
+    if given != null {
+        return [given]
+    }
+    if major == null {
+        return out
+    }
+    let m = "$major"
+    // llvm-config of that version gives its library directory.
+    for config in ["llvm-config-$m", "llvm-config"] {
+        let r = os.run(config, ["--version", "--libdir"]).ok()
+        if r != null and r.success {
+            let lines = r.stdout.trim().lines()
+            if lines.count >= 2 and lines[0].startsWith("$m.") {
+                let dir = lines[1].trim()
+                for name in ["libLLVM-$m.so", "libLLVM.so.$m.1", "libLLVM.so.$m", "libLLVM.so", "libLLVM.dylib", "libLLVM-C.dylib"] {
+                    out.add(fs.join(dir, name))
+                }
+            }
+        }
+    }
+    for dir in ["/usr/lib/llvm-$m/lib", "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/usr/lib64", "/opt/homebrew/opt/llvm@$m/lib", "/usr/local/opt/llvm@$m/lib"] {
+        for name in ["libLLVM-$m.so", "libLLVM.so.$m.1", "libLLVM.so.$m", "libLLVM.dylib"] {
+            out.add(fs.join(dir, name))
+        }
+    }
+    return out
+}
+
+fun loadLlvm(major: Int?): LlvmC? {
+    for path in llvmCandidates(major) {
+        if not fs.exists(path) {
+            continue
+        }
+        let lib = openLibrary(path)
+        if lib == null {
+            continue
+        }
+        let made = bind(lib, major ?? 0)
+        if made != null {
+            return made
+        }
+    }
+    return null
+}
+
+// Each function the compiler calls, or null if the library lacks one.
+fun bind(lib: Ptr<u8>?, major: Int): LlvmC? {
+    // The x86 and Arm targets, with their assemblers for the trace
+    // table's module-level assembly.
+    for arch in ["X86", "AArch64"] {
+        for part in ["TargetInfo", "Target", "TargetMC", "AsmPrinter", "AsmParser"] {
+            let f = unsafe { symVoid(lib, "LLVMInitialize$arch$part".toC()) } ?? return null
+            unsafe { f() }
+        }
+    }
+    return unsafe {
+        LlvmC(
+            lib,
+            major,
+            symMake(lib, "LLVMContextCreate".toC()) ?? return null,
+            symDrop(lib, "LLVMContextDispose".toC()) ?? return null,
+            symOut2(lib, "LLVMCreateMemoryBufferWithContentsOfFile".toC()) ?? return null,
+            symParse(lib, "LLVMParseIRInContext".toC()) ?? return null,
+            symOut2(lib, "LLVMGetTargetFromTriple".toC()) ?? return null,
+            symMachine(lib, "LLVMCreateTargetMachine".toC()) ?? return null,
+            symDrop(lib, "LLVMDisposeTargetMachine".toC()) ?? return null,
+            symMap(lib, "LLVMCreateTargetDataLayout".toC()) ?? return null,
+            symPair(lib, "LLVMSetModuleDataLayout".toC()) ?? return null,
+            symDrop(lib, "LLVMDisposeTargetData".toC()) ?? return null,
+            symPair(lib, "LLVMSetTarget".toC()) ?? return null,
+            symMake(lib, "LLVMCreatePassBuilderOptions".toC()) ?? return null,
+            symDrop(lib, "LLVMDisposePassBuilderOptions".toC()) ?? return null,
+            symFlag(lib, "LLVMPassBuilderOptionsSetLoopVectorization".toC()) ?? return null,
+            symFlag(lib, "LLVMPassBuilderOptionsSetSLPVectorization".toC()) ?? return null,
+            symPasses(lib, "LLVMRunPasses".toC()) ?? return null,
+            symGet(lib, "LLVMGetErrorMessage".toC()) ?? return null,
+            symDrop(lib, "LLVMDisposeErrorMessage".toC()) ?? return null,
+            symOut2(lib, "LLVMPrintModuleToFile".toC()) ?? return null,
+            symEmit(lib, "LLVMTargetMachineEmitToFile".toC()) ?? return null,
+            symDrop(lib, "LLVMDisposeModule".toC()) ?? return null,
+            symDrop(lib, "LLVMDisposeMessage".toC()) ?? return null
+        )
+    }
+}
+
+// The processor clang picks for `triple` when none is named.
+internal fun defaultCpu(triple: String): String {
+    if triple.startsWith("x86_64") {
+        return "x86-64"
+    }
+    if triple.contains("apple") {
+        return "apple-m1"
+    }
+    return "generic"
+}
+
+// `buildIn` through the C API: the IR at `ll` optimized into
+// `optimized.ll`, what the optimizer left in loops read from it, compiled
+// once to read back the debug information, then again with the trace table
+// as module-level assembly, as clang's direct path does.
+internal fun buildWithC(llvm: LlvmC, program: Program, triple: String, options: BuildOptions, ll: String, file: (String) -> String): Result<Bytes, String> {
+    let release = options.release
+    let cpu = defaultCpu(triple)
+    let optimized = file("optimized.ll")
+    llvm.optimize(ll, optimized, triple, cpu, release)?
+    var hot = false
+    for f in program.functions {
+        if f.hot {
+            hot = true
+        }
+    }
+    let text = readText(optimized)?
+    if release and hot {
+        var own: Set<String> = []
+        for f in program.files {
+            if textOf(f.display) != "<prelude>" {
+                own.add(textOf(f.path))
+            }
+        }
+        for w in hotLoopWarnings(program, findResidues(text, { f: String -> own.contains(f) })) {
+            printError(w)
+        }
+    }
+    let first = file("first.o")
+    llvm.compile(optimized, first, triple, cpu, release)?
+    let info = readDebugInfo(program, readObject(readBytes(first)?)?)?
+    var tables: List<String> = []
+    var k = 0
+    while k < options.partCount {
+        tables.add(tableSymbol(k))
+        k += 1
+    }
+    let coff = triple.__find("windows", 0) >= 0
+    let table = traceTable(program, info, isDarwin(triple), coff, tableSymbol(options.partIndex), if options.primary then tables else null)
+    let final = file("final.ll")
+    write(final, withModuleAsm(text, table))?
+    let obj = file("module.o")
+    llvm.compile(final, obj, triple, cpu, release)?
+    return readBytes(obj)
+}

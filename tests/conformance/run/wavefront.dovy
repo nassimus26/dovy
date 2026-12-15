@@ -1,0 +1,121 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Wavefront kernels (27.5): `text.localAlignmentScore` (Smith-Waterman),
+// `text.globalAlignmentScore` (Needleman-Wunsch) and `math.dtw` fill
+// their tables an anti-diagonal at a time with `Simd` lanes; they agree
+// with the cell-by-cell algorithms on known cases and on pseudo-random
+// texts and series of every length up to past several vectors. The
+// lanes wrap with `Simd.wrappingAdd` and the like (17.1).
+
+import math
+import text
+
+// The cell-by-cell table, two rows at a time.
+fun alignRows(a: String, b: String, s: text.AlignScores, local: Bool): Int {
+    let n = a.byteCount
+    let m = b.byteCount
+    var prev = List<Int>()
+    var curr = List<Int>()
+    for j in 0..m {
+        prev.add(if local { 0 } else { j * s.gap })
+        curr.add(0)
+    }
+    var best = 0
+    for i in 1..n {
+        curr[0] = if local { 0 } else { i * s.gap }
+        for j in 1..m {
+            let sub = if a.byteAt(i - 1) == b.byteAt(j - 1) { s.matched } else { s.mismatched }
+            var cell: Int = max(max(prev[j - 1] + sub, prev[j] + s.gap), curr[j - 1] + s.gap)
+            if local {
+                cell = max(cell, 0)
+                best = max(best, cell)
+            }
+            curr[j] = cell
+        }
+        let swap = prev
+        prev = curr
+        curr = swap
+    }
+    return if local { best } else { prev[m] }
+}
+
+fun dtwRows(xs: List<f64>, ys: List<f64>): f64 {
+    let inf = 1.0 / 0.0
+    let m = ys.count
+    var prev = List<f64>()
+    var curr = List<f64>()
+    for j in 0..m {
+        prev.add(if j == 0 { 0.0 } else { inf })
+        curr.add(inf)
+    }
+    for i in 1..xs.count {
+        curr[0] = inf
+        for j in 1..m {
+            curr[j] = (xs[i - 1] - ys[j - 1]).abs() + min(min(prev[j - 1], prev[j]), curr[j - 1])
+        }
+        let swap = prev
+        prev = curr
+        curr = swap
+    }
+    return prev[m]
+}
+
+fun main() {
+    print(text.localAlignmentScore("ACACACTA", "AGCACACA"))
+    let unit = text.AlignScores(matched = 1, mismatched = -1, gap = -1)
+    print(text.globalAlignmentScore("GATTACA", "GCATGCU", unit))
+    print(text.globalAlignmentScore("", "abc"))
+    print(text.localAlignmentScore("abc", ""))
+    print(math.dtw([1.0, 2.0, 3.0], [2.0, 2.0, 2.0, 3.0, 4.0]))
+    print(math.dtw([], []))
+    var seed = 7
+    let next = { bound: Int ->
+        seed = seed * 48271 % 2147483647
+        seed % bound
+    }
+    var agreed = 0
+    var cases = 0
+    for n in 0..40 {
+        let m = next(40)
+        let a = StringBuilder()
+        let b = StringBuilder()
+        for _ in 0..<n {
+            a.append(["a", "c", "g", "t"][next(4)])
+        }
+        for _ in 0..<m {
+            b.append(["a", "c", "g", "t"][next(4)])
+        }
+        let x = a.build()
+        let y = b.build()
+        let s = text.AlignScores()
+        var xs = List<f64>()
+        var ys = List<f64>()
+        for _ in 0..<n {
+            xs.add(f64(next(100)) / 10.0)
+        }
+        for _ in 0..<m {
+            ys.add(f64(next(100)) / 10.0)
+        }
+        cases += 3
+        if text.localAlignmentScore(x, y, s) == alignRows(x, y, s, true) {
+            agreed += 1
+        }
+        if text.globalAlignmentScore(x, y, s) == alignRows(x, y, s, false) {
+            agreed += 1
+        }
+        if n > 0 and m > 0 {
+            if (math.dtw(xs, ys) - dtwRows(xs, ys)).abs() < 1e-9 {
+                agreed += 1
+            }
+        } else if math.dtw(xs, ys) == dtwRows(xs, ys) {
+            agreed += 1
+        }
+    }
+    print("$agreed of $cases agree")
+    let big: Simd<i32, 4> = Simd.splat(i32(2147483647))
+    let one: Simd<i32, 4> = Simd.splat(i32(1))
+    print(big.wrappingAdd(one))
+    print(one.wrappingSub(big).wrappingSub(one).wrappingSub(one))
+    print(big.wrappingMul(Simd.splat(i32(2))))
+}

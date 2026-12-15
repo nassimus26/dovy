@@ -45,6 +45,10 @@ fun buildPartsIn(program: Program, irs: List<String>, triple: String, moduleName
     let darwin = isDarwin(triple)
     let stamp: List<String> = if coff then ["-mno-incremental-linker-compatible"] else []
     let limit = (os.env("DOVY_DIRECT_IR") ?? "").toInt(10) ?? DIRECT_IR
+    // LLVM's C API when it is at hand and no processor is named: each
+    // part optimized and compiled in the compiler, on its own context.
+    let llvm = if cpu == null then llvmC(clang) else null
+    let cpuName = defaultCpu(triple)
     // Round one: optimize each part and compile it to a first object.
     var tasks: List<Task<Result<String, String>>> = []
     // The objects the cache has, by part.
@@ -65,6 +69,17 @@ fun buildPartsIn(program: Program, irs: List<String>, triple: String, moduleName
         builds.add(PartBuild(dir, direct, index, key))
         let ll = fs.join(dir, "module.ll")
         write(ll, ir)?
+        if llvm != null {
+            let optimized = fs.join(dir, "optimized.ll")
+            let first = fs.join(dir, "first.o")
+            tasks.add(async {
+                llvm.optimize(ll, optimized, triple, cpuName, true)?
+                llvm.compile(optimized, first, triple, cpuName, true)?
+                Ok("")
+            })
+            index += 1
+            continue
+        }
         var optimize = ["-target", triple, "-x", "ir", "-S", "-O3"]
         optimize.addAll(cpuFlags)
         var second: List<String> = []
@@ -94,6 +109,15 @@ fun buildPartsIn(program: Program, irs: List<String>, triple: String, moduleName
         let table = traceTable(program, info, darwin, coff, tableSymbol(k), if k == 0 then tables else null)
         let obj = fs.join(b.dir, "module.o")
         var command: List<String> = []
+        if llvm != null {
+            let final = fs.join(b.dir, "final.ll")
+            write(final, withModuleAsm(readText(fs.join(b.dir, "optimized.ll"))?, table))?
+            finals.add(async {
+                llvm.compile(final, obj, triple, cpuName, true)?
+                Ok("")
+            })
+            continue
+        }
         if b.direct {
             let final = fs.join(b.dir, "final.ll")
             write(final, withModuleAsm(readText(fs.join(b.dir, "optimized.ll"))?, table))?
