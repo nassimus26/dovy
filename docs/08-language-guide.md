@@ -453,6 +453,31 @@ fun main() {
 0
 ```
 
+A `static get` works the same way, read without parentheses: `Celsius.symbol`, or `T.symbol` on a type parameter.
+
+```kotlin dovy
+trait Temperature {
+    static get symbol: String
+    get degrees: Float
+}
+
+value Celsius(degrees: Float) : Temperature {
+    pub static get symbol: String = "C"
+}
+
+fun show<T: Temperature>(t: T): String = "${t.degrees} ${T.symbol}"
+
+fun main() {
+    print(Celsius.symbol)
+    print(show(Celsius(21.5)))
+}
+```
+
+```text
+C
+21.5 C
+```
+
 A trait may hold constants too, one value for the trait whatever implements it: `static const` computed by the compiler, `static lazy let` on first read. Its members name them by their short name; elsewhere they are read through the trait, and only the `pub` ones.
 
 ```kotlin dovy

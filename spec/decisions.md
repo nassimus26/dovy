@@ -602,3 +602,4 @@ These questions were open during the design and were all settled on 2026-12-06 o
 ---
 
 This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.
+| 2026-12-15 | A trait may require or default a `static get` (5.2), read like a static function is called: `Meters.symbol`, `T.symbol`, `Self.symbol`, or by name in the trait. A trait's static property cannot take a name reflection reads on a type (`name`, `qualifiedName`, `kind`, `inner`, `constructor`, `fields`, `variants`, `typeArgs`). A function whose `T.x` names a static property of some trait is not made reflective by it, so it is checked once, like one calling `T.parse(...)`; any other `T.x` stays a reflection, as before. | |
