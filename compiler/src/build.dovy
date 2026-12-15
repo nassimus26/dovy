@@ -73,6 +73,9 @@ internal class BuildRequest(pub path: String) {
     // Whether the build writes its records: `dovyc build` does, a build
     // made to run or to test does not.
     pub var record = false
+    // `--size-report` (chapter 23.7) and `--timings` (21.3).
+    pub var sizeReport = false
+    pub var timings = false
     pub var std: String = ""
     pub var prelude: String = ""
     pub var runtime: String = ""
@@ -88,6 +91,8 @@ internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
     var pgo = ""
     var sbom = ""
     var provenance = false
+    var sizeReport = false
+    var timings = false
     var target = ""
     var std = os.env("DOVY_STD") ?? ""
     var prelude = os.env("DOVY_PRELUDE") ?? ""
@@ -104,6 +109,10 @@ internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
             explain = true
         } else if a == "--provenance" {
             provenance = true
+        } else if a == "--size-report" {
+            sizeReport = true
+        } else if a == "--timings" {
+            timings = true
         } else if a.startsWith("--sbom=") {
             sbom = billFormat(a.drop(7))?
         } else if a == "--sbom" {
@@ -155,6 +164,8 @@ internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
     r.pgo = pgo
     r.sbom = sbom
     r.provenance = provenance
+    r.sizeReport = sizeReport
+    r.timings = timings
     r.command = args
     r.std = if std != "" then std else fs.join(home, "std")
     r.prelude = if prelude != "" then prelude else fs.join(home, "crates/dovy_hir/src")
@@ -297,6 +308,11 @@ internal fun buildCommand(args: List<String>): Int {
 internal class Timings {
     var on = os.env("DOVY_TIMINGS") != null
     var last = __monotonicNanos()
+    // `--timings`: the phases in the order they first ran, with the
+    // nanoseconds of each.
+    internal var kept = false
+    var phases: List<String> = []
+    var spent: List<Int> = []
 
     // The time since the step before, as the end of `step`.
     internal fun mark(step: String) {
@@ -304,7 +320,55 @@ internal class Timings {
         if on {
             printError("${step}: ${(now - last) / 1000000} ms")
         }
+        if kept {
+            // The phases `dovy build --timings` names; checking and
+            // lowering are one step here, counted as `check`.
+            let phase = match step {
+                "load"             -> "load"
+                "check and lower"  -> "check"
+                "MIR text"         -> "lower"
+                "optimize"         -> "lower"
+                "link"             -> "link"
+                "link (unchanged)" -> "link"
+                else               -> "codegen"
+            }
+            var at = -1
+            for i in 0..<phases.count {
+                if phases[i] == phase {
+                    at = i
+                }
+            }
+            if at < 0 {
+                phases.add(phase)
+                spent.add(now - last)
+            } else {
+                spent[at] += now - last
+            }
+        }
         last = now
+    }
+
+    // The phases and their total, as `dovy build --timings` writes them
+    // (timings.rs); empty when they were not kept.
+    internal fun report(name: String): String {
+        if not kept {
+            return ""
+        }
+        var total = 0
+        for n in spent {
+            total += n
+        }
+        let out = StringBuilder()
+        out.append("Timings of `$name`:\n")
+        var names = phases.take(phases.count)
+        var times = spent.take(spent.count)
+        names.add("total")
+        times.add(total)
+        for i in 0..<names.count {
+            let share = if total == 0 then 0.0 else f64(times[i]) / f64(total) * 100.0
+            out.append("  ${names[i].padEnd(8)} ${"${f64(times[i]) / 1000000.0:.1}".padStart(9)} ms  ${"${share:.1}".padStart(5)}%\n")
+        }
+        return out.build()
     }
 }
 
@@ -321,6 +385,7 @@ internal fun buildProgram(request: BuildRequest, runDir: String = ""): Result<St
         return Err("no standard library in ${request.std}: give its directory with --std DIR or DOVY_STD")
     }
     var times = Timings()
+    times.kept = request.timings
     // The tools of another machine are looked for before any work
     // (chapter 23.4).
     if request.target != "" {
@@ -343,6 +408,15 @@ internal fun buildProgram(request: BuildRequest, runDir: String = ""): Result<St
         request.output = fs.join(releaseDir(unit.outDir, request.release), if WINDOWS then "${unit.name}.exe" else unit.name)
     }
     buildUnit(request, unit, null, times)?
+    printErrorText(times.report(unit.name))
+    // `[profile.release] size-budget` (chapter 23.7).
+    let budget = unit.sizeBudget
+    if request.record and request.release and budget != null and not unit.library and not unit.pythonModule {
+        let size = fs.size(request.output).ok() ?? 0
+        if size > budget {
+            return Err("`${unit.name}` is $size bytes, over its size budget of $budget bytes ([profile.release] size-budget); `dovy build --release --size-report` shows what it holds")
+        }
+    }
     return Ok(request.output)
 }
 
@@ -462,7 +536,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         }
         stampPath = cache.path(cacheKey(["output", absolutePath(request.output), "${request.release}"]) + ".stamp")
         // A program that holds its bill is linked twice, by the build.
-        let again = not embed and linkedAgain(cache, stampPath, fingerprint, runtime, request.output, triple, libs) and recordsCurrent(request.output, billed, provenance)
+        let again = not embed and not (program_ and request.record and request.sizeReport) and linkedAgain(cache, stampPath, fingerprint, runtime, request.output, triple, libs) and recordsCurrent(request.output, billed, provenance)
         if again {
             // The warnings of the build that made the objects.
             printErrorText(fs.readText("$stampPath.warnings.stamp").ok() ?? "")
@@ -654,7 +728,17 @@ fun finishRecorded(finish: (List<String>) -> Result<Unit, String>, objects: List
         }
         linked?
     }
-    return recordBuild(unit, program, request.output, billed, opts, if provenance then request.command else null)
+    recordBuild(unit, program, request.output, billed, opts, if provenance then request.command else null)?
+    // `--size-report`: what the program holds, from its symbols.
+    if request.record and request.sizeReport and unit.outputIsProgram() {
+        var packages: List<String> = []
+        for f in unit.files {
+            packages.add(f.package)
+        }
+        let report = sizeReport(request.output, program, unit.name, packages)?
+        let _ = fs.stdout().write(report.0)
+    }
+    return Ok(Unit)
 }
 
 // Link `objects` into the executable `output`, or into the Python

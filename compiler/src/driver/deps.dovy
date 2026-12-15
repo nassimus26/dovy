@@ -226,7 +226,7 @@ fun declaredRegistries(start: String): List<(String, String)> {
     return m.registries
 }
 
-fun asciiLower(s: String): String {
+internal fun asciiLower(s: String): String {
     var out = StringBuilder()
     var run = 0
     var i = 0

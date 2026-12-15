@@ -1,0 +1,31 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import dovydb.*
+
+fun expectPass(r: Report) {
+    print(r.line())
+    for f in r.failures {
+        print("  $f")
+    }
+    assert r.ok
+}
+
+test "bank: serializable transfers keep every audit and every account exact" {
+    let r = bank(freshDir("bank-ser"), BankConfig(accounts = 40, clients = 24, duration = 1500ms, mode = BankMode.Serializable, seed = 11))
+    expectPass(r)
+    assert r.counters["transfers"] ?? 0 > 50
+}
+
+test "bank: repeatable read transfers lose no update" {
+    let r = bank(freshDir("bank-rr"), BankConfig(accounts = 40, clients = 24, duration = 1500ms, mode = BankMode.RepeatableRead, seed = 12))
+    expectPass(r)
+    assert r.counters["transfers"] ?? 0 > 50
+}
+
+test "bank: read committed with row locks in random order breaks every deadlock" {
+    let r = bank(freshDir("bank-rc"), BankConfig(accounts = 10, clients = 32, duration = 1500ms, mode = BankMode.ReadCommittedLocks, seed = 13))
+    expectPass(r)
+    assert r.counters["transfers"] ?? 0 > 50
+    assert r.counters["deadlocks"] ?? 0 > 0
+}

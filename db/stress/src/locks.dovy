@@ -1,0 +1,252 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A storm on the lock table: many transactions take row locks of the four
+// strengths, table locks of the eight modes and advisory locks, in random
+// order, waiting, with NOWAIT, with SKIP LOCKED or with a lock timeout,
+// and hold them a moment. A checker beside the lock table, with
+// PostgreSQL's conflict tables written out again from its documentation,
+// records what every transaction holds and fails on any two conflicting
+// grants at once. Every deadlock must be broken with a 40P01 (none may
+// hang), nothing may wait forever, and when the storm ends no lock is
+// held and none is waited for.
+
+import dovydb.*
+
+pub value LockConfig(
+    pub clients: Int = 64,
+    pub rows: Int = 16,
+    pub tables: Int = 3,
+    pub advisory: Int = 4,
+    pub maxLocks: Int = 5,
+    pub timeouts: Bool = true,
+    pub skips: Bool = true,
+    pub duration: Duration = 2s,
+    pub seed: Int = 1,
+)
+
+// PostgreSQL's documentation, chapter 13.3: which modes conflict.
+internal fun rowClash(a: RowLock, b: RowLock): Bool = match a {
+    RowLock.KeyShare -> b == RowLock.Update
+    RowLock.Share -> b == RowLock.NoKeyUpdate or b == RowLock.Update
+    RowLock.NoKeyUpdate -> b != RowLock.KeyShare
+    RowLock.Update -> true
+}
+
+internal fun tableClash(a: TableLock, b: TableLock): Bool {
+    let against: List<TableLock> = match a {
+        TableLock.AccessShare -> [TableLock.AccessExclusive]
+        TableLock.RowShare -> [TableLock.Exclusive, TableLock.AccessExclusive]
+        TableLock.RowExclusive -> [TableLock.Share, TableLock.ShareRowExclusive, TableLock.Exclusive, TableLock.AccessExclusive]
+        TableLock.ShareUpdateExclusive -> [TableLock.ShareUpdateExclusive, TableLock.Share, TableLock.ShareRowExclusive, TableLock.Exclusive, TableLock.AccessExclusive]
+        TableLock.Share -> [TableLock.RowExclusive, TableLock.ShareUpdateExclusive, TableLock.ShareRowExclusive, TableLock.Exclusive, TableLock.AccessExclusive]
+        TableLock.ShareRowExclusive -> [TableLock.RowExclusive, TableLock.ShareUpdateExclusive, TableLock.Share, TableLock.ShareRowExclusive, TableLock.Exclusive, TableLock.AccessExclusive]
+        TableLock.Exclusive -> [TableLock.RowShare, TableLock.RowExclusive, TableLock.ShareUpdateExclusive, TableLock.Share, TableLock.ShareRowExclusive, TableLock.Exclusive, TableLock.AccessExclusive]
+        TableLock.AccessExclusive -> [TableLock.AccessShare, TableLock.RowShare, TableLock.RowExclusive, TableLock.ShareUpdateExclusive, TableLock.Share, TableLock.ShareRowExclusive, TableLock.Exclusive, TableLock.AccessExclusive]
+    }
+    return against.contains(b)
+}
+
+internal enum Wanted {
+    Row(row: Int, mode: RowLock)
+    Table(table: Int, mode: TableLock)
+    Advisory(id: Int, shared: Bool)
+}
+
+internal fun resourceOf(w: Wanted): String = match w {
+    Wanted.Row(r, _) -> "row $r"
+    Wanted.Table(t, _) -> "table $t"
+    Wanted.Advisory(id, _) -> "advisory $id"
+}
+
+internal fun clash(a: Wanted, b: Wanted): Bool = match a {
+    Wanted.Row(_, m) -> match b {
+        Wanted.Row(_, n) -> rowClash(m, n)
+        else -> false
+    }
+    Wanted.Table(_, m) -> match b {
+        Wanted.Table(_, n) -> tableClash(m, n)
+        else -> false
+    }
+    Wanted.Advisory(_, s) -> match b {
+        Wanted.Advisory(_, t) -> not (s and t)
+        else -> false
+    }
+}
+
+// What each transaction holds, as the checker saw the grants.
+shared class Holdings() {
+    var byResource: Map<String, List<(Int, Wanted)>> = Map()
+    var byTxn: Map<Int, List<String>> = Map()
+
+    // Record a grant; the conflicting grant held by another transaction,
+    // if any.
+    internal fun enter(txn: Int, w: Wanted): String? {
+        let r = resourceOf(w)
+        var list = byResource[r] ?? []
+        var problem: String? = null
+        for (other, held) in list {
+            if other != txn and (clash(w, held) or clash(held, w)) {
+                problem = "T$txn was granted $w on $r while T$other held $held"
+            }
+        }
+        list.add((txn, w))
+        byResource[r] = list
+        var mine = byTxn[txn] ?? []
+        mine.add(r)
+        byTxn[txn] = mine
+        return problem
+    }
+
+    internal fun leave(txn: Int) {
+        for r in byTxn[txn] ?? [] {
+            byResource[r] = (byResource[r] ?? []).filter { e -> e.0 != txn }
+        }
+        byTxn.remove(txn)
+    }
+}
+
+shared class TxnIds(var next: Int = 1000000) {
+    internal fun take(): Int {
+        next += 1
+        return next
+    }
+}
+
+internal fun want(c: LockConfig, rng: Rng): Wanted {
+    let pick = rng.next(10)
+    if pick < 6 {
+        let mode = match rng.next(4) {
+            0 -> RowLock.KeyShare
+            1 -> RowLock.Share
+            2 -> RowLock.NoKeyUpdate
+            else -> RowLock.Update
+        }
+        return Wanted.Row(rng.next(c.rows), mode)
+    }
+    if pick < 8 {
+        // Mostly the weak modes that ordinary statements take, now and
+        // then a strong one.
+        let mode = match rng.next(16) {
+            0 | 1 | 2 | 3 | 4 -> TableLock.AccessShare
+            5 | 6 | 7 -> TableLock.RowShare
+            8 | 9 | 10 -> TableLock.RowExclusive
+            11 -> TableLock.ShareUpdateExclusive
+            12 -> TableLock.Share
+            13 -> TableLock.ShareRowExclusive
+            14 -> TableLock.Exclusive
+            else -> TableLock.AccessExclusive
+        }
+        return Wanted.Table(rng.next(c.tables), mode)
+    }
+    return Wanted.Advisory(rng.next(c.advisory), rng.next(2) == 0)
+}
+
+internal fun lockOne(locks: Locks, txn: Int, w: Wanted, wait: LockWait, limit: Duration?): Result<Bool, LockError> = match w {
+    Wanted.Row(r, mode) -> locks.lockRow(txn, "storm", numbered("r", r), mode, wait, limit)
+    Wanted.Table(t, mode) -> locks.lockTable(txn, "storm$t", mode, wait, limit)
+    Wanted.Advisory(id, shared) -> locks.lockAdvisory(txn, id, shared, wait, limit)
+}
+
+pub fun lockStorm(c: LockConfig): Report {
+    let stats = Stats()
+    let locks = Locks()
+    let holdings = Holdings()
+    let ids = TxnIds()
+    let settings = "${c.clients} clients, ${c.rows} rows, ${c.tables} tables, ${c.advisory} advisory locks, up to ${c.maxLocks} locks a transaction, seed ${c.seed}"
+    let start = now()
+    let deadline = start + c.duration.nanos
+    let progress = Stats()
+    let finished = timeout(c.duration + 60s) {
+        let scope = TaskScope()
+        // A watchdog: with no transaction ending for five seconds while
+        // some wait, the lock table is dumped once.
+        scope.spawn {
+            var last = -1
+            var still = 0
+            var dumped = false
+            while now() < deadline + 30000000000 and not dumped {
+                sleep(1s)
+                let done = stats.get("transactions") + stats.get("aborted")
+                if done == last and locks.waitingCount > 0 {
+                    still += 1
+                    if still >= 5 {
+                        let dump = locks.describe()
+                        printError("lock storm: no transaction ended for 5 s while ${locks.waitingCount} waited:\n$dump")
+                        stats.failure("no transaction ended for 5 s while ${locks.waitingCount} waited:\n$dump")
+                        dumped = true
+                    }
+                } else {
+                    still = 0
+                }
+                last = done
+                if now() > deadline and locks.waitingCount == 0 {
+                    break
+                }
+            }
+        }
+        for w in 0..<c.clients {
+            let seed = c.seed * 104729 + w
+            scope.spawn {
+                let rng = Rng.seeded(seed)
+                while now() < deadline {
+                    let txn = ids.take()
+                    let began = now()
+                    var aborted = false
+                    for _ in 0..<(1 + rng.next(c.maxLocks)) {
+                        let w = want(c, rng)
+                        let roll = rng.next(20)
+                        let wait = if roll == 0 and c.skips { LockWait.NoWait } else if roll == 1 and c.skips { LockWait.SkipLocked } else { LockWait.Block }
+                        let limit: Duration? = if roll == 2 and c.timeouts { 2ms } else { null }
+                        let askedAt = now()
+                        match lockOne(locks, txn, w, wait, limit) {
+                            Ok(true) -> {
+                                stats.latency(now() - askedAt)
+                                let problem = holdings.enter(txn, w)
+                                if problem != null {
+                                    stats.failure(problem)
+                                }
+                                stats.count("granted")
+                            }
+                            Ok(false) -> stats.count("skipped")
+                            Err(e) -> {
+                                match e.kind {
+                                    LockErrorKind.Deadlock -> stats.count("deadlocks")
+                                    LockErrorKind.NotAvailable -> stats.count("nowait refused")
+                                    LockErrorKind.Timeout -> stats.count("timeouts")
+                                }
+                                if e.kind == LockErrorKind.NotAvailable and wait == LockWait.Block and limit == null {
+                                    stats.failure("a blocking wait was refused: ${e.message}")
+                                }
+                                aborted = true
+                                break
+                            }
+                        }
+                        if rng.next(3) == 0 {
+                            sleep(Duration(rng.next(200) * 1000))
+                        }
+                    }
+                    holdings.leave(txn)
+                    locks.releaseAll(txn)
+                    if locks.held(txn).count != 0 {
+                        stats.failure("T$txn still holds ${locks.held(txn)} after releasing")
+                    }
+                    stats.count(if aborted { "aborted" } else { "transactions" })
+                    stats.count("txn ms total", (now() - began) / 1000000)
+                }
+            }
+        }
+        scope.join()
+        true
+    }
+    if finished == null {
+        stats.failure("the storm did not end within a minute of its deadline: ${locks.waitingCount} transactions still wait (a lost wake-up or an undetected deadlock)")
+    }
+    if locks.waitingCount != 0 {
+        stats.failure("${locks.waitingCount} transactions still wait after the storm")
+    }
+    if locks.deadlockCount != stats.get("deadlocks") {
+        stats.failure("the lock table counted ${locks.deadlockCount} deadlocks, the clients saw ${stats.get("deadlocks")}")
+    }
+    return reportOf("lock storm", settings, stats, start)
+}

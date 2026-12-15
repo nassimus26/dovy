@@ -486,7 +486,7 @@ pub fun splitStatements(text: String): List<String> {
 
 internal fun isControl(s: Statement): Bool = match s {
     Statement.Begin(_) | Statement.Commit | Statement.Rollback | Statement.Savepoint(_) |
-        Statement.RollbackTo(_) | Statement.Release(_) -> true
+        Statement.RollbackTo(_) | Statement.Release(_) | Statement.SetParameter(_, _) | Statement.Show(_) -> true
     else -> false
 }
 
@@ -621,6 +621,13 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
                     break
                 }
             }
+            if statement is Statement.CopyFrom {
+                if not copyIn(statement) {
+                    failed = true
+                    break
+                }
+                continue
+            }
             match run(statement, []) {
                 Ok(rs) -> {
                     match statement {
@@ -654,6 +661,82 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
         }
         settle(failed)
         ready()
+    }
+
+    // `COPY t FROM STDIN`: the client's rows, read whole as CopyData
+    // until CopyDone, then inserted in the statement's transaction in
+    // batches. False when it failed (the error is sent).
+    internal fun copyIn(statement: Statement): Bool {
+        let (table, columns, csv, delimiter, nullText, header) = match statement {
+            Statement.CopyFrom(t, c, v, d, n, h) -> (t, c, v, d, n, h)
+            else -> return false
+        }
+        let head = ByteBuffer()
+        head.add(u8(0))
+        head.addU16(0, true)
+        wire.send(71, head.toBytes())
+        if not wire.flush() {
+            return false
+        }
+        let data = ByteBuffer()
+        var failure: String? = null
+        while true {
+            let (kind, body) = wire.message() ?? return false
+            if kind == 100 {
+                data.addBytes(body)
+            } else if kind == 99 {
+                break
+            } else if kind == 102 {
+                failure = body.slice(0, if body.count > 0 { body.count - 1 } else { 0 }).decodeUtf8() ?? ""
+                break
+            }
+            // Flush and Sync inside the copy are ignored, as PostgreSQL does.
+        }
+        let reason = failure
+        if reason != null {
+            fail(SqlError("COPY from stdin failed: $reason", "57014"))
+            return false
+        }
+        let text = data.toBytes().decodeUtf8() ?? ""
+        let records = if csv { csvRecords(text, delimiter) } else { textRecords(text, delimiter, nullText) }
+        var rows = List<List<Expr>>()
+        var count = 0
+        var first = true
+        for record in records {
+            if first and header {
+                first = false
+                continue
+            }
+            first = false
+            var row = List<Expr>()
+            for (field, quoted) in record {
+                row.add(Expr.Lit(if not quoted and field == nullText { Datum.Null } else { Datum.S(field) }))
+            }
+            rows.add(row)
+            if rows.count == 1000 {
+                match run(Statement.Insert(table, columns, rows, null, []), []) {
+                    Ok(_) -> {}
+                    Err(e) -> {
+                        fail(e)
+                        return false
+                    }
+                }
+                count += rows.count
+                rows = []
+            }
+        }
+        if not rows.isEmpty {
+            match run(Statement.Insert(table, columns, rows, null, []), []) {
+                Ok(_) -> {}
+                Err(e) -> {
+                    fail(e)
+                    return false
+                }
+            }
+            count += rows.count
+        }
+        complete("COPY $count")
+        return true
     }
 
     // `SUBSCRIBE`: a live query streamed as `COPY` data, its snapshot's
@@ -1406,4 +1489,117 @@ internal fun matchingParen(text: String): Int? {
         i += 1
     }
     return null
+}
+
+// The records of COPY's text format: one a line, fields split by the
+// delimiter, backslash escapes undone; `\.` alone ends the data. The
+// null marker is matched before escapes are undone, and a field that is
+// not it comes back marked, so it is never taken for null.
+internal fun textRecords(text: String, delimiter: String, nullText: String): List<List<(String, Bool)>> {
+    var out = List<List<(String, Bool)>>()
+    for raw in text.split("\n") {
+        let line = if raw.endsWith("\r") { raw.dropLast(1) } else { raw }
+        if line == "\\." {
+            break
+        }
+        if line == "" and raw == "" {
+            continue
+        }
+        var fields = List<(String, Bool)>()
+        for f in line.split(delimiter) {
+            if f == nullText {
+                fields.add((f, false))
+            } else {
+                fields.add((unescapeCopy(f), true))
+            }
+        }
+        out.add(fields)
+    }
+    return out
+}
+
+internal fun unescapeCopy(f: String): String {
+    if not f.contains("\\") {
+        return f
+    }
+    var out = ""
+    var escaped = false
+    for c in f.chars() {
+        if escaped {
+            out += match c {
+                'n' -> "\n"
+                't' -> "\t"
+                'r' -> "\r"
+                'b' -> "\u{8}"
+                'f' -> "\u{c}"
+                'v' -> "\u{b}"
+                else -> "$c"
+            }
+            escaped = false
+        } else if c == '\\' {
+            escaped = true
+        } else {
+            out += "$c"
+        }
+    }
+    return out
+}
+
+// The records of COPY's CSV format: fields split by the delimiter, `"`
+// quoting (doubled inside), newlines inside quotes kept. A quoted field
+// is never the null marker.
+internal fun csvRecords(text: String, delimiter: String): List<List<(String, Bool)>> {
+    var out = List<List<(String, Bool)>>()
+    var fields = List<(String, Bool)>()
+    var field = ""
+    var quoted = false
+    var inQuotes = false
+    var pendingQuote = false
+    var any = false
+    for c in text.chars() {
+        let s = "$c"
+        if inQuotes {
+            if pendingQuote {
+                pendingQuote = false
+                if s == "\"" {
+                    field += s
+                    continue
+                }
+                inQuotes = false
+            } else if s == "\"" {
+                pendingQuote = true
+                continue
+            } else {
+                field += s
+                continue
+            }
+        }
+        if s == "\"" {
+            inQuotes = true
+            quoted = true
+            any = true
+        } else if s == delimiter {
+            fields.add((field, quoted))
+            field = ""
+            quoted = false
+            any = true
+        } else if s == "\n" {
+            if any or field != "" {
+                fields.add((field, quoted))
+                out.add(fields)
+            }
+            fields = []
+            field = ""
+            quoted = false
+            any = false
+        } else if s != "\r" {
+            field += s
+            any = true
+        }
+    }
+    if any or field != "" {
+        fields.add((field, quoted))
+        out.add(fields)
+    }
+    return out
 }
