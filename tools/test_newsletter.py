@@ -37,9 +37,12 @@ with tempfile.TemporaryDirectory() as work:
     root = Path(work)
     www = root / 'www'
     www.mkdir()
+    shutil.copy(site / 'community-url.php', www)
     (root / '.dovy-owner-email').write_text('owner@example.org\n')
     shutil.copy(site / 'site-mail.php', www)
+    (www / 'community').mkdir()
     shutil.copy(site / 'community.php', www)
+    (www / 'community/index.php').write_text("<?php require dirname(__DIR__).'/community.php';")
     shutil.copy(site / 'newsletter.php', www)
     shutil.copy(site / 'newsletter-admin.php', www)
     shutil.copytree(site / 'DvAdmin', www / 'DvAdmin')
@@ -87,8 +90,8 @@ with tempfile.TemporaryDirectory() as work:
         assert 'Incorrect' in post(client,login_page, username='dvAdmin', password=password)
         assert 'Incorrect' in post(client,login_page, username='DvAdmin', password='wrong')
         dashboard = post(client,login_page,username='DvAdmin',password=password)
-        assert address in dashboard and 'community.php?admin' in dashboard
-        forum = '/community.php?admin'
+        assert address in dashboard and 'community/?admin' in dashboard
+        forum = '/community/?admin'
         assert 'Verified members' in visit(client,forum)
         with sqlite3.connect(root / '.dovy-community/forum.sqlite') as forum_db:
             forum_db.execute("INSERT INTO member(email,handle) VALUES ('member@example.org','Test_member')")
@@ -97,7 +100,7 @@ with tempfile.TemporaryDirectory() as work:
         assert address not in visit(browser(),login_page)
         assert 'current-password' in post(client,login_page)
         try:
-            visit(client,'/community.php?admin')
+            visit(client,'/community/?admin')
             raise AssertionError('Forum access survived site logout')
         except HTTPError as err:
             assert err.code == 403
