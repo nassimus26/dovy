@@ -367,9 +367,24 @@ that compares their dumps.
    --release` did not set the release profile for `@When`.
    An import that only a file's examples use is not reported as unused
    by builds and tests (the language servers still report it).
-   Seen, not fixed (type checker): `import time.{Duration}` is an error in
-   `dovy` ("package `std.time` has no `Duration`") but only an unused
-   import warning in `dovyc`.
+   The checks of imports (12.2) are in `dovyc` (15 Dec; `checkImports`
+   of `compiler/src/hir/packages.dovy`, the port of `check_imports`): a
+   name its package does not have or keeps to itself, the file's own
+   package, a name imported twice or declared too; test code imports
+   what its project does not export (`Packages.relaxed`, 19.2). They
+   were only "imported but never used" warnings before. Compared in
+   `selfhost_test` (projects `imports` and `imported`).
+   CLAIMED (thread "Port MIR and ownership (Fable)", 15 Dec 18:40Z):
+   the declaration and member mistakes `dovy` reports and `dovyc`
+   accepts or reports otherwise (found with
+   `compiler/tools/missing_diagnostics.py`, which lists the messages of
+   `crates/dovy_hir` whose words are not in `compiler/src`): `var`
+   fields of a value, fields in an enum or a value's body, `mut fun` in
+   a class, `override` in a trait, `weak` fields, a type parameter
+   named as a type, `Self` outside a type, a superclass field passed
+   with `var`, a property without a type, a number too large, a variant
+   or a static member read on an instance, `main` without a result
+   type, a `show` of another signature, annotations on annotations.
    Phase 4 step 5 is at 100%. Ideas beyond it: `dovyc test --target`
    (`dovy` has none either), `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
@@ -484,11 +499,31 @@ that compares their dumps.
      landed beside this lane's own fix of the same hang. Checked in the
      cloud: the S3 test takes 0.02 s, and the whole `dovy test --group db`
      and the HTTP conformance programs pass.
+   - Full run by hand on 36cf7f0 (49547168598), the first whose platform
+     jobs got through `Test`; fixed from its failures (15 Dec):
+     the interpreter kept a task's failure that its owner held past the
+     end (`catch_failure` leak; `drop_task_failure` as in the runtime);
+     the interpreter removed a link to a directory as a directory on
+     Windows (`fs_links_modes`); the Windows runtime refused paths past
+     260 characters (`archive_tar`; `Wide` now makes such a path whole
+     and absolute behind `\\?\`, but a link's target stays as written);
+     `bytes` and `fs_open_files` wrote to `/tmp`; `os_run_redirect` used
+     one directory for the builds the suite runs at once; the busy loop
+     of `cluster_clock_drift` stayed under Windows' 16 ms processor
+     clock in release; `structured_concurrency` (outer task 40 ms against
+     a 50 ms region) and the timers example of docs/09 were too tight
+     for a loaded macOS runner; the IntelliJ grammar table was stale.
+     `run/fs_rename_open` passes on windows-x64 (probe 49547228251).
    Left:
-   - `run/fs_rename_open` was checked on macOS and type-checked for
-     Windows, not yet run there: watch it in a windows job on main (or
-     probe it).
-   - macos-x64: check the next main run after the Cranelift change. Before
+   - The Windows fixes above were checked by cross-compiling only
+     (`cargo check --target x86_64-pc-windows-gnu`): watch archive_tar
+     and the interpreter suite in the next windows jobs.
+   - macos-arm64, release builds: `dev_and_release_builds_agree` seed 11
+     fails because the trace of a list index out of range shows only
+     `at List.get<Int> <prelude>:133` (dev and Linux show `at main`): the
+     stack walk does not reach `main` from an inlined prelude frame there.
+   - macos-x64 after the Cranelift change: in run 49547168598 its `Test`
+     step was still going after 2 h 35 min (macos-arm64: 1 h 54 min). Before
      it, `selfhost_lower` ran over 34 min there (1m46s on macos-arm64), and
      conformance shard 0/6 took 39 min dev, 56 min release, 99 min mixed.
      If still slow, give macos-x64 its own conformance job or skip `mixed`.

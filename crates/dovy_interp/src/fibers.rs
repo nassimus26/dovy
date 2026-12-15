@@ -619,6 +619,17 @@ impl Machine<'_> {
         Ok(first)
     }
 
+    /// The current fiber's function returned: the first failure of its
+    /// tasks, kept for their later failures to attach to, goes (as the
+    /// runtime's `drop_task_failure`).
+    pub(crate) fn drop_task_failure(&mut self) -> Result<(), Raise> {
+        let f = std::mem::take(&mut self.sched.fibers[self.sched.cur].task_failure);
+        if f != 0 {
+            self.release(f)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn catch_enter(&mut self) -> u64 {
         let fb = &mut self.sched.fibers[self.sched.cur];
         let outer = fb.region;
@@ -856,6 +867,7 @@ fn fiber_main(m: &mut Machine<'static>, id: usize, entry: u64, arg: u64) {
     } else {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             m.call_addr_c(entry, &[arg])?;
+            m.drop_task_failure()?;
             let context = std::mem::take(&mut m.sched.fibers[id].context);
             m.release(context)?;
             let scope = std::mem::take(&mut m.sched.fibers[id].scope);
