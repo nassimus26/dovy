@@ -1,0 +1,16 @@
+// fs.modified: when a file was last changed, in nanoseconds since 1970.
+import fs
+
+fun main() {
+    let path = "fs_modified.tmp"
+    let _ = fs.writeText(path, "one")
+    let first = fs.modified(path).ok() ?? -1
+    // After 2020-01-01 and before 2200.
+    print(first > 1577836800000000000 and first < 7258118400000000000)
+    let missing = match fs.modified("no/such/file") {
+        Ok(_) -> "found"
+        Err(e) -> "${e.kind}"
+    }
+    print(missing)
+    let _ = fs.remove(path)
+}
