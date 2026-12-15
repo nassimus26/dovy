@@ -55,3 +55,36 @@ true
 [true, true, true]
 2
 [true, true, true, true, true]
+[true, true]
+[true, true, true]
+[true, true, true, true]
+true
+true
+[true, true, true, true]
+true
+[true, true, true, true, true]
+true
+true
+true
+Shape
+Shape
+600
+1140
+input 0 by columns
+input 1 by rows
+matmul 2 by the inner dimension, partial products added by columns
+relu 3 by columns
+input 4 by columns
+reshard 4 to rows
+matmul 5 by the inner dimension, partial products added by rows
+true
+true
+true
+true
+true
+true
+18014398509481993
+Shape
+[true, true, true]
+true
+true

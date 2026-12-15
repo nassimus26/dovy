@@ -5,6 +5,7 @@
 //! signatures the first pass collected.
 
 mod assigned;
+mod autoshard;
 mod dynamic;
 mod infer;
 mod lanes;
@@ -206,6 +207,7 @@ fn ensure_body(cx: &mut Cx, id: FuncId) {
         return;
     }
     cx.checked[i] = Progress::Running;
+    autoshard::rewrite(cx, id);
     if cx.ret_state[i] == RetState::Infer {
         cx.ret_state[i] = RetState::Inferring;
     }

@@ -1,0 +1,381 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Shardings chosen for a whole computation before it runs (29.10). The
+// operations of `ShardedTensor` decide their communication one at a time,
+// from their operands' shardings. A `Plan` records the operations first,
+// as a graph of matrices, then chooses for every intermediate result
+// whether it is sharded by rows or by columns, and for every product
+// which of three ways it runs, so that the fewest elements cross
+// machines over the whole graph:
+// - by rows: the left side by rows, the right side gathered on every
+//   device; the product comes out by rows;
+// - by columns: the left side gathered on every device, the right side by
+//   columns; the product comes out by columns;
+// - by the inner dimension: the left side by columns, the right side by
+//   rows, each device multiplying its shards with no communication, and
+//   the partial products added node to node, each device keeping its
+//   slice of the sum, by rows or by columns.
+// Any result can also be resharded to the other axis. The costs counted
+// are elements moved: resharding moves `(n - 1) / n` of a tensor, gathering
+// it on every device `n - 1` times it, and adding partial products `n - 1`
+// times the product, for `n` devices.
+
+/// A result in a `Plan`, not yet computed. Its operators record steps of
+/// the plan, so ordinary tensor code builds the graph: with `x`, `w1` and
+/// `w2` from `plan.input`, `((x @ w1).relu() @ w2).run()` chooses the
+/// shardings of `x @ w1`, its `relu` and the product for the whole
+/// expression, then computes it.
+pub value Planned(internal plan: Plan, internal index: Int, pub shape: List<Int>) : Add, Sub, Mul, MatMul {
+    pub fun add(other: Planned): Planned = plan.sum(self, other)
+
+    pub fun sub(other: Planned): Planned = plan.difference(self, other)
+
+    pub fun mul(other: Planned): Planned = plan.product(self, other)
+
+    pub fun matmul(other: Planned): Planned = plan.matmul(self, other)
+
+    pub fun relu(): Planned = plan.relu(self)
+
+    pub fun tanh(): Planned = plan.tanh(self)
+
+    pub fun exp(): Planned = plan.exp(self)
+
+    /// Every element times `x`.
+    pub fun scaled(x: f32): Planned = plan.scaled(self, x)
+
+    /// This result computed with the best plan: `plan.run(self, axis)`.
+    pub fun run(axis: Int? = null): Result<ShardedTensor, MeshError> = plan.run(self, axis)
+
+    /// The elements the best plan moves: `plan.cost(self, axis)`.
+    pub fun cost(axis: Int? = null): Int = plan.cost(self, axis)
+
+    /// How the best plan gives this result: `plan.explain(self, axis)`.
+    pub fun explain(axis: Int? = null): List<String> = plan.explain(self, axis)
+}
+
+// An operation of a plan: "input", "matmul", "add", "sub", "mul", "relu",
+// "tanh", "exp" or "scale".
+value PlanStep(op: String, args: List<Int>, shape: List<Int>, input: ShardedTensor?, x: f32)
+
+// How a result comes out on an axis: `how` is "input", "reshard" (from
+// the other axis), "rows", "cols", "inner" or "same" (element-wise, its
+// operands on that axis), at `cost` elements moved in all.
+value Choice(how: String, cost: Int)
+
+/// Operations on sharded matrices recorded on `mesh`, run by `run` with
+/// the shardings that move the fewest elements.
+pub class Plan(internal mesh: Mesh) {
+    var steps: List<PlanStep> = []
+    var made: Map<String, ShardedTensor> = Map()
+    var lines: List<String> = []
+    var seen: List<Int> = []
+
+    /// A sharded matrix the plan starts from, as it is sharded now.
+    pub fun input(t: ShardedTensor): Planned = add(PlanStep("input", [], t.shape, t, f32(0)))
+
+    /// `a @ b`.
+    pub fun matmul(a: Planned, b: Planned): Planned = add(PlanStep("matmul", [a.index, b.index], [a.shape[0], b.shape[1]], null, f32(0)))
+
+    pub fun sum(a: Planned, b: Planned): Planned = add(PlanStep("add", [a.index, b.index], a.shape, null, f32(0)))
+
+    pub fun difference(a: Planned, b: Planned): Planned = add(PlanStep("sub", [a.index, b.index], a.shape, null, f32(0)))
+
+    pub fun product(a: Planned, b: Planned): Planned = add(PlanStep("mul", [a.index, b.index], a.shape, null, f32(0)))
+
+    pub fun relu(a: Planned): Planned = add(PlanStep("relu", [a.index], a.shape, null, f32(0)))
+
+    pub fun tanh(a: Planned): Planned = add(PlanStep("tanh", [a.index], a.shape, null, f32(0)))
+
+    pub fun exp(a: Planned): Planned = add(PlanStep("exp", [a.index], a.shape, null, f32(0)))
+
+    /// Every element of `a` times `x`.
+    pub fun scaled(a: Planned, x: f32): Planned = add(PlanStep("scale", [a.index], a.shape, null, x))
+
+    internal fun add(s: PlanStep): Planned {
+        steps.add(s)
+        return Planned(self, steps.count - 1, s.shape)
+    }
+
+    /// The elements the best plan moves between machines to give `out`
+    /// sharded along `axis`, or along whichever axis is cheaper when null.
+    pub fun cost(out: Planned, axis: Int? = null): Int {
+        let best = choose()
+        return best[out.index][pickAxis(best[out.index], axis)].cost
+    }
+
+    /// The elements moved when each operation decides for itself, as the
+    /// methods of `ShardedTensor` do, to give `out` along `axis` (its own
+    /// when null).
+    pub fun stepwiseCost(out: Planned, axis: Int? = null): Int {
+        let n = mesh.count
+        var axes: List<Int> = []
+        var costs: List<Int> = []
+        for s in steps {
+            if s.op == "input" {
+                axes.add((s.input ?? fail("input")).axis)
+                costs.add(0)
+            } else if s.op == "matmul" {
+                let a = s.args[0]
+                let b = s.args[1]
+                let moveA = if axes[a] == 0 { 0 } else { reshardCost(steps[a].shape, n) }
+                axes.add(0)
+                costs.add(costs[a] + costs[b] + moveA + gatherCost(steps[b].shape, n))
+            } else if s.args.count == 2 {
+                let a = s.args[0]
+                let b = s.args[1]
+                let moveB = if axes[b] == axes[a] { 0 } else { reshardCost(steps[b].shape, n) }
+                axes.add(axes[a])
+                costs.add(costs[a] + costs[b] + moveB)
+            } else {
+                axes.add(axes[s.args[0]])
+                costs.add(costs[s.args[0]])
+            }
+        }
+        let i = out.index
+        let wanted = axis ?? axes[i]
+        return costs[i] + (if wanted == axes[i] { 0 } else { reshardCost(steps[i].shape, n) })
+    }
+
+    /// How the best plan gives `out`, a line per step, in the order it
+    /// runs them.
+    pub fun explain(out: Planned, axis: Int? = null): List<String> {
+        let best = choose()
+        lines = []
+        seen = []
+        describe(best, out.index, pickAxis(best[out.index], axis) == 1)
+        return lines
+    }
+
+    /// `out` computed with the best plan, sharded along `axis`, or along
+    /// whichever axis is cheaper when null. The intermediate results are
+    /// freed; the inputs are kept.
+    pub fun run(out: Planned, axis: Int? = null): Result<ShardedTensor, MeshError> {
+        if axis != null and axis != 0 and axis != 1 {
+            return Err(MeshError(MeshErrorKind.Shape, "axis $axis of a matrix"))
+        }
+        for s in steps {
+            if s.shape.count != 2 {
+                return Err(MeshError(MeshErrorKind.Shape, "a plan of matrices, not ${s.shape}"))
+            }
+        }
+        let best = choose()
+        made = Map()
+        let result = realize(best, out.index, pickAxis(best[out.index], axis))
+        let kept = match result {
+            Ok(t) -> t.key
+            Err(_) -> ""
+        }
+        for (k, t) in made {
+            if t.key != kept and not isInput(t.key) {
+                t.free()
+            }
+        }
+        return result
+    }
+
+    internal fun isInput(key: String): Bool {
+        for s in steps {
+            let t = s.input
+            if t != null and t.key == key {
+                return true
+            }
+        }
+        return false
+    }
+
+    // For every step, the cheapest way to give it on axis 0 and on axis 1.
+    internal fun choose(): List<List<Choice>> {
+        let n = mesh.count
+        var best: List<List<Choice>> = []
+        for s in steps {
+            var direct: List<Choice> = []
+            for o in 0..<2 {
+                direct.add(produced(s, o, best, n))
+            }
+            // Or made on the other axis and resharded.
+            let move = reshardCost(s.shape, n)
+            var out: List<Choice> = []
+            for o in 0..<2 {
+                let other = direct[1 - o]
+                if other.cost + move < direct[o].cost {
+                    out.add(Choice("reshard", other.cost + move))
+                } else {
+                    out.add(direct[o])
+                }
+            }
+            best.add(out)
+        }
+        return best
+    }
+
+    // The cheapest way to make `s` directly on axis `o`.
+    internal fun produced(s: PlanStep, o: Int, best: List<List<Choice>>, n: Int): Choice {
+        let never = 1099511627776
+        if s.op == "input" {
+            return if (s.input ?? fail("input")).axis == o { Choice("input", 0) } else { Choice("input", never) }
+        }
+        if s.op == "matmul" {
+            let a = best[s.args[0]]
+            let b = best[s.args[1]]
+            let sa = steps[s.args[0]].shape
+            let sb = steps[s.args[1]].shape
+            var options: List<Choice> = []
+            if o == 0 {
+                options.add(Choice("rows", a[0].cost + cheaper(b[0].cost, b[1].cost) + gatherCost(sb, n)))
+            } else {
+                options.add(Choice("cols", cheaper(a[0].cost, a[1].cost) + gatherCost(sa, n) + b[1].cost))
+            }
+            options.add(Choice("inner", a[1].cost + b[0].cost + (n - 1) * s.shape[0] * s.shape[1]))
+            var pickd = options[0]
+            for c in options {
+                if c.cost < pickd.cost {
+                    pickd = c
+                }
+            }
+            return pickd
+        }
+        var total = 0
+        for i in s.args {
+            total += best[i][o].cost
+        }
+        return Choice("same", total)
+    }
+
+    internal fun pickAxis(both: List<Choice>, axis: Int?): Int = match axis {
+        0 -> 0
+        1 -> 1
+        else -> if both[1].cost < both[0].cost { 1 } else { 0 }
+    }
+
+    internal fun describe(best: List<List<Choice>>, i: Int, onColumns: Bool) {
+        let o = if onColumns { 1 } else { 0 }
+        let mark = i * 2 + o
+        if seen.contains(mark) {
+            return
+        }
+        seen.add(mark)
+        let c = best[i][o]
+        let s = steps[i]
+        let way = if o == 0 { "rows" } else { "columns" }
+        if c.how == "input" {
+            lines.add("input $i by $way")
+        } else if c.how == "reshard" {
+            describe(best, i, not onColumns)
+            lines.add("reshard $i to $way")
+        } else if c.how == "same" {
+            for a in s.args {
+                describe(best, a, onColumns)
+            }
+            lines.add("${s.op} $i by $way")
+        } else {
+            let a = s.args[0]
+            let b = s.args[1]
+            if c.how == "rows" {
+                describe(best, a, false)
+                describe(best, b, best[b][1].cost < best[b][0].cost)
+                lines.add("matmul $i by rows, gathering $b")
+            } else if c.how == "cols" {
+                describe(best, a, best[a][1].cost < best[a][0].cost)
+                describe(best, b, true)
+                lines.add("matmul $i by columns, gathering $a")
+            } else {
+                describe(best, a, true)
+                describe(best, b, false)
+                lines.add("matmul $i by the inner dimension, partial products added by $way")
+            }
+        }
+    }
+
+    // Step `i` computed sharded on axis `o`, each result made once.
+    internal fun realize(best: List<List<Choice>>, i: Int, o: Int): Result<ShardedTensor, MeshError> {
+        let mark = "$i/$o"
+        let done = made.get(mark)
+        if done != null {
+            return Ok(done)
+        }
+        let c = best[i][o]
+        let s = steps[i]
+        var t: ShardedTensor? = null
+        if c.how == "input" {
+            t = s.input
+        } else if c.how == "reshard" {
+            let other = realize(best, i, 1 - o)?
+            t = other.resharded(o)?
+        } else if c.how == "same" {
+            let a = realize(best, s.args[0], o)?
+            if s.args.count == 2 {
+                let b = realize(best, s.args[1], o)?
+                t = a.binary(s.op, b)?
+            } else if s.op == "scale" {
+                t = a.scaled(s.x)?
+            } else {
+                t = a.unary(s.op, Bytes.empty())?
+            }
+        } else if c.how == "rows" {
+            let a = realize(best, s.args[0], 0)?
+            let bi = s.args[1]
+            let b = realize(best, bi, if best[bi][1].cost < best[bi][0].cost { 1 } else { 0 })?
+            t = a.matmulSharded(b)?
+        } else if c.how == "cols" {
+            let ai = s.args[0]
+            let a = realize(best, ai, if best[ai][1].cost < best[ai][0].cost { 1 } else { 0 })?
+            let b = realize(best, s.args[1], 1)?
+            let whole = a.allGather()?
+            let r = whole.matmulSharded(b)
+            whole.free()
+            t = r?
+        } else {
+            let a = realize(best, s.args[0], 1)?
+            let b = realize(best, s.args[1], 0)?
+            let partial = a.matmulLocal(b)?
+            let r = partial.reduceScatter(o)
+            partial.free()
+            t = r?
+        }
+        let out = t ?? return Err(MeshError(MeshErrorKind.Failed, "step $i"))
+        made[mark] = out
+        return Ok(out)
+    }
+}
+
+// Elements moved to reshard a tensor of `shape` to another axis.
+fun reshardCost(shape: List<Int>, n: Int): Int = planElements(shape) * (n - 1) / n
+
+// Elements moved to gather a sharded tensor on every device.
+fun gatherCost(shape: List<Int>, n: Int): Int = planElements(shape) * (n - 1)
+
+fun planElements(shape: List<Int>): Int {
+    var out = 1
+    for d in shape {
+        out *= d
+    }
+    return out
+}
+
+fun cheaper(a: Int, b: Int): Int = if a < b { a } else { b }
+
+/// Marks a function over `ShardedTensor` parameters whose body is
+/// ordinary tensor code, such as `= (x @ w1).relu() @ w2`: the compiler
+/// records the body as a `Plan` on the tensors' mesh, which chooses the
+/// sharding of every intermediate result for the whole body before it
+/// runs. The function gives `Result<ShardedTensor, MeshError>`; its file
+/// imports `cluster`.
+pub annotation AutoShard on Function
+
+/// What an `@AutoShard` function's body becomes: `body` records the
+/// computation on planned `inputs`, and the plan runs it.
+pub fun plannedRun(inputs: List<ShardedTensor>, body: (List<Planned>) -> Planned): Result<ShardedTensor, MeshError> {
+    if inputs.isEmpty {
+        return Err(MeshError(MeshErrorKind.Shape, "an @AutoShard function without sharded tensors"))
+    }
+    let plan = inputs[0].mesh.plan()
+    var planned: List<Planned> = []
+    for t in inputs {
+        if t.mesh.id != plan.mesh.id {
+            return Err(MeshError(MeshErrorKind.Shape, "an @AutoShard function over tensors of two meshes"))
+        }
+        planned.add(plan.input(t))
+    }
+    return body(planned).run()
+}

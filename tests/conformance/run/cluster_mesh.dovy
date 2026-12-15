@@ -5,8 +5,9 @@
 // across nodes, operations that run where the shards are, and the
 // collectives between devices.
 import cluster
-import cluster.{Cluster, Node, Mesh, MeshErrorKind, Simulation, shard, Layer, Activation, Loss, Optimizer}
+import cluster.{AutoShard, ShardedTensor, MeshError, Cluster, Node, Mesh, MeshErrorKind, Simulation, shard, Layer, Activation, Loss, Optimizer}
 import tensor.{Tensor, tensor, matrix}
+import ml.{Conv2d, MultiHeadAttention, Linear}
 
 // 0, k, 2k ... as `f32`s, `n` of them.
 fun counting(n: Int, k: Int = 1): List<f32> {
@@ -44,6 +45,14 @@ fun main() {
     classifier(mesh)
     optimizers(mesh)
     checkpoints(a, mesh, nodes)
+    replicated(mesh)
+    convolutions(mesh)
+    attention(mesh)
+    halves(mesh)
+    planned(mesh)
+    integers(mesh)
+    losses(mesh)
+    autoSharded(mesh)
     mesh.close()
     sim.close()
 }
@@ -475,4 +484,328 @@ fun checkpoints(a: Cluster, mesh: Mesh, nodes: List<Node>) {
     pipe.free()
     resumed.free()
     smaller.close()
+}
+
+// Two replicas of a three-layer pipeline over the six devices, each
+// training on half the rows: the same steps as one machine on the whole
+// batch.
+fun replicated(mesh: Mesh) {
+    let x = tensor(small(40), [10, 4])
+    let t = tensor(small(20), [10, 2])
+    let start = [tensor(small(24), [4, 6]), tensor(small(30), [6, 5]), tensor(small(10), [5, 2])]
+    let rate = f32(1) / f32(256)
+    let pipe = mesh.pipeline(start, replicas = 2).ok() ?? fail("pipeline")
+    var ws = start
+    var losses: List<Bool> = []
+    for _ in 0..<2 {
+        let loss = pipe.train(x, t, micro = 2, rate = rate).ok() ?? fail("train")
+        let err = x.matmul(ws[0]).relu().matmul(ws[1]).relu().matmul(ws[2]) - t
+        var squared = f64(0)
+        for v in err.toList() {
+            squared += f64(v) * f64(v)
+        }
+        let want = f32(squared / f64(20))
+        losses.add(farthest([loss], [want]) < f32(1e-4))
+        let gs = gradsOf(x, t, ws)
+        var next: List<Tensor<f32>> = []
+        for k in 0..<3 {
+            next.add(ws[k] - gs[k] * rate)
+        }
+        ws = next
+    }
+    print(losses)
+    let got = pipe.weights().ok() ?? fail("weights")
+    var close: List<Bool> = []
+    for k in 0..<3 {
+        close.add(farthest(got[k].toList(), ws[k].toList()) < f32(1e-5))
+    }
+    print(close)
+    pipe.free()
+    // With biases and Adam, against one pipeline on the whole batch.
+    let layers = [Layer(start[0], tensor(small(6), [6]), Activation.Tanh), Layer(start[1]), Layer(start[2], tensor(small(2), [2]), Activation.Identity)]
+    let two = mesh.layered(layers, replicas = 2).ok() ?? fail("pipeline")
+    let one = mesh.layered(layers).ok() ?? fail("pipeline")
+    for _ in 0..<2 {
+        _ = two.train(x, t, micro = 2, rate = rate, optimizer = Optimizer.adam()).ok() ?? fail("train")
+        _ = one.train(x, t, micro = 2, rate = rate, optimizer = Optimizer.adam()).ok() ?? fail("train")
+    }
+    let wa = two.weights().ok() ?? fail("weights")
+    let wb = one.weights().ok() ?? fail("weights")
+    let ba = two.biases().ok() ?? fail("biases")
+    let bb = one.biases().ok() ?? fail("biases")
+    var near: List<Bool> = []
+    for k in 0..<3 {
+        near.add(farthest(wa[k].toList(), wb[k].toList()) < f32(1e-4))
+    }
+    near.add(farthest((ba[2] ?? fail("b")).toList(), (bb[2] ?? fail("b")).toList()) < f32(1e-4))
+    print(near)
+    two.free()
+    one.free()
+}
+
+// Values -1 to 1 in steps, `n` of them, varied by `k`.
+fun wavy(n: Int, k: Int): List<f32> {
+    var out: List<f32> = []
+    for i in 0..<n {
+        out.add(f32((i * k + 3) % 9 - 4) * f32(0.125))
+    }
+    return out
+}
+
+// The mean squared error's gradient of `y` against `t`.
+fun mseGrad(y: Tensor<f32>, t: Tensor<f32>): Tensor<f32> = (y - t) * (f32(2) / f32(t.count))
+
+// A convolution then a dense layer, through a pipeline, against
+// `ml.Conv2d` and `ml.Linear` on one machine.
+fun convolutions(mesh: Mesh) {
+    let x = tensor(wavy(64, 5), [4, 1, 4, 4])
+    let t = tensor(wavy(12, 7), [4, 3])
+    let w1 = tensor(wavy(18, 4), [2, 1, 3, 3])
+    let b1 = tensor(wavy(2, 3), [2])
+    let w2 = tensor(wavy(96, 11), [32, 3])
+    let b2 = tensor(wavy(3, 2), [3])
+    let rate = f32(1) / f32(16)
+    let pipe = mesh.layered([Layer.conv(w1, b1, stride = 1, padding = 1), Layer(w2, b2, Activation.Identity)]).ok() ?? fail("pipeline")
+    let out = pipe.forward(x, micro = 2).ok() ?? fail("forward")
+    let loss = pipe.train(x, t, micro = 2, rate = rate).ok() ?? fail("train")
+    // The same here.
+    let conv = Conv2d(1, 2, 3, padding = 1)
+    conv.weight.value = w1
+    conv.bias.value = b1
+    let dense = Linear(32, 3)
+    dense.weight.value = w2.t.contiguous()
+    dense.bias.value = b2
+    let z1 = conv.forward(x)
+    let h1 = z1.relu()
+    let y = dense.forward(h1.reshaped([4, 32]))
+    print(farthest(out.toList(), y.toList()) < f32(1e-5))
+    var squared = f64(0)
+    for v in (y - t).toList() {
+        squared += f64(v) * f64(v)
+    }
+    print(farthest([loss], [f32(squared / f64(12))]) < f32(1e-5))
+    let dh = dense.backward(mseGrad(y, t)).reshaped([4, 2, 4, 4]) * z1.step()
+    _ = conv.backward(dh)
+    let got = pipe.layers().ok() ?? fail("layers")
+    let checks = [
+        farthest(got[0].weight.toList(), (w1 - conv.weight.grad * rate).toList()),
+        farthest((got[0].bias ?? fail("b1")).toList(), (b1 - conv.bias.grad * rate).toList()),
+        farthest(got[1].weight.toList(), (w2 - dense.weight.grad.t * rate).toList()),
+        farthest((got[1].bias ?? fail("b2")).toList(), (b2 - dense.bias.grad * rate).toList()),
+    ]
+    print(checks.map { it < f32(1e-5) })
+    pipe.free()
+}
+
+// Causal attention in two heads, then a dense layer, through a pipeline,
+// against `ml.MultiHeadAttention` and `ml.Linear` on one machine.
+fun attention(mesh: Mesh) {
+    let x = tensor(wavy(24, 5), [2, 3, 4])
+    let t = tensor(wavy(4, 3), [2, 2])
+    var ws: List<Tensor<f32>> = []
+    for k in 0..<4 {
+        ws.add(tensor(wavy(16, k + 2), [4, 4]))
+    }
+    let w2 = tensor(wavy(24, 7), [12, 2])
+    let rate = f32(1) / f32(16)
+    let pipe = mesh.layered([Layer.attention(ws[0], ws[1], ws[2], ws[3], heads = 2), Layer(w2, null, Activation.Identity)]).ok() ?? fail("pipeline")
+    let loss = pipe.train(x, t, micro = 2, rate = rate).ok() ?? fail("train")
+    // The same here.
+    let mha = MultiHeadAttention(4, 2)
+    let projections = [mha.query, mha.key, mha.value, mha.output]
+    for k in 0..<4 {
+        projections[k].weight.value = ws[k].t.contiguous()
+    }
+    let dense = Linear(12, 2)
+    dense.weight.value = w2.t.contiguous()
+    let a = mha.forward(x)
+    let y = dense.forward(a.reshaped([2, 12]))
+    var squared = f64(0)
+    for v in (y - t).toList() {
+        squared += f64(v) * f64(v)
+    }
+    print(farthest([loss], [f32(squared / f64(4))]) < f32(1e-5))
+    _ = mha.backward(dense.backward(mseGrad(y, t)).reshaped([2, 3, 4]))
+    let got = pipe.layers().ok() ?? fail("layers")
+    var checks: List<Bool> = []
+    for k in 0..<4 {
+        checks.add(farthest(got[0].tensors[k].toList(), (ws[k] - projections[k].weight.grad.t * rate).toList()) < f32(1e-5))
+    }
+    checks.add(farthest(got[1].weight.toList(), (w2 - dense.weight.grad.t * rate).toList()) < f32(1e-5))
+    print(checks)
+    pipe.free()
+}
+
+// `f16` and `bf16` tensors sharded: each operation computes in `f32` on
+// the nodes and rounds, as the same operations on one machine.
+fun halves(mesh: Mesh) {
+    let h = tensor(wavy(36, 5), [6, 6]).toF16()
+    let r = tensor(wavy(18, 7), [6, 3]).toF16()
+    let s = h.shard(mesh).ok() ?? fail("shard")
+    let out = s.add(s).ok() ?? fail("add")
+    let act = out.relu().ok() ?? fail("relu")
+    let half = act.scaled(f32(0.5)).ok() ?? fail("scaled")
+    let prod = half.matmul16(r).ok() ?? fail("matmul")
+    let want = ((h + h).relu() * f16(0.5)).matmul(r)
+    print((prod.gather16().ok() ?? fail("gather")).toList() == want.toList())
+    let moved = prod.resharded(1).ok() ?? fail("reshard")
+    print((moved.gather16().ok() ?? fail("gather")).toList() == want.toList())
+    let b = tensor(wavy(36, 5), [6, 6]).toBf16()
+    let sb = b.shard(mesh).ok() ?? fail("shard")
+    let mb = sb.mul(sb).ok() ?? fail("mul")
+    print((mb.gatherBf16().ok() ?? fail("gather")).toList() == (b * b).toList())
+    // Mixed element types are refused.
+    let plain = mesh.shard(tensor(wavy(36, 5), [6, 6])).ok() ?? fail("shard")
+    print(match s.add(plain) {
+        Ok(_) -> "mixed"
+        Err(e) -> "${e.kind}"
+    })
+    print(match s.gather() {
+        Ok(_) -> "gathered"
+        Err(e) -> "${e.kind}"
+    })
+    for t in [s, out, act, half, prod, moved, sb, mb, plain] {
+        t.free()
+    }
+}
+
+// Two products and a `relu` planned as a whole: the plan moves fewer
+// elements than deciding one operation at a time, and gives the same
+// result.
+fun planned(mesh: Mesh) {
+    let xs = tensor(wavy(72, 5), [6, 12])
+    let w1s = tensor(wavy(144, 7), [12, 12])
+    let w2s = tensor(wavy(72, 4), [12, 6])
+    let x = mesh.shard(xs, axis = 1).ok() ?? fail("shard")
+    let w1 = mesh.shard(w1s, axis = 0).ok() ?? fail("shard")
+    let w2 = mesh.shard(w2s, axis = 1).ok() ?? fail("shard")
+    let plan = mesh.plan()
+    let h = plan.relu(plan.matmul(plan.input(x), plan.input(w1)))
+    let y = plan.matmul(h, plan.input(w2))
+    print(plan.cost(y))
+    print(plan.stepwiseCost(y))
+    for line in plan.explain(y) {
+        print(line)
+    }
+    let got = plan.run(y).ok() ?? fail("run")
+    // The same written with operators: the plan comes from the expression.
+    let p2 = mesh.plan()
+    let e = ((p2.input(x) @ p2.input(w1)).relu() @ p2.input(w2))
+    print(e.cost() == plan.cost(y) and e.explain() == plan.explain(y))
+    let viaOps = e.run().ok() ?? fail("run")
+    print((viaOps.gather().ok() ?? fail("gather")).toList() == (got.gather().ok() ?? fail("gather")).toList())
+    viaOps.free()
+    let want = xs.matmul(w1s).relu().matmul(w2s)
+    print(farthest((got.gather().ok() ?? fail("gather")).toList(), want.toList()) < f32(1e-4))
+    // The same steps one at a time.
+    let one = x.matmulSharded(w1).ok() ?? fail("matmul")
+    let two = one.relu().ok() ?? fail("relu")
+    let three = two.matmulSharded(w2).ok() ?? fail("matmul")
+    print(farthest((three.gather().ok() ?? fail("gather")).toList(), want.toList()) < f32(1e-4))
+    for t in [x, w1, w2, got, one, two, three] {
+        t.free()
+    }
+}
+
+// `Int` tensors sharded: exact on the nodes, even past `f64`'s 53 bits.
+fun integers(mesh: Mesh) {
+    var vs: List<Int> = []
+    for i in 0..<24 {
+        vs.add((i * 7) % 11 - 5)
+    }
+    let a = tensor(vs, [6, 4])
+    let r = tensor([1, -2, 3, 0, 2, 5, -1, 4], [4, 2])
+    let s = a.shard(mesh).ok() ?? fail("shard")
+    let twice = s.add(s).ok() ?? fail("add")
+    let sq = twice.mul(s).ok() ?? fail("mul")
+    let pos = sq.relu().ok() ?? fail("relu")
+    let tripled = pos.scaled(f32(3)).ok() ?? fail("scaled")
+    let prod = tripled.matmulInt(r).ok() ?? fail("matmul")
+    let want = ((a + a) * a).relu() * 3
+    print((prod.gatherInt().ok() ?? fail("gather")).toList() == want.matmul(r).toList())
+    let moved = prod.resharded(1).ok() ?? fail("reshard")
+    print((moved.gatherInt().ok() ?? fail("gather")).toList() == want.matmul(r).toList())
+    let big = tensor([9007199254740993, 1, 9007199254740993, 1, 2, 3], [6, 1]).shard(mesh).ok() ?? fail("shard")
+    print(big.sumInt().ok() ?? fail("sum"))
+    print(match s.exp() {
+        Ok(_) -> "exp"
+        Err(e) -> "${e.kind}"
+    })
+    for t in [s, twice, sq, pos, tripled, prod, moved, big] {
+        t.free()
+    }
+}
+
+// The other losses, on one layer, against their textbook formulas.
+fun losses(mesh: Mesh) {
+    let x = tensor(wavy(24, 5), [6, 4])
+    let w = tensor(wavy(12, 7), [4, 3])
+    var ts: List<f32> = []
+    for i in 0..<18 {
+        ts.add(f32(i % 5) * f32(0.25))
+    }
+    let t = tensor(ts, [6, 3])
+    let rate = f32(1) / f32(8)
+    var checks: List<Bool> = []
+    for loss in [Loss.MeanAbsolute, Loss.Huber, Loss.BinaryCrossEntropy] {
+        let pipe = mesh.layered([Layer(w, null, Activation.Identity)]).ok() ?? fail("pipeline")
+        let got = pipe.train(x, t, micro = 2, rate = rate, loss = loss).ok() ?? fail("train")
+        let ys = x.matmul(w).toList()
+        var total = f64(0)
+        var grad: List<f32> = []
+        for k in 0..<ys.count {
+            let y = f64(ys[k])
+            let target = f64(ts[k])
+            let d = y - target
+            if loss == Loss.MeanAbsolute {
+                total += if d < 0.0 { 0.0 - d } else { d }
+                grad.add(if d > 0.0 { f32(1) } else { f32(-1) })
+            } else if loss == Loss.Huber {
+                let a = if d < 0.0 { 0.0 - d } else { d }
+                total += if a <= 1.0 { d * d / 2.0 } else { a - 0.5 }
+                grad.add(f32(if a <= 1.0 { d } else if d > 0.0 { 1.0 } else { -1.0 }))
+            } else {
+                let p = 1.0 / (1.0 + (0.0 - y).exp())
+                total -= target * p.log() + (1.0 - target) * (1.0 - p).log()
+                grad.add(f32(p - target))
+            }
+        }
+        let n = f32(18)
+        let want = w - x.t.matmul(tensor(grad, [6, 3]) * (f32(1) / n)) * rate
+        let ws = pipe.weights().ok() ?? fail("weights")
+        checks.add(farthest([got], [f32(total / 18.0)]) < f32(1e-5) and farthest(ws[0].toList(), want.toList()) < f32(1e-5))
+        pipe.free()
+    }
+    print(checks)
+}
+
+// Ordinary tensor code over sharded tensors, planned by the compiler.
+@AutoShard
+fun twoLayers(x: ShardedTensor, w1: ShardedTensor, w2: ShardedTensor): Result<ShardedTensor, MeshError> = (x @ w1).relu() @ w2
+
+@AutoShard
+fun blended(a: ShardedTensor, b: ShardedTensor): Result<ShardedTensor, MeshError> {
+    let both = a + b
+    let product = both * a
+    return product.scaled(f32(0.5)).tanh()
+}
+
+fun autoSharded(mesh: Mesh) {
+    let xs = tensor(wavy(72, 5), [6, 12])
+    let w1s = tensor(wavy(144, 7), [12, 12])
+    let w2s = tensor(wavy(72, 4), [12, 6])
+    let x = mesh.shard(xs, axis = 1).ok() ?? fail("shard")
+    let w1 = mesh.shard(w1s, axis = 0).ok() ?? fail("shard")
+    let w2 = mesh.shard(w2s, axis = 1).ok() ?? fail("shard")
+    let y = twoLayers(x, w1, w2).ok() ?? fail("planned")
+    let want = xs.matmul(w1s).relu().matmul(w2s)
+    print(farthest((y.gather().ok() ?? fail("gather")).toList(), want.toList()) < f32(1e-4))
+    let a = mesh.shard(xs, axis = 0).ok() ?? fail("shard")
+    let b = mesh.shard(xs * f32(2), axis = 1).ok() ?? fail("shard")
+    let z = blended(a, b).ok() ?? fail("planned")
+    let local = ((xs + xs * f32(2)) * xs * f32(0.5)).tanh()
+    print(farthest((z.gather().ok() ?? fail("gather")).toList(), local.toList()) < f32(1e-5))
+    for t in [x, w1, w2, y, a, b, z] {
+        t.free()
+    }
 }
