@@ -142,14 +142,17 @@ internal class Parser(text: String) {
     }
 
     internal fun skipSpace() {
-        while i < bytes.count {
-            let b = bytes[i]
+        var k = i
+        let n = bytes.count
+        while k < n {
+            let b = bytes[k]
             if b == u8(32) or b == u8(10) or b == u8(13) or b == u8(9) {
-                i += 1
+                k += 1
             } else {
-                return
+                break
             }
         }
+        i = k
     }
 
     internal fun word(w: String, v: JsonValue): Result<JsonValue, DecodeError> {
@@ -284,17 +287,18 @@ internal class Parser(text: String) {
         i += 1
         // Most strings have no escape: they are one piece of the text.
         let first = i
-        while i < bytes.count {
-            let b = bytes[i]
+        let n = bytes.count
+        var k = first
+        while k < n {
+            let b = bytes[k]
             if b == u8(34) {
-                let plain = text.__slice(first, i)
-                i += 1
-                return Ok(plain)
+                i = k + 1
+                return Ok(text.__slice(first, k))
             }
             if b == u8(92) or b < u8(32) {
                 break
             }
-            i += 1
+            k += 1
         }
         i = first
         let out = StringBuilder()
@@ -302,7 +306,7 @@ internal class Parser(text: String) {
         while i < bytes.count {
             let b = bytes[i]
             if b == u8(34) {
-                out.append(text.slice(StrIndex(run), StrIndex(i)))
+                out.append(text.__slice(run, i))
                 i += 1
                 return Ok(out.build())
             }
@@ -310,7 +314,7 @@ internal class Parser(text: String) {
                 return Err(fail("a control character must be escaped in a string"))
             }
             if b == u8(92) {
-                out.append(text.slice(StrIndex(run), StrIndex(i)))
+                out.append(text.__slice(run, i))
                 i += 1
                 if i >= bytes.count {
                     break
@@ -482,6 +486,18 @@ fun itemsOf(v: JsonValue, path: String): Result<List<JsonValue>, DecodeError> = 
 
 fun memberPath(path: String, key: String): String = "$path.$key"
 
+// What a reader of a part gave, its error placed under `path`: parts are
+// read under the empty path, and the path is written only for an error.
+fun indexed<T>(r: Result<T, DecodeError>, path: String, k: Int): Result<T, DecodeError> = match r {
+    Ok(x) -> Ok(x)
+    Err(e) -> Err(DecodeError("$path[$k]${e.path}", e.reason))
+}
+
+fun keyed<T>(r: Result<T, DecodeError>, path: String, key: String): Result<T, DecodeError> = match r {
+    Ok(x) -> Ok(x)
+    Err(e) -> Err(DecodeError("${memberPath(path, key)}${e.path}", e.reason))
+}
+
 fun lookup(members: List<JsonMember>, key: String): JsonValue? {
     for m in members {
         if m.key == key {
@@ -541,7 +557,7 @@ fun read<T>(v: JsonValue, path: String): Result<T, DecodeError> {
         var out: T = []
         var k = 0
         for item in items {
-            out.add(read(item, "$path[$k]")?)
+            out.add(indexed(read<T.inner>(item, ""), path, k)?)
             k += 1
         }
         return Ok(out)
@@ -550,7 +566,7 @@ fun read<T>(v: JsonValue, path: String): Result<T, DecodeError> {
         var out: T = Set()
         var k = 0
         for item in items {
-            out.add(read(item, "$path[$k]")?)
+            out.add(indexed(read<T.inner>(item, ""), path, k)?)
             k += 1
         }
         return Ok(out)
@@ -558,7 +574,7 @@ fun read<T>(v: JsonValue, path: String): Result<T, DecodeError> {
         let members = membersOf(v, path)?
         var out: T = Map()
         for m in members {
-            out.set(m.key, read(m.value, memberPath(path, m.key))?)
+            out.set(m.key, keyed(read<T.inner>(m.value, ""), path, m.key)?)
         }
         return Ok(out)
     } else if T.kind == Enum {
@@ -630,7 +646,7 @@ fun read<T>(v: JsonValue, path: String): Result<T, DecodeError> {
                         }
                     }
                 } else {
-                    read(m, memberPath(path, key))?
+                    keyed(read<f.type>(m, ""), path, key)?
                 }
             }
         })
@@ -710,26 +726,35 @@ fun quote(s: String, out: StringBuilder) {
         out.append("\"")
         return
     }
-    for c in s.chars() {
-        let n = Int(c)
-        if c == '"' {
-            out.append("\\\"")
-        } else if c == '\\' {
-            out.append("\\\\")
-        } else if n == 10 {
-            out.append("\\n")
-        } else if n == 13 {
-            out.append("\\r")
-        } else if n == 9 {
-            out.append("\\t")
-        } else if n < 32 {
-            let h = "0123456789abcdef".chars().toList()
-            out.append("\\u00")
-            out.appendChar(h[n / 16])
-            out.appendChar(h[n % 16])
-        } else {
-            out.appendChar(c)
+    // The runs between escapes are written whole.
+    var run = 0
+    var i = k
+    while i < s.byteCount {
+        let b = s.__byte(i)
+        if b < 32 or b == 34 or b == 92 {
+            if i > run {
+                out.append(s.__slice(run, i))
+            }
+            if b == 34 {
+                out.append("\\\"")
+            } else if b == 92 {
+                out.append("\\\\")
+            } else if b == 10 {
+                out.append("\\n")
+            } else if b == 13 {
+                out.append("\\r")
+            } else if b == 9 {
+                out.append("\\t")
+            } else {
+                out.append(if b < 16 { "\\u000" } else { "\\u001" })
+                out.append("0123456789abcdef".__slice(b % 16, b % 16 + 1))
+            }
+            run = i + 1
         }
+        i += 1
+    }
+    if s.byteCount > run {
+        out.append(s.__slice(run, s.byteCount))
     }
     out.append("\"")
 }
