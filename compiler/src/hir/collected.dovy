@@ -41,6 +41,11 @@ pub const SOURCE_PARENT_INIT: Int = 9
 pub const SOURCE_SCRIPT: Int = 12
 // A `test` block (node = the declaration), checked by `dovy test`.
 pub const SOURCE_TEST: Int = 10
+// `set name(v) { ... }` (chapter 4.4): node = the setter.
+pub const SOURCE_SETTER: Int = 13
+// The getter of `lazy let name = ...` in a class (chapter 4.1): node =
+// the field.
+pub const SOURCE_LAZY_FIELD: Int = 14
 
 pub value FuncSource(pub kind: Int, pub file: Int, pub tree: Tree, pub node: Int)
 
@@ -130,6 +135,14 @@ pub class Collected(c: Collector) {
             propertiesOf(adt.id, adt.file, adt.tree, adt.node)
         }
         lazyLets()
+        for f in c.setterSpots.keys {
+            let spot = c.setterSpots[f] ?? continue
+            sources[f] = FuncSource(SOURCE_SETTER, spot.file, spot.tree, spot.node)
+        }
+        for f in c.lazyFieldSpots.keys {
+            let spot = c.lazyFieldSpots[f] ?? continue
+            sources[f] = FuncSource(SOURCE_LAZY_FIELD, spot.file, spot.tree, spot.node)
+        }
         // Trait properties, and properties at the top of a file or in
         // `extend`, of declared types or extensions; the prelude first, as
         // the first pass declared them.
@@ -892,6 +905,15 @@ pub class Collected(c: Collector) {
     pub fun tests(): List<TestFn> = c.tests
 
     // The member `name` of the type `adt`.
+    // The setter of the property or field `name` of `adt` (4.4), or -1.
+    pub fun setterOf(adt: Int, name: String): Int = (c.setters[adt] ?? [:])[name] ?? -1
+
+    // The field a setter guards, or -1 for a property's setter.
+    pub fun setterGuard(f: Int): Int = c.setterGuards[f] ?? -1
+
+    // The hidden field of a `lazy let` field's getter (4.1).
+    pub fun lazySlot(f: Int): Int = c.lazyFieldSlots[f] ?? -1
+
     pub fun member(adt: Int, name: String): MemberRef? {
         if adt < 0 or adt >= c.members.count {
             return null
@@ -899,6 +921,9 @@ pub class Collected(c: Collector) {
         let found = c.members[adt][name] ?? return null
         return MemberRef(found.kind, found.id)
     }
+
+    // The top-level names `file` sees, for suggestions.
+    pub fun visibleNames(file: Int): List<String> = c.visibleNames(file)
 
     // The names of the members of `adt`.
     pub fun memberNames(adt: Int): List<String> {
@@ -1047,12 +1072,12 @@ pub class Collected(c: Collector) {
             return
         }
         c.pkgs.dynWarned.add(pkg)
-        c.program.warnings.add(Problem(file, start, end, "`dyn` checks its operations only when the program runs"))
+        c.program.warnings.add(Problem(file, start, end, "`dyn` checks its operations only when the program runs", "give the value a static type, or mark the package as migrated: `migrated = true` under `[package]` in dovy.toml"))
     }
 
     // A warning `message` from `start` to `end` of `file`.
-    pub fun warn(file: Int, start: Int, end: Int, message: String) {
-        c.program.warnings.add(Problem(file, start, end, message))
+    pub fun warn(file: Int, start: Int, end: Int, message: String, help: String = "") {
+        c.program.warnings.add(Problem(file, start, end, message, help))
     }
 
     // The lint on a tuple of `n` elements, from `start` to `end` of `file`.
@@ -1298,7 +1323,7 @@ pub class Collected(c: Collector) {
                     continue
                 }
                 let what = if i.kind == IMPORT_STAR then "nothing from `${c.pkgs.names[i.pkg]}` is used" else "`${i.bind}` is imported but never used"
-                out.add(Problem(file, i.start, i.end, what))
+                out.add(Problem(file, i.start, i.end, what, "remove the import"))
             }
             file += 1
         }
@@ -1385,12 +1410,15 @@ pub class Collected(c: Collector) {
     // Why the last `qualifiedItem` found nothing, or "" when it reported
     // nothing.
     pub var qualifiedWhy = ""
+    // The help that goes with `qualifiedWhy`, or "".
+    pub var qualifiedHelp = ""
 
     // `pkg.name`, written in `file` with `pkg` an imported package; null,
     // with `qualifiedWhy` set, when the package has no such public
     // declaration.
     pub fun qualifiedItem(file: Int, pkg: Int, name: String): ItemRef? {
         qualifiedWhy = ""
+        qualifiedHelp = ""
         let found = c.pkgs.exported(pkg, name)
         if found != null {
             return ItemRef(found.kind, found.id)
@@ -1407,8 +1435,10 @@ pub class Collected(c: Collector) {
             qualifiedWhy = "$shown has no `$name`"
         } else if how.vis == Vis.Internal {
             qualifiedWhy = "`$name` is `internal` to $shown"
+            qualifiedHelp = "mark it `pub` to use it from another package"
         } else {
             qualifiedWhy = "`$name` is private to its file in $shown"
+            qualifiedHelp = "mark it `pub` to use it from another package"
         }
         return null
     }

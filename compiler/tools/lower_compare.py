@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Compare `dovyc mir-lower` with `DOVY_MIR_RAW=1 dovy mir-text`, function by function."""
 import os, re, subprocess, sys, hashlib, collections
-ROOT = '/home/user/dovy'
-DOVY = ROOT + '/target/release/dovy'
-DOVYC = ROOT + '/compiler/target/dev/dovyc'
+ROOT = os.environ.get('DOVY_ROOT', '/home/user/dovy')
+DOVY = os.environ.get('DOVY_BIN', ROOT + '/target/release/dovy')
+DOVYC = os.environ.get('DOVYC_BIN', ROOT + '/compiler/target/dev/dovyc')
 # TESTS=1: projects as `dovy test` lowers them, without the runner.
 TESTS = bool(os.environ.get('TESTS'))
 

@@ -15,17 +15,18 @@ import fs
 import mir.{Program}
 import os
 
-// One part's files and what it was compiled to.
-class PartBuild(pub dir: String, pub direct: Bool) {
+// One part's files and what it was compiled to; `index` is the part's.
+class PartBuild(pub dir: String, pub direct: Bool, pub index: Int, pub key: String) {
     pub var finalCommand: List<String> = []
 }
 
 // The objects of the parts whose IR `irs` holds, optimized for `cpu`
-// (null for the target's baseline).
-pub fun buildParts(program: Program, irs: List<String>, triple: String, moduleName: String, cpu: String?): Result<List<Bytes>, String> {
+// (null for the target's baseline). A part whose IR, place and flags are
+// those of an earlier build takes its object from `cache`.
+pub fun buildParts(program: Program, irs: List<String>, triple: String, moduleName: String, cpu: String?, cache: ObjectCache = ObjectCache("")): Result<List<Bytes>, String> {
     let clang = findClang()?
     var builds: List<PartBuild> = []
-    let result = buildPartsIn(program, irs, triple, moduleName, cpu, clang, &builds)
+    let result = buildPartsIn(program, irs, triple, moduleName, cpu, clang, &builds, cache)
     if os.env("DOVY_KEEP_LLVM") == null {
         for b in builds {
             for name in fs.list(b.dir).ok() ?? [] {
@@ -37,7 +38,7 @@ pub fun buildParts(program: Program, irs: List<String>, triple: String, moduleNa
     return result
 }
 
-fun buildPartsIn(program: Program, irs: List<String>, triple: String, moduleName: String, cpu: String?, clang: String, builds: inout List<PartBuild>): Result<List<Bytes>, String> {
+fun buildPartsIn(program: Program, irs: List<String>, triple: String, moduleName: String, cpu: String?, clang: String, builds: inout List<PartBuild>, cache: ObjectCache): Result<List<Bytes>, String> {
     let clean = cleaned(moduleName, true)
     let cpuFlags = cpuFlag(cpu, triple)
     let coff = triple.__find("windows", 0) >= 0
@@ -46,12 +47,22 @@ fun buildPartsIn(program: Program, irs: List<String>, triple: String, moduleName
     let limit = (os.env("DOVY_DIRECT_IR") ?? "").toInt(10) ?? DIRECT_IR
     // Round one: optimize each part and compile it to a first object.
     var tasks: List<Task<Result<String, String>>> = []
+    // The objects the cache has, by part.
+    var found: List<String?> = []
     var index = 0
     for irText in irs {
-        let dir = scratchDir("$moduleName.$index")?
         let ir = "source_filename = \"$clean.$index\"\n$irText"
         let direct = ir.byteCount >= limit
-        builds.add(PartBuild(dir, direct))
+        // The first part's table lists every part's.
+        let key = if cache.on then cacheKey(["release", cache.salt, triple, cpuFlags.join(" "), "$index", "${if index == 0 then irs.count else 0}", "$direct", ir]) else ""
+        let cached = cache.find(key)
+        found.add(cached)
+        if cached != null {
+            index += 1
+            continue
+        }
+        let dir = scratchDir("$moduleName.$index")?
+        builds.add(PartBuild(dir, direct, index, key))
         let ll = fs.join(dir, "module.ll")
         write(ll, ir)?
         var optimize = ["-target", triple, "-x", "ir", "-S", "-O3"]
@@ -77,8 +88,8 @@ fun buildPartsIn(program: Program, irs: List<String>, triple: String, moduleName
         k += 1
     }
     var finals: List<Task<Result<String, String>>> = []
-    k = 0
     for b in builds {
+        k = b.index
         let info = readDebugInfo(program, readObject(readBytes(fs.join(b.dir, "first.o"))?)?)?
         let table = traceTable(program, info, darwin, coff, tableSymbol(k), if k == 0 then tables else null)
         let obj = fs.join(b.dir, "module.o")
@@ -94,13 +105,21 @@ fun buildPartsIn(program: Program, irs: List<String>, triple: String, moduleName
         }
         let steps = [command]
         finals.add(async { runSteps(clang, steps) })
-        k += 1
     }
     // Round two: each part compiled again with its table.
     awaitAll(finals)?
     var objects: List<Bytes> = []
-    for b in builds {
-        objects.add(readBytes(fs.join(b.dir, "module.o"))?)
+    var next = 0
+    for cached in found {
+        if cached != null {
+            objects.add(readBytes(cached)?)
+            continue
+        }
+        let b = builds[next]
+        next += 1
+        let bytes = readBytes(fs.join(b.dir, "module.o"))?
+        cache.put(b.key, bytes)
+        objects.add(bytes)
     }
     return Ok(objects)
 }

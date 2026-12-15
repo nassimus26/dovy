@@ -77,7 +77,9 @@ Point(x=1, y=5)
 - A `value` is copied on assignment and compared by its fields; its fields are as visible as the value itself. Change a field of a `var` copy, or make a changed copy with `copy(field = ...)`. Its fields are never declared `var`.
 - A `class` is shared by reference. Its members are private unless marked `pub` (or `internal`, `protected`): `class Counter(pub var count: Int = 0)`.
 - `List`, `Map`, `Set`, `String` and tuples are values too: copying one is cheap (copy-on-write), and a change never shows through another copy.
+- Properties: `get area: f64 = w * h` is computed on each read; `set area(v) { ... }` makes it assignable. A `set age(v) { require(...); field = v }` named like a `var` field guards every write, the constructor's too (`field` is the storage). `lazy let index = build()` in a class is computed on first read. Setters and guards exist only in classes; write the type of a property or field that has one.
 - Parameters are immutable. A function that must change the caller's variable takes it `inout`, and the call says so with `&`.
+- Objects that point at each other (graph nodes, entities) can live in a `collections.Pool<T>` and name each other by `Handle<T>`: `let h = pool.insert(x)`, `pool[h]`, `pool.remove(h)`. A handle to a removed element fails when used (`pool.find(h)` gives `null`); handles hold no reference, so they make no cycles.
 
 ```kotlin dovy
 class Counter(pub var count: Int = 0) {
@@ -120,6 +122,7 @@ A function that calls `add` on a plain `List` parameter does not compile ("chang
 - An error type is a value implementing the `Error` trait, with a `message`. `Error` itself is a trait and cannot be constructed.
 - `Result<T>` is `Result<T, any Error>`. Postfix `?` returns the `Err` to the caller. `.ok()` turns a result into `T?`.
 - A bug (index out of range, integer overflow, a failed conversion, division by zero) is a *failure*: it stops the program with a stack trace. `catchFailure { ... }` turns one into an `Err` at a boundary such as a request handler.
+- Integer `+`, `-` and `*` fail on overflow. For hashes and checksums write `h.wrappingMul(p)` / `wrappingAdd` / `wrappingSub`; `a.checkedAdd(b)` (also `Sub`, `Mul`) gives `T?`; `a.saturatingAdd(b)` holds at the type's end. They are methods of every integer type, not operators (`&+` does not exist).
 
 ```kotlin dovy
 value BadPort(text: String) : Error {
@@ -227,7 +230,7 @@ language
 - Everything is private unless it says otherwise. A top-level declaration with no modifier is private to its *file*; `internal` opens it to the package (the directory), `pub` to everyone who imports it. Forgetting `internal` is the usual cause of "`helper` is private to the file that declares it".
 - Return types may be left out only on an expression body, and never on a `pub` or recursive function.
 - Extensions: `fun String.shout(): String = self + "!"` adds a method to any type; `extend T : Trait { ... }` implements a trait for a type you did not write.
-- Traits are interfaces and abstract classes at once (they may carry fields); there is no `interface` or `abstract`. `any Trait` is a boxed value of any implementing type; generics `fun f<T: Ord>(x: T)` are compiled per type.
+- Traits are interfaces and abstract classes at once (they may carry fields); there is no `interface` or `abstract`. `any Trait` is a boxed value of any implementing type; generics `fun f<T: Ord>(x: T)` are compiled per type. A trait's `static fun empty(): Self` is called on a type: `Total.empty()`, `T.empty()` in a generic function, `Self.empty()` inside the trait; never on a value, and such a trait cannot be used with `any`. Delegation: `class Car(engine: Engine) : Drivable by engine` forwards every member of `Drivable` that `Car` does not write to `engine` (a field, not `var`); replacing a forwarded member takes `override`.
 - Imports name packages: `import http.{Server, Router}`, `import json`. The prelude (`List`, `Map`, `Set`, `String`, `Result`, `Duration`, `print`...) needs no import.
 - Tests sit beside the code: `test "name" { assert 1 + 1 == 2 }`, run with `dovy test`.
 
@@ -236,6 +239,8 @@ language
 - Every call may block; blocking parks a lightweight fiber, never a thread. There are no `async` functions and no colored functions.
 - `let t = async { work() }` starts a task and `await t` gets its value; tasks are structured, so a scope waits for the tasks it started. `list.parMap(limit = 8) { fetch(it) }` runs work in parallel.
 - Mutable state shared between fibers is a `shared class` (its methods take its lock) or a type from `sync` such as `Atomic`; channels connect producers and consumers.
+- `@MustConsume` on a class makes every instance reach one of its `@Consumes` methods (`commit`, `rollback`) on every normal path out of the local holding it, or be handed on; forgetting one is a compile error.
+- `@NoSuspend` on a function makes the compiler prove it never parks (sleep, I/O, `await`, channels), through every call; `dovy check --effects NAME` shows what a function may do and through which call.
 
 ## Where to read more
 

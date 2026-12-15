@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Static functions in traits (5.2): called on a type, `T.parse(s)`, on
+// `Self` in a default, and with a default of their own.
+
+trait Parse {
+    static fun parse(text: String): Self?
+    static fun fallback(): String = "none"
+    fun describe(): String
+    fun twice(text: String): String {
+        let a = Self.parse(text)
+        let name = fallback()
+        return if a != null then "${a.describe()} again" else name
+    }
+}
+
+value Celsius(degrees: Int) : Parse {
+    static fun parse(text: String): Celsius? {
+        let n = text.toInt() ?? return null
+        return Celsius(n)
+    }
+    fun describe() = "$degrees C"
+}
+
+class Word(text: String) : Parse {
+    static fun parse(text: String): Word? = if text.isEmpty then null else Word(text)
+    override static fun fallback(): String = "no word"
+    fun describe() = "word $text"
+}
+
+fun read<T: Parse>(texts: List<String>): List<String> {
+    var out: List<String> = []
+    for t in texts {
+        let v = T.parse(t)
+        out.add(if v != null then v.describe() else T.fallback())
+    }
+    return out
+}
+
+trait Monoid {
+    static fun empty(): Self
+    fun combine(other: Self): Self
+}
+
+value Total(n: Int) : Monoid {
+    static fun empty() = Total(0)
+    fun combine(other: Total) = Total(n + other.n)
+}
+
+value Joined(text: String) : Monoid {
+    static fun empty() = Joined("")
+    fun combine(other: Joined) = Joined(text + other.text)
+}
+
+fun fold<T: Monoid>(items: List<T>): T {
+    var acc = T.empty()
+    for x in items {
+        acc = acc.combine(x)
+    }
+    return acc
+}
+
+trait Make<S> {
+    static fun make(seed: S): Self
+}
+
+value Pair(a: Int, b: Int) : Make<Int> {
+    static fun make(seed: Int) = Pair(seed, seed * 2)
+}
+
+fun build<T: Make<Int>>(n: Int): T = T.make(n)
+
+fun main() {
+    print(read<Celsius>(["12", "x"]))
+    print(read<Word>(["hi", ""]))
+    print(Celsius.parse("3")?.describe())
+    print(Celsius.fallback())
+    print(Word.fallback())
+    print(Celsius(1).twice("9"))
+    print(fold([Total(1), Total(2), Total(3)]).n)
+    print(fold([Joined("a"), Joined("b")]).text)
+    print(fold<Total>([]).n)
+    let p: Pair = build(4)
+    print("${p.a} ${p.b}")
+}

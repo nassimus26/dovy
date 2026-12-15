@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // `dovy.toml` (chapter 12.3): the package and its dependencies, read as
-// crates/dovy_pkg/src/manifest.rs reads it, with the same messages. What
-// building needs beyond the unit's files (`[c-dependencies]`,
-// `[python-dependencies]`) is left to the compiler written in Rust for now.
+// crates/dovy_pkg/src/manifest.rs reads it, with the same messages,
+// `[c-dependencies]`, `[python]` and `[python-dependencies]` included.
 
 import fs
 import json.{JsonValue, JsonMember}
@@ -46,6 +45,8 @@ internal class Manifest(pub name: String) {
     pub var dependencies: List<Dep> = []
     pub var devDependencies: List<Dep> = []
     pub var libType: String? = null
+    // `[package] dovy = "0.1"`: the toolchain versions the project builds with.
+    pub var dovy: Req? = null
     pub var migrated: Bool = false
     pub var license: String? = null
     pub var injectProfile: String? = null
@@ -56,10 +57,11 @@ internal class Manifest(pub name: String) {
     pub var embedSbom: Bool = false
     pub var hasCDependencies: Bool = false
     pub var cDependencies: List<CDep> = []
-    // `[python-dependencies]` and `[python] version`, which only the
-    // compiler written in Rust acts on for now.
-    pub var hasPythonDependencies: Bool = false
+    // `[python-dependencies]`, and `[python]`: the pinned interpreter's
+    // version (null for "system") and whether pip may build sources.
+    pub var pythonDependencies: List<PyDep> = []
     pub var pythonVersion: String? = null
+    pub var allowSource: Bool = false
 }
 
 // The members of a table, or null when `v` is not one.
@@ -456,6 +458,14 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
             m.registries.add((r.key, u))
         }
     }
+    let toolchain = memberOf(package, "dovy")
+    if toolchain != null {
+        let text = stringOf(toolchain) ?? return Err("[package] dovy is a version requirement of the toolchain, like \"0.1\"")
+        m.dovy = match parseReq(text) {
+            Ok(r) -> r
+            Err(e) -> return Err("[package] dovy: $e")
+        }
+    }
     let migrated = memberOf(package, "migrated")
     if migrated != null {
         m.migrated = boolOf(migrated) ?? return Err("[package] migrated must be `true` or `false`")
@@ -514,13 +524,33 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
             m.cDependencies.add(parseCDep(d.key, d.value)?)
         }
     }
-    let pyDeps = tableOf(memberOf(table, "python-dependencies"))
-    if pyDeps != null {
-        m.hasPythonDependencies = pyDeps.count > 0
-    }
-    let python = tableOf(memberOf(table, "python"))
+    let python = memberOf(table, "python")
     if python != null {
-        m.pythonVersion = stringOf(memberOf(python, "version"))
+        let t = tableOf(python) ?? return Err("[python] must be a table, like `[python]` then `version = \"3.13\"`")
+        for k in sortedMembers(t) {
+            if k.key != "version" and k.key != "allow-source" {
+                return Err("[python]: unknown key `${k.key}`; [python] takes `version` and `allow-source`")
+            }
+        }
+        let v = memberOf(t, "version")
+        if v != null {
+            let s = stringOf(v)
+            if s == null or (s != "system" and not isVersionNumber(s)) {
+                return Err("[python] version = ${shown(v)}: write a version like \"3.13\", or \"system\"")
+            }
+            m.pythonVersion = if s == "system" then null else s
+        }
+        let a = memberOf(t, "allow-source")
+        if a != null {
+            m.allowSource = boolOf(a) ?? return Err("[python] allow-source = ${shown(a)}: write true or false")
+        }
+    }
+    let pyDeps = memberOf(table, "python-dependencies")
+    if pyDeps != null {
+        let t = tableOf(pyDeps) ?? return Err("[python-dependencies] must be a table, like `numpy = \">=2.0\"`")
+        for d in sortedMembers(t) {
+            m.pythonDependencies.add(parsePyDep(d.key, d.value)?)
+        }
     }
     let lib = memberOf(table, "lib")
     if lib != null {
@@ -571,4 +601,101 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
         }
     }
     return Ok(m)
+}
+
+// `3.13`: numbers separated by dots.
+fun isVersionNumber(s: String): Bool {
+    for p in s.split(".") {
+        if p == "" {
+            return false
+        }
+        var i = 0
+        while i < p.byteCount {
+            if not isAsciiDigit(p.__byte(i)) {
+                return false
+            }
+            i += 1
+        }
+    }
+    return true
+}
+
+// A Python package: `numpy = ">=2.0"`, or
+// `torch = { version = ">=2.5", index = "https://..." }` (`PyDep`).
+internal class PyDep(pub name: String, pub version: String) {
+    // An index other than PyPI.
+    pub var index: String? = null
+    // The only targets it is locked and installed for; empty for all.
+    pub var targets: List<String> = []
+
+    // `numpy>=2.0`, as pip takes it; a bare version `1.26` is `~=1.26`.
+    pub fun requirement(): String {
+        let v = version.trim()
+        if v == "" or v == "*" {
+            return name
+        }
+        if isAsciiDigit(v.__byte(0)) {
+            return "$name~=$v"
+        }
+        return "$name$v"
+    }
+}
+
+// A package of `[python-dependencies]` (`parse_py_dep`).
+internal fun parsePyDep(key: String, value: JsonValue): Result<PyDep, String> {
+    let ctx = "Python dependency `$key`"
+    var valid = key != ""
+    var i = 0
+    while i < key.byteCount {
+        let b = key.__byte(i)
+        if not (isAsciiAlpha(b) or isAsciiDigit(b) or b == 45 or b == 95 or b == 46) {
+            valid = false
+        }
+        i += 1
+    }
+    if not valid {
+        return Err("$ctx: a Python package's name has letters, digits, `-`, `_` and `.`")
+    }
+    let s = stringOf(value)
+    if s != null {
+        return Ok(PyDep(key, checkedPyVersion(s, ctx)?))
+    }
+    let t = tableOf(value) ?? return Err("$ctx: write a version requirement, like `$key = \">=2.0\"`")
+    for k in sortedMembers(t) {
+        if not ["version", "index", "targets"].contains(k.key) {
+            return Err("$ctx: unknown key `${k.key}`; a Python dependency takes `version`, `index` and `targets`")
+        }
+    }
+    var targets: List<String> = []
+    let ts = memberOf(t, "targets")
+    if ts != null {
+        let bad = "$ctx: `targets` is a list of target names, like [\"linux-x64\"]"
+        let items = match ts {
+            JsonValue.Array(xs) -> xs
+            else -> return Err(bad)
+        }
+        for x in items {
+            targets.add(stringOf(x) ?? return Err(bad))
+        }
+    }
+    let version = checkedPyVersion(strField(t, "version", ctx)? ?? "", ctx)?
+    let index = strField(t, "index", ctx)?
+    if index != null and not index.startsWith("https://") and not index.startsWith("file://") {
+        return Err("$ctx: an index is read over `https://`")
+    }
+    let d = PyDep(key, version)
+    d.index = index
+    d.targets = targets
+    return Ok(d)
+}
+
+// A version requirement without markers, URLs or control characters.
+fun checkedPyVersion(v: String, ctx: String): Result<String, String> {
+    for c in v.chars() {
+        let n = Int(c)
+        if c == ';' or c == '@' or n < 32 or (n >= 127 and n <= 159) {
+            return Err("$ctx: write a version requirement, like \">=2.0\" or \"1.26\"")
+        }
+    }
+    return Ok(v)
 }

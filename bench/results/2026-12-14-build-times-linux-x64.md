@@ -39,3 +39,18 @@ The 31 benchmark programs: dev builds 3.45 s in all with `dovyc` against 4.16 s 
 | quantized_dot | 118 | 103 | 304 | 241 |
 | simd_clamp | 130 | 100 | 235 | 226 |
 | simd_dot | 118 | 98 | 223 | 216 |
+
+## The build cache and Arm64 dev builds, macOS Arm64, later the same day
+
+An M-series Mac with 18 cores, shared with other jobs (load average 30 to 50, so times vary by a factor of two between runs). `dovyc` now keeps a build cache (`target/dev/dovyc-cache`): an unchanged unit relinks the objects of its last build without checking or compiling, and after an edit only the parts whose functions changed are compiled again. Dev builds on macOS Arm64 use `dovyc`'s own Arm64 code generator (every function of the compiler native, no clang).
+
+| `build compiler`, dev | time |
+|---|---:|
+| `dovyc` (release-built), unchanged sources, cache warm | 1.5 s (0.4 s on a quiet machine) |
+| `dovyc` (dev-built by itself), unchanged sources, cache warm | 5.9 s |
+| `dovyc` (dev-built by itself), no cache, native Arm64 | 12.8 to 15.2 s |
+| `dovyc` (dev-built by itself), no cache, clang `-O0` parts (`DOVY_NATIVE=0`) | 39.9 s |
+| `dovy`, cold | 19.1 s |
+| `dovy`, warm (its own cache) | 11.0 to 21.4 s (6.8 s on a quiet machine) |
+
+After a one-line edit of one function, the clang dev path compiles one part and its trace table again (8 s of CPU against 45 s for all of them). The compiler `dovyc` builds builds itself again to the same bytes (when both are written to a file of the same name: the macOS linker writes the name into the executable's UUID and signature).

@@ -1,0 +1,373 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@MustConsume` (chapter 10.14), as consume.rs: an instance of a type so
+// marked must reach one of the type's `@Consumes` methods on every path
+// that leaves the local holding it normally. Each body is followed once
+// with the locals still to consume on the path walked; a `@Consumes` call
+// on the local consumes it, any other use of it as a value hands the
+// obligation on, and calling its other methods or reading its fields keep
+// it pending. Branches join by keeping what is pending on either; a loop
+// may run no time, unless it is `while true`. Paths that leave by a
+// failure or by `?` with an error are exempt.
+
+import types.{Type, TypeKind}
+import hir.FuncKind
+
+// Every error of `@MustConsume` in the checked program.
+internal fun mustConsume(ck: Checker): List<BodyError> {
+    let cx = ck.cx
+    let program = cx.program
+    var out: List<BodyError> = []
+    var any = false
+    var a = 0
+    while a < program.adts.count {
+        if cx.adtHas(a, "MustConsume") {
+            any = true
+        }
+        a += 1
+    }
+    if not any {
+        return out
+    }
+    var f = 0
+    while f < program.funcs.count {
+        let body = ck.bodies[f]
+        if body != null and body.root >= 0 {
+            let w = ConsumeWalk(ck, body, cx.source(f).file)
+            _ = w.expr(body.root, [])
+            for e in w.errors {
+                out.add(e)
+            }
+        }
+        f += 1
+    }
+    return out
+}
+
+// A loop open in the walk: where its locals start in `scope`, and the
+// states its `break`s leave with.
+class OpenLoop(internal let from: Int) {
+    internal var breaks: List<List<Int>> = []
+}
+
+internal class ConsumeWalk(let ck: Checker, let body: Body, let file: Int) {
+    // The tracked locals of the blocks open, in order.
+    var scope: List<Int> = []
+    var loops: List<OpenLoop> = []
+    var reported: List<Int> = []
+    // Where each tracked local was last given its instance.
+    var originLocal: List<Int> = []
+    var originExpr: List<Int> = []
+    internal var errors: List<BodyError> = []
+
+    // The name of the `@MustConsume` type of `ty`, or "".
+    fun must(ty: Type): String {
+        let adt = ck.cx.program.types.adtOf(ty)
+        if adt >= 0 and ck.cx.adtHas(adt, "MustConsume") {
+            return ck.cx.program.adts[adt].name
+        }
+        return ""
+    }
+
+    // The `@Consumes` methods of `ty`, for the help (`consumers` of consume.rs).
+    fun consumers(ty: Type): String {
+        let program = ck.cx.program
+        let adt = program.types.adtOf(ty)
+        if adt < 0 {
+            return ""
+        }
+        var names: List<String> = []
+        var f = 0
+        while f < program.funcs.count {
+            let d = program.funcs[f]
+            if (d.kind == FuncKind.Method or d.kind == FuncKind.MutMethod) and d.owner == adt and ck.cx.funcHas(f, "Consumes") {
+                let dot = d.name.split(".")
+                names.add("`${dot[dot.count - 1]}`")
+            }
+            f += 1
+        }
+        if names.count == 0 {
+            return "it has no `@Consumes` method"
+        }
+        if names.count == 1 {
+            return "call ${names[0]}"
+        }
+        return "call ${names.take(names.count - 1).join(", ")} or ${names[names.count - 1]}"
+    }
+
+    fun report(l: Int, how: String) {
+        if reported.contains(l) {
+            return
+        }
+        reported.add(l)
+        let local = body.locals[l]
+        var at = 0
+        var i = originLocal.count - 1
+        while i >= 0 {
+            if originLocal[i] == l {
+                at = body.exprs[originExpr[i]].start
+                break
+            }
+            i -= 1
+        }
+        errors.add(BodyError(file, at, "`${local.name}` holds a `${must(local.ty)}`, which is `@MustConsume`, and $how without being consumed", help = "${consumers(local.ty)} on every path, or hand it on"))
+    }
+
+    // Reports the locals of `scope` from `from` on still pending in `st`.
+    fun leave(st: List<Int>, from: Int, how: String) {
+        var i = from
+        while i < scope.count {
+            if st.contains(scope[i]) {
+                report(scope[i], how)
+            }
+            i += 1
+        }
+    }
+
+    fun join(a: List<Int>?, b: List<Int>?): List<Int>? {
+        let x = a ?? return b
+        let y = b ?? return a
+        var out = x
+        for l in y {
+            if not out.contains(l) {
+                out.add(l)
+            }
+        }
+        return out
+    }
+
+    fun without(st: List<Int>, l: Int): List<Int> {
+        var out: List<Int> = []
+        for x in st {
+            if x != l {
+                out.add(x)
+            }
+        }
+        return out
+    }
+
+    fun withoutFrom(st: List<Int>, from: Int): List<Int> {
+        var out: List<Int> = []
+        for x in st {
+            var inner = false
+            var i = from
+            while i < scope.count {
+                if scope[i] == x {
+                    inner = true
+                }
+                i += 1
+            }
+            if not inner {
+                out.add(x)
+            }
+        }
+        return out
+    }
+
+    internal fun expr(e: Int, st: List<Int>): List<Int>? {
+        let x = body.exprs[e]
+        let out = step(e, x, st)
+        if x.ty.kind == TypeKind.Never {
+            return null
+        }
+        return out
+    }
+
+    fun step(e: Int, x: Expr, st0: List<Int>): List<Int>? {
+        var st = st0
+        let k = x.kind
+        if k == E_LOCAL {
+            return without(st, x.a)
+        }
+        if k == E_LAMBDA {
+            for c in x.places {
+                st = without(st, c)
+            }
+            return st
+        }
+        if k == E_FIELD {
+            if body.exprs[x.a].kind == E_LOCAL {
+                return st
+            }
+            return expr(x.a, st)
+        }
+        if k == E_CALL {
+            if x.b >= 0 {
+                let r = body.exprs[x.b]
+                if r.kind == E_LOCAL {
+                    if ck.cx.funcHas(x.a, "Consumes") {
+                        st = without(st, r.a)
+                    }
+                } else {
+                    st = expr(x.b, st) ?? return null
+                }
+            }
+            for a in x.items {
+                st = expr(a, st) ?? return null
+            }
+            return st
+        }
+        if k == E_BLOCK {
+            return block(x, st)
+        }
+        if k == E_IF {
+            let s = expr(x.a, st) ?? return null
+            let a = expr(x.b, s)
+            let b = if x.c >= 0 then expr(x.c, s) else s
+            return join(a, b)
+        }
+        if k == E_MATCH {
+            var s = st
+            if x.a >= 0 {
+                s = expr(x.a, st) ?? return null
+            }
+            var out: List<Int>? = null
+            for arm in x.arms {
+                var t: List<Int>? = s
+                if arm.guard >= 0 {
+                    t = expr(arm.guard, s)
+                }
+                let u = t ?? continue
+                out = join(out, expr(arm.body, u))
+            }
+            return out
+        }
+        if k == E_WHILE {
+            let c = body.exprs[x.a]
+            let forever = c.kind == E_LIT and c.lit.kind == L_BOOL and c.lit.int == 1
+            let s = expr(x.a, st) ?? return null
+            return looped(x.b, s, forever)
+        }
+        if k == E_FOR_EACH {
+            let s = expr(x.a, st) ?? return null
+            return looped(x.b, s, false)
+        }
+        if k == E_FOR_RANGE {
+            var s = expr(x.a, st) ?? return null
+            s = expr(x.b, s) ?? return null
+            return looped(x.d, s, false)
+        }
+        if k == E_BREAK or k == E_CONTINUE {
+            if not loops.isEmpty {
+                let l = loops[loops.count - 1]
+                leave(st, l.from, if k == E_BREAK then "leaves its loop by `break`" else "leaves its loop's turn by `continue`")
+                let rest = withoutFrom(st, l.from)
+                if k == E_BREAK {
+                    l.breaks.add(rest)
+                }
+            }
+            return null
+        }
+        if k == E_RETURN {
+            if x.a >= 0 {
+                st = expr(x.a, st) ?? return null
+            }
+            leave(st, 0, "is left by `return`")
+            return null
+        }
+        if k == E_LOGIC or k == E_ELVIS {
+            let s = expr(x.a, st) ?? return null
+            return join(s, expr(x.b, s))
+        }
+        if k == E_SAFE_ACCESS {
+            let s = expr(x.a, st) ?? return null
+            return join(s, expr(x.c, s))
+        }
+        for c in children(body, e) {
+            st = expr(c, st) ?? return null
+        }
+        return st
+    }
+
+    fun looped(loopBody: Int, st: List<Int>, forever: Bool): List<Int>? {
+        let l = OpenLoop(scope.count)
+        loops.add(l)
+        let end = expr(loopBody, st)
+        _ = loops.removeLast()
+        var out: List<Int>? = if forever then null else join(st, end)
+        for b in l.breaks {
+            out = join(out, b)
+        }
+        return out
+    }
+
+    fun block(x: Expr, st0: List<Int>): List<Int>? {
+        let mark = scope.count
+        var st: List<Int>? = st0
+        for s in x.stmts {
+            let cur = st ?? break
+            if s.kind == S_LET {
+                var next: List<Int>? = cur
+                if s.b >= 0 {
+                    next = expr(s.b, cur)
+                }
+                if must(body.locals[s.a].ty) != "" {
+                    scope.add(s.a)
+                    if s.b >= 0 {
+                        let n = next
+                        if n != null {
+                            var m = n
+                            m.add(s.a)
+                            next = m
+                            originLocal.add(s.a)
+                            originExpr.add(s.b)
+                        }
+                    }
+                }
+                st = next
+            } else if s.kind == S_USE {
+                st = expr(s.b, cur)
+            } else if s.kind == S_EXPR {
+                st = expr(s.a, cur)
+                let ex = body.exprs[s.a]
+                let consumed = ex.kind == E_CALL and ck.cx.funcHas(ex.a, "Consumes")
+                let name = must(ex.ty)
+                if not consumed and ex.kind != E_LOCAL and ex.kind != E_BLOCK and ex.kind != E_IF and ex.kind != E_MATCH and name != "" {
+                    errors.add(BodyError(file, ex.start, "this `$name` is `@MustConsume`, and is dropped here without being consumed", help = "keep it in a local and ${consumers(ex.ty)}"))
+                }
+            } else {
+                let next = expr(s.b, cur)
+                let t = body.exprs[s.a]
+                if next == null {
+                    st = null
+                } else {
+                    var n = next
+                    if t.kind == E_LOCAL {
+                        if scope.contains(t.a) {
+                            if n.contains(t.a) {
+                                report(t.a, "is assigned again")
+                            }
+                            n.add(t.a)
+                            originLocal.add(t.a)
+                            originExpr.add(s.b)
+                        }
+                        st = n
+                    } else if t.kind == E_FIELD and body.exprs[t.a].kind == E_LOCAL {
+                        st = n
+                    } else {
+                        st = expr(s.a, n)
+                    }
+                }
+            }
+        }
+        if x.a >= 0 {
+            let cur = st
+            if cur != null {
+                st = expr(x.a, cur)
+            }
+        }
+        let fin = st
+        if fin != null {
+            leave(fin, mark, "reaches the end of its block")
+        }
+        var result: List<Int>? = null
+        if fin != null {
+            result = withoutFrom(fin, mark)
+        }
+        while scope.count > mark {
+            _ = scope.removeLast()
+        }
+        return result
+    }
+}

@@ -89,13 +89,14 @@ fn generate_file(target: &str, at: Option<&Path>, root: Option<&Path>) -> Result
     let path = find(target, &bases).ok_or_else(|| format!("cannot find `{target}`"))?;
     let mut files = Vec::new();
     let mut seen = HashSet::new();
-    let mut todo = vec![path];
-    while let Some(p) = todo.pop() {
+    let mut todo = vec![(path, target.to_string())];
+    while let Some((p, name)) = todo.pop() {
         if !seen.insert(p.clone()) {
             continue;
         }
         let text = std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
-        let file = parse(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+        let mut file = parse(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+        file.name = name;
         let dir = p.parent().map(Path::to_path_buf).unwrap_or_default();
         for imp in &file.imports {
             if imp.starts_with("google/protobuf/") {
@@ -103,7 +104,7 @@ fn generate_file(target: &str, at: Option<&Path>, root: Option<&Path>) -> Result
             }
             let mut b: Vec<&Path> = vec![&dir];
             b.extend(bases.iter().copied());
-            todo.push(find(imp, &b).ok_or_else(|| format!("cannot find the import `{imp}`"))?);
+            todo.push((find(imp, &b).ok_or_else(|| format!("cannot find the import `{imp}`"))?, imp.clone()));
         }
         files.push(file);
     }
@@ -196,6 +197,10 @@ fn lex(text: &str) -> Result<Vec<(Tok, usize)>, String> {
 
 #[derive(Debug, Default)]
 struct ProtoFile {
+    /// The name it was imported by (the root: as `import proto` wrote it).
+    name: String,
+    /// `syntax = "proto2"`.
+    proto2: bool,
     package: String,
     imports: Vec<String>,
     messages: Vec<Message>,
@@ -367,7 +372,7 @@ fn parse(text: &str) -> Result<ProtoFile, String> {
                 p.at += 1;
                 p.expect('=')?;
                 match p.next() {
-                    Some(Tok::Str(s)) if s == "proto3" || s == "proto2" => {}
+                    Some(Tok::Str(s)) if s == "proto3" || s == "proto2" => file.proto2 = s == "proto2",
                     Some(Tok::Str(s)) => {
                         return p.err(&format!("`{s}` files are not read; Dovy reads proto3 and proto2"));
                     }
@@ -996,6 +1001,31 @@ fn generate(files: &[ProtoFile], target: &str) -> Result<String, String> {
         if package.is_empty() { String::new() } else { format!(", package `{package}`") },
         if files.iter().any(|f| !f.services.is_empty()) { "import http\n" } else { "" }
     ));
+    let mut reflection = String::new();
+    if files.iter().any(|f| !f.services.is_empty()) {
+        let mut set = String::new();
+        let mut services = Vec::new();
+        for (i, f) in files.iter().enumerate() {
+            let d = g.file_descriptor(f)?;
+            let mut names = Vec::new();
+            symbols(f, &mut names);
+            let names: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
+            set.push_str(&format!(
+                "        grpc.FileDescriptor(\"{}\", Bytes.fromHex(\"{}\") ?? Bytes.empty(), [{}]){}\n",
+                f.name,
+                hex(&d),
+                names.join(", "),
+                if i + 1 < files.len() { "," } else { "" }
+            ));
+            services.extend(f.services.iter().map(|s| format!("\"{}\"", s.full)));
+        }
+        g.out.push_str(&format!(
+            "// The files of this package and the files they import, described for reflection.\npub fun descriptors(): grpc.Descriptors = grpc.Descriptors([\n{set}    ], [{}])\n\n",
+            services.join(", ")
+        ));
+        reflection.push_str("\n        .stream(\"POST\", \"/grpc.reflection.v1.ServerReflection/ServerReflectionInfo\") { exchange -> grpc.serveStream(exchange) { ins -> grpc.reflection(ins, descriptors()) } }");
+        reflection.push_str("\n        .stream(\"POST\", \"/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo\") { exchange -> grpc.serveStream(exchange) { ins -> grpc.reflection(ins, descriptors()) } }");
+    }
     for e in &enums {
         let Kind::Enum(name, _) = g.types[&e.full].clone() else { unreachable!() };
         let short = e.full.rsplit('.').next().unwrap_or(&e.full);
@@ -1036,8 +1066,9 @@ fn generate(files: &[ProtoFile], target: &str) -> Result<String, String> {
                 let path = format!("/{}/{}", s.full, r.name);
                 let fname = field_name(&r.name);
                 let (ins, outs) = (r.input_stream, r.output_stream);
-                let param = if ins { format!("requests: List<{input}>") } else { format!("request: {input}") };
-                let ret = if outs { format!("Result<List<{output}>>") } else { format!("Result<{output}>") };
+                let param =
+                    if ins { format!("requests: Seq<{input}, any Error>") } else { format!("request: {input}") };
+                let ret = if outs { format!("Seq<{output}, any Error>") } else { format!("Result<{output}>") };
                 if !ins && !outs {
                     client.push_str(&format!(
                         "    pub fun {fname}(request: {input}): Result<{output}> {{\n        let out = grpc.callOn(connection, target, \"{path}\", request.encode(), metadata, timeout)?\n        return Ok({output}.decode(out)?)\n    }}\n"
@@ -1046,47 +1077,42 @@ fn generate(files: &[ProtoFile], target: &str) -> Result<String, String> {
                         "\n        .route(\"POST\", \"{path}\") {{ request -> grpc.answer(request) {{ body -> Ok((service.{fname}({input}.decode(body)?)?).encode()) }} }}"
                     ));
                 } else {
-                    // Streams are whole lists until the language has `Seq`.
+                    // Streams are sequences, each message sent and read as
+                    // it comes (24.5).
                     let sent = if ins {
-                        "        var sent = List<Bytes>()\n        for r in requests {\n            sent.add(r.encode())\n        }\n".to_string()
+                        format!("grpc.encodedAll(requests) {{ r -> r.encode() }}")
                     } else {
-                        "        let sent = [request.encode()]\n".to_string()
+                        "grpc.single(request.encode())".to_string()
                     };
+                    let call = format!("grpc.streamOn(connection, target, \"{path}\", {sent}, metadata, timeout)");
                     let back = if outs {
-                        "        return Ok(got)\n".to_string()
+                        format!("        return grpc.decodedAll({call}) {{ b -> {output}.decode(b) }}\n")
                     } else {
-                        format!(
-                            "        if got.count != 1 {{\n            return Err(grpc.GrpcStatus(grpc.INTERNAL, \"${{got.count}} response messages to `{}`\"))\n        }}\n        return Ok(got[0])\n",
-                            r.name
-                        )
+                        format!("        return grpc.onlyOf({call}) {{ b -> {output}.decode(b) }}\n")
                     };
-                    client.push_str(&format!(
-                        "    pub fun {fname}({param}): {ret} {{\n{sent}        let out = grpc.callAllOn(connection, target, \"{path}\", sent, metadata, timeout)?\n        var got = List<{output}>()\n        for b in out {{\n            got.add({output}.decode(b)?)\n        }}\n{back}    }}\n"
-                    ));
-                    let arg = if ins {
-                        format!(
-                            "var ins = List<{input}>()\n            for b in bodies {{\n                ins.add({input}.decode(b)?)\n            }}\n            "
-                        )
-                    } else {
-                        format!("let ins = {input}.decode(bodies[0])?\n            ")
+                    client.push_str(&format!("    pub fun {fname}({param}): {ret} {{\n{back}    }}\n"));
+                    let reply = |arg: &str| {
+                        if outs {
+                            format!("grpc.encodedAll(service.{fname}({arg})) {{ o -> o.encode() }}")
+                        } else {
+                            format!("grpc.singleEncoded(service.{fname}({arg})) {{ o -> o.encode() }}")
+                        }
                     };
-                    let reply = if outs {
-                        format!(
-                            "var outs = List<Bytes>()\n            for o in service.{fname}(ins)? {{\n                outs.add(o.encode())\n            }}\n            Ok(outs)"
-                        )
+                    let body = if ins {
+                        reply(&format!("grpc.decodedAll(ins) {{ b -> {input}.decode(b) }}"))
                     } else {
-                        format!("Ok([(service.{fname}(ins)?).encode()])")
+                        format!("grpc.withFirst(ins, {{ b -> {input}.decode(b) }}) {{ r: {input} -> {} }}", reply("r"))
                     };
                     routes.push_str(&format!(
-                        "\n        .route(\"POST\", \"{path}\") {{ request -> grpc.answerAll(request, {}) {{ bodies ->\n            {arg}{reply}\n        }} }}",
+                        "\n        .stream(\"POST\", \"{path}\") {{ exchange -> grpc.serveStream(exchange, {}) {{ ins -> {body} }} }}",
                         !ins
                     ));
                 }
                 let kind = match (ins, outs) {
                     (false, false) => "",
-                    (false, true) => ", streaming its responses (a whole list until `Seq`)",
-                    (true, false) => ", streaming its requests (a whole list until `Seq`)",
-                    (true, true) => ", streaming both ways (whole lists until `Seq`)",
+                    (false, true) => ", streaming its responses",
+                    (true, false) => ", streaming its requests",
+                    (true, true) => ", streaming both ways",
                 };
                 methods.push_str(&format!(
                     "    // `rpc {}` of `{}`{kind}.\n    fun {fname}({param}): {ret}\n",
@@ -1100,12 +1126,272 @@ fn generate(files: &[ProtoFile], target: &str) -> Result<String, String> {
             ));
             let lower = field_name(&tname);
             g.out.push_str(&format!(
-                "// The routes that serve `{}` from `service`, for `http.Server.serve`.\npub fun {lower}Router<S: {tname}>(service: S): http.Router {{\n    return http.Router(){routes}\n        .route(\"POST\", \"/grpc.health.v1.Health/Check\") {{ request -> grpc.health(request) }}\n}}\n\n",
+                "// The routes that serve `{}` from `service`, for `http.Server.serve`, with health checking and reflection.\npub fun {lower}Router<S: {tname}>(service: S): http.Router {{\n    return http.Router(){routes}\n        .route(\"POST\", \"/grpc.health.v1.Health/Check\") {{ request -> grpc.health(request) }}{reflection}\n}}\n\n",
                 s.full
             ));
         }
     }
     Ok(g.out)
+}
+
+// ---------------------------------------------------------------------
+// Descriptors, for reflection: each file as a `FileDescriptorProto` in the
+// binary format, as `protoc` would describe it.
+
+fn put_varint(out: &mut Vec<u8>, mut v: u64) {
+    while v >= 0x80 {
+        out.push((v as u8) | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+fn put_tag(out: &mut Vec<u8>, field: u64, wire: u64) {
+    put_varint(out, (field << 3) | wire);
+}
+
+fn put_int(out: &mut Vec<u8>, field: u64, v: i64) {
+    put_tag(out, field, 0);
+    put_varint(out, v as u64);
+}
+
+fn put_bytes(out: &mut Vec<u8>, field: u64, b: &[u8]) {
+    put_tag(out, field, 2);
+    put_varint(out, b.len() as u64);
+    out.extend_from_slice(b);
+}
+
+/// The JSON name `protoc` gives a field: underscores dropped, the letter
+/// after each one upper-cased.
+fn json_name(name: &str) -> String {
+    let mut out = String::new();
+    let mut up = false;
+    for c in name.chars() {
+        if c == '_' {
+            up = true;
+        } else if up {
+            out.extend(c.to_uppercase());
+            up = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The name of a map field's entry type: `my_map` is `MyMapEntry`.
+fn entry_name(field: &str) -> String {
+    let mut out = String::new();
+    let mut up = true;
+    for c in field.chars() {
+        if c == '_' {
+            up = true;
+        } else if up {
+            out.extend(c.to_uppercase());
+            up = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out + "Entry"
+}
+
+/// `FieldDescriptorProto.Type` of a scalar.
+fn scalar_number(ty: &str) -> Option<i64> {
+    Some(match ty {
+        "double" => 1,
+        "float" => 2,
+        "int64" => 3,
+        "uint64" => 4,
+        "int32" => 5,
+        "fixed64" => 6,
+        "fixed32" => 7,
+        "bool" => 8,
+        "string" => 9,
+        "bytes" => 12,
+        "uint32" => 13,
+        "sfixed32" => 15,
+        "sfixed64" => 16,
+        "sint32" => 17,
+        "sint64" => 18,
+        _ => return None,
+    })
+}
+
+impl Gen {
+    /// A field's type and type name, `type_name` fully qualified with a
+    /// leading dot.
+    fn field_type(&self, ty: &str, scope: &str) -> Result<(i64, Option<String>), String> {
+        if let Some(n) = scalar_number(ty) {
+            return Ok((n, None));
+        }
+        let full = self.resolve(ty, scope).ok_or_else(|| format!("the type `{ty}` is not declared"))?;
+        let n = match self.types[&full] {
+            Kind::Message(_) => 11,
+            Kind::Enum(..) => 14,
+        };
+        Ok((n, Some(format!(".{full}"))))
+    }
+
+    fn field_descriptor(&self, name: &str, number: i64, label: i64, ty: &str, scope: &str) -> Result<Vec<u8>, String> {
+        let mut f = Vec::new();
+        put_bytes(&mut f, 1, name.as_bytes());
+        put_int(&mut f, 3, number);
+        put_int(&mut f, 4, label);
+        let (t, type_name) = self.field_type(ty, scope)?;
+        put_int(&mut f, 5, t);
+        if let Some(n) = type_name {
+            put_bytes(&mut f, 6, n.as_bytes());
+        }
+        Ok(f)
+    }
+
+    fn message_descriptor(&self, m: &Message, proto2: bool) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+        let short = m.full.rsplit('.').next().unwrap_or(&m.full);
+        put_bytes(&mut out, 1, short.as_bytes());
+        let mut entries = Vec::new();
+        // proto3's `optional` fields each get a oneof of their own, after
+        // the written ones.
+        let mut synthetic = Vec::new();
+        for field in &m.fields {
+            let mut f = if let Some(key) = &field.key {
+                let entry = entry_name(&field.name);
+                let mut e = Vec::new();
+                put_bytes(&mut e, 1, entry.as_bytes());
+                put_bytes(&mut e, 2, &self.field_descriptor("key", 1, 1, key, &m.full)?);
+                put_bytes(&mut e, 2, &self.field_descriptor("value", 2, 1, &field.ty, &m.full)?);
+                let mut options = Vec::new();
+                put_int(&mut options, 7, 1);
+                put_bytes(&mut e, 7, &options);
+                entries.push(e);
+                let mut f = Vec::new();
+                put_bytes(&mut f, 1, field.name.as_bytes());
+                put_int(&mut f, 3, field.number);
+                put_int(&mut f, 4, 3);
+                put_int(&mut f, 5, 11);
+                put_bytes(&mut f, 6, format!(".{}.{entry}", m.full).as_bytes());
+                f
+            } else {
+                let label = if field.label == Label::Repeated { 3 } else { 1 };
+                self.field_descriptor(&field.name, field.number, label, &field.ty, &m.full)?
+            };
+            if let Some(i) = field.oneof {
+                put_int(&mut f, 9, i as i64);
+            } else if field.label == Label::Optional && !proto2 {
+                put_int(&mut f, 9, (m.oneofs.len() + synthetic.len()) as i64);
+                synthetic.push(format!("_{}", field.name));
+            }
+            put_bytes(&mut f, 10, json_name(&field.name).as_bytes());
+            if field.label == Label::Optional && !proto2 && field.oneof.is_none() {
+                put_int(&mut f, 17, 1);
+            }
+            if field.unpacked {
+                let mut options = Vec::new();
+                put_int(&mut options, 2, 0);
+                put_bytes(&mut f, 8, &options);
+            }
+            put_bytes(&mut out, 2, &f);
+        }
+        for inner in &m.messages {
+            put_bytes(&mut out, 3, &self.message_descriptor(inner, proto2)?);
+        }
+        for e in &entries {
+            put_bytes(&mut out, 3, e);
+        }
+        for e in &m.enums {
+            put_bytes(&mut out, 4, &enum_descriptor(e));
+        }
+        for o in m.oneofs.iter().chain(synthetic.iter()) {
+            let mut d = Vec::new();
+            put_bytes(&mut d, 1, o.as_bytes());
+            put_bytes(&mut out, 8, &d);
+        }
+        Ok(out)
+    }
+
+    fn file_descriptor(&self, f: &ProtoFile) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+        put_bytes(&mut out, 1, f.name.as_bytes());
+        if !f.package.is_empty() {
+            put_bytes(&mut out, 2, f.package.as_bytes());
+        }
+        for i in &f.imports {
+            put_bytes(&mut out, 3, i.as_bytes());
+        }
+        for m in &f.messages {
+            put_bytes(&mut out, 4, &self.message_descriptor(m, f.proto2)?);
+        }
+        for e in &f.enums {
+            put_bytes(&mut out, 5, &enum_descriptor(e));
+        }
+        for s in &f.services {
+            let mut d = Vec::new();
+            put_bytes(&mut d, 1, s.name.as_bytes());
+            for r in &s.rpcs {
+                let mut m = Vec::new();
+                put_bytes(&mut m, 1, r.name.as_bytes());
+                for (field, ty) in [(2, &r.input), (3, &r.output)] {
+                    let full =
+                        self.resolve(ty, &f.package).ok_or_else(|| format!("the type `{ty}` is not declared"))?;
+                    put_bytes(&mut m, field, format!(".{full}").as_bytes());
+                }
+                if r.input_stream {
+                    put_int(&mut m, 5, 1);
+                }
+                if r.output_stream {
+                    put_int(&mut m, 6, 1);
+                }
+                put_bytes(&mut d, 2, &m);
+            }
+            put_bytes(&mut out, 6, &d);
+        }
+        put_bytes(&mut out, 12, if f.proto2 { b"proto2" } else { b"proto3" });
+        Ok(out)
+    }
+}
+
+fn enum_descriptor(e: &Enum) -> Vec<u8> {
+    let mut out = Vec::new();
+    let short = e.full.rsplit('.').next().unwrap_or(&e.full);
+    put_bytes(&mut out, 1, short.as_bytes());
+    for (name, number) in &e.values {
+        let mut v = Vec::new();
+        put_bytes(&mut v, 1, name.as_bytes());
+        put_int(&mut v, 2, *number);
+        put_bytes(&mut out, 2, &v);
+    }
+    out
+}
+
+/// Every name a file declares, for `file_containing_symbol`: its
+/// messages, enums, services and methods, fully qualified.
+fn symbols(f: &ProtoFile, out: &mut Vec<String>) {
+    fn message(m: &Message, out: &mut Vec<String>) {
+        out.push(m.full.clone());
+        for inner in &m.messages {
+            message(inner, out);
+        }
+        for e in &m.enums {
+            out.push(e.full.clone());
+        }
+    }
+    for m in &f.messages {
+        message(m, out);
+    }
+    for e in &f.enums {
+        out.push(e.full.clone());
+    }
+    for s in &f.services {
+        out.push(s.full.clone());
+        for r in &s.rpcs {
+            out.push(format!("{}.{}", s.full, r.name));
+        }
+    }
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 #[cfg(test)]

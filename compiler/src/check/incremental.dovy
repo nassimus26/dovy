@@ -699,6 +699,10 @@ internal fun movedBody(body: Body, delta: Int): Body {
         let c = LocalDef(l.name, l.ty, l.mutable, l.isSelf)
         c.boxed = l.boxed
         c.isInout = l.isInout
+        if l.defStart >= 0 {
+            c.defStart = l.defStart + delta
+            c.defEnd = l.defEnd + delta
+        }
         out.locals.add(c)
     }
     for e in body.exprs {
@@ -898,7 +902,7 @@ extend Checker {
         // Its errors are its own, not those of a body that asked for it.
         let before = self.errors.count
         for d in c.errors {
-            self.errors.add(BodyError(d.file, d.start + delta, d.message))
+            self.errors.add(d.moved(delta))
         }
         incr.nested.add(before)
         incr.nested.add(self.errors.count)
@@ -914,7 +918,7 @@ extend Checker {
         kept.readExports = c.readExports
         kept.idents = c.idents
         for d in c.errors {
-            kept.errors.add(BodyError(d.file, d.start + delta, d.message))
+            kept.errors.add(d.moved(delta))
         }
         incr.produced[f] = kept
         return true

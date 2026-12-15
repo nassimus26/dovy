@@ -158,7 +158,7 @@ A failure is not a return value. It:
 
 1. unwinds the current fiber, running every pending `use` cleanup;
 2. marks the fiber's task as failed, with the message and stack trace;
-3. cancels the sibling tasks in the same scope, and fails the parent when it awaits the task.
+3. cancels the other tasks started by the same call, and fails the owning fiber at its next cancellation point, with any later sibling failure attached ([11.3](11-concurrency.md#113-structured-concurrency)).
 
 In `main`, an unhandled failure prints `failure: ` with the message, then the stack trace ([20.4](20-debugging.md#204-stack-traces)), and exits with status 70. An `Err` returned from `main` is not a failure: it prints `error: ` with the error's message and exits with status 1 ([3.9](03-bindings-and-functions.md#39-program-entry)). Failures that are always bugs include an index out of range, an integer overflow, a failed `as`, and division by zero.
 

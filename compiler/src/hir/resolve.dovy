@@ -164,7 +164,9 @@ extend Collector {
             // `s: some Shape` is `<T: Shape>` and `s: T`, the parameter
             // unnamed.
             if not someOpen {
-                problem(file, tree, node, "`some` is written in the type of a function's parameter")
+                let named = tree.child(node, Kind.PATH_TYPE)
+                let traitName = if named >= 0 then tree.textOf(named) else "Trait"
+                problem(file, tree, node, "`some` is written in the type of a function's parameter", "name a type parameter, `<T: $traitName>`, or hold any implementation: `any $traitName`")
                 return ERROR
             }
             let id = program.params.count
@@ -201,7 +203,7 @@ extend Collector {
                 }
             }
             if types.count > MAX_TUPLE {
-                problem(file, tree, node, "a tuple has at most $MAX_TUPLE elements, and this one has ${types.count}")
+                problem(file, tree, node, "a tuple has at most $MAX_TUPLE elements, and this one has ${types.count}", "declare a `value` with named fields")
                 return ERROR
             }
             lintTuple(file, tree.starts[node], tree.ends[node], types.count)
@@ -260,7 +262,7 @@ extend Collector {
             if tree.textOf(names[0]) == "c" {
                 let found = cType(self, tree.textOf(names[1]))
                 if found.kind == TypeKind.Error {
-                    problem(file, tree, names[1], "there is no C type `c.${tree.textOf(names[1])}`")
+                    problem(file, tree, names[1], "there is no C type `c.${tree.textOf(names[1])}`", "the C types are `c.Char`, `c.Short`, `c.Int`, `c.Long`, `c.LongLong`, their unsigned forms such as `c.UInt`, `c.Size`, `c.SSize`, `c.Float`, `c.Double`, `c.Bool` and `c.Str`")
                 }
                 return found
             }
@@ -279,7 +281,7 @@ extend Collector {
         let p = scoped(name)
         if p >= 0 {
             if program.params[p].size {
-                problem(file, tree, node, "`$name` is a compile-time integer, not a type")
+                problem(file, tree, node, "`$name` is a compile-time integer, not a type", "it is given where a size is expected, as in `Array<T, $name>`")
                 return ERROR
             }
             return plain(file, tree, node, given, paramType(p))
@@ -293,7 +295,7 @@ extend Collector {
         }
         let found = item(file, tree, node, name)
         if found == null {
-            problem(file, tree, node, "unknown type `$name`")
+            problem(file, tree, node, "unknown type `$name`", didYouMean(name, typeNames(file)))
             return ERROR
         }
         return typeOfItem(file, tree, node, name, found, given, selfAdt)
@@ -303,7 +305,7 @@ extend Collector {
     fun typeOfItem(file: Int, tree: Tree, node: Int, name: String, found: Item, given: TypeArgs, selfAdt: Int): Type {
         if found.kind == TRAIT {
             if not afterAny {
-                problem(file, tree, node, "`$name` is a trait; a value of any type implementing it is `any $name`")
+                problem(file, tree, node, "`$name` is a trait; a value of any type implementing it is `any $name`", "write `any ${tree.textOf(node)}`, or use `$name` as a bound: `<T: $name>`")
             }
             afterAny = false
             let tr = traitRef(file, tree, node, selfAdt) ?? return ERROR
@@ -325,7 +327,15 @@ extend Collector {
             let s = if want == 1 then "" else "s"
             let verb = if given.nodes.count == 1 then "is" else "are"
             let wanted = if required < want then "$required or $want" else "$want"
-            problem(file, tree, node, "`$name` takes $wanted type argument$s, and ${given.nodes.count} $verb given")
+            var help = ""
+            if required > 0 and given.nodes.count == 0 {
+                var ps: List<String> = []
+                for g in generics {
+                    ps.add(program.params[g].name)
+                }
+                help = "write them: `$name<${ps.join(", ")}>`"
+            }
+            problem(file, tree, node, "`$name` takes $wanted type argument$s, and ${given.nodes.count} $verb given", help)
             return ERROR
         }
         var args = autoLanes(file, tree, id, given.nodes, selfAdt)
@@ -368,7 +378,7 @@ extend Collector {
         }
         if a.busy {
             let at = a.tree.child(a.node, Kind.NAME)
-            problem(a.file, a.tree, if at >= 0 then at else a.node, "the type alias `${a.name}` names itself")
+            problem(a.file, a.tree, if at >= 0 then at else a.node, "the type alias `${a.name}` names itself", "an alias is another name for a type; for a recursive type, declare an `enum` or a `class`")
             return ERROR
         }
         a.busy = true
@@ -500,15 +510,15 @@ extend Collector {
             if scoped(name) >= 0 or primitive(name) != null {
                 problem(file, tree, node, "`$name` is not a trait")
             } else {
-                problem(file, tree, node, "unknown trait `$name`")
+                problem(file, tree, node, "unknown trait `$name`", didYouMean(name, namesOfKind(file, TRAIT)))
             }
             return null
         }
         if found.kind == ADT {
             if program.adts[found.id].kind == AdtKind.Class {
-                problem(file, tree, node, "`$name` is a class, not a trait")
+                problem(file, tree, node, "`$name` is a class, not a trait", "write `$name` itself as the type: its subclasses convert to it; only a class extends a class")
             } else {
-                problem(file, tree, node, "`$name` is a type, not a trait")
+                problem(file, tree, node, "`$name` is a type, not a trait", "only a trait can be implemented; reuse a type's code by holding one")
             }
             return null
         }
@@ -559,7 +569,11 @@ extend Collector {
             while i < want {
                 let d = paramDefault(generics[i]) ?? ERROR
                 if mentions(d, selfParam) and not known {
-                    problem(file, tree, node, "`$name`'s defaults mention `Self`, which means nothing here")
+                    var ps: List<String> = []
+                    for g in generics {
+                        ps.add(program.params[g].name)
+                    }
+                    problem(file, tree, node, "`$name`'s defaults mention `Self`, which means nothing here", "write every type argument: `$name<${ps.join(", ")}>`")
                     return null
                 }
                 var binds: List<Bind> = []
@@ -695,7 +709,7 @@ extend Collector {
                 let what = if param.size then "a compile-time integer" else "a type"
                 let other = if param.size then "a type" else "a compile-time integer"
                 let shown = program.types.show(args[i], program.names())
-                problem(file, tree, nodes[i], "`${param.name}` of `$owner` is $what, and `$shown` is $other")
+                problem(file, tree, nodes[i], "`${param.name}` of `$owner` is $what, and `$shown` is $other", if param.size then "write a number, as in `$owner<…, 4>`" else "")
                 ok = false
             }
             i += 1
@@ -722,7 +736,7 @@ extend Collector {
         } else if t.kind == TypeKind.Error {
             return [ERROR, ERROR]
         } else if t.kind == TypeKind.Param {
-            problem(file, tree, n, "`auto` needs the lane type, and it is a type parameter here")
+            problem(file, tree, n, "`auto` needs the lane type, and it is a type parameter here", "give the width: `Simd<T, N>` with `N: Int`")
             return [t, ERROR]
         } else {
             return [t, sizeType(1)]
@@ -743,7 +757,7 @@ extend Collector {
         if simd and args.count > 0 and nodes.count > 0 {
             let t = args[0]
             if t.kind != TypeKind.Int and t.kind != TypeKind.Float and t.kind != TypeKind.Param {
-                problem(file, tree, nodes[0], "the lanes of a `Simd` are numbers, and `${program.types.show(t, program.names())}` is not one")
+                problem(file, tree, nodes[0], "the lanes of a `Simd` are numbers, and `${program.types.show(t, program.names())}` is not one", "use an integer or floating-point type, such as `f32` or `i32`")
                 ok = false
             }
         }
@@ -762,7 +776,7 @@ extend Collector {
     // `@Convention(C) (A) -> R`: a C function pointer.
     fun convention(file: Int, tree: Tree, annotation: Int, f: Type): Type {
         if squeezed(tree.textOf(annotation)) != "@Convention(C)" {
-            problem(file, tree, annotation, "the annotation of a function type is `@Convention(C)`")
+            problem(file, tree, annotation, "the annotation of a function type is `@Convention(C)`", "it makes the type a C function pointer (chapter 15.2)")
             return ERROR
         }
         let cfn = preludeAdt("CFunction")
@@ -771,13 +785,13 @@ extend Collector {
         }
         for t in program.types.paramsOf(f) {
             if not crosses(t) {
-                problem(file, tree, annotation, "a C function cannot take or give ${withArticle(program.types.show(t, program.names()))}")
+                problem(file, tree, annotation, "a C function cannot take or give ${withArticle(program.types.show(t, program.names()))}", CROSSING_HELP)
                 return ERROR
             }
         }
         let result = program.types.resultOf(f) ?? UNIT
         if result.kind != TypeKind.Unit and not crosses(result) {
-            problem(file, tree, annotation, "a C function cannot take or give ${withArticle(program.types.show(result, program.names()))}")
+            problem(file, tree, annotation, "a C function cannot take or give ${withArticle(program.types.show(result, program.names()))}", CROSSING_HELP)
             return ERROR
         }
         return program.types.app(cfn, [f])
@@ -818,6 +832,10 @@ internal fun Collector.checkDyn() {
         let outer = def.generics.count + 1
         var why = ""
         for m in def.members {
+            if m.isStatic {
+                why = "its member `${m.name}` is a static function, called on a type"
+                break
+            }
             let f = program.funcs[m.func]
             if f.generics.count > outer {
                 why = "its member `${m.name}` has type parameters of its own"
@@ -835,7 +853,7 @@ internal fun Collector.checkDyn() {
             }
         }
         if why != "" {
-            problem(p.file, p.tree, p.node, "`${def.name}` cannot be used as a type: $why")
+            problem(p.file, p.tree, p.node, "`${def.name}` cannot be used as a type: $why", "an `any ${def.name}` value does not know its type; use a type parameter: `<T: ${def.name}>`")
         }
     }
 }

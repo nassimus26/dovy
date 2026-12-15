@@ -273,6 +273,9 @@ struct Machine<'p> {
     onces: Vec<u64>,
     /// The text of each live failure block, by address.
     failure_texts: HashMap<u64, Vec<u8>>,
+    /// Failures an owner raises itself, or attached to the first failure
+    /// of a call's tasks: a task's drop does not report them (11.3).
+    owned_failures: std::collections::HashSet<u64>,
     /// Blocks whose last reference went, destroyed as a work list.
     dying: Vec<u64>,
     dying_busy: bool,
@@ -326,6 +329,7 @@ impl<'p> Machine<'p> {
             found: Vec::new(),
             onces: Vec::new(),
             failure_texts: HashMap::new(),
+            owned_failures: Default::default(),
             dying: Vec::new(),
             dying_busy: false,
             sched: fibers::Sched::new(options.schedule_seed),
@@ -620,6 +624,7 @@ impl<'p> Machine<'p> {
         self.set_count(b, n)?;
         if n & (STRONG | WEAK) == 0 {
             if self.failure_texts.contains_key(&b) {
+                self.owned_failures.remove(&b);
                 self.failure_texts.remove(&b);
             }
             self.free(b)?;
@@ -1187,6 +1192,22 @@ impl<'p> Machine<'p> {
         self.store(b + 32, MTy::I64, message_len as u64)?;
         self.failure_texts.insert(b, text);
         Ok(b)
+    }
+
+    /// Attach a sibling's later failure `second` to `first`, as a line
+    /// with its message (chapter 11.3).
+    fn attach_failure(&mut self, first: u64, second: u64) -> Result<(), Raise> {
+        let text = self.failure_text_all(second).map_err(Raise::Error)?;
+        let len = self.load(second + 32, MTy::I64)? as usize;
+        let message = text[9..(9 + len).min(text.len())].to_vec();
+        let t = self.failure_texts.get_mut(&first).ok_or_else(|| Raise::Error(Error::Fault("not a failure".into())))?;
+        t.extend_from_slice(b"also failed in a sibling task: ");
+        t.extend_from_slice(&message);
+        t.push(b'\n');
+        let n = t.len() as u64;
+        self.store(first + 24, MTy::I64, n)?;
+        self.owned_failures.insert(second);
+        Ok(())
     }
 
     fn failure_text_all(&self, f: u64) -> Result<Vec<u8>, Error> {
@@ -1795,7 +1816,7 @@ impl<'p> Machine<'p> {
                 None
             }
             R::Stripe => Some(0),
-            R::FiberStart => Some(self.fiber_start(arg(0)?, arg(1)?)?),
+            R::FiberStart => Some(self.fiber_start(arg(0)?, arg(1)?, arg(2)? != 0)?),
             R::FiberWait => {
                 self.fiber_wait(arg(0)?, true)?;
                 None
@@ -1842,6 +1863,26 @@ impl<'p> Machine<'p> {
                 self.check_cancelled()?;
                 None
             }
+            R::TaskWait => {
+                let task = arg(0)?;
+                // Only the last holder of a task waits for it.
+                if task == 0 || self.load(task, MTy::I64)? & 0xFFFF_FFFF > 1 {
+                    self.task_end_wait(0)?;
+                } else {
+                    let fiber = self.load(task + arg(1)?, MTy::I64)?;
+                    self.task_end_wait(fiber)?;
+                }
+                None
+            }
+            R::TaskFailed => {
+                self.task_failed(arg(0)?)?;
+                None
+            }
+            R::CatchEnter => Some(self.catch_enter()),
+            R::CatchLeave => {
+                self.catch_leave(arg(0)?)?;
+                None
+            }
             R::TaskCancel => {
                 self.task_cancel(arg(0)?, arg(1)?)?;
                 None
@@ -1880,14 +1921,14 @@ impl<'p> Machine<'p> {
                     self.store(slot, MTy::I64, word | 1)?;
                     self.retain(f)?;
                 }
-                Some(f)
+                Some(self.seen_by_owner(f)?)
             }
             R::TaskDropFailure => {
                 let slot = arg(0)?;
                 let word = self.load(slot, MTy::I64)?;
                 let f = word & !1;
                 if f != 0 {
-                    let cancelled = self.load(f + 40, MTy::I64)? == fibers::CANCELLED;
+                    let cancelled = self.load(f + 40, MTy::I64)? != 0 || self.owned_failures.contains(&f);
                     if word & 1 == 0 && !cancelled {
                         let text = self.failure_text_all(f).map_err(Raise::Error)?;
                         self.out.stderr.extend_from_slice(&text);

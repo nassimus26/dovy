@@ -25,6 +25,7 @@ mod fiber;
 mod fs;
 mod half;
 mod io;
+mod leaks;
 mod net;
 mod pool;
 mod process;
@@ -57,6 +58,7 @@ pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: e
         // SAFETY: `entry` is the function `dovy_rt_main` was given.
         let entry: extern "C" fn() = unsafe { core::mem::transmute(entry) };
         entry();
+        fiber::drop_task_failure();
         fiber::release_main_scope();
         fiber::release_onces();
         epoch::flush();
@@ -209,6 +211,7 @@ static COUNT_LIVE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBo
 /// Read `DOVY_CHECK_LEAKS` before the first allocation.
 pub(crate) fn start_counting() {
     COUNT_LIVE.store(sys::env_set(b"DOVY_CHECK_LEAKS\0"), Ordering::Relaxed);
+    leaks::start();
 }
 
 /// Live objects whose destruction does more than free memory: instances
@@ -296,6 +299,9 @@ fn check_leaks() {
         let _ = core::fmt::Write::write_fmt(&mut f, format_args!("leak check: {live} block(s) not freed\n"));
         let n = f.1;
         sys::write_stderr(&buf[..n]);
+        if leaks::listing() {
+            leaks::report();
+        }
         sys::exit(FAILURE_STATUS);
     }
 }
@@ -473,6 +479,9 @@ pub unsafe extern "C" fn dovy_rt_release_exact(
 pub unsafe extern "C" fn dovy_rt_free_dead(block: *mut u8) {
     if COUNT_LIVE.load(Ordering::Relaxed) {
         LIVE.fetch_sub(1, Ordering::Relaxed);
+        if leaks::listing() {
+            leaks::remove(block);
+        }
     }
     // SAFETY: guaranteed by the caller.
     unsafe { pool::dealloc(block) };
@@ -487,6 +496,9 @@ pub unsafe extern "C" fn dovy_rt_free_dead(block: *mut u8) {
 pub unsafe extern "C" fn dovy_rt_free_class(block: *mut u8, class: usize) {
     if COUNT_LIVE.load(Ordering::Relaxed) {
         LIVE.fetch_sub(1, Ordering::Relaxed);
+        if leaks::listing() {
+            leaks::remove(block);
+        }
     }
     // SAFETY: guaranteed by the caller; a block of a size class came from
     // the pool.
@@ -514,6 +526,9 @@ unsafe fn release(block: *mut u8, list: *mut cycles::Blocks) {
         if !left_to_exit() {
             if COUNT_LIVE.load(Ordering::Relaxed) {
                 LIVE.fetch_sub(1, Ordering::Relaxed);
+                if leaks::listing() {
+                    leaks::remove(block);
+                }
             }
             // SAFETY: no reference to the block is left.
             unsafe { pool::dealloc(block) };
@@ -642,6 +657,9 @@ unsafe fn weak_release(block: *mut u8, pool: Option<*mut pool::Pool>) {
     if gone {
         if COUNT_LIVE.load(Ordering::Relaxed) {
             LIVE.fetch_sub(1, Ordering::Relaxed);
+            if leaks::listing() {
+                leaks::remove(block);
+            }
         }
         // SAFETY: no reference to the block is left.
         unsafe { pool::dealloc_in(pool.unwrap_or_else(fiber::pool), block) };
@@ -783,6 +801,9 @@ pub unsafe extern "C" fn dovy_rt_list_reserve(
             let new = pool::realloc(old, LIST_HEAD + cap * size);
             if new.is_null() {
                 out_of_memory();
+            }
+            if leaks::listing() {
+                leaks::moved(old, new);
             }
             (*new.cast::<ListHead>()).cap = cap;
             *slot = new;
@@ -1015,6 +1036,9 @@ pub extern "C" fn dovy_rt_alloc_class(class: usize) -> *mut u8 {
     }
     if COUNT_LIVE.load(Ordering::Relaxed) {
         LIVE.fetch_add(1, Ordering::Relaxed);
+        if leaks::listing() {
+            leaks::add(p);
+        }
     }
     p
 }
@@ -1029,6 +1053,9 @@ pub extern "C" fn dovy_rt_alloc(size: usize, _align: usize) -> *mut u8 {
     }
     if COUNT_LIVE.load(Ordering::Relaxed) {
         LIVE.fetch_add(1, Ordering::Relaxed);
+        if leaks::listing() {
+            leaks::add(p);
+        }
     }
     p
 }

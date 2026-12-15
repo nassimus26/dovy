@@ -9,7 +9,7 @@ This guide covers what the language guarantees, how to handle passwords, secrets
 | Threat | In C, C++ or unchecked code | In Dovy |
 |---|---|---|
 | Buffer overflow, use after free, double free | Memory corruption, remote code execution | Cannot happen in safe code: bounds are checked, memory is reference counted, `unsafe` blocks are explicit and searchable |
-| Integer overflow | Wraps silently, often into a too-small allocation | Stops the computation with a failure; `wrappingAdd`, `checkedAdd` and `saturatingAdd` say so when another behaviour is wanted |
+| Integer overflow | Wraps silently, often into a too-small allocation | Stops the computation with a failure; `wrappingAdd`, `checkedAdd` and `saturatingAdd` (and the same for `Sub` and `Mul`) say so when another behaviour is wanted |
 | Data race | Corrupted state, broken invariants | Does not compile ([concurrency](09-concurrency.md)) |
 | SQL injection | String concatenation into queries | Parameters are sent apart from the SQL text; repositories generate parameterized queries |
 | Secrets in logs | A `toString` that prints a password | `@Hidden` fields are left out of `show`, logs, error messages and `config.explain` |

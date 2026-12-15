@@ -33,8 +33,13 @@ SLOTS = {
     "JavaScript": ("#ee7fac", "#e24d8b"),
     "PHP": ("#008a17", "#0aac23"),
     "Python": ("#6a4ce2", "#9887ef"),
+    "Zig": ("#3d5a80", "#7d9cc4"),
+    "Mk": ("#8b1e3f", "#d0597e"),
 }
-CLOSE = ["C", "Rust", "Go", "Java", "C#", "Python"]
+# A language written for fewer programs than this share of the run is
+# left out of the means: one program is not an average.
+COVERAGE = 0.5
+CLOSE = ["C", "Rust", "Go", "Zig", "Java", "C#", "Python"]
 
 
 def css_key(lang):
@@ -155,7 +160,7 @@ def overall(data, key, title, subtitle, faster, slower):
             d, r = by.get("Dovy"), by.get(lang)
             if d and r and d[key] and r[key]:
                 ratios.append(r[key] / d[key])
-        if ratios:
+        if ratios and len(ratios) >= COVERAGE * len(data["benchmarks"]):
             rows.append((lang, geomean(ratios)))
     rows.sort(key=lambda r: r[1])
     width, left, right = 760, 230, 70
@@ -244,7 +249,7 @@ def means(data, key):
             d, r = by.get("Dovy"), by.get(lang)
             if d and r and d[key] and r[key]:
                 ratios.append(r[key] / d[key])
-        if ratios:
+        if ratios and len(ratios) >= COVERAGE * len(data["benchmarks"]):
             rows.append((lang, geomean(ratios)))
     return sorted(rows, key=lambda r: r[1])
 

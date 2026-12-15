@@ -45,8 +45,18 @@ pub class RaftHost(pub node: Int, internal config: RaftConfig = RaftConfig()) {
 
     pub fun group(id: Int): Raft? = groups.get(id)
 
+    // Stops running `group` here; its log is closed.
     pub fun close(group: Int) {
-        _ = groups.remove(group)
+        let raft = groups.remove(group) ?? return
+        raft.store.close()
+    }
+
+    // Closes every group's log: the host is no longer used.
+    pub fun closeAll() {
+        for raft in groups.values {
+            raft.store.close()
+        }
+        groups = Map()
     }
 
     // The groups that are not quiet.

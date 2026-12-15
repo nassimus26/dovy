@@ -218,12 +218,18 @@ extend FnLower {
             let ret = retPlace() ?? return false
             let f = paramPlace(0)
             let ptr = l.program.ptrBytes
+            // A catch region: a failure of a task started inside fails
+            // the fiber only until the region ends (chapter 11.3).
+            let outer = localPlace(newLocal(MTy.I64), MTy.I64)
+            push(Stmt.Call(outer, Callee.Runtime(runtimeSymbol(RuntimeFn.CatchEnter)), []))
             let exn = exnLocal()
             let caught = newBlock()
             func.blocks[cur].stmts.add(Statement(Stmt.Call(null, Callee.Indirect(f.field(0, MTy.Ptr)), [Operand.Copy(f.field(ptr, MTy.Ptr))]), loc, caught))
             assign(ret, Rvalue.Use(intOp(0, MTy.Ptr)))
+            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.CatchLeave)), [Operand.Copy(outer)]))
             termTo(Terminator.Return, caught)
             assign(ret, Rvalue.Use(Operand.Copy(localPlace(exn, MTy.Ptr))))
+            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.CatchLeave)), [Operand.Copy(outer)]))
             term(Terminator.Return)
             return true
         }
@@ -343,6 +349,22 @@ extend FnLower {
         }
         if (free or ext) and (name == "String.__byte" or name == "String.__slice" or name == "String.__find" or name == "String.__count" or name == "String.__asciiState" or name == "String.__asciiCased" or name == "__string" or name == "__parseFloat") {
             return textIntrinsic(name)
+        }
+        if ext and (name.endsWith(".wrappingAdd") or name.endsWith(".wrappingSub") or name.endsWith(".wrappingMul")) {
+            // The operation that wraps around instead of failing (2.2).
+            let pa = body.params[0]
+            let pb = body.params[1]
+            let num = l.num(localTys[pa])
+            let op = if name.endsWith(".wrappingAdd") then BinOp.AddWrap else if name.endsWith(".wrappingSub") then BinOp.SubWrap else BinOp.MulWrap
+            let x = Operand.Copy(localPlace(locals[pa], numTy(num)))
+            let y = Operand.Copy(localPlace(locals[pb], numTy(num)))
+            let r = compute(numTy(num), Rvalue.Bin(op, num, x, y, l.noSite()))
+            let ret = func.retLocal
+            if ret != null {
+                assign(localPlace(ret, numTy(num)), Rvalue.Use(r))
+            }
+            term(Terminator.Return)
+            return true
         }
         if ext and name.endsWith(".sqrt") {
             let p = body.params[0]

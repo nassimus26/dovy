@@ -8,7 +8,7 @@
 // compiler written in Rust, and writes the same text.
 
 import syntax.Kind
-import types.UNIT
+import types.{UNIT, NEVER}
 
 // The code of a computed field: what fills it, the test that a pending
 // field is it, and its line of the schema; or why it has none.
@@ -49,6 +49,16 @@ extend Collector {
         if not program.adts[id].shared {
             return "a GraphQL class is a `shared class`, since every request's fiber uses it"
         }
+        // A class with a `var` field holds its lock in every method. A
+        // subscription only starts its sequence under it, and the router's
+        // handlers run later, in fibers of their own: so these may park
+        // holding the lock as far as the compiler sees (11.6).
+        var parks = ""
+        for fd in program.adts[id].fields {
+            if fd.mutable {
+                parks = "@ParksLocked\n"
+            }
+        }
         var methods: List<Int> = []
         var methodNames: List<String> = []
         for name in members[id].keys {
@@ -68,6 +78,8 @@ extend Collector {
         var extensions = StringBuilder()
         var queries: List<String> = []
         var mutations: List<String> = []
+        var subscriptions: List<String> = []
+        var subscribe = StringBuilder()
         var k = 0
         while k < methods.count {
             let f = methods[k]
@@ -81,6 +93,15 @@ extend Collector {
                 computed.append(c.text)
                 matches.add(c.test)
                 extensions.append(c.ext)
+                continue
+            }
+            if hasBuiltin(ON_FUNC, f, 0, "Subscription") {
+                let sub = subscriptionField(id, file, gql, json, name, f, parks)
+                if sub.error != "" {
+                    return sub.error
+                }
+                subscriptions.add(sub.ext)
+                subscribe.append(sub.test)
                 continue
             }
             var kind = ""
@@ -140,13 +161,59 @@ extend Collector {
         let unknown = if matches.count == 0 then "true" else "not (${matches.join(" or ")})"
         self.addMember(id, file, "__gql_computed", "pub fun __gql_computed(level: List<$gql.PendingField>, pending: $gql.Pending, start: List<$json.JsonMember>): List<$json.JsonMember> {\n    var data = start\n${computed.build()}    for p in level {\n        if $unknown {\n            pending.errors.add($gql.GraphQLFailure(\"`\${p.on}` has no field `\${p.field.name}`\", p.path))\n        }\n    }\n    return data\n}\n", false)
         self.addMember(id, file, "execute", "/// Runs a GraphQL request against this class's fields (24.5).\npub fun execute(query: String, variables: $json.JsonValue = $json.JsonValue.Null, operationName: String? = null, maxDepth: Int = 15, maxCost: Int = 1000): $json.JsonValue {\n    let op = match $gql.prepare(query, variables, operationName, maxDepth, maxCost) {\n        Ok(o) -> o\n        Err(e) -> return $gql.result(null, [e])\n    }\n    match $gql.validate(op, graphqlSchema()) {\n        Ok(_) -> {}\n        Err(e) -> return $gql.result(null, [e])\n    }\n    var data = List<$json.JsonMember>()\n    let pending = $gql.Pending()\n    for s in op.fields {\n        match __gql_field(op.kind, s, s.alias, pending) {\n            Ok(v) -> data.add($json.JsonMember(s.alias, v))\n            Err(e) -> {\n                data.add($json.JsonMember(s.alias, $json.JsonValue.Null))\n                pending.errors.add(e)\n            }\n        }\n    }\n    var rounds = 0\n    while not pending.items.isEmpty and rounds < 32 {\n        let level = pending.items\n        pending.items = List<$gql.PendingField>()\n        data = __gql_computed(level, pending, data)\n        rounds += 1\n    }\n    return $gql.result(data, pending.errors)\n}\n", false)
-        self.addMember(id, file, "graphqlSchema", "/// The schema of this class's fields, in SDL (24.5).\npub fun graphqlSchema(): String {\n    let b = $gql.SchemaBuilder()\n${extensions.build()}    b.root(\"Query\", [${queries.join(", ")}])\n    b.root(\"Mutation\", [${mutations.join(", ")}])\n    return b.text()\n}\n", true)
-        self.addMember(id, file, "graphqlRouter", "/// Serves GraphQL requests at `path`, by POST and GET (24.5).\npub fun graphqlRouter(path: String = \"/graphql\", maxDepth: Int = 15, maxCost: Int = 1000): $http.Router {\n    return $http.Router()\n        .route(\"POST\", path) { request -> __gql_serve(request, maxDepth, maxCost) }\n        .route(\"GET\", path) { request -> __gql_serve(request, maxDepth, maxCost) }\n}\n", false)
+        self.addMember(id, file, "__gql_event", "pub fun __gql_event(s: $gql.GField, first: ($gql.Pending) -> Result<$json.JsonValue, $gql.GraphQLFailure>): $json.JsonValue {\n    var data = List<$json.JsonMember>()\n    let pending = $gql.Pending()\n    match first(pending) {\n        Ok(v) -> data.add($json.JsonMember(s.alias, v))\n        Err(e) -> {\n            data.add($json.JsonMember(s.alias, $json.JsonValue.Null))\n            pending.errors.add(e)\n        }\n    }\n    var rounds = 0\n    while not pending.items.isEmpty and rounds < 32 {\n        let level = pending.items\n        pending.items = List<$gql.PendingField>()\n        data = __gql_computed(level, pending, data)\n        rounds += 1\n    }\n    return $gql.result(data, pending.errors)\n}\n", false)
+        self.addMember(id, file, "__gql_subscription", "${parks}pub fun __gql_subscription(s: $gql.GField, path: String): Result<Seq<$json.JsonValue>, $gql.GraphQLFailure> {\n${subscribe.build()}    return Err($gql.GraphQLFailure(\"`subscription` has no field `\${s.name}`\", path))\n}\n", false)
+        self.addMember(id, file, "subscribe", "/// Runs a GraphQL operation and gives its responses as they come: one per event of a subscription, the one response of a query or mutation (24.5).\n${parks}pub fun subscribe(query: String, variables: $json.JsonValue = $json.JsonValue.Null, operationName: String? = null, maxDepth: Int = 15, maxCost: Int = 1000): Seq<$json.JsonValue> {\n    let op = match $gql.prepare(query, variables, operationName, maxDepth, maxCost) {\n        Ok(o) -> o\n        Err(e) -> return Seq.of([$gql.result(null, [e])])\n    }\n    if op.kind != \"subscription\" {\n        return Seq.of([execute(query, variables, operationName, maxDepth, maxCost)])\n    }\n    match $gql.validate(op, graphqlSchema()) {\n        Ok(_) -> {}\n        Err(e) -> return Seq.of([$gql.result(null, [e])])\n    }\n    let s = op.fields[0]\n    return match __gql_subscription(s, s.alias) {\n        Ok(events) -> events\n        Err(e) -> Seq.of([$gql.result(null, [e])])\n    }\n}\n", false)
+        self.addMember(id, file, "graphqlSchema", "/// The schema of this class's fields, in SDL (24.5).\npub fun graphqlSchema(): String {\n    let b = $gql.SchemaBuilder()\n${extensions.build()}    b.root(\"Query\", [${queries.join(", ")}])\n    b.root(\"Mutation\", [${mutations.join(", ")}])\n    b.root(\"Subscription\", [${subscriptions.join(", ")}])\n    return b.text()\n}\n", true)
+        self.addMember(id, file, "graphqlRouter", "/// Serves GraphQL requests at `path`, by POST and GET, and subscriptions there over WebSocket (`graphql-transport-ws`) and at `path/stream` over server-sent events (24.5).\n${parks}pub fun graphqlRouter(path: String = \"/graphql\", maxDepth: Int = 15, maxCost: Int = 1000): $http.Router {\n    return $http.Router()\n        .route(\"POST\", path) { request -> __gql_serve(request, maxDepth, maxCost) }\n        .route(\"GET\", path) { request -> __gql_serve(request, maxDepth, maxCost) }\n        .websocket(path, { socket -> $gql.serveSocket(socket) { q -> subscribe(q.query, q.variables, q.operationName, maxDepth, maxCost) } }, [$gql.TRANSPORT_WS])\n        .events(\"\${path}/stream\") { sink -> $gql.serveEvents(sink) { q -> subscribe(q.query, q.variables, q.operationName, maxDepth, maxCost) } }\n}\n", false)
         self.addMember(id, file, "__gql_serve", "pub fun __gql_serve(request: $http.Request, maxDepth: Int, maxCost: Int): $http.Response {\n    return match $gql.requestOf(request) {\n        Ok(q) -> $gql.respond(execute(q.query, q.variables, q.operationName, maxDepth, maxCost))\n        Err(r) -> r\n    }\n}\n", false)
         return ""
     }
 
     fun computedFail(message: String): Computed = Computed("", "", "", message)
+
+    // A subscription field `name` (`@Subscription`): adds the member that
+    // starts it; gives its line of the schema as `text` and its branch of
+    // `__gql_subscription` as `test`.
+    fun subscriptionField(id: Int, file: Int, gql: String, json: String, name: String, f: Int, parks: String): Computed {
+        let def = program.funcs[f]
+        let seq = program.types.adtOf(def.ret)
+        let targs = program.types.argsOf(def.ret)
+        if seq < 0 or program.adts[seq].name != "Seq" or targs.count != 2 {
+            return computedFail("the subscription `$name` returns a `Seq` of its events")
+        }
+        let event = targs[0]
+        let error = targs[1]
+        var lines: List<String> = ["    let args = s.args"]
+        var args: List<String> = []
+        var sdlArgs: List<String> = []
+        for p in def.params {
+            let ty = shownType(p.ty)
+            let local = "a_${p.name}"
+            let read = "$gql.argument<$ty>(args, \"${p.name}\", path)?"
+            let fallback = defaultWritten(p.fallback)
+            if fallback != null {
+                lines.add("    let $local: $ty = if $gql.has(args, \"${p.name}\") { $read } else { $fallback }")
+            } else {
+                lines.add("    let $local: $ty = $read")
+            }
+            let shownDefault = if fallback != null then " = ${fallback.replace("\"", "\\\"")}" else ""
+            sdlArgs.add("${p.name}: \${$gql.inputRef<$ty>(b)}$shownDefault")
+            args.add(local)
+        }
+        lines.add("    let events = $name(${args.join(", ")})")
+        let each = "{ v -> __gql_event(s, { pending -> $gql.select(v, s.fields, path, pending) }) }"
+        if error == NEVER {
+            lines.add("    return Ok($gql.responses(events, $each))")
+        } else {
+            lines.add("    return Ok($gql.responsesOr(events, $each, { e -> $gql.failureOf(e, path) }))")
+        }
+        self.addMember(id, file, "__gql_sub_$name", "${parks}pub fun __gql_sub_$name(s: $gql.GField, path: String): Result<Seq<$json.JsonValue>, $gql.GraphQLFailure> {\n${lines.join("\n")}\n}\n", false)
+        let params = if sdlArgs.count == 0 then "" else "(${sdlArgs.join(", ")})"
+        let field = "\"$name$params: \${$gql.typeRef<${shownType(event)}>(b)}\""
+        let branch = "    if s.name == \"$name\" {\n        return __gql_sub_$name(s, path)\n    }\n"
+        return Computed("", branch, field, "")
+    }
 
     // The code that fills the computed field `name` (`@Field`).
     fun computedField(gql: String, json: String, name: String, f: Int): Computed {

@@ -1,0 +1,107 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Positions as the Language Server Protocol counts them: a line from 0
+// and a column in UTF-16 code units (the protocol's default) or in bytes
+// (`utf-8`, when the editor offers it), against the compiler's byte
+// offsets (crates/dovy_cli/src/lsp/lines.rs).
+
+// Whether byte `b` continues a character rather than starting one.
+fun continuing(b: Int): Bool = b >= 0x80 and b < 0xC0
+
+// The UTF-16 units of the character starting with byte `b`.
+fun units(b: Int): Int = if b >= 0xF0 then 2 else 1
+
+// The length of `text` between two bytes in the encoding's units.
+internal fun widthOf(text: String, from: Int, to: Int, utf8: Bool): Int {
+    if utf8 {
+        return to - from
+    }
+    var n = 0
+    var i = from
+    while i < to {
+        let b = text.__byte(i)
+        if not continuing(b) {
+            n += units(b)
+        }
+        i += 1
+    }
+    return n
+}
+
+// Where each line of a text starts.
+internal class LineIndex(internal text: String) {
+    internal var starts: List<Int> = [0]
+
+    internal fun build(): LineIndex {
+        var i = 0
+        while i < text.byteCount {
+            if text.__byte(i) == 10 {
+                starts.add(i + 1)
+            }
+            i += 1
+        }
+        return self
+    }
+
+    // The line and column of a byte offset. An offset inside a character
+    // counts from the character's start.
+    internal fun position(offset: Int, utf8: Bool): (Int, Int) {
+        var at = if offset > text.byteCount then text.byteCount else offset
+        if at < 0 {
+            at = 0
+        }
+        while at > 0 and at < text.byteCount and continuing(text.__byte(at)) {
+            at -= 1
+        }
+        // The last line starting at or before `at`.
+        var lo = 0
+        var hi = starts.count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if starts[mid] <= at {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        return (lo, widthOf(text, starts[lo], at, utf8))
+    }
+
+    // The byte offset of a line and column. A column past the end of its
+    // line is the line's end (before its line break), a line past the last
+    // is the end of the text, and a column inside a character (half of a
+    // UTF-16 pair) is the character's start.
+    internal fun offset(line: Int, col: Int, utf8: Bool): Int {
+        if line < 0 or line >= starts.count {
+            return text.byteCount
+        }
+        let start = starts[line]
+        var end = if line + 1 < starts.count then starts[line + 1] - 1 else text.byteCount
+        if end > start and text.__byte(end - 1) == 13 {
+            end -= 1
+        }
+        if utf8 {
+            var at = if col < end - start then start + col else end
+            while at > start and at < text.byteCount and continuing(text.__byte(at)) {
+                at -= 1
+            }
+            return at
+        }
+        var n = 0
+        var i = start
+        while i < end {
+            let b = text.__byte(i)
+            if not continuing(b) {
+                if n + units(b) > col {
+                    return i
+                }
+                n += units(b)
+            }
+            i += 1
+        }
+        return end
+    }
+}
+
+internal fun lineIndex(text: String): LineIndex = LineIndex(text).build()
