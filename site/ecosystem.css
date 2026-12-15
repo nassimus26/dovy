@@ -1,5 +1,5 @@
-/* The proofs of concept: Dovy-DB, Dovy-Cache, Dovy-Stream, Dovy-AI and
-   Dovy-UI. Used by poc.html and by the showcase band of index.html. Each
+/* The Dovy ecosystem: Dovy-DB, Dovy-Cache, Dovy-Stream, Dovy-AI and
+   Dovy-UI. Used by ecosystem.html and by the showcase band of index.html. Each
    product has its own colour (--p), readable in both themes. */
 .p-db, .p-cache, .p-stream, .p-ai, .p-ui, .lib-name { --p: #7c4dff; --p2: #a46bff; }
 :root:not([data-theme="light"]) :is(.p-db, .p-cache, .p-stream, .p-ai, .p-ui, .lib-name) { --p: #a585ff; --p2: #c4a8ff; }
@@ -45,7 +45,7 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 .ph-poc-chips .poc-chip span { font-weight: 600; opacity: .85; }
 .ph-poc-link { margin: 10px 0 0; font-weight: 600; }
 
-/* poc.html */
+/* ecosystem.html */
 .poc-hero { padding: 72px 0 56px; text-align: center; background:
   radial-gradient(700px 360px at 15% -10%, color-mix(in srgb, #1f7ae0 26%, transparent), transparent 70%),
   radial-gradient(600px 320px at 50% -20%, color-mix(in srgb, #e0364b 16%, transparent), transparent 70%),

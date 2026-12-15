@@ -44,7 +44,7 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
   its own branch, `claude/<topic>`.
 - **Priority:** Phase 4, the compiler written in Dovy, comes before
   everything else. Dovy-Cache and Dovy-Stream
-  (steps of Phase 5, the proofs of concept) wait for it.
+  (steps of Phase 5, the Ecosystem) wait for it.
 - Cartocrypt is a separate product and not part of this repository.
 
 ## Where progress is recorded
@@ -52,8 +52,8 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
 - `spec/roadmap.md`, "Implementation status": the source of truth. It has
   one row per step, with a percentage and what is left. Overall on
   2026-12-15: about 47% (57.7 of 123.7 units). Phase 4 is at about 96%.
-  Since 2026-12-15, Phase 5 "Proofs of concept" holds every proof of
-  concept as a step (5.1 Dovy-DB, 5.2 Dovy-Cache, 5.3 Dovy-Stream,
+  Since 2026-12-15, Phase 5 "Ecosystem" (named "Proofs of concept"
+  until the rename that day) holds every product as a step (5.1 Dovy-DB, 5.2 Dovy-Cache, 5.3 Dovy-Stream,
   5.4 Dovy-AI, 5.5 Dovy-UI); the migration demo is Phase 6, Usable 0.x
   Phase 7, 1.0 Phase 8.
 - `bench/results/HISTORY.md` and `bench/results/*.json|md` hold benchmark runs; see
