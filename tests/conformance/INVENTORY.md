@@ -44,7 +44,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 4.3 Methods | run/element_lists.dovy, errors/element_lists.dovy |
 | 4.4 Properties | run/setters_lazy_fields.dovy, errors/setters_lazy_fields.dovy |
 | 4.5 Static members | none |
-| 4.6 Nested types | run/nested_types.dovy |
+| 4.6 Nested types | run/nested_types.dovy, run/nested_traits.dovy |
 | 4.7 Extending a type | run/builtin_traits.dovy, run/extend_blocks.dovy, run/operator_overloads.dovy, run/simd_scalar.dovy, errors/builtin_traits.dovy, errors/extend_blocks.dovy, errors/operator_overloads.dovy |
 | 4.8 Generated members | run/data.dovy, run/maps.dovy, run/recursive_eq.dovy, errors/data.dovy, errors/derive.dovy |
 | 4.9 Operators on your own types | run/extend_traits.dovy, errors/extend_blocks.dovy |

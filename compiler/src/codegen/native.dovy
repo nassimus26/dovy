@@ -225,6 +225,10 @@ fun stmtGap(program: Program, s: Stmt): String? {
 // table.
 internal class NativeOutput {
     pub var asm = X64()
+    // Whether a function reads its own index from its `dovy_fi_` symbol
+    // in the trace tables' object, so that its code does not depend on
+    // where it is in the program (an object the build cache keeps).
+    pub var indexBySymbol = false
     pub var rodata = ByteBuffer()
     pub var functions: List<DefinedFunction> = []
     pub var codes: List<Code> = []
@@ -255,9 +259,10 @@ internal class NativeOutput {
 
 // The object of the functions `chosen` marks, and the trace information
 // of each, for an x86-64 Linux target.
-internal fun nativeObject(program: Program, chosen: List<Bool>, primary: Bool = false): Result<(Bytes, DebugInfo), String> {
+internal fun nativeObject(program: Program, chosen: List<Bool>, primary: Bool = false, indexBySymbol: Bool = false): Result<(Bytes, DebugInfo), String> {
     let t0 = __monotonicNanos()
     var out = NativeOutput()
+    out.indexBySymbol = indexBySymbol
     var i = 0
     while i < program.functions.count {
         if chosen[i] {
@@ -934,7 +939,12 @@ class NativeFn(program: Program, func: Function, index: Int, out: NativeOutput) 
         asm.leaSymbol(RSI, RODATA_SYMBOL, out.dataOffset(program, site))
         asm.movImm(RDX, len)
         asm.mov(RCX, RBP)
-        asm.movImm(R8, index)
+        if out.indexBySymbol {
+            asm.leaSymbol(R8, "$INDEX_SYMBOL_PREFIX${textOf(func.symbol)}", 0)
+            asm.load(R8, R8, 0, 4)
+        } else {
+            asm.movImm(R8, index)
+        }
     }
 
     fun trap(kind: TrapKind, site: Int) {
