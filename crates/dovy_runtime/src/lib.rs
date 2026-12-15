@@ -338,6 +338,9 @@ pub unsafe extern "C" fn dovy_rt_retain(block: *mut u8) {
         if count_of(h).fetch_add(1, Ordering::Relaxed) & STRONG == 0 {
             retained_dying();
         }
+        if leaks::listing() {
+            leaks::retained(block);
+        }
         return;
     }
     if c & STRONG == 0 {
