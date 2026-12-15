@@ -5,7 +5,7 @@
 // across nodes, operations that run where the shards are, and the
 // collectives between devices.
 import cluster
-import cluster.{Mesh, MeshErrorKind, Simulation, shard, Layer, Activation, Loss}
+import cluster.{Mesh, MeshErrorKind, Simulation, shard, Layer, Activation, Loss, Optimizer}
 import tensor.{Tensor, tensor, matrix}
 
 // 0, k, 2k ... as `f32`s, `n` of them.
@@ -42,6 +42,7 @@ fun main() {
     pipelined(mesh)
     pipelineTraining(mesh)
     classifier(mesh)
+    optimizers(mesh)
     mesh.close()
     sim.close()
 }
@@ -360,4 +361,84 @@ fun classifier(mesh: Mesh) {
     }
     squashed.free()
     pipe.free()
+}
+
+// The gradients of three layers (`relu`, `relu`, none) for the mean
+// squared error, computed here.
+fun gradsOf(x: Tensor<f32>, t: Tensor<f32>, ws: List<Tensor<f32>>): List<Tensor<f32>> {
+    let z1 = x.matmul(ws[0])
+    let h1 = z1.relu()
+    let z2 = h1.matmul(ws[1])
+    let h2 = z2.relu()
+    let d3 = (h2.matmul(ws[2]) - t) * (f32(2) / f32(t.shape[0] * t.shape[1]))
+    let d2 = d3.matmul(ws[2].t) * z2.step()
+    let d1 = d2.matmul(ws[1].t) * z1.step()
+    return [x.t.matmul(d1), h1.t.matmul(d2), h2.t.matmul(d3)]
+}
+
+// Momentum and Adam kept on each stage, against the same steps here.
+fun optimizers(mesh: Mesh) {
+    let x = tensor(small(32), [8, 4])
+    let t = tensor(small(16), [8, 2])
+    let start = [tensor(small(24), [4, 6]), tensor(small(30), [6, 5]), tensor(small(10), [5, 2])]
+    let rate = f32(1) / f32(256)
+    // Momentum.
+    let pipe = mesh.pipeline(start).ok() ?? fail("pipeline")
+    var ws = start
+    var vs = start.map { it.zerosLike() }
+    for _ in 0..<3 {
+        _ = pipe.train(x, t, micro = 2, rate = rate, optimizer = Optimizer.sgd(momentum = f32(0.5))).ok() ?? fail("train")
+        let gs = gradsOf(x, t, ws)
+        var next: List<Tensor<f32>> = []
+        var nv: List<Tensor<f32>> = []
+        for k in 0..<3 {
+            let v = vs[k] * f32(0.5) + gs[k]
+            nv.add(v)
+            next.add(ws[k] - v * rate)
+        }
+        ws = next
+        vs = nv
+    }
+    let got = pipe.weights().ok() ?? fail("weights")
+    var close: List<Bool> = []
+    for k in 0..<3 {
+        close.add(farthest(got[k].toList(), ws[k].toList()) < f32(1e-5))
+    }
+    print(close)
+    pipe.free()
+    // Adam.
+    let adam = mesh.pipeline(start).ok() ?? fail("pipeline")
+    var aw = start
+    var ms = start.map { it.zerosLike() }
+    var ss = start.map { it.zerosLike() }
+    var b1 = f32(1)
+    var b2 = f32(1)
+    for _ in 0..<3 {
+        _ = adam.train(x, t, micro = 4, rate = rate, optimizer = Optimizer.adam()).ok() ?? fail("train")
+        let gs = gradsOf(x, t, aw)
+        b1 = b1 * f32(0.9)
+        b2 = b2 * f32(0.999)
+        var next: List<Tensor<f32>> = []
+        var nm: List<Tensor<f32>> = []
+        var ns: List<Tensor<f32>> = []
+        for k in 0..<3 {
+            let m = ms[k] * f32(0.9) + gs[k] * f32(0.1)
+            let s = ss[k] * f32(0.999) + gs[k] * gs[k] * (f32(1) - f32(0.999))
+            nm.add(m)
+            ns.add(s)
+            let mh = m / (f32(1) - b1)
+            let sh = s / (f32(1) - b2)
+            next.add(aw[k] - mh.zip(sh, { a, b -> a / (b.sqrt() + f32(1e-8)) }) * rate)
+        }
+        aw = next
+        ms = nm
+        ss = ns
+    }
+    let gotAdam = adam.weights().ok() ?? fail("weights")
+    var closeAdam: List<Bool> = []
+    for k in 0..<3 {
+        closeAdam.add(farthest(gotAdam[k].toList(), aw[k].toList()) < f32(1e-4))
+    }
+    print(closeAdam)
+    adam.free()
 }
