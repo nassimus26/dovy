@@ -1,0 +1,21 @@
+error: `wrt` lists the positions of `f`'s parameters to differentiate, as `wrt = (0, 2)`; each must be a parameter with a gradient
+  --> autodiff_wrt.dovy:16:19
+   |
+16 |     print(grad(f, wrt = 3)(1.0, 2.0, 1))
+   |                   ^^^^^^^
+error: `wrt` lists the positions of `f`'s parameters to differentiate, as `wrt = (0, 2)`; each must be a parameter with a gradient
+  --> autodiff_wrt.dovy:17:19
+   |
+17 |     print(grad(f, wrt = 2)(1.0, 2.0, 1))
+   |                   ^^^^^^^
+error: `wrt` lists the positions of `f`'s parameters to differentiate, as `wrt = (0, 2)`; each must be a parameter with a gradient
+  --> autodiff_wrt.dovy:18:19
+   |
+18 |     print(grad(f, wrt = (0, b))(1.0, 2.0, 1))
+   |                   ^^^^^^^^^^^^
+error: `jacobian` takes no `wrt`
+  --> autodiff_wrt.dovy:19:23
+   |
+19 |     print(jacobian(g, wrt = 0)(1.0))
+   |                       ^^^^^^^
+error: could not compile `autodiff_wrt`: 4 errors
