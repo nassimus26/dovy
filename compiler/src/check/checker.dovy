@@ -4235,6 +4235,22 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             el = branch(elseNode, ff, expect)
             let never = ty(th) == NEVER and ty(el) == NEVER
             t = if never then NEVER else expect.ty
+        } else if self.emptyLiteral(thenNode) and not self.emptyLiteral(elseNode) {
+            // `if c then [] else xs`: the empty literal takes the other
+            // branch's type.
+            el = branch(elseNode, ff, expect)
+            let et = ty(el)
+            th = branch(thenNode, tf, if et == NEVER then expect else hintOf(et))
+            let tt = ty(th)
+            let joined = lub(tt, et)
+            if joined != null {
+                coerce(th, joined)
+                coerce(el, joined)
+                t = joined
+            } else {
+                error(body.exprs[el].start, "the branches of this `if` have different types: `${show(tt)}` and `${show(et)}`", body.exprs[el].end, "both branches must give a value of the same type")
+                t = ERROR
+            }
         } else {
             th = branch(thenNode, tf, expect)
             let tt = ty(th)
@@ -4266,6 +4282,20 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         e.b = th
         e.c = el
         return body.exprs.count - 1
+    }
+
+    // `[]` or `[:]`, alone or as the only statement of a block: a literal
+    // whose type comes from where it is used.
+    internal fun emptyLiteral(node: Int): Bool {
+        let k = tree.kinds[node]
+        if k == Kind.LIST_EXPR or k == Kind.MAP_EXPR {
+            return tree.nodes(node).isEmpty
+        }
+        if k == Kind.BLOCK {
+            let inner = tree.nodes(node)
+            return inner.count == 1 and tree.kinds[inner[0]] == Kind.EXPR_STMT and tree.firstNode(inner[0]) >= 0 and self.emptyLiteral(tree.firstNode(inner[0]))
+        }
+        return false
     }
 
     internal fun returnExpr(node: Int): Int {
