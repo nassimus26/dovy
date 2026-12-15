@@ -1328,7 +1328,8 @@ mod imp {
         // SAFETY: as above.
         unsafe { info.add(16).cast::<u32>().write((len * 2) as u32) };
         let size = 20 + (len + 1) * 2;
-        let h = open(from, DELETE | SYNCHRONIZE, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+        let h =
+            open(from, DELETE | SYNCHRONIZE, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
         let ok = h != INVALID && {
             // SAFETY: `h` is open; `info` is a FILE_RENAME_INFO of `size`
             // bytes.

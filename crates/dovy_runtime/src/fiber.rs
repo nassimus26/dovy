@@ -1859,7 +1859,15 @@ unsafe fn forget_timer(t: *mut Timer) {
 /// or a task's over a timeout's, and an outer timeout (armed earlier, a
 /// smaller number) over an inner one.
 fn outranks(a: u64, b: u64) -> bool {
-    let rank = |r: u64| if r == 0 { 0 } else if r >= TASK_FAILED { r } else { (1 << 62) - r.min(1 << 61) };
+    let rank = |r: u64| {
+        if r == 0 {
+            0
+        } else if r >= TASK_FAILED {
+            r
+        } else {
+            (1 << 62) - r.min(1 << 61)
+        }
+    };
     rank(a) > rank(b)
 }
 
