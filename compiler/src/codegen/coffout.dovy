@@ -371,3 +371,124 @@ fun unwindSections(fns: List<WinUnwind>): (CoffSection, CoffSection) {
     p.bytes = pdata
     return (x, p)
 }
+
+// ------------------------------------------------------------- Arm64
+
+// The Arm64 relocations used: a 32-bit address from the image's base, a
+// branch, the page of an address (`adrp`) and its offset in the page for
+// `add`, and a 64-bit address.
+internal const IMAGE_REL_ARM64_ADDR32NB: Int = 2
+internal const IMAGE_REL_ARM64_BRANCH26: Int = 3
+internal const IMAGE_REL_ARM64_PAGEBASE_REL21: Int = 4
+internal const IMAGE_REL_ARM64_PAGEOFFSET_12A: Int = 6
+internal const IMAGE_REL_ARM64_ADDR64: Int = 14
+
+// An Arm64 function's code range, the bytes its prologue allocates under
+// the saved frame and link registers, and where its epilogue (`mov sp,
+// x29`, `ldp x29, x30, [sp], #16`, `ret`) starts.
+internal value A64Unwind(pub start: Int, pub size: Int, pub frame: Int, pub epilogue: Int)
+
+// The Arm64 code generator's object as COFF sections: the code, whose
+// relocations come as for Mach-O, its read-only data with the local
+// symbols naming it, the data sections (`__data` writable, the rest
+// read-only), and the unwind tables.
+internal fun coffObjectA64(text: ByteBuffer, rodata: ByteBuffer, relocs: List<NativeReloc>, functions: List<DefinedFunction>, dataSymbols: List<(String, Int)>, extra: List<MachSection>, unwind: List<A64Unwind>): Bytes {
+    var textSection = CoffSection(".text", text, SCN_TEXT)
+    for r in relocs {
+        let kind = if r.kind == ARM64_RELOC_BRANCH26 then IMAGE_REL_ARM64_BRANCH26 else if r.kind == ARM64_RELOC_PAGE21 then IMAGE_REL_ARM64_PAGEBASE_REL21 else if r.kind == ARM64_RELOC_PAGEOFF12 then IMAGE_REL_ARM64_PAGEOFFSET_12A else -1
+        if kind < 0 {
+            fail("the relocation kind ${r.kind} has no COFF counterpart")
+        }
+        textSection.relocs.add((r.offset, r.symbol, kind))
+    }
+    for f in functions {
+        textSection.symbols.add(CoffSymbol(f.symbol, f.offset, true, f.global))
+    }
+    var ro = CoffSection(".rdata", rodata, SCN_RDATA)
+    for (name, offset) in dataSymbols {
+        ro.symbols.add(CoffSymbol(name, offset, false, false))
+    }
+    var sections = [textSection, ro]
+    for m in extra {
+        let writable = m.name == "__data"
+        var s = CoffSection(if writable then ".data" else ".rdata\$dovy", m.bytes, if writable then SCN_DATA else SCN_RDATA)
+        for (offset, name) in m.relocs {
+            s.relocs.add((offset, name, IMAGE_REL_ARM64_ADDR64))
+        }
+        for (name, offset, _) in m.symbols {
+            s.symbols.add(CoffSymbol(name, offset, false, true))
+        }
+        sections.add(s)
+    }
+    if not unwind.isEmpty {
+        let (xdata, pdata) = unwindSectionsA64(unwind)
+        sections.add(xdata)
+        sections.add(pdata)
+    }
+    return writeCoff(IMAGE_FILE_MACHINE_ARM64, sections)
+}
+
+// The `.xdata` records of Arm64 functions, with their unwind codes, and
+// the `.pdata` entries pointing at each function and its record. The
+// prologue is `stp x29, x30, [sp, #-16]!`, `mov x29, sp`, then `sub sp`
+// once or twice (the high part of the size, then the low twelve bits).
+fun unwindSectionsA64(fns: List<A64Unwind>): (CoffSection, CoffSection) {
+    var xdata = ByteBuffer()
+    var pdata = ByteBuffer()
+    var x = CoffSection(".xdata", xdata, SCN_UNWIND)
+    var p = CoffSection(".pdata", pdata, SCN_UNWIND)
+    for f in fns {
+        // A record covers up to a megabyte of code: a function longer
+        // than that goes without one.
+        if f.size / 4 >= 262144 {
+            continue
+        }
+        let at = xdata.count
+        // The codes, the prologue's last instruction first.
+        var codes: List<Int> = []
+        let hi = (f.frame >> 12) << 12
+        let lo = f.frame & 4095
+        for size in [lo, hi] {
+            if size > 0 {
+                allocCode(&codes, size)
+            }
+        }
+        let epilogueIndex = codes.count
+        // set_fp, save_fplr_x of 16 bytes, end.
+        codes.addAll([225, 129, 228])
+        while codes.count % 4 != 0 {
+            // nop padding after the end.
+            codes.add(227)
+        }
+        let words = codes.count / 4
+        // Function length in words, one epilogue scope listed after.
+        xdata.addU32(((f.size / 4) & 262143) | (1 << 22) | (words << 27))
+        xdata.addU32(((f.epilogue / 4) & 262143) | (epilogueIndex << 22))
+        for c in codes {
+            xdata.add(u8(c))
+        }
+        p.relocs.add((pdata.count, ".text", IMAGE_REL_ARM64_ADDR32NB))
+        pdata.addU32(f.start)
+        p.relocs.add((pdata.count, ".xdata", IMAGE_REL_ARM64_ADDR32NB))
+        pdata.addU32(at)
+    }
+    x.bytes = xdata
+    p.bytes = pdata
+    return (x, p)
+}
+
+// The code of one `sub sp, sp, #size`: alloc_s, alloc_m or alloc_l.
+fun allocCode(codes: inout List<Int>, size: Int) {
+    let units = size / 16
+    if units < 32 {
+        codes.add(units)
+    } else if units < 2048 {
+        codes.add(192 | (units >> 8))
+        codes.add(units & 255)
+    } else {
+        codes.add(224)
+        codes.add((units >> 16) & 255)
+        codes.add((units >> 8) & 255)
+        codes.add(units & 255)
+    }
+}
