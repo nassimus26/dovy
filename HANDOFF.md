@@ -361,6 +361,17 @@ that compares their dumps.
    - `fs.rename` replaces an open file on Windows too (FileRenameInfoEx with
      POSIX semantics, falling back to MoveFileExW). Conformance
      `run/fs_rename_open`.
+   - The first full main run after the Cranelift change (49504325531,
+     2156399) never finished: every platform job hung in `Test`, in
+     `the_database_packages_pass_their_tests`, on `dovydb_s3_test`. The
+     test ended, then waited for its HTTP server task; the server waited
+     for its workers, each parked on a kept-alive connection of an S3
+     client that the test would release only after that wait.
+     `Listening.close()` now ends `serve`'s open connections too (the
+     workers are cancelled when the listener closed or failed; a `serve`
+     with a `connections` count still waits for them). Reproduced and
+     checked in the cloud: the S3 test takes 0.04 s, the whole
+     `dovy test --group db` and the HTTP conformance programs pass.
    Left:
    - `run/fs_rename_open` was checked on macOS and type-checked for
      Windows, not yet run there: watch it in a windows job on main (or
