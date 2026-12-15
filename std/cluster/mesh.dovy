@@ -499,6 +499,13 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
 /// pipeline (`mesh.pipeline(weights)`).
 pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, internal inputs: Int, internal acts: List<Int>, internal biased: List<Bool>) {
     var runs = 0
+    var held: List<Int> = []
+
+    /// The most micro-batches each stage held at once in the last
+    /// training step, by stage: with one forward, one backward, stage `i`
+    /// of `stages` holds at most `stages - i`, however many micro-batches
+    /// the batch is cut into.
+    pub fun peaks(): List<Int> = held
 
     /// The layers applied to `x`, whose rows are cut into `micro`
     /// micro-batches: device 0 takes them in turn, and each device sends
@@ -589,12 +596,19 @@ pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, i
             let last = i == stages - 1
             let next = if last { at[i] } else { at[i + 1] }
             let prev = if i == 0 { at[0] } else { at[i - 1] }
-            args.add([encodeArg("train"), encodeArg(slot(key, i)), encodeArg(run), encodeArg(i), encodeArg(n), encodeArg(last), encodeArg(next.node), encodeArg(prev.node), encodeArg(scale), encodeArg(rate), encodeArg(acts[i]), encodeArg(biasKey(i)), encodeArg(entropy)])
+            args.add([encodeArg("train"), encodeArg(slot(key, i)), encodeArg(run), encodeArg(i), encodeArg(n), encodeArg(last), encodeArg(next.node), encodeArg(prev.node), encodeArg(scale), encodeArg(rate), encodeArg(acts[i]), encodeArg(biasKey(i)), encodeArg(entropy), encodeArg(stages - i)])
         }
         let done = meshAll(mesh, args)
         _ = meshAll(mesh, eachSlot(mesh, run) { s -> [encodeArg("drop"), encodeArg("$run/")] })
         let replies = done?
-        let total = decodeMesh<f64>(replies[stages - 1])?
+        var peaks: List<Int> = []
+        var total = f64(0)
+        for i in 0..<stages {
+            let got = decodeMesh<List<f64>>(replies[i])?
+            peaks.add(Int(got[1]))
+            total = got[0]
+        }
+        held = peaks
         return Ok(f32(total / f64(per)))
     }
 
@@ -959,11 +973,14 @@ fun meshAll(mesh: Mesh, args: List<List<Bytes>>): Result<List<Bytes>, MeshError>
     return Ok(out)
 }
 
-// One stage of a pipeline's training step on its device: the forward pass
-// of every micro-batch, keeping its input and output; the backward pass of
-// each micro-batch as its output's gradient arrives (at once on the last
-// stage, from the targets); then the layer moved by its gradient. Gives
-// the sum of squared errors on the last stage.
+// One stage of a pipeline's training step on its device, run one forward,
+// one backward: a stage keeps the input and output of at most as many
+// micro-batches as there are stages from it to the last one, and once it
+// holds that many it waits for the gradient of the oldest before taking the
+// next. The last stage starts each backward pass as soon as it has the
+// output, from the targets. Then the layer moves by its gradient, summed
+// over the micro-batches in order. Gives the sum of squared errors (or the
+// cross-entropy) on the last stage, and the most micro-batches held.
 fun trainStage(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
     let wKey = decodeArg<String>(args[1])?
     let w = unpiece(local(me, wKey)?)
@@ -978,65 +995,82 @@ fun trainStage(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
     let act = decodeArg<Int>(args[10])?
     let biasKey = decodeArg<String>(args[11])?
     let entropy = decodeArg<Bool>(args[12])?
+    let room = decodeArg<Int>(args[13])?
     let bias = biasOf(me, biasKey)?
     let here = me.node.id
+    // The micro-batches gone forward and not yet back, oldest first.
     var inputs: List<Tensor<f32>> = []
     var outputs: List<Tensor<f32>> = []
     var values: List<Tensor<f32>> = []
     var grad = w.zerosLike()
     var biasGrad: Tensor<f32>? = null
     var squared = f64(0)
-    // Forward, and on the last stage the start of each backward pass.
-    for m in 0..<n {
-        let got = meshStore.whenPut("$here|$run/in$i/$m", "$here|$run/in$i/failed")
-        if got == null {
-            _ = failBack(me, prev, run, i)
-            return Err("an earlier stage failed")
-        }
-        let b = got
-        let x = unpiece(decodeArg<Piece>(b)?)
-        meshStore.drop("$here|$run/in$i/$m")
-        let z = withBias(x.matmul(w), bias)
-        let y = activate(act, z)
-        inputs.add(x)
-        outputs.add(z)
-        values.add(y)
-        if last {
-            let t = unpiece(local(me, "$run/target/$m")?)
-            var dy = y - t
-            if entropy {
-                let p = y.softmax()
-                let logs = p.log().toList()
-                let ts = t.toList()
-                for k in 0..<ts.count {
-                    if ts[k] != f32(0) {
-                        squared -= f64(ts[k]) * f64(logs[k])
+    var peak = 0
+    var ahead = 0
+    var back = 0
+    while back < n {
+        if ahead < n and (last or inputs.count < room) {
+            // The forward pass of the next micro-batch.
+            let m = ahead
+            ahead += 1
+            let got = meshStore.whenPut("$here|$run/in$i/$m", "$here|$run/in$i/failed")
+            if got == null {
+                _ = failBack(me, prev, run, i)
+                return Err("an earlier stage failed")
+            }
+            let b = got
+            let x = unpiece(decodeArg<Piece>(b)?)
+            meshStore.drop("$here|$run/in$i/$m")
+            let z = withBias(x.matmul(w), bias)
+            let y = activate(act, z)
+            if last {
+                // And at once its backward pass, from the target.
+                back += 1
+                if peak == 0 {
+                    peak = 1
+                }
+                let t = unpiece(local(me, "$run/target/$m")?)
+                var dy = y - t
+                if entropy {
+                    let p = y.softmax()
+                    let logs = p.log().toList()
+                    let ts = t.toList()
+                    for k in 0..<ts.count {
+                        if ts[k] != f32(0) {
+                            squared -= f64(ts[k]) * f64(logs[k])
+                        }
+                    }
+                    dy = p - t
+                } else {
+                    for v in dy.toList() {
+                        squared += f64(v) * f64(v)
                     }
                 }
-                dy = p - t
+                let dz = throughActivation(act, dy * scale, z, y)
+                grad = grad + x.t.matmul(dz)
+                biasGrad = addRows(biasGrad, dz, bias != null)
+                if i > 0 {
+                    sendBack(me, prev, "$run/grad${i - 1}/$m", dz.matmul(w.t), run, i)?
+                }
             } else {
-                for v in dy.toList() {
-                    squared += f64(v) * f64(v)
+                inputs.add(x)
+                outputs.add(z)
+                values.add(y)
+                if inputs.count > peak {
+                    peak = inputs.count
+                }
+                let sent = handOn(me, next, "$run/in${i + 1}/$m", encodeArg(pieceOf(y)))
+                if sent.isErr() {
+                    _ = handOn(me, next, "$run/in${i + 1}/failed", Bytes.empty())
+                    _ = failBack(me, prev, run, i)
+                    return sent
                 }
             }
-            let dz = throughActivation(act, dy * scale, z, y)
-            grad = grad + x.t.matmul(dz)
-            biasGrad = addRows(biasGrad, dz, bias != null)
-            if i > 0 {
-                sendBack(me, prev, "$run/grad${i - 1}/$m", dz.matmul(w.t), run, i)?
-            }
         } else {
-            let sent = handOn(me, next, "$run/in${i + 1}/$m", encodeArg(pieceOf(y)))
-            if sent.isErr() {
-                _ = handOn(me, next, "$run/in${i + 1}/failed", Bytes.empty())
-                _ = failBack(me, prev, run, i)
-                return sent
-            }
-        }
-    }
-    // Backward, as the gradients of this stage's outputs come back.
-    if not last {
-        for m in 0..<n {
+            // The backward pass of the oldest micro-batch held, once the
+            // gradient of its output comes back.
+            let m = back
+            back += 1
             let got = meshStore.whenPut("$here|$run/grad$i/$m", "$here|$run/grad$i/failed")
             if got == null {
                 _ = failBack(me, prev, run, i)
@@ -1045,8 +1079,11 @@ fun trainStage(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
             let b = got
             let g = unpiece(decodeArg<Piece>(b)?)
             meshStore.drop("$here|$run/grad$i/$m")
-            let dz = throughActivation(act, g, outputs[m], values[m])
-            grad = grad + inputs[m].t.matmul(dz)
+            let x = inputs.removeAt(0)
+            let z = outputs.removeAt(0)
+            let y = values.removeAt(0)
+            let dz = throughActivation(act, g, z, y)
+            grad = grad + x.t.matmul(dz)
             biasGrad = addRows(biasGrad, dz, bias != null)
             if i > 0 {
                 sendBack(me, prev, "$run/grad${i - 1}/$m", dz.matmul(w.t), run, i)?
@@ -1059,7 +1096,7 @@ fun trainStage(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
     if b != null and db != null {
         keep(me, biasKey, pieceOf(b - db * rate))
     }
-    return Ok(encodeArg(squared))
+    return Ok(encodeArg([squared, f64(peak)]))
 }
 
 // A layer's bias kept on this node, or null for none.

@@ -268,6 +268,10 @@ fun pipelineTraining(mesh: Mesh) {
         same.add(got[k].toList() == expected[k].toList())
     }
     print(same)
+    // One forward, one backward: with eight micro-batches through three
+    // stages, the first keeps at most three, the second two, the last one.
+    _ = pipe.train(x, t, micro = 8, rate = rate).ok() ?? fail("train")
+    print(pipe.peaks())
     // Training lowers the loss.
     var last = loss
     for _ in 0..<5 {
