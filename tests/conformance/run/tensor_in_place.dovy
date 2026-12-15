@@ -6,6 +6,9 @@
 // with no new tensor when the buffer is not shared; a shared buffer is
 // copied first, so another holder keeps its values. Transposed views and
 // other element types work too. `ml`'s optimizers update this way.
+// `accumulate(other)` adds in place, as the compiled backward passes do,
+// and the fused backward kernels (`reluBackward`, `tanhBackward`,
+// `sqrtBackward`) give exactly what their unfused expressions give.
 
 import ml.{Parameter, SGD}
 import tensor.{Tensor, tensor, randn}
@@ -37,4 +40,30 @@ fun main() {
     SGD([p], rate = f32(0.1)).step()
     print(p.value.toList() == want)
     print(before.toList() == x.toList())
+
+    var sum = tensor([1.0, 2.0, 3.0], [3])
+    let held = sum
+    sum.accumulate(tensor([0.5, 0.5, 0.5], [3]))
+    print(sum.toList())
+    print(held.toList())
+    // Broadcast: a new tensor of the wider shape.
+    var row = tensor([1.0, 2.0], [2])
+    row.accumulate(tensor([1.0, 1.0, 1.0, 1.0], [2, 2]))
+    print(row.shape)
+    // Long enough for whole lanes and a rest.
+    var long: Tensor<f32> = randn([19], seed = 4)
+    let other: Tensor<f32> = randn([19], seed = 5)
+    let plus = (long + other).toList()
+    long.accumulate(other)
+    print(long.toList() == plus)
+
+    let dy: Tensor<f64> = randn([5, 7], seed = 6)
+    let z: Tensor<f64> = randn([5, 7], seed = 7)
+    let y = z.tanh()
+    let r = z.relu().sqrt()
+    print(dy.reluBackward(z).toList() == (dy * z.step()).toList())
+    print(dy.tanhBackward(y).toList() == (dy - dy * y * y).toList())
+    print(dy.sqrtBackward(r).toList() == (dy / (r + r)).toList())
+    // A transposed view goes the unfused way, with the same result.
+    print(dy.t.reluBackward(z.t).toList() == (dy.t * z.t.step()).toList())
 }

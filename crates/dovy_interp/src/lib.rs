@@ -2514,7 +2514,13 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
                         (false, false) => 0o666,
                         (false, true) => 0o444,
                     };
-                    (0, format!("{kind} {dev} {ino} {} {bits}", m.len()).into_bytes())
+                    // The last change, in nanoseconds since 1970.
+                    let modified = m
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_nanos().min(i64::MAX as u128) as i64);
+                    (0, format!("{kind} {dev} {ino} {} {modified} {bits}", m.len()).into_bytes())
                 }
                 Err(e) => fail(e),
             }
