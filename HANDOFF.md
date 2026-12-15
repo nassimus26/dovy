@@ -173,8 +173,7 @@ that compares their dumps.
    entries and messages). Test: `selfhost_cbuild` (its Conan test needs
    `conan` on PATH, its vcpkg test `VCPKG_ROOT` naming a bootstrapped
    vcpkg; a clone of github.com/microsoft/vcpkg bootstraps in a minute).
-   Not ported: builds for another target, and
-   `--offline`/`dovy update`, which `dovyc` does not have. `BUILDER` in
+   Not ported: builds for another target. `BUILDER` in
    cbuild.dovy carries the toolchain version: bump it with
    `CARGO_PKG_VERSION`, or the cache keys differ.
    Pip environments and pinned interpreters are done
@@ -182,8 +181,8 @@ that compares their dumps.
    `target/python`, unpacked interpreter, generated `python` package and
    messages as `dovy unit`; `dovyc build` links the interpreter and a
    release ships `lib/python` and `lib/cpython`). Differences: downloads go
-   through `curl` and archives through `tar`; dovyc has no `--offline`,
-   `dovy update` or `fetch --target`, so only the host's environment is
+   through `curl` and archives through `tar`; dovyc has no
+   `fetch --target`, so only the host's environment is
    made (the cross-target code is ported, untested); the Dovy checker does
    not bind untyped `import py "m"` modules yet (use `python.module`).
    Both share one `Foreign` with `parseForeign`/`writeForeign` (lock.dovy)
@@ -195,9 +194,13 @@ that compares their dumps.
    function's MIR text and LLVM IR (`Session.loadBuild`, `mir`, `code`,
    `target`); the test is in `query_test.dovy`. `dovyc build` does not go
    through the session yet: it keeps its own cache of parts.
+   `--offline` (on `dovyc build`, `test` and `update`) and `dovyc update
+   [NAMES]` are done (`driver.Fetching` passed to `loadUnit`,
+   `compiler/src/driver/update.dovy`; last test of `selfhost_unit`). That
+   test found a bug of both resolvers, fixed: a build that found a branch
+   or commit dependency in the cache wrote `commit = ""` into dovy.lock.
    Left for Phase 3 step 5: environments and C libraries for other
-   targets, `--offline` and `dovy update` in dovyc, a streaming process
-   API for TeamCity, `dovyc lsp` on Windows.
+   targets, a streaming process API for TeamCity, `dovyc lsp` on Windows.
 4. **CI and Windows** (this file's author). Done: CI is split. Pushes to lane
    branches run only linux-x64; main and manual runs run all 12 jobs. A manual run
    can take a `probe` input that runs one command on one runner (see

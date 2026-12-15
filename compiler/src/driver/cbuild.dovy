@@ -9,8 +9,7 @@
 // compiler's, so either compiler reuses the other's builds), without
 // network access where the system can forbid it, and linked statically.
 // vcpkg ports and Conan references are installed by those tools, into
-// the same cache. Not ported yet: builds for another target, `--offline`
-// and `dovy update`, which this compiler does not have.
+// the same cache. Not ported yet: builds for another target.
 
 import os
 import fs
@@ -58,7 +57,11 @@ internal fun otherForeign(text: String): String {
 
 // Build the `[c-dependencies]` that come from Git or an archive, reusing
 // what the lock file pins and the cache holds (`build`).
-internal fun buildCLibs(deps: List<CDep>, locked: List<Foreign>): Result<BuiltLibs, String> {
+internal fun buildCLibs(
+    deps: List<CDep>,
+    locked: List<Foreign>,
+    how: Fetching,
+): Result<BuiltLibs, String> {
     let out = BuiltLibs()
     let cache = joinPath(dovyHome(), "cache")
     let triple = os.target()
@@ -70,7 +73,10 @@ internal fun buildCLibs(deps: List<CDep>, locked: List<Foreign>): Result<BuiltLi
             let version: String? =
                 if slash >= 0 then reference.__slice(slash + 1, reference.byteCount) else null
             let pinned: List<String>? =
-                if old != null and old.version == version then old.requires else null
+                if old != null and old.version == version and not updatingC(how, d.key) then old.requires else null
+            if pinned == null and how.offline {
+                return Err("C dependency `${d.key}`: $reference is not in dovy.lock and --offline forbids fetching it")
+            }
             let got = conanInstall(d, reference, pinned, cache, triple)?
             for f in got.cflags {
                 out.cflags.add(f)
@@ -86,7 +92,11 @@ internal fun buildCLibs(deps: List<CDep>, locked: List<Foreign>): Result<BuiltLi
         }
         if d.kind == "vcpkg" {
             let old = findLocked(locked, d.key, "vcpkg")
-            let got = vcpkgInstall(d, d.lib, old?.baseline, cache, triple)?
+            let baseline: String? = if updatingC(how, d.key) then null else old?.baseline
+            if baseline == null and how.offline {
+                return Err("C dependency `${d.key}`: ${d.lib} is not in dovy.lock and --offline forbids fetching it")
+            }
+            let got = vcpkgInstall(d, d.lib, baseline, cache, triple)?
             addFlags(d, got.prefix, out)?
             let entry = Foreign("c", d.key, "vcpkg")
             entry.version = got.version
@@ -98,7 +108,7 @@ internal fun buildCLibs(deps: List<CDep>, locked: List<Foreign>): Result<BuiltLi
             let url = d.lib
             let source = "archive+$url"
             let old = findLocked(locked, d.key, source)
-            let fetched = match fetchArchive(url, cache, false) {
+            let fetched = match fetchArchive(url, cache, how.offline) {
                 Ok(f)  -> f
                 Err(e) -> return Err("C dependency `${d.key}`: $e")
             }
@@ -130,7 +140,7 @@ internal fun buildCLibs(deps: List<CDep>, locked: List<Foreign>): Result<BuiltLi
                 "rev"    -> (old.commit ?? "\u{0}").startsWith(d.selectValue)
                 else     -> old.tag != null
             }
-            if still {
+            if still and not updatingC(how, d.key) {
                 pinned = old.commit
             }
         }
@@ -138,12 +148,16 @@ internal fun buildCLibs(deps: List<CDep>, locked: List<Foreign>): Result<BuiltLi
         var tag: String? = null
         let p = pinned
         if p != null {
-            match gitFetch(url, p, cache) {
-                Ok(_)  -> {}
-                Err(e) -> return Err("C dependency `${d.key}`: $e")
+            if not how.offline or not isFile(joinPath(buildDir(cache, d, p, triple), "built")) {
+                match gitFetch(url, p, cache) {
+                    Ok(_)  -> {}
+                    Err(e) -> return Err("C dependency `${d.key}`: $e")
+                }
             }
             commit = p
             tag = old?.tag
+        } else if how.offline {
+            return Err("C dependency `${d.key}`: $url is not in dovy.lock and --offline forbids fetching it")
         } else {
             let r = resolveCommit(d, url, cache)?
             commit = r.0
@@ -159,6 +173,12 @@ internal fun buildCLibs(deps: List<CDep>, locked: List<Foreign>): Result<BuiltLi
         out.lock.add(entry)
     }
     return Ok(out)
+}
+
+// Whether `dovy update` moves the C library `key`.
+fun updatingC(how: Fetching, key: String): Bool {
+    let u = how.update ?? return false
+    return u.isEmpty or u.contains(key)
 }
 
 fun findLocked(locked: List<Foreign>, key: String, source: String): Foreign? {
