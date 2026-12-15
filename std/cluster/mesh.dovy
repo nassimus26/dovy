@@ -483,6 +483,63 @@ pub class Pipeline(internal mesh: Mesh, internal key: String, pub stages: Int, i
         return Ok(unpiece(joinAlong(pieces, 0)))
     }
 
+    /// One step of training on `x` and `target` by gradient descent on
+    /// the mean squared error, which it gives (before the step). The
+    /// micro-batches go forward from device to device as in `forward`;
+    /// the last device starts the backward pass of each micro-batch as
+    /// soon as it has its output, each device sends the gradient of its
+    /// input back to the device before, and once every micro-batch went
+    /// back each device moves its own layer by `rate` times its gradient.
+    /// Only activations and their gradients cross machines.
+    pub fun train(x: Tensor<f32>, target: Tensor<f32>, micro: Int = 4, rate: f32 = f32(0.01)): Result<f32, MeshError> {
+        if x.rank != 2 or x.shape[1] != inputs or micro < 1 or target.rank != 2 or target.shape[0] != x.shape[0] {
+            return Err(MeshError(MeshErrorKind.Shape, "a batch of ${x.shape} with targets ${target.shape} for layers taking $inputs"))
+        }
+        runs += 1
+        let run = "$key/run$runs"
+        let sizes = spans(x.shape[0], micro).filter { it > 0 }
+        let n = sizes.count
+        let lastNode = mesh.devices[stages - 1].node
+        var from = 0
+        for m in 0..<n {
+            meshAll(mesh, [[encodeArg("put"), encodeArg("$run/in0/$m"), encodeArg(pieceOf(x.slice(0, from, from + sizes[m])))]])?
+            let t = encodeArg(pieceOf(target.slice(0, from, from + sizes[m])))
+            match sendTask(mesh.on, lastNode, "__mesh", [encodeArg("put"), encodeArg("$run/target/$m"), t]) {
+                Ok(_) -> {}
+                Err(e) -> return Err(MeshError(MeshErrorKind.Lost, "the last stage on $lastNode: ${e.detail}"))
+            }
+            from += sizes[m]
+        }
+        // The loss is the mean over every element of the batch.
+        let scale = f32(2) / f32(target.shape[0] * target.shape[1])
+        let at = slotsAt(mesh, key)
+        var args: List<List<Bytes>> = []
+        for i in 0..<stages {
+            let last = i == stages - 1
+            let next = if last { at[i] } else { at[i + 1] }
+            let prev = if i == 0 { at[0] } else { at[i - 1] }
+            args.add([encodeArg("train"), encodeArg(slot(key, i)), encodeArg(run), encodeArg(i), encodeArg(n), encodeArg(last), encodeArg(next.node), encodeArg(prev.node), encodeArg(scale), encodeArg(rate)])
+        }
+        let done = meshAll(mesh, args)
+        _ = meshAll(mesh, eachSlot(mesh, run) { s -> [encodeArg("drop"), encodeArg("$run/")] })
+        let replies = done?
+        let total = decodeMesh<f64>(replies[stages - 1])?
+        return Ok(f32(total / f64(target.shape[0] * target.shape[1])))
+    }
+
+    /// The layers, fetched here in order.
+    pub fun weights(): Result<List<Tensor<f32>>, MeshError> {
+        var out: List<Tensor<f32>> = []
+        for i in 0..<stages {
+            let got = match sendTask(mesh.on, mesh.devices[i].node, "__mesh", [encodeArg("get"), encodeArg(slot(key, i))]) {
+                Ok(b) -> b
+                Err(e) -> return Err(MeshError(MeshErrorKind.Lost, "layer $i: ${e.detail}"))
+            }
+            out.add(unpiece(decodePiece(got)?))
+        }
+        return Ok(out)
+    }
+
     /// Frees the layers.
     pub fun free() {
         _ = meshAll(mesh, eachSlot(mesh, key) { s -> [encodeArg("drop"), encodeArg(s)] })
@@ -810,6 +867,100 @@ fun meshAll(mesh: Mesh, args: List<List<Bytes>>): Result<List<Bytes>, MeshError>
     return Ok(out)
 }
 
+// One stage of a pipeline's training step on its device: the forward pass
+// of every micro-batch, keeping its input and output; the backward pass of
+// each micro-batch as its output's gradient arrives (at once on the last
+// stage, from the targets); then the layer moved by its gradient. Gives
+// the sum of squared errors on the last stage.
+fun trainStage(me: Cluster, args: List<Bytes>): Result<Bytes, String> {
+    let wKey = decodeArg<String>(args[1])?
+    let w = unpiece(local(me, wKey)?)
+    let run = decodeArg<String>(args[2])?
+    let i = decodeArg<Int>(args[3])?
+    let n = decodeArg<Int>(args[4])?
+    let last = decodeArg<Bool>(args[5])?
+    let next = decodeArg<Node>(args[6])?
+    let prev = decodeArg<Node>(args[7])?
+    let scale = decodeArg<f32>(args[8])?
+    let rate = decodeArg<f32>(args[9])?
+    let here = me.node.id
+    var inputs: List<Tensor<f32>> = []
+    var outputs: List<Tensor<f32>> = []
+    var grad = w.zerosLike()
+    var squared = f64(0)
+    // Forward, and on the last stage the start of each backward pass.
+    for m in 0..<n {
+        let got = meshStore.whenPut("$here|$run/in$i/$m", "$here|$run/in$i/failed")
+        if got == null {
+            _ = failBack(me, prev, run, i)
+            return Err("an earlier stage failed")
+        }
+        let b = got
+        let x = unpiece(decodeArg<Piece>(b)?)
+        meshStore.drop("$here|$run/in$i/$m")
+        let z = x.matmul(w)
+        inputs.add(x)
+        outputs.add(z)
+        if last {
+            let t = unpiece(local(me, "$run/target/$m")?)
+            let err = z - t
+            for v in err.toList() {
+                squared += f64(v) * f64(v)
+            }
+            let dz = err * scale
+            grad = grad + x.t.matmul(dz)
+            if i > 0 {
+                sendBack(me, prev, "$run/grad${i - 1}/$m", dz.matmul(w.t), run, i)?
+            }
+        } else {
+            let sent = handOn(me, next, "$run/in${i + 1}/$m", encodeArg(pieceOf(z.relu())))
+            if sent.isErr() {
+                _ = handOn(me, next, "$run/in${i + 1}/failed", Bytes.empty())
+                _ = failBack(me, prev, run, i)
+                return sent
+            }
+        }
+    }
+    // Backward, as the gradients of this stage's outputs come back.
+    if not last {
+        for m in 0..<n {
+            let got = meshStore.whenPut("$here|$run/grad$i/$m", "$here|$run/grad$i/failed")
+            if got == null {
+                _ = failBack(me, prev, run, i)
+                return Err("a later stage failed")
+            }
+            let b = got
+            let g = unpiece(decodeArg<Piece>(b)?)
+            meshStore.drop("$here|$run/grad$i/$m")
+            let dz = g * outputs[m].step()
+            grad = grad + inputs[m].t.matmul(dz)
+            if i > 0 {
+                sendBack(me, prev, "$run/grad${i - 1}/$m", dz.matmul(w.t), run, i)?
+            }
+        }
+    }
+    keep(me, wKey, pieceOf(w - grad * rate))
+    return Ok(encodeArg(squared))
+}
+
+// The gradient of a micro-batch's input sent to the stage before; when it
+// cannot be, that stage is told to stop waiting.
+fun sendBack(me: Cluster, prev: Node, key: String, g: Tensor<f32>, run: String, i: Int): Result<Unit, String> {
+    let sent = handOn(me, prev, key, encodeArg(pieceOf(g)))
+    if sent.isErr() {
+        _ = failBack(me, prev, run, i)
+        return Err("lost: the stage before on $prev")
+    }
+    return Ok(())
+}
+
+fun failBack(me: Cluster, prev: Node, run: String, i: Int): Result<Bytes, String> {
+    if i == 0 {
+        return Ok(Bytes.empty())
+    }
+    return handOn(me, prev, "$run/grad${i - 1}/failed", Bytes.empty())
+}
+
 // `b` stored under `key` on `node`: here when it is this node.
 fun handOn(me: Cluster, node: Node, key: String, b: Bytes): Result<Bytes, String> {
     if node.id == me.node.id {
@@ -1015,6 +1166,9 @@ internal fun runMesh(args: List<Bytes>): Result<Bytes, String> {
         }
         keep(me, decodeArg<String>(args[5])?, pieceOf(sum))
         return Ok(Bytes.empty())
+    }
+    if op == "train" {
+        return trainStage(me, args)
     }
     if op == "stage" {
         let w = unpiece(local(me, decodeArg<String>(args[1])?)?)
