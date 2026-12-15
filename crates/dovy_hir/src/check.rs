@@ -450,6 +450,22 @@ fn edit_distance(a: &str, b: &str) -> usize {
 }
 
 const BUILTINS: [&str; 4] = ["print", "require", "fail", "waitUntil"];
+/// The functions [`Checker::builtin_call`] knows besides the conversions:
+/// any other name it is given is unknown.
+const BUILTIN_CALLS: [&str; 11] = [
+    "compileError",
+    "print",
+    "__identity",
+    "__tag",
+    "embed",
+    "embedBytes",
+    "__compare",
+    "__address",
+    "waitUntil",
+    "fail",
+    "require",
+];
+
 const CONVERSIONS: [&str; 15] =
     ["Int", "Float", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "f16", "bf16", "Char"];
 
@@ -8136,6 +8152,13 @@ impl<'a> BodyCk<'a> {
             );
         }
         if args.iter().any(|a| a.name().is_some() || a.is_spread()) {
+            if !BUILTIN_CALLS.contains(&name) && !CONVERSIONS.contains(&name) {
+                self.unknown(name, name_range);
+                for e in &exprs {
+                    self.expr(e, Expect::Infer);
+                }
+                return self.error_expr(range);
+            }
             self.not_yet(range, &format!("named or spread arguments to `{name}`"));
             return self.error_expr(range);
         }
