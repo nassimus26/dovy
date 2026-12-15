@@ -5,7 +5,7 @@
 // across nodes, operations that run where the shards are, and the
 // collectives between devices.
 import cluster
-import cluster.{Cluster, Node, Mesh, MeshErrorKind, Simulation, shard, Layer, Activation, Loss, Optimizer}
+import cluster.{AutoShard, ShardedTensor, MeshError, Cluster, Node, Mesh, MeshErrorKind, Simulation, shard, Layer, Activation, Loss, Optimizer}
 import tensor.{Tensor, tensor, matrix}
 import ml.{Conv2d, MultiHeadAttention, Linear}
 
@@ -52,6 +52,7 @@ fun main() {
     planned(mesh)
     integers(mesh)
     losses(mesh)
+    autoSharded(mesh)
     mesh.close()
     sim.close()
 }
@@ -776,4 +777,35 @@ fun losses(mesh: Mesh) {
         pipe.free()
     }
     print(checks)
+}
+
+// Ordinary tensor code over sharded tensors, planned by the compiler.
+@AutoShard
+fun twoLayers(x: ShardedTensor, w1: ShardedTensor, w2: ShardedTensor): Result<ShardedTensor, MeshError> = (x @ w1).relu() @ w2
+
+@AutoShard
+fun blended(a: ShardedTensor, b: ShardedTensor): Result<ShardedTensor, MeshError> {
+    let both = a + b
+    let product = both * a
+    return product.scaled(f32(0.5)).tanh()
+}
+
+fun autoSharded(mesh: Mesh) {
+    let xs = tensor(wavy(72, 5), [6, 12])
+    let w1s = tensor(wavy(144, 7), [12, 12])
+    let w2s = tensor(wavy(72, 4), [12, 6])
+    let x = mesh.shard(xs, axis = 1).ok() ?? fail("shard")
+    let w1 = mesh.shard(w1s, axis = 0).ok() ?? fail("shard")
+    let w2 = mesh.shard(w2s, axis = 1).ok() ?? fail("shard")
+    let y = twoLayers(x, w1, w2).ok() ?? fail("planned")
+    let want = xs.matmul(w1s).relu().matmul(w2s)
+    print(farthest((y.gather().ok() ?? fail("gather")).toList(), want.toList()) < f32(1e-4))
+    let a = mesh.shard(xs, axis = 0).ok() ?? fail("shard")
+    let b = mesh.shard(xs * f32(2), axis = 1).ok() ?? fail("shard")
+    let z = blended(a, b).ok() ?? fail("planned")
+    let local = ((xs + xs * f32(2)) * xs * f32(0.5)).tanh()
+    print(farthest((z.gather().ok() ?? fail("gather")).toList(), local.toList()) < f32(1e-5))
+    for t in [x, w1, w2, y, a, b, z] {
+        t.free()
+    }
 }
