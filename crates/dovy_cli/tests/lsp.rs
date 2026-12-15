@@ -1016,7 +1016,7 @@ fn configuration_keys_have_usages_renames_fixes_and_profiles() {
     assert_eq!(actions[0]["edit"]["changes"][doc.as_str()][0]["newText"], "max-size", "{r}");
     // Hover lists the value each profile gives.
     let h = c.request("textDocument/hover", json!({ "textDocument": { "uri": doc }, "position": pos(2, 1) }));
-    let shown = h["contents"]["value"].as_str().expect(&h.to_string());
+    let shown = h["contents"]["value"].as_str().unwrap_or_else(|| panic!("{h}"));
     assert!(shown.contains("`app.toml`: `50`") && shown.contains("profile `prod` (`app.prod.yaml`): `200`"), "{shown}");
     assert!(shown.contains("APP_POOL_MAX_SIZE"), "{shown}");
     // Find usages from the field reaches both files.

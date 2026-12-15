@@ -909,7 +909,11 @@ pub fn set_in(meta: &Meta, files: &[(PathBuf, String)], path: &[String]) -> Stri
             if norm_path(&e.path) == n && !matches!(e.value.kind, VKind::Table) {
                 let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
                 let profile = name.split('.').nth(1).filter(|_| name.matches('.').count() > 1);
-                let shown = if e.value.text.len() > 60 { format!("{}…", &e.value.text[..57]) } else { e.value.text.clone() };
+                let shown = if e.value.text.chars().count() > 60 {
+                    format!("{}…", e.value.text.chars().take(57).collect::<String>())
+                } else {
+                    e.value.text.clone()
+                };
                 let shown = match meta.prop(path) {
                     Some(p) if p.hidden => "(hidden)".to_string(),
                     _ => shown,
@@ -1070,7 +1074,7 @@ pub fn project_problems(meta: &Meta, files: &[(PathBuf, String)]) -> Vec<Vec<Pro
             }
             for p in meta.props.iter().filter(|p| p.required) {
                 let n = norm_path(&p.path);
-                if have.iter().any(|h| *h == n) {
+                if have.contains(&n) {
                     continue;
                 }
                 let at = TextRange::empty(0.into());
@@ -1109,7 +1113,11 @@ pub fn key_uses(files: &[(PathBuf, String)], path: &[String]) -> Vec<(PathBuf, S
 
 /// The edits that rename the last key of `path` to follow a field renamed
 /// `new`, in the style each file writes it.
-pub fn rename_edits(files: &[(PathBuf, String)], path: &[String], new: &str) -> Vec<(PathBuf, String, TextRange, String)> {
+pub fn rename_edits(
+    files: &[(PathBuf, String)],
+    path: &[String],
+    new: &str,
+) -> Vec<(PathBuf, String, TextRange, String)> {
     key_uses(files, path)
         .into_iter()
         .map(|(p, text, r)| {

@@ -297,14 +297,16 @@ fn toml_value(text: &str, at: usize, path: &[String], out: &mut Vec<Entry>) -> (
 }
 
 /// The tables a dotted key makes on its way (`a.b.c = 1` makes `a.b`).
-/// The parts of a dotted key written at `start`, each with its range
-/// (without a list index such as `[0]`).
+/// The parts of a dotted key written at `start`, each with its range.
 fn dotted(key: &str, start: usize) -> Vec<(String, TextRange)> {
     let mut out = Vec::new();
     let mut at = start;
-    for part in key.split('.') {
-        let name = part.find('[').map_or(part, |b| &part[..b]);
-        out.push((name.to_string(), range(at, at + name.len())));
+    let parts: Vec<&str> = key.split('.').collect();
+    for (i, part) in parts.iter().enumerate() {
+        let name = part.find('[').map_or(*part, |b| &part[..b]);
+        // The last part keeps its index, as the key's range always has.
+        let end = if i + 1 == parts.len() { part.len() } else { name.len() };
+        out.push((name.to_string(), range(at, at + end)));
         at += part.len() + 1;
     }
     out

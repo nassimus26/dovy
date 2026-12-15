@@ -365,8 +365,7 @@ impl Server {
                 | "textDocument/prepareRename"
                 | "textDocument/rename"
                 | "textDocument/codeAction"
-        )
-            && doc_key(params).is_some_and(|k| crate::config::is_config_file(&k))
+        ) && doc_key(params).is_some_and(|k| crate::config::is_config_file(&k))
         {
             return Ok(self.config_request(method, params).unwrap_or(Value::Null));
         }
@@ -818,10 +817,14 @@ impl Server {
                     .collect();
                 json!({ "isIncomplete": false, "items": items })
             }
-            "textDocument/hover" => match crate::config::hover_in(meta, &self.config_texts(pi), &text, offset, format) {
-                Some((value, r)) => json!({ "contents": { "kind": "markdown", "value": value }, "range": range(r) }),
-                None => Value::Null,
-            },
+            "textDocument/hover" => {
+                match crate::config::hover_in(meta, &self.config_texts(pi), &text, offset, format) {
+                    Some((value, r)) => {
+                        json!({ "contents": { "kind": "markdown", "value": value }, "range": range(r) })
+                    }
+                    None => Value::Null,
+                }
+            }
             "textDocument/definition" => {
                 let Some((file, r)) = crate::config::definition(meta, &text, offset, format) else {
                     return Some(Value::Null);
