@@ -367,7 +367,7 @@ internal class Server(internal std: String, internal prelude: String) {
             // Hear of `.dovy` files and manifests that come, go or change on
             // disk, when the editor can say so.
             if watch {
-                let watchers = jarr([jobj([("globPattern", jstr("**/*.dovy"))]), jobj([("globPattern", jstr("**/dovy.toml"))])])
+                let watchers = jarr([jobj([("globPattern", jstr("**/*.dovy"))]), jobj([("globPattern", jstr("**/dovy.toml"))]), jobj([("globPattern", jstr("**/config/*.{toml,yaml,yml,json,properties}"))])])
                 let registration = jobj([("id", jstr("dovy-files")), ("method", jstr("workspace/didChangeWatchedFiles")), ("registerOptions", jobj([("watchers", watchers)]))])
                 send(jobj([("jsonrpc", jstr("2.0")), ("id", jstr("register-watchers")), ("method", jstr("client/registerCapability")), ("params", jobj([("registrations", jarr([registration]))]))]))
             }

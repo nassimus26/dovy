@@ -118,33 +118,131 @@ Status: implemented as described (`run/json_patch.dovy` runs the examples of bot
 
 ## 24.3 Configuration
 
+A program's settings are an ordinary typed value. The compiler knows every configuration type of the program, so it checks the configuration files against them at build time, gives editors completion and errors inside those files, and turns every setting into a typed field the program reads without parsing anything.
+
 ```kotlin dovy
+/// Settings of the shop service.
 @Derive(Config)
 value AppConfig(
-    port: Int = 8080,
+    /// The port the HTTP server listens on.
+    @Range(1..65535) port: Int = 8080,
     @Name("database_url") db: String,
     @Hidden apiKey: String,
+    mode: Mode = Mode.Normal,
     pool: PoolConfig = PoolConfig(),
 )
 
+/// The connection pool.
 @Derive(Config)
-value PoolConfig(@Range(1..500) maxSize: Int = 20, idleTimeout: Duration = 5min)
+@ConfigRoot("pool")
+value PoolConfig(
+    /// Connections kept open at most.
+    @Range(1..500) maxSize: Int = 20,
+    idleTimeout: Duration = 5min,
+    @Renamed("pool.max-idle") minIdle: Int = 2,
+)
+
+enum Mode {
+    Normal
+    ReadOnly
+    Maintenance
+}
 
 let config = Config.load<AppConfig>()?
 ```
 
+```toml
+# config/app.toml
+port = 9000
+database_url = "postgres://db/shop"
+api-key = "${env:SHOP_API_KEY}"
+mode = "ReadOnly"
+
+[pool]
+max-size = 50
+idle-timeout = "90s"
+```
+
+### Sources and their order
+
 `Config.load` reads these sources. Each one overrides the ones above it:
 
-1. Defaults in the type.
-2. `config/app.toml`, then `config/app.<profile>.toml`. The profile comes from `DOVY_PROFILE`, and is `dev` under `dovy run` and `prod` otherwise.
+1. The defaults written in the type.
+2. The configuration files: `config/app.<ext>`, then `config/app.<profile>.<ext>` for each active profile in order, then the files named by `DOVY_CONFIG` or `--config` (a comma-separated list; a name starting with `?` may be missing). Each file is read with what it imports (below).
 3. A `.env` file in the project directory, in the `dev` profile only.
-4. Environment variables: `APP_PORT`, `APP_DATABASE_URL`, `APP_POOL_MAX_SIZE`. The prefix is the package name, or the one given by `@Prefix("SHOP")`.
-5. Command-line options: `--port 9090`, `--pool.max-size 50`.
+4. The secrets directory, when one is given: one file per setting (below).
+5. Environment variables: `APP_PORT`, `APP_DATABASE_URL`, `APP_POOL_MAX_SIZE`. The prefix is the package name, or the one given by `@Prefix("SHOP")`. A list can also be given element by element, `APP_HOSTS_0`, `APP_HOSTS_1`.
+6. Command-line options: `--port 9090`, `--pool.max-size 50`, `--pool.max-size=50`.
+7. Overrides given in code, for tests: `Sources(overrides = ["port": "0"])`.
 
-- Values are validated as in 24.1. Every problem is reported together, at startup, with the source of each value.
-- `Config.explain<AppConfig>()` prints every setting, its value and where it came from. `@Hidden` values are masked there and in `show()`.
-- A configuration type is an ordinary value, so tests build one directly.
-- Status: the `config` package implements this as `config.load<T>()` and `config.explain<T>()`, spelled with the package's name until compile-time reflection works in static methods; `config.Sources` chooses the directory, file name, profile and prefix, and gives tests their own environment and options. `@Prefix` is declared in the prelude, `dovy run` sets `DOVY_PROFILE=dev` when it is not set, and a value given as an environment variable or option is read as the kind of its setting (a list as JSON or as comma-separated parts). Not yet: `@Derive(Config)` doing more than letting reflection see the type, the package name as the default prefix (it is `APP`), and `Duration` settings.
+Every value remembers where it came from, so every message, `Config.explain` and the editor name the file and line, the variable or the option that set it.
+
+### Files and formats
+
+- A configuration file is TOML (`.toml`), YAML (`.yaml` or `.yml`), JSON (`.json`) or Java properties (`.properties`). The format comes from the extension. A team migrating from Spring Boot keeps its `application.yml` by naming it: `Sources(name = "application")`.
+- One name in two formats in the same place (`app.toml` and `app.yaml`) is an error, not a precedence rule to remember.
+- **Imports.** A file lists other files in `dovy.import`, relative to itself: `dovy.import = ["shared.toml", "?local.toml"]`. An imported file overrides the file that imports it, as in Spring Boot; a name starting with `?` may be missing, and a cycle of imports is an error.
+- **Profiles.** The active profiles come from `--profile`, then `DOVY_PROFILE`, as a comma-separated list read in order (`prod,eu`): each later profile overrides the earlier ones. The default is `dev` under `dovy run` and `dovy test`, and `prod` otherwise. `dovy.profiles.groups` in `app.<ext>` expands one profile into several (`prod = ["prod-db", "metrics"]`), and `dovy.profiles.include` adds profiles to every run. `Config.profiles()` gives the active list, and dependency injection reads the same one ([24.4](#244-dependency-injection)).
+- The table `dovy` is reserved for these keys; a configuration type cannot have a field of that name.
+
+### Keys
+
+- A setting's key is the field's name, or its `@Name`, under the field names of the values that hold it: `pool.maxSize`. `@ConfigRoot("pool")` binds a type to the table under that key, so a library's settings type can be loaded on its own, `Config.load<PoolConfig>()`, from the same files as the application's.
+- **Relaxed keys.** A key matches its field whatever its case and separators: `maxSize`, `max-size`, `max_size` and `MAX_SIZE` are the same key in files and options; kebab case is the recommended spelling in files. An environment variable is the key in screaming snake case after the prefix.
+- **Renamed keys.** `@Renamed("pool.max-idle")` keeps reading an old key: the value is used, and a warning at start-up and in the editor names the new key, with a quick fix that renames it in the file. `@Deprecated("...")` on a field warns the same way wherever the key is set.
+- **Unknown keys.** A key that no configuration type of the program reads is an error at build time and in the editor, with the nearest known key suggested (`did you mean max-size?`). A file meant for something else can opt out with `dovy.ignore = ["legacy.*"]`. At run time `Config.load<T>()` cannot know the other types, so it reports only the unknown keys under its own root.
+
+### Values
+
+- A value is read as the type of its field: `Bool` (`true`, `false`, and in variables and options also `yes`, `no`, `on`, `off`, `1`, `0`), integers and floats, `String`, enums by the name of a variant (relaxed like keys), `Duration` (`90s`, `5min`, `1h30min`, `250ms`, or a number of milliseconds), `ByteSize` (`512KB`, `10MiB`), `Url`, `Path`, `Regex`, `Date` and `Instant`, a list or set (an array in a file; JSON or comma-separated parts in a variable or option), `Map<String, T>` (a table, whose keys are kept as written), a nested value (a table), and any type with a `parse(String)` static function.
+- A nullable field may be left out; a field with neither default nor `?` is required.
+- **Placeholders.** A string may refer to other settings and sources: `${pool.max-size}`, `${name:default}`, `${env:NAME}`, `${env:NAME:default}`, `${file:/run/secrets/db}` (the file's contents, without the final line break), and `${random.uuid}`, `${random.int}`, `${random.int(1,100)}`, computed once per load. `$${` writes `${`. Placeholders are resolved after every source is merged, so a later source changes what an earlier file refers to; a cycle is an error naming its keys.
+
+### Secrets
+
+- `@Hidden` marks a setting as a secret: masked as `****` by `show()`, `Config.explain` and the observability endpoints (24.8), and never written to logs.
+- `Sources(secrets = "/run/secrets")` or `DOVY_CONFIG_SECRETS` reads a directory of one file per setting, named by its key (`database-url`, `pool.max-size`) or by its environment variable name: the layout of Kubernetes secrets and Docker secrets. Every value read from it is hidden as well.
+- Writing a `@Hidden` setting in plain text in a configuration file kept in the repository is a warning in the build and the editor, which suggests `${env:...}` or `${file:...}`.
+
+### Checked at build time and in the editor
+
+- `dovy check`, `dovy build` and `dovy test` check every file of the project's `config/` directory against the program's configuration types: unknown keys, values of the wrong type, enum names that do not exist, bounds of `@Range` and `@Length`, `@Pattern`, required settings that no committed file and no default provide for a profile (a warning, since an environment variable may provide them), placeholders that name nothing, renamed and deprecated keys, and plain-text secrets. A mistake in a committed configuration file stops the build, with the file, line and column, as a type error does.
+- The language server (18.5) gives the same problems as you type in a configuration file, and in it:
+  - completion of keys, for the table the cursor is in, each with its type, default and documentation, and of values: enum variants, `true` and `false`, the default, and the profiles for `dovy.profiles`;
+  - hover on a key: its documentation (the field's `///` comment), type, default, bounds, environment variable and command-line option, and the value it has in each profile with where that value comes from;
+  - go to definition from a key to its field, find references from a field to every file and line that sets it, and renaming a field renames its key in every configuration file;
+  - quick fixes: the suggested key for an unknown one, the new key for a renamed one, and a missing required key added with a placeholder value.
+  The VS Code extension and the IntelliJ plugin send `config/*.toml`, `.yaml`, `.yml`, `.json` and `.properties` files to `dovy lsp` for this.
+- **Metadata for other tools.** `dovy config schema` writes a JSON Schema per configuration file (`target/config/app.schema.json`), so editors without the plugin (Taplo for TOML, the YAML language server) check and complete the files too; `dovy config metadata` writes every key with its type, default, documentation, environment variable and option as JSON.
+- Spring Boot learns this from an annotation processor that runs on one module at a time, and its editors only warn. In Dovy the compiler sees every configuration type of the program and its dependencies, so a key read by a library is known, and a mistake is an error before the program runs.
+
+### Loading, failures and changes at run time
+
+- Values are validated as in 24.1. Every problem of every source is reported together, at start-up, each with its source: `pool.maxSize: must be at most 500 (from env APP_POOL_MAX_SIZE)`.
+- `Config.explain<AppConfig>()` prints every setting, its value and where it came from, with `@Hidden` values masked. `dovy run -- --config-explain` prints it and exits, for any program that loads its configuration through `Config.load`.
+- **Reloading.** `Config.watch<T>()` gives a `Live<T>`: `live.current` is the last good configuration, `live.onChange { old, new -> ... }` runs after each change, and `live.reload()` reads every source again now. The files and the secrets directory are watched; a new configuration that fails to load or validate is reported and the last good one stays. A field marked `@Fixed` (a port, a pool size) keeps the value it had at start-up, and a change to it is reported as needing a restart.
+- **Injection.** A type with `@Derive(Config)` is provided to `wire` without a `@Provides` function: `Config.load<T>()` builds it, so the wiring returns `Result` and fails with the configuration's problems. A component that takes `Live<T>` receives the watched configuration. `@Component(whenConfig = "search.enabled")` registers a component only when that setting is `true` (Spring Boot's `@ConditionalOnProperty`); since configuration is read at run time, the graph is checked with and without it.
+- **The data layer.** `sql.DataSourceConfig` (`url`, `user`, `@Hidden password`, `pool`, `migrate`) is a configuration type with the root `datasource`, and a program that wires a `Pool` without providing one gets it from `[datasource]`, as `spring.datasource` does. The database drivers, Dovy-DB's client, the cache and the broker clients ship configuration types of their own, so their keys are completed and checked like the program's.
+- **Tests.** A configuration type is an ordinary value, so a test builds one directly. `Sources(dir = ..., profile = "test", env = [...], args = [...], overrides = [...])` loads from given sources, and `test.env` (19) sets variables for one test.
+
+### Compared with Spring Boot
+
+| Spring Boot | Dovy |
+|---|---|
+| `@ConfigurationProperties(prefix = "pool")` | `@Derive(Config) @ConfigRoot("pool")` on a value type; immutable, built through its constructor, so `init` checks run |
+| `application.properties`, `application.yml`, `application-{profile}` | `config/app.toml`, `.yaml`, `.json` or `.properties`, and `app.<profile>.<ext>`; two formats of one name are an error |
+| `spring.profiles.active`, profile groups, `spring.config.activate.on-profile` | `--profile`, `DOVY_PROFILE`, `dovy.profiles.groups`; one file per profile |
+| `spring.config.import`, `optional:`, `configtree:` | `dovy.import` with `?`, and the secrets directory |
+| Relaxed binding | The same, in files, variables and options |
+| `${...}` placeholders, `${random.*}` | The same, plus `${env:}` and `${file:}`, with cycles reported |
+| `@Validated` with Bean Validation | Validation is always on (24.1), every problem reported at once, with its source |
+| Configuration metadata from an annotation processor, warnings in the IDE | Metadata from the compiler for the whole program; unknown keys and bad values are build errors; hover shows the value in each profile |
+| `/actuator/env`, `/actuator/configprops` with sanitizing | `Config.explain`, and the same over the observability endpoint, `@Hidden` masked |
+| `spring-boot-properties-migrator` | `@Renamed`, with a warning and a quick fix |
+| `@RefreshScope` (Spring Cloud) | `Config.watch<T>()` and `Live<T>`, validated before it replaces the last good value, `@Fixed` for settings that need a restart |
+| `@ConditionalOnProperty` | `@Component(whenConfig = ...)`, both graphs checked |
+
+Status: the `config` package implements this as `config.load<T>()`, `config.explain<T>()`, `config.profiles()` and `config.watch<T>()`, spelled with the package's name until compile-time reflection works in static methods; `config.Sources` chooses the directory, file name, profiles, prefix, extra files, secrets directory and overrides, and gives tests their own environment and options. Implemented in the package: files in TOML, YAML, JSON and properties, one name in two formats refused, `dovy.import` with `?` and cycles reported, several profiles in order from `--profile` or `DOVY_PROFILE`, with `dovy.profiles.groups` and `dovy.profiles.include`, extra files from `Sources.files`, `DOVY_CONFIG` and `--config`, relaxed keys in files, options and overrides, `@Renamed` keys read with a warning in `explain`, enum variants by relaxed name, `Duration` settings, lists by index in variables, placeholders (`${key}`, `${key:default}`, `${env:...}`, `${file:...}`, `$${`) with cycles reported, the secrets directory (`Sources.secrets`, `DOVY_CONFIG_SECRETS`) masked in `explain`, `@ConfigRoot`, and `Live<T>` with `current`, `reload()`, `onChange` and `@Fixed` settings listed in `needsRestart` (`run/config.dovy`, `run/config_sources.dovy`). `@Prefix`, `@ConfigRoot`, `@Renamed` and `@Fixed` are declared in the prelude, and `dovy run` sets `DOVY_PROFILE=dev` when it is not set. `dovy check`, `dovy build` and `dovy test` check the files of `config/` against every `@Derive(Config)` type of the program and its dependencies: syntax, unknown keys with the nearest known one suggested, `dovy.ignore`, the reserved `dovy` table, value types, enum names, durations, `@Range`, placeholders that name nothing, renamed and deprecated keys, plain-text secrets and two formats of one name. `dovy lsp` reports the same in open configuration files and completes keys (by table, with documentation, type and default) and values (enum variants, `true` and `false`, durations, the default, `${env:...}` for secrets), with hover and go to definition from a key to its field (the `lsp` test `configuration_files_are_checked_and_completed`); the VS Code extension and the IntelliJ plugin send `config/` files to it. `dovy config metadata` and `dovy config schema` write the metadata and the JSON Schema. Not yet: unknown keys under its root reported by `load` at run time, required settings that no committed file provides, `@Length` and `@Pattern` in the files, hover's value per profile, find references and renaming from a field into the files, quick fixes, watching files in the background (the program calls `reload()`), `ByteSize`, `Url`, `Path`, `Regex`, `Date`, `Instant` and `parse` types as settings, `${random.*}`, the package name as the default prefix (it is `APP`), the provider `wire` adds for configuration types and `Live<T>` injection, `whenConfig`, `sql.DataSourceConfig`, `--config-explain`, and the same in `dovyc lsp` and `dovyc build`.
 
 ## 24.4 Dependency injection
 

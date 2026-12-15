@@ -1,0 +1,27 @@
+[base, prod, eu, metrics]
+Ok(Shop(port=9000, url=postgres://localhost/shop, mode=ReadOnly, hosts=[x, y], greeting=hi from 50, pool=Pool(maxSize=50, minIdle=4, idleTimeout=PT1M30S)))
+port = 9000  (<dir>/app.yaml)
+url = "postgres://localhost/shop"  (<dir>/app.yaml)
+password = ****  (secret <dir>/secrets/password)
+mode = "ReadOnly"  (<dir>/shared.properties)
+hosts = ["x","y"]  (env SHOP_HOSTS_0..1)
+greeting = "hi from 50"  (<dir>/extra.toml)
+pool.maxSize = 50  (<dir>/app.metrics.toml)
+pool.minIdle = 4  (<dir>/app.yaml)
+pool.idleTimeout = PT1M30S  (<dir>/app.yaml)
+warning: <dir>/app.yaml: `pool.max_idle` was renamed `pool.min-idle`
+
+Ok(PoolOnly(maxSize=50, minIdle=0))
+Ok(Shop(port=9000, url=postgres://localhost/shop, mode=ReadOnly, hosts=[a, b], greeting=hello ${name}, pool=Pool(maxSize=7, minIdle=4, idleTimeout=PT1M30S)))
+Err(url: `${nope}` names no setting (from <dir>/bad.toml)
+greeting: `${nope}` names no setting (from <dir>/bad.toml))
+Err(url: placeholders refer to each other: url -> greeting -> url (from <dir>/loop.toml)
+greeting: placeholders refer to each other: greeting -> url -> greeting (from <dir>/loop.toml))
+Err(--pool.idle-timeout: `soon` is not a duration: write `90s`, `5min`, `1h30min` or `250ms`)
+Ok(false)
+changed: 30 -> 77
+Ok(true)
+9000 77 [port]
+Err(pool.maxSize: must be at most 500 (from <dir>/app.dev.toml))
+77
+Err(<dir>/app.toml and <dir>/app.yaml: the same configuration in 2 formats; keep one)
