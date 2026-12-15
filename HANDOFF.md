@@ -533,7 +533,8 @@ that compares their dumps.
    `kernel.json` of `dovyc` also carries `DOVY_STD`, `DOVY_PRELUDE` and
    `DOVY_RUNTIME_DIR` when they are set at the install, since `dovyc`
    finds its library through them.
-   Still only in `dovy`: `migrate`, `dap`.
+   Still only in `dovy`: `migrate`, and `dap` (CLAIMED 16 Dec by the
+   thread on branch `claude/project-thread-sv90ll`).
    Idea beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
