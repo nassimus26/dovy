@@ -950,6 +950,19 @@ pub class Collected(c: Collector) {
     // The type `name` declared inside `outer`, or -1.
     pub fun nestedOf(outer: Int, name: String): Int = c.nested["$outer.$name"] ?? -1
 
+    // The type `name` declared inside the trait `t` (5.2), or -1.
+    pub fun traitNestedOf(t: Int, name: String): Int = c.traitNested["$t.$name"] ?? -1
+
+    // Whether `adt` is declared inside a type or a trait.
+    pub fun isNested(adt: Int): Bool = c.nestedIn.containsKey(adt) or c.traitNestedIn.containsKey(adt)
+
+    // The trait whose members are being checked, or -1.
+    pub fun inTrait(): Int = c.inTrait
+
+    pub fun setInTrait(t: Int) {
+        c.inTrait = t
+    }
+
     // Whether code of `file` inside `selfAdt` may name the nested `inner`.
     pub fun nestedVisible(inner: Int, selfAdt: Int, file: Int): Bool = c.nestedVisible(inner, selfAdt, self.testAccess(file))
 
