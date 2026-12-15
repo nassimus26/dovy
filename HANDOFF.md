@@ -583,6 +583,13 @@ that compares their dumps.
    Left, in order: `Simd` search in `String`/`Bytes`; the
    rest of build speed (largest-first jobs, reused command lines). Mk
    benchmark programs exist on main; the cloud thread runs the comparisons.
+   Cloud run of 15 Dec afternoon (`bench/results/2026-12-15-languages-linux-x64.*`,
+   about 70 minutes; `bench/toolchains/setup.sh /opt` installs every toolchain
+   in about 10 minutes and writes `/opt/bench-env.sh`): Dovy is ahead of Zig
+   (1.04x), C (1.09x) and Rust (1.15x) and level with Mk (1.00x). Losses left,
+   largest first against Mk: `json` 0.56x, `graph` 0.58x, `format` 0.67x,
+   `words` 0.70x; against C on the whole programs `tasks` 0.31x and
+   `inventory` 0.57x.
 
 7. **Phase 2, services** (cloud thread, 14 Dec). Done: Kafka admin checked
    against a real broker (Apache Kafka 4.4 in KRaft mode with librdkafka 2.3
