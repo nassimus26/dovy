@@ -75,6 +75,12 @@ document.querySelectorAll(".code-card").forEach((card) => {
 const themeButton = document.getElementById("theme");
 function showTheme() {
   const dark = document.documentElement.dataset.theme !== "light";
+  if (themeButton.closest(".home-nav")) {
+    themeButton.textContent = dark ? "☀" : "☾";
+    themeButton.title = dark ? "Switch to light theme" : "Switch to dark theme";
+    themeButton.setAttribute("aria-label", themeButton.title);
+    return;
+  }
   themeButton.textContent = dark ? "☀ Light" : "☾ Dark";
   themeButton.setAttribute("aria-pressed", String(!dark));
 }
@@ -85,6 +91,23 @@ themeButton.addEventListener("click", () => {
   showTheme();
 });
 showTheme();
+
+const navToggle = document.querySelector(".home-nav .nav-toggle");
+if (navToggle) {
+  const nav = navToggle.closest("nav");
+  const setOpen = open => navToggle.setAttribute("aria-expanded", String(open));
+  navToggle.hidden = false;
+  navToggle.addEventListener("click", () => setOpen(navToggle.getAttribute("aria-expanded") !== "true"));
+  document.addEventListener("click", event => {
+    if (!nav.contains(event.target) || event.target.closest("a")) setOpen(false);
+  });
+  nav.addEventListener("keydown", event => {
+    if (event.key === "Escape" && navToggle.getAttribute("aria-expanded") === "true") {
+      setOpen(false);
+      navToggle.focus();
+    }
+  });
+}
 
 // ------------------------------------------------------------ docs pages
 

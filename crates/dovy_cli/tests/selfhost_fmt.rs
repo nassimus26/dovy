@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The formatter of the compiler written in Dovy
-//! (`compiler/src/syntax/format.dovy`, `dovyc fmt`; roadmap Phase 3 step
+//! (`compiler/src/syntax/format.dovy`, `dovyc fmt`; roadmap Phase 4 step
 //! 5) is checked against this one (`dovy fmt`). Both format copies of the
 //! same files: Dovy files of the repository as they are, and three
 //! damaged copies of each, which give the formatter work (indentation

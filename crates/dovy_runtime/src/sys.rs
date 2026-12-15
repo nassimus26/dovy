@@ -421,29 +421,6 @@ mod imp {
         unsafe { pthread_mutex_trylock(m.cast()) == 0 }
     }
 
-    /// Whether `m` looks taken, without writing to it: a waiter that
-    /// spins reads the lock's word and tries to take it only once it
-    /// reads free, so that the spinning does not take the word's cache
-    /// line from the holder, whose unlock then waits for it. On glibc the
-    /// mutex's first word is its lock word; elsewhere it always looks
-    /// free, and the waiter tries at once as before.
-    ///
-    /// # Safety
-    /// `m` must come from `lock_new`.
-    #[inline]
-    pub unsafe fn looks_locked(m: *mut u8) -> bool {
-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        {
-            // SAFETY: guaranteed by the caller; the word is read atomically.
-            unsafe { core::sync::atomic::AtomicI32::from_ptr(m.cast()).load(core::sync::atomic::Ordering::Relaxed) != 0 }
-        }
-        #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-        {
-            let _ = m;
-            false
-        }
-    }
-
     /// # Safety
     /// `m` must be held by this thread.
     pub unsafe fn unlock(m: *mut u8) {
@@ -1156,18 +1133,6 @@ mod imp {
     pub unsafe fn try_lock(m: *mut u8) -> bool {
         // SAFETY: guaranteed by the caller.
         unsafe { TryAcquireSRWLockExclusive(m.cast()) != 0 }
-    }
-
-    /// Whether `m` looks taken, without writing to it (see the Unix
-    /// `looks_locked`): an SRW lock is one word, whose lowest bit is set
-    /// while it is held.
-    ///
-    /// # Safety
-    /// `m` must come from `lock_new`.
-    #[inline]
-    pub unsafe fn looks_locked(m: *mut u8) -> bool {
-        // SAFETY: guaranteed by the caller; the word is read atomically.
-        unsafe { core::sync::atomic::AtomicUsize::from_ptr(m.cast()).load(core::sync::atomic::Ordering::Relaxed) & 1 != 0 }
     }
 
     /// # Safety

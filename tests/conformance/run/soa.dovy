@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Soa` (chapter 4.8): a list of a value type kept as one list per
+// field, read and written as a list of the values is, with each column
+// a list of its own for loops over one field.
+
+@Soa
+value Particle(x: f64, y: f64, vx: f64, vy: f64, mass: f64 = 1.0)
+
+@Soa
+value Tagged<T>(tag: T, weight: Int)
+
+fun step(ps: inout ParticleSoa, dt: f64) {
+    // Each column is a plain list: the loop reads and writes two arrays.
+    for i in 0..<ps.count {
+        ps.x[i] += ps.vx[i] * dt
+        ps.y[i] += ps.vy[i] * dt
+    }
+}
+
+fun main() {
+    var ps = ParticleSoa()
+    ps.add(Particle(0.0, 0.0, 1.0, 2.0))
+    ps.add(Particle(x = 10.0, y = 5.0, vx = -1.0, vy = 0.5, mass = 3.0))
+    ps.add(Particle(1.0, 1.0, 0.0, 0.0))
+    print("${ps.count} particles, empty: ${ps.isEmpty}")
+    step(&ps, 0.5)
+    print(ps[0])
+    ps[2] = Particle(7.0, 7.0, 0.0, 0.0, mass = 9.0)
+    var total = 0.0
+    for p in ps {
+        total += p.mass
+    }
+    print("mass $total")
+    print(ps.x)
+    print(ps.first)
+    print(ps.removeLast())
+    print(ps)
+    let copy = ps.toList()
+    print(copy.count)
+    ps.clear()
+    print(ps.last)
+
+    var tags = TaggedSoa<String>.of([Tagged("a", 1), Tagged("b", 2)])
+    tags.add(Tagged("c", 3))
+    print(tags.tag)
+    print(tags.weight.sum())
+    print(tags.getOrNull(5))
+}

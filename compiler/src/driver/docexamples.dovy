@@ -187,3 +187,54 @@ pub fun docExamples(text: String): String? {
     }
     return if found then out.join("\n") else null
 }
+
+fun wordByte(b: Int): Bool =
+    (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95
+
+// Whether the examples in the documentation of `text`, a file, use the
+// name a warning says is imported but never used: the file needs that
+// import for its documentation.
+pub fun importForExamples(text: String, warning: String): Bool {
+    if not warning.endsWith("` is imported but never used") {
+        return false
+    }
+    let made = docExamples(text) ?? return false
+    return examplesUseImport(made, warning)
+}
+
+fun examplesUseImport(made: String, warning: String): Bool {
+    let tail = "` is imported but never used"
+    if not warning.startsWith("`") or not warning.endsWith(tail) {
+        return false
+    }
+    let name = warning.__slice(1, warning.byteCount - tail.byteCount)
+    if name == "" {
+        return false
+    }
+    var importing = 0
+    for line in made.split("\n") {
+        let t = line.trimStart()
+        if importing > 0 or t.startsWith("import ") or t.startsWith("pub import ") {
+            importing += line.__count("{") - line.__count("}")
+            if importing < 0 {
+                importing = 0
+            }
+            continue
+        }
+        var from = 0
+        while true {
+            let at = line.__find(name, from)
+            if at < 0 {
+                break
+            }
+            let end = at + name.byteCount
+            if (at == 0 or not wordByte(line.__byte(at - 1))) and (
+                end == line.byteCount or not wordByte(line.__byte(end))
+            ) {
+                return true
+            }
+            from = at + 1
+        }
+    }
+    return false
+}

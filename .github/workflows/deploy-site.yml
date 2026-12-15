@@ -46,9 +46,10 @@ jobs:
             for proto in sftp ftp; do
               port=22; [ "$proto" = ftp ] && port=21
               echo "Trying $proto://$h:$port"
+              # No --delete: files put on the server outside the repo survive deploys.
               if lftp --env-password -u "$DOVY_DEPLOY_USER" -p "$port" "$proto://$h" -e "
                   set sftp:auto-confirm yes; set ftp:ssl-allow yes; set net:max-retries 2; set net:timeout 20;
-                  mirror --reverse --delete --verbose --exclude-glob .DS_Store target/site www; bye"; then
+                  mirror --reverse --verbose --exclude-glob .DS_Store target/site www; bye"; then
                 echo "Deployed via $proto://$h"; exit 0
               fi
             done

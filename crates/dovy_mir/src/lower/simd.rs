@@ -228,6 +228,24 @@ impl FnLower<'_, '_> {
                 }
                 bin(self, op)
             }
+            "wrappingAdd" | "wrappingSub" | "wrappingMul" => {
+                // Lane by lane, wrapping around instead of failing (17.1);
+                // float lanes cannot overflow, and compute as `+`, `-`, `*`.
+                let mir = match (name, num) {
+                    ("wrappingAdd", Num::Int { .. }) => BinOp::AddWrap,
+                    ("wrappingSub", Num::Int { .. }) => BinOp::SubWrap,
+                    ("wrappingMul", Num::Int { .. }) => BinOp::MulWrap,
+                    ("wrappingAdd", _) => BinOp::Add,
+                    ("wrappingSub", _) => BinOp::Sub,
+                    _ => BinOp::Mul,
+                };
+                let (a, b) = (self.param_place(0), self.param_place(1));
+                self.build(|f, i| {
+                    let x = f.op(at(lanes.at(a, i)), num.mty());
+                    let y = f.op(at(lanes.at(b, i)), num.mty());
+                    Val::Op(f.compute(num.mty(), Rvalue::Bin(mir, num, x, y, site)))
+                })
+            }
             "bitNot" => {
                 let a = self.param_place(0);
                 self.build(|f, i| {

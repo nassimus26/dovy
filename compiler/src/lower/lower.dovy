@@ -39,7 +39,7 @@ internal fun fkey(f: Int, targs: List<Type>): String {
 
 internal fun isAgg(t: MTy): Bool = match t {
     MTy.Agg(_) -> true
-    else -> false
+    else       -> false
 }
 
 internal fun nextMultiple(n: Int, of: Int): Int = if of <= 1 then n else (n + of - 1) / of * of
@@ -87,15 +87,19 @@ internal class Work(pub kind: Int, pub func: Int, pub targs: List<Type>) {
 }
 
 // A linker symbol for a Dovy function: `_DV`, then each component of the
-// package path and the name, each preceded by its length in bytes.
+// package path and the name, each preceded by its length in bytes. The
+// `@` of an annotation's name is written `\$A`: linkers read what follows
+// an `@` in a symbol as a version of it.
 internal fun mangle(package: List<String>, name: String): String {
     var out = StringBuilder()
     out.append("_DV")
-    for part in package {
+    for whole in package {
+        let part = whole.replace("@", "\$A")
         out.append("${part.byteCount}")
         out.append(part)
     }
-    for part in name.split(".") {
+    for whole in name.split(".") {
+        let part = whole.replace("@", "\$A")
         out.append("${part.byteCount}")
         out.append(part)
     }
@@ -248,7 +252,11 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     // offset in a file.
     internal fun loc(file: Int, at: Int): Loc {
         let text = written(file)
-        let offset = if at > text.byteCount then text.byteCount else at
+        var offset = if at > text.byteCount then text.byteCount else at
+        // An offset inside a character is the character's (`char_start`).
+        while offset > 0 and offset < text.byteCount and text.__byte(offset) >= 0x80 and text.__byte(offset) < 0xc0 {
+            offset -= 1
+        }
         let lines = starts(file)
         // The last line that starts at or before the offset.
         var lo = 0
@@ -1107,7 +1115,7 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
         let t = mty(ty) ?? return []
         return match t {
             MTy.Agg(l) -> program.layouts[l].refs
-            else -> [RefSlot(0, RcKind.Strong)]
+            else       -> [RefSlot(0, RcKind.Strong)]
         }
     }
 }

@@ -351,6 +351,33 @@ Err(env SHOP_PORT: `x` is not a whole number
 --nope: no setting has this name)
 Err(pool.maxSize: must be at most 500 (from env SHOP_POOL_MAX_SIZE))
 Err(database_url: missing, and no source sets it)</div></div>
+<p>The files may be TOML, YAML (<code>app.yaml</code>), JSON or Java properties, so a Spring Boot service keeps its <code>application.yml</code> with <code>Sources(name = "application")</code>. Beyond the example above:</p>
+<ul>
+<li><strong>Profiles.</strong> <code>DOVY_PROFILE=prod,eu</code> reads <code>app.prod.*</code> then <code>app.eu.*</code>; <code>dovy.profiles.groups</code> in <code>app.*</code> expands one profile into several, and <code>dovy.profiles.include</code> adds profiles to every run.</li>
+<li><strong>Keys</strong> are relaxed (<code>max-size</code>, <code>maxSize</code>, <code>MAX_SIZE</code>), <code>@Renamed("pool.max-idle")</code> keeps reading an old key with a warning, and <code>dovy.import = ["shared.toml", "?local.toml"]</code> reads more files.</li>
+<li><strong>Placeholders</strong> in strings: <code>"postgres://${host:localhost}/shop"</code>, <code>${env:NAME}</code>, <code>${file:/run/secrets/db}</code>; a cycle is reported with its keys.</li>
+<li><strong>Secrets.</strong> <code>Sources(secrets = "/run/secrets")</code> reads one file per setting, as Kubernetes and Docker mount them, and masks them in <code>explain</code>.</li>
+<li><strong>Values</strong> are read as their field's type: enum variants by name (<code>read-only</code> for <code>ReadOnly</code>), durations as <code>90s</code> or <code>1h30min</code>, lists as arrays, <code>APP_HOSTS_0</code> and <code>APP_HOSTS_1</code>, or comma-separated.</li>
+<li><strong>Reloading.</strong> <code>config.watch&lt;T&gt;()</code> gives a <code>Live&lt;T&gt;</code>: <code>reload()</code> reads every source again, keeps the last good configuration when the new one fails, runs the <code>onChange</code> handlers, and leaves <code>@Fixed</code> settings at their start-up value, listing them in <code>needsRestart</code>.</li>
+</ul>
+<h3 id="checked-in-the-editor-and-at-build-time">Checked in the editor and at build time</h3>
+<p>Mark a configuration type <code>@Derive(Config)</code> and the compiler knows its settings. <code>dovy check</code>, <code>dovy build</code> and <code>dovy test</code> read every file of <code>config/</code> against them, and the language server shows the same problems in the editor as you type, completes keys and values (with each field's <code>///</code> documentation, type and default) and goes from a key to its field. With <code>config/app.toml</code> holding</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">port = 70000
+api-key = "plain"
+mode = "Fast"
+
+[pool]
+max-sise = 3</code></pre></div>
+<p><code>dovy check</code> stops on the mistakes before the program ever runs:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">error: must be at most 65535
+ --&gt; config/app.toml:1:8
+warning: `api-key` is a secret (`@Hidden`), written here in plain text
+help: read it from the environment or a file: "${env:SHOP_API_KEY}" or "${file:/run/secrets/api-key}"
+error: expected one of `Normal`, `ReadOnly`, found `Fast`
+ --&gt; config/app.toml:3:8
+error: no setting `pool.max-sise` in the program's configuration types
+help: did you mean `max-size`?</code></pre></div>
+<p><code>dovy config metadata</code> prints every setting with its type, default, documentation, environment variable and option, and <code>dovy config schema</code> writes a JSON Schema for editors without the Dovy plugin.</p>
 <h2 id="dependency-injection">Dependency injection</h2>
 <p><code>@Component</code> classes and <code>@Provides</code> functions form a graph that the compiler wires: <code>wire&lt;T&gt;()</code> builds <code>T</code> and everything it needs, checked at compile time, so a missing dependency is a compile error rather than a crash at startup. Components can be bound under their traits, have a shared or per-dependent scope (<code>@Component(scope = Each)</code>), be chosen by profile and conditions, and providers may fail with a <code>Result</code>.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait OrderRepo {

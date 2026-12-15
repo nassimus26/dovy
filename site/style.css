@@ -5,13 +5,13 @@
   --navy: #0b1a4a;
   --cyan: #00c8f2;
   --cyan-deep: #0088c8;
-  --page: #f7f9fc;
-  --band: #eef3f9;
-  --surface: #ffffff;
+  --page: #e3e8ef;
+  --band: #d9e0e9;
+  --surface: #eef2f6;
   --ink: #141a2e;
-  --ink-2: #5a6378;
-  --line: #e2e7ef;
-  --grid: #e7e7e7;
+  --ink-2: #4b5468;
+  --line: #c8d1dc;
+  --grid: #d0d7e0;
   --axis: #c2c2c2;
   --code-bg: #0e1630;
   --code-ink: #e6ecff;
@@ -46,13 +46,13 @@
   --navy: #0b1a4a;
   --cyan: #00c8f2;
   --cyan-deep: #0088c8;
-  --page: #f7f9fc;
-  --band: #eef3f9;
-  --surface: #ffffff;
+  --page: #e3e8ef;
+  --band: #d9e0e9;
+  --surface: #eef2f6;
   --ink: #141a2e;
-  --ink-2: #5a6378;
-  --line: #e2e7ef;
-  --grid: #e7e7e7;
+  --ink-2: #4b5468;
+  --line: #c8d1dc;
+  --grid: #d0d7e0;
   --axis: #c2c2c2;
   --code-bg: #0e1630;
   --code-ink: #e6ecff;
@@ -187,6 +187,7 @@ h1 { font-size: clamp(2.3rem, 5vw, 3.6rem); letter-spacing: -.02em; }
 .ph-steps li.done .st { color: var(--done); }
 .ph-steps li.wip .st { color: var(--wip); }
 .ph-steps code { font-size: .8rem; }
+.ph-steps.ph-poc { grid-template-columns: 1fr; }
 .bar { height: 8px; background: var(--band); border-radius: 999px; margin-top: 10px; overflow: hidden; }
 .bar i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #00e8f2, #00a8f0); }
 
@@ -384,7 +385,7 @@ table.data thead th { color: var(--ink-2); font-weight: 600; }
 
 /* The example tabs above "A neural network in one file". */
 /* Home page examples: tabs and panels in one card. */
-.taste-wrap { max-width: 1320px; }
+.taste-wrap { max-width: 1160px; }
 .taste-shell { background: var(--surface); border: 1px solid var(--line); border-radius: 20px; overflow: hidden;
   box-shadow: 0 1px 2px rgba(11, 26, 74, .04), 0 24px 60px -32px rgba(11, 26, 74, .35); }
 :root:not([data-theme="light"]) .taste-shell { background: linear-gradient(180deg, #171e34, #121829);
@@ -397,6 +398,8 @@ table.data thead th { color: var(--ink-2); font-weight: 600; }
 .taste[hidden] { display: none; }
 .taste h2 { margin-top: 4px; }
 .taste > div:first-child > p:first-of-type { color: var(--ink-2); }
+.taste > div:first-child code { color: #7fdcff; }
+:root[data-theme="light"] .taste > div:first-child code { color: #005e88; }
 .taste .fine { margin: 24px 0 0; padding-top: 18px; border-top: 1px solid var(--line); }
 .taste .fine .pill { margin-right: 8px; vertical-align: 1px; }
 .taste .code-card { border: 1px solid rgba(255,255,255,.07); box-shadow: 0 18px 40px -22px rgba(11, 26, 74, .6); }
@@ -444,3 +447,26 @@ table.data thead th { color: var(--ink-2); font-weight: 600; }
 .how-note { color: var(--ink-2); font-size: .9rem; margin: 12px 0 0; }
 #start .code-card.small pre { white-space: pre-wrap; overflow-wrap: anywhere; margin-right: 80px; padding-right: 8px; }
 @media (max-width: 560px) { #start .code-card.small pre { margin-right: 0; padding-top: 44px; } }
+
+/* Home navigation */
+.home-nav { max-width: 1240px; gap: 16px; height: auto; min-height: 64px; }
+.home-nav .links { flex-wrap: wrap; gap: 8px 14px; white-space: nowrap; overflow: visible; font-size: .92rem; }
+.home-nav .theme, .nav-toggle {
+  border-radius: 999px; background: var(--surface); color: var(--ink);
+  border: 1px solid var(--line); cursor: pointer; height: 40px;
+}
+.home-nav .theme { flex: 0 0 40px; padding: 0; font-size: 1.3rem; line-height: 1; }
+.nav-toggle { display: none; padding: 0 16px; font: inherit; }
+@media (max-width: 1199px) {
+  .home-nav { flex-wrap: wrap; padding-block: 10px; gap: 0 12px; }
+  .home-nav .brand { margin-right: auto; }
+  .nav-toggle:not([hidden]) { display: block; }
+  .home-nav .links {
+    order: 1; width: 100%; padding: 12px 0; display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+    max-height: calc(100dvh - 76px); overflow-y: auto;
+  }
+  .home-nav .links a { padding-block: 8px; }
+  .home-nav .gh { justify-self: start; }
+  .nav-toggle:not([hidden])[aria-expanded="false"] + .links { display: none; }
+}

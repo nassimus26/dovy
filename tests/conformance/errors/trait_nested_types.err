@@ -1,0 +1,30 @@
+error: `Scale` is declared twice in `Shape`
+  --> trait_nested_types.dovy:11:11
+   |
+11 |     value Scale(pub x: Int)
+   |           ^^^^^
+error: unknown type `Kind`
+  --> trait_nested_types.dovy:16:17
+   |
+16 |     fun kind(): Kind = Shape.Kind.Round
+   |                 ^^^^
+error: `Shape.Scale` is private to `Shape`
+  --> trait_nested_types.dovy:19:16
+   |
+19 | fun f(s: Shape.Scale): f64 = s.factor
+   |                ^^^^^
+   |
+help: mark it `pub` to use it outside `Shape`
+error: `Shape.Scale` is private to `Shape`
+  --> trait_nested_types.dovy:22:19
+   |
+22 |     let q = Shape.Scale(1.0)
+   |                   ^^^^^
+   |
+help: mark it `pub` to use it outside `Shape`
+error: `Shape` declares no type `Missing`
+  --> trait_nested_types.dovy:23:18
+   |
+23 |     let x: Shape.Missing = Shape.Kind.Round
+   |                  ^^^^^^^
+error: could not compile `trait_nested_types`: 5 errors

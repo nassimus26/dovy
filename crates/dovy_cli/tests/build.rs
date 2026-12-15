@@ -1434,3 +1434,28 @@ fn a_build_keeps_the_dev_dependencies_locked() {
     let lock = std::fs::read_to_string(app.join("dovy.lock")).unwrap();
     assert!(lock.contains("name     = \"util\"") && !lock.contains("checks"), "{lock}");
 }
+
+/// A lock file names a local package by its path from the project, so the
+/// same file is right on every machine: none in the repository may hold
+/// the path of the machine that wrote it.
+#[test]
+fn committed_lock_files_name_local_packages_by_relative_paths() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let listed = Command::new("git").current_dir(&root).args(["ls-files", "-z", "--", "*dovy.lock"]).output();
+    let Ok(listed) = listed else { return };
+    if !listed.status.success() {
+        // A source archive has no repository to ask.
+        return;
+    }
+    let mut seen = 0;
+    for name in String::from_utf8_lossy(&listed.stdout).split('\0').filter(|n| !n.is_empty()) {
+        let Ok(text) = std::fs::read_to_string(root.join(name)) else { continue };
+        seen += 1;
+        for line in text.lines() {
+            let Some(path) = line.split("\"path+").nth(1) else { continue };
+            let absolute = path.starts_with('/') || path.starts_with('\\') || path.as_bytes().get(1) == Some(&b':');
+            assert!(!absolute, "{name} holds a path of the machine that wrote it: {line}");
+        }
+    }
+    assert!(seen > 10, "only {seen} lock files found");
+}

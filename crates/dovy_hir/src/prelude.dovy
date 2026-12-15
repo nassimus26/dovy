@@ -1523,6 +1523,19 @@ pub value ListIterator<T>(items: List<T>, at: Int) : Iterator<T> {
     }
 }
 
+/// The cursor of an indexed collection, such as the columns of an `@Soa`
+/// type (chapter 4.8): each element in index order, read with `get`.
+pub value IndexedIterator<T, S: Indexed<T>>(items: S, at: Int) : Iterator<T> {
+    /// The next element, or `null` at the end.
+    pub mut fun next(): T? {
+        if at >= items.count {
+            return null
+        }
+        at += 1
+        return items.get(at - 1)
+    }
+}
+
 // ------------------------------------------------------------------
 // The collection traits (chapter 28.2). One tree, read-only at each
 // level and mutable below it:
@@ -1808,6 +1821,72 @@ pub trait ParameterUpdater<G> {
     fun update(index: Int, grad: G)
 }
 
+/// What `@MemoryBudget` learns of the calls of each function it bounds
+/// (chapter 27.8): for each call, the bytes its pullback kept and the
+/// nanoseconds it took in the last run (all its iterations, in a loop),
+/// and the calls to keep chosen from them. A run with no choice yet keeps calls in order while they
+/// fit; at its end, the calls whose recomputation would cost the most
+/// time for each byte they keep are chosen, as many as fit, and the next
+/// runs keep those, so the time added by recomputing is the least the
+/// budget allows. A call in a loop that does not fit whole takes what is
+/// left for its first iterations. A call that no longer fits, its shapes
+/// having grown, is recomputed whatever the choice.
+pub shared class BudgetPlans() {
+    var measured: Map<String, List<Int>> = [:]
+    var chosen: Map<String, List<Bool>> = [:]
+
+    /// Call `site` of `function` kept `bytes` and took `nanos`: added to
+    /// what it kept and took earlier in the same run, in a loop.
+    pub fun record(function: String, site: Int, bytes: Int, nanos: Int) {
+        let key = "$function/$site"
+        let m = measured[key] ?? [0, 0, 0]
+        measured[key] = [m[0] + bytes, m[1] + nanos, m[2] + 1]
+    }
+
+    /// Whether to keep call `site` of `function`: 1 or 0 once chosen,
+    /// -1 before.
+    pub fun choice(function: String, site: Int): Int {
+        let keep = chosen[function] ?? return -1
+        if site >= keep.count {
+            return -1
+        }
+        return if keep[site] then 1 else 0
+    }
+
+    /// The end of a run of `function`, with `sites` calls and `budget`
+    /// bytes: the calls to keep are chosen again from what was measured.
+    pub fun learn(function: String, sites: Int, budget: Int) {
+        var costs: List<List<Int>> = []
+        for site in 0..<sites {
+            let m = measured["$function/$site"] ?? return
+            costs.add([site, m[0], m[1], m[2]])
+        }
+        for site in 0..<sites {
+            measured.remove("$function/$site")
+        }
+        // Most time saved per byte kept first; a call keeping nothing first of all.
+        let order = costs.sortedBy { c -> if c[1] == 0 then 0.0 - f64(c[2]) - 1.0e18 else 0.0 - f64(c[2]) / f64(c[1]) }
+        var keep: List<Bool> = []
+        for _ in 0..<sites {
+            keep.add(false)
+        }
+        var used = 0
+        for c in order {
+            if used + c[1] <= budget {
+                used += c[1]
+                keep[c[0]] = true
+            } else if c[3] > 1 and used < budget {
+                // A call in a loop: its first iterations take what is left.
+                used = budget
+                keep[c[0]] = true
+            }
+        }
+        chosen[function] = keep
+    }
+}
+
+lazy let __budgetPlans: BudgetPlans = BudgetPlans()
+
 // A fixed number of elements stored inline (chapter 2.8): an
 // `Array<f64, 16>` is 128 bytes wherever it is, in a local, a field or a
 // list, with no heap block of its own. It is a value, copied whole, and
@@ -1913,6 +1992,16 @@ pub(read) value Simd<T, N: Int>() : Add, Add<T, Simd<T, N>>, Sub, Sub<T, Simd<T,
     pub fun mul(other: T): Simd<T, N> = intrinsic()
 
     pub fun div(other: T): Simd<T, N> = intrinsic()
+
+    /// `+`, `-` and `*` lane by lane, wrapping around on integer lanes
+    /// instead of failing, as `Int.wrappingAdd` does (17.1): no lane is
+    /// checked, so the loop stays short. Float lanes compute as `+`, `-`
+    /// and `*`.
+    pub fun wrappingAdd(other: Simd<T, N>): Simd<T, N> = intrinsic()
+
+    pub fun wrappingSub(other: Simd<T, N>): Simd<T, N> = intrinsic()
+
+    pub fun wrappingMul(other: Simd<T, N>): Simd<T, N> = intrinsic()
 
     /// `&`, `|`, `^`, `~`, `<<` and `>>`, lane by lane, on integer lanes
     /// only. A shift moves every lane by `bits`, which must be below the
@@ -2554,6 +2643,10 @@ fun __argAt(index: Int): String = intrinsic()
 fun __setExitStatus(code: Int): Unit = intrinsic()
 
 fun __printError(text: String): Unit = intrinsic()
+
+// The current fiber's error return trace (chapter 9.3): a line
+// `\n  at name  file:line` for each site, innermost first, or "".
+fun __errorTrace(): String = intrinsic()
 
 /// Print `text` and a line break on standard error, where warnings and
 /// diagnostics go, as `print` does on standard output.
@@ -4975,6 +5068,11 @@ pub annotation Data on Type
 /// `build()` (chapter 4.8).
 pub annotation Builder on Type
 
+/// Keep lists of a value type as one list per field: `@Soa value P(...)`
+/// declares `PSoa`, a growable list of `P` whose columns are its public
+/// fields, read and written as a `List<P>` is (chapter 4.8).
+pub annotation Soa on Type
+
 /// What `build()` of a generated builder reports.
 pub enum BuildError : Error {
     MissingField(name: String)
@@ -5152,6 +5250,14 @@ pub annotation Url on Field
 
 /// The prefix of a configuration type's environment variables (24.3).
 pub annotation Prefix(name: String) on Type
+
+/// The table of the configuration files a configuration type is read from
+/// (24.3): `@ConfigRoot("pool")` reads `[pool]`.
+pub annotation ConfigRoot(path: String) on Type
+
+/// A setting that keeps its start-up value when the configuration is
+/// reloaded: a change to it needs a restart (24.3).
+pub annotation Fixed on Field
 
 /// Dependency injection (24.4): a type `wire<T>()` builds, under its own
 /// type and the traits it implements, with its header parameters as its
@@ -5432,8 +5538,10 @@ pub annotation ManyToMany(through: String, by: String = "", to: String = "") on 
 /// the field and then the value's field: `address.city` is `addressCity`.
 pub annotation Embedded on Field
 
-/// The column this field had before it was renamed, so that `dovy db diff`
-/// renames the column instead of adding one.
+/// The name this field had before it was renamed: for a database column,
+/// `dovy db diff` renames the column instead of adding one (24.6); for a
+/// setting, the old key (`"pool.max-idle"`) is still read, with a warning
+/// naming the new one (24.3).
 pub annotation Renamed(from: String) on Field
 
 /// A field counting the updates of a row: an update needs the count it
@@ -5506,6 +5614,17 @@ pub annotation Consumes on Function
 /// A function that never parks, through any call it may make: checked
 /// over the whole call graph, the error naming the path (chapter 11.6).
 pub annotation NoSuspend on Function
+
+/// A function that never allocates on Dovy's heap, through any call it
+/// may make: proved on the lowered program, the error naming the path
+/// (chapter 11.6).
+pub annotation NoAlloc on Function
+
+/// A function that never fails, through any call it may make: no `fail`,
+/// no check that can fail (overflow, division by zero, an index not
+/// proven in range, a lossy conversion, `require`, `assert`), proved on
+/// the lowered program (chapter 11.6).
+pub annotation NoFail on Function
 
 // `dyn` (chapter 2.15): a value of any type, with its fields and elements
 // reached by name at run time. Every type implements `Anything`, so any

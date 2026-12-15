@@ -125,6 +125,42 @@ pub(crate) fn tests(text: &str) -> Option<String> {
     found.then(|| out.join("\n"))
 }
 
+/// Whether the examples in the documentation of `text`, a file, use the
+/// name a warning says is imported but never used: the file needs that
+/// import for its documentation.
+pub(crate) fn import_for_examples(text: &str, warning: &str) -> bool {
+    warning.ends_with("` is imported but never used") && tests(text).is_some_and(|made| uses_import(&made, warning))
+}
+
+fn uses_import(made: &str, warning: &str) -> bool {
+    let Some(name) = warning.strip_prefix('`').and_then(|w| w.strip_suffix("` is imported but never used")) else {
+        return false;
+    };
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut importing = 0i32;
+    for line in made.split('\n') {
+        let t = line.trim_start();
+        if importing > 0 || t.starts_with("import ") || t.starts_with("pub import ") {
+            importing += line.matches('{').count() as i32 - line.matches('}').count() as i32;
+            importing = importing.max(0);
+            continue;
+        }
+        let bytes = line.as_bytes();
+        let mut from = 0;
+        while let Some(at) = line[from..].find(name).map(|k| k + from) {
+            let end = at + name.len();
+            if (at == 0 || !word(bytes[at - 1])) && (end == bytes.len() || !word(bytes[end])) {
+                return true;
+            }
+            from = at + 1;
+            while !line.is_char_boundary(from) {
+                from += 1;
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests_of_examples {
     #[test]
@@ -143,5 +179,8 @@ mod tests_of_examples {
         assert_eq!(lines[19], "        print(\"twice\") }");
         assert_eq!(lines.len(), text.split('\n').count());
         assert!(super::tests("/// ```\n/// x\n/// ```\nfun f() {}\n").is_none());
+        assert!(super::uses_import(&made, "`double` is imported but never used"));
+        assert!(!super::uses_import(&made, "`doubl` is imported but never used"));
+        assert!(!super::uses_import(&made, "`util` is imported but never used"));
     }
 }
