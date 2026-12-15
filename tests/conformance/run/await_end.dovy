@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A task that ends while another fiber comes to await it, and an await
+// that a timeout cancels while the task ends (chapters 11.2 and 11.4).
+// A task and the fiber that awaits it meet under a lock of the task's
+// end, not the scheduler's: whichever comes first, the await returns the
+// task's value once, and an await cut short by its timeout leaves the
+// task running, to be awaited again.
+
+fun main() {
+    // Tasks that end at once, awaited from the last started to the first:
+    // some have ended, some are running and some have not started.
+    var quick: List<Task<Int>> = []
+    for i in 0..<200 {
+        quick.add(async { i })
+    }
+    var total = 0
+    for i in 0..<200 {
+        total += await quick[199 - i]
+    }
+    print(total)
+
+    // Tasks that end after 0, 150 or 300 microseconds, each awaited under
+    // a timeout of 100 or 250 microseconds, then without one.
+    var tasks: List<Task<Int>> = []
+    for i in 0..<120 {
+        tasks.add(async {
+            if i % 3 != 0 {
+                sleep(if i % 3 == 1 { 150us } else { 300us })
+            }
+            i * i
+        })
+    }
+    var sum = 0
+    var expected = 0
+    for i in 0..<120 {
+        let early = timeout(if i % 2 == 0 { 100us } else { 250us }) { await tasks[i] }
+        sum += early ?? (await tasks[i])
+        expected += i * i
+    }
+    print("$sum ${sum == expected}")
+}

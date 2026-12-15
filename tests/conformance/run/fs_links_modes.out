@@ -1,0 +1,14 @@
+link: true file: false missing: false
+leads to: data.txt
+read through: data
+again: true
+not a link: true
+directory: true inner
+dangling: link true exists false to nowhere
+after: data true
+writable: true
+read-only: true true
+bits: 755
+of a directory: true
+missing: true true
+done
