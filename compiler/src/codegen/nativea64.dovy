@@ -267,18 +267,16 @@ internal fun nativeObjectA64(program: Program, chosen: List<Bool>, primary: Bool
                 code.rows.add(Row(r.offset - start, r.file, r.line, 0))
             }
             out.codes.add(code)
-            if not apple {
-                var d = NativeDebug(i, start, out.asm.size - start)
-                var lines: List<(Int, Loc)> = []
-                for (offset, loc) in g.lines {
-                    lines.add((offset - start, loc))
-                }
-                d.rows = debugRows(f, lines)
-                for v in f.vars {
-                    d.varOffsets.add(g.slotOf(v.local))
-                }
-                out.debug.add(d)
+            var d = NativeDebug(i, start, out.asm.size - start)
+            var lines: List<(Int, Loc)> = []
+            for (offset, loc) in g.lines {
+                lines.add((offset - start, loc))
             }
+            d.rows = debugRows(f, lines)
+            for v in f.vars {
+                d.varOffsets.add(g.slotOf(v.local))
+            }
+            out.debug.add(d)
             // Functions start on 16 bytes.
             while out.asm.size % 16 != 0 {
                 out.asm.brk()
@@ -296,15 +294,21 @@ internal fun nativeObjectA64(program: Program, chosen: List<Bool>, primary: Bool
     var info = DebugInfo()
     info.codes = out.codes
     out.asm.finish()?
+    let d = __monotonicNanos()
+    let debug = nativeDebugSections(program, out.debug, out.asm.size, more, arm = true)
+    lapNative("debug information", d)
     let t = __monotonicNanos()
     if not apple {
-        let d = __monotonicNanos()
-        let debug = nativeDebugSections(program, out.debug, out.asm.size, more, arm = true)
-        lapNative("debug information", d)
         let bytes = writeElfA64(out.asm.bytes(), out.rodata, out.asm.relocs, out.functions, out.dataSymbols, extra, debug)
         lapNative("ELF", t)
         return Ok((bytes, info))
     }
+    extra.addAll(machDebugSections(debug))
+    var ranges: List<(Int, Int)> = []
+    for f in out.functions {
+        ranges.add((f.offset, f.size))
+    }
+    extra.add(compactUnwind(ranges))
     let bytes = writeMachO(out.asm.bytes(), out.rodata, out.asm.relocs, out.functions, out.dataSymbols, extra)
     lapNative("Mach-O", t)
     return Ok((bytes, info))
