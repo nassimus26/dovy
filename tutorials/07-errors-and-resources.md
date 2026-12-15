@@ -70,6 +70,17 @@ Err(NotANumber(text=oops))
 
 There are no exceptions: a function that can fail says so in its type, and the compiler makes sure every error is handled or passed on.
 
+When `main` itself returns `Result<Unit>` and ends with an `Err`, the program prints the error and the way it came, from where the `Err` was made through each `?` that passed it on, then exits with status 1:
+
+```text
+error: 'oops' is not a number
+  at parsePercent  main.dovy:20
+  at average       main.dovy:30
+  at main          main.dovy:45
+```
+
+This error return trace is the same in dev and release builds, and a failing `test` prints it too.
+
 ## Failures and resources
 
 ```kotlin dovy

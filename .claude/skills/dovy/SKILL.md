@@ -77,6 +77,7 @@ Point(x=1, y=5)
 - A `value` is copied on assignment and compared by its fields; its fields are as visible as the value itself. Change a field of a `var` copy, or make a changed copy with `copy(field = ...)`. Its fields are never declared `var`.
 - A `class` is shared by reference. Its members are private unless marked `pub` (or `internal`, `protected`): `class Counter(pub var count: Int = 0)`.
 - `List`, `Map`, `Set`, `String` and tuples are values too: copying one is cheap (copy-on-write), and a change never shows through another copy.
+- `@Soa value P(x: f64, ...)` declares `PSoa`, a list of `P` kept as one public `List` per field (`ps.x[i]`), with `ps[i]`, `ps[i] = p`, `add`, `for p in ps` as on a `List<P>`; only on value types with fields.
 - An empty `[]` or `[:]` takes its type from where it goes: a written type (`let xs: List<Int> = []`), a parameter or result, the other branch of an `if`, or the other arms of a `match`. With none of those it is an error.
 - Properties: `get area: f64 = w * h` is computed on each read; `set area(v) { ... }` makes it assignable. A `set age(v) { require(...); field = v }` named like a `var` field guards every write, the constructor's too (`field` is the storage). `lazy let index = build()` in a class is computed on first read. Setters and guards exist only in classes; write the type of a property or field that has one.
 - Nested types: a type may declare types in its body (`pub enum Token { ... }` inside `class Parser`). Inside it they are `Token`, outside `Parser.Token` (also `Parser.Token.Plus`, `Graph.Edge(1, 2)`); without `pub` they are private to the outer type. A trait may be declared there too (`class Printer : Parser.Visitor`), and nesting goes to any depth (`Outer.Middle.Level.Low`).
@@ -124,7 +125,7 @@ A function that calls `add` on a plain `List` parameter does not compile ("chang
 - `if x != null` narrows a `let`, not a `var`: copy a `var` into a `let` first, or use `??`.
 - `map[key]` gives `V?`. `list[i]` out of range is a failure, not `null`: check `i < list.count` first.
 - An error type is a value implementing the `Error` trait, with a `message`. `Error` itself is a trait and cannot be constructed.
-- `Result<T>` is `Result<T, any Error>`. Postfix `?` returns the `Err` to the caller. `.ok()` turns a result into `T?`.
+- `Result<T>` is `Result<T, any Error>`. Postfix `?` returns the `Err` to the caller. `.ok()` turns a result into `T?`. An `Err` that ends `main` or a `test` prints its error return trace: where the `Err` was made, then each `?` that passed it on (only `?` adds a line, not `return r`).
 - A bug (index out of range, integer overflow, a failed conversion, division by zero) is a *failure*: it stops the program with a stack trace. `catchFailure { ... }` turns one into an `Err` at a boundary such as a request handler.
 - Integer `+`, `-` and `*` fail on overflow. For hashes and checksums write `h.wrappingMul(p)` / `wrappingAdd` / `wrappingSub`; `a.checkedAdd(b)` (also `Sub`, `Mul`) gives `T?`; `a.saturatingAdd(b)` holds at the type's end. They are methods of every integer type, not operators (`&+` does not exist).
 
@@ -171,7 +172,7 @@ Err(BadPort(text=http))
 
 - `"$name"` and `"${expr}"` interpolate; `"""..."""` is multi-line with its indentation removed; `r"..."` is raw.
 - Strings are UTF-8 and have no integer index. Use `byteCount`, `charCount()`, `chars()`, `split`, `trim`, `upper`, `lower`, `contains`, `startsWith`, `replace`, `toInt()` (which gives `Int?`).
-- `s.byteAt(i)` reads one UTF-8 byte as a `u8` without copying (`s.bytes()` copies the whole string). `a.editDistance(b)` is the Levenshtein distance, bit-parallel on short ASCII strings.
+- `s.byteAt(i)` reads one UTF-8 byte as a `u8` without copying (`s.bytes()` copies the whole string). `a.editDistance(b)` is the Levenshtein distance, bit-parallel on short ASCII strings. A hand-written two-row Wagner-Fischer function over bytes is recognised and run bit-parallel; `@AsWritten` keeps it as written.
 
 ## Control flow and lambdas
 
@@ -245,6 +246,8 @@ language
 - Mutable state shared between fibers is a `shared class` (its methods take its lock) or a type from `sync` such as `Atomic`; channels connect producers and consumers.
 - `@MustConsume` on a class makes every instance reach one of its `@Consumes` methods (`commit`, `rollback`) on every normal path out of the local holding it, or be handed on; forgetting one is a compile error.
 - `@NoSuspend` on a function makes the compiler prove it never parks (sleep, I/O, `await`, channels), through every call; `dovy check --effects NAME` shows what a function may do and through which call.
+- `Simd` integer lanes fail on overflow like scalars; `a.wrappingAdd(b)`, `wrappingSub`, `wrappingMul` wrap and stay fast. `text.localAlignmentScore`/`globalAlignmentScore` and `math.dtw` are SIMD wavefront kernels: use them instead of hand-written DP loops.
+- `@NoAlloc` and `@NoFail` make the compiler prove a function never allocates, or never fails, through every call; in a `@NoFail` function use `wrappingAdd` and the like (plain `+` may overflow), loop with `for x in xs` or over a range, and avoid `xs[i]` with an `i` the compiler cannot prove in range.
 
 ## Where to read more
 

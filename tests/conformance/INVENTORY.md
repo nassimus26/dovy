@@ -46,7 +46,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 4.5 Static members | none |
 | 4.6 Nested types | run/nested_traits.dovy, run/nested_types.dovy |
 | 4.7 Extending a type | run/builtin_traits.dovy, run/extend_blocks.dovy, run/operator_overloads.dovy, run/simd_scalar.dovy, errors/builtin_traits.dovy, errors/extend_blocks.dovy, errors/operator_overloads.dovy |
-| 4.8 Generated members | run/data.dovy, run/maps.dovy, run/recursive_eq.dovy, errors/data.dovy, errors/derive.dovy |
+| 4.8 Generated members | run/data.dovy, run/maps.dovy, run/recursive_eq.dovy, run/soa.dovy, errors/data.dovy, errors/derive.dovy, errors/soa.dovy |
 | 4.9 Operators on your own types | run/extend_traits.dovy, errors/extend_blocks.dovy |
 | 5.1 The model in one table | none |
 | 5.2 Traits | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/collection_traits.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
@@ -86,7 +86,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 8.6 Sequences and `yield` | run/seq.dovy, run/seq_inferred.dovy |
 | 9.1 Three kinds of "it did not work" | none |
 | 9.2 Null operators *(Locked)* | none |
-| 9.3 `Result` | run/par_errors.dovy |
+| 9.3 `Result` | run/error_traces.dovy, run/par_errors.dovy |
 | 9.4 Postfix `?` | none |
 | 9.5 Error types | none |
 | 9.6 Bugs: `fail`, `require`, `assert` | run/catch_failure.dovy, run/chained_try_cleanup.dovy |
@@ -111,7 +111,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 11.3 Structured concurrency | run/par_errors.dovy, run/scopes.dovy, run/structured_concurrency.dovy, errors/tasks.dovy |
 | 11.4 Cancellation and timeouts | run/await_end.dovy, run/cancellation.dovy, run/timeout_cancelled_from_outside.dovy, run/wait_cancel.dovy |
 | 11.5 What may cross fibers | run/http_server.dovy |
-| 11.6 `shared class` | run/channels.dovy, run/lock_queue.dovy, run/locked.dovy, run/many_waiters.dovy, run/wait_cancel.dovy, errors/locks.dovy, errors/locks_function_values.dovy, errors/no_suspend.dovy |
+| 11.6 `shared class` | run/channels.dovy, run/condition_turns.dovy, run/lock_queue.dovy, run/locked.dovy, run/many_waiters.dovy, run/wait_cancel.dovy, errors/locks.dovy, errors/locks_function_values.dovy, errors/no_alloc_fail.dovy, errors/no_suspend.dovy |
 | 11.7 Channels | run/channels.dovy, run/select.dovy |
 | 11.8 Classic shared-memory concurrency | run/deadlock.dovy |
 | 11.9 Context values | run/scopes.dovy |
@@ -170,7 +170,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 16.11 The migration service | none |
 | 16.12 The porting kit | none |
 | 16.13 What Dovy maintains | none |
-| 17.1 Principles | none |
+| 17.1 Principles | run/wavefront.dovy |
 | 17.2 Modules | run/cli_args.dovy, run/compress_brotli.dovy, run/compress_gzip.dovy, run/compress_zstd.dovy, run/fs_files.dovy, run/fs_open_files.dovy, run/fs_rename_open.dovy, run/mail_smtp.dovy, run/ml_layers.dovy, run/ml_xor.dovy, run/net_sockets.dovy, run/objectstore_sigv4.dovy, run/parquet_files.dovy, run/term_output.dovy, run/uuid_versions.dovy |
 | 17.3 Collections | run/list_helpers.dovy, run/min_max_edit_distance.dovy, run/priority_order.dovy, run/sort_radix.dovy |
 | 17.4 Strings | run/chars_cursor.dovy, run/edit_distance_blocks.dovy, run/format_integers.dovy, run/min_max_edit_distance.dovy, run/regex.dovy, run/regex_runtime_pattern.dovy, run/regex_search.dovy, run/split_pieces.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_case_ascii.dovy, run/string_parse.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
@@ -181,7 +181,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 17.9 Stability | none |
 | 17.10 Files, bytes and memory for systems software | run/bytes.dovy, run/bytes_views.dovy, run/collections_cache_pressure.dovy, run/collections_weak_cache.dovy, run/fs_links_modes.dovy, run/fs_open_files.dovy, run/fs_stdin.dovy, run/fs_walk.dovy, run/memory_budget.dovy |
 | 17.11 Reading what is not trusted | run/crypto_algorithms.dovy, run/der.dovy, run/keystore.dovy, run/net_dns.dovy, run/net_dns_encrypted.dovy, run/net_dnssec.dovy, run/os_run.dovy, run/tls_observe.dovy, run/x509_describe.dovy |
-| 17.12 Running programs | run/os_run_redirect.dovy, run/os_target.dovy |
+| 17.12 Running programs | run/os_run_redirect.dovy, run/os_start.dovy, run/os_target.dovy |
 | 17.13 Archives | run/archive_tar.dovy |
 | 18.1 The `dovy` command | none |
 | 18.2 Diagnostics | none |
@@ -277,7 +277,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 27.2 Targets | none |
 | 27.3 The release backend | run/int_sum_blocks.dovy |
 | 27.4 Checks that cost nothing in hot loops | run/bounded_counters.dovy, run/carried_elements.dovy, run/counted_while.dovy, run/generic_for.dovy, run/index_helpers.dovy, run/list_add_moves.dovy, run/list_element_ranges.dovy, run/loop_index_proven.dovy, run/map_update.dovy, run/small_loops.dovy, run/string_append.dovy, run/sum_blocks.dovy, run/swap_moves.dovy |
-| 27.5 SIMD: portable vectors, first class from the first release | run/extend_traits.dovy, run/simd.dovy, run/simd_auto.dovy, run/simd_bits.dovy, run/simd_compare.dovy, run/simd_convert_lossy.dovy, run/simd_dot_exact.dovy, run/simd_dot_width.dovy, run/simd_fma.dovy, run/simd_gather.dovy, run/simd_gather_outside.dovy, run/simd_lanes.dovy, run/simd_live_lanes.dovy, run/simd_scalar.dovy, run/simd_shuffle_outside.dovy, errors/simd.dovy |
+| 27.5 SIMD: portable vectors, first class from the first release | run/edit_distance_recognised.dovy, run/extend_traits.dovy, run/simd.dovy, run/simd_auto.dovy, run/simd_bits.dovy, run/simd_compare.dovy, run/simd_convert_lossy.dovy, run/simd_dot_exact.dovy, run/simd_dot_width.dovy, run/simd_fma.dovy, run/simd_gather.dovy, run/simd_gather_outside.dovy, run/simd_lanes.dovy, run/simd_live_lanes.dovy, run/simd_scalar.dovy, run/simd_shuffle_outside.dovy, run/wavefront.dovy, errors/simd.dovy |
 | 27.6 Tensors | none |
 | 27.7 GPU programming | none |
 | 27.8 Automatic differentiation | run/autodiff.dovy, run/autodiff_branches_memory.dovy, run/autodiff_budget.dovy, run/autodiff_checkpoint.dovy, run/autodiff_gather.dovy, run/autodiff_index.dovy, run/autodiff_loops_memory.dovy, run/autodiff_mesh.dovy, run/autodiff_scatter.dovy, run/autodiff_step.dovy, run/autodiff_wrt.dovy, run/ml_functional.dovy, run/ml_tasks.dovy, run/tensor_in_place.dovy, errors/autodiff_checkpoint.dovy, errors/autodiff_mesh.dovy, errors/autodiff_step.dovy, errors/autodiff_wrt.dovy |
@@ -324,4 +324,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 5.4 Deep learning: Dovy-AI: 35% | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 User interfaces: Dovy-UI: 0% | run/delegation.dovy, errors/delegation.dovy |
 
-129 of 317 sections named; 97 programs name no section.
+130 of 317 sections named; 97 programs name no section.

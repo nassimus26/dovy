@@ -272,7 +272,8 @@ fn ensure_body(cx: &mut Cx, id: FuncId) {
         // The members of a generated type (`@Builder`) come from a tree of
         // their own, whose positions say nothing of where they are.
         let synthetic =
-            cx.synthetic.contains_key(&id) || cx.builders.iter().any(|b| cx.hir.adts[b.0.0 as usize].ctor == id);
+            cx.synthetic.contains_key(&id)
+                || cx.builders.iter().chain(&cx.soas).any(|b| cx.hir.adts[b.0.0 as usize].ctor == id);
         let dyn_inside = dyn_uses.iter().all(|u| u.1 == file && extent.contains_range(u.2));
         if settled && !expands && !synthetic && dyn_inside && incremental::self_contained(&body, &diags, file, extent) {
             let cached = incremental::Cached {
@@ -1461,6 +1462,11 @@ impl<'a> BodyCk<'a> {
     }
 
     /// `f(args)` where `f` is a value of a function type.
+    /// Whether `ty` is a C function pointer, `@Convention(C) (A) -> R`.
+    fn is_c_fn(&self, ty: Ty) -> bool {
+        self.cx.hir.adt_of(ty).is_some_and(|(a, _)| Some(a) == self.cx.hir.cfn)
+    }
+
     fn call_value(&mut self, callee: ExprId, args: &[ast::Arg], range: TextRange) -> ExprId {
         let mut fty = self.ty(callee);
         // A C function pointer (chapter 15.2).
@@ -6629,7 +6635,7 @@ impl<'a> BodyCk<'a> {
                         }
                         Member::Field(index) => {
                             let ty = self.field_ty(self.self_adt.unwrap(), index);
-                            if self.cx.hir.fn_of(ty).is_some() {
+                            if self.cx.hir.fn_of(ty).is_some() || self.is_c_fn(ty) {
                                 let callee = self.member_value(m, &name, name_range);
                                 return self.call_value(callee, &args, range);
                             }
@@ -7013,7 +7019,8 @@ impl<'a> BodyCk<'a> {
                     }
                     Some(Member::Field(_)) => {
                         let callee = self.member_of(recv, &name, name_range, name_range);
-                        if self.cx.hir.fn_of(self.ty(callee)).is_some() {
+                        let ty = self.ty(callee);
+                        if self.cx.hir.fn_of(ty).is_some() || self.is_c_fn(ty) {
                             return self.call_value(callee, args, range);
                         }
                         self.error(name_range, format!("`{name}` is a field, not a function"));

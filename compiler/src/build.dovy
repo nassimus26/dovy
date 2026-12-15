@@ -662,7 +662,9 @@ fun link(objects: List<String>, runtime: String, output: String, triple: String,
             }
         }
     } else if triple.contains("-windows-msvc") {
-        args = ["/NOLOGO", "/SUBSYSTEM:CONSOLE", "/DEBUG", "/INCREMENTAL:NO", "/OPT:REF", "/OUT:$output"]
+        // The same bytes from the same objects: no time stamp, and the
+        // debug file named without its folder.
+        args = ["/NOLOGO", "/SUBSYSTEM:CONSOLE", "/DEBUG", "/INCREMENTAL:NO", "/OPT:REF", "/Brepro", "/PDBALTPATH:%_PDB%", "/STACK:$MAIN_STACK", "/OUT:$output"]
         // Outside a Visual Studio prompt, the linker and the system's
         // libraries are found where Visual Studio installed them.
         if linker != null {
@@ -679,6 +681,7 @@ fun link(objects: List<String>, runtime: String, output: String, triple: String,
             "ws2_32.lib",
             "advapi32.lib",
             "bcrypt.lib",
+            "winmm.lib",
             "msvcrt.lib",
             "ucrt.lib",
             "vcruntime.lib",

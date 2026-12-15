@@ -16,7 +16,7 @@ import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_TEST, SOURCE_LAZY_GETTER, SOURCE_PAR
 import syntax.Tree
 import types.{Type, TypeKind, Bind, UNIT, ERROR, adtType, intBits, intSigned}
 import mir.{Block, Function, Inline, Loc, LocalFlag, LocalKind, LocalNumber, MTy, Operand, Place, Program, RcKind, RuntimeFn, SourceFile, Stmt, Terminator, Var, ByRef}
-import mir.{writeMir, hexOf, localPlace, Rvalue, OBJECT_HEADER}
+import mir.{writeMir, hexOf, localPlace, Rvalue, OBJECT_HEADER, effectBreaches, textOf}
 import os
 
 // A function and the type arguments it is called with.
@@ -389,7 +389,7 @@ extend Lower {
     internal fun lowerFn(f: Int, targs: List<Type>): Function {
         let def = hir.funcs[f]
         let named = naming(f, targs)
-        let body = bodyOf(f)
+        let body = recognisedBody(f) ?? bodyOf(f)
         if body == null {
             return stub(named.name, named.symbol + shimSuffix(makingQuiet, makingRecv, makingRet != null), ck.unported[f] ?? "no body")
         }
@@ -424,6 +424,8 @@ extend Lower {
         func.optimize = cx.funcHas(f, "Optimize")
         func.inline = inlineHint(f)
         func.hot = cx.funcHas(f, "Hot")
+        func.noAlloc = cx.funcHas(f, "NoAlloc")
+        func.noFail = cx.funcHas(f, "NoFail")
         func.dotAccumulate = cx.source(f).file == preludeFile and lastName(def.name) == "dotAccumulate"
         fl.func = func
         fl.loc = func.loc
@@ -1034,6 +1036,44 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         l.program.entry = l.funcs[fkey(l.hir.entry, [])]
     }
     lap("lower functions", t)
+    // `@NoAlloc` and `@NoFail` (chapter 11.6), proved on the lowered
+    // program.
+    if stop {
+        for b in effectBreaches(l.program) {
+            let func = l.program.functions[b.func]
+            let file = func.loc.file
+            let text = if file < texts.count then texts[file] else ""
+            let start = offsetAt(text, func.loc.line, func.loc.col)
+            let short = lastName(textOf(func.name))
+            let end = if start + short.byteCount <= text.byteCount and text.__slice(start, start + short.byteCount) == short then start + short.byteCount else start
+            report.errors.add(Problem(file, start, end, b.message, b.help))
+        }
+    }
     report.program = l.program
     return report
+}
+
+// The byte offset of a line and column (both from 1, the column in
+// characters) of `text`.
+fun offsetAt(text: String, line: Int, col: Int): Int {
+    var at = 0
+    var l = 1
+    while l < line and at < text.byteCount {
+        let next = text.__find("\n", at)
+        if next < 0 {
+            return text.byteCount
+        }
+        at = next + 1
+        l += 1
+    }
+    var c = 1
+    while c < col and at < text.byteCount {
+        at += 1
+        // The bytes that continue a character.
+        while at < text.byteCount and text.__byte(at) >= 0x80 and text.__byte(at) < 0xC0 {
+            at += 1
+        }
+        c += 1
+    }
+    return at
 }

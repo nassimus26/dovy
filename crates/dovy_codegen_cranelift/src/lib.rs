@@ -1787,6 +1787,8 @@ mod tests {
             optimize: false,
             inline: dovy_mir::Inline::Default,
             hot: false,
+            no_alloc: false,
+            no_fail: false,
             fields: Default::default(),
             vcalls: Default::default(),
             field_at: Default::default(),

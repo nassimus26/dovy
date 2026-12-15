@@ -94,19 +94,21 @@
       </div>
       <ul class="caps">
         <li class="done"><strong>Seven data models, mixed</strong><span>Row and column tables, documents, key-value, vectors (HNSW), geo, graphs and time series, joined in one SQL statement and one transaction.</span></li>
-        <li class="done"><strong>Real isolation</strong><span>Serializable, repeatable read and read committed, PostgreSQL's row and table lock modes, <code>skip locked</code>, deadlock detection.</span></li>
-        <li class="done"><strong>Distributed by default</strong><span>Ranges replicated by Raft, serializable transactions across nodes, automatic splits and rebalancing as nodes join or are lost. No shard key.</span></li>
+        <li class="done"><strong>ACID transactions, on one node and across nodes</strong><span>One transaction can read and write tables, documents, key-value, vectors, geo, graphs and time series, and commits or rolls back as a whole. On one node: three isolation levels (serializable, repeatable read, read committed), PostgreSQL's row and table lock modes, <code>skip locked</code>, deadlock detection. On a cluster: every transaction is serializable, even when it spans ranges on many nodes (two-phase commit over Raft-replicated ranges).</span></li>
+        <li class="done"><strong>Distributed by default</strong><span>Ranges replicated by Raft, multi-node ACID transactions (serializable), automatic splits and rebalancing as nodes join or are lost. No shard key.</span></li>
         <li class="done"><strong>Reactive</strong><span>Live SQL queries, live documents and aggregates, change feeds and <code>LISTEN</code>/<code>NOTIFY</code>, resumable from a commit token.</span></li>
         <li class="done"><strong>Hot backup and point-in-time recovery</strong><span>Online, incremental, to disk or S3, cluster-consistent, with one table restored in one call.</span></li>
         <li class="done"><strong>Encryption at rest, three levels</strong><span>Per database, per table and per column or field, with key rotation, blind indexes and crypto-erase.</span></li>
       </ul>
       <div class="bench-callout">
         <div class="big">2.4×</div>
-        <p><strong>SQLite's durable commit rate with 16 concurrent writers</strong>, thanks to group commit (first benchmark, same machine and same driver program). Point reads, bulk loads and scans are still slower today; the block cache and streaming scans that close the gap are next, and the figures are in <a href="https://github.com/nassimus26/dovy/blob/main/db/docs/storage-format.md">the storage guide</a>.</p>
+        <p><strong>SQLite's durable commit rate with 16 concurrent writers</strong>, thanks to group commit (first benchmark, same machine and same driver program). Point reads, bulk loads and scans are still slower today; the block cache and streaming scans that close the gap are next, and the figures are in <a href="dovy-db/storage-format.html">the storage guide</a>.</p>
       </div>
       <div class="product-links">
-        <a class="btn" href="https://github.com/nassimus26/dovy/blob/main/db/docs/overview.md">Overview</a>
-        <a class="btn" href="https://github.com/nassimus26/dovy/blob/main/db/docs/getting-started.md">Getting started</a>
+        <a class="btn" href="dovy-db/index.html">Documentation</a>
+        <a class="btn" href="dovy-db/overview.html">Overview</a>
+        <a class="btn" href="dovy-db/getting-started.html">Getting started</a>
+        <a class="btn" href="dovy-db/transactions.html">Transactions</a>
         <a class="btn" href="https://github.com/nassimus26/dovy/tree/main/db">Source</a>
       </div>
     </div>
@@ -140,6 +142,11 @@
         <div class="big">vs Redis</div>
         <p><strong>Redis clients' own test suites run against it</strong>, and the benchmark against Redis is published with every case Dovy loses.</p>
       </div>
+      <div class="product-links">
+        <a class="btn" href="dovy-cache/index.html">Documentation</a>
+        <a class="btn" href="dovy-cache/overview.html">Overview</a>
+        <a class="btn" href="dovy-cache/getting-started.html">Getting started</a>
+      </div>
     </div>
   </section>
 
@@ -170,6 +177,11 @@
       <div class="bench-callout">
         <div class="big">vs Kafka</div>
         <p><strong>Throughput and latency measured against Kafka</strong> on the same machines, published with the cases Dovy loses.</p>
+      </div>
+      <div class="product-links">
+        <a class="btn" href="dovy-stream/index.html">Documentation</a>
+        <a class="btn" href="dovy-stream/overview.html">Overview</a>
+        <a class="btn" href="dovy-stream/getting-started.html">Getting started</a>
       </div>
     </div>
   </section>
@@ -218,6 +230,8 @@
         <li class="plan" style="--l:#ff6b4a"><span><b class="lib-name">scikit-learn</b>, native port</span><span class="st">Planned</span></li>
       </ul>
       <div class="product-links">
+        <a class="btn" href="dovy-ai/index.html">Documentation</a>
+        <a class="btn" href="dovy-ai/getting-started.html">Getting started</a>
         <a class="btn" href="docs/23-data-science-libraries.html">Data science libraries</a>
         <a class="btn" href="https://github.com/nassimus26/dovy/blob/main/docs/first-projects/02-genta-rewrite.md">The genta rewrite</a>
       </div>
@@ -248,6 +262,11 @@
         <li class="plan"><strong>Small on the web</strong><span>WebAssembly into a canvas, within a 1.5 MB budget.</span></li>
         <li class="plan"><strong>A fast loop</strong><span>Live reload, <code>@Preview</code>, golden-image tests and an inspector.</span></li>
       </ul>
+      <div class="product-links">
+        <a class="btn" href="dovy-ui/index.html">Documentation</a>
+        <a class="btn" href="dovy-ui/overview.html">Overview</a>
+        <a class="btn" href="dovy-ui/components-and-state.html">Components and state</a>
+      </div>
     </div>
   </section>
 

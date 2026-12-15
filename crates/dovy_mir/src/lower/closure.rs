@@ -275,6 +275,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             optimize: l.hir.has_builtin(hir::Annotated::Func(owner), "Optimize"),
             inline: crate::Inline::Default,
             hot: false,
+            no_alloc: false,
+            no_fail: false,
             fields: Default::default(),
             vcalls: Default::default(),
             field_at: Default::default(),

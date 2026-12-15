@@ -278,7 +278,7 @@ fun main(args: List<String>): Result<Unit> {
 }
 ```
 
-A program starts at `fun main` in `src/main.dovy`. It may take the command-line arguments and may return `Result<Unit>` or `Int`. An `Err` prints the error and exits with status 1.
+A program starts at `fun main` in `src/main.dovy`. It may take the command-line arguments and may return `Result<Unit>` or `Int`. An `Err` prints the error with its error return trace ([9.4](09-errors.md#error-return-traces)) and exits with status 1.
 
 - The arguments are a `List<String>` without the program's name. An `Int` result is the exit status. An `Err` prints `error: ` and the error's `message` on the standard error.
 - `main` writes its result type when it returns a value, since that value becomes the exit status: `fun main() = 3` is an error.

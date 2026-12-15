@@ -1,0 +1,570 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@NoAlloc` and `@NoFail` (chapter 11.6), proved on the lowered program
+// as crates/dovy_mir/src/effects.rs proves them: an allocation is a call
+// of a runtime function that makes a block, a failure a `fail`, a check
+// that can fail or a runtime function that raises one, and a call
+// through a function value or a method table may do either. Each marked
+// function that may is a breach naming the path, one per position and
+// effect, in the order of the functions.
+
+pub enum Effect { Alloc, Fail }
+
+pub class Breach(pub func: Int, pub effect: Effect, pub message: String, pub help: String)
+
+fun annotationOf(effect: Effect): String = if effect == Effect.Alloc then "NoAlloc" else "NoFail"
+
+fun verbOf(effect: Effect): String = if effect == Effect.Alloc then "allocate" else "fail"
+
+fun effectRank(effect: Effect): Int = if effect == Effect.Alloc then 0 else 1
+
+pub fun effectBreaches(program: Program): List<Breach> {
+    var out: List<Breach> = []
+    for effect in [Effect.Alloc, Effect.Fail] {
+        var marked: List<Int> = []
+        var i = 0
+        while i < program.functions.count {
+            let f = program.functions[i]
+            if (effect == Effect.Alloc and f.noAlloc) or (effect == Effect.Fail and f.noFail) {
+                marked.add(i)
+            }
+            i += 1
+        }
+        if marked.isEmpty {
+            continue
+        }
+        let why = effectWhy(program, effect)
+        for f in marked {
+            if why.here[f] != "" or why.via[f] >= 0 {
+                let name = textOf(program.functions[f].name)
+                let help = if effect == Effect.Alloc then "move what allocates out of it, or remove `@NoAlloc`" else "handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or remove `@NoFail`"
+                out.add(Breach(f, effect, "`$name` is `@${annotationOf(effect)}`, but may ${verbOf(effect)}: ${effectPath(program, why, f)}", help))
+            }
+        }
+    }
+    // By function, then effect.
+    var sorted: List<Breach> = []
+    for b in out {
+        var at = sorted.count
+        while at > 0 and (sorted[at - 1].func > b.func or (sorted[at - 1].func == b.func and effectRank(sorted[at - 1].effect) > effectRank(b.effect))) {
+            at -= 1
+        }
+        sorted.insert(at, b)
+    }
+    // Instances of one generic function: one breach for each place.
+    var seen: Set<String> = Set()
+    var kept: List<Breach> = []
+    for b in sorted {
+        let loc = program.functions[b.func].loc
+        if seen.add("${loc.file}:${loc.line}:${loc.col}:${effectRank(b.effect)}") {
+            kept.add(b)
+        }
+    }
+    return kept
+}
+
+// Why each function may have the effect: what it does itself (`here`,
+// empty when nothing), else the first callee that may (`via`, -1 when
+// none).
+class EffectWhy {
+    internal var here: List<String> = []
+    internal var via: List<Int> = []
+}
+
+// `f → g → what`.
+fun effectPath(program: Program, why: EffectWhy, f: Int): String {
+    var parts = [textOf(program.functions[f].name)]
+    var at = f
+    var seen: Set<Int> = Set()
+    while seen.add(at) {
+        if why.here[at] != "" {
+            parts.add(why.here[at])
+            break
+        }
+        let g = why.via[at]
+        parts.add(textOf(program.functions[g].name))
+        at = g
+    }
+    return parts.join(" → ")
+}
+
+// `file:line` of a position.
+fun effectAt(program: Program, loc: Loc): String {
+    let file = if loc.file < program.files.count then textOf(program.files[loc.file].display) else "?"
+    return "$file:${loc.line}"
+}
+
+// Every function that may have the effect, with why, to a fixed point
+// over the calls.
+fun effectWhy(program: Program, effect: Effect): EffectWhy {
+    let why = EffectWhy()
+    var calls: List<List<Int>> = []
+    for f in program.functions {
+        var callees: List<Int> = []
+        var here = ""
+        let steps: Set<String> = if effect == Effect.Fail then countedSteps(f) else Set()
+        var b = 0
+        for block in f.blocks {
+            var k = 0
+            for s in block.stmts {
+                match s.kind {
+                    Stmt.Call(_, callee, _) -> match callee {
+                        Callee.Func(g) -> {
+                            if not callees.contains(g) {
+                                callees.add(g)
+                            }
+                        }
+                        Callee.Runtime(symbol) -> {
+                            if here == "" {
+                                let what = runtimeEffect(symbol, effect)
+                                if what != "" {
+                                    here = "$what (${effectAt(program, s.loc)})"
+                                }
+                            }
+                        }
+                        Callee.Indirect(_) -> {
+                            if here == "" {
+                                here = "a call through a function value or method table (${effectAt(program, s.loc)})"
+                            }
+                        }
+                        else -> {}
+                    }
+                    Stmt.Assign(_, rv) -> {
+                        if effect == Effect.Fail and here == "" and not steps.contains("$b:$k") {
+                            let what = failingRvalue(rv)
+                            if what != "" {
+                                here = "$what (${effectAt(program, s.loc)})"
+                            }
+                        }
+                    }
+                    else -> {}
+                }
+                k += 1
+            }
+            if effect == Effect.Fail and here == "" {
+                match block.term {
+                    Terminator.Fail(_, _) -> {
+                        here = "`fail` (${effectAt(program, block.termLoc)})"
+                    }
+                    Terminator.Trap(kind, _) -> {
+                        here = "${trapText(kind)} (${effectAt(program, block.termLoc)})"
+                    }
+                    else -> {}
+                }
+            }
+            b += 1
+        }
+        // In the order of their ids, as the compiler written in Rust
+        // looks for the first one.
+        var ordered: List<Int> = []
+        for g in callees {
+            var at = ordered.count
+            while at > 0 and ordered[at - 1] > g {
+                at -= 1
+            }
+            ordered.insert(at, g)
+        }
+        why.here.add(here)
+        why.via.add(-1)
+        calls.add(ordered)
+    }
+    var changed = true
+    while changed {
+        changed = false
+        var f = 0
+        while f < calls.count {
+            if why.here[f] == "" and why.via[f] < 0 {
+                for g in calls[f] {
+                    if why.here[g] != "" or why.via[g] >= 0 {
+                        why.via[f] = g
+                        changed = true
+                        break
+                    }
+                }
+            }
+            f += 1
+        }
+    }
+    return why
+}
+
+fun trapText(kind: TrapKind): String = match kind {
+    TrapKind.Overflow -> "an integer overflow"
+    TrapKind.DivideByZero -> "a division by zero"
+    TrapKind.ShiftOutOfRange -> "a shift out of range"
+    TrapKind.LossyConversion -> "a lossy conversion"
+    TrapKind.NegativeExponent -> "a negative exponent"
+    TrapKind.Requirement -> "a failed `require`"
+    TrapKind.Assertion -> "a failed `assert`"
+    TrapKind.IndexOutOfRange -> "an index out of range"
+}
+
+// What an operation that may fail is, or "".
+fun failingRvalue(rv: Rvalue): String = match rv {
+    Rvalue.Bin(op, num, _, b, _) -> match num {
+        Num.Int(bits, _) -> match op {
+            BinOp.Add | BinOp.Sub | BinOp.Mul -> "an integer overflow"
+            // A constant divisor other than 0 and -1 cannot fail, nor a
+            // constant shift below the width.
+            BinOp.Div | BinOp.Rem -> match b {
+                Operand.Const(Const.Int(d, _)) if d != 0 and d != -1 -> ""
+                else -> "a division by zero or overflow"
+            }
+            BinOp.Shl | BinOp.Shr -> match b {
+                Operand.Const(Const.Int(n, _)) if n >= 0 and n < bits -> ""
+                else -> "a shift out of range"
+            }
+            else -> ""
+        }
+        else -> ""
+    }
+    Rvalue.Un(op, num, _, _) -> match num {
+        Num.Int(_, signed) -> if op == UnOp.Neg and signed then "an integer overflow" else ""
+        else -> ""
+    }
+    Rvalue.Cast(from, to, _, _) -> if numHolds(from, to) then "" else "a lossy conversion"
+    else -> ""
+}
+
+// Whether every value of `from` converts to `to` without failing.
+fun numHolds(from: Num, to: Num): Bool = match from {
+    Num.Int(fb, fs) -> match to {
+        Num.Int(tb, ts) -> (fs == ts and tb >= fb) or (not fs and ts and tb > fb)
+        Num.Float(_) -> true
+        Num.Half(_) -> false
+    }
+    Num.Float(fb) -> match to {
+        Num.Float(tb) -> tb >= fb
+        else -> false
+    }
+    Num.Half(a) -> match to {
+        Num.Float(_) -> true
+        Num.Half(b) -> a == b
+        Num.Int(_, _) -> false
+    }
+}
+
+// What a runtime function does that has the effect, or "" when it
+// cannot. Functions not known to be free of it count as having it.
+fun runtimeEffect(symbol: String, effect: Effect): String {
+    let rt = runtimeNamed(symbol) ?? return if effect == Effect.Alloc then "a runtime function that allocates" else ""
+    if effect == Effect.Fail {
+        // The runtime functions that raise a failure: a failure raised
+        // again, and a cancellation seen while parked.
+        if rt == RuntimeFn.Rethrow {
+            return "a failure raised again"
+        }
+        return if runtimeRaises(symbol) then "a cancellation" else ""
+    }
+    if rt in ALLOC_FREE {
+        return ""
+    }
+    if rt in NEW_STRINGS {
+        return "a new string"
+    }
+    return match rt {
+        RuntimeFn.Alloc -> "a new block"
+        RuntimeFn.ListReserve | RuntimeFn.AppendBytes -> "a list's room growing"
+        RuntimeFn.FiberStart -> "a new task"
+        else -> "a runtime function that allocates"
+    }
+}
+
+// The runtime functions that never allocate.
+lazy let ALLOC_FREE: List<RuntimeFn> = [RuntimeFn.Print, RuntimeFn.FmtI64In, RuntimeFn.FmtU64In, RuntimeFn.FfiCall, RuntimeFn.CMark, RuntimeFn.BufferHold, RuntimeFn.BufferRelease, RuntimeFn.DedicatedEnter, RuntimeFn.DedicatedLeave, RuntimeFn.CRelease, RuntimeFn.CallbackEnter, RuntimeFn.CallbackLeave, RuntimeFn.CallbackFailed, RuntimeFn.F16ToF32, RuntimeFn.Bf16ToF32, RuntimeFn.F32ToF16, RuntimeFn.F32ToBf16, RuntimeFn.F64ToF16, RuntimeFn.F64ToBf16, RuntimeFn.StrEq, RuntimeFn.StrCmp, RuntimeFn.StrCount, RuntimeFn.StrFind, RuntimeFn.StrAsciiState, RuntimeFn.SortStrs, RuntimeFn.CompareBytes, RuntimeFn.AppendWords, RuntimeFn.Crc32c, RuntimeFn.OrderStrs, RuntimeFn.StrCuts, RuntimeFn.SplitInto, RuntimeFn.Rehash, RuntimeFn.StrToFloat, RuntimeFn.CopyBytes, RuntimeFn.RemF64, RuntimeFn.RemF32, RuntimeFn.Retain, RuntimeFn.Release, RuntimeFn.ReleaseInto, RuntimeFn.ReleaseExact, RuntimeFn.RetainStr, RuntimeFn.ReleaseStr, RuntimeFn.RetainDyn, RuntimeFn.ReleaseDyn, RuntimeFn.HashMix, RuntimeFn.HashStr, RuntimeFn.HashF64, RuntimeFn.HashSeed, RuntimeFn.HashFinish, RuntimeFn.WeakRelease, RuntimeFn.WeakLoad, RuntimeFn.CatchEnter, RuntimeFn.CatchLeave, RuntimeFn.MonitorEnter, RuntimeFn.MonitorExit, RuntimeFn.MonitorEnterPair, RuntimeFn.MonitorExitPair, RuntimeFn.Rethrow, RuntimeFn.CheckCancelled, RuntimeFn.IsTimeout, RuntimeFn.Now, RuntimeFn.WallNow, RuntimeFn.CpuNow, RuntimeFn.ArgCount, RuntimeFn.SetExitStatus, RuntimeFn.PrintError, RuntimeFn.ErrStart, RuntimeFn.ErrPass, RuntimeFn.FsStatus, RuntimeFn.ContextGet, RuntimeFn.FiberScopeGet, RuntimeFn.IsA, RuntimeFn.Poll, RuntimeFn.MainEnd, RuntimeFn.Cover, RuntimeFn.AtomicLoad, RuntimeFn.AtomicStore, RuntimeFn.AtomicSwap, RuntimeFn.AtomicCas, RuntimeFn.AtomicAdd, RuntimeFn.EpochEnter, RuntimeFn.EpochLeave, RuntimeFn.Stripe, RuntimeFn.OnceBegin, RuntimeFn.OnceDone, RuntimeFn.OnceFailed, RuntimeFn.OnceValue]
+
+// Those that make a new string.
+lazy let NEW_STRINGS: List<RuntimeFn> = [RuntimeFn.Concat, RuntimeFn.ConcatGrow, RuntimeFn.Concat3, RuntimeFn.Concat4, RuntimeFn.FmtI64, RuntimeFn.FmtU64, RuntimeFn.FmtHex, RuntimeFn.FmtF64, RuntimeFn.FmtF32, RuntimeFn.FmtF16, RuntimeFn.FmtBf16, RuntimeFn.FmtBool, RuntimeFn.FmtChar, RuntimeFn.StrSlice, RuntimeFn.StrFromBytes, RuntimeFn.StrAsciiCase, RuntimeFn.ToC, RuntimeFn.FromC]
+
+// The local a place is when it is a whole scalar local, else -1.
+fun scalarLocal(p: Place): Int = if not p.deref and p.offset == 0 then p.local else -1
+
+// `local/bits/signed`: that the local is below something, on that type.
+fun factKey(local: Int, num: Num): String = match num {
+    Num.Int(bits, signed) -> "$local/$bits/$signed"
+    else -> ""
+}
+
+fun noteAddr(o: Operand, taken: inout Set<Int>) {
+    match o {
+        Operand.Addr(p) -> {
+            if not p.deref {
+                taken.add(p.local)
+            }
+        }
+        else -> {}
+    }
+}
+
+// The counter fact of a step `i = i + 1` on an integer type, or "".
+fun stepFact(s: Stmt): String = match s {
+    Stmt.Assign(dst, rv) -> match rv {
+        Rvalue.Bin(op, num, a, one, _) -> {
+            var key = ""
+            if op == BinOp.Add and scalarLocal(dst) >= 0 {
+                match a {
+                    Operand.Copy(p) -> {
+                        if scalarLocal(p) == scalarLocal(dst) {
+                            match one {
+                                Operand.Const(c) -> match c {
+                                    Const.Int(v, _) -> {
+                                        if v == 1 {
+                                            key = factKey(scalarLocal(dst), num)
+                                        }
+                                    }
+                                    else -> {}
+                                }
+                                else -> {}
+                            }
+                        }
+                    }
+                    else -> {}
+                }
+            }
+            key
+        }
+        else -> ""
+    }
+    else -> ""
+}
+
+// What a block's walk gives: the facts at its end, the fact its branch
+// adds on the way it is taken ("" when none), and the steps proven.
+class StepWalk {
+    internal var facts: List<String> = []
+    internal var tested = ""
+    internal var proven: List<Int> = []
+}
+
+// The facts are kept with the local each names, to end them when it is
+// written.
+fun factLocal(key: String): Int {
+    var n = 0
+    var i = 0
+    while i < key.byteCount and key.byteAt(i) != u8(47) {
+        n = n * 10 + Int(key.byteAt(i)) - 48
+        i += 1
+    }
+    return n
+}
+
+// The local a statement writes, or -1.
+fun writtenLocal(s: Stmt): Int {
+    match s {
+        Stmt.Assign(dst, _) -> return if dst.deref then -1 else dst.local
+        Stmt.Copy(dst, _) -> return if dst.deref then -1 else dst.local
+        Stmt.Call(dest, _, _) -> {
+            let d = dest ?? return -1
+            return if d.deref then -1 else d.local
+        }
+    }
+}
+
+fun walkSteps(f: Function, b: Int, start: List<String>, taken: Set<Int>): StepWalk {
+    let out = StepWalk()
+    var facts: List<String> = []
+    for x in start {
+        facts.add(x)
+    }
+    // The tests made in the block: the local holding the result, and
+    // the fact it states.
+    var testLocals: List<Int> = []
+    var testFacts: List<String> = []
+    var k = 0
+    for s in f.blocks[b].stmts {
+        let fact = stepFact(s.kind)
+        if fact != "" and facts.contains(fact) {
+            out.proven.add(k)
+        }
+        let written = writtenLocal(s.kind)
+        if written >= 0 {
+            var kept: List<String> = []
+            for x in facts {
+                if factLocal(x) != written {
+                    kept.add(x)
+                }
+            }
+            facts = kept
+            var keptLocals: List<Int> = []
+            var keptFacts: List<String> = []
+            var t = 0
+            while t < testLocals.count {
+                if testLocals[t] != written and factLocal(testFacts[t]) != written {
+                    keptLocals.add(testLocals[t])
+                    keptFacts.add(testFacts[t])
+                }
+                t += 1
+            }
+            testLocals = keptLocals
+            testFacts = keptFacts
+        }
+        match s.kind {
+            Stmt.Assign(dst, rv) -> match rv {
+                Rvalue.Bin(op, num, a, _, _) -> {
+                    if op == BinOp.Lt and scalarLocal(dst) >= 0 {
+                        match a {
+                            Operand.Copy(p) -> {
+                                let i = scalarLocal(p)
+                                let key = factKey(i, num)
+                                if i >= 0 and key != "" and not taken.contains(i) {
+                                    testLocals.add(scalarLocal(dst))
+                                    testFacts.add(key)
+                                }
+                            }
+                            else -> {}
+                        }
+                    }
+                }
+                else -> {}
+            }
+            else -> {}
+        }
+        k += 1
+    }
+    match f.blocks[b].term {
+        Terminator.Branch(cond, _, _) -> match cond {
+            Operand.Copy(p) -> {
+                let c = scalarLocal(p)
+                var t = 0
+                while c >= 0 and t < testLocals.count {
+                    if testLocals[t] == c {
+                        out.tested = testFacts[t]
+                        break
+                    }
+                    t += 1
+                }
+            }
+            else -> {}
+        }
+        else -> {}
+    }
+    out.facts = facts
+    return out
+}
+
+// The statements of `f` that add one to a counter just tested to be
+// below something, on the same type, as `b:k`: the sum is at most the
+// largest value, so the check cannot fail (crates/dovy_mir/src/effects.rs,
+// `counted_steps`).
+fun countedSteps(f: Function): Set<String> {
+    var taken: Set<Int> = Set()
+    var handlers: Set<Int> = Set()
+    for block in f.blocks {
+        let u = block.unwind
+        if u != null {
+            handlers.add(u)
+        }
+        for s in block.stmts {
+            let su = s.unwind
+            if su != null {
+                handlers.add(su)
+            }
+            match s.kind {
+                Stmt.Assign(_, rv) -> match rv {
+                    Rvalue.Use(a) -> noteAddr(a, &taken)
+                    Rvalue.Splat(a) -> noteAddr(a, &taken)
+                    Rvalue.Un(_, _, a, _) -> noteAddr(a, &taken)
+                    Rvalue.Cast(_, _, a, _) -> noteAddr(a, &taken)
+                    Rvalue.Bin(_, _, a, c, _) -> {
+                        noteAddr(a, &taken)
+                        noteAddr(c, &taken)
+                    }
+                    Rvalue.Offset(a, c, _) -> {
+                        noteAddr(a, &taken)
+                        noteAddr(c, &taken)
+                    }
+                    Rvalue.Fma(_, a, c, d) -> {
+                        noteAddr(a, &taken)
+                        noteAddr(c, &taken)
+                        noteAddr(d, &taken)
+                    }
+                }
+                Stmt.Call(_, _, args) -> {
+                    for a in args {
+                        noteAddr(a, &taken)
+                    }
+                }
+                Stmt.Copy(_, _) -> {}
+            }
+        }
+        match block.term {
+            Terminator.Branch(cond, _, _) -> noteAddr(cond, &taken)
+            else -> {}
+        }
+    }
+    let n = f.blocks.count
+    var seen: List<Bool> = []
+    var atStart: List<List<String>> = []
+    var i = 0
+    while i < n {
+        seen.add(i == 0 or handlers.contains(i))
+        atStart.add([])
+        i += 1
+    }
+    var queue: List<Int> = []
+    i = 0
+    while i < n {
+        if seen[i] {
+            queue.add(i)
+        }
+        i += 1
+    }
+    while not queue.isEmpty {
+        let b = queue.removeLast() ?? break
+        let w = walkSteps(f, b, atStart[b], taken)
+        var targets: List<Int> = []
+        var given: List<List<String>> = []
+        match f.blocks[b].term {
+            Terminator.Goto(t) -> {
+                targets.add(t)
+                given.add(w.facts)
+            }
+            Terminator.Branch(_, yes, no) -> {
+                var with = w.facts
+                if w.tested != "" and not with.contains(w.tested) {
+                    with.add(w.tested)
+                }
+                targets.add(yes)
+                given.add(with)
+                targets.add(no)
+                given.add(w.facts)
+            }
+            else -> {}
+        }
+        var e = 0
+        while e < targets.count {
+            let t = targets[e]
+            if t < n and not handlers.contains(t) {
+                if not seen[t] {
+                    seen[t] = true
+                    atStart[t] = given[e]
+                    queue.add(t)
+                } else {
+                    var merged: List<String> = []
+                    for x in atStart[t] {
+                        if given[e].contains(x) {
+                            merged.add(x)
+                        }
+                    }
+                    if merged.count != atStart[t].count {
+                        atStart[t] = merged
+                        queue.add(t)
+                    }
+                }
+            }
+            e += 1
+        }
+    }
+    var out: Set<String> = Set()
+    i = 0
+    while i < n {
+        if seen[i] {
+            for k in walkSteps(f, i, atStart[i], taken).proven {
+                out.add("$i:$k")
+            }
+        }
+        i += 1
+    }
+    return out
+}

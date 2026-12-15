@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Training · Dovy-AI documentation</title>
+<meta name="description" content="How to feed a model and run its training loop well: batches loaded on fibers, learning-rate schedules, gradient clipping and mixed precision. All of it works on the CPU today.">
+<link rel="canonical" href="https://dovy.cc/dovy-ai/training.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-ai/training.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-AI documentation, Training">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Training · Dovy-AI documentation">
+<meta property="og:description" content="How to feed a model and run its training loop well: batches loaded on fibers, learning-rate schedules, gradient clipping and mixed precision. All of it works on the CPU today.">
+<meta property="og:url" content="https://dovy.cc/dovy-ai/training.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Training",
+  "description": "How to feed a model and run its training loop well: batches loaded on fibers, learning-rate schedules, gradient clipping and mixed precision. All of it works on the CPU today.",
+  "url": "https://dovy.cc/dovy-ai/training.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-AI", "url": "https://dovy.cc/dovy-ai/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-AI documentation", "item": "https://dovy.cc/dovy-ai/index.html"}, {"@type": "ListItem", "position": 3, "name": "Training", "item": "https://dovy.cc/dovy-ai/training.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-AI documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-AI</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="tensors.html">Tensors</a></li>
+<li><a href="automatic-differentiation.html">Automatic differentiation</a></li>
+<li><a href="layers-and-models.html">Layers and models</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="training.html" aria-current="page">Training</a></li>
+<li><a href="memory.html">Memory</a></li>
+<li><a href="parallel-and-distributed.html">Parallel and distributed</a></li>
+<li><a href="from-pytorch-and-python.html">From PyTorch and Python</a></li>
+<li><a href="gpu.html">GPU</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-AI documentation</a></p>
+<h1>Training</h1>
+<p class="hero-lead">How to feed a model and run its training loop well: batches loaded on fibers, learning-rate schedules, gradient clipping and mixed precision. All of it works on the CPU today.</p>
+</header>
+<h2 id="loading-data">Loading data</h2>
+<p><code>Batches</code> cuts a dataset into shuffled batches, the same from a seed. <code>each(prefetch = n)</code> gathers the next batches on a fiber while the body trains on the current one, so reading and decoding overlap the arithmetic. <code>FileBatches</code> trains from <code>.npy</code> files larger than memory, reading contiguous batches on a fiber, in an order shuffled per epoch. Because tensors cross fibers like other values, products can also run on other fibers:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, arange, randn}
+import ml.{Sequential, Linear, Tanh, Adam, Batches, mse}
+
+fun train(prefetched: Bool): List&lt;f32&gt; {
+    let steps: Tensor&lt;f32&gt; = arange(40)
+    let xs = (steps / f32(40)).reshaped([20, 2])
+    let ys = xs.sum(1, keep = true)
+    let data = Batches(xs, ys, 6, seed = 5)
+    let net = Sequential([Linear(2, 8, seed = 1), Tanh(), Linear(8, 1, seed = 2)])
+    let adam = Adam(net.parameters(), rate = f32(0.01))
+    for epoch in 0..&lt;20 {
+        if prefetched {
+            data.each(prefetch = 2) { bx, by -&gt;
+                let loss = mse(net.forward(bx), by)
+                net.backward(loss.grad)
+                adam.step()
+            }
+        } else {
+            for (bx, by) in data.next() {
+                let loss = mse(net.forward(bx), by)
+                net.backward(loss.grad)
+                adam.step()
+            }
+        }
+    }
+    return net.forward(xs).toList()
+}
+
+fun main() {
+    // The same batches in the same order: the same weights.
+    print(train(true) == train(false))
+
+    // Products computed on other fibers.
+    let a: Tensor&lt;f32&gt; = randn([16, 16], seed = 1)
+    let b: Tensor&lt;f32&gt; = randn([16, 16], seed = 2)
+    let left = async { a @ b }
+    let right = async { b @ a }
+    let ab = await left
+    let ba = await right
+    print(ab.toList() == (a @ b).toList())
+    print(ba.toList() == (b @ a).toList())
+    print(ab.shape)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+true
+true
+true
+[16, 16]</div></div>
+<h2 id="schedules-and-clipping">Schedules and clipping</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let adam = Adam(net.parameters(), rate = f32(0.001), weightDecay = f32(0.01))
+for step in 0..&lt;total {
+    adam.rate = cosineRate(step, total, f32(0.001), warmup = 100)
+    let loss = crossEntropy(net.forward(x), labels)
+    net.backward(loss.grad)
+    clipGradients(net.parameters(), maxNorm = f32(1.0))
+    adam.step()
+}</code></pre></div>
+<h2 id="mixed-precision">Mixed precision</h2>
+<p><code>layer.autocast(Precision.Bf16)</code> (or <code>F16</code>) runs a layer's matrix products on operands rounded to half precision, accumulates in <code>f32</code> and rounds the result once, while parameters and gradients stay <code>f32</code>. A <code>LossScaler</code> keeps small <code>f16</code> gradients from flushing to zero. Attention and convolution compute their products in half precision too:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, randn}
+import ml.{Sequential, Linear, ReLU, MultiHeadAttention, Conv2d, Adam, Precision, product, mse}
+
+fun largest(t: Tensor&lt;f32&gt;): f32 = t.map({ v -&gt; if v &lt; f32(0) { -v } else { v } }).max().item()
+
+fun main() {
+    let a = randn&lt;f32&gt;([3, 5], seed = 1)
+    let b = randn&lt;f32&gt;([5, 2], seed = 2)
+    let exact = a @ b
+    let half = product(a, b, Precision.Bf16)
+    let rounded = (a.toBf16().toF32() @ b.toBf16().toF32()).toBf16().toF32()
+    print(half.toList() == rounded.toList())
+    print(half.toList() == exact.toList())
+    print(largest(exact - half) &lt; f32(0.05))
+    print(largest(exact - product(a, b, Precision.F16)) &lt; f32(0.01))
+
+    // The same network trained in each precision.
+    let x = randn&lt;f32&gt;([64, 4], seed = 3)
+    let y = x.sum(1, keep = true)
+    var losses: List&lt;f32&gt; = []
+    for precision in [Precision.F32, Precision.Bf16, Precision.F16] {
+        let net = Sequential([Linear(4, 16, seed = 1), ReLU(), Linear(16, 1, seed = 2)])
+        net.autocast(precision)
+        let adam = Adam(net.parameters(), rate = f32(0.01))
+        var last = f32(0)
+        for step in 0..&lt;300 {
+            let loss = mse(net.forward(x), y)
+            last = loss.value
+            net.backward(loss.grad)
+            adam.step()
+        }
+        losses.add(last)
+    }
+    print(losses[0] &lt; f32(0.01))
+    print(losses[1] &lt; f32(0.05) and losses[2] &lt; f32(0.02))
+    print(losses[0] != losses[1])
+
+    // Attention and convolution compute their products in half too.
+    let attention = MultiHeadAttention(8, 2, seed = 1)
+    let t = randn&lt;f32&gt;([2, 3, 8], seed = 4)
+    let full = attention.forward(t)
+    attention.autocast(Precision.Bf16)
+    let low = attention.forward(t)
+    print(low.shape)
+    print(largest(full - low) &lt; f32(0.1) and full.toList() != low.toList())
+    print(attention.backward(low).shape)
+    let conv = Conv2d(2, 3, 3, padding = 1, seed = 5)
+    conv.autocast(Precision.F16)
+    let image = randn&lt;f32&gt;([1, 2, 4, 4], seed = 6)
+    print(conv.forward(image).shape)
+    print(conv.backward(conv.forward(image)).shape)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+true
+false
+true
+true
+true
+true
+true
+[2, 3, 8]
+true
+[2, 3, 8]
+[1, 3, 4, 4]
+[1, 2, 4, 4]</div></div>
+<h2 id="pitfalls">Pitfalls</h2>
+<ul>
+<li><strong>Seed every random tensor</strong>, so a run can be repeated exactly.</li>
+<li><strong>Watch the learning rate before the model.</strong> A loss that becomes <code>NaN</code> within a few steps nearly always means the steps are too large.</li>
+<li><strong><code>f16</code> overflows past 65504.</strong> Keep parameters, gradients and losses in <code>f32</code> and let autocast round the operands only; prefer <code>bf16</code> when values range widely, and <code>f16</code> with a <code>LossScaler</code>.</li>
+</ul>
+<p>The complete programs on this page are also in the <a href="../docs/13-ai-and-numbers.html">AI and numerical computing guide</a>, where the compiler's test suite runs them and checks their output.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="layers-and-models.html"><small>Previous</small>Layers and models</a><a class="next" href="memory.html"><small>Next</small>Memory</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#loading-data">Loading data</a></li>
+<li><a href="#schedules-and-clipping">Schedules and clipping</a></li>
+<li><a href="#mixed-precision">Mixed precision</a></li>
+<li><a href="#pitfalls">Pitfalls</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>
