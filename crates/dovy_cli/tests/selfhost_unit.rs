@@ -1975,6 +1975,285 @@ fn dovyc_writes_the_bill_of_materials_as_dovy_does() {
     }
 }
 
+/// A program that crosses machines, for the cluster manifest (29.8).
+const BOOK: &str = r#"import cluster
+import cluster.{Cluster, Node}
+
+value Order(item: String, quantity: Int)
+
+enum Status { Open, Shipped(at: Int) }
+
+shared class Book {
+    var orders: List<Order> = []
+
+    pub fun place(order: Order): Int {
+        orders.add(order)
+        return orders.count
+    }
+
+    pub fun status(): Status = Status.Open
+
+    pub fun total(): Int = orders.count
+}
+
+fun count(on: Cluster, node: Node): Int = on.run(node) { 1 }.ok() ?? 0
+
+fun main() {}
+"#;
+
+/// `dovyc build` of what is not one program (chapters 12.5, 12.6, 15.2
+/// and 29.8): a C library with its header, a package without a main,
+/// the members of a workspace that `--group` and `-p` choose, each with
+/// its cluster manifest. The same words and the same files as `dovy`.
+#[test]
+fn dovyc_builds_libraries_and_members_as_dovy_does() {
+    if cfg!(windows) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    let rust = PathBuf::from(env!("CARGO_BIN_EXE_dovy"));
+    // The runtime libraries, without and with `crypto`.
+    let hello = base.join("runtime");
+    write(&hello, "plain.dovy", "fun main() {\n    print(1)\n}\n");
+    write(
+        &hello,
+        "hello.dovy",
+        "import crypto\n\nfun main() {\n    print(crypto.sha256(Bytes.of([u8(1)])).count)\n}\n",
+    );
+    for file in ["plain.dovy", "hello.dovy"] {
+        let built = Command::new(&rust).args(["build", file]).current_dir(&hello).output().unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    }
+    // The same projects for each compiler, in `rust` and `dovy`.
+    for who in ["rust", "dovy"] {
+        let at = base.join(who);
+        write(&at, "ml/dovy.toml", "[package]\nname = \"mathlib\"\n\n[lib]\ntype = \"c\"\n");
+        write(
+            &at,
+            "ml/src/lib.dovy",
+            "import c \"shapes.h\"\n\n@Export\nfun add(a: Int, b: Int): Int = a + b\n\n@Export(\"ml_length\")\nfun length(text: c.Str): c.Int {\n    var n = 0\n    unsafe {\n        let p = text.bytes()\n        while p.offset(n).read() != 0 {\n            n += 1\n        }\n    }\n    return i32(n)\n}\n\n// Parks, on a fiber of the pool when the caller is a C thread.\n@Export\nfun total(n: Int): Int {\n    var sum = 0\n    for i in 0..<n {\n        sum = sum + i\n    }\n    sleep(1ms)\n    return sum\n}\n\n@Layout(C)\nvalue Stats(count: i64, mean: f64)\n\n@Export\nfun stats(a: f64, b: f64): Stats = Stats(2, (a + b) / 2.0)\n\n// Structs by value both ways, through a C function pointer too.\n@Export\nfun scale(v: shapes.vec3, k: f64): shapes.vec3 {\n    sleep(1ms)\n    return shapes.vec3(v.x * k, v.y * k, v.z * k)\n}\n\n@Export\nfun apply(f: (@Convention(C) (shapes.vec3) -> shapes.vec3)?, v: shapes.vec3): shapes.vec3 {\n    if f != null {\n        return unsafe { f(v) }\n    }\n    return v\n}\n\n// Enums both ways: a C one, and one of the library's.\n@Export\nfun next(c: shapes.color): shapes.color = match c {\n    shapes.color.RED -> shapes.color.BLUE\n    shapes.color.BLUE -> shapes.color.RED\n}\n\n@Layout(C)\npub enum Speed: u8 {\n    Fast = 1\n    Slow = 4\n}\n\n@Export\nfun slower(s: Speed): Speed = Speed.Slow\n",
+        );
+        write(
+            &at,
+            "ml/shapes.h",
+            "typedef struct { double x, y, z; } vec3;\nvec3 vec3_add(vec3 a, vec3 b);\ntypedef enum { RED = 1, BLUE = 7 } color;\n",
+        );
+        write(
+            &at,
+            "ml/main.c",
+            "#include <pthread.h>\n#include <stdio.h>\n#include \"mathlib.h\"\n\nstatic int64_t results[4];\n\nstatic double scaled[4];\n\nstatic vec3 neg(vec3 v) { return (vec3){-v.x, -v.y, -v.z}; }\n\nstatic void *worker(void *arg) {\n    intptr_t i = (intptr_t)arg;\n    results[i] = mathlib_total(10 * (i + 1));\n    scaled[i] = mathlib_scale((vec3){1, 2, 3}, (double)i).z;\n    return NULL;\n}\n\nint main(void) {\n    printf(\"%lld %d\\n\", (long long)mathlib_add(40, 2), ml_length(\"hello\"));\n    pthread_t t[4];\n    for (intptr_t i = 0; i < 4; i++) pthread_create(&t[i], NULL, worker, (void *)i);\n    for (int i = 0; i < 4; i++) pthread_join(t[i], NULL);\n    for (int i = 0; i < 4; i++) printf(\"%lld\\n\", (long long)results[i]);\n    printf(\"%lld\\n\", (long long)mathlib_total(100));\n    for (int i = 0; i < 4; i++) printf(\"%g \", scaled[i]);\n    Stats s = mathlib_stats(1.0, 2.0);\n    vec3 v = mathlib_apply(neg, (vec3){1, 2, 3});\n    vec3 w = mathlib_apply(NULL, (vec3){4, 5, 6});\n    printf(\"%lld %g %g %g %g %g\\n\", (long long)s.count, s.mean, v.x, v.z, w.x, w.z);\n    printf(\"%d %d %d\\n\", mathlib_next(RED), mathlib_next(BLUE), mathlib_slower(Speed_Fast));\n    return 0;\n}\n",
+        );
+        write(
+            &at,
+            "ws/dovy.toml",
+            "[workspace]\nmembers = [\"packages/*\", \"apps/*\"]\n\n[workspace.groups]\nlibs = [\"packages/*\"]\napps = [\"apps/*\"]\ndefault = [\"apps\"]\n",
+        );
+        write(&at, "ws/packages/util/dovy.toml", "[package]\nname = \"util\"\n");
+        write(&at, "ws/packages/util/src/lib.dovy", "pub fun twice(x: Int): Int = x * 2\n");
+        write(&at, "ws/packages/extra/dovy.toml", "[package]\nname = \"extra\"\n");
+        write(&at, "ws/packages/extra/src/lib.dovy", "pub fun three(): Int = 3\n");
+        write(
+            &at,
+            "ws/apps/hello/dovy.toml",
+            "[package]\nname = \"hello\"\n\n[dependencies]\nutil = { path = \"../../packages/util\" }\n",
+        );
+        write(&at, "ws/apps/hello/src/main.dovy", "import util.twice\n\nfun main() {\n    print(twice(21))\n}\n");
+        write(&at, "ws/apps/book/dovy.toml", "[package]\nname = \"book\"\n");
+        write(&at, "ws/apps/book/src/main.dovy", BOOK);
+        write(&at, "one/h.dovy", "fun main() {\n    print(\"hi\")\n}\n");
+    }
+    // `who` runs its compiler in `project`: the exit status, and both
+    // outputs with the compiler's own folder named `ROOT`.
+    let run = |who: &str, project: &str, args: &[&str]| -> (Option<i32>, String, String) {
+        let at = base.join(who);
+        let mut cmd = if who == "rust" {
+            Command::new(&rust)
+        } else {
+            let mut c = Command::new(&exe);
+            c.env("DOVY_STD", root().join("std"))
+                .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+                .env("DOVY_RUNTIME_DIR", hello.join(".dovy-build"));
+            c
+        };
+        let dir = at.join(project);
+        let out = cmd.args(args).current_dir(&dir).env("PWD", &dir).env("NO_COLOR", "1").output().expect("runs");
+        let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace(&at.display().to_string(), "ROOT");
+        (out.status.code(), shown(&out.stdout), shown(&out.stderr))
+    };
+    // Both compilers answer `args` alike; what they said.
+    let same = |project: &str, args: &[&str]| -> (Option<i32>, String) {
+        let (a, b) = (run("rust", project, args), run("dovy", project, args));
+        assert_eq!(a, b, "{project} {args:?}: `dovy` (left) and `dovyc` (right) differ");
+        (b.0, b.2)
+    };
+    let file = |who: &str, rel: &str| -> String {
+        let path = base.join(who).join(rel);
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    };
+    let same_file = |rel: &str| -> String {
+        let (a, b) = (file("rust", rel), file("dovy", rel));
+        assert_eq!(a, b, "{rel}: `dovy` (left) and `dovyc` (right) differ");
+        b
+    };
+
+    // A C library: the archive, the shared library and the header, in
+    // the build's folder or where `-o` says.
+    let (code, said) = same("ml", &["build"]);
+    assert_eq!(code, Some(0), "{said}");
+    let shared = if cfg!(target_os = "macos") { "libmathlib.dylib" } else { "libmathlib.so" };
+    assert_eq!(
+        said,
+        format!(
+            "Built ROOT/ml/target/dev/libmathlib.a\nBuilt ROOT/ml/target/dev/{shared}\nBuilt ROOT/ml/target/dev/include/mathlib.h\n"
+        )
+    );
+    let header = same_file("ml/target/dev/include/mathlib.h");
+    assert!(header.contains("vec3 mathlib_apply(vec3 (*f)(vec3), vec3 v);"), "{header}");
+    same_file("ml/target/dev/mathlib.exports");
+    let (code, said) = same("ml", &["build", "--release", "-o", "out"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("Built out/include/mathlib.h"), "{said}");
+    same_file("ml/out/include/mathlib.h");
+    // C calls the library `dovyc` built, linked either way.
+    let ml = base.join("dovy/ml");
+    let expected = "42 5\n45\n190\n435\n780\n4950\n0 3 6 9 2 1.5 -1 -3 4 6\n7 1 4\n";
+    for (folder, how) in [("target/dev", "static"), ("out", "static"), ("target/dev", "shared")] {
+        let lib = ml.join(folder);
+        let program = ml.join(format!("main-{how}"));
+        let mut cc = Command::new("cc");
+        cc.arg(ml.join("main.c"))
+            .arg(format!("-I{}", lib.join("include").display()))
+            .arg(format!("-I{}", ml.display()));
+        if how == "static" {
+            cc.arg(lib.join("libmathlib.a"));
+        } else {
+            cc.arg(format!("-L{}", lib.display())).arg("-lmathlib").arg(format!("-Wl,-rpath,{}", lib.display()));
+        }
+        cc.arg("-o").arg(&program);
+        if cfg!(target_os = "linux") {
+            cc.args(["-lpthread", "-ldl", "-lm"]);
+        }
+        let out = cc.output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let ran = Command::new(&program).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&ran.stdout), expected, "{folder} {how}");
+    }
+    let (code, said) = same("ml", &["run"]);
+    assert_eq!(code, Some(1));
+    assert!(said.contains("is a C library, which has nothing to run"), "{said}");
+
+    // A workspace: its default group, a group of packages (checked, with
+    // nothing to link), every member, one member.
+    let (code, said) = same("ws", &["build"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert_eq!(said, "Built ROOT/ws/apps/book/target/dev/book\nBuilt ROOT/ws/apps/hello/target/dev/hello\n");
+    let (code, said) = same("ws", &["build", "--group", "libs"]);
+    assert_eq!((code, said.as_str()), (Some(0), "Checked package `extra`\nChecked package `util`\n"));
+    let (code, said) = same("ws", &["build", "--group", "libs,default"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.starts_with("Checked package `extra`\n"), "{said}");
+    assert!(said.ends_with("Built ROOT/ws/apps/hello/target/dev/hello\n"), "{said}");
+    let (code, said) = same("ws", &["build", "-p", "hello", "--release"]);
+    assert_eq!((code, said.as_str()), (Some(0), "Built ROOT/ws/apps/hello/target/release/hello\n"));
+    let (code, said) = same("ws", &["build", "-p", "hello"]);
+    assert_eq!((code, said.as_str()), (Some(0), "Built ROOT/ws/apps/hello/target/dev/hello\n"));
+    let (code, said) = same("ws", &["build", "--package", "util"]);
+    assert_eq!((code, said.as_str()), (Some(0), "Checked package `util`\n"));
+    let (code, said) = same("ws/packages/extra", &["build"]);
+    assert_eq!((code, said.as_str()), (Some(0), "Checked package `extra`\n"));
+    // What is refused.
+    for args in [
+        &["build", "--group", "nope"][..],
+        &["build", "-p", "nope"],
+        &["build", "--group", "all", "-o", "x"],
+        &["build", "apps/hello/src/main.dovy", "-p", "hello"],
+        &["run", "--group", "apps"],
+        &["run", "-p", "util"],
+    ] {
+        let (code, said) = same("ws", args);
+        assert_eq!(code, Some(1), "{args:?}: {said}");
+        assert!(said.starts_with("error: "), "{args:?}: {said}");
+    }
+    let (code, said) = same("one", &["build", "--group", "all"]);
+    assert_eq!(code, Some(1));
+    assert!(said.contains("is in none"), "{said}");
+    // One member is run.
+    for who in ["rust", "dovy"] {
+        let (code, out, err) = run(who, "ws", &["run", "-p", "hello"]);
+        assert_eq!((code, out.as_str()), (Some(0), "42\n"), "{who}: {err}");
+    }
+
+    // The cluster manifest of each member is its own, written again by
+    // a build that has nothing else to do.
+    let mut saved = String::new();
+    for _ in 0..2 {
+        let (code, said) = same("ws", &["build", "--group", "apps", "--cluster-manifest"]);
+        assert_eq!(code, Some(0), "{said}");
+        let book = same_file("ws/apps/book/target/dev/book.cluster-manifest");
+        assert!(
+            book.contains("method Book.place(order: Order) -> Int\n") && book.contains("task t0() -> Int\n"),
+            "{book}"
+        );
+        assert_eq!(same_file("ws/apps/hello/target/dev/hello.cluster-manifest"), "dovy-cluster-manifest 1\n");
+        saved = book;
+        std::fs::remove_file(base.join("dovy/ws/apps/book/target/dev/book.cluster-manifest")).unwrap();
+        std::fs::remove_file(base.join("rust/ws/apps/book/target/dev/book.cluster-manifest")).unwrap();
+    }
+
+    // `cluster manifest` and `cluster check` (29.8): a program, a project
+    // and a saved manifest, compared both ways.
+    for who in ["rust", "dovy"] {
+        let at = base.join(who).join("cl");
+        write(&at, "old.dovy", BOOK);
+        let new = BOOK
+            .replace("value Order(item: String, quantity: Int)", "value Order(item: String, quantity: Int, rush: Bool)")
+            .replace("Shipped(at: Int) }", "Shipped(at: Int), Lost }")
+            .replace("pub fun total(): Int = orders.count", "pub fun count(): Int = orders.count");
+        assert_ne!(new, BOOK);
+        write(&at, "new.dovy", &new);
+        write(&at, "saved.cluster-manifest", &saved);
+    }
+    let both = |args: &[&str]| -> (Option<i32>, String, String) {
+        let (a, b) = (run("rust", "cl", args), run("dovy", "cl", args));
+        assert_eq!(a, b, "{args:?}: `dovy` (left) and `dovyc` (right) differ");
+        b
+    };
+    let (code, out, _) = both(&["cluster", "manifest", "old.dovy"]);
+    assert_eq!(code, Some(0));
+    assert!(out.starts_with("dovy-cluster-manifest 1\nmethod Book.place(order: Order) -> Int\n"), "{out}");
+    let (code, out, _) = both(&["cluster", "manifest", "../ws/apps/hello"]);
+    assert_eq!((code, out.as_str()), (Some(0), "dovy-cluster-manifest 1\n"));
+    let (code, out, _) = both(&["cluster", "check", "old.dovy", "new.dovy"]);
+    assert_eq!(code, Some(1));
+    assert_eq!(out.lines().count(), 4, "{out}");
+    assert!(out.contains("type `Status` changed: old to new is compatible; new to old is not"), "{out}");
+    let (code, out, _) = both(&["cluster", "check", "new.dovy", "saved.cluster-manifest"]);
+    assert_eq!(code, Some(1));
+    assert!(out.contains("method `Book.total` is new"), "{out}");
+    let (code, out, _) = both(&["cluster", "check", "saved.cluster-manifest", "old.dovy"]);
+    assert_eq!((code, out.as_str()), (Some(0), "the two builds agree on every remote method, task and value\n"));
+    let (code, _, err) = both(&["cluster", "manifest"]);
+    assert_eq!(code, Some(1));
+    assert!(err.starts_with("error: no dovy.toml in"), "{err}");
+
+    // A single file: beside the working directory's files, a release
+    // build in `release`, or where `-o` says.
+    let (code, said) = same("one", &["build", "h.dovy"]);
+    assert_eq!((code, said.as_str()), (Some(0), "Built ROOT/one/h\n"));
+    let (code, said) = same("one", &["build", "h.dovy", "--release", "--sbom", "none"]);
+    assert_eq!((code, said.as_str()), (Some(0), "Built ROOT/one/release/h\n"));
+    let (code, said) = same("one", &["build", "h.dovy", "-o", "out/x", "--cluster-manifest"]);
+    assert_eq!((code, said.as_str()), (Some(0), "Built out/x\n"));
+    assert_eq!(same_file("one/out/x.cluster-manifest"), "dovy-cluster-manifest 1\n");
+    for who in ["rust", "dovy"] {
+        for program in ["h", "release/h", "out/x"] {
+            assert!(base.join(who).join("one").join(program).is_file(), "{who}: no {program}");
+        }
+    }
+}
+
 /// The table of the runtime's components `dovyc` reads the symbols of a
 /// program with is the one written from the runtime's sources.
 #[test]

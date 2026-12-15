@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc cluster manifest [PATH]` and `dovyc cluster check OLD NEW`, as
+// `dovy cluster` (chapter 29.8): what a build lets other nodes call, and
+// what two builds would not agree on during a rolling upgrade.
+
+import check.{compareManifests, isManifest}
+import driver.loadUnit
+import fs
+import os
+
+// `dovyc cluster ARGS`: the exit status.
+internal fun clusterCommand(args: List<String>): Int {
+    let usage = "usage: dovyc cluster manifest [PATH] | dovyc cluster check OLD NEW"
+    if args.count >= 2 and args[1] == "manifest" and args.count <= 3 {
+        match manifestOf(if args.count == 3 then args[2] else ".") {
+            Ok(text) -> {
+                let _ = fs.stdout().write(text)
+                return 0
+            }
+            Err(e)   -> return clusterFailed(e)
+        }
+    }
+    if args.count == 4 and args[1] == "check" {
+        let old = match manifestOf(args[2]) {
+            Ok(text) -> text
+            Err(e)   -> return clusterFailed(e)
+        }
+        let new = match manifestOf(args[3]) {
+            Ok(text) -> text
+            Err(e)   -> return clusterFailed(e)
+        }
+        let found = compareManifests(old, new)
+        if found.isEmpty {
+            print("the two builds agree on every remote method, task and value")
+            return 0
+        }
+        for f in found {
+            print(f)
+        }
+        return 1
+    }
+    printError("error: $usage")
+    return 2
+}
+
+fun clusterFailed(e: String): Int {
+    // "" for errors already reported.
+    if e != "" {
+        printError("error: $e")
+    }
+    return 1
+}
+
+// The cluster manifest of `path`: read when it is a saved one, else made
+// by checking the program.
+fun manifestOf(path: String): Result<String, String> {
+    if fs.exists(path) and not fs.isDirectory(path) {
+        let text = fs.readText(path).ok()
+        if text != null and isManifest(text) {
+            return Ok(text)
+        }
+    }
+    let request = buildRequest(["build", path])?
+    let how = fetching(false)
+    how.singleOut = os.tempDir()
+    let unit = loadUnit(request.path, request.std, false, how)?
+    checkProgram(request, unit, true)?
+    return Ok(request.manifest)
+}
