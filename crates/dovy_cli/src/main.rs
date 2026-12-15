@@ -19,6 +19,7 @@ mod diag;
 mod doc;
 mod docexamples;
 mod fingerprint;
+mod fix;
 mod fmt;
 mod jupyter;
 mod link;
@@ -96,7 +97,14 @@ enum Command {
         /// call: park, take other objects' locks (chapter 18.2).
         #[arg(long, value_name = "NAME")]
         effects: Option<String>,
+        /// Print every problem as JSON, with its fixes and their class
+        /// (`proven` or `compiles`) and the problem it shares a cause with.
+        #[arg(long)]
+        json: bool,
     },
+    /// Apply the compiler's proven fixes (chapter 18.2), and list the
+    /// fixes that need a choice.
+    Fix(fix::FixArgs),
     /// Format Dovy files in the one style (chapter 18.3).
     Fmt(fmt::FmtArgs),
     /// Run the project's tests (chapter 19).
@@ -467,7 +475,8 @@ fn command(cli: Cli) -> ExitCode {
             code
         }
         Command::Check { path, watch: true, .. } => watch(path.as_deref()),
-        Command::Check { path, watch: false, effects } => {
+        Command::Check { path, watch: false, json: true, .. } => fix::check_json(path.as_deref()),
+        Command::Check { path, watch: false, effects, json: false } => {
             if let Some(name) = &effects {
                 dovy_hir::effects::request_report(name);
             }
@@ -477,6 +486,7 @@ fn command(cli: Cli) -> ExitCode {
             }
             checked.map(|_| ExitCode::SUCCESS)
         }
+        Command::Fix(args) => fix::run(&args),
         Command::Fmt(args) => fmt::run(&args),
         Command::Test(args) => test::run(&args, cli.offline),
         Command::Doc(args) => doc::run(&args, cli.offline),
