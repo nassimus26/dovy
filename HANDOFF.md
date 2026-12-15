@@ -662,6 +662,10 @@ that compares their dumps.
    largest first against Mk: `json` 0.56x, `graph` 0.58x, `format` 0.67x,
    `words` 0.70x; against C on the whole programs `tasks` 0.31x and
    `inventory` 0.57x.
+   Evening run (same files, replaced): Dovy ahead of all ten (Mk 1.01x,
+   Zig 1.06x, C 1.07x, Rust 1.17x) after inline short strings. A full run
+   with `--json` now times the builds after the timed runs (about 25
+   minutes more); `--no-builds` skips them, `--builds JSON` redoes them.
 
 7. **Phase 3, services** (cloud thread, 14 Dec). Done: Kafka admin checked
    against a real broker (Apache Kafka 4.4 in KRaft mode with librdkafka 2.3
