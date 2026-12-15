@@ -1,0 +1,202 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Three brokers in one process, each with its own database and cluster
+// node, driven by librdkafka: topics replicated by Raft, a consumer group
+// coordinated by the metadata leader, and a partition's leader lost while
+// producers and consumers go on.
+
+import dovydb.{Database}
+import fs
+import cluster
+import cluster.{Cluster, ClusterConfig}
+import cluster.consensus.{RaftPeer, RaftConfig}
+import kafka.{Producer, Consumer, Admin, Outgoing, Record, KafkaError}
+
+internal fun soon(ready: () -> Bool, tries: Int = 600): Bool {
+    var n = 0
+    while n < tries {
+        if ready() {
+            return true
+        }
+        sleep(25ms)
+        n += 1
+    }
+    return false
+}
+
+internal value Ring(nodes: List<Cluster>, dbs: List<Database>, servers: List<StreamServer>)
+
+internal fun ring(name: String): Ring {
+    let a = cluster.join(ClusterConfig(name = "$name-a")).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "$name-b", seeds = [seed])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "$name-c", seeds = [seed])).ok() ?? fail("c")
+    let nodes = [a, b, c]
+    assert soon({ nodes.all({ it.nodes().count == 3 }) })
+    let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
+    var dbs = List<Database>()
+    var servers = List<StreamServer>()
+    for i in 0..2 {
+        let dir = ".dovy-build/stream-cluster-$name-$i-${__wallNanos()}"
+        _ = fs.createDir(dir, parents = true)
+        let db = Database.open("$dir/db").ok() ?? fail("db $i")
+        dbs.add(db)
+        let s = match StreamServer.startCluster(db, nodes[i], i + 1, peers, dir, config = RaftConfig(seed = i + 1)) {
+            Ok(s) -> s
+            Err(e) -> fail(e.detail)
+        }
+        servers.add(s)
+    }
+    assert soon({ servers.any({ it.coordinates }) })
+    return Ring(nodes, dbs, servers)
+}
+
+internal fun stopNode(r: Ring, i: Int) {
+    r.servers[i].close()
+    r.nodes[i].close()
+    r.dbs[i].close()
+}
+
+internal fun bootstrap(r: Ring, skip: Int = -1): String {
+    var list = List<String>()
+    for i in 0..<r.servers.count {
+        if i != skip {
+            list.add(r.servers[i].bootstrap)
+        }
+    }
+    return list.join(",")
+}
+
+internal fun base(r: Ring, skip: Int = -1): Map<String, String> {
+    var m: Map<String, String> = Map()
+    m["bootstrap.servers"] = bootstrap(r, skip)
+    m["broker.address.family"] = "v4"
+    m["topic.metadata.refresh.interval.ms"] = "500"
+    m["retry.backoff.ms"] = "50"
+    return m
+}
+
+internal fun groupConsumer(r: Ring, group: String): Consumer {
+    var m = base(r)
+    m["group.id"] = group
+    m["auto.offset.reset"] = "earliest"
+    m["session.timeout.ms"] = "6000"
+    m["heartbeat.interval.ms"] = "300"
+    m["fetch.wait.max.ms"] = "50"
+    return Consumer.open(m).ok() ?? fail("consumer")
+}
+
+internal fun mustOk<T>(r: Result<T, KafkaError>): T = match r {
+    Ok(v) -> v
+    Err(e) -> fail("${e.name}: ${e.detail}")
+}
+
+test "a topic replicated on three brokers serves producers and a consumer group" {
+    let r = ring("serve")
+    let admin = mustOk(Admin.open(base(r)))
+    mustOk(admin.createTopic("orders", 3, replication = 3))
+    // Each broker answers metadata from what it applied: the topic shows
+    // everywhere once every node has applied its creation.
+    assert soon({ (admin.topics().ok() ?? []).any({ it.name == "orders" and it.partitions == 3 }) })
+    admin.close()
+    // Every node applied the topic, and each partition has a leader.
+    for p in 0..<3 {
+        assert soon({ r.servers.any({ it.leads("orders", p) }) })
+    }
+    let producer = mustOk(Producer.open(base(r)))
+    var out = List<Outgoing>()
+    for i in 0..<30 {
+        out.add(Outgoing("orders", "order $i".bytes(), partition = i % 3))
+    }
+    let delivered = mustOk(producer.sendAll(out))
+    assert delivered.count == 30
+    let c = groupConsumer(r, "shop")
+    mustOk(c.subscribe(["orders"]))
+    var seen: Set<String> = Set()
+    while seen.count < 30 {
+        let rec = mustOk(c.poll(20s)) ?? break
+        seen.add(rec.text ?? "")
+    }
+    assert seen.count == 30
+    c.close()
+    producer.close()
+    for i in 0..<3 {
+        stopNode(r, i)
+    }
+}
+
+test "losing a partition's leader moves it to another replica, and nothing acknowledged is lost" {
+    let r = ring("failover")
+    let admin = mustOk(Admin.open(base(r)))
+    mustOk(admin.createTopic("events", 1, replication = 3))
+    admin.close()
+    assert soon({ r.servers.any({ it.leads("events", 0) }) })
+    var leader = 0
+    for i in 0..<3 {
+        if r.servers[i].leads("events", 0) {
+            leader = i
+        }
+    }
+    var settings = base(r)
+    settings["message.timeout.ms"] = "30000"
+    let producer = mustOk(Producer.open(settings))
+    for i in 0..<10 {
+        _ = mustOk(producer.send("events", "before $i", partition = 0))
+    }
+    producer.close()
+    stopNode(r, leader)
+    // A new leader among the two left.
+    assert soon({ (0..<3).toList().any({ it != leader and r.servers[it].leads("events", 0) }) }, tries = 1200)
+    let p2 = mustOk(Producer.open(base(r, skip = leader)))
+    for i in 0..<10 {
+        _ = mustOk(p2.send("events", "after $i", partition = 0))
+    }
+    p2.close()
+    var cs = base(r, skip = leader)
+    cs["group.id"] = "late"
+    cs["auto.offset.reset"] = "earliest"
+    cs["session.timeout.ms"] = "6000"
+    cs["heartbeat.interval.ms"] = "300"
+    let c = mustOk(Consumer.open(cs))
+    mustOk(c.subscribe(["events"]))
+    var got = List<String>()
+    while got.count < 20 {
+        let rec = mustOk(c.poll(20s)) ?? break
+        got.add(rec.text ?? "")
+    }
+    assert got.count == 20
+    assert got[0] == "before 0" and got[19] == "after 9"
+    c.close()
+    for i in 0..<3 {
+        if i != leader {
+            stopNode(r, i)
+        }
+    }
+}
+
+test "partitions kept by one replica each are found through any broker" {
+    let r = ring("spread")
+    let admin = mustOk(Admin.open(base(r)))
+    mustOk(admin.createTopic("logs", 3, replication = 1))
+    admin.close()
+    for p in 0..<3 {
+        assert soon({ r.servers.any({ it.leads("logs", p) }) })
+    }
+    // Bootstrap through the first broker only: the other partitions'
+    // leaders are learned from its metadata.
+    var only: Map<String, String> = Map()
+    only["bootstrap.servers"] = r.servers[0].bootstrap
+    only["broker.address.family"] = "v4"
+    let producer = mustOk(Producer.open(only))
+    var parts: Set<Int> = Set()
+    for i in 0..<9 {
+        let d = mustOk(producer.send("logs", "line $i", partition = i % 3))
+        parts.add(d.partition)
+    }
+    assert parts.count == 3
+    producer.close()
+    for i in 0..<3 {
+        stopNode(r, i)
+    }
+}

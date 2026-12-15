@@ -30,7 +30,11 @@ internal fun validTopicName(name: String): Bool {
     return true
 }
 
-internal fun encodeTopic(partitions: Int, configs: Map<String, String>): Bytes {
+// Where a topic's partitions live: the Raft group of each, and its
+// replicas (node ids); one node keeps group 0 and no replicas.
+internal value Placement(internal groups: List<Int>, internal replicas: List<List<Int>>)
+
+internal fun encodeTopic(partitions: Int, configs: Map<String, String>, placement: Placement? = null): Bytes {
     let w = Writer()
     w.int32(partitions)
     w.int32(configs.count)
@@ -38,10 +42,23 @@ internal fun encodeTopic(partitions: Int, configs: Map<String, String>): Bytes {
         w.string(k)
         w.string(v)
     }
+    if placement != null {
+        w.int32(placement.groups.count)
+        for i in 0..<placement.groups.count {
+            w.int32(placement.groups[i])
+            let rs = placement.replicas[i]
+            w.int32(rs.count)
+            for r in rs {
+                w.int32(r)
+            }
+        }
+    }
     return w.toBytes()
 }
 
-internal fun decodeTopic(b: Bytes): (Int, Map<String, String>)? {
+internal value StoredTopic(internal partitions: Int, internal configs: Map<String, String>, internal placement: Placement?)
+
+internal fun decodeTopic(b: Bytes): StoredTopic? {
     let r = Reader(b)
     let n = r.int32()
     let count = r.arrayCount()
@@ -50,10 +67,26 @@ internal fun decodeTopic(b: Bytes): (Int, Map<String, String>)? {
         let k = r.string()
         configs[k] = r.string()
     }
+    var placement: Placement? = null
+    if not r.bad and r.left > 0 {
+        let pn = r.arrayCount()
+        var groups = List<Int>()
+        var replicas = List<List<Int>>()
+        for i in 0..<pn {
+            groups.add(r.int32())
+            let rn = r.arrayCount()
+            var rs = List<Int>()
+            for j in 0..<rn {
+                rs.add(r.int32())
+            }
+            replicas.add(rs)
+        }
+        placement = Placement(groups, replicas)
+    }
     if r.bad {
         return null
     }
-    return (n, configs)
+    return StoredTopic(n, configs, placement)
 }
 
 // The offset after the topic name and the 0 that ends it, in a key of
@@ -62,6 +95,10 @@ internal fun afterName(topic: String): Int = 1 + topic.byteCount + 1
 
 internal shared class Topics(internal db: Database) {
     var all: Map<String, Topic> = Map()
+    var byGroup: Map<Int, Partition> = Map()
+
+    // The partition a Raft group keeps.
+    internal fun ofGroup(group: Int): Partition? = byGroup[group]
 
     internal fun get(name: String): Topic? = all[name]
 
@@ -75,24 +112,44 @@ internal shared class Topics(internal db: Database) {
             return false
         }
         all[t.name] = t
+        for p in t.partitions {
+            if p.group != 0 {
+                byGroup[p.group] = p
+            }
+        }
         return true
     }
 
     internal fun remove(name: String): Topic? {
         let t = all[name] ?? return null
         all.remove(name)
+        for p in t.partitions {
+            byGroup.remove(p.group)
+        }
         return t
     }
 }
 
 // Store a new topic; the caller adds it to `Topics`.
-internal fun storeTopic(db: Database, name: String, partitions: Int, configs: Map<String, String>): Result<Topic, DbError> {
-    db.applyWrites([Change(topicKey(name), encodeTopic(partitions, configs))])?
+internal fun storeTopic(db: Database, name: String, partitions: Int, configs: Map<String, String>, placement: Placement? = null, extra: List<Change> = []): Result<Topic, DbError> {
+    var writes = [Change(topicKey(name), encodeTopic(partitions, configs, placement))]
+    for e in extra {
+        writes.add(e)
+    }
+    db.applyWrites(writes)?
+    return Ok(Topic(name, partitionsOf(db, name, partitions, placement), configs))
+}
+
+internal fun partitionsOf(db: Database, name: String, partitions: Int, placement: Placement?): List<Partition> {
     var ps = List<Partition>()
     for i in 0..<partitions {
-        ps.add(Partition(db, name, i))
+        if placement != null and i < placement.groups.count {
+            ps.add(Partition(db, name, i, placement.groups[i], placement.replicas[i]))
+        } else {
+            ps.add(Partition(db, name, i))
+        }
     }
-    return Ok(Topic(name, ps, configs))
+    return ps
 }
 
 // Delete every key of a topic, a range at a time.
@@ -128,7 +185,9 @@ internal fun loadTopics(db: Database): Result<List<Topic>, DbError> {
     let stored = scanKeys(db, "t".bytes(), "u".bytes())?
     for (k, v) in stored {
         let name = k.drop(1).decodeUtf8() ?? continue
-        let (n, configs) = decodeTopic(v) ?? continue
+        let stored = decodeTopic(v) ?? continue
+        let n = stored.partitions
+        let configs = stored.configs
         var entries = List<List<Entry>>()
         var bounds = List<(Int, Int)?>()
         var producers = List<Map<Int, ProducerState>>()
@@ -164,11 +223,9 @@ internal fun loadTopics(db: Database): Result<List<Topic>, DbError> {
                 producers[p] = m
             }
         }
-        var ps = List<Partition>()
+        let ps = partitionsOf(db, name, n, stored.placement)
         for i in 0..<n {
-            let part = Partition(db, name, i)
-            part.restore(entries[i], bounds[i], producers[i])
-            ps.add(part)
+            ps[i].restore(entries[i], bounds[i], producers[i])
         }
         out.add(Topic(name, ps, configs))
     }
