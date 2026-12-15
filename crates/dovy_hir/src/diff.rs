@@ -1678,7 +1678,7 @@ fn needed_steps(adjoints: &[(String, bool)], wanted: &[String], steps: Vec<Strin
     for step in steps.into_iter().rev() {
         let target = (!step.contains('\n')).then(|| assigned(&step)).flatten();
         match target {
-            Some((d, amount)) if names.iter().any(|n| *n == d) => {
+            Some((d, amount)) if names.contains(&d) => {
                 if !needed.contains(&d) {
                     continue;
                 }

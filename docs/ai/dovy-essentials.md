@@ -70,8 +70,10 @@ Point(x=1, y=5)
 - A `value` is copied on assignment and compared by its fields; its fields are as visible as the value itself. Change a field of a `var` copy, or make a changed copy with `copy(field = ...)`. Its fields are never declared `var`.
 - A `class` is shared by reference. Its members are private unless marked `pub` (or `internal`, `protected`): `class Counter(pub var count: Int = 0)`.
 - `List`, `Map`, `Set`, `String` and tuples are values too: copying one is cheap (copy-on-write), and a change never shows through another copy.
+- An empty `[]` or `[:]` takes its type from where it goes: a written type (`let xs: List<Int> = []`), a parameter or result, the other branch of an `if`, or the other arms of a `match`. With none of those it is an error.
 - Properties: `get area: f64 = w * h` is computed on each read; `set area(v) { ... }` makes it assignable. A `set age(v) { require(...); field = v }` named like a `var` field guards every write, the constructor's too (`field` is the storage). `lazy let index = build()` in a class is computed on first read. Setters and guards exist only in classes; write the type of a property or field that has one.
 - Nested types: a type may declare types in its body (`pub enum Token { ... }` inside `class Parser`). Inside it they are `Token`, outside `Parser.Token` (also `Parser.Token.Plus`, `Graph.Edge(1, 2)`); without `pub` they are private to the outer type.
+- Static members: `pub static const BLACK: Color = Color(0, 0, 0)`, `static lazy let cache: Cache = Cache()` (computed on first read), `static fun of(...)`; read as `Color.BLACK` outside the type, `BLACK` inside. No `static var`, `static let` or companion objects; a constant in a type must be `static const`.
 - Parameters are immutable. A function that must change the caller's variable takes it `inout`, and the call says so with `&`.
 - Objects that point at each other (graph nodes, entities) can live in a `collections.Pool<T>` and name each other by `Handle<T>`: `let h = pool.insert(x)`, `pool[h]`, `pool.remove(h)`. A handle to a removed element fails when used (`pool.find(h)` gives `null`); handles hold no reference, so they make no cycles.
 

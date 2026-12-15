@@ -1,0 +1,145 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Functions marked `@AutoShard` (chapter 29.10), as autoshard.rs. Their
+// parameters are `ShardedTensor`s and their body is ordinary tensor code
+// over them, such as `= (x @ w1).relu() @ w2`. Before such a body is
+// checked, the checker writes a twin of the function, `__autoShard_f`,
+// whose parameters and result are `cluster.Planned`, with the same body:
+// the operators of `Planned` then record the computation as a plan. The
+// function's own body becomes `cluster.plannedRun([x, w1, w2]) { ps ->
+// __autoShard_f(ps[0], ps[1], ps[2]) }`, which makes a plan on the
+// tensors' mesh, records the body, chooses the shardings of every
+// intermediate result for the whole body and runs it, giving a
+// `Result<ShardedTensor, MeshError>`.
+
+import syntax.{Kind}
+import hir.{FuncKind, SOURCE_FUN, ITEM_ANNOTATION}
+
+// The functions marked with the cluster's `@AutoShard`, found once.
+internal fun autoSharded(ck: Checker): Set<Int> {
+    let known = ck.autoShardMarked
+    if known != null {
+        return known
+    }
+    var marked: Set<Int> = Set()
+    let ann = ck.cx.pkgItem("std.cluster", "@AutoShard")
+    if ann != null and ann.kind == ITEM_ANNOTATION {
+        for u in ck.program.annotations {
+            if u.ann == ann.id and u.on == 0 {  // on a function
+                marked.add(u.id)
+            }
+        }
+    }
+    ck.autoShardMarked = marked
+    return marked
+}
+
+// The type written in a parameter's text, `x: ShardedTensor = d`.
+fun writtenType(param: String): String {
+    let parts = param.split(":")
+    if parts.count < 2 {
+        return ""
+    }
+    var rest: List<String> = []
+    var i = 1
+    while i < parts.count {
+        rest.add(parts[i])
+        i += 1
+    }
+    return rest.join(":").split("=")[0].trim()
+}
+
+// A parameter's text without its default value.
+fun withoutDefault(param: String): String = param.split("=")[0].trim()
+
+// Rewrites the body of `f` when it is marked `@AutoShard`, as described
+// above; reports what keeps it from being planned.
+internal fun autoShardRewrite(ck: Checker, f: Int) {
+    let src = ck.cx.source(f)
+    if src.kind != SOURCE_FUN or not autoSharded(ck).contains(f) {
+        return
+    }
+    let tree = src.tree
+    let node = src.node
+    let file = src.file
+    let at = tree.starts[node]
+    let end = tree.ends[node]
+    let def = ck.program.funcs[f]
+    if def.kind != FuncKind.Free or def.generics.count > 0 {
+        ck.error(file, at, "`@AutoShard` on a method or a generic function is not compiled yet", end)
+        return
+    }
+    let body = tree.child(node, Kind.FUN_BODY)
+    if body < 0 {
+        ck.error(file, at, "`@AutoShard` on a function without a body is not compiled yet", end)
+        return
+    }
+    var params: List<String> = []
+    for p in def.params {
+        params.add(p.name)
+    }
+    // Each parameter's text, `x: ShardedTensor` or `rate: f32 = 0.1`: the
+    // sharded ones become planned values in the twin, the others are
+    // passed through as they are.
+    var texts: List<String> = []
+    let list = tree.child(node, Kind.PARAM_LIST)
+    if list >= 0 {
+        for c in tree.nodes(list) {
+            if tree.kinds[c] == Kind.PARAM {
+                texts.add(tree.textOf(c))
+            }
+        }
+    }
+    if texts.count != params.count {
+        return
+    }
+    var sharded: List<Bool> = []
+    var any = false
+    for t in texts {
+        let ty = writtenType(t)
+        let s = ty == "ShardedTensor" or ty == "cluster.ShardedTensor"
+        sharded.add(s)
+        any = any or s
+    }
+    if not any {
+        ck.error(file, at, "`@AutoShard` on a function without `ShardedTensor` parameters is not compiled yet", end)
+        return
+    }
+    let pieces = def.name.split(".")
+    let bare = pieces[pieces.count - 1]
+    let twin = "__autoShard_$bare"
+    // The twin: the same body over planned values.
+    var typed: List<String> = []
+    var i = 0
+    while i < params.count {
+        typed.add(if sharded[i] then "${params[i]}: cluster.Planned" else withoutDefault(texts[i]))
+        i += 1
+    }
+    let twinSource = "fun $twin(${typed.join(", ")}): cluster.Planned ${tree.textOf(body)}\n"
+    let entry = ck.cx.declareGenerated(file, twinSource, twin, at, end)
+    if entry < 0 {
+        return
+    }
+    ck.adopt()
+    ck.cx.nameGenerated(file, twin, entry)
+    // The function itself: the plan made, recorded by the twin and run.
+    let head = tree.text.__slice(at, tree.starts[body])
+    var inputs: List<String> = []
+    var picks: List<String> = []
+    i = 0
+    while i < params.count {
+        if sharded[i] {
+            picks.add("ps[${inputs.count}]")
+            inputs.add(params[i])
+        } else {
+            picks.add(params[i])
+        }
+        i += 1
+    }
+    let own = "$head= cluster.plannedRun([${inputs.join(", ")}]) { ps -> $twin(${picks.join(", ")}) }\n"
+    if not ck.cx.rewriteSource(f, file, own, at, end) {
+        return
+    }
+    ck.ensure(entry)
+}

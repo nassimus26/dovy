@@ -66,8 +66,16 @@ that compares their dumps.
 
 1. **Self-hosting and code generation** (`compiler/src/codegen`, `compiler/src/build.dovy`).
    Done: `dovyc build` compiles itself to a fixed point (gen1 = gen2 = gen3,
-   in dev and release; 7.4 s for a dev build of the compiler by a
-   release-built dovyc, against 9 s for the Rust compiler cold, 3.3 s warm).
+   in dev and release; on the 4-core Linux machine, 6.1 to 6.5 s for a dev
+   build of the compiler by a release-built dovyc with no cache (with the
+   checker's diagnostics; 5.1 s before them), 0.9 s from its cache, against
+   9 s for the Rust compiler cold, 3.3 s warm). Import lookups go through a
+   per-file index (`hir/packages.dovy`) and `ByteBuffer` copies with
+   `memcpy`; `DOVY_TIMINGS=1` shows where the rest goes (lowering 1.4 s,
+   native code 1.3 s, checking 0.7 s). `@AutoShard` (check/autoshard.rs) is
+   ported to `compiler/src/check/autoshard.dovy`. A new std file must be
+   listed in `compiler/src/driver/stdlib.dovy` in the same order as
+   `crates/dovy_cli/src/stdlib.rs`, or dovyc builds miss it.
    Dev builds on x86-64 Linux use the native generator only
    (`native.dovy`, `x64.dovy`, `elfout.dovy`, `debugout.dovy`: DWARF +
    `.eh_frame`, data, entry points, and trace tables as bytes) and run no
@@ -126,9 +134,9 @@ that compares their dumps.
    "not compiled yet". Done from the cloud thread "Port function-body type
    checking" on 2026-12-15: `x.p ??= v` through a setter, and nested types
    (4.6, `run/nested_types`: `Outer.Inner`, short names inside, private
-   unless `pub`; traits nested in a type are not compiled yet).
-   In progress: `static const` and `static lazy let` in types (4.5), same
-   thread, since 2026-12-15 08:10Z.
+   unless `pub`; traits nested in a type are not compiled yet), `[]`/`[:]`
+   in one branch of an `if` typed from the other, and static members (4.5,
+   `run/static_members`: `static const`, `static lazy let`; no `static var`).
    Left, in that order: traits with fields (5.3),
    `show()` naming the dynamic class (MIR/runtime), wrapping `mut fun`s (13).
    Each addition: both checkers (Rust `crates/dovy_hir/src/check.rs`, Dovy
@@ -265,6 +273,12 @@ that compares their dumps.
      group, so main now gets a full result about every hour. The failures
      of that last finished run (`cargo fmt` in selfhost_test.rs,
      `errors/reflection_construct.err`) were already fixed on main.
+     The first uncancelled run (a5a06db) had all 6 conformance shards
+     green; every platform job stopped at Lint: CI uses the newest stable
+     Rust (1.100), whose clippy flags more than the container's 1.97. Lint
+     before pushing with `rustup toolchain install 1.100.0 --profile
+     minimal -c clippy` and `RUSTFLAGS="-D warnings" cargo +1.100.0 clippy
+     --workspace --all-targets` (fixed on main 68d5312).
    Left:
    - A second, older leak in `cluster_shard_moves`, about 1 run in 1,500
      with `DOVY_THREADS=2`: 3 blocks, the storage of the map of the

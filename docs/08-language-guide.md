@@ -297,6 +297,35 @@ fun main() {
 Graph.Edge(from=3, to=4)
 ```
 
+`static` members belong to the type, not to each value. A `static const` is computed by the compiler; a `static lazy let` is computed the first time it is read, once. A type has no `static var`: state that changes lives in a `shared class` or an `Atomic` held by a `static lazy let`.
+
+```kotlin dovy
+value Color(pub r: Int, pub g: Int, pub b: Int) {
+    pub static const BLACK: Color = Color(0, 0, 0)
+    pub static lazy let palette: List<Color> = loadPalette()
+
+    pub static fun gray(level: Int): Color = Color(level, level, level)
+}
+
+fun loadPalette(): List<Color> {
+    print("loading")
+    return [Color.BLACK, Color.gray(128)]
+}
+
+fun main() {
+    print(Color.BLACK)
+    print(Color.palette.count)
+    print(Color.palette[1])
+}
+```
+
+```text
+Color(r=0, g=0, b=0)
+loading
+2
+Color(r=128, g=128, b=128)
+```
+
 ## Nullable types and errors
 
 `T?` may be `null`. `?.` reads through it and `??` gives a fallback. Errors are values of `Result<T, E>`, and `?` returns the error to the caller.
