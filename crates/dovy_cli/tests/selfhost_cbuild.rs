@@ -9,7 +9,8 @@
 //! write the same lock file, build into the same cache directories with
 //! the same commands, give programs that print the same, and refuse an
 //! archive whose checksum changed with the same message. Either compiler
-//! reuses the libraries the other built.
+//! reuses the libraries the other built. A Conan reference and a vcpkg
+//! port are compared the same way, where those tools are installed.
 
 #![cfg(unix)]
 
@@ -261,4 +262,183 @@ fn the_dovy_compiler_builds_c_libraries_from_source_as_the_rust_one_does() {
     assert!(stderr(&got).contains("the archive changed"), "{}", stderr(&got));
     assert_eq!(shown(&want), shown(&got));
     assert_eq!(want.status.code(), got.status.code());
+}
+
+/// Build the project in `base/rust` with `dovy` and the same one in
+/// `base/dovy` with `dovyc`, each with its own `DOVY_HOME` and then with
+/// the other's: the same messages, lock file, cache directories and
+/// program, and nothing built twice.
+fn compare(base: &Path, envs: &[(&str, PathBuf)], expect: &str, building: &str, pinned: &str) {
+    let dovyc = dovyc(base);
+    let runtime = runtime_dir(base);
+    let (rust_home, dovy_home) = (base.join("home-rust"), base.join("home-dovy"));
+    let with_rust = |home: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(["build", "-o"])
+            .arg(base.join("app-rust"))
+            .current_dir(base.join("rust"))
+            .env("NO_COLOR", "1")
+            .env("DOVY_HOME", home)
+            .env_remove("CONAN_HOME")
+            .envs(envs.iter().map(|(k, v)| (k, v)))
+            .output()
+            .expect("runs dovy")
+    };
+    let with_dovy = |home: &Path| {
+        Command::new(&dovyc)
+            .args(["build", ".", "-o"])
+            .arg(base.join("app-dovy"))
+            .arg("--std")
+            .arg(root().join("std"))
+            .arg("--prelude")
+            .arg(root().join("crates/dovy_hir/src"))
+            .arg("--runtime")
+            .arg(&runtime)
+            .current_dir(base.join("dovy"))
+            .env("NO_COLOR", "1")
+            .env("DOVY_HOME", home)
+            .env_remove("CONAN_HOME")
+            .envs(envs.iter().map(|(k, v)| (k, v)))
+            .output()
+            .expect("runs dovyc")
+    };
+    let shown = |o: &Output| -> String {
+        stderr(o).lines().filter(|l| !l.starts_with("Built ")).map(|l| format!("{l}\n")).collect()
+    };
+    let run = |exe: &str| {
+        let o = Command::new(base.join(exe)).output().unwrap();
+        assert!(o.status.success(), "{exe}: {}", stderr(&o));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let want = with_rust(&rust_home);
+    assert!(want.status.success(), "{}", stderr(&want));
+    let got = with_dovy(&dovy_home);
+    assert!(got.status.success(), "{}", stderr(&got));
+    assert_eq!(shown(&want), shown(&got));
+    assert!(stderr(&got).contains(building), "{}", stderr(&got));
+    assert_eq!(run("app-rust"), expect);
+    assert_eq!(run("app-dovy"), expect);
+    let lock = std::fs::read_to_string(base.join("dovy/dovy.lock")).unwrap();
+    assert_eq!(std::fs::read_to_string(base.join("rust/dovy.lock")).unwrap(), lock);
+    assert!(lock.contains(pinned), "{lock}");
+    // The same directories of the cache, by their keys.
+    let dirs = |home: &Path| -> Vec<String> {
+        let mut out: Vec<String> = std::fs::read_dir(home.join("cache/c"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        out.sort();
+        out
+    };
+    assert_eq!(dirs(&rust_home), dirs(&dovy_home));
+    for (o, what) in [
+        (with_dovy(&dovy_home), "dovyc, its own cache"),
+        (with_dovy(&rust_home), "dovyc, the Rust compiler's cache"),
+        (with_rust(&dovy_home), "dovy, the cache of dovyc"),
+    ] {
+        assert!(o.status.success(), "{what}: {}", stderr(&o));
+        assert!(!stderr(&o).contains("Building"), "{what}: {}", stderr(&o));
+    }
+    assert_eq!(run("app-dovy"), expect);
+    assert_eq!(std::fs::read_to_string(base.join("dovy/dovy.lock")).unwrap(), lock);
+}
+
+const MAIN: &str = "import c \"greet.h\"\n\nfun main() {\n    unsafe {\n        print(greet.greet_level())\n    }\n}\n";
+
+/// A Conan reference (chapter 12.11): a recipe exported into the cache
+/// each compiler gives Conan, with an option, pinned by its revision.
+#[test]
+fn the_dovy_compiler_takes_c_libraries_from_conan_as_the_rust_one_does() {
+    if !have("conan") || !have("cmake") {
+        eprintln!("skipped: conan and cmake are needed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    write_tree(
+        &base,
+        &[
+            (
+                "recipe/conanfile.py",
+                "from conan import ConanFile\nfrom conan.tools.cmake import CMake, cmake_layout\n\nclass Greet(ConanFile):\n    name = \"greet\"\n    version = \"1.2.0\"\n    settings = \"os\", \"arch\", \"compiler\", \"build_type\"\n    options = {\"shared\": [True, False], \"fPIC\": [True, False], \"excited\": [True, False]}\n    default_options = {\"shared\": False, \"fPIC\": True, \"excited\": False}\n    exports_sources = \"CMakeLists.txt\", \"src/*\"\n    generators = \"CMakeToolchain\"\n\n    def configure(self):\n        self.settings.rm_safe(\"compiler.libcxx\")\n        self.settings.rm_safe(\"compiler.cppstd\")\n\n    def layout(self):\n        cmake_layout(self)\n\n    def build(self):\n        cmake = CMake(self)\n        cmake.configure(variables={\"EXCITED\": \"1\" if self.options.excited else \"0\"})\n        cmake.build()\n\n    def package(self):\n        CMake(self).install()\n\n    def package_info(self):\n        self.cpp_info.libs = [\"greet\"]\n",
+            ),
+            (
+                "recipe/CMakeLists.txt",
+                "cmake_minimum_required(VERSION 3.15)\nproject(greet C)\nadd_library(greet src/greet.c)\ntarget_compile_definitions(greet PRIVATE EXCITED=${EXCITED})\ninstall(TARGETS greet ARCHIVE DESTINATION lib)\ninstall(FILES src/greet.h DESTINATION include)\n",
+            ),
+            ("recipe/src/greet.h", "int greet_level(void);\n"),
+            ("recipe/src/greet.c", "#include \"greet.h\"\nint greet_level(void) { return EXCITED ? 11 : 1; }\n"),
+        ],
+    );
+    let manifest = "[package]\nname = \"app\"\n\n[c-dependencies]\ngreet = { conan = \"greet/1.2.0\", header = \"greet.h\", options = { excited = true } }\n";
+    for side in ["rust", "dovy"] {
+        write_tree(&base.join(side), &[("dovy.toml", manifest), ("src/main.dovy", MAIN)]);
+    }
+    // Exported once and copied, so that both caches hold the recipe with
+    // the same time, which is part of what pins it.
+    let conan_home = base.join("home-rust/cache/conan");
+    for args in [&["profile", "detect"][..], &["remote", "disable", "*"], &["export", "."]] {
+        let o = Command::new("conan")
+            .args(args)
+            .current_dir(base.join("recipe"))
+            .env("CONAN_HOME", &conan_home)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "conan {args:?}: {}", stderr(&o));
+    }
+    std::fs::create_dir_all(base.join("home-dovy/cache")).unwrap();
+    let o = Command::new("cp").arg("-R").arg(&conan_home).arg(base.join("home-dovy/cache/conan")).output().unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    compare(
+        &base,
+        &[],
+        "11\n",
+        "   Building C library greet (Conan, greet/1.2.0)",
+        "source   = \"conan\"\nversion  = \"1.2.0\"\nrequires = [\n    \"greet/1.2.0#",
+    );
+}
+
+/// A vcpkg port (chapter 12.11): an overlay port with its sources beside
+/// it, pinned by the registry's baseline. Runs where `VCPKG_ROOT` names a
+/// bootstrapped vcpkg.
+#[test]
+fn the_dovy_compiler_takes_c_libraries_from_vcpkg_as_the_rust_one_does() {
+    let Some(vcpkg) = std::env::var_os("VCPKG_ROOT").map(PathBuf::from).filter(|r| r.join("vcpkg").is_file()) else {
+        eprintln!("skipped: VCPKG_ROOT does not name a bootstrapped vcpkg");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    write_tree(
+        &base,
+        &[
+            (
+                "ports/greet/vcpkg.json",
+                "{ \"name\": \"greet\", \"version\": \"1.2.0\", \"dependencies\": [{ \"name\": \"vcpkg-cmake\", \"host\": true }] }\n",
+            ),
+            (
+                "ports/greet/portfile.cmake",
+                "vcpkg_cmake_configure(SOURCE_PATH \"${CMAKE_CURRENT_LIST_DIR}/src\")\nvcpkg_cmake_install()\nfile(INSTALL \"${CMAKE_CURRENT_LIST_DIR}/src/greet.h\" DESTINATION \"${CURRENT_PACKAGES_DIR}/include\")\nfile(WRITE \"${CURRENT_PACKAGES_DIR}/share/${PORT}/copyright\" \"MIT\")\n",
+            ),
+            (
+                "ports/greet/src/CMakeLists.txt",
+                "cmake_minimum_required(VERSION 3.15)\nproject(greet C)\nadd_library(greet greet.c)\ninstall(TARGETS greet ARCHIVE DESTINATION lib)\n",
+            ),
+            ("ports/greet/src/greet.h", "int greet_level(void);\n"),
+            ("ports/greet/src/greet.c", "#include \"greet.h\"\nint greet_level(void) { return 7; }\n"),
+        ],
+    );
+    let manifest =
+        "[package]\nname = \"app\"\n\n[c-dependencies]\ngreet = { vcpkg = \"greet\", header = \"greet.h\" }\n";
+    for side in ["rust", "dovy"] {
+        write_tree(&base.join(side), &[("dovy.toml", manifest), ("src/main.dovy", MAIN)]);
+    }
+    compare(
+        &base,
+        &[("VCPKG_ROOT", vcpkg), ("VCPKG_OVERLAY_PORTS", base.join("ports"))],
+        "7\n",
+        "   Building C library greet (vcpkg, greet)",
+        "source   = \"vcpkg\"\nversion  = \"1.2.0\"\nbaseline = \"",
+    );
 }
