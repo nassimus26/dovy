@@ -23,3 +23,11 @@
   AddType text/plain .txt
   AddCharset utf-8 .md .txt
 </IfModule>
+
+# Pages are checked with the server on every visit, so a deploy shows at
+# once; styles and scripts carry a ?v= version and may be cached.
+<IfModule mod_headers.c>
+  <FilesMatch "\.html$">
+    Header set Cache-Control "no-cache"
+  </FilesMatch>
+</IfModule>
