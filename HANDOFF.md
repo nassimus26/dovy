@@ -312,8 +312,9 @@ that compares their dumps.
    (linux-arm64; it runs only with a `dovy` built with
    `DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu`, clang, lld,
    `gcc-aarch64-linux-gnu`, and runs the programs with `qemu-user-static`).
-   Known gaps: `import c` for a Windows target from another system reads
-   `long` with the host's width (cimport.dovy `WINDOWS` checks);
+   `import c` reads `long` with the target's width and passes clang the
+   target's flags in both compilers (cimport.dovy `windows`, cimport.rs).
+   Known gaps:
    `--target` is on `dovyc build` only, not `dovyc test`; crypto runtimes
    are the host's only, as in `dovy`.
    `dovyc test` reads the runner's results while the tests run, through
@@ -329,8 +330,7 @@ that compares their dumps.
    keeps the table of started programs (process.rs `children`, fs
    operations 34 to 39; 40 and up are the network's), one `spawn` serves
    `os.run` and `os.start` on each system, and the interpreter has its
-   own table (`child.rs`). `dovyc test` could now read the runner through
-   a pipe instead of following a file (not done). Fixed with it: a
+   own table (`child.rs`). Fixed with it: a
    blocking call queued behind one that waits for it never got an I/O
    thread (fiber.rs `offload`, `IO_QUEUED`). `group = true` on
    `os.start` and `os.run` ends a program with the programs it started
