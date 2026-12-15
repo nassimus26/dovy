@@ -466,13 +466,18 @@ fn archives_download_over_https_as_dovy_does() {
     let dovyc = dovyc(&base);
     let runtime = runtime_dir(&base);
     let release = "https://github.com/astral-sh/python-build-standalone/releases/download/20241016";
-    for (case, url) in [("redirected", format!("{release}/SHA256SUMS")), ("missing", format!("{release}/no-such-file.tar.gz"))] {
+    for (case, url) in
+        [("redirected", format!("{release}/SHA256SUMS")), ("missing", format!("{release}/no-such-file.tar.gz"))]
+    {
         let manifest = format!(
             "[package]\nname = \"app\"\n\n[c-dependencies]\nlib = {{ url = \"{url}\", header = \"lib.h\", sha256 = \"{}\" }}\n",
             "0".repeat(64)
         );
         for side in ["rust", "dovy"] {
-            write_tree(&base.join(case).join(side), &[("dovy.toml", &manifest), ("src/main.dovy", "fun main() {\n}\n")]);
+            write_tree(
+                &base.join(case).join(side),
+                &[("dovy.toml", &manifest), ("src/main.dovy", "fun main() {\n}\n")],
+            );
         }
         let want = Command::new(env!("CARGO_BIN_EXE_dovy"))
             .args(["build", "-o"])
