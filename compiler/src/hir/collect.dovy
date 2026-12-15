@@ -478,6 +478,21 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 problem(file, tree, at, "there are two type parameters named `$name`")
                 continue
             }
+            // A type private to another file is not seen here, and the
+            // prelude sees none of the package's.
+            var visible = false
+            if pkgs.pkgOf(file) != pkgs.prelude {
+                let own = namesOf(file)
+                if own.items.containsKey(name) {
+                    let how = own.declared[name]
+                    visible = how == null or how.vis != Vis.Private or how.file == file
+                } else {
+                    visible = lookup(file, name) != null
+                }
+            }
+            if primitive(name) != null or visible {
+                problem(file, tree, at, "`$name` already names a type; give the type parameter another name")
+            }
             let id = program.params.count
             let param = GenericParam(name)
             program.params.add(param)
@@ -1183,6 +1198,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             return
         }
         let name = tree.textOf(at)
+        let annotated = tree.child(decl, Kind.ANNOTATION)
+        if annotated >= 0 {
+            problem(file, tree, annotated, "an annotation on an annotation declaration is not compiled yet")
+        }
         // Annotations have names of their own, kept as `@Name`: an
         // annotation and a type may share a name (`@Range` and `Range`).
         if not declare(file, tree, "@$name", at) {
@@ -1197,6 +1216,15 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     continue
                 }
                 let pname = tree.textOf(nameAt)
+                var word = tree.first(f)
+                while word >= 0 {
+                    let k = tree.kinds[word]
+                    if tree.isToken(word) and (k == Kind.VAR_KW or k == Kind.LET_KW or k == Kind.PUB_KW or k == Kind.INTERNAL_KW or k == Kind.PROTECTED_KW) {
+                        problem(file, tree, word, "the parameters of an annotation are plain names, without `${tree.textOf(word)}`")
+                        break
+                    }
+                    word = tree.next(word)
+                }
                 if def.position(pname) >= 0 {
                     problem(file, tree, nameAt, "`$pname` is declared twice in `$name`")
                     continue
@@ -1427,19 +1455,25 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     }
 
     // The signature of a `get`: its number.
-    internal fun propertySignature(file: Int, tree: Tree, decl: Int, owner: String, kind: FuncKind, selfAdt: Int): Int {
+    internal fun propertySignature(file: Int, tree: Tree, decl: Int, owner: String, kind: FuncKind, selfAdt: Int, bodyOptional: Bool = false): Int {
         let name = tree.textOf(tree.child(decl, Kind.NAME))
         let written = writtenType(tree, decl)
         let def = FuncDef("$owner.$name", kind, [], ERROR, scope)
+        let body = tree.child(decl, Kind.FUN_BODY)
         if written >= 0 {
             def.ret = self.resolveType(file, tree, written, selfAdt)
         } else {
-            let body = tree.child(decl, Kind.FUN_BODY)
             def.known = not (body >= 0 and tree.token(body, Kind.EQ) >= 0)
             let v = visOf(tree, decl)
             if not def.known and (v == Vis.Pub or v == Vis.PubRead) {
                 problem(file, tree, tree.child(decl, Kind.NAME), "`$name` is `pub`, so it spells out its type", "write it: `pub get $name: Type = ...`")
             }
+            if def.known {
+                problem(file, tree, tree.child(decl, Kind.NAME), "the property `$name` needs a type: `get $name: Type { ... }`")
+            }
+        }
+        if body < 0 and not bodyOptional {
+            problem(file, tree, tree.child(decl, Kind.NAME), "the property `$name` has no body")
         }
         def.owner = selfAdt
         return addFunc(def)
@@ -1978,7 +2012,12 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         if parents >= 0 and fromParent == null {
             var supers: List<TraitRef> = []
             for parent in tree.nodes(parents) {
-                if tree.kinds[parent] != Kind.PARENT or tree.child(parent, Kind.ARG_LIST) >= 0 {
+                if tree.kinds[parent] != Kind.PARENT {
+                    continue
+                }
+                let given = tree.child(parent, Kind.ARG_LIST)
+                if given >= 0 {
+                    problem(file, tree, given, "a trait extends a trait, which takes no arguments")
                     continue
                 }
                 let named = typeNode(tree, parent)
@@ -2068,8 +2107,21 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 if modifiers >= 0 {
                     mutates = mt.token(modifiers, Kind.MUT_KW) >= 0
                     isStatic = mt.token(modifiers, Kind.STATIC_KW) >= 0
-                    let allowed = if what == Kind.FUN_DECL then Kind.MUT_KW else Kind.OVERRIDE_KW
-                    if hasOtherToken3(mt, modifiers, Kind.OVERRIDE_KW, allowed, Kind.STATIC_KW) {
+                    var ok = true
+                    var t = mt.first(modifiers)
+                    while t >= 0 {
+                        let k = mt.kinds[t]
+                        if mt.isToken(t) and not isTrivia(k) {
+                            if k == Kind.OVERRIDE_KW {
+                                problem(file, mt, t, "a trait has nothing to override; remove `override`")
+                            } else if k != Kind.STATIC_KW and not (k == Kind.MUT_KW and what == Kind.FUN_DECL) {
+                                problem(file, mt, t, "`${mt.textOf(t)}` in a trait is not compiled yet")
+                                ok = false
+                            }
+                        }
+                        t = mt.next(t)
+                    }
+                    if not ok {
                         continue
                     }
                 }
@@ -2093,7 +2145,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     if mt.child(m, Kind.RECEIVER) >= 0 {
                         continue
                     }
-                    func = propertySignature(file, mt, m, def.name, FuncKind.Member, -1)
+                    func = propertySignature(file, mt, m, def.name, FuncKind.Member, -1, true)
                 } else {
                     func = funSignature(file, mt, m, "${def.name}.$name", FuncKind.Member, -1)
                     if func < 0 {
@@ -2337,6 +2389,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     continue
                 }
                 let name = tree.textOf(at)
+                let varAt = tree.token(f, Kind.VAR_KW)
+                if varAt >= 0 and kind == AdtKind.Value {
+                    problem(file, tree, varAt, "the fields of a value are not declared `var`", "they are mutable exactly when the binding holding the value is `var`")
+                }
                 let written = writtenType(tree, f)
                 var ty = ERROR
                 if written >= 0 {
@@ -2358,6 +2414,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 // superclass, not a field of its own.
                 let theirs = passedOn[name]
                 if theirs != null and theirs.kind == FIELD {
+                    if varAt >= 0 {
+                        problem(file, tree, varAt, "`$name` is a field of the superclass, so here it is only passed on", "remove `var`: the superclass decides whether it can change")
+                    }
                     continue
                 }
                 if kind == AdtKind.Class {
@@ -2431,7 +2490,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                             if k == Kind.STATIC_KW {
                                 isStatic = true
                             } else if k == Kind.MUT_KW {
-                                mutates = mutates or kind != AdtKind.Class
+                                if kind != AdtKind.Class {
+                                    mutates = true
+                                } else {
+                                    problem(file, tree, t, "only methods of a value are declared `mut fun`", "methods of a class may change its `var` fields freely")
+                                }
                             } else if k == Kind.OPEN_KW {
                                 if kind == AdtKind.Class and not isStatic {
                                     isOpen = true
@@ -2560,6 +2623,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     let f = self.staticValue(id, file, tree, m, at, def.name, true)
                     restrict(&vis, name, tree, m)
                     names[name] = Member(STATIC_GETTER, f)
+                } else if what == Kind.BODY_FIELD and kind == AdtKind.Enum {
+                    problem(file, tree, m, "an enum keeps its data in its variants", "give the variants fields: `Circle(radius: f64)`")
+                } else if what == Kind.BODY_FIELD and kind == AdtKind.Value {
+                    problem(file, tree, m, "a value declares all its fields in its header", "so its layout, `copy` and equality are visible in one place")
                 } else if what == Kind.BODY_FIELD and kind == AdtKind.Class {
                     let at = tree.child(m, Kind.NAME)
                     if at < 0 {
@@ -2567,7 +2634,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     }
                     let name = tree.textOf(at)
                     let mods = tree.child(m, Kind.MODIFIERS)
-                    if mods >= 0 and hasOtherToken2(tree, mods, Kind.WEAK_KW, Kind.LAZY_KW) {
+                    let other = if mods >= 0 then otherToken(tree, mods, Kind.WEAK_KW, Kind.LAZY_KW) else -1
+                    if other >= 0 {
+                        problem(file, tree, other, "a `${tree.textOf(other)}` field is not compiled yet")
                         continue
                     }
                     if taken(names, file, tree, at, name, def.name) {
@@ -2579,11 +2648,18 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                         names[name] = Member(GETTER, getter)
                         continue
                     }
+                    if initializer(tree, m) < 0 {
+                        problem(file, tree, at, "the field `$name` needs an initial value")
+                    }
                     let written = writtenType(tree, m)
                     // Without a written type, it is found when the
                     // constructor is checked.
                     let ty = if written >= 0 then self.resolveType(file, tree, written, id) else ERROR
                     let isWeak = mods >= 0 and tree.token(mods, Kind.WEAK_KW) >= 0
+                    let mutable = tree.token(m, Kind.VAR_KW) >= 0
+                    if isWeak and not weakFieldOk(ty, mutable) {
+                        problem(file, tree, at, "a `weak` field is a `var` holding a class reference that may be null", "declare it `weak var $name: Type?`, with a class for `Type`")
+                    }
                     restrict(&vis, name, tree, m)
                     self.note(file, tree, m, ON_FIELD, id, fields.count, "Field")
                     names[name] = Member(FIELD, fields.count)
@@ -2657,6 +2733,18 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             def.ctor = addFunc(ctor)
         }
         scope = []
+    }
+
+    // Whether a field of type `ty` may be `weak`: a `var` holding a
+    // class reference, or a type parameter's, that may be null.
+    fun weakFieldOk(ty: Type, mutable: Bool): Bool {
+        if ty == ERROR {
+            return mutable
+        }
+        let held = program.types.inner(ty) ?? return false
+        let adt = program.types.adtOf(held)
+        let isClass = adt >= 0 and program.adts[adt].kind == AdtKind.Class
+        return mutable and (isClass or held.kind == TypeKind.Param)
     }
 
     // `lazy let name: T = init` in a class body (chapter 4.1): a hidden

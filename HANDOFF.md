@@ -154,8 +154,17 @@ that compares their dumps.
      `libclang-rt-18-dev` in the container).
    - Windows: `driver/msvc.dovy` finds link.exe, MSVC's and the SDK's
      libraries through vswhere and the usual folders when `VCINSTALLDIR` is
-     unset (test in `driver_test.dovy` on a fake tree). Not yet run on
-     Windows: watch a windows job.
+     unset (test in `driver_test.dovy` on a fake tree). Runs on the
+     windows-x64 and windows-arm64 CI runners.
+   - Windows native code (2026-12-15): both native generators write COFF
+     (`codegen/coffout.dovy`) with .pdata/.xdata unwind tables and the
+     Win64 / Arm64 Windows conventions; `selfhost_llvm`'s
+     `the_dovy_compiler_builds_programs_that_run` passes on both Windows
+     runners (probe: workflow_dispatch with `inputs[probe]`). Cached
+     objects end in `.o` (link.exe reads an extensionless path as
+     `.obj`). The runtime's x64 Windows trace walk reads native frames
+     (frame register set first in the prologue) as plain frame records.
+     C structs by value and variadic C calls still go to clang there.
    - LLVM's C API: `codegen/llvmc.dovy` loads libLLVM of clang's major
      version (DOVY_LIBLLVM, else llvm-config's libdir and usual dirs) and
      runs parse, default<O3> (+ loop/SLP vectorization, as clang), and
@@ -166,7 +175,7 @@ that compares their dumps.
      clang still runs for --explain, profiles, --cpu. DOVY_LLVM=clang
      turns it off. Calling a C-function-pointer field `f(x)` now works in
      both compilers.
-   Left: the native generator for Windows; the
+   Left: the
    bench gates' timings on dovyc builds on the reference machine; C
    libraries (`[lib] type = "c"`); a cheaper key for native parts.
    Python extension modules (`[lib] type = "python"`) are built on macOS and Linux
@@ -374,17 +383,30 @@ that compares their dumps.
    what its project does not export (`Packages.relaxed`, 19.2). They
    were only "imported but never used" warnings before. Compared in
    `selfhost_test` (projects `imports` and `imported`).
-   CLAIMED (thread "Port MIR and ownership (Fable)", 15 Dec 18:40Z):
-   the declaration and member mistakes `dovy` reports and `dovyc`
-   accepts or reports otherwise (found with
-   `compiler/tools/missing_diagnostics.py`, which lists the messages of
-   `crates/dovy_hir` whose words are not in `compiler/src`): `var`
-   fields of a value, fields in an enum or a value's body, `mut fun` in
-   a class, `override` in a trait, `weak` fields, a type parameter
+   Declaration and member mistakes `dovy` reported and `dovyc` accepted,
+   or answered with "internal compiler error: this was rejected without
+   a reason", are reported the same now (15 Dec): `var` fields of a
+   value, fields in an enum or a value's body, `mut fun` in a class,
+   `override` and modifiers in a trait, `weak` fields, a type parameter
    named as a type, `Self` outside a type, a superclass field passed
-   with `var`, a property without a type, a number too large, a variant
-   or a static member read on an instance, `main` without a result
-   type, a `show` of another signature, annotations on annotations.
+   with `var`, a property without a type or a body, integer literals
+   past 64 bits, a variant or a static member used on an instance,
+   `main` without a result type, a `show` of another signature, a field
+   whose type depends on itself, annotations on annotation declarations,
+   and the checker's "is not compiled yet" messages (`notYetSaid` in
+   `compiler/src/check/checker.dovy`). Programs:
+   `tests/conformance/errors/declaration_mistakes`, `member_mistakes`,
+   `integer_literals_too_large`, `main_result_unwritten`. How they were
+   found: `compiler/tools/missing_diagnostics.py` lists the messages of
+   `crates/dovy_hir` whose words are not in `compiler/src`; each
+   candidate is then a small program both compilers build. Still
+   `notPorted` (no message of its own) in the Dovy checker: calling a
+   tuple's element, type arguments on a trait member, and the
+   reflection forms listed by `grep notPorted compiler/src/check`.
+   Seen, not fixed: both compilers hang, using memory without end, on a
+   generic function that calls itself with a growing type
+   (`fun grow<T>(x: T, n: Int) = ... grow(Wrap(x), n - 1)`); lowering's
+   limit of 100,000 instances is never reached in practice.
    Phase 4 step 5 is at 100%. Ideas beyond it: `dovyc test --target`
    (`dovy` has none either), `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
