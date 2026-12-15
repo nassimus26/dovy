@@ -2500,6 +2500,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                                     isOpen = true
                                     openTok = t
                                 } else {
+                                    problem(file, tree, t, "`${tree.textOf(t)}` on a method is not compiled yet")
                                     ok = false
                                 }
                             } else if k == Kind.OVERRIDE_KW {
@@ -2508,6 +2509,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                                     overrideTokens.add(t)
                                 }
                             } else if k != Kind.UNSAFE_KW {
+                                problem(file, tree, t, "`${tree.textOf(t)}` on a method is not compiled yet")
                                 ok = false
                             }
                         }

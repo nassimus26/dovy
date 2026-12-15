@@ -6270,7 +6270,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let nameN = tree.child(callee, Kind.NAME_REF)
         if nameN < 0 {
-            return notPorted("calling a tuple's element")
+            // `t.0(x)`: the element is a function value.
+            let f = self.tupleField(callee, base)
+            let fty = ty(f)
+            let cf = preludeAdt("CFunction")
+            if fty.kind != TypeKind.Error and not isFn(fty) and not (cf >= 0 and (types.adtOf(fty) == cf or types.adtOf(types.inner(fty) ?? ERROR) == cf)) {
+                errorAt(callee, "a `${show(fty)}` cannot be called")
+                return errorExpr(start, end)
+            }
+            return callValue(f, args, start, end)
         }
         let name = tree.textOf(nameN)
         let nameAt = tree.starts[nameN]
@@ -7130,7 +7138,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if m.kind == MEMBER_STATIC {
                 error(nameAt, "`$name` is a function", help = "call it: `$name(...)`")
             } else {
-                error(nameAt, "`$name` belongs to each `${program.adts[adt].name}`, not to the type", help = "call it on an instance: `x.$name(...)`")
+                error(nameAt, "`$name` belongs to each `${program.adts[adt].name}`, not to the type")
             }
             return errorExpr(start, end)
         }
@@ -7303,7 +7311,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     }
                 }
             } else if fd.kind == FuncKind.Member {
-                return notPorted("type arguments on a trait member")
+                // The trait's parameters and `Self` come first.
+                var i = program.traits[fd.owner].generics.count + 1
+                while i < generics.count {
+                    own.add(generics[i])
+                    i += 1
+                }
             } else {
                 own = generics
             }
@@ -7395,7 +7408,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let t = inf.apply(types, r)
         let targs = inf.solution()
-        self.checkBounds(fd.name, generics, targs, start)
+        self.checkBounds(fd.name, generics, targs, start, end)
         self.checkPtrElem(f, targs, start)
         var defaults: List<Int> = []
         var i = 0

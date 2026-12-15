@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A call that cannot be made says why, at the call alone: a type
+// argument that does not meet its bound, too many type arguments for a
+// method of a trait (2.13), a type that takes none (2.1), a tuple's
+// element that is not a function (2.6), a field read on the type (4.5),
+// and a modifier a method does not take (4.2).
+trait Maker {
+    static fun make<T>(seed: T): Self
+    fun tag<U>(u: U): Int
+    fun plain(): Int
+}
+
+value Box(pub n: Int) : Maker {
+    static fun make<T>(seed: T): Box = Box(1)
+    fun tag<U>(u: U): Int = n
+    fun plain(): Int = n
+    open fun opened(): Int = n
+}
+
+class Account(pub var total: Int) {
+    shared fun both() {}
+    static open fun zero(): Int = 0
+}
+
+fun largest<T: Ord>(a: T): T = a
+
+fun use<M: Maker>(m: M): Int = m.tag<Int, Int>(1) + m.plain<Int>() + M.make<Int, Int>(2).plain()
+
+fun wide(a: Int<String>, b: String<Int>): Int = 1
+
+fun main() {
+    print(largest(Box(1)).n)
+    let p = (1, "a")
+    print(p.0(1))
+    print(p.1("b"))
+    Account.total = 1
+    print(Account.total)
+}
