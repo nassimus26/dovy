@@ -1,0 +1,130 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A write to a Map or a Set looks its key up once: the search that does
+// not find the key ends at the slot the new entry takes, or at the first
+// slot a removed entry left on the way. The answers are those of a plain
+// list of entries searched from the start.
+
+class Plain(pub var keys: List<Int> = [], pub var values: List<Int> = []) {
+    pub fun at(key: Int): Int {
+        for i in 0..<keys.count {
+            if keys[i] == key {
+                return i
+            }
+        }
+        return -1
+    }
+
+    pub fun set(key: Int, value: Int) {
+        let i = at(key)
+        if i >= 0 {
+            values[i] = value
+        } else {
+            keys.add(key)
+            values.add(value)
+        }
+    }
+
+    pub fun remove(key: Int): Bool {
+        let i = at(key)
+        if i < 0 {
+            return false
+        }
+        keys.removeAt(i)
+        values.removeAt(i)
+        return true
+    }
+}
+
+fun same(map: Map<Int, Int>, plain: Plain): Bool {
+    if map.count != plain.keys.count {
+        return false
+    }
+    var i = 0
+    for (k, v) in map {
+        if plain.keys[i] != k or plain.values[i] != v {
+            return false
+        }
+        i += 1
+    }
+    for i in 0..<plain.keys.count {
+        if map[plain.keys[i]] != plain.values[i] {
+            return false
+        }
+    }
+    return true
+}
+
+fun main() {
+    // Writes, replacements and removals of keys that share few slots.
+    var map: Map<Int, Int> = [:]
+    let plain = Plain()
+    var x = 7
+    var agreed = true
+    for step in 0..<6000 {
+        x = x * 48271 % 2147483647
+        let key = x % 97
+        if x / 97 % 3 == 0 {
+            let had = map.remove(key) != null
+            agreed = agreed and had == plain.remove(key)
+        } else {
+            map[key] = step
+            plain.set(key, step)
+        }
+        if step % 500 == 499 {
+            agreed = agreed and same(map, plain)
+        }
+    }
+    print("$agreed ${map.count} ${plain.keys.count}")
+
+    // A set says whether the element is new, and keeps the first one.
+    var seen: Set<Int> = []
+    var fresh = 0
+    var again = 0
+    for i in 0..<5000 {
+        if seen.add(i * 7 % 1000) {
+            fresh += 1
+        } else {
+            again += 1
+        }
+    }
+    print("$fresh $again ${seen.count}")
+    var left = 0
+    for i in 0..<1000 {
+        if i % 3 == 0 and seen.remove(i) {
+            left += 1
+        }
+    }
+    var back = 0
+    for i in 0..<1000 {
+        if seen.add(i) {
+            back += 1
+        }
+    }
+    print("$left $back ${seen.count} ${seen.contains(999)} ${seen.contains(1000)}")
+
+    // Text keys: equal texts built apart are one key.
+    var words: Map<String, Int> = [:]
+    for i in 0..<300 {
+        let word = "w${i % 50}"
+        words[word] = (words[word] ?? 0) + i
+    }
+    var names: Set<String> = []
+    var twice = 0
+    for i in 0..<300 {
+        if not names.add("n${i % 60}") {
+            twice += 1
+        }
+    }
+    print("${words.count} ${words["w7"]} ${words["w50"]} ${names.count} $twice")
+
+    // The order of the entries is the order of their first write; a
+    // replaced value keeps its place, a removed key comes back last.
+    var order: Map<String, Int> = ["a": 1, "b": 2, "c": 3]
+    order["a"] = 10
+    _ = order.remove("b")
+    order["b"] = 20
+    order["d"] = 4
+    print(order)
+}

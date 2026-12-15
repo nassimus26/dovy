@@ -27,6 +27,28 @@ pub value Output(
     pub get signal: Int? = if status < 0 { -status } else { null }
 }
 
+/// Where a program's standard output or its standard error goes.
+pub enum Redirect {
+    /// Collected, and given back in the `Output`.
+    Collect
+    /// Written where this process writes its own.
+    Inherit
+    /// Written to the file at `path`, made or emptied when the program
+    /// starts. Another fiber may read the file while the program runs.
+    File(path: String)
+
+    internal get code: Int = match self {
+        Collect -> 0
+        Inherit -> 1
+        File(_) -> 2
+    }
+
+    internal get file: String = match self {
+        File(path) -> path
+        _          -> ""
+    }
+}
+
 /// Run `program` with `args` and wait for it to end.
 ///
 /// - `dir`: the working directory, the caller's when empty.
@@ -40,6 +62,9 @@ pub value Output(
 /// - `inherit`: the program writes to this process's standard output and
 ///   error instead of having them collected; `stdout` and `stderr` are
 ///   then empty.
+/// - `out`, `err`: where each of the two goes by itself, over `inherit`:
+///   collected, this process's own, or a file (`Redirect`). What is not
+///   collected is empty in the result.
 ///
 /// The error is `NotFound` when the program (or the directory) does not
 /// exist, `PermissionDenied` when it may not be run, and `InvalidData` for
@@ -54,6 +79,8 @@ pub fun run(
     stdin: String = "",
     timeout: Duration? = null,
     inherit: Bool = false,
+    out: Redirect? = null,
+    err: Redirect? = null,
 ): Result<Output, IoError> {
     var millis = -1
     if timeout != null {
@@ -61,7 +88,17 @@ pub fun run(
     }
     var request = ""
     request = request + field("$millis") + field(if clearEnv { "1" } else { "0" })
-    request = request + field(if inherit { "1" } else { "0" }) + field(dir) + field(program)
+    // Both collected, both inherited, or each by itself (the runtime's
+    // `10 + out + 3 * err`, with the files' paths ending the request).
+    let both = if inherit { Redirect.Inherit } else { Redirect.Collect }
+    let toOut = out ?? both
+    let toErr = err ?? both
+    let each = out != null or err != null
+    let streams = if each { 10 + toOut.code + 3 * toErr.code } else if inherit { 1 } else { 0 }
+    if each and ((toOut.code == 2 and toOut.file == "") or (toErr.code == 2 and toErr.file == "")) {
+        return Err(IoError(IoErrorKind.InvalidData, program))
+    }
+    request = request + field("$streams") + field(dir) + field(program)
     request = request + field("${args.count}")
     for a in args {
         request = request + field(a)
@@ -76,6 +113,9 @@ pub fun run(
         } else {
             request = request + field(name)
         }
+    }
+    if each {
+        request = request + field(toOut.file) + field(toErr.file)
     }
     let text = __fs(RUN, request, stdin)
     let status = __fsStatus()
