@@ -28,14 +28,14 @@ Speed comes from removing these costs, so the plan is organized around them.
 
 The port is incremental: at every stage genta runs, trains and produces the same results, and each stage moves more of it into Dovy.
 
-### Stage 1. Dovy around PyTorch (after Phase 2)
+### Stage 1. Dovy around PyTorch (after Phase 3)
 
 Dovy becomes the host program; models stay in PyTorch through `import py` ([14.6](../../spec/14-numerics-and-ai.md#146-using-numpy-and-pytorch)).
 
 - The **data pipeline** is rewritten in Dovy: reading, decoding, augmentation, tokenization, per-task sampling and batching, on fibers, with batches handed to PyTorch through DLPack without a copy.
 - The **training loop, task scheduler, loss weighting, metrics, logging and checkpoint management** move to Dovy; the forward and backward passes still call PyTorch.
 - The interpreter lock is taken only around calls into Python, on a dedicated thread ([15.3](../../spec/15-interop.md#the-interpreter-lock)); with free-threaded Python, calls run in parallel.
-- **Expected gain:** all of the data-loading cost and most of the per-step host overhead. It needs Python interop (Phase 2, step 8), so this stage is the earliest useful one.
+- **Expected gain:** all of the data-loading cost and most of the per-step host overhead. It needs Python interop (Phase 3, step 8), so this stage is the earliest useful one.
 
 ### Stage 2. Native inference and kernels (Phase 5)
 
@@ -114,7 +114,7 @@ These answers refine the plan, and some may add gaps:
 
 | Risk | Mitigation |
 |---|---|
-| The AI stack is a large step of its own (Dovy-AI, in Phase 5) | Stage 1 delivers a speed-up from Phase 2, with PyTorch still doing the math |
+| The AI stack is a large step of its own (Dovy-AI, in Phase 5) | Stage 1 delivers a speed-up from Phase 3, with PyTorch still doing the math |
 | Numerical differences against PyTorch | Stated tolerances per operation, equivalence checks per stage, the reference MIR interpreter for disputes |
 | Vendor libraries are hard to beat for large matrix products | Dovy writes its own matrix-product and attention kernels and fuses them with what surrounds them, and keeps the vendor libraries where they are faster; the rest of the gain is in everything around them |
 | Unknowns in genta's code | The inventory of section 7 before Stage 1 starts |
