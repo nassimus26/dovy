@@ -37,7 +37,9 @@ shared class Progress {
 }
 
 fun main() {
-    let dir = fs.join(os.tempDir(), "dovy-os-run-redirect")
+    // A directory of its own: the suite runs this program in several
+    // builds at once.
+    let dir = fs.join(os.tempDir(), "dovy-os-run-redirect-${__wallNanos()}")
     let _ = fs.createDir(dir, parents = true)
     let outFile = fs.join(dir, "out.txt")
     let errFile = fs.join(dir, "err.txt")

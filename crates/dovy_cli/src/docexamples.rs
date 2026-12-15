@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 //! Documentation examples (chapter 18.6): each ` ```dovy ` block in a `///`
 //! comment is a test that `dovy test` compiles and runs.
 //!

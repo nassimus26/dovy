@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // `static const` and `static lazy let` in types (spec 4.5): a constant
 // belongs to the type, a lazy value is computed on first use, once.
 

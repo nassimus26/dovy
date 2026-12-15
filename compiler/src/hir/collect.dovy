@@ -3627,6 +3627,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         hashTrait = preludeTrait("Hash")
         ordTrait = preludeTrait("Ord")
         self.annotations()
+        self.checkImports()
         self.checkExtensions()
         self.checkShared()
         self.checkDyn()

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A server that closes ends its idle kept-alive connections: `serve`
 // returns although a client still holds its connection open.
 
