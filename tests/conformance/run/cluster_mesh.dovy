@@ -48,6 +48,7 @@ fun main() {
     replicated(mesh)
     convolutions(mesh)
     attention(mesh)
+    halves(mesh)
     mesh.close()
     sim.close()
 }
@@ -629,4 +630,37 @@ fun attention(mesh: Mesh) {
     checks.add(farthest(got[1].weight.toList(), (w2 - dense.weight.grad.t * rate).toList()) < f32(1e-5))
     print(checks)
     pipe.free()
+}
+
+// `f16` and `bf16` tensors sharded: each operation computes in `f32` on
+// the nodes and rounds, as the same operations on one machine.
+fun halves(mesh: Mesh) {
+    let h = tensor(wavy(36, 5), [6, 6]).toF16()
+    let r = tensor(wavy(18, 7), [6, 3]).toF16()
+    let s = h.shard(mesh).ok() ?? fail("shard")
+    let out = s.add(s).ok() ?? fail("add")
+    let act = out.relu().ok() ?? fail("relu")
+    let half = act.scaled(f32(0.5)).ok() ?? fail("scaled")
+    let prod = half.matmul16(r).ok() ?? fail("matmul")
+    let want = ((h + h).relu() * f16(0.5)).matmul(r)
+    print((prod.gather16().ok() ?? fail("gather")).toList() == want.toList())
+    let moved = prod.resharded(1).ok() ?? fail("reshard")
+    print((moved.gather16().ok() ?? fail("gather")).toList() == want.toList())
+    let b = tensor(wavy(36, 5), [6, 6]).toBf16()
+    let sb = b.shard(mesh).ok() ?? fail("shard")
+    let mb = sb.mul(sb).ok() ?? fail("mul")
+    print((mb.gatherBf16().ok() ?? fail("gather")).toList() == (b * b).toList())
+    // Mixed element types are refused.
+    let plain = mesh.shard(tensor(wavy(36, 5), [6, 6])).ok() ?? fail("shard")
+    print(match s.add(plain) {
+        Ok(_) -> "mixed"
+        Err(e) -> "${e.kind}"
+    })
+    print(match s.gather() {
+        Ok(_) -> "gathered"
+        Err(e) -> "${e.kind}"
+    })
+    for t in [s, out, act, half, prod, moved, sb, mb, plain] {
+        t.free()
+    }
 }

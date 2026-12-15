@@ -406,6 +406,12 @@ pub fun List<Tensor<f32>>.perDevice(mesh: Mesh): Result<PerDevice, MeshError> = 
 /// An `f64` tensor split over `mesh` along `axis`: `mesh.shard64(t, axis)`.
 pub fun Tensor<f64>.shard(mesh: Mesh, axis: Int = 0): Result<ShardedTensor, MeshError> = mesh.shard64(self, axis)
 
+/// An `f16` tensor split over `mesh` along `axis`: `mesh.shard16(t, axis)`.
+pub fun Tensor<f16>.shard(mesh: Mesh, axis: Int = 0): Result<ShardedTensor, MeshError> = mesh.shard16(self, axis)
+
+/// A `bf16` tensor split over `mesh` along `axis`: `mesh.shardBf16(t, axis)`.
+pub fun Tensor<bf16>.shard(mesh: Mesh, axis: Int = 0): Result<ShardedTensor, MeshError> = mesh.shardBf16(self, axis)
+
 /// Devices across the nodes of a cluster, `perNode` on each, numbered in
 /// the order of the nodes. Tensors made on the mesh live until they are
 /// freed, or until the mesh is closed.
@@ -451,6 +457,32 @@ pub class Mesh(internal on: Cluster, pub devices: List<Device>, internal id: Str
         }
         putAll(key, pieces)?
         return Ok(ShardedTensor(self, key, t.shape, a, sizes, true))
+    }
+
+    /// `shard` for an `f16` tensor. Its shards cross machines as `f16`
+    /// values, and every operation on them computes in `f32` and rounds
+    /// its result to `f16`, as `Tensor<f16>` does; a collective adds in
+    /// `f32` and rounds once. `gather16` gives it back.
+    pub fun shard16(t: Tensor<f16>, axis: Int = 0): Result<ShardedTensor, MeshError> = shardNarrow(t.toF32(), axis, 3)
+
+    /// `shard16` for a `bf16` tensor, given back by `gatherBf16`.
+    pub fun shardBf16(t: Tensor<bf16>, axis: Int = 0): Result<ShardedTensor, MeshError> = shardNarrow(t.toF32(), axis, 4)
+
+    internal fun shardNarrow(t: Tensor<f32>, axis: Int, kind: Int): Result<ShardedTensor, MeshError> {
+        let a = if axis < 0 { axis + t.rank } else { axis }
+        if a < 0 or a >= t.rank {
+            return Err(MeshError(MeshErrorKind.Shape, "axis $axis of a rank ${t.rank} tensor"))
+        }
+        let sizes = spans(t.shape[a], count)
+        let key = fresh("shard")
+        var pieces: List<Bytes> = []
+        var from = 0
+        for s in sizes {
+            pieces.add(encodeArg(narrowed(kind, t.slice(a, from, from + s))))
+            from += s
+        }
+        putAll(key, pieces)?
+        return Ok(ShardedTensor(self, key, t.shape, a, sizes))
     }
 
     /// `replicate` for an `f64` tensor.
@@ -603,7 +635,7 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
         if wide {
             return Err(MeshError(MeshErrorKind.Shape, "an f64 tensor is gathered with gather64"))
         }
-        return Ok(unpiece(joined()?))
+        return Ok(unpiece(joinedOf(0, "f32")?))
     }
 
     /// The whole of an `f64` tensor, its shards fetched here and joined.
@@ -612,6 +644,20 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
             return Err(MeshError(MeshErrorKind.Shape, "an f32 tensor is gathered with gather"))
         }
         return Ok(unpiece64(joined()?))
+    }
+
+    /// The whole of an `f16` tensor, its shards fetched here and joined.
+    pub fun gather16(): Result<Tensor<f16>, MeshError> = Ok(unpiece(joinedOf(3, "f16")?).toF16())
+
+    /// The whole of a `bf16` tensor, its shards fetched here and joined.
+    pub fun gatherBf16(): Result<Tensor<bf16>, MeshError> = Ok(unpiece(joinedOf(4, "bf16")?).toBf16())
+
+    internal fun joinedOf(kind: Int, name: String): Result<Piece, MeshError> {
+        let p = joined()?
+        if p.kind != kind {
+            return Err(MeshError(MeshErrorKind.Shape, "a tensor of ${kindName(p.kind)} is not gathered as $name"))
+        }
+        return Ok(p)
     }
 
     internal fun joined(): Result<Piece, MeshError> {
@@ -648,6 +694,12 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
     /// device: each device multiplies its rows, and the product is sharded
     /// by rows the same way.
     pub fun matmul(right: Tensor<f32>): Result<ShardedTensor, MeshError> = matmulBy(right.shape, encodeArg(pieceOf(right)), false)
+
+    /// `matmul` of an `f16` tensor by an `f16` right side.
+    pub fun matmul16(right: Tensor<f16>): Result<ShardedTensor, MeshError> = matmulBy(right.shape, encodeArg(narrowed(3, right.toF32())), false)
+
+    /// `matmul` of a `bf16` tensor by a `bf16` right side.
+    pub fun matmulBf16(right: Tensor<bf16>): Result<ShardedTensor, MeshError> = matmulBy(right.shape, encodeArg(narrowed(4, right.toF32())), false)
 
     /// `matmul` of an `f64` tensor by an `f64` right side.
     pub fun matmul64(right: Tensor<f64>): Result<ShardedTensor, MeshError> = matmulBy(right.shape, encodeArg(piece64(right)), true)
@@ -1313,6 +1365,24 @@ fun piece64(t: Tensor<f64>): Piece = Piece(t.shape, [], t.contiguous().toList(),
 
 fun unpiece64(p: Piece): Tensor<f64> = tensor(p.wide, p.shape)
 
+// `t` as a piece of element kind `kind` (0 f32, 3 f16, 4 bf16): rounded to
+// the narrow type, its values still carried as `f32`.
+fun narrowed(kind: Int, t: Tensor<f32>): Piece = match kind {
+    3 -> Piece(t.shape, t.toF16().toF32().toList(), [], 3)
+    4 -> Piece(t.shape, t.toBf16().toF32().toList(), [], 4)
+    else -> pieceOf(t)
+}
+
+fun kindName(kind: Int): String = match kind {
+    1 -> "f64"
+    3 -> "f16"
+    4 -> "bf16"
+    else -> "f32"
+}
+
+// Why two pieces cannot be combined, or "".
+fun mixed(a: Piece, b: Piece): String = if a.kind == b.kind { "" } else { "shape: mixed element types ${kindName(a.kind)} and ${kindName(b.kind)}" }
+
 // A shape, for checks written as for a tensor.
 value Shaped(internal shape: List<Int>) {
     internal get rank: Int = shape.count
@@ -1366,7 +1436,7 @@ fun joinAlong(pieces: List<Piece>, axis: Int): Piece {
             }
         }
     }
-    return Piece(shape, out)
+    return Piece(shape, out, [], pieces[0].kind)
 }
 
 // Elements `from..<to` of `p` along `axis`.
@@ -1374,7 +1444,8 @@ fun cutAlong(p: Piece, axis: Int, from: Int, to: Int): Piece {
     if p.kind == 1 {
         return piece64(unpiece64(p).slice(axis, from, to))
     }
-    return pieceOf(unpiece(p).slice(axis, from, to))
+    let cut = unpiece(p).slice(axis, from, to)
+    return Piece(cut.shape, cut.contiguous().toList(), [], p.kind)
 }
 
 // Sends each device its operation, all at once, and gives the replies in
@@ -1394,7 +1465,7 @@ fun meshAll(mesh: Mesh, args: List<List<Bytes>>): Result<List<Bytes>, MeshError>
             Ok(b) -> out.add(b)
             Err(e) -> {
                 let lost = e.detail.startsWith("lost: ") or e.kind == RemoteErrorKind.NodeLost or e.kind == RemoteErrorKind.Unreachable or e.kind == RemoteErrorKind.TimedOut
-                let why = if lost { MeshErrorKind.Lost } else { MeshErrorKind.Failed }
+                let why = if lost { MeshErrorKind.Lost } else if e.detail.contains("shape: ") { MeshErrorKind.Shape } else { MeshErrorKind.Failed }
                 return Err(MeshError(why, "${devices[i]}: ${e.detail}"))
             }
         }
@@ -1785,7 +1856,7 @@ fun product(a: Piece, b: Piece): Piece {
     if a.kind == 1 {
         return piece64(unpiece64(a).matmul(unpiece64(b)))
     }
-    return pieceOf(unpiece(a).matmul(unpiece(b)))
+    return narrowed(a.kind, unpiece(a).matmul(unpiece(b)))
 }
 
 // The `__mesh` task on a node: one operation on the tensors it keeps.
@@ -1831,7 +1902,7 @@ internal fun runMesh(args: List<Bytes>): Result<Bytes, String> {
         let what = decodeArg<String>(args[1])?
         let p = local(me, decodeArg<String>(args[2])?)?
         let x = if what == "scale" or what == "fill" { decodeArg<f64>(args[3])? } else { f64(0) }
-        let out = if p.kind == 1 { piece64(unaryOf(what, unpiece64(p), x, f64(1))) } else { pieceOf(unaryOf(what, unpiece(p), f32(x), f32(1))) }
+        let out = if p.kind == 1 { piece64(unaryOf(what, unpiece64(p), x, f64(1))) } else { narrowed(p.kind, unaryOf(what, unpiece(p), f32(x), f32(1))) }
         keep(me, decodeArg<String>(args[4])?, out)
         return Ok(Bytes.empty())
     }
@@ -1839,13 +1910,21 @@ internal fun runMesh(args: List<Bytes>): Result<Bytes, String> {
         let what = decodeArg<String>(args[1])?
         let a = local(me, decodeArg<String>(args[2])?)?
         let b = local(me, decodeArg<String>(args[3])?)?
-        let out = if a.kind == 1 { piece64(elementwise(what, unpiece64(a), unpiece64(b))) } else { pieceOf(elementwise(what, unpiece(a), unpiece(b))) }
+        let why = mixed(a, b)
+        if why != "" {
+            return Err(why)
+        }
+        let out = if a.kind == 1 { piece64(elementwise(what, unpiece64(a), unpiece64(b))) } else { narrowed(a.kind, elementwise(what, unpiece(a), unpiece(b))) }
         keep(me, decodeArg<String>(args[4])?, out)
         return Ok(Bytes.empty())
     }
     if op == "matmul" {
         let a = local(me, decodeArg<String>(args[1])?)?
         let b = decodeArg<Piece>(args[2])?
+        let why = mixed(a, b)
+        if why != "" {
+            return Err(why)
+        }
         keep(me, decodeArg<String>(args[3])?, product(a, b))
         return Ok(Bytes.empty())
     }
@@ -1893,7 +1972,7 @@ internal fun runMesh(args: List<Bytes>): Result<Bytes, String> {
         for k in 1..<pieces.count {
             sum = sum + unpiece(pieces[k])
         }
-        keep(me, decodeArg<String>(args[5])?, pieceOf(sum))
+        keep(me, decodeArg<String>(args[5])?, narrowed(pieces[0].kind, sum))
         return Ok(Bytes.empty())
     }
     if op == "train" {
