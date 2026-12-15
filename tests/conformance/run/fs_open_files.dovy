@@ -7,6 +7,7 @@
 
 import fs
 import fs.{File, IoError, IoErrorKind}
+import os
 
 fun writeAll(path: String, lines: List<String>, fail: Bool): Result<Unit, IoError> {
     let out = File.create(path)?
@@ -23,7 +24,7 @@ fun writeAll(path: String, lines: List<String>, fail: Bool): Result<Unit, IoErro
 }
 
 fun main(): Result<Unit, IoError> {
-    let root = fs.join("/tmp", "dovy-files-${__wallNanos()}")
+    let root = fs.join(os.tempDir(), "dovy-files-${__wallNanos()}")
     fs.createDir(root)?
     let path = fs.join(root, "data.txt")
 
