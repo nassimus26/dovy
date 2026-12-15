@@ -1,0 +1,23 @@
+error: `Token` is declared twice in `Parser`
+  --> nested_traits.dovy:12:11
+   |
+12 |     trait Token {
+   |           ^^^^^
+error: `Parser.Visitor` is private to `Parser`
+  --> nested_traits.dovy:17:24
+   |
+17 | class Printer : Parser.Visitor {
+   |                        ^^^^^^^
+   |
+help: mark it `pub` to use it outside `Parser`
+error: `Parser` declares no type `Missing`
+  --> nested_traits.dovy:21:24
+   |
+21 | fun show(v: any Parser.Missing): String = ""
+   |                        ^^^^^^^
+error: unknown type `Visitor`
+  --> nested_traits.dovy:24:16
+   |
+24 |     let v: any Visitor = Printer()
+   |                ^^^^^^^
+error: could not compile `nested_traits`: 4 errors

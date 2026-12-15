@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The Python environments of the compiler written in Dovy
-//! (`compiler/src/driver/pyenv.dovy`, roadmap Phase 3 step 5) against this
+//! (`compiler/src/driver/pyenv.dovy`, roadmap Phase 4 step 5) against this
 //! compiler's (`python.rs`): for a project with `[python-dependencies]`
 //! from a local index and one with a pinned `[python] version` from a local
 //! directory of interpreters, `dovyc unit` must write the same lock file,
