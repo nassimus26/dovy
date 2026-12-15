@@ -70,6 +70,28 @@ internal const WORK_OTHER: Int = 1
 // it and the layout of its slots.
 internal value Ffi(pub id: Int, pub thunk: Int, pub layout: Int)
 
+// How deep the type arguments of a generic function's instance may nest
+// types in types (`MAX_TYPE_DEPTH` of crates/dovy_mir).
+internal const MAX_TYPE_DEPTH: Int = 64
+
+// A generic function whose instances have no end, and the start of the
+// type that grew past `MAX_TYPE_DEPTH`.
+internal value Endless(func: Int, ty: String)
+
+// The start of the type `shown`, which says what repeats.
+fun endlessText(shown: String): String {
+    var seen = 0
+    for i in 0..<shown.byteCount {
+        if shown.__byte(i) == 60 {
+            seen += 1
+            if seen == 4 and i + 1 < shown.byteCount {
+                return shown.__slice(0, i + 1) + "..."
+            }
+        }
+    }
+    return shown
+}
+
 internal class Work(pub kind: Int, pub func: Int, pub targs: List<Type>) {
     // For what this compiler cannot make yet: what it is.
     pub var why: String = ""
@@ -130,6 +152,9 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var lineDispatched: Map<Int, Bool> = [:]
     internal var lineTraits: Map<String, Int> = [:]
     internal var queue: List<Work> = []
+    // Set when a generic function is called with types that grow
+    // without end: the function, and the start of the type.
+    internal var endless: Endless? = null
     internal var nextWork: Int = 0
     internal var dynLayoutId: Int = -1
     internal var fnLayoutId: Int = -1
@@ -405,6 +430,16 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
         let known = funcs[key]
         if known != null {
             return known
+        }
+        // An instance for a type nested this deep is the sign of a
+        // function that calls itself with a larger type each time: its
+        // instances have no end (chapter 2.13). Lowering stops there.
+        if endless == null {
+            for t in targs {
+                if endless == null and tys.depth(t) > MAX_TYPE_DEPTH {
+                    endless = Endless(f, endlessText(tys.show(t, names)))
+                }
+            }
         }
         let id = newFunc(Work(WORK_HIR, f, targs))
         funcs[key] = id

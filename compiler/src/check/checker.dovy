@@ -1011,6 +1011,17 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     // --------------------------------------------------------- helpers
 
+    // A part of the language this compiler does not compile yet, said at
+    // its place as the compiler written in Rust says it.
+    internal fun notYetAt(start: Int, end: Int, what: String): Int {
+        notYetSaid(start, end, what)
+        return errorExpr(start, end)
+    }
+
+    internal fun notYetSaid(start: Int, end: Int, what: String) {
+        ck.error(file, start, "$what is not compiled yet", end)
+    }
+
     internal fun notPorted(what: String): Int {
         if unported == "" {
             unported = what
@@ -1477,7 +1488,27 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let r = ret
         let root = if r == null then expr(e, INFER) else if r == UNIT then expr(e, DISCARD) else expr(e, want(r))
         finishInferred(root)
+        if r == null and isMain() {
+            let got = program.funcs[func].ret
+            if got != UNIT and got != NEVER and got != ERROR {
+                error(body.exprs[root].start, "the result of `main` becomes the exit status, so `main` writes its result type", body.exprs[root].end, "write `fun main(): Int = ...` or `fun main(): Result<Unit> = ...`")
+            }
+        }
         body.root = root
+    }
+
+    // Whether the function is the program's `main`: the entry, or the
+    // `main` the generated entry calls.
+    fun isMain(): Bool {
+        let entry = program.entry
+        if entry < 0 {
+            return false
+        }
+        if entry == func {
+            return true
+        }
+        let def = program.funcs[func]
+        return program.funcs[entry].name == "__entry" and def.name == "main" and def.kind == FuncKind.Free and ck.cx.source(entry).file == file
     }
 
     // The constructor: header fields are parameters, then the body's
@@ -2117,7 +2148,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             e.items = [cond, m]
             return exprStmt(body.exprs.count - 1)
         }
-        notPorted("the statement ${tree.kinds[node]}")
+        notYetSaid(tree.starts[node], tree.ends[node], "this statement")
         return null
     }
 
@@ -2368,7 +2399,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else if opKind == Kind.SHR_EQ {
             bin = B_SHR
         } else {
-            notPorted("the assignment `${tree.textOf(op)}`")
+            notYetSaid(tree.starts[op], tree.ends[op], "`${tree.textOf(op)}`")
             return null
         }
         // `a += b` with an operator trait is `a = a.add(b)`, the target
@@ -2581,7 +2612,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let ends = tree.nodes(head)
         if ends.count != 2 or tree.starts[ends[0]] != tree.starts[head] {
-            return notPorted("`for` over anything but a range of integers")
+            notYetSaid(tree.starts[head], tree.ends[head], "`for` over anything but a range of integers `a..b` or `a..<b`")
+            return errorAtNode(node)
         }
         let inclusive = tree.token(head, Kind.DOT2) >= 0
         let both = operands(ends[0], ends[1], INFER)
@@ -2589,7 +2621,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let end = both[1]
         let t = sameType(start, end, "..", tree.starts[head])
         if t.kind != TypeKind.Int and t.kind != TypeKind.Error {
-            return notPorted("`for` over a range of `${show(t)}`")
+            notYetSaid(tree.starts[head], tree.ends[head], "`for` over a range of `${show(t)}`")
         }
         scopes.push()
         let v = if name != null then self.loopVar(name ?? "", t) else temp(t)
@@ -2653,7 +2685,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return localExpr(selfLocal, tree.starts[node], tree.ends[node])
             }
             if inCtor {
-                return notPorted("`self` during construction")
+                return notYetAt(tree.starts[node], tree.ends[node], "`self` during construction")
             }
             errorAt(node, "`self` is available only in methods")
             return errorAtNode(node)
@@ -2829,13 +2861,27 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             } else {
                 // Past `Int` but within 64 bits: kept as its bits, shown
                 // unsigned.
-                v = past64(text) ?? {
-                    return notPorted("an integer literal past 64 bits")
+                let wide = past64(text)
+                if wide == null or (negate and wide != -9223372036854775807 - 1) {
+                    // Past 64 bits, or below `Int`: no integer type holds it.
+                    let digits = if wide != null then unsignedText(wide) else decimalOf(text)
+                    if digits == null {
+                        ck.error(file, start, "this number is too large for any integer type", end)
+                        return errorExpr(start, end)
+                    }
+                    let shown = if negate then "-$digits" else digits
+                    let h = expect.hint
+                    if h != null and h.kind == TypeKind.Float {
+                        let e = alloc(E_LIT, h, start, end)
+                        e.lit = Lit(L_FLOAT, 0, shown)
+                        return body.exprs.count - 1
+                    }
+                    let t = if h != null and h.kind == TypeKind.Int then h else INT
+                    ck.error(file, start, "`$shown` does not fit in `${show(t)}`", end, intRangeHelp(t))
+                    return errorExpr(start, end)
                 }
+                v = wide
                 big = unsignedText(v)
-                if negate and v != -9223372036854775807 - 1 {
-                    return notPorted("an integer literal past the range of `Int`")
-                }
                 if negate {
                     big = ""
                 }
@@ -2933,6 +2979,66 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     // The bits of an integer literal past `Int` that fits in 64 bits,
     // decimal or hexadecimal, or null.
+    // The decimal digits of the integer literal `text`, of any base,
+    // or null when it is past 127 bits, which no integer is.
+    internal fun decimalOf(text: String): String? {
+        var base = 10
+        var digits = text
+        if text.startsWith("0x") {
+            base = 16
+            digits = text.drop(2)
+        } else if text.startsWith("0b") {
+            base = 2
+            digits = text.drop(2)
+        } else if text.startsWith("0o") {
+            base = 8
+            digits = text.drop(2)
+        }
+        if digits.byteCount == 0 {
+            return null
+        }
+        // Limbs of nine decimal digits, the lowest first.
+        var limbs: List<Int> = [0]
+        for i in 0..<digits.byteCount {
+            let b = digits.__byte(i)
+            var d = -1
+            if b >= 48 and b <= 57 {
+                d = b - 48
+            } else if b >= 97 and b <= 102 {
+                d = b - 87
+            } else if b >= 65 and b <= 70 {
+                d = b - 55
+            }
+            if d < 0 or d >= base {
+                return null
+            }
+            var carry = d
+            for k in 0..<limbs.count {
+                let x = limbs[k] * base + carry
+                limbs[k] = x % 1000000000
+                carry = x / 1000000000
+            }
+            if carry > 0 {
+                limbs.add(carry)
+            }
+            if limbs.count > 5 {
+                return null
+            }
+        }
+        var out = "${limbs[limbs.count - 1]}"
+        var k = limbs.count - 2
+        while k >= 0 {
+            let part = "${limbs[k]}"
+            out = out + "000000000".take(9 - part.byteCount) + part
+            k -= 1
+        }
+        let most = "170141183460469231731687303715884105727"
+        if out.byteCount > most.byteCount or (out.byteCount == most.byteCount and out > most) {
+            return null
+        }
+        return out
+    }
+
     internal fun past64(text: String): Int? {
         if text.startsWith("0x") or text.startsWith("0X") {
             var digits = text.drop(2)
@@ -3139,7 +3245,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return
         }
         if k == TypeKind.Adt or k == TypeKind.App {
-            // Every declared type gets `show` (chapter 2.14).
+            // Every declared type gets `show` (chapter 2.14), unless it
+            // writes one of another signature.
+            let adt = types.adtOf(t)
+            let m = if adt >= 0 then ck.cx.member(adt, "show") else null
+            if m != null and m.kind == MEMBER_METHOD {
+                let def = program.funcs[m.id]
+                if def.params.count != 0 or def.ret != STR {
+                    error(body.exprs[e].start, "`${show(t)}` cannot be shown as text: its `show` is not `fun show(): String`", body.exprs[e].end, "give it the signature of the generated one, `pub fun show(): String`")
+                }
+            }
             return
         }
         if k == TypeKind.Dyn {
@@ -3432,6 +3547,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 notPorted("a field inferred by a constructor not ported ($why)")
                 return null
             }
+        }
+        let def = program.adts[adt]
+        if def.fields[index].ty == ERROR and ck.checked[ctor] == RUNNING {
+            let at = ck.cx.adtStart(adt)
+            ck.error(ck.cx.adtFile(adt), at, "the type of the field `${def.fields[index].name}` of `${def.name}` depends on itself", at + def.name.byteCount, "write it: `let ${def.fields[index].name}: Type = ...`")
         }
         return program.adts[adt].fields[index].ty
     }
@@ -4067,7 +4187,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let kind = binOpOf(opk)
         if kind < 0 {
-            return notPorted("the operator `${tree.textOf(op)}`")
+            notYetSaid(tree.starts[op], tree.ends[op], "`${tree.textOf(op)}`")
+            return errorAtNode(node)
         }
         return self.binaryOf(kind, tree.textOf(op), lhs, rhs, expect, tree.starts[node], tree.ends[node])
     }
@@ -5587,9 +5708,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 if m.kind == MEMBER_METHOD {
                     if selfLocal < 0 {
                         if inCtor {
-                            return notPorted("calling a method during construction")
+                            notYetSaid(nameAt, nameAt + name.byteCount, "calling a method during construction")
+                            return errorExpr(start, end)
                         }
-                        error(nameAt, "`$name` is a method, and a static function has no instance")
+                        error(nameAt, "`$name` is a method, and a static function has no instance", nameAt + name.byteCount)
                         return errorExpr(start, end)
                     }
                     if program.funcs[m.id].kind == FuncKind.MutMethod and not mutates {
@@ -6770,7 +6892,18 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 error(nameAt, "`$name` is a field, not a function")
                 return errorExpr(start, end)
             }
-            error(nameAt, "`$name` cannot be called on a `${show(rt)}`")
+            let adtName = program.adts[adt].name
+            if m.kind == MEMBER_STATIC {
+                error(nameAt, "`$name` is a static function of `$adtName`", help = "call it on the type: `$adtName.$name(...)`")
+            } else if m.kind == MEMBER_VARIANT {
+                error(nameAt, "`$name` is a variant of `$adtName`, not a member of each one", help = "write `$adtName.$name`, or test for it with `match`")
+            } else if m.kind == MEMBER_GETTER {
+                error(nameAt, "`$name` is a property", help = "read it without `()`: `x.$name`")
+            } else if m.kind == MEMBER_STATIC_GETTER {
+                error(nameAt, "`$name` is a static property of `$adtName`", help = "read it on the type: `$adtName.$name`")
+            } else {
+                error(nameAt, "`$name` cannot be called on a `${show(rt)}`")
+            }
             return errorExpr(start, end)
         }
         if rt.kind == TypeKind.Dyn {
@@ -6816,6 +6949,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return self.textToC(recv, args, start, end)
         }
         if rt == STR and name == "charCount" {
+            if args.count > 0 {
+                error(start, "`charCount` takes no arguments", end)
+            }
             let b = alloc(E_BUILTIN, INT, start, end)
             b.a = BI_CHAR_COUNT
             b.items = [recv]
@@ -6838,7 +6974,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 }
             }
         }
-        return notPorted("the method `$name` of `${show(rt)}`")
+        notYetSaid(nameAt, nameAt + name.byteCount, "the method `$name` of `${show(rt)}`")
+        return errorExpr(start, end)
     }
 
     // In an extension, `name` without `self.` when it names a member or an
@@ -7054,7 +7191,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 error(nameAt, "`$name` is a function", help = "call it: `$name(...)`")
                 return errorExpr(start, end)
             }
-            error(nameAt, "`$name` cannot be read on a `${show(bt)}`")
+            let adtName = program.adts[adt].name
+            if m.kind == MEMBER_STATIC_GETTER {
+                error(nameAt, "`$name` belongs to the type, not to each `$adtName`", help = "read it on the type: `$adtName.$name`")
+            } else if m.kind == MEMBER_VARIANT {
+                error(nameAt, "`$name` is a variant of `$adtName`, not a member of each one", help = "write `$adtName.$name`, or test for it with `match`")
+            } else {
+                error(nameAt, "`$name` cannot be read on a `${show(bt)}`")
+            }
             return errorExpr(start, end)
         }
         if bt.kind == TypeKind.Dyn {
@@ -8368,7 +8512,7 @@ extend BodyCk {
         if t.kind == TypeKind.Error or t == NEVER {
             return self.errorExpr(start, end)
         }
-        return self.notPorted("converting `${self.show(t)}` to `$name`")
+        return self.notYetAt(start, end, "converting `${self.show(t)}` to `$name`")
     }
 
     // `node` names `print` or a conversion, used as a function value.

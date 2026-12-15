@@ -969,6 +969,9 @@ fn write_unit(path: &Path, out: &Path, build: bool) -> Result<(), String> {
 /// How the prelude's file is named in messages and debug information.
 const PRELUDE_NAME: &str = "<prelude>";
 
+/// The help under a generic function whose instances have no end.
+const ENDLESS_HELP: &str = "a generic function is compiled once for each type it is called with, so one that calls itself with a larger type each time has no last copy; give it the growing value as a `dyn` trait value or a class";
+
 /// The MIR of a project as `dovy test` lowers it, without the runner.
 fn test_view(path: Option<&Path>, single_out: &Path) -> Result<dovy_mir::Program, Failure> {
     let deps = project::DepOptions { dev: true, ..deps_options() };
@@ -1067,6 +1070,27 @@ fn check_and_lower(
         let program = timings::time("lower", || dovy_mir::lower::lower(&hir, &[unit.name.as_str()], 8, files, &locate));
         if std::env::var_os("DOVY_DUMP_MIR").is_some() {
             eprintln!("{program}");
+        }
+        // A generic function called with types that grow without end
+        // (chapter 2.13).
+        if let Some(e) = &program.endless {
+            let file = (e.loc.file as usize).min(sources.len() - 1);
+            let text = sources[file].text;
+            let start = offset_of(text, e.loc.line as usize, e.loc.col as usize);
+            let short = e.name.rsplit('.').next().unwrap_or(&e.name);
+            let end = (start + short.len()).min(text.len());
+            let end = if text.get(start..end) == Some(short) { end } else { start };
+            eprint!(
+                "{}",
+                diag::render(&diag::Diagnostic {
+                    source: &sources[file],
+                    range: dovy_syntax::TextRange::new((start as u32).into(), (end as u32).into()),
+                    message: &format!("`{short}` is called with types that grow without end: `{}`", e.ty),
+                    help: Some(ENDLESS_HELP),
+                })
+            );
+            eprintln!("error: could not compile `{}`: 1 error", unit.name);
+            return Err(Failure::Reported);
         }
         // `@NoAlloc` and `@NoFail` (chapter 11.6), proved on the lowered
         // program.
@@ -1621,17 +1645,21 @@ fn emit_object(
         }
         let rest: Vec<bool> = fast.iter().map(|f| !f).collect();
         options.part = Some(dovy_codegen::Part { index: 0, count: 2, functions: rest, all_release: false });
-        let first = dovy_codegen_cranelift::Cranelift
-            .compile(program, &options)
-            .map_err(|e| format!("code generation failed: {e}"))?;
         let mut llvm = dovy_codegen::Options::new(&unit.name);
         llvm.target = options.target.clone();
         llvm.opt = dovy_codegen::OptLevel::Release;
         llvm.part = Some(dovy_codegen::Part { index: 1, count: 2, functions: fast, all_release: false });
         llvm.explain = explain.map(Path::to_path_buf);
         llvm.cpu = extra.cpu.clone();
-        let second =
-            dovy_codegen_llvm::Llvm.compile(program, &llvm).map_err(|e| format!("code generation failed: {e}"))?;
+        // The two parts are compiled at once, the larger job (LLVM's)
+        // started first: the build takes the longer of the two, not both.
+        let (first, second) = std::thread::scope(|scope| {
+            let optimized = scope.spawn(|| dovy_codegen_llvm::Llvm.compile(program, &llvm));
+            let first = dovy_codegen_cranelift::Cranelift.compile(program, &options);
+            (first, optimized.join().expect("a code generation thread panicked"))
+        });
+        let first = first.map_err(|e| format!("code generation failed: {e}"))?;
+        let second = second.map_err(|e| format!("code generation failed: {e}"))?;
         let (a, b) =
             (unit.out_dir.join(format!("{}.dev.o", unit.name)), unit.out_dir.join(format!("{}.opt.o", unit.name)));
         write(&a, &first)?;

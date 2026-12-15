@@ -1,0 +1,81 @@
+error: calling a method during construction is not compiled yet
+  --> member_mistakes.dovy:22:18
+   |
+22 |     let k: Int = twice()
+   |                  ^^^^^
+   |
+help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
+error: `twice` is a method, and a static function has no instance
+  --> member_mistakes.dovy:26:30
+   |
+26 |     static fun make(): Int = twice()
+   |                              ^^^^^
+error: the type of the field `next` of `Node` depends on itself
+  --> member_mistakes.dovy:29:7
+   |
+29 | class Node {
+   |       ^^^^
+   |
+help: write it: `let next: Type = ...`
+error: `Circle` is a variant of `Shape`, not a member of each one
+  --> member_mistakes.dovy:35:13
+   |
+35 |     print(s.Circle)
+   |             ^^^^^^
+   |
+help: write `Shape.Circle`, or test for it with `match`
+error: `Circle` is a variant of `Shape`, not a member of each one
+  --> member_mistakes.dovy:36:13
+   |
+36 |     print(s.Circle(1))
+   |             ^^^^^^
+   |
+help: write `Shape.Circle`, or test for it with `match`
+error: `make` is a static function of `P`
+  --> member_mistakes.dovy:38:13
+   |
+38 |     print(p.make().x)
+   |             ^^^^
+   |
+help: call it on the type: `P.make(...)`
+error: `ZERO` belongs to the type, not to each `P`
+  --> member_mistakes.dovy:39:13
+   |
+39 |     print(p.ZERO)
+   |             ^^^^
+   |
+help: read it on the type: `P.ZERO`
+error: `ZERO` is a static property of `P`
+  --> member_mistakes.dovy:40:13
+   |
+40 |     print(p.ZERO())
+   |             ^^^^
+   |
+help: read it on the type: `P.ZERO`
+error: `P` cannot be shown as text: its `show` is not `fun show(): String`
+  --> member_mistakes.dovy:41:14
+   |
+41 |     print("${p}")
+   |              ^
+   |
+help: give it the signature of the generated one, `pub fun show(): String`
+error: `charCount` takes no arguments
+  --> member_mistakes.dovy:42:11
+   |
+42 |     print("abc".charCount(1))
+   |           ^^^^^^^^^^^^^^^^^^
+error: the method `nothing` of `String` is not compiled yet
+  --> member_mistakes.dovy:43:17
+   |
+43 |     print("abc".nothing(1))
+   |                 ^^^^^^^
+   |
+help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
+error: `for` over a range of `f64` is not compiled yet
+  --> member_mistakes.dovy:44:14
+   |
+44 |     for i in 1.5..2.5 {
+   |              ^^^^^^^^
+   |
+help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
+error: could not compile `member_mistakes`: 12 errors

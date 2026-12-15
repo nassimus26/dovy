@@ -1,0 +1,60 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a declaration may not say: `var` on a value's fields, fields in
+// the body of a value or an enum, a `weak` field that is not a `var`
+// holding a class reference, `mut fun` in a class (4.1, 4.3), a property
+// without a type (4.4), `override` and modifiers in a trait (5.2), a
+// superclass field passed on with `var` (5.6), a type parameter named as
+// a type, `Self` outside a type (2.13), and the parameters of an
+// annotation written with modifiers (13.3).
+
+value Point(var x: Int)
+
+enum Shape {
+    Circle(r: Int)
+    Square
+    var count: Int = 0
+}
+
+value Pair(pub x: Int) {
+    var y: Int = 0
+}
+
+class Counter(pub x: Int) {
+    let n: Int
+    open let k: Int = 1
+    mut fun bump() {}
+    get size { return 1 }
+    get width: Int
+}
+
+trait Named {
+    override fun name(): String = ""
+    pub fun other(): Int
+    open get size: Int
+}
+
+trait Titled : Named(1) {}
+
+class Node(pub v: Int) {
+    weak let parent: Node? = null
+    weak var n: Int = 0
+}
+
+open class Animal(pub name: String)
+
+class Dog(var name: String, pub k: Int) : Animal(name)
+
+value Box<Int>(pub v: Int)
+
+fun same(): Self = 1
+
+annotation Marker(pub names: List<String>, var n: Int = 1)
+
+@Marker(["a"])
+annotation Other(n: Int)
+
+fun main() {
+    print(1)
+}

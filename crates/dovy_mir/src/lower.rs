@@ -144,6 +144,9 @@ pub fn lower(
     let raw = std::env::var_os("DOVY_MIR_RAW").is_some_and(|v| v == "1");
     let mut unoptimized = Vec::new();
     while let Some(work) = l.queue.pop_front() {
+        if l.program.endless.is_some() {
+            break;
+        }
         let id = FuncId(l.program.functions.len() as u32);
         let mut func = match work {
             Work::Hir(f, targs) => FnLower::lower(&mut l, f, &targs, package, Shim::default()),
@@ -170,6 +173,13 @@ pub fn lower(
             crate::opt::moves(&mut func);
         }
         l.program.functions.push(func);
+    }
+    // Nothing of a program whose instances have no end is kept: what was
+    // lowered calls functions that never were.
+    if l.program.endless.is_some() {
+        l.program.functions.clear();
+        l.program.exports.clear();
+        return l.program;
     }
     // Classes named only in debug information get their layouts now.
     while let Some(ty) = l.pending_classes.pop() {
@@ -370,7 +380,22 @@ impl<'a> Lower<'a> {
         if let Some(id) = self.funcs.get(&(f, targs.clone())) {
             return *id;
         }
-        assert!(self.funcs.len() < 100_000, "too many instances of generic functions: a type grows without end");
+        // An instance for a type nested this deep is the sign of a
+        // function that calls itself with a larger type each time: its
+        // instances have no end (chapter 2.13). Lowering stops there.
+        if self.program.endless.is_none()
+            && let Some(deep) = targs.iter().find(|t| self.tys.depth(**t) > crate::MAX_TYPE_DEPTH)
+        {
+            let shown = self.hir.show_with(&self.tys, *deep);
+            // The start of the type says what repeats.
+            let cut = shown.match_indices('<').nth(3).map_or(shown.len(), |(i, _)| i + 1);
+            let def = self.hir.func(f);
+            self.program.endless = Some(crate::Endless {
+                name: def.name.clone(),
+                loc: (self.locate)(def.span),
+                ty: if cut < shown.len() { format!("{}...", &shown[..cut]) } else { shown },
+            });
+        }
         let id = self.new_func(Work::Hir(f, targs.clone()));
         self.funcs.insert((f, targs), id);
         id

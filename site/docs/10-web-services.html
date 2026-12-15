@@ -766,7 +766,7 @@ reflection: 2 answers, 23 and 903 bytes
 0801
 opened 1</div></div>
 <h2 id="graphql">GraphQL</h2>
-<p>A <code>@GraphQL</code> class's <code>@Query</code>, <code>@Mutation</code> and <code>@Subscription</code> methods are the root fields. A subscription returns a <code>Seq</code> of events, served over WebSocket (<code>graphql-transport-ws</code>) at the same path and over server-sent events at <code>path/stream</code>. The schema comes from the types, <code>enum</code>s with data become unions, <code>@Batch</code> fields load a whole level in one call, and results carry only the fields selected, through aliases, fragments, variables and directives.</p>
+<p>A <code>@GraphQL</code> class's <code>@Query</code>, <code>@Mutation</code> and <code>@Subscription</code> methods are the root fields. A subscription returns a <code>Seq</code> of events, served over WebSocket (<code>graphql-transport-ws</code>) at the same path and over server-sent events at <code>path/stream</code>. The schema comes from the types, <code>enum</code>s with data become unions, fields of type <code>any Trait</code> become interfaces, <code>@Batch</code> fields load a whole level in one call, and results carry only the fields selected, through aliases, fragments, variables and directives.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@GraphQL
 shared class TodoGraph() {
     var items: List&lt;Todo&gt; = []
@@ -781,6 +781,73 @@ shared class TodoGraph() {
         items.add(t)
         return t
     }
+}</code></pre></div>
+<p>A <code>@GraphQLClient</code> trait calls a GraphQL service: each <code>@Operation</code> is checked against the schema file while the program is compiled, its variables against the method's parameters and its selection against the result type, so a misspelt field or a nullable result read as non-null is a build error. The generated <code>ShelfClient(url)</code> implements the trait.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import graphql
+import http
+import http.{Server, HttpError}
+import json
+
+value Author(pub name: String, pub born: Int)
+
+value Book(pub id: Int, pub title: String, pub author: Author)
+
+@GraphQL
+shared class Library() {
+    @Query
+    fun book(id: Int): Book? = if id == 1 { Book(1, "Dune", Author("Herbert", 1920)) } else { null }
+
+    @Query
+    fun books(): List&lt;Book&gt; = [Book(1, "Dune", Author("Herbert", 1920)), Book(2, "Emma", Author("Austen", 1775))]
+
+    @Query
+    fun closed(): Result&lt;Int, graphql.GraphQLFailure&gt; = Err(graphql.GraphQLFailure("the library is closed"))
+}
+
+// What the client reads: the fields it selects, and no others.
+value Writer(pub name: String)
+
+value Entry(pub title: String, pub author: Writer)
+
+value Title(pub title: String)
+
+@GraphQLClient(schema = "graphql_client.graphql")
+trait Shelf {
+    @Operation("query(\$id: Int!) { book(id: \$id) { title author { name } } }")
+    fun book(id: Int): Result&lt;Entry?&gt;
+
+    @Operation("{ books { title } }")
+    fun titles(): Result&lt;List&lt;Title&gt;&gt;
+
+    @Operation("query { closed }")
+    fun closed(): Result&lt;Int&gt;
+}
+
+fun main(): Result&lt;Unit, HttpError&gt; {
+    let library = Library()
+    // The schema file is the server's own schema.
+    print(Library.graphqlSchema() == embed("graphql_client.graphql"))
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let serving = async { server.serve(library.graphqlRouter(), connections = 4) }
+    let shelf: any Shelf = ShelfClient("http://127.0.0.1:${server.port}/graphql")
+    match shelf.book(1) {
+        Ok(e) -&gt; print(e)
+        Err(e) -&gt; print("error: ${e.message}")
+    }
+    match shelf.book(2) {
+        Ok(e) -&gt; print(e)
+        Err(e) -&gt; print("error: ${e.message}")
+    }
+    match shelf.titles() {
+        Ok(ts) -&gt; print(ts.map { t -&gt; t.title })
+        Err(e) -&gt; print("error: ${e.message}")
+    }
+    match shelf.closed() {
+        Ok(n) -&gt; print(n)
+        Err(e) -&gt; print("error: ${e.message}")
+    }
+    (await serving)?
+    return Ok(())
 }</code></pre></div>
 <h2 id="openapi">OpenAPI</h2>
 <p><code>dovy doc --openapi</code> writes the OpenAPI document of a program's controllers: paths, parameters, bodies, responses and the validation constraints of each type. <code>import openapi "spec.yaml"</code> goes the other way and generates a typed client from someone else's document.</p>

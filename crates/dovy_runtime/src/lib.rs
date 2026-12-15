@@ -28,6 +28,7 @@ mod io;
 mod leaks;
 mod net;
 mod pool;
+mod search;
 mod process;
 mod stats;
 mod sys;
@@ -1880,14 +1881,7 @@ fn each_piece(hay: &[u8], needle: &[u8], mut piece: impl FnMut(usize, usize)) {
 /// `from`, or -1. Kept out of line: the one-byte search is the usual one.
 #[inline(never)]
 fn find_long(hay: &[u8], needle: &[u8], from: usize) -> i64 {
-    let mut i = from;
-    while i + needle.len() <= hay.len() {
-        if hay[i..i + needle.len()] == *needle {
-            return i as i64;
-        }
-        i += 1;
-    }
-    -1
+    search::find(hay, needle, from).map_or(-1, |at| at as i64)
 }
 
 /// How many times `s` holds `needle`, each search starting after the last
@@ -1951,66 +1945,7 @@ pub unsafe extern "C" fn dovy_rt_str_find(s: *const Str, needle: *const Str, fro
     if needle.is_empty() {
         return from as i64;
     }
-    let first = needle[0];
-    if needle.len() == 1 {
-        // One byte, usually found a few bytes on (a separator): no
-        // set-up for the first stretch.
-        // Eight bytes at a time: a byte equal to `first` is a zero byte
-        // of the word with `first` taken out of each byte, and the lowest
-        // mark is exact.
-        const ONES: u64 = 0x0101_0101_0101_0101;
-        let pattern = ONES * u64::from(first);
-        let marks = |at: usize| {
-            // SAFETY: called with eight bytes from `at` within `hay`.
-            let w = u64::from_le(unsafe { hay.as_ptr().add(at).cast::<u64>().read_unaligned() }) ^ pattern;
-            w.wrapping_sub(ONES) & !w & TOPS
-        };
-        let n = hay.len();
-        if n < 8 {
-            let mut i = from;
-            while i < n {
-                if hay[i] == first {
-                    return i as i64;
-                }
-                i += 1;
-            }
-            return -1;
-        }
-        let mut i = from;
-        while i + 8 <= n {
-            let found = marks(i);
-            if found != 0 {
-                return (i + found.trailing_zeros() as usize / 8) as i64;
-            }
-            i += 8;
-        }
-        if i == n {
-            return -1;
-        }
-        // The last word of the text, without the bytes before `i`: those
-        // were searched, or come before `from`. Marked exactly: a match
-        // among the bytes shifted out would make the quick marks above it
-        // unreliable.
-        // SAFETY: the eight bytes from `n - 8` are within `hay`.
-        let w = u64::from_le(unsafe { hay.as_ptr().add(n - 8).cast::<u64>().read_unaligned() });
-        let found = equal_bytes(w, pattern) >> ((i - (n - 8)) * 8);
-        return if found != 0 { (i + found.trailing_zeros() as usize / 8) as i64 } else { -1 };
-    }
-    let last = hay.len().saturating_sub(needle.len());
-    let mut i = from;
-    while i <= last && hay.len() >= needle.len() {
-        match hay[i..=last].iter().position(|b| *b == first) {
-            None => return -1,
-            Some(k) => {
-                i += k;
-                if hay[i..i + needle.len()] == *needle {
-                    return i as i64;
-                }
-                i += 1;
-            }
-        }
-    }
-    -1
+    search::find(hay, needle, from).map_or(-1, |at| at as i64)
 }
 
 /// Whether changing the case of `s` needs the Unicode tables: 0 when a

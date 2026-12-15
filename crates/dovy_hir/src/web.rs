@@ -351,7 +351,9 @@ fn graphql_client_classes(parse: &dovy_syntax::Parse) -> String {
         let mut checks = String::new();
         let body = decl.children().find(|n| n.kind() == BODY);
         for fun in body.iter().flat_map(|b| b.children()).filter(|n| n.kind() == FUN_DECL) {
-            let Some(query) = annotation_named(&fun, "Operation").and_then(|a| annotation_literal(&a)) else { continue };
+            let Some(query) = annotation_named(&fun, "Operation").and_then(|a| annotation_literal(&a)) else {
+                continue;
+            };
             let Some(fname) = fun.children().find(|n| n.kind() == NAME).map(|n| n.text().to_string()) else { continue };
             let ret = fun.children().find(|n| n.kind() == RET_TYPE).map(|r| r.text().to_string()).unwrap_or_default();
             let ret = ret.trim().trim_start_matches(':').trim().to_string();

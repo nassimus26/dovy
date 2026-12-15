@@ -1,0 +1,269 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovy fix` and `dovy check --json` (chapter 18.2), as
+// crates/dovy_cli/src/fix.rs gives them: the editor's quick fixes, each
+// "proven" (applied alone) or "compiles" (someone chooses it), and every
+// problem as JSON with its fixes and the first problem of its cause.
+
+import driver.lineCol
+import fs
+import json.JsonValue
+
+// At most this many rounds: a fix can uncover another problem.
+const FIX_ROUNDS: Int = 8
+
+// The analysis of `key` and its problems, as the editor has them.
+internal fun analyzeKey(key: String, std: String, prelude: String): Result<(Analysis, List<LspProblem>), String> {
+    let server = Server(std, prelude)
+    server.quiet = true
+    server.projects.add(server.load(key, not fs.isDirectory(key))?)
+    server.check(0)
+    let p = server.projects[0]
+    let a = p.analysis ?? return Err("the project was not checked")
+    return Ok((a, p.problems))
+}
+
+fun fixesOf(a: Analysis, problems: List<LspProblem>, i: Int): List<Action> {
+    let p = problems[i]
+    var out: List<Action> = []
+    for x in actionsAt(a, problems, p.file, p.start, p.end) {
+        if x.problem == i and x.fixClass != "" {
+            out.add(x)
+        }
+    }
+    return out
+}
+
+fun chosenFix(fixes: List<Action>, compiles: Bool): Action? {
+    for f in fixes {
+        if f.fixClass == "proven" {
+            return f
+        }
+    }
+    return if compiles and fixes.count == 1 then fixes[0] else null
+}
+
+fun fixLocation(a: Analysis, file: Int, offset: Int): String {
+    let f = a.files[file]
+    let (line, col) = lineCol(f.text, offset)
+    return "${f.display}:$line:$col"
+}
+
+fun counted(n: Int, what: String): String {
+    if n == 1 {
+        return "1 $what"
+    }
+    return if what == "fix" then "$n fixes" else "$n ${what}s"
+}
+
+// The `--std` and `--prelude` options of `args`, as `dovy lsp` takes them,
+// and the rest.
+fun fixRequest(args: List<String>, rest: inout List<String>): Result<BuildRequest, String> {
+    var buildArgs = ["build", ".", "-o", "-"]
+    var i = 1
+    while i < args.count {
+        if (args[i] == "--std" or args[i] == "--prelude") and i + 1 < args.count {
+            buildArgs.add(args[i])
+            buildArgs.add(args[i + 1])
+            i += 1
+        } else {
+            rest.add(args[i])
+        }
+        i += 1
+    }
+    return buildRequest(buildArgs)
+}
+
+internal fun fixCommand(args: List<String>): Int {
+    var rest: List<String> = []
+    let request = match fixRequest(args, &rest) {
+        Ok(r)  -> r
+        Err(e) -> {
+            printError("error: $e")
+            return 2
+        }
+    }
+    var compiles = false
+    var dryRun = false
+    var key = "."
+    for r in rest {
+        if r == "--compiles" {
+            compiles = true
+        } else if r == "--dry-run" {
+            dryRun = true
+        } else if r.startsWith("-") {
+            printError("error: unknown option `$r`")
+            return 2
+        } else {
+            key = r
+        }
+    }
+    var applied = 0
+    var changed: Map<String, Bool> = [:]
+    var left: List<String> = []
+    var round = 0
+    while round < FIX_ROUNDS {
+        let (a, problems) = match analyzeKey(key, request.std, request.prelude) {
+            Ok(x)  -> x
+            Err(e) -> {
+                printError("error: $e")
+                return 1
+            }
+        }
+        var taken: List<Edit> = []
+        left = []
+        var planned = 0
+        var i = 0
+        while i < problems.count {
+            let fixes = fixesOf(a, problems, i)
+            let p = problems[i]
+            let fix = chosenFix(fixes, compiles)
+            if fix == null {
+                for f in fixes {
+                    left.add("${fixLocation(a, p.file, p.start)}: ${p.message}\n  fix (${f.fixClass}): ${f.title}")
+                }
+                i += 1
+                continue
+            }
+            let chosen = fix
+            var writable = true
+            var clashes = false
+            for e in chosen.edits {
+                if not a.files[e.file].user or a.files[e.file].path == null {
+                    writable = false
+                }
+                for t in taken {
+                    let overlap = max(e.start, t.start) < min(e.end, t.end)
+                    if e.file == t.file and (overlap or (e.start == t.start and e.end == t.end)) {
+                        clashes = true
+                    }
+                }
+            }
+            if not writable or clashes {
+                i += 1
+                continue
+            }
+            print("${fixLocation(a, p.file, p.start)}: ${chosen.title} (${chosen.fixClass}: ${p.message})")
+            planned += 1
+            for e in chosen.edits {
+                taken.add(e)
+            }
+            i += 1
+        }
+        if planned == 0 or dryRun {
+            applied += planned
+            break
+        }
+        var file = 0
+        while file < a.files.count {
+            // This file's edits, the last first; equal starts keep the
+            // order they were found in.
+            var mine: List<Edit> = []
+            for e in taken {
+                if e.file == file {
+                    var at = mine.count
+                    while at > 0 and mine[at - 1].start < e.start {
+                        at -= 1
+                    }
+                    mine.insert(at, e)
+                }
+            }
+            if mine.count > 0 {
+                var text = a.files[file].text
+                for e in mine {
+                    text = text.__slice(0, e.start) + e.text + text.__slice(e.end, text.byteCount)
+                }
+                let path = a.files[file].path ?? fail("only files on disk are fixed")
+                match fs.writeText(path, text) {
+                    Err(e) -> {
+                        printError("error: cannot write $path: ${e.message}")
+                        return 1
+                    }
+                    else   -> {}
+                }
+                changed[path] = true
+            }
+            file += 1
+        }
+        applied += planned
+        round += 1
+    }
+    for l in left {
+        print(l)
+    }
+    let verb = if dryRun then "would fix" else "fixed"
+    let files = if dryRun then "" else " in ${counted(changed.count, "file")}"
+    let need = if left.count == 1 then "needs" else "need"
+    printError("$verb ${counted(applied, "problem")}$files; ${counted(left.count, "fix")} $need a choice")
+    return 0
+}
+
+fun jsonPosition(a: Analysis, file: Int, offset: Int): JsonValue {
+    let (line, column) = lineCol(a.files[file].text, offset)
+    return jobj([("column", jint(column)), ("line", jint(line))])
+}
+
+// `dovy check --json`: every problem with its fixes and `cause`.
+internal fun checkJsonCommand(args: List<String>): Int {
+    var rest: List<String> = []
+    let request = match fixRequest(args, &rest) {
+        Ok(r)  -> r
+        Err(e) -> {
+            printError("error: $e")
+            return 2
+        }
+    }
+    var key = "."
+    for r in rest {
+        if not r.startsWith("-") {
+            key = r
+        }
+    }
+    let (a, problems) = match analyzeKey(key, request.std, request.prelude) {
+        Ok(x)  -> x
+        Err(e) -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+    var causes: Map<String, Int> = [:]
+    var out: List<JsonValue> = []
+    var errors = 0
+    var i = 0
+    while i < problems.count {
+        let p = problems[i]
+        let severity = if p.severity == 1 then "error" else if p.severity == 2 then "warning" else "information"
+        if p.severity == 1 {
+            errors += 1
+        }
+        let causeKey = "${p.severity}\u{0}${p.message}\u{0}${p.help ?? ""}"
+        if not causes.containsKey(causeKey) {
+            causes[causeKey] = i
+        }
+        var fixes: List<JsonValue> = []
+        for f in fixesOf(a, problems, i) {
+            var edits: List<JsonValue> = []
+            for e in f.edits {
+                edits.add(jobj([("end", jsonPosition(a, e.file, e.end)), ("file", jstr(a.files[e.file].display)), ("start", jsonPosition(a, e.file, e.start)), ("text", jstr(e.text))]))
+            }
+            fixes.add(jobj([("class", jstr(f.fixClass)), ("edits", jarr(edits)), ("title", jstr(f.title))]))
+        }
+        let code = p.code
+        let help = p.help
+        out.add(jobj([
+            ("cause", jint(causes[causeKey] ?? i)),
+            ("code", if code != null then jstr(code) else jnull()),
+            ("end", jsonPosition(a, p.file, p.end)),
+            ("file", jstr(a.files[p.file].display)),
+            ("fixes", jarr(fixes)),
+            ("help", if help != null then jstr(help) else jnull()),
+            ("message", jstr(p.message)),
+            ("severity", jstr(severity)),
+            ("start", jsonPosition(a, p.file, p.start)),
+        ]))
+        i += 1
+    }
+    print(jobj([("causes", jint(causes.count)), ("problems", jarr(out))]).show())
+    return if errors > 0 then 1 else 0
+}
