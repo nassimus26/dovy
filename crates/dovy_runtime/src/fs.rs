@@ -485,21 +485,22 @@ mod imp {
     }
     const EINTR: i32 = 4;
 
-    /// Where `struct stat` keeps the device, the inode, the mode and the
-    /// size, and their widths: (device, device bytes, inode, mode, mode
-    /// bytes, size), or `None` where the layout is not known here.
+    /// Where `struct stat` keeps the device, the inode, the mode, the
+    /// size and the time of the last change, and their widths: (device,
+    /// device bytes, inode, mode, mode bytes, size, modified as seconds
+    /// then nanoseconds), or `None` where the layout is not known here.
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize)> = Some((0, 4, 8, 4, 2, 96));
+    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize, usize)> = Some((0, 4, 8, 4, 2, 96, 48));
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize)> = Some((0, 8, 8, 24, 4, 48));
+    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize, usize)> = Some((0, 8, 8, 24, 4, 48, 88));
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize)> = Some((0, 8, 8, 16, 4, 48));
+    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize, usize)> = Some((0, 8, 8, 16, 4, 48, 88));
     #[cfg(not(any(
         target_os = "macos",
         target_os = "ios",
         all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
     )))]
-    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize)> = None;
+    const STAT_LAYOUT: Option<(usize, usize, usize, usize, usize, usize, usize)> = None;
 
     /// A little-endian unsigned number of `n` bytes at `at`.
     fn field(buf: &[u8], at: usize, n: usize) -> u64 {
@@ -804,7 +805,7 @@ mod imp {
                     close(fd);
                 }
                 STAT => {
-                    let Some((dev, dev_n, ino, mode, mode_n, size)) = STAT_LAYOUT else {
+                    let Some((dev, dev_n, ino, mode, mode_n, size, mtime)) = STAT_LAYOUT else {
                         job.status = UNSUPPORTED * 10000;
                         return;
                     };
@@ -825,6 +826,11 @@ mod imp {
                         job.push(b" ");
                         job.push_int(v as i64);
                     }
+                    // The last change, in nanoseconds since 1970.
+                    let secs = field(&buf, mtime, 8) as i64;
+                    let nanos = field(&buf, mtime + 8, 8) as i64;
+                    job.push(b" ");
+                    job.push_int(secs.saturating_mul(1_000_000_000).saturating_add(nanos));
                 }
                 READ_LINK => {
                     let mut buf = [0u8; 4096];
@@ -1566,6 +1572,11 @@ mod imp {
                         job.push(b" ");
                         job.push_int(v as i64);
                     }
+                    // The last write, in 100 ns ticks since 1601, as
+                    // nanoseconds since 1970.
+                    let ticks = (u64::from(info[6]) << 32 | u64::from(info[5])) as i64;
+                    job.push(b" ");
+                    job.push_int(ticks.saturating_sub(116_444_736_000_000_000).saturating_mul(100));
                 }
                 READ_LINK => {
                     // Where the link leads, as the system resolves it.
