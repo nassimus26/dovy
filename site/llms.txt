@@ -91,7 +91,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 ## Dovy-Stream documentation
 
 - [Overview](https://dovy.cc/dovy-stream/overview.md): Dovy-Stream is an event-streaming broker written in Dovy.
-- [Getting started](https://dovy.cc/dovy-stream/getting-started.md): This page starts with what works today, producing and consuming from a Dovy program with the kafka package, and then shows how the Dovy-Stream broker will be run.
+- [Getting started](https://dovy.cc/dovy-stream/getting-started.md): This page runs the Dovy-Stream broker, then produces and consumes with Kafka's own tools and from a Dovy program with the kafka package.
 - [Topics and partitions](https://dovy.cc/dovy-stream/topics-and-partitions.md): A topic is a named stream of records.
 - [Consumer groups](https://dovy.cc/dovy-stream/consumer-groups.md): Consumers that share a group.id share the work of reading a topic: each partition is read by one member of the group at a time, and the group remembers how far it has read in committed offsets, so a member that restarts, or another that takes its place, resumes where the group stopped.
 - [Delivery guarantees](https://dovy.cc/dovy-stream/delivery-guarantees.md): What happens to a record when a producer retries, a broker fails or a consumer crashes, and how to get each of Kafka's guarantees.
@@ -100,7 +100,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Operations](https://dovy.cc/dovy-stream/operations.md): What there will be to set, watch and plan for when Dovy-Stream runs in production.
 - [Compatibility](https://dovy.cc/dovy-stream/compatibility.md): The Kafka protocol APIs the broker answers.
 - [API reference](https://dovy.cc/dovy-stream/api-reference.md): The kafka package, which works today.
-- [Status](https://dovy.cc/dovy-stream/status.md): Dovy-Stream, step 5.3 of the roadmap, is planned: 0% of its broker is built (checked on 2026-12-15).
+- [Status](https://dovy.cc/dovy-stream/status.md): Dovy-Stream, step 5.3 of the roadmap, is about 25% built (checked on 2026-12-15).
 
 ## Dovy-AI documentation
 
