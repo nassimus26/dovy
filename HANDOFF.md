@@ -217,11 +217,16 @@ that compares their dumps.
    release ships `lib/python` and `lib/cpython`). Downloads go through
    std's `http.Client` (`download.dovy`: redirects, 4 GiB, reqwest's
    status message; test in `selfhost_cbuild`, skipped offline); archives
-   are still unpacked by `tar`, since std has no tar reader and `fs`
-   cannot make symbolic links or set a file's mode (interpreter archives
-   need both). `dovyc fetch [--target T]... [--offline]` is done
+   are unpacked by std's `archive` (`std/archive/tar.dovy`, spec 17.13:
+   `readTar`, `writeTar`, `unpackTar`, `unpack`; test
+   `run/archive_tar.dovy`) over `compress.gunzip` and the links and modes
+   `fs` gained (`fs.symlink`, `readLink`, `isLink`, `mode`, `setMode`;
+   test `run/fs_links_modes.dovy`): no `tar` program is run any more, in
+   `unpackArchive` (pyenv.dovy, with `linksOutside = true` as Rust makes
+   links as written) or for `git archive` output (fetch.dovy). Windows
+   links are untested outside real Windows (wine stubs them). `dovyc fetch [--target T]... [--offline]` is done
    (`fetchProject` in update.dovy; `selfhost_python`), and `--offline`
-   may come before the command as with `dovy`. Claimed 12-15 by the cloud thread "Port MIR and ownership (Fable)": symbolic links and file modes in std `fs`, then a tar reader, so that dovyc unpacks archives without `tar`. Untyped `import py "m"` modules are bound as in Rust
+   may come before the command as with `dovy`. Untyped `import py "m"` modules are bound as in Rust
    (`python.__module`, or the stub's typed binding).
    Both share one `Foreign` with `parseForeign`/`writeForeign` (lock.dovy)
    and `fetchArchive`/`unpackArchive` (pyenv.dovy); each reads the lock
