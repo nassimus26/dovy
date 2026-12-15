@@ -338,6 +338,44 @@ internal fun tomlKey(text: String, from: Int, limit: Int): Key {
     return Key(parts, i)
 }
 
+// The parts of a dotted key written at `start`, each with its range; the
+// last keeps its list index (`hosts[0]`), as the key's range always has.
+fun dotted(key: String, start: Int): List<KeyPart> {
+    var out: List<KeyPart> = []
+    let parts = key.split(".")
+    var at = start
+    var i = 0
+    for part in parts {
+        let b = findFrom(part, "[", 0)
+        let name = if b >= 0 then part.__slice(0, b) else part
+        let end = if i + 1 == parts.count then part.byteCount else name.byteCount
+        out.add(KeyPart(name, at, at + end))
+        at += part.byteCount + 1
+        i += 1
+    }
+    return out
+}
+
+// The tables a dotted key makes on its way under `path`.
+fun tablesOf(path: List<String>, parts: List<KeyPart>): List<Entry> {
+    var out: List<Entry> = []
+    var p: List<String> = []
+    for k in path {
+        p.add(k)
+    }
+    var i = 0
+    while i + 1 < parts.count {
+        p.add(parts[i].name)
+        var copy: List<String> = []
+        for k in p {
+            copy.add(k)
+        }
+        out.add(Entry(copy, parts[i].start, parts[i].end, valueAt(VKind.Table, "", parts[i].start, parts[i].end)))
+        i += 1
+    }
+    return out
+}
+
 // Where entries are added as they are read.
 class Sink {
     var entries: List<Entry> = []
@@ -727,15 +765,21 @@ fun yamlRead(text: String): Read {
         }
         // `a.b: 1` in YAML is the key `a.b`; Spring Boot reads it as a
         // path, and so does Dovy.
-        for part in k.key.split(".") {
-            path.add(part)
+        let quote = if k.end - k.start > k.key.byteCount then 1 else 0
+        let parts = dotted(k.key, k.start + quote)
+        for e in tablesOf(path, parts) {
+            entries.add(e)
         }
+        for part in parts {
+            path.add(part.name)
+        }
+        let last = parts[parts.count - 1]
         let rest = text.__slice(k.valueAt, l.at + line.byteCount)
         let restT = rest.trimStart()
         let lead = rest.byteCount - restT.byteCount
         if restT == "" or restT.startsWith("#") {
             // A mapping or a list follows on the next lines.
-            entries.add(Entry(path, k.start, k.end, valueAt(VKind.Table, "", k.start, k.end)))
+            entries.add(Entry(path, last.start, last.end, valueAt(VKind.Table, "", last.start, last.end)))
             listIndent = indent
             listEntry = entries.count - 1
             stack.add(Open(indent, k.key))
@@ -745,7 +789,7 @@ fun yamlRead(text: String): Read {
         if v.kind == VKind.Str and (restT.startsWith("|") or restT.startsWith(">")) {
             block = indent
         }
-        entries.add(Entry(path, k.start, k.end, v))
+        entries.add(Entry(path, last.start, last.end, v))
     }
     out.entries = entries
     return out
@@ -805,9 +849,12 @@ fun propertiesRead(text: String): Read {
             list.items = [v]
             v = list
         }
-        let dot = key.lastIndexOf(".")
-        let keyStart = start + (if dot == null then 0 else dot.byte + 1)
-        out.entries.add(Entry(path, keyStart, start + key.byteCount, v))
+        let parts = dotted(key, start)
+        for e in tablesOf([], parts) {
+            out.entries.add(e)
+        }
+        let last = parts[parts.count - 1]
+        out.entries.add(Entry(path, last.start, last.end, v))
     }
     return out
 }

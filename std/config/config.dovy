@@ -30,6 +30,8 @@ import json.{JsonValue, JsonMember, DecodeError}
 import toml
 import yaml
 import validation
+import crypto
+import uuid.{Uuid}
 
 // Where configuration is read. `profile` empty means `DOVY_PROFILE`, or
 // `prod`; several profiles are separated by commas, each overriding the
@@ -59,7 +61,16 @@ pub value ConfigError(pub problems: List<String>) : Error {
 }
 
 // The configuration `T`, from every source.
+// With `--config-explain` among the program's arguments, it prints what
+// `explain` gives instead, and the program does not start.
 pub fun load<T>(sources: Sources = Sources()): Result<T, ConfigError> {
+    let args = sources.args ?? __arguments()
+    if args.contains("--config-explain") {
+        let plain = Sources(sources.dir, sources.name, sources.profile, sources.prefix, sources.env,
+            args.filter { it != "--config-explain" }, sources.dotEnv, sources.files, sources.secrets, sources.overrides)
+        print(explain<T>(plain)?)
+        return Err(ConfigError(["the configuration was printed (--config-explain), so the program does not start"]))
+    }
     let g = gather<T>(sources)
     return build<T>(g)
 }
@@ -105,41 +116,142 @@ pub fun explain<T>(sources: Sources = Sources()): Result<String, ConfigError> {
 
 // A configuration read again on demand: `current` is the last one that
 // loaded and validated. A field marked `@Fixed` keeps its start-up value.
-pub class Live<T>(internal var value: T, internal let reader: (T) -> Result<(T, Bool, List<String>), ConfigError>) {
-    internal var handlers: List<(T, T) -> Unit> = []
-
+// Reading happens outside any lock; only storing the result takes one.
+pub class Live<T>(
+    let state: LiveState<T>,
+    let reader: shared (T) -> Result<(T, Bool, List<String>), ConfigError>,
+    let stamper: shared () -> String,
+) {
     // The settings a reload changed that need a restart, by key.
-    pub var needsRestart: List<String> = []
+    pub get needsRestart: List<String> = state.restartKeys()
 
-    pub get current: T = value
+    pub get current: T = state.get()
 
     // Run `handler` with the old and the new configuration after each
     // change.
-    pub fun onChange(handler: (T, T) -> Unit) {
-        handlers.add(handler)
+    pub fun onChange(handler: shared (T, T) -> Unit) {
+        state.addHandler(handler)
     }
 
     // Read every source again. `Ok(true)` when the configuration changed;
     // on an error the last good configuration stays.
-    pub fun reload(): Result<Bool, ConfigError> {
-        let read = reader(value)?
-        needsRestart = read.2
-        if not read.1 {
-            return Ok(false)
+    pub fun reload(): Result<Bool, ConfigError> = reloadLive(state, reader)
+
+    // Read every source again only when a configuration file changed (its
+    // time or size), appeared or went away since the last look.
+    pub fun reloadIfChanged(): Result<Bool, ConfigError> = reloadIfStale(state, reader, stamper)
+
+    // Look at the files every `every`, in a task of `scope`, and reload
+    // when they change; a reload that fails keeps the last good
+    // configuration and reports the problems on the error stream.
+    pub fun follow(scope: TaskScope, every: Duration = Duration(2000000000)) {
+        let s = state
+        let r = reader
+        let st = stamper
+        scope.spawn {
+            while true {
+                sleep(every)
+                match reloadIfStale(s, r, st) {
+                    Ok(_) -> {}
+                    Err(e) -> printError("configuration not reloaded:\n${e.message}")
+                }
+            }
         }
-        let previous = value
-        value = read.0
-        for h in handlers {
-            h(previous, read.0)
-        }
-        return Ok(true)
     }
+}
+
+// What a `Live` configuration shares between the tasks that read it.
+pub shared class LiveState<T>(var value: T, var stamp: String) {
+    var handlers: List<shared (T, T) -> Unit> = []
+    var restart: List<String> = []
+
+    internal fun get(): T = value
+
+    internal fun restartKeys(): List<String> = restart
+
+    internal fun addHandler(h: shared (T, T) -> Unit) {
+        handlers.add(h)
+    }
+
+    // Takes the stamp `now`; whether it differs from the last one.
+    internal fun restamp(now: String): Bool {
+        if now == stamp {
+            return false
+        }
+        stamp = now
+        return true
+    }
+
+    // Stores a configuration read; the old one and the handlers to tell.
+    internal fun store(fresh: T, changed: Bool, keys: List<String>): (T, List<shared (T, T) -> Unit>) {
+        restart = keys
+        let previous = value
+        if changed {
+            value = fresh
+            return (previous, handlers)
+        }
+        return (previous, [])
+    }
+}
+
+fun reloadLive<T>(
+    state: LiveState<T>,
+    reader: shared (T) -> Result<(T, Bool, List<String>), ConfigError>,
+): Result<Bool, ConfigError> {
+    let read = reader(state.get())?
+    let told = state.store(read.0, read.1, read.2)
+    for h in told.1 {
+        h(told.0, read.0)
+    }
+    return Ok(read.1)
+}
+
+fun reloadIfStale<T>(
+    state: LiveState<T>,
+    reader: shared (T) -> Result<(T, Bool, List<String>), ConfigError>,
+    stamper: shared () -> String,
+): Result<Bool, ConfigError> {
+    if not state.restamp(stamper()) {
+        return Ok(false)
+    }
+    return reloadLive(state, reader)
 }
 
 // The configuration `T`, read again by `reload()`.
 pub fun watch<T>(sources: Sources = Sources()): Result<Live<T>, ConfigError> {
     let first: T = load<T>(sources)?
-    return Ok(Live<T>(first, { old -> readAgain<T>(sources, old) }))
+    return Ok(Live<T>(LiveState<T>(first, stampOf(sources)), { old -> readAgain<T>(sources, old) }, { stampOf(sources) }))
+}
+
+// The time and size of every file the configuration may be read from:
+// the configuration directory, the extra files, `.env` and the secrets.
+fun stampOf(sources: Sources): String {
+    let out = StringBuilder()
+    var files: List<String> = []
+    var dirs: List<String> = [sources.dir]
+    let secrets = if sources.secrets != "" { sources.secrets } else { envVar(sources, "DOVY_CONFIG_SECRETS") ?? "" }
+    if secrets != "" {
+        dirs.add(secrets)
+    }
+    for d in dirs {
+        for name in fs.list(d).ok() ?? [] {
+            files.add(fs.join(d, name))
+        }
+    }
+    for f in sources.files {
+        files.add(if f.startsWith("?") { f.drop(1) } else { f })
+    }
+    for f in (envVar(sources, "DOVY_CONFIG") ?? "").split(",") {
+        if f.trim() != "" {
+            files.add(f.trim())
+        }
+    }
+    files.add(sources.dotEnv)
+    for f in files {
+        let size = fs.size(f).ok() ?? -1
+        out.append("$f ${fs.modified(f).ok() ?? -1} $size\n")
+    }
+    return out.build()
 }
 
 // The configuration read again after `old`, with `@Fixed` settings kept:
@@ -715,7 +827,8 @@ fun resolveTree(g: Gathered, sources: Sources, v: JsonValue, path: List<String>)
                 Ok(t) -> return JsonValue.Str(t)
                 Err(reason) -> {
                     g.problems.add("${path.join(".")}: $reason (from ${g.originOf(path.join("."))})")
-                    return v
+                    // Reported once: the value is not checked further.
+                    return JsonValue.Null
                 }
             }
         }
@@ -787,7 +900,7 @@ fun placeholder(g: Gathered, sources: Sources, inner: String, stack: List<String
         }
     }
     if inner.startsWith("random.") {
-        return Err("`\${$inner}`: random values are not available yet")
+        return randomValue(inner.drop(7))
     }
     let name = inner.split(":")[0].trim()
     let fallback: String? = if inner.contains(":") { inner.drop(inner.split(":")[0].chars().toList().count + 1) } else { null }
@@ -1079,4 +1192,46 @@ fun set(v: JsonValue, path: List<String>, k: Int, leaf: JsonValue): JsonValue {
         out.add(JsonMember(path[k], set(JsonValue.Null, path, k + 1, leaf)))
     }
     return JsonValue.Object(out)
+}
+
+// `${random.uuid}`, `${random.value}` (32 hex digits), `${random.int}`,
+// `${random.long}`, `${random.int(max)}` and `${random.int(min,max)}`
+// (also `long(...)` and with brackets), from the system's secure source.
+fun randomValue(spec: String): Result<String, String> {
+    if spec == "uuid" {
+        return Ok(Uuid.v4().show())
+    }
+    if spec == "value" {
+        return Ok(crypto.random(16).hex())
+    }
+    let plain = spec.replace("[", "(").replace("]", ")")
+    let name = plain.split("(")[0]
+    if name != "int" and name != "long" {
+        return Err("`\${random.$spec}`: random values are `uuid`, `value`, `int`, `long`, `int(max)` and `int(min,max)`")
+    }
+    if name == plain {
+        let bytes = crypto.random(8)
+        return Ok(if name == "int" { "${bytes.readI32(0)}" } else { "${bytes.readI64(0)}" })
+    }
+    if not plain.endsWith(")") {
+        return Err("`\${random.$spec}`: the bounds are whole numbers, `(max)` or `(min,max)`")
+    }
+    let inside = plain.drop(name.chars().toList().count + 1).replace(")", "")
+    let bounds = inside.split(",").map { it.trim().toInt() }
+    let missing = bounds.any { it == null }
+    if bounds.count == 0 or bounds.count > 2 or missing {
+        return Err("`\${random.$spec}`: the bounds are whole numbers, `(max)` or `(min,max)`")
+    }
+    let low = if bounds.count == 2 { bounds[0] ?? 0 } else { 0 }
+    let high = bounds[bounds.count - 1] ?? 0
+    if high <= low {
+        return Err("`\${random.$spec}`: the upper bound must be greater than the lower one")
+    }
+    // 56 random bits, never negative.
+    let bytes = crypto.random(7)
+    var v = 0
+    for i in 0..<7 {
+        v = v * 256 + bytes.readU8(i)
+    }
+    return Ok("${low + v % (high - low)}")
 }
