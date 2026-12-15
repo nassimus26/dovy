@@ -1,0 +1,264 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! C libraries built from source by `dovyc build`
+//! (`compiler/src/driver/cbuild.dovy`, roadmap Phase 3 step 5) are checked
+//! against `dovy build` (`crates/dovy_cli/src/cbuild.rs`): a project whose
+//! `[c-dependencies]` name two Git repositories (CMake with options, and
+//! Make) and a source archive (Make). Both compilers must print the same,
+//! write the same lock file, build into the same cache directories with
+//! the same commands, give programs that print the same, and refuse an
+//! archive whose checksum changed with the same message. Either compiler
+//! reuses the libraries the other built.
+
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// Build `compiler/` with this compiler and give the executable.
+fn dovyc(dir: &Path) -> PathBuf {
+    let exe = dir.join("dovyc");
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .env("DOVY_VERIFY_MIR", "0")
+        .current_dir(root())
+        .arg("build")
+        .arg(root().join("compiler"))
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .expect("runs dovy");
+    assert!(
+        out.status.success(),
+        "the compiler written in Dovy does not build:\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    exe
+}
+
+/// The runtime library `dovy build` writes beside its objects, for
+/// `dovyc` to link with: the directory that holds it.
+fn runtime_dir(dir: &Path) -> PathBuf {
+    let project = dir.join("runtime");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("hello.dovy"), "fun main() {\n    print(\"hello\")\n}\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .arg("build")
+        .arg("hello.dovy")
+        .current_dir(&project)
+        .output()
+        .expect("runs dovy");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    project.join(".dovy-build")
+}
+
+fn write_tree(root: &Path, files: &[(&str, &str)]) {
+    for (path, text) in files {
+        let p = root.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+}
+
+fn stderr(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+fn have(program: &str) -> bool {
+    Command::new(program).arg("--version").output().is_ok_and(|o| o.status.success())
+}
+
+/// Every path under `dir`, relative, sorted.
+fn tree(dir: &Path) -> Vec<String> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            out.push(e.path().strip_prefix(base).unwrap().display().to_string());
+            if e.path().is_dir() && !e.path().is_symlink() {
+                walk(base, &e.path(), out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+/// The build logs of a cache, by directory, with the home directory and
+/// CMake's timings taken out.
+fn logs(home: &Path) -> Vec<(String, String)> {
+    let c = home.join("cache/c");
+    let mut out: Vec<(String, String)> = std::fs::read_dir(&c)
+        .unwrap()
+        .flatten()
+        .map(|e| {
+            let text = std::fs::read_to_string(e.path().join("build.log")).unwrap_or_default();
+            let text: String = text
+                .replace(&*home.to_string_lossy(), "HOME")
+                .lines()
+                .map(|l| match l.find(" done (") {
+                    Some(at) => format!("{}\n", &l[..at]),
+                    None => format!("{l}\n"),
+                })
+                .collect();
+            (e.file_name().to_string_lossy().into_owned(), text)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn the_dovy_compiler_builds_c_libraries_from_source_as_the_rust_one_does() {
+    if !have("git") || !have("cmake") || !have("make") || !have("tar") {
+        eprintln!("skipped: git, cmake, make and tar are needed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    let makefile = |name: &str| {
+        format!(
+            "all: lib{name}.a\nlib{name}.a: {name}.o\n\tar rcs lib{name}.a {name}.o\n{name}.o: {name}.c\n\t$(CC) $(CFLAGS) -c {name}.c -o {name}.o\ninstall: all\n\tmkdir -p $(PREFIX)/lib $(PREFIX)/include\n\tcp lib{name}.a $(PREFIX)/lib/\n\tcp {name}.h $(PREFIX)/include/\n"
+        )
+    };
+    write_tree(
+        &base,
+        &[
+            (
+                "adder/CMakeLists.txt",
+                "cmake_minimum_required(VERSION 3.10)\nproject(adder C)\nadd_library(adder adder.c)\ntarget_compile_definitions(adder PRIVATE OFFSET=${ADDER_OFFSET})\ninstall(TARGETS adder ARCHIVE DESTINATION lib)\ninstall(FILES adder.h DESTINATION include)\n",
+            ),
+            ("adder/adder.h", "int adder_add(int a, int b);\n"),
+            ("adder/adder.c", "#include \"adder.h\"\nint adder_add(int a, int b) { return a + b + OFFSET; }\n"),
+            ("mul/mul.h", "long mul(long a, long b);\n"),
+            ("mul/mul.c", "#include \"mul.h\"\nlong mul(long a, long b) { return a * b; }\n"),
+            ("mul/Makefile", &makefile("mul")),
+            ("archive/div-1.0/div.h", "long divide(long a, long b);\n"),
+            ("archive/div-1.0/div.c", "#include \"div.h\"\nlong divide(long a, long b) { return a / b; }\n"),
+            ("archive/div-1.0/Makefile", &makefile("div")),
+        ],
+    );
+    let git = |dir: &Path, args: &[&str]| {
+        let o = Command::new("git")
+            .args(["-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "init.defaultBranch=main"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", stderr(&o));
+    };
+    // `mul` is taken at its newest version tag.
+    for (name, tags) in [("adder", &["v1.0.0"][..]), ("mul", &["v0.1.0", "v0.3.0-beta"])] {
+        let d = base.join(name);
+        git(&d, &["init", "-q"]);
+        git(&d, &["add", "-A"]);
+        git(&d, &["commit", "-qm", "first"]);
+        for t in tags {
+            git(&d, &["tag", t]);
+        }
+    }
+    let o = Command::new("tar")
+        .args(["czf", "../div-1.0.tar.gz", "div-1.0"])
+        .current_dir(base.join("archive"))
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let manifest = |sum: &str| {
+        format!(
+            "[package]\nname = \"app\"\n\n[c-dependencies]\nadder = {{ git = \"file://{0}/adder\", tag = \"v1.0.0\", header = \"adder.h\", options = {{ ZLEVEL = true, ADDER_OFFSET = 100 }} }}\nmul = {{ git = \"file://{0}/mul\", header = \"mul.h\" }}\ndiv = {{ url = \"file://{0}/div-1.0.tar.gz\", header = \"div.h\"{sum} }}\n",
+            base.display()
+        )
+    };
+    let main = "import c \"adder.h\"\nimport c \"mul.h\"\nimport c \"div.h\"\n\nfun main() {\n    unsafe {\n        print(adder.adder_add(1, 2))\n        print(mul.mul(6, 7))\n        print(div.divide(84, 2))\n    }\n}\n";
+    for side in ["rust", "dovy"] {
+        write_tree(&base.join(side), &[("dovy.toml", &manifest("")), ("src/main.dovy", main)]);
+    }
+    let (rust_home, dovy_home) = (base.join("home-rust"), base.join("home-dovy"));
+    let with_rust = |home: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(["build", "-o"])
+            .arg(base.join("app-rust"))
+            .current_dir(base.join("rust"))
+            .env("NO_COLOR", "1")
+            .env("DOVY_HOME", home)
+            .output()
+            .expect("runs dovy")
+    };
+    let with_dovy = |home: &Path| {
+        Command::new(&dovyc)
+            .args(["build", ".", "-o"])
+            .arg(base.join("app-dovy"))
+            .arg("--std")
+            .arg(root().join("std"))
+            .arg("--prelude")
+            .arg(root().join("crates/dovy_hir/src"))
+            .arg("--runtime")
+            .arg(&runtime)
+            .current_dir(base.join("dovy"))
+            .env("NO_COLOR", "1")
+            .env("DOVY_HOME", home)
+            .output()
+            .expect("runs dovyc")
+    };
+    // `dovy build` names what it built; `dovyc build` does not.
+    let shown = |o: &Output| -> String {
+        stderr(o).lines().filter(|l| !l.starts_with("Built ")).map(|l| format!("{l}\n")).collect()
+    };
+    let run = |exe: &str| {
+        let o = Command::new(base.join(exe)).output().unwrap();
+        assert!(o.status.success(), "{exe}: {}", stderr(&o));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+
+    let want = with_rust(&rust_home);
+    assert!(want.status.success(), "{}", stderr(&want));
+    let got = with_dovy(&dovy_home);
+    assert!(got.status.success(), "{}", stderr(&got));
+    assert_eq!(shown(&want), shown(&got));
+    for name in ["adder (cmake", "mul (make", "div (make"] {
+        assert!(stderr(&got).contains(&format!("   Building C library {name}, ")), "{}", stderr(&got));
+    }
+    assert_eq!(run("app-rust"), "103\n42\n42\n");
+    assert_eq!(run("app-dovy"), "103\n42\n42\n");
+    let lock = std::fs::read_to_string(base.join("dovy/dovy.lock")).unwrap();
+    assert_eq!(std::fs::read_to_string(base.join("rust/dovy.lock")).unwrap(), lock);
+    assert!(lock.contains("name     = \"mul\"\nsource   = \"git+file://"), "{lock}");
+    assert!(lock.contains("tag      = \"v0.1.0\""), "{lock}");
+    assert!(lock.contains("source   = \"archive+file://"), "{lock}");
+    // The same directories, files and commands.
+    assert_eq!(tree(&rust_home.join("cache/c")), tree(&dovy_home.join("cache/c")));
+    assert_eq!(tree(&rust_home.join("cache/archives")), tree(&dovy_home.join("cache/archives")));
+    assert_eq!(logs(&rust_home), logs(&dovy_home));
+
+    // Pinned by the lock file and cached: nothing is built again, by
+    // either compiler, in either cache.
+    for (o, what) in [
+        (with_dovy(&dovy_home), "dovyc, its own cache"),
+        (with_dovy(&rust_home), "dovyc, the Rust compiler's cache"),
+        (with_rust(&dovy_home), "dovy, the cache of dovyc"),
+    ] {
+        assert!(o.status.success(), "{what}: {}", stderr(&o));
+        assert!(!stderr(&o).contains("Building"), "{what}: {}", stderr(&o));
+    }
+    assert_eq!(run("app-dovy"), "103\n42\n42\n");
+    assert_eq!(std::fs::read_to_string(base.join("dovy/dovy.lock")).unwrap(), lock);
+
+    // An archive that is not the one required.
+    for side in ["rust", "dovy"] {
+        let sum = format!(", sha256 = \"{}\"", "0".repeat(64));
+        std::fs::write(base.join(side).join("dovy.toml"), manifest(&sum)).unwrap();
+    }
+    let want = with_rust(&rust_home);
+    let got = with_dovy(&dovy_home);
+    assert!(!got.status.success());
+    assert!(stderr(&got).contains("the archive changed"), "{}", stderr(&got));
+    assert_eq!(shown(&want), shown(&got));
+    assert_eq!(want.status.code(), got.status.code());
+}

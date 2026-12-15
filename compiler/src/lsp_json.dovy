@@ -1,0 +1,109 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// JSON for `dovyc lsp`: reading what the editor sends and writing the
+// answers, over `json.JsonValue`.
+
+import json.{JsonValue, JsonMember}
+
+internal fun jnull(): JsonValue = JsonValue.Null
+
+internal fun jstr(s: String): JsonValue = JsonValue.Str(s)
+
+internal fun jint(n: Int): JsonValue = JsonValue.Integer(n)
+
+internal fun jbool(b: Bool): JsonValue = JsonValue.Bool(b)
+
+internal fun jarr(items: List<JsonValue>): JsonValue = JsonValue.Array(items)
+
+internal fun jstrs(items: List<String>): JsonValue {
+    var out: List<JsonValue> = []
+    for s in items {
+        out.add(JsonValue.Str(s))
+    }
+    return JsonValue.Array(out)
+}
+
+// An object of `pairs`, in their order.
+internal fun jobj(pairs: List<(String, JsonValue)>): JsonValue {
+    var members: List<JsonMember> = []
+    for p in pairs {
+        members.add(JsonMember(p.0, p.1))
+    }
+    return JsonValue.Object(members)
+}
+
+// `v` with the member `key` set to `value`, added at the end when new.
+internal fun jset(v: JsonValue, key: String, value: JsonValue): JsonValue {
+    match v {
+        JsonValue.Object(members) -> {
+            var out: List<JsonMember> = []
+            var found = false
+            for m in members {
+                if m.key == key {
+                    out.add(JsonMember(key, value))
+                    found = true
+                } else {
+                    out.add(m)
+                }
+            }
+            if not found {
+                out.add(JsonMember(key, value))
+            }
+            return JsonValue.Object(out)
+        }
+        else -> return v
+    }
+}
+
+// The member `key` of `v`, or null.
+internal fun jget(v: JsonValue?, key: String): JsonValue? {
+    let x = v ?? return null
+    return x.get(key)
+}
+
+internal fun jpath(v: JsonValue?, keys: List<String>): JsonValue? {
+    var at = v
+    for k in keys {
+        at = jget(at, k)
+    }
+    return at
+}
+
+internal fun asStr(v: JsonValue?): String? {
+    let x = v ?? return null
+    match x {
+        JsonValue.Str(s) -> return s
+        else -> return null
+    }
+}
+
+internal fun asInt(v: JsonValue?): Int? {
+    let x = v ?? return null
+    match x {
+        JsonValue.Integer(n) -> return n
+        JsonValue.Number(f) -> return Int(f)
+        else -> return null
+    }
+}
+
+internal fun asBool(v: JsonValue?): Bool? {
+    let x = v ?? return null
+    match x {
+        JsonValue.Bool(b) -> return b
+        else -> return null
+    }
+}
+
+internal fun asList(v: JsonValue?): List<JsonValue> {
+    let x = v ?? return []
+    match x {
+        JsonValue.Array(items) -> return items
+        else -> return []
+    }
+}
+
+internal fun isNullish(v: JsonValue?): Bool {
+    let x = v ?? return true
+    return x.isNull
+}
