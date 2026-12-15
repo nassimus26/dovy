@@ -755,7 +755,11 @@ impl<'a> BodyCk<'a> {
                 }
             }
             Source::Const { node, .. } | Source::Lazy { node, .. } | Source::Default { expr: node, .. } => {
-                let expr = if matches!(node.kind(), CONST_DECL | LET_DECL) { initializer(&node) } else { Some(node) };
+                let expr = if matches!(node.kind(), CONST_DECL | LET_DECL | BODY_FIELD) {
+                    initializer(&node)
+                } else {
+                    Some(node)
+                };
                 if let Some(expr) = expr {
                     let root = match ck.ret {
                         Some(t) => ck.expr(&expr, Expect::Ty(t)),
@@ -3601,7 +3605,18 @@ impl<'a> BodyCk<'a> {
                 }
             }
             ExprKind::Call { func, .. }
-                if self.cx.members.iter().any(|m| m.values().any(|v| *v == Member::Getter(func))) =>
+                if matches!(self.cx.sources[func.0 as usize], Source::Const { .. } | Source::LazyGetter { .. })
+                    && self.cx.members.iter().any(|m| m.values().any(|v| *v == Member::StaticGetter(func))) =>
+            {
+                Err((
+                    "a `static const` or `static lazy let` of a type is computed once and cannot be assigned".into(),
+                    Some("for state that changes, keep a `shared class` or an `Atomic` in a `static lazy let`".into()),
+                ))
+            }
+            ExprKind::Call { func, .. }
+                if self.cx.members.iter().any(|m| {
+                    m.values().any(|v| matches!(v, Member::Getter(f) | Member::StaticGetter(f) if *f == func))
+                }) =>
             {
                 Err(("a property without a setter cannot be assigned".into(), None))
             }
@@ -8444,7 +8459,10 @@ impl<'a> BodyCk<'a> {
         if let Some(adt) = self.static_base(&base) {
             match self.cx.members[adt.0 as usize].get(&name).copied() {
                 Some(Member::Variant(v)) => return self.variant_value(adt, v, range, expect),
-                Some(Member::StaticGetter(f)) => return self.finish_call(f, None, &[], range, expect),
+                Some(Member::StaticGetter(f)) => {
+                    self.check_vis(adt, &name, name_range);
+                    return self.finish_call(f, None, &[], range, expect);
+                }
                 Some(Member::Static(_)) => {
                     self.error_help(name_range, format!("`{name}` is a function"), format!("call it: `{name}(...)`"));
                 }

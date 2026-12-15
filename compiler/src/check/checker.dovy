@@ -2452,6 +2452,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if fd.owner >= 0 and (fd.kind == FuncKind.Method or fd.kind == FuncKind.Static) {
                 let pieces = fd.name.split(".")
                 let m = ck.cx.member(fd.owner, pieces[pieces.count - 1])
+                let src = ck.cx.source(e.a).kind
+                if m != null and m.kind == MEMBER_STATIC_GETTER and m.id == e.a and (src == SOURCE_CONST or src == SOURCE_LAZY_GETTER) {
+                    whyHelp = "for state that changes, keep a `shared class` or an `Atomic` in a `static lazy let`"
+                    return "a `static const` or `static lazy let` of a type is computed once and cannot be assigned"
+                }
                 if m != null and (m.kind == MEMBER_GETTER or m.kind == MEMBER_STATIC_GETTER) and m.id == e.a {
                     return "a property without a setter cannot be assigned"
                 }
@@ -6755,6 +6760,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return variantValue(adt, m.id, start, end, expect)
             }
             if m.kind == MEMBER_STATIC_GETTER {
+                checkVis(adt, name, nameAt)
                 return finishCall(m.id, -1, [], start, end, expect)
             }
             if m.kind == MEMBER_STATIC {
