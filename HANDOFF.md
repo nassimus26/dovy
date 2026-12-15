@@ -43,14 +43,19 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
 - **At most 6 lanes at once** (the token cost). Each lane is one session on
   its own branch, `claude/<topic>`.
 - **Priority:** Phase 3, the compiler written in Dovy, comes before
-  everything else. Phase 6 (cache and broker) waits for it.
+  everything else. Dovy-Cache and Dovy-Stream
+  (steps of Phase 5, the proofs of concept) wait for it.
 - Cartocrypt is a separate product and not part of this repository.
 
 ## Where progress is recorded
 
 - `spec/roadmap.md`, "Implementation status": the source of truth. It has
   one row per step, with a percentage and what is left. Overall on
-  2026-12-14: about 48% (55.0 of 114.2 units). Phase 3 is at about 86%.
+  2026-12-15: about 47% (57.7 of 123.7 units). Phase 3 is at about 96%.
+  Since 2026-12-15, Phase 5 "Proofs of concept" holds every proof of
+  concept as a step (5.1 Dovy-DB, 5.2 Dovy-Cache, 5.3 Dovy-Stream,
+  5.4 Dovy-AI, 5.5 Dovy-UI); the migration demo is Phase 6, Usable 0.x
+  Phase 7, 1.0 Phase 8.
 - `bench/results/HISTORY.md` and `bench/results/*.json|md` hold benchmark runs; see
   `bench/README.md`.
 - `docs/ai/dovy-essentials.md`: the hand-written guide to the language for
@@ -224,11 +229,16 @@ that compares their dumps.
    release ships `lib/python` and `lib/cpython`). Downloads go through
    std's `http.Client` (`download.dovy`: redirects, 4 GiB, reqwest's
    status message; test in `selfhost_cbuild`, skipped offline); archives
-   are still unpacked by `tar`, since std has no tar reader and `fs`
-   cannot make symbolic links or set a file's mode (interpreter archives
-   need both). `dovyc fetch [--target T]... [--offline]` is done
+   are unpacked by std's `archive` (`std/archive/tar.dovy`, spec 17.13:
+   `readTar`, `writeTar`, `unpackTar`, `unpack`; test
+   `run/archive_tar.dovy`) over `compress.gunzip` and the links and modes
+   `fs` gained (`fs.symlink`, `readLink`, `isLink`, `mode`, `setMode`;
+   test `run/fs_links_modes.dovy`): no `tar` program is run any more, in
+   `unpackArchive` (pyenv.dovy, with `linksOutside = true` as Rust makes
+   links as written) or for `git archive` output (fetch.dovy). Windows
+   links are untested outside real Windows (wine stubs them). `dovyc fetch [--target T]... [--offline]` is done
    (`fetchProject` in update.dovy; `selfhost_python`), and `--offline`
-   may come before the command as with `dovy`. Claimed 12-15 by the cloud thread "Port MIR and ownership (Fable)": symbolic links and file modes in std `fs`, then a tar reader, so that dovyc unpacks archives without `tar`. Untyped `import py "m"` modules are bound as in Rust
+   may come before the command as with `dovy`. Untyped `import py "m"` modules are bound as in Rust
    (`python.__module`, or the stub's typed binding).
    Both share one `Foreign` with `parseForeign`/`writeForeign` (lock.dovy)
    and `fetchArchive`/`unpackArchive` (pyenv.dovy); each reads the lock
@@ -267,7 +277,9 @@ that compares their dumps.
    `run/os_run_redirect.dovy`), and `Tail` in test.dovy follows the file,
    so `--format teamcity` fills an IDE's tree live and the tests' standard
    error shows at once, as with `dovy test`. A `Process` handle with pipes
-   is still not in the standard library.
+   is still not in the standard library (claimed 12-15 by the cloud
+   thread "Port MIR and ownership (Fable)": `os.start` giving a `Process`
+   with its input and outputs as streams, `wait`, `kill`).
    The standard streams are files in the standard library: `fs.stdin()`,
    `fs.stdout()`, `fs.stderr()` (spec 17.10, test `run/fs_stdin.dovy`;
    `File.read` and `readBytes` now give what `readLine` read ahead first).
@@ -380,7 +392,11 @@ that compares their dumps.
      49381345614), then passed 6 times in a row on the runner: a flake.
 5. **Packaging and releases**: see "Releases and packages". v0.1.1 is out
    and every channel serves it. Left: submit winget (owner's account), the
-   optional `PACKAGES_TOKEN` secret, and the Marketplace tokens.
+   optional `PACKAGES_TOKEN` secret, and the Marketplace tokens. VS Code
+   Marketplace: publisher `nmoualek` (extension id `nmoualek.dovy`), trusted
+   publishing from release.yml (OIDC, no secret). Open VSX: secret `OVSX_PAT`
+   (namespace `nmoualek`). JetBrains: `PUBLISH_TOKEN`, or Keychain item `dovy-jetbrains` on the Mac, for
+   `editors/release-intellij.sh`.
 6. **Language survey** (branch `claude/language-survey`; the older
    `claude/project-thread-8lc4ay` is fully merged). The report is
    [docs/research/language-survey.md](docs/research/language-survey.md): Mk,

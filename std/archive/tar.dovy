@@ -1,0 +1,576 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `archive` (chapter 17.13): tar archives read and written in memory, and
+// unpacked into a directory without leaving it.
+//
+//     let entries = archive.readTar(compress.gunzip(bytes)?)?
+//     archive.unpackTar(bytes, "vendor/zlib", strip = 1)?
+//
+// Reading takes the ustar format with its name prefix, GNU long names and
+// long link names, and pax extended headers (`path`, `linkpath`, `size`);
+// sizes in octal or base 256; every header's checksum is checked. Writing
+// gives ustar, with a pax header for a name that does not fit.
+
+import fs
+
+// An archive that is not what it claims, or that `unpackTar` refuses.
+pub value ArchiveError(pub detail: String) : Error {
+    pub get message: String = detail
+}
+
+// What an entry of an archive is.
+pub enum TarKind { File, Directory, Link, HardLink, Other }
+
+// One entry: its path with `/` between its parts, its contents (of a
+// file), its permission bits, where a link leads, and when it was last
+// modified, in seconds since 1970.
+pub value TarEntry(
+    pub path: String,
+    pub kind: TarKind = TarKind.File,
+    pub data: Bytes = Bytes.empty(),
+    pub mode: Int = 0o644,
+    pub linkTarget: String = "",
+    pub modified: Int = 0,
+)
+
+const BLOCK: Int = 512
+
+// The text of a field: its bytes up to the first NUL.
+fun fieldText(b: Bytes, at: Int, length: Int): String {
+    var end = at
+    while end < at + length and b.readU8(end) != 0 {
+        end += 1
+    }
+    return __string(b.slice(at, end).toList())
+}
+
+// The number of a field: octal digits between spaces and NULs, or, with
+// the first bit set, a number in base 256. -1 when it is neither.
+fun fieldNumber(b: Bytes, at: Int, length: Int): Int {
+    if (b.readU8(at) & 0x80) != 0 {
+        var v = b.readU8(at) & 0x7F
+        var k = 1
+        while k < length {
+            if v > 0x7FFFFFFFFFFF {
+                return -1
+            }
+            v = (v << 8) | b.readU8(at + k)
+            k += 1
+        }
+        return v
+    }
+    var v = 0
+    var k = 0
+    var digits = false
+    while k < length {
+        let c = b.readU8(at + k)
+        k += 1
+        if c == 32 or c == 0 {
+            if digits {
+                break
+            }
+            continue
+        }
+        if c < 48 or c > 55 {
+            return -1
+        }
+        v = v * 8 + (c - 48)
+        digits = true
+    }
+    return v
+}
+
+fun allZeros(b: Bytes, at: Int): Bool {
+    var k = 0
+    while k < BLOCK {
+        if b.readU8(at + k) != 0 {
+            return false
+        }
+        k += 1
+    }
+    return true
+}
+
+// The sum of a header's bytes, its checksum field counted as spaces.
+fun headerSum(b: Bytes, at: Int): Int {
+    var sum = 0
+    var k = 0
+    while k < BLOCK {
+        sum += if k >= 148 and k < 156 { 32 } else { b.readU8(at + k) }
+        k += 1
+    }
+    return sum
+}
+
+// The records of a pax extended header, `LENGTH KEY=VALUE\n` each.
+fun paxRecords(data: Bytes): Map<String, String> {
+    var out: Map<String, String> = [:]
+    var at = 0
+    while at < data.count {
+        var space = at
+        while space < data.count and data.readU8(space) != 32 {
+            space += 1
+        }
+        let length = __string(data.slice(at, space).toList()).toInt() ?? 0
+        if length <= space - at + 1 or at + length > data.count {
+            break
+        }
+        let record = __string(data.slice(space + 1, at + length - 1).toList())
+        let eq = record.__find("=", 0)
+        if eq > 0 {
+            out[record.__slice(0, eq)] = record.__slice(eq + 1, record.byteCount)
+        }
+        at += length
+    }
+    return out
+}
+
+/// The entries of a tar archive, in its order. The headers that only
+/// describe the next entry (long names, pax records) are applied to it
+/// and left out.
+pub fun readTar(bytes: Bytes): Result<List<TarEntry>, ArchiveError> {
+    var out: List<TarEntry> = []
+    var at = 0
+    // What the headers before an entry say of it.
+    var longName: String? = null
+    var longLink: String? = null
+    var pax: Map<String, String> = [:]
+    while at + BLOCK <= bytes.count {
+        if allZeros(bytes, at) {
+            break
+        }
+        let stored = fieldNumber(bytes, at + 148, 8)
+        if stored != headerSum(bytes, at) {
+            return Err(
+                ArchiveError("not a tar archive: the header at byte $at has a wrong checksum"),
+            )
+        }
+        var size = fieldNumber(bytes, at + 124, 12)
+        if size < 0 {
+            return Err(ArchiveError("the tar header at byte $at has a size that is not a number"))
+        }
+        let type = bytes.readU8(at + 156)
+        let start = at + BLOCK
+        if start + size > bytes.count {
+            return Err(ArchiveError("the tar archive ends inside the entry at byte $at"))
+        }
+        let next = start + (size + BLOCK - 1) / BLOCK * BLOCK
+        at = next
+        // 'L' and 'K': the GNU long name and long link name of the next
+        // entry; 'x': its pax records; 'g': records for the whole archive.
+        if type == 76 {
+            longName = fieldText(bytes, start, size)
+            continue
+        }
+        if type == 75 {
+            longLink = fieldText(bytes, start, size)
+            continue
+        }
+        if type == 120 {
+            pax = paxRecords(bytes.slice(start, start + size))
+            continue
+        }
+        if type == 103 {
+            continue
+        }
+        var path = fieldText(bytes, start - BLOCK, 100)
+        let ustar = fieldText(bytes, start - BLOCK + 257, 5) == "ustar"
+        if ustar {
+            let prefix = fieldText(bytes, start - BLOCK + 345, 155)
+            if prefix != "" {
+                path = "$prefix/$path"
+            }
+        }
+        var link = fieldText(bytes, start - BLOCK + 157, 100)
+        path = pax["path"] ?? longName ?? path
+        link = pax["linkpath"] ?? longLink ?? link
+        // A pax size is that of the data that follows, already skipped by
+        // the header's own size unless that one was too small to say it.
+        let paxSize = (pax["size"] ?? "").toInt()
+        if paxSize != null and paxSize != size {
+            if start + paxSize > bytes.count {
+                return Err(
+                    ArchiveError("the tar archive ends inside the entry at byte ${start - BLOCK}"),
+                )
+            }
+            size = paxSize
+            at = start + (size + BLOCK - 1) / BLOCK * BLOCK
+        }
+        longName = null
+        longLink = null
+        pax = [:]
+        // '0' and NUL: a file ('7' too, a file laid out in one piece);
+        // '5': a directory; '2': a symbolic link; '1': a hard link.
+        var kind = TarKind.Other
+        if type == 48 or type == 0 or type == 55 {
+            kind = if path.endsWith("/") { TarKind.Directory } else { TarKind.File }
+        } else if type == 53 {
+            kind = TarKind.Directory
+        } else if type == 50 {
+            kind = TarKind.Link
+        } else if type == 49 {
+            kind = TarKind.HardLink
+        }
+        let mode = fieldNumber(bytes, start - BLOCK + 100, 8)
+        let modified = fieldNumber(bytes, start - BLOCK + 136, 12)
+        let data =
+            if kind == TarKind.File { bytes.slice(start, start + size) } else { Bytes.empty() }
+        out.add(
+            TarEntry(
+                path,
+                kind,
+                data,
+                if mode < 0 { 0o644 } else { mode & 0o7777 },
+                link,
+                if modified < 0 { 0 } else { modified },
+            ),
+        )
+    }
+    // What is left is the end of the archive, or nothing: not a piece of
+    // a header.
+    if at < bytes.count and bytes.count - at < BLOCK {
+        var k = at
+        while k < bytes.count {
+            if bytes.readU8(k) != 0 {
+                return Err(ArchiveError("the tar archive ends inside the header at byte $at"))
+            }
+            k += 1
+        }
+    }
+    return Ok(out)
+}
+
+// `v` in octal, `width` bytes with a NUL at the end.
+fun addOctal(out: ByteBuffer, v: Int, width: Int) {
+    var digits: List<u8> = []
+    var n = v
+    while digits.count < width - 1 {
+        digits.add(u8(48 + n % 8))
+        n = n / 8
+    }
+    var k = digits.count - 1
+    while k >= 0 {
+        out.add(digits[k])
+        k -= 1
+    }
+    out.add(u8(0))
+}
+
+fun addField(out: ByteBuffer, text: String, width: Int) {
+    let bytes = text.bytes()
+    var k = 0
+    while k < width {
+        out.add(if k < bytes.count { bytes[k] } else { u8(0) })
+        k += 1
+    }
+}
+
+// One header block and the data after it, padded to whole blocks.
+fun addEntry(
+    out: ByteBuffer,
+    name: String,
+    type: Int,
+    data: Bytes,
+    mode: Int,
+    link: String,
+    modified: Int,
+) {
+    let at = out.count
+    addField(out, name, 100)
+    addOctal(out, mode & 0o7777, 8)
+    addOctal(out, 0, 8)
+    addOctal(out, 0, 8)
+    addOctal(out, data.count, 12)
+    addOctal(out, modified, 12)
+    addField(out, "        ", 8)
+    out.add(u8(type))
+    addField(out, link, 100)
+    addField(out, "ustar", 6)
+    addField(out, "00", 2)
+    addField(out, "", BLOCK - 265)
+    var sum = 0
+    var k = 0
+    while k < BLOCK {
+        sum += Int(out[at + k])
+        k += 1
+    }
+    // Six octal digits, a NUL and a space, as tar writes it.
+    var digit = 5
+    var n = sum
+    while digit >= 0 {
+        out.writeU8(at + 148 + digit, 48 + n % 8)
+        n = n / 8
+        digit -= 1
+    }
+    out.writeU8(at + 154, 0)
+    out.writeU8(at + 155, 32)
+    out.addBytes(data)
+    var pad = (BLOCK - data.count % BLOCK) % BLOCK
+    while pad > 0 {
+        out.add(u8(0))
+        pad -= 1
+    }
+}
+
+// A pax record: its own length in digits, a space, `key=value` and a
+// line end.
+fun paxRecord(key: String, value: String): String {
+    let body = " $key=$value\n"
+    var length = body.byteCount + 1
+    while "$length".byteCount + body.byteCount != length {
+        length = "$length".byteCount + body.byteCount
+    }
+    return "$length$body"
+}
+
+/// A tar archive of `entries`, in their order, in the ustar format. A
+/// path or a link target of more than 100 bytes is written in a pax
+/// header before its entry, which every current tar reads.
+pub fun writeTar(entries: List<TarEntry>): Bytes {
+    let out = ByteBuffer()
+    for e in entries {
+        var path = e.path
+        if e.kind == TarKind.Directory and not path.endsWith("/") {
+            path = "$path/"
+        }
+        var records = ""
+        if path.byteCount > 100 {
+            records = records + paxRecord("path", path)
+        }
+        if e.linkTarget.byteCount > 100 {
+            records = records + paxRecord("linkpath", e.linkTarget)
+        }
+        if records != "" {
+            addEntry(
+                out,
+                "PaxHeader",
+                120,
+                Bytes.of(records.bytes().toList()),
+                0o644,
+                "",
+                e.modified,
+            )
+        }
+        let type = match e.kind {
+            TarKind.File      -> 48
+            TarKind.Directory -> 53
+            TarKind.Link      -> 50
+            TarKind.HardLink  -> 49
+            TarKind.Other     -> 48
+        }
+        let data = if e.kind == TarKind.File { e.data } else { Bytes.empty() }
+        addEntry(
+            out,
+            path.__slice(0, if path.byteCount > 100 { 100 } else { path.byteCount }),
+            type,
+            data,
+            e.mode,
+            e.linkTarget.__slice(
+                0,
+                if e.linkTarget.byteCount > 100 { 100 } else { e.linkTarget.byteCount },
+            ),
+            e.modified,
+        )
+    }
+    // Two empty blocks end an archive.
+    var k = 0
+    while k < 2 * BLOCK {
+        out.add(u8(0))
+        k += 1
+    }
+    return out.toBytes()
+}
+
+// The parts of a path in an archive, without `.` and empty parts; null
+// when it is absolute or has `..`: it would leave the directory.
+fun safeParts(path: String): List<String>? {
+    if path.startsWith("/") or path.startsWith("\\") or (
+        path.byteCount > 1 and path.__byte(1) == 58
+    ) {
+        return null
+    }
+    var out: List<String> = []
+    for part in path.replace("\\", "/").split("/") {
+        if part == "" or part == "." {
+            continue
+        }
+        if part == ".." {
+            return null
+        }
+        out.add(part)
+    }
+    return out
+}
+
+// Whether a link at `parts` to `target` stays under the directory that
+// is unpacked into.
+fun linkStaysInside(parts: List<String>, target: String): Bool {
+    if target.startsWith("/") or target.startsWith("\\") or (
+        target.byteCount > 1 and target.__byte(1) == 58
+    ) {
+        return false
+    }
+    var depth = parts.count - 1
+    for part in target.replace("\\", "/").split("/") {
+        if part == "" or part == "." {
+            continue
+        }
+        if part == ".." {
+            depth -= 1
+            if depth < 0 {
+                return false
+            }
+        } else {
+            depth += 1
+        }
+    }
+    return true
+}
+
+fun failed(path: String, e: fs.IoError): ArchiveError =
+    ArchiveError("cannot write $path: ${e.message}")
+
+/// Unpack a tar archive into the directory `dest`, made if needed, and
+/// give the number of entries written. `strip` leaves out that many
+/// directories at the start of every path, as `tar --strip-components`.
+///
+/// Nothing is written outside `dest`: an entry whose path is absolute or
+/// has `..`, and a link that leads outside, are errors, and an entry is
+/// not written through a link that an earlier entry made. Files get their
+/// permission bits, with the owner's read and write added. Where the
+/// system refuses to make a symbolic link (Windows without the right),
+/// a link to a file of the archive becomes a copy of it and any other
+/// link is left out. Devices and other special entries are left out.
+///
+/// `linksOutside = true` makes the links that lead outside as they are,
+/// for an archive that is trusted to name files of the machine: still
+/// nothing is written through them.
+pub fun unpackTar(
+    bytes: Bytes,
+    dest: String,
+    strip: Int = 0,
+    linksOutside: Bool = false,
+): Result<Int, ArchiveError> = unpack(readTar(bytes)?, dest, strip, linksOutside)
+
+/// Write entries under the directory `dest` as `unpackTar` does: for
+/// the entries of an archive that were read, then chosen.
+pub fun unpack(
+    entries: List<TarEntry>,
+    dest: String,
+    strip: Int = 0,
+    linksOutside: Bool = false,
+): Result<Int, ArchiveError> {
+    match fs.createDir(dest, parents = true) {
+        Err(e) -> return Err(failed(dest, e))
+        Ok(_)  -> {}
+    }
+    var written = 0
+    // The directories known to be real ones, not links.
+    var made: Set<String> = Set()
+    // Where each file was written, for the hard links to it.
+    var files: Map<String, String> = [:]
+    for e in entries {
+        let all = safeParts(e.path) ?? return Err(
+            ArchiveError("the archive holds a path outside its directory: ${e.path}"),
+        )
+        let parts = all.drop(if strip < all.count { strip } else { all.count })
+        if parts.isEmpty or e.kind == TarKind.Other {
+            continue
+        }
+        // Each directory on the way, which must not be a link.
+        var dir = dest
+        var k = 0
+        let last = if e.kind == TarKind.Directory { parts.count } else { parts.count - 1 }
+        while k < last {
+            dir = fs.join(dir, parts[k])
+            k += 1
+            if made.contains(dir) {
+                continue
+            }
+            if fs.isLink(dir) {
+                return Err(ArchiveError("the archive writes through a link: ${e.path}"))
+            }
+            if not fs.isDirectory(dir) {
+                match fs.createDir(dir) {
+                    Err(x) -> return Err(failed(dir, x))
+                    Ok(_)  -> {}
+                }
+            }
+            made.add(dir)
+        }
+        if e.kind == TarKind.Directory {
+            written += 1
+            continue
+        }
+        let out = fs.join(dir, parts[parts.count - 1])
+        // What an earlier entry or an earlier run left there.
+        if fs.isLink(out) or fs.exists(out) {
+            match fs.remove(out) {
+                Err(x) -> return Err(failed(out, x))
+                Ok(_)  -> {}
+            }
+        }
+        if e.kind == TarKind.File {
+            match fs.writeBytes(out, e.data) {
+                Err(x) -> return Err(failed(out, x))
+                Ok(_)  -> {}
+            }
+            match fs.setMode(out, (e.mode & 0o777) | 0o600) {
+                Err(x) -> return Err(failed(out, x))
+                Ok(_)  -> {}
+            }
+            files[parts.join("/")] = out
+        } else if e.kind == TarKind.HardLink {
+            // A second name of a file of the archive: a copy of it.
+            let target = (safeParts(e.linkTarget) ?? []).drop(strip).join("/")
+            let from = files[target] ?? return Err(
+                ArchiveError(
+                    "the archive links ${e.path} to ${e.linkTarget}, which it does not hold before it",
+                ),
+            )
+            let data = match fs.readBytes(from) {
+                Ok(d)  -> d
+                Err(x) -> return Err(failed(out, x))
+            }
+            match fs.writeBytes(out, data) {
+                Err(x) -> return Err(failed(out, x))
+                Ok(_)  -> {}
+            }
+            match fs.setMode(out, (fs.mode(from).ok() ?? 0o644) | 0o600) {
+                Err(x) -> return Err(failed(out, x))
+                Ok(_)  -> {}
+            }
+            files[parts.join("/")] = out
+        } else {
+            if not linksOutside and not linkStaysInside(parts, e.linkTarget) {
+                return Err(ArchiveError("the archive holds a link that leads outside its directory: ${e.path} -> ${e.linkTarget}"))
+            }
+            match fs.symlink(e.linkTarget, out) {
+                Ok(_)  -> {}
+                Err(x) -> {
+                    if x.kind != fs.IoErrorKind.PermissionDenied and x.kind != fs.IoErrorKind.Unsupported {
+                        return Err(failed(out, x))
+                    }
+                    // No right to make links: a copy of the file it
+                    // leads to, when the archive has written it.
+                    let from = fs.join(dir, e.linkTarget)
+                    if fs.exists(from) and not fs.isDirectory(from) {
+                        let data = match fs.readBytes(from) {
+                            Ok(d)  -> d
+                            Err(y) -> return Err(failed(out, y))
+                        }
+                        match fs.writeBytes(out, data) {
+                            Err(y) -> return Err(failed(out, y))
+                            Ok(_)  -> {}
+                        }
+                    } else {
+                        continue
+                    }
+                }
+            }
+        }
+        written += 1
+    }
+    return Ok(written)
+}
