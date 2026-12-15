@@ -400,6 +400,11 @@ that compares their dumps.
      before pushing with `rustup toolchain install 1.100.0 --profile
      minimal -c clippy` and `RUSTFLAGS="-D warnings" cargo +1.100.0 clippy
      --workspace --all-targets` (fixed on main 68d5312).
+     The next run (2156399) passed Lint; linux-x64, linux-arm64 and
+     macos-arm64 then hit their 3 h limit in db/s3's test: closing an HTTP
+     server waited for idle kept-alive connections, which the S3 client
+     keeps. `Listening.close()` now closes idle connections and `serve`
+     returns Ok (main 659047f, `run/server_close_idle.dovy`).
    Fixed on 15 Dec:
    - `os.run` no longer ends the program with SIGPIPE on macOS when the
      child stops reading its input (`F_SETNOSIGPIPE` on the pipe). EPIPE
