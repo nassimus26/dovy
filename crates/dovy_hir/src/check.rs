@@ -2388,8 +2388,40 @@ impl<'a> BodyCk<'a> {
                 Some(Stmt::Expr(self.setter_call(f, recv, value, range)))
             }
             QUESTION2_EQ => {
-                self.not_yet(op.text_range(), "`??=` on a property with a setter");
-                None
+                // `{ tmp = recv; if tmp.x == null { tmp.x$set(v) } }` (7.6).
+                if self.cx.hir.inner(ty).is_none() {
+                    if ty != Ty::Error {
+                        let shown = self.show(ty);
+                        self.error_help(
+                            op.text_range(),
+                            format!("`??=` sets what may be null, and this is {}, never null", a(shown.as_str())),
+                            "assign it with `=`",
+                        );
+                    }
+                    return None;
+                }
+                let value = self.expr(&rhs, Expect::Ty(ty));
+                if !ok {
+                    return None;
+                }
+                let rt = self.ty(recv);
+                let tmp = self.temp(rt);
+                let mut stmts = vec![Stmt::Let { local: tmp, init: Some(recv) }];
+                let base = self.alloc(ExprKind::Local(tmp), rt, range);
+                let read = match self.kind(target).clone() {
+                    ExprKind::Call { func, targs, .. } => {
+                        ExprKind::Call { func, receiver: Some(base), args: Vec::new(), defaults: Vec::new(), targs }
+                    }
+                    ExprKind::Field { index, .. } => ExprKind::Field { base, index },
+                    _ => unreachable!(),
+                };
+                let read = self.alloc(read, ty, range);
+                let cond = self.alloc(ExprKind::IsNull { value: read, negated: false }, Ty::Bool, range);
+                let recv = self.alloc(ExprKind::Local(tmp), rt, range);
+                let call = self.setter_call(f, recv, value, range);
+                let then = self.alloc(ExprKind::Block { stmts: vec![Stmt::Expr(call)], tail: None }, Ty::Unit, range);
+                stmts.push(Stmt::Expr(self.alloc(ExprKind::If { cond, then, els: None }, Ty::Unit, range)));
+                Some(Stmt::Expr(self.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, range)))
             }
             _ => {
                 if !ok {
