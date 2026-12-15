@@ -1849,6 +1849,77 @@ fn dovyc_writes_the_bill_of_materials_as_dovy_does() {
     assert_eq!(run("dovy", &["sbom", "out-rust/plain"]), none);
     let wrong = run("dovy", &["build", "--sbom", "xml"]);
     assert_eq!((wrong.0, wrong.2.as_str()), (Some(2), "error: --sbom xml: write `cyclonedx`, `spdx` or `none`\n"));
+    // `--size-report` and `--timings` (chapters 23.7 and 21.3): the same
+    // parts for the same reasons and the same phases; the bytes and the
+    // times are each compiler's own.
+    let numbers = |text: &str| -> String {
+        let mut out = String::new();
+        let mut digits = false;
+        for c in text.chars() {
+            if c.is_ascii_digit() || (digits && c == '.') {
+                if !digits {
+                    out.push('N');
+                }
+                digits = true;
+            } else {
+                digits = false;
+                out.push(c);
+            }
+        }
+        out
+    };
+    let mut reports = Vec::new();
+    for who in ["rust", "dovy"] {
+        let output = format!("out-{who}/sized");
+        let (code, out, err) = run(who, &["build", "--release", "--size-report", "--timings", "-o", &output]);
+        assert_eq!(code, Some(0), "{who}: {err}");
+        let (head, rest) = out.split_once("\n\nBy part:\n").unwrap_or_else(|| panic!("{who}: {out}"));
+        let (parts, largest) = rest.split_once("\n\nLargest symbols:\n").unwrap_or_else(|| panic!("{who}: {out}"));
+        assert_eq!(numbers(head), "Size of `app`: N MB on disk, N MB of code and N KB of data (chapter N)", "{who}");
+        // Each part with its reason, whatever its place by size.
+        let mut lines: Vec<String> = parts
+            .lines()
+            .map(|l| {
+                let name = l.trim_start().split("  ").next().unwrap_or("").to_string();
+                let why = l.split_once(" functions").map(|(_, w)| w.to_string()).unwrap_or_default();
+                assert!(l.starts_with("  ") && l.contains(" KB  ") || l.contains(" MB  "), "{who}: {l}");
+                format!("{name}{why}")
+            })
+            .collect();
+        lines.sort();
+        assert!(lines.iter().any(|l| l == "package `util`") && lines.iter().any(|l| l == "program `app`"), "{lines:?}");
+        assert_eq!(largest.lines().count(), 20, "{who}");
+        assert!(largest.lines().all(|l| l.contains(" KB  ") && l.contains("  [")), "{who}: {largest}");
+        // The columns are as wide as their numbers.
+        let timed: Vec<String> = err
+            .lines()
+            .filter(|l| l.starts_with("  ") || l.starts_with("Timings"))
+            .map(|l| numbers(l).split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect();
+        reports.push((lines, timed));
+    }
+    assert_eq!(reports[0], reports[1], "`dovy` (left) and `dovyc` (right) differ");
+    assert_eq!(reports[0].1.first().map(String::as_str), Some("Timings of `app`:"));
+    assert_eq!(reports[0].1.last().map(String::as_str), Some("total N ms N%"));
+    // `[profile.release] size-budget`: a release build over it fails, a
+    // dev build does not look.
+    write(&app, "dovy.toml", &format!("{manifest}\n[profile.release]\nsize-budget = \"64 KB\"\n"));
+    let over: Vec<_> = ["rust", "dovy"]
+        .iter()
+        .map(|who| {
+            let (code, _, err) = run(who, &["build", "--release", "-o", &format!("out-{who}/sized")]);
+            build(who, "plain", &[]);
+            (code, numbers(&err))
+        })
+        .collect();
+    assert_eq!(over[0], over[1]);
+    assert_eq!(over[0].0, Some(1));
+    assert!(over[0].1.contains("over its size budget of N bytes ([profile.release] size-budget)"), "{}", over[0].1);
+    write(&app, "dovy.toml", &format!("{manifest}\n[profile.release]\nsize-budget = \"1.5 XB\"\n"));
+    let bad = run("rust", &["build"]);
+    assert_eq!(bad.0, Some(1));
+    assert_eq!(run("dovy", &["build"]), bad);
+    write(&app, "dovy.toml", manifest);
     // `[build] embed-sbom`: the bill inside the program, which each reads
     // in the other's program, and the program still runs.
     if cfg!(target_os = "linux") || cfg!(target_os = "macos") {
