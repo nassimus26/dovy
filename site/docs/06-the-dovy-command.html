@@ -129,6 +129,7 @@
 <tr><td><code>--features a,b</code> / <code>--no-default-features</code></td><td>Chooses the project's features</td></tr>
 <tr><td><code>--offline</code></td><td>Uses only the cache and <code>vendor/</code>, never the network</td></tr>
 </table></div>
+<p>A build whose inputs did not change is skipped: <code>dovy build</code> and <code>dovy run</code> keep a fingerprint of every source file, embedded file, C header and library, option and <code>DOVY_*</code> variable, and of the <code>dovy</code> executable itself, and reuse the executable when they all match.</p>
 <h2 id="test-format-and-document">Test, format and document</h2>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>

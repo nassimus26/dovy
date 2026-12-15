@@ -44,16 +44,16 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
   its own branch, `claude/<topic>`.
 - **Priority:** Phase 4, the compiler written in Dovy, comes before
   everything else. Dovy-Cache and Dovy-Stream
-  (steps of Phase 5, the proofs of concept) wait for it.
+  (steps of Phase 5, the Ecosystem) wait for it.
 - Cartocrypt is a separate product and not part of this repository.
 
 ## Where progress is recorded
 
 - `spec/roadmap.md`, "Implementation status": the source of truth. It has
   one row per step, with a percentage and what is left. Overall on
-  2026-12-15: about 47% (57.7 of 123.7 units). Phase 4 is at about 96%.
-  Since 2026-12-15, Phase 5 "Proofs of concept" holds every proof of
-  concept as a step (5.1 Dovy-DB, 5.2 Dovy-Cache, 5.3 Dovy-Stream,
+  2026-12-15: about 47% (58.2 of 123.9 units). Phase 4 is at about 96%.
+  Since 2026-12-15, Phase 5 "Ecosystem" (named "Proofs of concept"
+  until the rename that day) holds every product as a step (5.1 Dovy-DB, 5.2 Dovy-Cache, 5.3 Dovy-Stream,
   5.4 Dovy-AI, 5.5 Dovy-UI); the migration demo is Phase 6, Usable 0.x
   Phase 7, 1.0 Phase 8.
 - `bench/results/HISTORY.md` and `bench/results/*.json|md` hold benchmark runs; see
@@ -225,8 +225,11 @@ that compares their dumps.
    `Cx::trait_nested`, `in_trait` set while a trait's members are read and
    checked; Dovy `traitNested`, `inTrait`). The branch `claude/type-checking`
    is merged into main and kept.
-   Left: traits with fields (5.3, other session) and traits nested in a
-   type (4.6).
+   Then traits declared inside a type (4.6, `run/nested_traits`:
+   `Cx::nested_traits`/`trait_outer`, scopes walked as `Item`s by
+   `nested_item_here`; Dovy `nestedTraits`, `nestedItemHere`), and paths of
+   any depth in patterns (`Outer.Middle.Level.Low`, which failed before).
+   Left: traits with fields (5.3, other session).
    Each addition: both checkers (Rust `crates/dovy_hir/src/check.rs`, Dovy
    `compiler/src/check/`), `dovy bodies|evaluated F` equal to `dovyc bodies|evaluated
    crates/dovy_hir/src F`, a `tests/conformance/run/` program agreeing in `run`,
@@ -319,20 +322,31 @@ that compares their dumps.
    (linux-arm64; it runs only with a `dovy` built with
    `DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu`, clang, lld,
    `gcc-aarch64-linux-gnu`, and runs the programs with `qemu-user-static`).
-   Known gaps: `import c` for a Windows target from another system reads
-   `long` with the host's width (cimport.dovy `WINDOWS` checks);
+   `import c` reads `long` with the target's width and passes clang the
+   target's flags in both compilers (cimport.dovy `windows`, cimport.rs).
+   Known gaps:
    `--target` is on `dovyc build` only, not `dovyc test`; crypto runtimes
    are the host's only, as in `dovy`.
-   `dovyc test` reads the runner's results while the tests run: the
-   runner's standard output goes to `target/test/runner.out` through the
-   new `os.run(out = os.Redirect.File(path), err = os.Redirect.Inherit)`
-   (spec 17.12; runtime process.rs `To`, the interpreter, test
-   `run/os_run_redirect.dovy`), and `Tail` in test.dovy follows the file,
+   `dovyc test` reads the runner's results while the tests run, through
+   a pipe from `os.start` (test.dovy; it followed a file written through
+   `os.run(out = os.Redirect.File(path))` before, spec 17.12, test
+   `run/os_run_redirect.dovy`),
    so `--format teamcity` fills an IDE's tree live and the tests' standard
-   error shows at once, as with `dovy test`. A `Process` handle with pipes
-   is still not in the standard library (claimed 12-15 by the cloud
-   thread "Port MIR and ownership (Fable)": `os.start` giving a `Process`
-   with its input and outputs as streams, `wait`, `kill`).
+   error shows at once, as with `dovy test`. Programs that keep running
+   are in the standard library too: `os.start` gives a `Process` value
+   any fiber may use (`stdin`, `stdout`, `stderr` as pipes, `wait`,
+   `waitFor`, `status`, `kill`, `signal`, `close`, `detach`; spec 17.12,
+   test `run/os_start.dovy`, run on Windows under Wine). The runtime
+   keeps the table of started programs (process.rs `children`, fs
+   operations 34 to 39; 40 and up are the network's), one `spawn` serves
+   `os.run` and `os.start` on each system, and the interpreter has its
+   own table (`child.rs`). Fixed with it: a
+   blocking call queued behind one that waits for it never got an I/O
+   thread (fiber.rs `offload`, `IO_QUEUED`). `group = true` on
+   `os.start` and `os.run` ends a program with the programs it started
+   (`POSIX_SPAWN_SETPGROUP` and `kill(-pid)` on Unix, a job object made
+   on a suspended process on Windows; second request field is 1 for an
+   empty environment plus 2 for a group).
    The standard streams are files in the standard library: `fs.stdin()`,
    `fs.stdout()`, `fs.stderr()` (spec 17.10, test `run/fs_stdin.dovy`;
    `File.read` and `readBytes` now give what `readLine` read ahead first).
@@ -356,9 +370,12 @@ that compares their dumps.
    Seen, not fixed (type checker): `import time.{Duration}` is an error in
    `dovy` ("package `std.time` has no `Duration`") but only an unused
    import warning in `dovyc`.
-   Phase 4 step 5 is at 100%. Ideas beyond it: `dovyc test --target`,
-   `dovyc build` through the query session, `import c` for a Windows target
-   from another system (`long` is read with the host's width).
+   Phase 4 step 5 is at 100%. Ideas beyond it: `dovyc test --target`
+   (`dovy` has none either), `dovyc build` through the query session.
+   CLAIMED 15 Dec 14:40Z (thread "Port MIR and ownership (Fable)", branch
+   `claude/project-thread-sv90ll`): the configuration files of 24.3 in
+   `dovyc build`, `dovyc test` and `dovyc lsp` (a port of
+   `crates/dovy_cli/src/config`), which the roadmap leaves to Phase 4.
 4. **CI and Windows** (this file's author). Done: CI is split. Pushes to lane
    branches run only linux-x64; main and manual runs run all 12 jobs. A manual run
    can take a `probe` input that runs one command on one runner (see
@@ -410,6 +427,11 @@ that compares their dumps.
      before pushing with `rustup toolchain install 1.100.0 --profile
      minimal -c clippy` and `RUSTFLAGS="-D warnings" cargo +1.100.0 clippy
      --workspace --all-targets` (fixed on main 68d5312).
+     The next run (2156399) passed Lint; linux-x64, linux-arm64 and
+     macos-arm64 then hit their 3 h limit in db/s3's test: closing an HTTP
+     server waited for idle kept-alive connections, which the S3 client
+     keeps. `Listening.close()` now closes idle connections and `serve`
+     returns Ok (main 659047f, `run/server_close_idle.dovy`).
    Fixed on 15 Dec:
    - `os.run` no longer ends the program with SIGPIPE on macOS when the
      child stops reading its input (`F_SETNOSIGPIPE` on the pipe). EPIPE
@@ -433,6 +455,17 @@ that compares their dumps.
    - `fs.rename` replaces an open file on Windows too (FileRenameInfoEx with
      POSIX semantics, falling back to MoveFileExW). Conformance
      `run/fs_rename_open`.
+   - The first full main run after the Cranelift change (49504325531,
+     2156399) never finished: every platform job hung in `Test`, in
+     `the_database_packages_pass_their_tests`, on `dovydb_s3_test`. The
+     test ended, then waited for its HTTP server task; the server waited
+     for its workers, each parked on a kept-alive connection of an S3
+     client that the test would release only after that wait.
+     Fixed on main by 54714ea (`Listening.close()` closes the idle
+     kept-alive connections; busy ones end after their answer), which
+     landed beside this lane's own fix of the same hang. Checked in the
+     cloud: the S3 test takes 0.02 s, and the whole `dovy test --group db`
+     and the HTTP conformance programs pass.
    Left:
    - `run/fs_rename_open` was checked on macOS and type-checked for
      Windows, not yet run there: watch it in a windows job on main (or
@@ -466,7 +499,18 @@ that compares their dumps.
    `collections.Pool` with generational `Handle` (`run/collections_pool`);
    `@NoSuspend` in both checkers and `dovy check --effects NAME`
    (`errors/no_suspend`); `@MustConsume`/`@Consumes` in both checkers
-   (10.14, `errors/must_consume`); `editDistance` of ASCII strings above 64 bytes
+   (10.14, `errors/must_consume`); error return traces (9.4, both compilers,
+   runtime `dovy_rt_err_start`/`_pass`/`_trace`, interpreter,
+   `run/error_traces`, `main_args.stderr` and `script.stderr` now show them;
+   `dovy test` prints them under a failing test's error);
+   `errors/reflection_construct` fixed (de721e9d left `construct` out of
+   the reflection calls); `@Soa` value types in both compilers (4.8,
+   `PSoa` companion, `run/soa`, `errors/soa`); the whole-build fingerprint
+   (21.3, `crates/dovy_cli/src/fingerprint.rs`: an unchanged `dovy build`
+   or `dovy run` is skipped; `DOVY_FINGERPRINT=0` turns it off, as
+   `tests/cache.rs` does for the object-cache test); a SwissTable index
+   for `Map` tried and set aside (slower on `hashmap`, numbers in the
+   roadmap row); `editDistance` of ASCII strings above 64 bytes
    bit-parallel a word per 64 bytes (`run/edit_distance_blocks`, 23x fewer
    cycles at 1000 bytes). A Mk column in `compare.py` with `main.mk` for
    Levenshtein, n-body and spectral norm (outputs checked, not timed);
@@ -495,16 +539,33 @@ that compares their dumps.
    with the task count; Go 0.37 s) and `graph`/`inventory` take about 2x C
    (string-keyed maps, priority queue of values, lists inside maps). These
    are the next performance targets.
-   Left, in order: `@NoAlloc`
-   and `@NoFail` (need allocation and failure inference); error return
-   traces (designed, see spec/decisions.md 2026-12-14: always on, a fiber-local
-   trace started by `Err` construction and appended by each propagating `?`;
-   needs a runtime function in dovy_runtime, both backends, the
-   interpreter and the Dovy compiler's MIR, and the generated `main`
-   wrapper in collect.rs and collect.dovy to print it); wavefront SIMD kernels; SwissTable maps; `@Soa`;
-   fix classes (diagnostics have no structured fixes or JSON output yet, so
-   this is larger than the survey's S); build fingerprint (must cover
-   embedded files and C sources, not only `.dovy` files).
+   Worked on 15 Dec (see `bench/results/HISTORY.md`, sections of that day,
+   and `bench/results/2026-12-15-pm-gate-linux-x64.md`): `tasks` went from
+   about 65 times C to 2.7 times (1.2 to 2 s for a million tasks, every
+   run; Go 0.9 to 1.3 s on the same machine; the C reference starts no
+   task), `graph` meets its gate when C's time does not move (1.3 to 1.6x),
+   `levenshtein` meets it (1.47x), `inventory` is at 1.68x (what is left
+   is memory reads per lookup, not instructions). The scheduler
+   (`crates/dovy_runtime/src/fiber.rs`) no longer takes its one lock for
+   queues, task start, end or join, and wakes the fibers waiting on one
+   condition a few at a time. Left for `tasks`: the cost of each task
+   (a record of about 450 bytes, a stack for each parked sender) and the
+   receiver's path under contention.
+   15 Dec (cloud thread): the lane branch `claude/language-survey-b` was
+   merged into main (branch kept). Also done then: `@NoAlloc` and `@NoFail`
+   (11.6), proved on the MIR in both compilers (`crates/dovy_mir/src/effects.rs`,
+   `compiler/src/mir/effects.dovy`; loop counters stepped after their test
+   are proven not to overflow; `errors/no_alloc_fail`); wavefront kernels
+   `text.localAlignmentScore`, `text.globalAlignmentScore`, `math.dtw` and
+   lane-wise `Simd.wrappingAdd/Sub/Mul` (`run/wavefront`, 27.5); a build
+   that printed a warning records no fingerprint, so warnings print again.
+   `selfhost_lower`'s projects test fails on main too (`π`/`τ` columns in
+   `std/math/constants.dovy`, type-checking lane).
+   Left, in order: the recognised two-row edit-distance loop; fix classes
+   (diagnostics have no structured fixes or JSON output yet, so this is
+   larger than the survey's S); `Simd` search in `String`/`Bytes`; the
+   rest of build speed (largest-first jobs, reused command lines). Mk
+   benchmark programs exist on main; the cloud thread runs the comparisons.
 
 7. **Phase 2, services** (cloud thread, 14 Dec). Done: Kafka admin checked
    against a real broker (Apache Kafka 4.4 in KRaft mode with librdkafka 2.3

@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Traits declared inside a type (4.6): named by their short name inside
+// the outer type and the types nested in it, `Outer.Trait` elsewhere, as
+// a bound, a parent and `any Outer.Trait`; a trait nested in a type may
+// declare types of its own, reached as `Outer.Trait.Inner`.
+
+class Parser(source: String) {
+    pub trait Visitor {
+        pub enum Event { Digit, Sign }
+        fun visit(c: Char, e: Event): String
+        get named: String
+        get label: String = "visitor $named"
+    }
+    trait Counter {
+        fun count(): Int
+    }
+    value Tally(pub n: Int) : Counter {
+        fun count(): Int = n
+    }
+
+    pub fun walk(v: any Visitor): List<String> {
+        var out: List<String> = []
+        for c in source.chars() {
+            let e = if c >= '0' and c <= '9' { Visitor.Event.Digit } else { Visitor.Event.Sign }
+            out.add(v.visit(c, e))
+        }
+        return out
+    }
+
+    pub fun tally(): Int {
+        let t: any Counter = Tally(source.byteCount)
+        return t.count()
+    }
+}
+
+class Printer : Parser.Visitor {
+    fun visit(c: Char, e: Parser.Visitor.Event): String = match e {
+        Parser.Visitor.Event.Digit -> "digit $c"
+        Sign -> "sign $c"
+    }
+    get named: String = "printer"
+}
+
+class Outer {
+    pub class Middle {
+        pub enum Level { Low, High }
+    }
+}
+
+fun level(l: Outer.Middle.Level): Int = match l {
+    Outer.Middle.Level.Low -> 1
+    Outer.Middle.Level.High -> 2
+}
+
+fun name<V: Parser.Visitor>(v: V): String = v.named
+
+fun main() {
+    let p = Parser("1+2")
+    for line in p.walk(Printer()) {
+        print(line)
+    }
+    print(p.tally())
+    print(name(Printer()))
+    print(Printer().label)
+    let v: any Parser.Visitor = Printer()
+    print(v.visit('7', Parser.Visitor.Event.Digit))
+    print(level(Outer.Middle.Level.High))
+    print(Outer.Middle.Level.Low)
+}

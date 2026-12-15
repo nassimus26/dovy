@@ -173,7 +173,7 @@ try {
 ?>
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title><?= $admin ? 'Newsletter admin | Dovy' : 'Dovy newsletter' ?></title><link rel="stylesheet" href="/style.css?v=20261214n"></head>
+<title><?= $admin ? 'Newsletter admin | Dovy' : 'Dovy newsletter' ?></title><link rel="stylesheet" href="/style.css?v=20261215mid"></head>
 <body><main class="wrap news-page">
 <a href="/index.html">← Dovy</a>
 <h1><?= $signedIn ? 'Newsletter subscribers' : ($admin ? 'Newsletter admin' : 'Dovy newsletter') ?></h1>
@@ -182,7 +182,7 @@ try {
 <p>This link is invalid or has expired. Request a new link.</p>
 <?php else: ?>
 <?php if ($signedIn && $key === null): ?>
-<p><a class="btn" href="/community.php?admin">Forum administration</a></p>
+<p><a class="btn" href="/community/?admin">Forum administration</a></p>
 <form class="news-row" method="get"><input type="hidden" name="admin" value="1">
 <input type="search" aria-label="Find email" name="find" placeholder="Find email" value="<?= e($find) ?>"><button class="btn">Search</button></form>
 <p><?= $count ?> confirmed <?= $find === '' ? 'subscribers' : 'matches' ?></p>

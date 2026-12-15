@@ -17,6 +17,7 @@
 //! and lists. What it does not model yet (fibers, C calls, the clock) it
 //! reports as unsupported rather than guessing.
 
+mod child;
 mod fibers;
 
 use std::collections::HashMap;
@@ -170,6 +171,8 @@ fn run_main(m: &mut Machine<'_>, options: &Options<'_>) -> Result<(), Error> {
 const FAILURE_STATUS: i32 = 70;
 const PRELUDE: &str = "<prelude>";
 const MAX_FRAMES: usize = 64;
+/// How many sites an error return trace keeps, as in the runtime.
+const ERR_SITES: usize = 16;
 const THRESHOLD: usize = 10_000;
 
 // The count word of a block, as the runtime lays it out.
@@ -1677,6 +1680,55 @@ impl<'p> Machine<'p> {
                 None
             }
             R::ArgCount => Some(self.args.len() as u64),
+            R::ErrStart | R::ErrPass => {
+                let site = arg(0)?;
+                let f = &mut self.sched.fibers[self.sched.cur];
+                if r == R::ErrStart {
+                    f.err_sites.clear();
+                    f.err_count = 0;
+                }
+                if f.err_sites.len() < ERR_SITES {
+                    f.err_sites.push(site);
+                }
+                f.err_count += 1;
+                None
+            }
+            R::ErrTrace => {
+                let out = arg(0)?;
+                let f = &self.sched.fibers[self.sched.cur];
+                let (sites, count) = (f.err_sites.clone(), f.err_count);
+                let mut shown = Vec::new();
+                for site in sites {
+                    let mut text = Vec::new();
+                    let mut at = site;
+                    loop {
+                        let b = self.load(at, MTy::I8)? as u8;
+                        if b == 0 {
+                            break;
+                        }
+                        text.push(b);
+                        at += 1;
+                    }
+                    let tab = text.iter().position(|&b| b == b'\t').unwrap_or(0);
+                    let (name, place) = (text[..tab].to_vec(), text[(tab + 1).min(text.len())..].to_vec());
+                    if !place.starts_with(b"<prelude>") {
+                        shown.push((name, place));
+                    }
+                }
+                let width = shown.iter().map(|(n, _)| n.len()).max().unwrap_or(0);
+                let mut t = Vec::new();
+                for (name, place) in &shown {
+                    t.extend_from_slice(b"\n  at ");
+                    t.extend_from_slice(name);
+                    t.resize(t.len() + width + 2 - name.len(), b' ');
+                    t.extend_from_slice(place);
+                }
+                if count > ERR_SITES {
+                    t.extend_from_slice(format!("\n  ... {} more", count - ERR_SITES).as_bytes());
+                }
+                self.new_str(out, &t)?;
+                None
+            }
             R::ArgAt => {
                 let (out, i) = (arg(0)?, arg(1)? as usize);
                 let text = self.args.get(i).map(|s| s.as_bytes().to_vec()).unwrap_or_default();
@@ -1724,6 +1776,25 @@ impl<'p> Machine<'p> {
                     self.stdin_at += n;
                     self.fs_status = 0;
                     self.new_str(arg(0)?, &got)?;
+                    return Ok(None);
+                }
+                // A started program (`os.start`): while it has no answer
+                // the other fibers run.
+                if (34..=39).contains(&(op % 1000)) {
+                    let begun = std::time::Instant::now();
+                    let (mut attempt, mut ticket) = (0u32, 0usize);
+                    let (status, text) = loop {
+                        if let Some(answer) = child::op(op, &a, &b, attempt, &mut ticket, begun.elapsed()) {
+                            break answer;
+                        }
+                        attempt += 1;
+                        self.sleep(200_000)?;
+                        // The interpreter's clock is not the machine's:
+                        // the program gets real time to answer.
+                        std::thread::sleep(std::time::Duration::from_micros(u64::from(attempt.min(20)) * 100));
+                    };
+                    self.fs_status = status;
+                    self.new_str(out, &text)?;
                     return Ok(None);
                 }
                 let (status, text) = if std_stream {
@@ -2755,7 +2826,9 @@ fn run_process(a: &str, b: &[u8]) -> (i64, Vec<u8>) {
     };
     let parsed = (|| {
         let millis: i64 = field()?.parse().ok()?;
-        let clear = field()? == "1";
+        // 1: an empty environment; 2: a group of its own.
+        let flags: i64 = field()?.parse().ok()?;
+        let (clear, group) = (flags & 1 != 0, flags & 2 != 0);
         let streams: i64 = field()?.parse().ok()?;
         let dir = field()?;
         let program = field()?;
@@ -2775,9 +2848,9 @@ fn run_process(a: &str, b: &[u8]) -> (i64, Vec<u8>) {
         if (out == 2 && paths.0.is_empty()) || (err == 2 && paths.1.is_empty()) {
             return None;
         }
-        Some((millis, clear, (out, err), paths, dir, program, args, env))
+        Some((millis, clear, group, (out, err), paths, dir, program, args, env))
     })();
-    let Some((millis, clear, streams, paths, dir, program, args, env)) = parsed else {
+    let Some((millis, clear, group, streams, paths, dir, program, args, env)) = parsed else {
         return (7 * 10000, Vec::new());
     };
     let mut cmd = Command::new(&program);
@@ -2785,6 +2858,7 @@ fn run_process(a: &str, b: &[u8]) -> (i64, Vec<u8>) {
     if clear {
         cmd.env_clear();
     }
+    child::own_group(&mut cmd, group);
     for e in &env {
         match e.split_once('=') {
             Some((k, v)) => cmd.env(k, v),
@@ -2862,6 +2936,7 @@ fn run_process(a: &str, b: &[u8]) -> (i64, Vec<u8>) {
             Err(_) => break None,
         }
         if deadline.is_some_and(|d| Instant::now() >= d) {
+            child::kill_group(child.id(), group);
             let _ = child.kill();
             timed_out = true;
             break child.wait().ok();

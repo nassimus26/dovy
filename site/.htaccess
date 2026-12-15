@@ -8,6 +8,8 @@
   RewriteEngine On
   RewriteCond %{SERVER_PORT} ^80$
   RewriteRule ^(.*)$ https://%{HTTP_HOST}/$1 [R=301,L]
+  # Keep the original request URI for canonical discussion redirects.
+  RewriteRule ^community(?:/[0-9]+(?:-[^/]+)?)?/?$ community.php [L]
 </IfModule>
 
 # Browsers that have seen the site over HTTPS keep using it for a year.
@@ -20,4 +22,12 @@
   AddType text/markdown .md
   AddType text/plain .txt
   AddCharset utf-8 .md .txt
+</IfModule>
+
+# Pages are checked with the server on every visit, so a deploy shows at
+# once; styles and scripts carry a ?v= version and may be cached.
+<IfModule mod_headers.c>
+  <FilesMatch "\.html$">
+    Header set Cache-Control "no-cache"
+  </FilesMatch>
 </IfModule>

@@ -70,7 +70,7 @@ fun main(): Result<Unit, IoError> {
     print(fs.readLines(path)?)
     match log.write("late") {
         Ok(_) -> print("unexpected")
-        Err(e) -> print(e.message.endsWith("file already closed"))
+        Err(e) -> print(e.message.endsWith("already closed"))
     }
 
     use table = File.update(fs.join(root, "table.bin"))?

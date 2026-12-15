@@ -212,7 +212,8 @@ A type declared inside another is namespaced by it. It has no hidden reference t
 - Inside the outer type (its members and the other types nested in it), a nested type is named by its short name: `Token.Plus`, `Position(1, 1)`. Elsewhere it is `Parser.Token`, in types, constructor calls (`Graph.Edge(7, 8)`), variants and patterns (`Parser.Token.Number(n)`). Nesting goes to any depth, and an enum or a value can hold types too.
 - A nested type without a modifier is private to its outer type: `Parser.Position` outside `Parser` is an error. A `pub` one is seen wherever the outer type is, and an import of the outer type brings it along.
 - Its name is `Outer.Inner` in messages and in generated `show()`: `Graph.Edge(from=1, to=2)`.
-- Status: implemented in both checkers (`run/nested_types.dovy`, `errors/nested_types.dovy`). A nested type does not see the outer type's type parameters; traits nested in a type are not compiled yet.
+- A trait may be declared inside a type the same way, and is named by the same rules: `Visitor` inside `Parser`, `Parser.Visitor` elsewhere, as a parent, a bound or `any Parser.Visitor`. Its own members see the types around it by their short names.
+- Status: implemented in both checkers (`run/nested_types.dovy`, `errors/nested_types.dovy`, `run/nested_traits.dovy`, `errors/nested_traits.dovy`). A nested type does not see the outer type's type parameters.
 
 ## 4.7 Extending a type
 
@@ -329,6 +330,35 @@ let request = b.build()?            // Err(MissingField("url")) if url was never
 - `@Builder` works on values and classes, and respects the constructor's visibility.
 - A `T?` field without a default must still be set, even to `null`: leaving it out is a `MissingField`, not a silent `null`.
 - Status: the current compiler names the builder `HttpRequestBuilder` until nested types can be named from outside; `@Builder` on a `pub(read)` type and on function-typed fields is not yet supported.
+
+### Columns: `@Soa`
+
+A list of values stores each value whole, one after another. A loop that reads one field of every element then loads the other fields too, and cannot use vector instructions on the field it wants. `@Soa` on a value type declares a companion list that keeps one list per field, a *structure of arrays*:
+
+```kotlin dovy
+@Soa
+value Particle(x: f64, y: f64, vx: f64, vy: f64)
+
+fun step(ps: inout ParticleSoa, dt: f64) {
+    for i in 0..<ps.count {
+        ps.x[i] += ps.vx[i] * dt        // two plain lists of f64
+    }
+}
+
+fun main() {
+    var ps = ParticleSoa()
+    ps.add(Particle(0.0, 0.0, 1.0, 2.0))
+    step(&ps, 0.5)
+    print(ps[0])                        // Particle(x=0.5, y=0, vx=1, vy=2)
+}
+```
+
+- `@Soa value P(...)` declares `PSoa`, a value type with one public `List` per header field, named as the field: `ps.x` is a `List<f64>`.
+- `PSoa` implements `Growable<P>`: `ps[i]` makes a `P` from the columns, `ps[i] = p` writes each field to its column, and `add`, `removeLast`, `insert`, `removeAt`, `clear`, `count`, `first`, `last` and `for p in ps` work as on a `List<P>`. `PSoa.of(list)` and `ps.toList()` convert, and `show()` prints the elements as a list does.
+- The columns always have the same length; change their lengths only through `PSoa`'s own members. Writing an element of a column, `ps.x[i] = v`, is the point.
+- Generic value types work: `@Soa value Tagged<T>(tag: T, weight: Int)` declares `TaggedSoa<T>`.
+- `@Soa` on a class or an enum is an error: a class is shared by reference and an enum's variants have different fields. A value type without fields has nothing to split.
+- Status: the companion is named `PSoa` until nested types can be named from outside (then `P.Soa`).
 
 ### Ordering: `@Derive(Ord)`
 
