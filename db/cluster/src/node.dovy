@@ -1211,7 +1211,7 @@ pub shared class ClusterDatabase(
         var out = List<String>()
         for r in layout().ranges {
             let st = service.status(r.id) ?? continue
-            out.add("r${r.id}:${st.role} t${st.term} L${st.leader} c${st.commit} m${st.membership}")
+            out.add("r${r.id}:${st.role}${if isReady(r.id) { "" } else { " (no state yet)" }} t${st.term} L${st.leader} c${st.commit} m${st.membership}")
         }
         return out.join(" ")
     }
@@ -1256,6 +1256,15 @@ pub shared class ClusterDatabase(
                 }
             }
         }
+        // Groups whose voters a fault left out of line with the layout (a
+        // removal recorded, then its change of voters lost): the layout's
+        // replicas are the voters.
+        for r in layout().ranges {
+            let def = layout().range(r.id) ?? continue
+            if def.replicas.all({ live.isEmpty or live.contains(it) }) {
+                _ = changeVoters(def.id, def.replicas)
+            }
+        }
         // Ranges a fault left with fewer replicas than their factor gain
         // replicas on the live nodes that hold the fewest ranges.
         // (Nodes started without the database label are all taken as live.)
@@ -1271,6 +1280,10 @@ pub shared class ClusterDatabase(
                 moves += 1
             }
         }
+        // Every node is told the coordinator's layout, so a view a lost
+        // message left behind (a node a range left, one that was down)
+        // catches up within a repair.
+        tell(layout())
         return Ok(moves)
     }
 
@@ -1523,11 +1536,36 @@ pub shared class ClusterDatabase(
         }
         let next = def.replicas.filter({ it != from })
         recordReplicas(range, next)?
-        changeVoters(range, next)?
+        match changeVoters(range, next) {
+            Ok(_) -> {}
+            Err(e) -> {
+                // The layout no longer lists `from` but its group still
+                // does: the repair loop brings the voters in line later.
+                tellChange(range, def.gen)
+                return Err(e)
+            }
+        }
         let old = nodeOf(from) ?? return Ok(true)
         _ = on.call(old, "dovydb.drop", binary.encode(SnapshotRequest(range)), limit)
-        _ = refreshLayout(leaders.get(range))
+        tellChange(range, def.gen)
         return Ok(true)
+    }
+
+    // After a change of range `range`'s replicas: learn it from the range's
+    // leader (waiting a little for the entry to apply there), then tell
+    // every node, the one that left included, since the range's leader
+    // tells the others only while it leads.
+    internal fun tellChange(range: Int, gen: Int) {
+        var tries = 0
+        while tries < 20 {
+            _ = refreshLayout(leaders.get(range))
+            if (layout().range(range)?.gen ?? gen + 1) > gen {
+                break
+            }
+            sleep(Duration(50000000))
+            tries += 1
+        }
+        tell(layout())
     }
 
     internal fun recordReplicas(range: Int, next: List<Int>, leaving: Int = 0, factor: Int = 0): Result<Unit, DbError> {
@@ -1610,9 +1648,15 @@ pub shared class ClusterDatabase(
     // The leader of a range: change its voters, waiting for the change.
     internal fun serveMembers(r: Request): Result<Bytes, String> {
         let req = binary.decode<MembersRequest>(r.payload).ok() ?? return Err("not a members request")
-        let leader = service.status(req.range)?.leader ?? 0
+        let st = service.status(req.range)
+        let leader = st?.leader ?? 0
         if leader != id {
             return Ok(binary.encode(VoteReply(leader, false, false)))
+        }
+        // Already the voters (asked again, or by the repair): nothing to do.
+        let now = st?.membership
+        if now != null and now.outgoing.isEmpty and now.voters.sorted() == req.voters.sorted() {
+            return Ok(binary.encode(VoteReply(id, true, true)))
         }
         let p = service.changeMembers(req.range, req.voters)
         return Ok(binary.encode(VoteReply(id, true, p.error == null, p.error ?? "")))
