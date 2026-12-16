@@ -179,7 +179,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 17.7 Logging and observability | none |
 | 17.8 What is written in Dovy, and what is bound | none |
 | 17.9 Stability | none |
-| 17.10 Files, bytes and memory for systems software | run/fs_lock.dovy |
+| 17.10 Files, bytes and memory for systems software | none |
 | 17.11 Reading what is not trusted | none |
 | 17.12 Running programs | none |
 | 17.13 Archives | none |
@@ -203,7 +203,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 19.6 Fixtures, setup and cleanup | none |
 | 19.7 Mocks, stubs, spies and fakes | none |
 | 19.8 Property tests and fuzzing | none |
-| 19.9 Concurrency in tests | run/fs_simulated_disk.dovy |
+| 19.9 Concurrency in tests | none |
 | 19.10 Snapshot tests | none |
 | 19.11 Benchmarks | none |
 | 19.12 Running tests | none |
@@ -251,7 +251,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 24.3 Configuration | none |
 | 24.4 Dependency injection | none |
 | 24.5 HTTP endpoints and clients | none |
-| 24.6 Databases | none |
+| 24.6 Databases | run/replicated_types.dovy, errors/replicated_types.dovy |
 | 24.7 Caching, scheduling and resilience | none |
 | 24.8 Observability | none |
 | 24.9 Events | none |
@@ -323,10 +323,10 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.12 Testing: component tests and application tests | none |
 | 30.13 Memory | none |
 | 30.14 What it builds on | none |
-| 5.1 Database: Dovy-DB: 97% | none |
+| 5.1 Database: Dovy-DB: 98% | none |
 | 5.2 Distributed cache: Dovy-Cache: 81% | none |
-| 5.3 Message broker: Dovy-Stream: 92% | none |
+| 5.3 Message broker: Dovy-Stream: 95% | none |
 | 5.4 Deep learning: Dovy-AI: 43% | none |
 | 5.5 User interfaces: Dovy-UI: 19% | none |
 
-2 of 322 sections named; 0 programs name no section.
+1 of 322 sections named; 0 programs name no section.

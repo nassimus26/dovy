@@ -102,7 +102,7 @@ fn row_type(files: &[Parse], name: &str) -> Option<RowType> {
     row_type_in(files, name, "", "", 0)
 }
 
-fn lower_first(s: &str) -> String {
+pub(crate) fn lower_first(s: &str) -> String {
     let mut cs = s.chars();
     match cs.next() {
         Some(c) => c.to_lowercase().collect::<String>() + cs.as_str(),
@@ -607,7 +607,7 @@ fn crud_signatures(row: &str, key: &str) -> String {
 
 /// The parent a repository trait names: whether it is `Crud`, its row type
 /// and its key, as written.
-fn parent_of(decl: &SyntaxNode) -> Option<(bool, String, String)> {
+pub(crate) fn parent_of(decl: &SyntaxNode) -> Option<(bool, String, String)> {
     let mut found = None;
     for parent in decl.children().filter(|n| n.kind() == PARENTS).flat_map(|p| p.children()) {
         let Some(path) = parent.descendants().find(|n| n.kind() == PATH) else { continue };

@@ -123,6 +123,8 @@ pub fun runSubscription(name: String, db: Database, stop: StopFlag) {
         let found = subscriptionDef(t, name).ok() ?? null
         t.rollback()
         let d = found ?? {
+            // A joined subscription's own replication holds a slot.
+            _ = db.dropSlot("subscription.$name")
             forgetReplication(db, name)
             return
         }
@@ -134,7 +136,8 @@ pub fun runSubscription(name: String, db: Database, stop: StopFlag) {
             sleepWhile(stop, 200)
             continue
         }
-        match follow(d, db, stop, f) {
+        let run = if d.option("publication", "").contains(",") { followJoined(d, db, stop, f) } else { follow(d, db, stop, f, d.name) }
+        match run {
             Ok(_) -> {
                 wait = 100
             }
@@ -160,7 +163,7 @@ internal fun sleepWhile(stop: StopFlag, ms: Int) {
 
 // One connection: follow the publication from the table's token until
 // stopped, the definition changes or the link fails.
-internal fun follow(d: ReplicationDef, db: Database, stop: StopFlag, f: SubscriptionFigures): Result<Unit, ReplicateError> {
+internal fun follow(d: ReplicationDef, db: Database, stop: StopFlag, f: SubscriptionFigures, watched: String): Result<Unit, ReplicateError> {
     let target = SqlTarget(LocalLink(d.name, db))
     let st = target.stateOf(d.name)?
     var start = 0
@@ -197,7 +200,7 @@ internal fun follow(d: ReplicationDef, db: Database, stop: StopFlag, f: Subscrip
     f.state = "streaming"
     f.applied = start
     f.report(db)
-    let r = stream(d, db, c, target, stop, f, start)
+    let r = stream(d, db, c, target, stop, f, start, watched)
     c.close()
     return r
 }
@@ -228,7 +231,7 @@ internal fun status(c: postgres.Connection, lsn: Int): Result<Unit, ReplicateErr
     }
 }
 
-internal fun stream(d: ReplicationDef, db: Database, c: postgres.Connection, target: SqlTarget, stop: StopFlag, f: SubscriptionFigures, start: Int): Result<Unit, ReplicateError> {
+internal fun stream(d: ReplicationDef, db: Database, c: postgres.Connection, target: SqlTarget, stop: StopFlag, f: SubscriptionFigures, start: Int, watched: String): Result<Unit, ReplicateError> {
     var columns = List<Column>()
     var oids = List<Int>()
     var relationKey = List<String>()
@@ -242,7 +245,7 @@ internal fun stream(d: ReplicationDef, db: Database, c: postgres.Connection, tar
         // A change of the definition (paused, resumed, refreshed, dropped)
         // starts again.
         let t = db.begin(Isolation.ReadCommitted)
-        let now = subscriptionDef(t, d.name).ok() ?? null
+        let now = subscriptionDef(t, watched).ok() ?? null
         t.rollback()
         if now == null or now.paused != d.paused or now.rebuild != d.rebuild or now.generation != d.generation {
             return Ok(Unit)
@@ -379,5 +382,100 @@ internal fun stream(d: ReplicationDef, db: Database, c: postgres.Connection, tar
             else -> {}
         }
     }
+    return Ok(Unit)
+}
+
+// The table a joined subscription keeps of one of its publications.
+pub fun joinedPartTable(subscription: String, publication: String): String = "dovy_sub_${subscription}_$publication"
+
+// A subscription to several publications of one source, joined by its
+// query: each publication is followed into a table of its own
+// (`dovy_sub_<subscription>_<publication>`, every column, exactly once as
+// any subscription), and a replication inside this database keeps the
+// subscription's table equal to the query over those tables. It runs
+// until stopped or the definition changes.
+internal fun followJoined(d: ReplicationDef, db: Database, stop: StopFlag, f: SubscriptionFigures): Result<Unit, ReplicateError> {
+    let wires = d.option("publication", "").split(",").map { it.trim() }.filter { it != "" }
+    let plain = publicationNames(d.option("publication", ""))
+    var renamed = Map<String, String>()
+    for p in plain {
+        renamed[p.lower()] = joinedPartTable(d.name, p)
+    }
+    let query = match renameTables(d.query, renamed) {
+        Ok(v) -> v
+        Err(e) -> return Err(ReplicateError(e.message, e.code, retry = false))
+    }
+    let local = StopFlag()
+    let scope = TaskScope()
+    for (i, wire) in wires.indexed() {
+        var opts = d.options
+        opts["publication"] = wire
+        let part = d.copy(name = "${d.name}__${plain[i]}", table = joinedPartTable(d.name, plain[i]), key = [], query = "", options = opts)
+        let parent = d.name
+        scope.spawn {
+            let pf = SubscriptionFigures(part.name, part.target, part.table)
+            var wait = 100
+            while not local.isStopped {
+                match follow(part, db, local, pf, parent) {
+                    Ok(_) -> {
+                        wait = 100
+                    }
+                    Err(e) -> {
+                        pf.state = if e.retry { "retrying" } else { "failed" }
+                        pf.lastError = "${e.detail} (${e.code})"
+                        pf.lastErrorAt = __wallNanos() / 1000000
+                        pf.report(db)
+                        sleepWhile(local, wait)
+                        wait = min(wait * 2, 10000)
+                    }
+                }
+            }
+        }
+    }
+    // The join, once every part has its table.
+    let parts = plain.map { joinedPartTable(d.name, it) }
+    let name = d.name
+    let table = d.table
+    let key = d.key
+    var chosen = Map<String, String>()
+    for k in ["on_row_error", "batch_commits", "batch_rows", "max_delay", "on_schema_change"] {
+        let v = d.options[k]
+        if v != null {
+            chosen[k] = v
+        }
+    }
+    let options = chosen
+    let generation = d.generation
+    let rebuild = d.rebuild
+    scope.spawn {
+        while not local.isStopped {
+            let s = Session(db)
+            if (parts.all { t -> s.execute("select count(*) from $t").ok() != null }) {
+                break
+            }
+            sleepWhile(local, 50)
+        }
+        if not local.isStopped {
+            let target = SqlTarget(LocalLink(name, db))
+            let r = Replication(ReplicationDef(name, "local", false, table, key, query, options, generation = generation, rebuild = rebuild), db, target, stop = local)
+            r.slotOverride = "subscription.$name"
+            r.run()
+            target.closeTarget()
+        }
+    }
+    _ = f
+    // Until stopped or the definition changes.
+    while not stop.isStopped {
+        let t = db.begin(Isolation.ReadCommitted)
+        let now = subscriptionDef(t, d.name).ok() ?? null
+        t.rollback()
+        if now == null or now.paused != d.paused or now.rebuild != d.rebuild or now.generation != d.generation or now.query != d.query {
+            break
+        }
+        sleepWhile(stop, 100)
+    }
+    local.stop()
+    scope.join()
+    scope.close()
     return Ok(Unit)
 }

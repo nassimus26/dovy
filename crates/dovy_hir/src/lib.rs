@@ -41,6 +41,7 @@ mod names;
 mod packages;
 mod reflect;
 mod repo;
+mod replicated;
 pub mod schema;
 pub mod testing;
 mod tx;

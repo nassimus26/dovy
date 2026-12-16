@@ -1,0 +1,155 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// PostgreSQL's own subscriber against a Dovy-DB publication: a running
+// PostgreSQL (16 or later) runs `CREATE SUBSCRIPTION` on a Dovy-DB server
+// in this process, which copies the publication and then streams random
+// inserts, updates and deletes; the copy in PostgreSQL must end equal to
+// the publication. Needs a PostgreSQL that `postgres` reaches at
+// 127.0.0.1:PORT without a password (db/docs/testing.md).
+
+import postgres
+import sql
+import sql.{SqlValue}
+import fs
+import dovydb.{Database, Datum}
+import dovydb_sql.{Session}
+import dovydb_server.{PgServer, PgUser}
+import dovydb_replicate.{Publisher}
+
+pub value PgSubConfig(
+    pub pgPort: Int = 5432,
+    pub rows: Int = 200,
+    pub changes: Int = 2000,
+    pub seed: Int = 1,
+)
+
+pub fun pgSubscriber(dir: String, c: PgSubConfig): Report {
+    let stats = Stats()
+    let settings = "PostgreSQL at port ${c.pgPort}, ${c.rows} rows, ${c.changes} changes, seed ${c.seed}"
+    let start = now()
+    let db = match Database.open(dir) {
+        Ok(d) -> d
+        Err(e) -> {
+            stats.failure("cannot open the database: ${e.message}")
+            return reportOf("postgresql subscriber", settings, stats, start)
+        }
+    }
+    let s = Session(db)
+    let rng = Rng.seeded(c.seed)
+    var setup = [
+        "create table items (id int primary key, name text, price float, stock int, active boolean)",
+    ]
+    var values = List<String>()
+    for i in 0..<c.rows {
+        values.add("($i, 'item $i', ${rng.next(1000)}, ${rng.next(50)}, ${if rng.next(2) == 0 { "true" } else { "false" }})")
+    }
+    setup.add("insert into items values ${values.join(", ")}")
+    setup.add("create publication items version 1 (key id) as select id, name, price * 2 as price_twice, stock, active from items where stock > 0 or active")
+    setup.add("grant subscribe on publication items to mirror")
+    for text in setup {
+        match s.execute(text) {
+            Ok(_) -> {}
+            Err(e) -> {
+                stats.failure("$text: ${e.message}")
+                return reportOf("postgresql subscriber", settings, stats, start)
+            }
+        }
+    }
+    let server = match PgServer.start(db, port = 0, users = [PgUser("mirror", "m1rror!")], replication = { Publisher() }) {
+        Ok(v) -> v
+        Err(e) -> {
+            stats.failure("cannot start the server: ${e.message}")
+            return reportOf("postgresql subscriber", settings, stats, start)
+        }
+    }
+    let pg = match postgres.connect(postgres.Config(host = "127.0.0.1", port = c.pgPort, tls = postgres.TlsMode.Disable)) {
+        Ok(v) -> v
+        Err(e) -> {
+            server.close()
+            stats.failure("cannot reach PostgreSQL at port ${c.pgPort}: ${e.detail}")
+            return reportOf("postgresql subscriber", settings, stats, start)
+        }
+    }
+    let sub = "dovy_stress_${c.seed}"
+    dropSubscription(pg, sub)
+    for text in [
+        "drop table if exists items",
+        "create table items (id bigint primary key, name text, price_twice float8, stock bigint, active boolean)",
+        "create subscription $sub connection 'host=127.0.0.1 port=${server.port} user=mirror password=m1rror! dbname=app' publication items_v1",
+    ] {
+        match pg.execute(text) {
+            Ok(_) -> {}
+            Err(e) -> {
+                stats.failure("PostgreSQL: $text: ${e.detail}")
+                server.close()
+                return reportOf("postgresql subscriber", settings, stats, start)
+            }
+        }
+    }
+    // Random changes while PostgreSQL copies and streams: some rows leave
+    // the publication's filter and come back.
+    var next = c.rows
+    for _ in 0..<c.changes {
+        let t0 = now()
+        let id = rng.next(next)
+        let text = match rng.next(6) {
+            0 -> {
+                next += 1
+                "insert into items values (${next - 1}, 'new ${next - 1}', ${rng.next(1000)}, ${rng.next(5)}, ${if rng.next(2) == 0 { "true" } else { "false" }})"
+            }
+            1 -> "delete from items where id = $id"
+            2 -> "update items set stock = 0, active = false where id = $id"
+            3 -> "update items set name = 'renamed ${rng.next(100)}' where id = $id"
+            4 -> "update items set price = price + 1, stock = stock + 1 where id = $id"
+            else -> "update items set active = not active where id = $id"
+        }
+        match s.execute(text) {
+            Ok(_) -> stats.latency(now() - t0)
+            Err(e) -> stats.failure("$text: ${e.message}")
+        }
+    }
+    // PostgreSQL's copy must reach the publication's rows.
+    let want = match s.execute("select id, name, price * 2, stock, active from items where stock > 0 or active order by id") {
+        Ok(rs) -> rs.rows.map { r -> r.map(shownDatum).join("|") }
+        Err(e) -> {
+            stats.failure("reading the publication: ${e.message}")
+            []
+        }
+    }
+    var last = ""
+    let waited = now()
+    var same = false
+    while now() - waited < 60000000000 and not same {
+        let got = match pg.query("select id, name, price_twice, stock, active from items order by id") {
+            Ok(rows) -> rows.rows.map { r -> r.map(shownValue).join("|") }
+            Err(e) -> ["error ${e.detail}"]
+        }
+        same = got == want
+        if not same {
+            last = "${want.count} rows published, ${got.count} in PostgreSQL; missing ${want.filter { not got.contains(it) }.take(3)}, extra ${got.filter { not want.contains(it) }.take(3)}"
+            sleep(200ms)
+        }
+    }
+    if same {
+        stats.count("rows equal in PostgreSQL", want.count)
+    } else {
+        stats.failure("PostgreSQL's copy differs after 60 s: $last")
+    }
+    dropSubscription(pg, sub)
+    server.close()
+    db.close()
+    return reportOf("postgresql subscriber", settings, stats, start)
+}
+
+internal fun dropSubscription(pg: sql.Database, name: String) {
+    let exists = match pg.query("select 1 from pg_subscription where subname = '$name'") {
+        Ok(rows) -> rows.count > 0
+        Err(_) -> false
+    }
+    if exists {
+        _ = pg.execute("alter subscription $name disable")
+        _ = pg.execute("alter subscription $name set (slot_name = none)")
+        _ = pg.execute("drop subscription $name")
+    }
+}
