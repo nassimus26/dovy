@@ -1,0 +1,326 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// ACLs, as Kafka's StandardAuthorizer keeps them with
+// `allow.everyone.if.no.acl.found=true`: a resource no ACL names is open
+// to everyone; once ACLs name it, a request needs an ALLOW that matches
+// and no DENY that matches. Clients connect without authentication, so
+// every request comes from `User:ANONYMOUS` at its address. The ACLs are
+// kept in Dovy-DB, and in a cluster changed through the metadata group.
+
+import encoding.binary
+import dovydb.{Database, Change, DbError}
+
+internal const RES_ANY: Int = 1
+internal const RES_TOPIC: Int = 2
+internal const RES_GROUP: Int = 3
+internal const RES_CLUSTER: Int = 4
+internal const RES_TRANSACTIONAL_ID: Int = 5
+
+internal const PATTERN_ANY: Int = 1
+internal const PATTERN_MATCH: Int = 2
+internal const PATTERN_LITERAL: Int = 3
+internal const PATTERN_PREFIXED: Int = 4
+
+internal const OP_ANY: Int = 1
+internal const OP_ALL: Int = 2
+internal const OP_READ: Int = 3
+internal const OP_WRITE: Int = 4
+internal const OP_CREATE: Int = 5
+internal const OP_DELETE: Int = 6
+internal const OP_ALTER: Int = 7
+internal const OP_DESCRIBE: Int = 8
+internal const OP_CLUSTER_ACTION: Int = 9
+internal const OP_DESCRIBE_CONFIGS: Int = 10
+internal const OP_ALTER_CONFIGS: Int = 11
+internal const OP_IDEMPOTENT_WRITE: Int = 12
+
+internal const PERM_ANY: Int = 1
+internal const PERM_DENY: Int = 2
+internal const PERM_ALLOW: Int = 3
+
+internal const ERR_TOPIC_AUTHORIZATION_FAILED: Int = 29
+internal const ERR_GROUP_AUTHORIZATION_FAILED: Int = 30
+internal const ERR_CLUSTER_AUTHORIZATION_FAILED: Int = 31
+
+internal const PRINCIPAL: String = "User:ANONYMOUS"
+
+internal value Acl(
+    internal resourceType: Int,
+    internal name: String,
+    internal pattern: Int,
+    internal principal: String,
+    internal host: String,
+    internal operation: Int,
+    internal permission: Int,
+)
+
+internal value AclList(internal items: List<Acl>)
+
+// What DescribeAcls and DeleteAcls name: any field may be "any".
+internal value AclFilter(
+    internal resourceType: Int,
+    internal name: String?,
+    internal pattern: Int,
+    internal principal: String?,
+    internal host: String?,
+    internal operation: Int,
+    internal permission: Int,
+) {
+    internal fun matches(a: Acl): Bool {
+        if resourceType != RES_ANY and resourceType != a.resourceType {
+            return false
+        }
+        let n = name
+        let namedOk = match pattern {
+            PATTERN_ANY -> n == null or n == a.name
+            PATTERN_MATCH -> n == null or appliesTo(a, n)
+            else -> a.pattern == pattern and (n == null or n == a.name)
+        }
+        if not namedOk {
+            return false
+        }
+        if principal != null and principal != a.principal {
+            return false
+        }
+        if host != null and host != a.host {
+            return false
+        }
+        if operation != OP_ANY and operation != a.operation {
+            return false
+        }
+        return permission == PERM_ANY or permission == a.permission
+    }
+}
+
+// Whether ACL `a` names the resource called `name`.
+internal fun appliesTo(a: Acl, name: String): Bool = match a.pattern {
+    PATTERN_LITERAL -> a.name == name or a.name == "*"
+    PATTERN_PREFIXED -> name.startsWith(a.name)
+    else -> false
+}
+
+// Whether an ALLOW for `aclOp` covers a request for `op`: ALL covers
+// everything, READ, WRITE, DELETE and ALTER imply DESCRIBE, and
+// ALTER_CONFIGS implies DESCRIBE_CONFIGS.
+internal fun covers(aclOp: Int, op: Int): Bool {
+    if aclOp == OP_ALL or aclOp == op {
+        return true
+    }
+    if op == OP_DESCRIBE {
+        return aclOp == OP_READ or aclOp == OP_WRITE or aclOp == OP_DELETE or aclOp == OP_ALTER
+    }
+    return op == OP_DESCRIBE_CONFIGS and aclOp == OP_ALTER_CONFIGS
+}
+
+internal fun aclsKey(): Bytes = "macls".bytes()
+
+internal shared class AclStore(internal db: Database) {
+    var items: List<Acl> = []
+
+    internal fun all(): List<Acl> = items
+
+    internal fun restore(list: List<Acl>) {
+        items = list
+    }
+
+    // Whether `User:ANONYMOUS` at `host` may do `op` on the resource.
+    internal fun allows(resourceType: Int, name: String, op: Int, host: String): Bool {
+        if items.isEmpty {
+            return true
+        }
+        var named = false
+        var allowed = false
+        for a in items {
+            if a.resourceType != resourceType or not appliesTo(a, name) {
+                continue
+            }
+            named = true
+            if (a.principal != "User:*" and a.principal != PRINCIPAL) or (a.host != "*" and a.host != host) {
+                continue
+            }
+            // Implied operations come from ALLOW ACLs only: a DENY of Read
+            // does not deny Describe.
+            if a.permission == PERM_DENY and (a.operation == op or a.operation == OP_ALL) {
+                return false
+            }
+            if a.permission == PERM_ALLOW and covers(a.operation, op) {
+                allowed = true
+            }
+        }
+        return allowed or not named
+    }
+}
+
+internal fun loadAcls(db: Database, into: AclStore): Result<Unit, DbError> {
+    let stored = readKey(db, aclsKey())?
+    if stored != null {
+        let list = binary.decode<AclList>(stored).ok()
+        if list != null {
+            into.restore(list.items)
+        }
+    }
+    return Ok(())
+}
+
+// Add `added` and take out `removed`, stored in one write.
+internal fun changeAcls(store: AclStore, added: List<Acl>, removed: List<Acl>, extra: List<Change> = []): Result<Unit, DbError> {
+    var next = store.all().filter({ a -> not removed.contains(a) })
+    for a in added {
+        if not next.contains(a) {
+            next.add(a)
+        }
+    }
+    var writes = extra
+    writes.add(Change(aclsKey(), binary.encode(AclList(next))))
+    store.db.applyWrites(writes)?
+    store.restore(next)
+    return Ok(())
+}
+
+// Change the ACLs here alone, or through the metadata group. An error
+// code.
+internal fun updateAcls(b: Broker, added: List<Acl>, removed: List<Acl>): Int {
+    let link = b.link()
+    if link != null {
+        return match link.meta(MetaCommand.ChangeAcls(added, removed)) {
+            Ok(a) -> codeOf(a)
+            Err(_) -> ERR_REQUEST_TIMED_OUT
+        }
+    }
+    return match changeAcls(b.acls, added, removed) {
+        Ok(_) -> ERR_NONE
+        Err(_) -> ERR_KAFKA_STORAGE_ERROR
+    }
+}
+
+// Whether the request `h` may do `op` on a resource.
+internal fun permits(b: Broker, h: Header, resourceType: Int, name: String, op: Int): Bool = b.acls.allows(resourceType, name, op, h.peer)
+
+// --- DescribeAcls (29), CreateAcls (30), DeleteAcls (31) ---
+
+internal fun describeAcls(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readDescribeAclsRequest(r, v)
+    let f = AclFilter(req.resourceTypeFilter, req.resourceNameFilter, req.patternTypeFilter, req.principalFilter, req.hostFilter, req.operation, req.permissionType)
+    var byResource: Map<String, List<Acl>> = Map()
+    var order = List<String>()
+    for a in b.acls.all() {
+        if not f.matches(a) {
+            continue
+        }
+        let k = "${a.resourceType}/${a.pattern}/${a.name}"
+        if byResource[k] == null {
+            order.add(k)
+            byResource[k] = []
+        }
+        var l = byResource[k] ?? []
+        l.add(a)
+        byResource[k] = l
+    }
+    let resources = order.map({ k ->
+        let l = byResource[k] ?? []
+        DescribeAclsResponseDescribeAclsResource(
+            resourceType = l[0].resourceType,
+            resourceName = l[0].name,
+            patternType = l[0].pattern,
+            acls = l.map({ a -> DescribeAclsResponseAclDescription(principal = a.principal, host = a.host, operation = a.operation, permissionType = a.permission) }),
+        )
+    })
+    let w = Writer()
+    writeDescribeAclsResponse(w, v, DescribeAclsResponse(errorCode = ERR_NONE, errorMessage = null, resources = resources))
+    return w.toBytes()
+}
+
+// Why an ACL may not be stored, or null.
+internal fun aclProblem(a: Acl): String? {
+    if a.resourceType < RES_TOPIC or a.resourceType > 7 {
+        return "Invalid resource type ${a.resourceType}"
+    }
+    if a.pattern != PATTERN_LITERAL and a.pattern != PATTERN_PREFIXED {
+        return "Invalid pattern type ${a.pattern}"
+    }
+    if a.operation < OP_ALL or a.operation > 14 {
+        return "Invalid operation ${a.operation}"
+    }
+    if a.permission != PERM_DENY and a.permission != PERM_ALLOW {
+        return "Invalid permission type ${a.permission}"
+    }
+    if not a.principal.startsWith("User:") and not a.principal.startsWith("Group:") {
+        return "Invalid principal ${a.principal}"
+    }
+    if a.name.isEmpty or (a.resourceType == RES_CLUSTER and a.name != "kafka-cluster") {
+        return "Invalid resource name ${a.name}"
+    }
+    return null
+}
+
+internal fun createAcls(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readCreateAclsRequest(r, v)
+    var results = List<CreateAclsResponseAclCreationResult>()
+    var good = List<Acl>()
+    for c in req.creations {
+        let a = Acl(c.resourceType, c.resourceName, c.resourcePatternType, c.principal, c.host, c.operation, c.permissionType)
+        let problem = aclProblem(a)
+        if problem == null {
+            good.add(a)
+        }
+        results.add(CreateAclsResponseAclCreationResult(errorCode = if problem == null { ERR_NONE } else { ERR_INVALID_REQUEST }, errorMessage = problem))
+    }
+    if not good.isEmpty {
+        let error = updateAcls(b, good, [])
+        if error != ERR_NONE {
+            results = results.map({ res -> if res.errorCode == ERR_NONE { CreateAclsResponseAclCreationResult(errorCode = error, errorMessage = null) } else { res } })
+        }
+    }
+    let w = Writer()
+    writeCreateAclsResponse(w, v, CreateAclsResponse(results = results))
+    return w.toBytes()
+}
+
+internal fun deleteAcls(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readDeleteAclsRequest(r, v)
+    var gone = List<Acl>()
+    var results = List<DeleteAclsResponseDeleteAclsFilterResult>()
+    for f in req.filters {
+        let filter = AclFilter(f.resourceTypeFilter, f.resourceNameFilter, f.patternTypeFilter, f.principalFilter, f.hostFilter, f.operation, f.permissionType)
+        let matched = b.acls.all().filter({ a -> filter.matches(a) })
+        gone.addAll(matched)
+        results.add(DeleteAclsResponseDeleteAclsFilterResult(errorCode = ERR_NONE, errorMessage = null, matchingAcls = matched.map({ a ->
+            DeleteAclsResponseDeleteAclsMatchingAcl(errorCode = ERR_NONE, errorMessage = null, resourceType = a.resourceType, resourceName = a.name, patternType = a.pattern, principal = a.principal, host = a.host, operation = a.operation, permissionType = a.permission)
+        })))
+    }
+    if not gone.isEmpty {
+        let error = updateAcls(b, [], gone)
+        if error != ERR_NONE {
+            results = results.map({ res -> DeleteAclsResponseDeleteAclsFilterResult(errorCode = error, errorMessage = null) })
+        }
+    }
+    let w = Writer()
+    writeDeleteAclsResponse(w, v, DeleteAclsResponse(filterResults = results))
+    return w.toBytes()
+}
+
+// The operations a resource type has, as Kafka lists them for the
+// authorized-operations fields of Metadata, DescribeCluster and
+// DescribeGroups.
+internal fun operationsOf(resourceType: Int): List<Int> = match resourceType {
+    RES_TOPIC -> [OP_READ, OP_WRITE, OP_CREATE, OP_DELETE, OP_ALTER, OP_DESCRIBE, OP_DESCRIBE_CONFIGS, OP_ALTER_CONFIGS]
+    RES_GROUP -> [OP_READ, OP_DELETE, OP_DESCRIBE]
+    RES_CLUSTER -> [OP_CREATE, OP_ALTER, OP_DESCRIBE, OP_CLUSTER_ACTION, OP_DESCRIBE_CONFIGS, OP_ALTER_CONFIGS, OP_IDEMPOTENT_WRITE]
+    else -> []
+}
+
+// The bit set of the operations the caller may do on a resource: bit N
+// set when operation N is allowed.
+internal fun authorizedOperations(b: Broker, h: Header, resourceType: Int, name: String): Int {
+    var bits = 0
+    for op in operationsOf(resourceType) {
+        if permits(b, h, resourceType, name, op) {
+            bits = bits | (1 << op)
+        }
+    }
+    return bits
+}

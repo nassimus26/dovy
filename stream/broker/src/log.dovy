@@ -467,13 +467,25 @@ internal shared class Partition(internal db: Database, internal topic: String, i
 
     // The offset of the first batch whose timestamp is at or after
     // `timestamp`, or the log end when none is.
+    // The base offset of the first batch holding a record at or after
+    // `timestamp`, or -1.
+    internal fun batchForTime(timestamp: Int): Int {
+        for e in entries {
+            if e.maxTimestamp >= timestamp {
+                return e.base
+            }
+        }
+        return -1
+    }
+
     internal fun offsetForTime(timestamp: Int): (Int, Int) {
         for e in entries {
             if e.maxTimestamp >= timestamp {
                 return (if e.base < start { start } else { e.base }, e.maxTimestamp)
             }
         }
-        return (next, -1)
+        // No record that late: Kafka answers offset -1.
+        return (-1, -1)
     }
 
     // The newest timestamp and the offset of the batch holding it.

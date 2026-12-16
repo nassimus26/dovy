@@ -112,7 +112,7 @@ internal shared class Transactions(internal db: Database) {
             var byGroup: Map<String, List<(String, Int, CommittedOffset)>> = Map()
             for o in before.offsets {
                 var l = byGroup[o.group] ?? []
-                l.add((o.entry.topic, o.entry.partition, CommittedOffset(o.entry.offset, o.entry.metadata)))
+                l.add((o.entry.topic, o.entry.partition, CommittedOffset(o.entry.offset, o.entry.metadata, o.entry.leaderEpoch)))
                 byGroup[o.group] = l
             }
             var first = true

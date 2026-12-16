@@ -17,7 +17,7 @@ import fs
 import fs.{DiskFaults}
 import dovydb.{Database}
 
-fun simOptions(): StreamOptions = StreamOptions(listen = false, retentionCheck = 1h, reassignAfter = Duration(2000000000), snapshotEvery = 20)
+fun simOptions(): StreamOptions = StreamOptions(listen = false, retentionCheck = 1h, cleanerBackoff = 1h, reassignAfter = Duration(2000000000), snapshotEvery = 20)
 
 fun simBroker(sim: Simulation, index: Int, id: Int, on: Cluster, peers: List<RaftPeer>, join: Bool): StreamServer = sim.run(index) {
     _ = fs.createDir("/stream-$id", parents = true)

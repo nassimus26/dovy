@@ -149,6 +149,17 @@ internal shared class Topics(internal db: Database) {
         return true
     }
 
+    // Put `t` in place of the topic of the same name (more partitions,
+    // new settings).
+    internal fun replace(t: Topic) {
+        all[t.name] = t
+        for p in t.partitions {
+            if p.group != 0 {
+                byGroup[p.group] = p
+            }
+        }
+    }
+
     internal fun remove(name: String): Topic? {
         let t = all[name] ?? return null
         all.remove(name)
