@@ -42,6 +42,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal let buttons: Slab<ButtonProps> = Slab<ButtonProps>()
     internal let fields: Slab<FieldProps> = Slab<FieldProps>()
     internal let checks: Slab<CheckProps> = Slab<CheckProps>()
+    internal let controls: Slab<ControlProps> = Slab<ControlProps>()
     internal let lines: Slab<LineProps> = Slab<LineProps>()
     internal let grids: Slab<GridProps> = Slab<GridProps>()
     internal let scrolls: Slab<ScrollProps> = Slab<ScrollProps>()
@@ -345,6 +346,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             K_BUTTON   -> buttons.drop(p)
             K_FIELD    -> fields.drop(p)
             K_CHECK    -> checks.drop(p)
+            K_CONTROL  -> controls.drop(p)
             K_ROW      -> lines.drop(p)
             K_COLUMN   -> lines.drop(p)
             K_FLOW     -> lines.drop(p)
@@ -389,7 +391,9 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal fun enterView(name: String, site: Int): u32 {
         // Each call of a component has its own site (13.2); 0 only where
         // the compiler gave none, and then the name and count tell calls apart.
-        let identity = if site == 0 then nextIdentity(name) else nextIdentityAt(mix(hashText(name), bitsOf(site)))
+        let identity = if site == 0 then nextIdentity(name) else nextIdentityAt(
+            mix(hashText(name), bitsOf(site)),
+        )
         let parent = composing
         let ps = scopeAt(parent)
         let found = ps.children[identity]

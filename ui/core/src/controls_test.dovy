@@ -1,0 +1,105 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The standard controls (30.5): bound to state, with their roles, values
+// and keys, and drawn by the reference renderer.
+
+@View
+fun Settings() {
+    let wifi = state(true)
+    let volume = state(0.5)
+    let size = state(1)
+    let tab = state(0)
+    let followed = state(0)
+    Column(gap = 8.dp, modifier = Modifier.padding(8.dp)) {
+        Switch(wifi, label = "Wi-Fi")
+        Slider(volume, label = "Volume", step = 0.1)
+        RadioGroup(size, ["Small", "Medium", "Large"], label = "Text size")
+        ProgressBar(0.25, label = "Upload")
+        Tabs(tab, ["General", "Privacy"]) { i ->
+            match i {
+                0    -> Text("general panel")
+                else -> Text("privacy panel")
+            }
+        }
+        Link("Help ${followed.value}") { followed.value += 1 }
+    }
+}
+
+test "controls carry their roles, labels and values" {
+    let screen = render(width = 360, height = 420) { Settings() }
+    expect(screen.find(byRole(Role.Switch))).toFindOne()
+    assert(screen.find(byLabel("Wi-Fi")).first()?.checked == true)
+    assert(screen.find(byLabel("Volume")).first()?.value == 0.5)
+    assert(screen.find(byRole(Role.Radio)).all().count == 3)
+    assert(screen.find(byLabel("Medium")).first()?.checked == true)
+    assert(screen.find(byLabel("Upload")).first()?.value == 0.25)
+    expect(screen.find(byRole(Role.Tab))).toFind(2)
+    expect(screen.find(byText("general panel"))).toFindOne()
+    expect(screen).toPassAudit()
+}
+
+test "Space flips a switch, and arrows, Home and End move a slider by its step" {
+    let screen = render(width = 360, height = 420) { Settings() }
+    screen.find(byLabel("Wi-Fi")).focus()
+    screen.press(Key.Space)
+    assert(screen.find(byLabel("Wi-Fi")).first()?.checked == false)
+    screen.pressTab()
+    expect(screen.find(byLabel("Volume"))).toBeFocused()
+    screen.pressArrow(Direction.Right)
+    assert(screen.find(byLabel("Volume")).first()?.value == 0.6)
+    screen.press(Key.End)
+    assert(screen.find(byLabel("Volume")).first()?.value == 1.0)
+    screen.pressArrow(Direction.Right)
+    assert(screen.find(byLabel("Volume")).first()?.value == 1.0)
+    screen.press(Key.Home)
+    assert(screen.find(byLabel("Volume")).first()?.value == 0.0)
+    screen.find(byLabel("Volume")).first()?.setValue(0.33)
+    assert(screen.find(byLabel("Volume")).first()?.value == 0.3)
+}
+
+test "a radio group is one Tab stop whose arrows move the choice" {
+    let screen = render(width = 360, height = 420) { Settings() }
+    screen.find(byLabel("Medium")).focus()
+    screen.pressArrow(Direction.Down)
+    assert(screen.find(byLabel("Large")).first()?.checked == true)
+    expect(screen.find(byLabel("Large"))).toBeFocused()
+    screen.pressArrow(Direction.Down)
+    assert(screen.find(byLabel("Small")).first()?.checked == true)
+    let order = screen.tabOrder().labels()
+    assert(order == ["Wi-Fi", "Volume", "Small", "General", "Help 0"])
+}
+
+test "Tab enters a radio group at its chosen option" {
+    let screen = render(width = 360, height = 420) { Settings() }
+    screen.find(byLabel("Wi-Fi")).focus()
+    screen.pressTab()
+    screen.pressTab()
+    expect(screen.find(byLabel("Medium"))).toBeFocused()
+}
+
+test "tabs choose their panel by arrows, click or select, and build only the chosen one" {
+    let screen = render(width = 360, height = 420) { Settings() }
+    screen.find(byLabel("General")).focus()
+    screen.pressArrow(Direction.Right)
+    expect(screen.find(byText("privacy panel"))).toFindOne()
+    expect(screen.find(byText("general panel"))).toFindNone()
+    screen.find(byLabel("General")).click()
+    expect(screen.find(byText("general panel"))).toFindOne()
+    screen.find(byRole(Role.Tabs)).first()?.select(1)
+    expect(screen.find(byText("privacy panel"))).toFindOne()
+}
+
+test "a link follows on Enter and click" {
+    let screen = render(width = 360, height = 420) { Settings() }
+    screen.find(byText("Help 0")).focus()
+    screen.press(Key.Enter)
+    expect(screen.find(byText("Help 1"))).toFindOne()
+    screen.find(byText("Help 1")).click()
+    expect(screen.find(byText("Help 2"))).toFindOne()
+}
+
+test "the controls as drawn" {
+    let screen = render(width = 360, height = 420) { Settings() }
+    expect(screen).toMatchGolden("controls.png")
+}

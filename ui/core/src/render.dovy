@@ -105,6 +105,8 @@ extend Window {
                     if enabled then pal.ink else pal.line,
                 ),
             )
+        } else if k == K_CONTROL {
+            self.paintControl(e, b, &ops)
         } else if k == K_DIALOG {
             ops.add(Op.Fill(b, pal.paper))
             ops.add(Op.Stroke(b, pal.line, 1))
