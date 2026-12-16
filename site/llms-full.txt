@@ -16,6 +16,7 @@ Dovy is a statically typed, compiled language with a Kotlin-like look and its ow
 ## The basics
 
 - Install the `dovy` command with `brew install nassimus26/dovy/dovy` (macOS, Linux), `curl -fsSL https://dovy.cc/install.sh | sh` (macOS, Linux), `curl -fsSL https://dovy.cc/apt.sh | sudo sh` then `sudo apt install dovy` (Debian, Ubuntu) or `irm https://dovy.cc/install.ps1 | iex` (Windows); dnf and Scoop are on https://dovy.cc/docs/24-tools-and-plugins.html.
+- `dovy run --watch` rebuilds and restarts the program at every change (a failed build leaves the last one running); `dovy task NAME` runs a `dovy` command named under `[tasks]` in `dovy.toml`, such as `dev = "run --watch"`.
 - Source files end in `.dovy`. `dovy run app.dovy` runs one file; `dovy new NAME` makes a project (a `dovy.toml` and `src/main.dovy`), in which `dovy run`, `dovy check`, `dovy test` and `dovy fmt` work on the whole project.
 - A program starts at `fun main()`, which may return `Result<Unit>`: an `Err` prints `error: ` and the message, and exits with status 1.
 - No semicolons, no `new`, no exceptions, no `null` without a `?` type, no garbage collector pauses and no borrow checker.
@@ -248,6 +249,7 @@ language
 - Every call may block; blocking parks a lightweight fiber, never a thread. There are no `async` functions and no colored functions.
 - `let t = async { work() }` starts a task and `await t` gets its value; tasks are structured, so a scope waits for the tasks it started. `list.parMap(limit = 8) { fetch(it) }` runs work in parallel.
 - Mutable state shared between fibers is a `shared class` (its methods take its lock) or a type from `sync` such as `Atomic`; channels connect producers and consumers.
+- A server ends in order: `Server(port = 8080).serveUntilShutdown(router)?` serves until Ctrl-C or `SIGTERM`, answers the requests it has and returns; `os.awaitShutdown()` parks a fiber until the program is asked to end, for anything else to close. A second request ends the program at once.
 - `@MustConsume` on a class makes every instance reach one of its `@Consumes` methods (`commit`, `rollback`) on every normal path out of the local holding it, or be handed on; forgetting one is a compile error.
 - `@NoSuspend` on a function makes the compiler prove it never parks (sleep, I/O, `await`, channels), through every call; `dovy check --effects NAME` shows what a function may do and through which call.
 - `dovy fix` applies the fixes that keep what the program does (class `proven`) and lists those that change it (class `compiles`); `dovy check --json` gives every problem with its fixes and `cause`, the first problem the same change fixes. Apply proven fixes first, then choose once per cause.
@@ -4298,6 +4300,10 @@ tracing = ["metrics/tracing"]
 [profile.release]
 lto = true
 debug = false
+
+[tasks]                                                        # `dovy task dev`; 18.1
+dev = "run --watch"
+seed = ["run", "tools/seed.dovy", "--", "the first shop"]
 ```
 
 `dovy` names the versions of the toolchain the project builds with, as a requirement written like a dependency's (`"0.1"`, `">=0.1.1, <0.3"`). A `dovy` outside it stops with the version the project asks for, and the editor plugins download a release that satisfies it ([18.5](https://dovy.cc/spec/18-tooling.md#185-editor-support)). Without it, any version builds the project.
@@ -4894,7 +4900,7 @@ import collections.{Deque, SortedMap}
 |---|---|
 | `sync` | Atomics and lock-free collections: concurrent maps, queues, sets, skip lists, work-stealing deques ([thread-safe collections](https://dovy.cc/docs/22-thread-safe-collections.md)) |
 | `fs` | Files and directories, symbolic links and permission bits, the standard streams |
-| `os` | The environment, arguments and processors; other programs run to their end (`os.run`) or started and driven through pipes while they run (`os.start`) |
+| `os` | The environment, arguments and processors; other programs run to their end (`os.run`) or started and driven through pipes while they run (`os.start`); the request to end, so a server stops in order (`os.awaitShutdown`, `os.shutdownAsked`) |
 | `compress`, `archive` | gzip, Zstandard and Brotli in memory; tar archives read, written and unpacked safely, with no external program |
 | `memory` | Memory budgets |
 | `schedule` | Cron expressions and scheduled jobs |
@@ -5488,6 +5494,43 @@ A `Process` is a value holding the program's `id` (its process number) and a han
 - A group is not the default because a terminal sends Ctrl-C and its other signals to the programs of the caller's group only: a build tool that should stop with its caller stays in it. A program that makes a group or a session of its own (a daemon) leaves the group on Unix; on Windows a job holds it.
 - A wait or a read parks the calling fiber and holds one of the runtime's I/O threads (at most 1,024) for as long as it takes.
 - A wait, a read or a write is not interrupted when its fiber is cancelled or its `timeout` block ends ([11.4](https://dovy.cc/spec/11-concurrency.md)): the cancellation shows when the call returns. Use `waitFor`, or end the program from another fiber, which makes every call on it return.
+
+### Ending in order
+
+A program that serves others should not be cut off in the middle of a request: when the system wants it to end, it stops taking work, finishes what it has, and leaves. The system asks before it forces: a terminal sends `SIGINT` on Ctrl-C, and `kill`, containers and service managers send `SIGTERM` and wait some seconds before `SIGKILL`. `os` lets a program hear the request.
+
+```dovy no-run
+import http.{HttpError, Router, Server}
+import os
+
+fun main(): Result<Unit, HttpError> {
+    let listening = Server(port = 8080).bind()?
+    let stop = async {
+        os.awaitShutdown()              // parks until Ctrl-C or SIGTERM
+        listening.close()               // no new connection; requests being answered finish
+    }
+    listening.serve(routes())?          // returns once they are done
+    return Ok(Unit)
+}
+```
+
+| | |
+|---|---|
+| `os.awaitShutdown(): Shutdown` | Parks the fiber until the program is asked to end, and says by what; other fibers run meanwhile |
+| `os.shutdownAsked(): Shutdown?` | The same without waiting: `null` while nothing asked. For a loop that works between checks |
+| `Shutdown.Interrupt` | The user asked: Ctrl-C in the program's terminal (`SIGINT`); Ctrl-C and Ctrl-Break on Windows |
+| `Shutdown.Terminate` | The system asked: `SIGTERM`; on Windows the console closing, logoff and shutdown |
+
+- **A program listens from its first call** of either function, and not before: a program that never calls them ends on the first request, as every program does. Once it listens, the first request no longer ends it: ending is the program's to do, by returning from `main`.
+- **A second request ends the program at once**, as if it had never listened, with the status a program killed by that signal has (130 after two Ctrl-C in a shell, 143 after two `SIGTERM`). A program that hangs while it ends can always be stopped, and nothing needs `SIGKILL` to get there.
+- The answer is the first request, from then on and to every fiber: several fibers may wait, and each is told.
+- `awaitShutdown` waits in real time whatever clock a test has set ([19.7](https://dovy.cc/spec/19-testing.md)), and is a cancellation point ([11.4](https://dovy.cc/spec/11-concurrency.md)): a task that waits for the request is cancelled like any other when the server fails first.
+- `SIGKILL` and a power cut cannot be heard. What must survive them is written durably before it is acknowledged ([17.10](#1710-files-bytes-and-memory-for-systems-software)).
+- On Windows the system gives a program about five seconds after its console closes and twenty at shutdown, then ends it; on Unix the patience is the sender's (ten seconds for `docker stop`, thirty for Kubernetes by default). A program that needs longer says so to what runs it.
+- `http.Server.serveUntilShutdown(app)` is the example above in one call: it serves until the program is asked to end, stops in order, and returns what asked ([24.5](https://dovy.cc/spec/24-conveniences.md)).
+- The reference interpreter is never asked: `shutdownAsked()` is `null` there, and `awaitShutdown()` is refused as not supported rather than wait for ever.
+
+*Status: implemented in the runtime for Unix (handlers for `SIGINT` and `SIGTERM` on the thread's signal stack, system calls restarted) and Windows (a console control handler), in both compilers. `awaitShutdown` looks every 20 ms. Tested by `run/os_shutdown.dovy` (nothing asked) in every build and the interpreter, and by the `selfhost_unit` test `programs_end_in_order_when_asked`, which builds a program and an HTTP server with both compilers and sends them `SIGTERM` and `SIGINT`: each ends in order with status 0, a request being answered is answered, a second request ends a program that hangs with the signal's status, and a program that does not listen ends at the first. Not yet: `SIGHUP` and the other signals as events of their own, and a Windows service's stop request.*
 
 `os.target()` names the target the program was built for as LLVM and Rust spell it (`x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`), when it runs; `Target.os()` and `Target.arch()` give the system and architecture at compile time. A program run by the reference interpreter is on the interpreter's machine. `os.cpuCount()` is the number of processors the system has online, at least 1: how many tasks of computation can run at once (the Dovy compiler sizes its parallel builds with it). Tested by `run/os_target.dovy`.
 

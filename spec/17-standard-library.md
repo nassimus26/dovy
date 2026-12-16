@@ -548,6 +548,43 @@ A `Process` is a value holding the program's `id` (its process number) and a han
 - A wait or a read parks the calling fiber and holds one of the runtime's I/O threads (at most 1,024) for as long as it takes.
 - A wait, a read or a write is not interrupted when its fiber is cancelled or its `timeout` block ends ([11.4](11-concurrency.md)): the cancellation shows when the call returns. Use `waitFor`, or end the program from another fiber, which makes every call on it return.
 
+### Ending in order
+
+A program that serves others should not be cut off in the middle of a request: when the system wants it to end, it stops taking work, finishes what it has, and leaves. The system asks before it forces: a terminal sends `SIGINT` on Ctrl-C, and `kill`, containers and service managers send `SIGTERM` and wait some seconds before `SIGKILL`. `os` lets a program hear the request.
+
+```dovy no-run
+import http.{HttpError, Router, Server}
+import os
+
+fun main(): Result<Unit, HttpError> {
+    let listening = Server(port = 8080).bind()?
+    let stop = async {
+        os.awaitShutdown()              // parks until Ctrl-C or SIGTERM
+        listening.close()               // no new connection; requests being answered finish
+    }
+    listening.serve(routes())?          // returns once they are done
+    return Ok(Unit)
+}
+```
+
+| | |
+|---|---|
+| `os.awaitShutdown(): Shutdown` | Parks the fiber until the program is asked to end, and says by what; other fibers run meanwhile |
+| `os.shutdownAsked(): Shutdown?` | The same without waiting: `null` while nothing asked. For a loop that works between checks |
+| `Shutdown.Interrupt` | The user asked: Ctrl-C in the program's terminal (`SIGINT`); Ctrl-C and Ctrl-Break on Windows |
+| `Shutdown.Terminate` | The system asked: `SIGTERM`; on Windows the console closing, logoff and shutdown |
+
+- **A program listens from its first call** of either function, and not before: a program that never calls them ends on the first request, as every program does. Once it listens, the first request no longer ends it: ending is the program's to do, by returning from `main`.
+- **A second request ends the program at once**, as if it had never listened, with the status a program killed by that signal has (130 after two Ctrl-C in a shell, 143 after two `SIGTERM`). A program that hangs while it ends can always be stopped, and nothing needs `SIGKILL` to get there.
+- The answer is the first request, from then on and to every fiber: several fibers may wait, and each is told.
+- `awaitShutdown` waits in real time whatever clock a test has set ([19.7](19-testing.md)), and is a cancellation point ([11.4](11-concurrency.md)): a task that waits for the request is cancelled like any other when the server fails first.
+- `SIGKILL` and a power cut cannot be heard. What must survive them is written durably before it is acknowledged ([17.10](#1710-files-bytes-and-memory-for-systems-software)).
+- On Windows the system gives a program about five seconds after its console closes and twenty at shutdown, then ends it; on Unix the patience is the sender's (ten seconds for `docker stop`, thirty for Kubernetes by default). A program that needs longer says so to what runs it.
+- `http.Server.serveUntilShutdown(app)` is the example above in one call: it serves until the program is asked to end, stops in order, and returns what asked ([24.5](24-conveniences.md)).
+- The reference interpreter is never asked: `shutdownAsked()` is `null` there, and `awaitShutdown()` is refused as not supported rather than wait for ever.
+
+*Status: implemented in the runtime for Unix (handlers for `SIGINT` and `SIGTERM` on the thread's signal stack, system calls restarted) and Windows (a console control handler), in both compilers. `awaitShutdown` looks every 20 ms. Tested by `run/os_shutdown.dovy` (nothing asked) in every build and the interpreter, and by the `selfhost_unit` test `programs_end_in_order_when_asked`, which builds a program and an HTTP server with both compilers and sends them `SIGTERM` and `SIGINT`: each ends in order with status 0, a request being answered is answered, a second request ends a program that hangs with the signal's status, and a program that does not listen ends at the first. Not yet: `SIGHUP` and the other signals as events of their own, and a Windows service's stop request.*
+
 `os.target()` names the target the program was built for as LLVM and Rust spell it (`x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`), when it runs; `Target.os()` and `Target.arch()` give the system and architecture at compile time. A program run by the reference interpreter is on the interpreter's machine. `os.cpuCount()` is the number of processors the system has online, at least 1: how many tasks of computation can run at once (the Dovy compiler sizes its parallel builds with it). Tested by `run/os_target.dovy`.
 
 *Status (17.12): implemented in the runtime for Linux, macOS, FreeBSD and Windows, and in the reference interpreter. Tested by `run/os_run.dovy` (status, both outputs, arguments with spaces and quotes, input and output larger than a pipe at once, the environment set, removed, inherited and cleared, the working directory, the deadline and the kill, missing programs, bytes that are not UTF-8, a NUL in an argument) in every build and the interpreter, through `sh` on Unix and `cmd` on Windows, and by `run/os_run_redirect.dovy` (each output to a file, to the caller's stream or collected, a file that cannot be made, and a file read by another fiber while the program runs). `os.start` is implemented the same way (the runtime's table of started programs, one spawn shared with `os.run`) and tested by `run/os_start.dovy` in every build and the interpreter, and on Windows under Wine: two fibers reading both outputs while a third waits, input written and ended, lines, files and nothing in place of the pipes, the environment, a limited wait, a kill from another fiber, a program closed while a fiber reads it, one let go, every use after `close()`, what cannot start, and on Unix a filter answering turn by turn, 300 KB each way at once, bytes that are not text, a signal, and a write to a program that has ended. Groups (`group = true`) are tested there too, on a shell that starts a program holding the pipe: killed while a fiber reads, and ended by the deadline of `os.run`; the interpreter makes the group on Unix and ends only the program itself on Windows. Not yet: `os.run` giving bytes rather than text; resource limits; pipes waited for through the poller instead of an I/O thread each; a pseudo-terminal.*

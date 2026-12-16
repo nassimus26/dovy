@@ -1,0 +1,145 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc task` (chapter 18.1), as crates/dovy_cli/src/task.rs: the
+// commands a project names under `[tasks]` in `dovy.toml`. A task is a
+// command of this compiler, run in the directory of the manifest that
+// declares it; one that comes back to itself is refused.
+
+import driver.{declaredTasks, TaskSet}
+import os
+
+// The tasks running now, outermost first, for the tasks they start.
+const TASK_CHAIN: String = "DOVY_TASK_CHAIN"
+
+// `dovyc task`: every task with its command. `dovyc task NAME [-- ARGS]`:
+// run it, with `ARGS` after its own words. The exit status.
+internal fun taskCommand(args: List<String>): Int {
+    var name: String? = null
+    var more: List<String> = []
+    var i = 1
+    while i < args.count {
+        let a = args[i]
+        if a == "--" {
+            more = args.drop(i + 1)
+            break
+        }
+        if name != null or a.startsWith("-") {
+            printError("error: usage: dovyc task [NAME] [-- ARGS]")
+            return 2
+        }
+        name = a
+        i += 1
+    }
+    let here = os.currentDir()
+    if here == null {
+        printError("error: cannot tell the working directory")
+        return 1
+    }
+    let found = match declaredTasks(here) {
+        Ok(f)  -> f
+        Err(e) -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+    let wanted = name
+    if wanted == null {
+        return taskList(found)
+    }
+    for set in found {
+        for (task, words) in set.tasks {
+            if task == wanted {
+                var all: List<String> = []
+                for w in words {
+                    all.add(w)
+                }
+                for w in more {
+                    all.add(w)
+                }
+                return taskRun(set.dir, wanted, all)
+            }
+        }
+    }
+    let names = taskNames(found)
+    if names.isEmpty {
+        printError("error: no task `$wanted`: dovy.toml declares no tasks; add `$wanted = \"...\"` under `[tasks]`")
+    } else {
+        printError("error: no task `$wanted`; the tasks are: ${names.join(", ")}")
+    }
+    return 1
+}
+
+// Every task's name, once, in order.
+fun taskNames(found: List<TaskSet>): List<String> {
+    var names: List<String> = []
+    for set in found {
+        for (task, _) in set.tasks {
+            if not names.contains(task) {
+                names.add(task)
+            }
+        }
+    }
+    return names.sorted()
+}
+
+// The tasks with their commands; a nearer manifest's task hides one of
+// the same name above it.
+fun taskList(found: List<TaskSet>): Int {
+    let names = taskNames(found)
+    if names.isEmpty {
+        printError("no tasks: declare them under `[tasks]` in dovy.toml, like `dev = \"run --watch\"`")
+        return 0
+    }
+    var width = 0
+    for n in names {
+        if n.byteCount > width {
+            width = n.byteCount
+        }
+    }
+    for n in names {
+        var command = ""
+        var shown = false
+        for set in found {
+            for (task, words) in set.tasks {
+                if task == n and not shown {
+                    command = words.join(" ")
+                    shown = true
+                }
+            }
+        }
+        print("${n.padEnd(width)}  dovy $command")
+    }
+    return 0
+}
+
+// Run this compiler with `words` in `dir`, as the task `name`.
+fun taskRun(dir: String, name: String, words: List<String>): Int {
+    var running: List<String> = []
+    for n in (os.env(TASK_CHAIN) ?? "").split(",") {
+        if n != "" {
+            running.add(n)
+        }
+    }
+    let again = running.contains(name)
+    running.add(name)
+    if again {
+        printError("error: the task `$name` runs itself: ${running.join(" → ")}")
+        return 1
+    }
+    let exe = os.executablePath()
+    if exe == null {
+        printError("error: cannot find the running `dovyc`")
+        return 1
+    }
+    let env: Map<String, String?> = [TASK_CHAIN: running.join(",")]
+    let started = match os.start(exe, words, dir = dir, env = env, stdin = os.Stdio.Inherit, stdout = os.Stdio.Inherit, stderr = os.Stdio.Inherit) {
+        Ok(p)  -> p
+        Err(e) -> {
+            printError("error: cannot run $exe: ${e.message}")
+            return 1
+        }
+    }
+    let status = started.wait().ok() ?? -1
+    return if status < 0 then 1 else status
+}

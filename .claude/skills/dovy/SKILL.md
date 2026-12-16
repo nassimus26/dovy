@@ -12,6 +12,7 @@ Dovy is a statically typed, compiled language with a Kotlin-like look and its ow
 ## The basics
 
 - Install the `dovy` command with `brew install nassimus26/dovy/dovy` (macOS, Linux), `curl -fsSL https://dovy.cc/install.sh | sh` (macOS, Linux), `curl -fsSL https://dovy.cc/apt.sh | sudo sh` then `sudo apt install dovy` (Debian, Ubuntu) or `irm https://dovy.cc/install.ps1 | iex` (Windows); dnf and Scoop are on https://dovy.cc/docs/24-tools-and-plugins.html.
+- `dovy run --watch` rebuilds and restarts the program at every change (a failed build leaves the last one running); `dovy task NAME` runs a `dovy` command named under `[tasks]` in `dovy.toml`, such as `dev = "run --watch"`.
 - Source files end in `.dovy`. `dovy run app.dovy` runs one file; `dovy new NAME` makes a project (a `dovy.toml` and `src/main.dovy`), in which `dovy run`, `dovy check`, `dovy test` and `dovy fmt` work on the whole project.
 - A program starts at `fun main()`, which may return `Result<Unit>`: an `Err` prints `error: ` and the message, and exits with status 1.
 - No semicolons, no `new`, no exceptions, no `null` without a `?` type, no garbage collector pauses and no borrow checker.
@@ -244,6 +245,7 @@ language
 - Every call may block; blocking parks a lightweight fiber, never a thread. There are no `async` functions and no colored functions.
 - `let t = async { work() }` starts a task and `await t` gets its value; tasks are structured, so a scope waits for the tasks it started. `list.parMap(limit = 8) { fetch(it) }` runs work in parallel.
 - Mutable state shared between fibers is a `shared class` (its methods take its lock) or a type from `sync` such as `Atomic`; channels connect producers and consumers.
+- A server ends in order: `Server(port = 8080).serveUntilShutdown(router)?` serves until Ctrl-C or `SIGTERM`, answers the requests it has and returns; `os.awaitShutdown()` parks a fiber until the program is asked to end, for anything else to close. A second request ends the program at once.
 - `@MustConsume` on a class makes every instance reach one of its `@Consumes` methods (`commit`, `rollback`) on every normal path out of the local holding it, or be handed on; forgetting one is a compile error.
 - `@NoSuspend` on a function makes the compiler prove it never parks (sleep, I/O, `await`, channels), through every call; `dovy check --effects NAME` shows what a function may do and through which call.
 - `dovy fix` applies the fixes that keep what the program does (class `proven`) and lists those that change it (class `compiles`); `dovy check --json` gives every problem with its fixes and `cause`, the first problem the same change fixes. Apply proven fixes first, then choose once per cause.

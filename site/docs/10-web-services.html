@@ -140,6 +140,26 @@ let router = Router()
 
 let server = Server(host = "0.0.0.0", port = 8080, workers = 4).bind()?
 server.serve(router)</code></pre></div>
+<h3 id="stopping-in-order">Stopping in order</h3>
+<p>A deploy, <code>docker stop</code>, Kubernetes and Ctrl-C all ask a program to end before they force it (<code>SIGTERM</code>, <code>SIGINT</code>). A server that ignores the request is cut off in the middle of its answers. <code>serveUntilShutdown</code> hears it: the server stops accepting connections, answers the requests it has, and the call returns what asked.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import http.{HttpError, Router, Server}
+import os.{Shutdown}
+
+fun main(): Result&lt;Unit, HttpError&gt; {
+    let by = Server(port = 8080).serveUntilShutdown(router)?
+    print(if by == Shutdown.Interrupt then "stopped by the user" else "stopped by the system")
+    return Ok(Unit)
+}</code></pre></div>
+<p>When more than the server has to end (a scheduler, a consumer, a pool of connections), wait for the request yourself and close each piece:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">let listening = Server(port = 8080).bind()?
+let stop = async {
+    os.awaitShutdown()      // parks this fiber until Ctrl-C or SIGTERM
+    listening.close()       // requests being answered are answered
+}
+listening.serve(router)?
+jobs.close()
+db.close()</code></pre></div>
+<p>A second Ctrl-C or <code>SIGTERM</code> ends the program at once, so a shutdown that hangs can still be stopped. A program that never calls <code>os.awaitShutdown</code> or <code>os.shutdownAsked</code> ends on the first request, as before.</p>
 <h2 id="middleware-and-json-bodies">Middleware and JSON bodies</h2>
 <p><code>.use</code> wraps every request; the last one added is the outermost. A handler decodes its body with <code>req.json&lt;T&gt;()</code> and answers with <code>Response.json(value)</code>.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server, Router, Response, Request, HttpError, Headers}

@@ -1,0 +1,24 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `os.shutdownAsked` (chapter 17.12, "Ending in order"): a program that
+// listens and is not asked to end learns that nothing asked, each time
+// and from every fiber, and ends by itself. (Being asked is tested by
+// sending signals to built programs: `programs_end_in_order_when_asked`.)
+import os
+import os.{Shutdown}
+
+fun name(by: Shutdown?): String = match by {
+    null               -> "nothing asked"
+    Shutdown.Interrupt -> "the user asked"
+    Shutdown.Terminate -> "the system asked"
+}
+
+fun main() {
+    print(name(os.shutdownAsked()))
+    let other = async { name(os.shutdownAsked()) }
+    print(await other)
+    print(name(Shutdown.Interrupt))
+    print(name(Shutdown.Terminate))
+    print(os.shutdownAsked() == null)
+}

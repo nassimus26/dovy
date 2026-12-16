@@ -71,6 +71,11 @@ const TARGET: i64 = 29;
 const CPU_COUNT: i64 = 30;
 /// The process's working directory (`os.currentDir()`).
 const CURRENT_DIR: i64 = 31;
+/// What the system asked of the program: "0" nothing, "1" to stop
+/// (Ctrl-C), "2" to end (`SIGTERM`, the console closing). The first call
+/// makes the program listen (`os.shutdownAsked`). Among the network's
+/// numbers, and answered before them.
+const SHUTDOWN_ASKED: i64 = 54;
 /// A symbolic link at `a` to the path in `b` after its first byte, which is
 /// `d` when the link leads to a directory (Windows needs to be told).
 const SYMLINK: i64 = 32;
@@ -309,6 +314,8 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
         job.push(target_triple().as_bytes());
     } else if op == CPU_COUNT {
         job.push_int(sys::cpu_count() as i64);
+    } else if op == SHUTDOWN_ASKED {
+        job.push_int(sys::shutdown_asked());
     } else if op == HUGE_PAGES {
         let advised = huge_pages(a);
         job.push(if advised { b"1" } else { b"0" });
