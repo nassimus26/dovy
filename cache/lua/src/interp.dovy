@@ -285,7 +285,13 @@ pub class Interp() {
             E_UPVAL -> {
                 f.closure.upvals[t.slot].v = v
             }
-            E_GLOBAL -> globals.setStr(text(t.str), v)
+            E_GLOBAL -> {
+                if globals.meta == null {
+                    _ = globals.set(LuaValue.Str(t.str), v)
+                } else {
+                    setIndex(LuaValue.Table(globals), LuaValue.Str(t.str), v)?
+                }
+            }
             E_INDEX -> {
                 let o = eval(t.a ?? fail("index"), f)?
                 let k = eval(t.b ?? fail("index"), f)?
@@ -410,7 +416,12 @@ pub class Interp() {
                 return Ok(c.v)
             }
             E_UPVAL -> return Ok(f.closure.upvals[e.slot].v)
-            E_GLOBAL -> return Ok(globals.get(LuaValue.Str(e.str)))
+            E_GLOBAL -> {
+                if globals.meta == null {
+                    return Ok(globals.get(LuaValue.Str(e.str)))
+                }
+                return index(LuaValue.Table(globals), LuaValue.Str(e.str))
+            }
             E_INDEX -> {
                 let o = eval(e.a ?? fail("index"), f)?
                 let k = eval(e.b ?? fail("index"), f)?

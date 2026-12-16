@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+import dovylua.{sha1Hex}
+
 // The server over a real socket, as a Redis client sees it: the
 // protocols, each data type, expiry, eviction under a memory budget,
 // transactions with WATCH, pub/sub, blocking pops and scripts.
@@ -218,7 +220,44 @@ test "scripts as Dovy functions" {
     assert c.call(["FCALL", "transfer", "2", "a", "b", "30"]) == "(integer) 20"
     assert c.call(["FCALL", "transfer", "2", "a", "b", "30"]) == "(error) ERR insufficient"
     assert c.call(["MGET", "a", "b"]) == "[\"20\", \"30\"]"
-    assert c.call(["EVAL", "return 1", "0"]).contains("Dovy functions")
+    assert c.call(["EVAL", "return 1", "0"]) == "(integer) 1"
+    s.close()
+}
+
+test "Lua scripts: EVAL, EVALSHA, the script cache and libraries of functions" {
+    let s = started(CacheOptions())
+    let c = connect(s)
+    assert c.call(["SET", "a", "2"]) == "OK"
+    let multiply = "local value = redis.call('GET', KEYS[1])\nvalue = tonumber(value)\nreturn value * ARGV[1]"
+    assert c.call(["EVAL", multiply, "1", "a", "3"]) == "(integer) 6"
+    let sha = sha1Hex(multiply.bytes())
+    assert c.call(["EVALSHA", sha, "1", "a", "4"]) == "(integer) 8"
+    assert c.call(["SCRIPT", "EXISTS", sha, "0000"]) == "[(integer) 1, (integer) 0]"
+    assert c.call(["SCRIPT", "FLUSH"]) == "OK"
+    assert c.call(["EVALSHA", sha, "1", "a", "4"]).startsWith("(error) NOSCRIPT")
+    assert c.call(["SCRIPT", "LOAD", "return 'x'"]) == "\"${sha1Hex("return 'x'".bytes())}\""
+    assert c.call(["EVAL", "return {1, 'two', {3}, redis.status_reply('FINE')}", "0"]) == "[(integer) 1, \"two\", [(integer) 3], FINE]"
+    assert c.call(["EVAL", "return redis.call('INCR', KEYS[1])", "1", "n"]) == "(integer) 1"
+    assert c.call(["EVAL_RO", "return redis.call('DEL', KEYS[1])", "1", "n"]).contains("Write commands are not allowed from read-only scripts")
+    assert c.call(["EVAL", "return redis.call('LPUSH', KEYS[1], 'x')", "1", "a"]).startsWith("(error) WRONGTYPE")
+    assert c.call(["EVAL", "return redis.pcall('LPUSH', KEYS[1], 'x')['err']", "1", "a"]).startsWith("\"WRONGTYPE")
+    assert c.call(["EVAL", "return name", "0"]).contains("Script attempted to access nonexistent global variable 'name'")
+    assert c.call(["EVAL", "x = 1", "0"]).contains("Attempt to modify a readonly table")
+    assert c.call(["EVAL", "return cmsgpack.unpack(ARGV[1]).name", "0", "\u{81}\u{A4}name\u{A3}Joe"]) != ""
+    assert c.call(["EVAL", "return cjson.encode({a = 1})", "0"]) == "\"{\"a\":1}\""
+    assert c.call(["EVAL", "return redis.sha1hex('')", "0"]) == "\"da39a3ee5e6b4b0d3255bfef95601890afd80709\""
+    assert c.call(["EVAL", "return 'unclosed", "0"]).contains("Error compiling script")
+    let lib = "#!lua name=mylib\nredis.register_function('set', function(keys, args) return redis.call('SET', keys[1], args[1]) end)\nredis.register_function{function_name='get', callback=function(keys) return redis.call('GET', keys[1]) end, flags={'no-writes'}}"
+    assert c.call(["FUNCTION", "LOAD", lib]) == "\"mylib\""
+    assert c.call(["FUNCTION", "LOAD", lib]).contains("already exists")
+    assert c.call(["FUNCTION", "LOAD", "REPLACE", lib]) == "\"mylib\""
+    assert c.call(["FCALL", "set", "1", "k", "v"]) == "OK"
+    assert c.call(["FCALL_RO", "get", "1", "k"]) == "\"v\""
+    assert c.call(["FCALL_RO", "set", "1", "k", "w"]).contains("write flag")
+    let d = connect(s)
+    assert d.call(["FCALL", "get", "1", "k"]) == "\"v\""
+    assert c.call(["FUNCTION", "DELETE", "mylib"]) == "OK"
+    assert d.call(["FCALL", "get", "1", "k"]).contains("Function not found")
     s.close()
 }
 
