@@ -219,6 +219,7 @@ pub fun commandTable(): List<CommandSpec> = [
     CommandSpec("evalsha", -3, "noscript,movablekeys", 0, 0, 0),
     CommandSpec("hello", -1, "noscript,loading,stale,fast", 0, 0, 0),
     CommandSpec("auth", -2, "noscript,loading,stale,fast", 0, 0, 0),
+    CommandSpec("acl", -2, "noscript,loading,stale", 0, 0, 0),
     CommandSpec("ping", -1, "fast", 0, 0, 0),
     CommandSpec("echo", 2, "fast", 0, 0, 0),
     CommandSpec("select", 2, "loading,stale,fast", 0, 0, 0),

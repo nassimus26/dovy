@@ -231,3 +231,72 @@ test "glob patterns and RESP parsing" {
     assert parseInt("01".bytes()) == null
     assert splitArgs("set k \"a b\\n\"".bytes()) == ["set".bytes(), "k".bytes(), "a b\n".bytes()]
 }
+
+test "ACL users, their passwords and what they may run" {
+    let s = started()
+    let c = connect(s)
+    assert c.call(["ACL", "WHOAMI"]) == "\"default\""
+    assert c.call(["ACL", "SETUSER", "app", "on", ">secret", "~cache:*", "+get", "+set", "+@hash", "-hset", "&news:*"]) == "OK"
+    assert c.call(["ACL", "LIST"]) == "[\"user app on sanitize-payload #2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b ~cache:* resetchannels &news:* -@all +get +set +@hash -hset\", \"user default on nopass sanitize-payload ~* &* +@all\"]"
+    assert c.call(["ACL", "DRYRUN", "app", "get", "cache:1"]) == "OK"
+    assert c.call(["ACL", "DRYRUN", "app", "get", "other"]) == "\"User app has no permissions to access the 'other' key\""
+    assert c.call(["ACL", "DRYRUN", "app", "hset", "cache:1", "f", "v"]) == "\"User app has no permissions to run the 'hset' command\""
+    assert c.call(["ACL", "SETUSER", "app", "+nosuch"]) == "(error) ERR Error in ACL SETUSER modifier '+nosuch': Unknown command or category name in ACL"
+    assert c.call(["ACL", "SETUSER", "w", "on", "nopass", "(+set %W~app*)"]) == "OK"
+    assert c.call(["ACL", "DRYRUN", "w", "set", "app1", "v"]) == "OK"
+    assert c.call(["ACL", "DRYRUN", "w", "get", "app1"]) == "\"User w has no permissions to run the 'get' command\""
+    let u = connect(s)
+    assert u.call(["AUTH", "app", "wrong"]) == "(error) WRONGPASS invalid username-password pair or user is disabled."
+    assert u.call(["AUTH", "app", "secret"]) == "OK"
+    assert u.call(["SET", "cache:1", "v"]) == "OK"
+    assert u.call(["GET", "cache:1"]) == "\"v\""
+    assert u.call(["GET", "other"]) == "(error) NOPERM No permissions to access a key"
+    assert u.call(["HSET", "cache:2", "f", "v"]) == "(error) NOPERM User app has no permissions to run the 'hset' command"
+    assert u.call(["HGET", "cache:2", "f"]) == "(nil)"
+    assert u.call(["ACL", "WHOAMI"]) == "(error) NOPERM User app has no permissions to run the 'acl|whoami' command"
+    assert c.call(["ACL", "LOG", "1"]).contains("\"reason\"")
+    assert c.call(["ACL", "LOG", "RESET"]) == "OK"
+    assert c.call(["ACL", "DELUSER", "app", "w", "sel"]).startsWith("(integer) ")
+    assert c.call(["ACL", "DELUSER", "default"]) == "(error) ERR The 'default' user cannot be removed"
+    assert c.call(["CONFIG", "SET", "requirepass", "pw"]) == "OK"
+    let d = connect(s)
+    assert d.call(["GET", "x"]) == "(error) NOAUTH Authentication required."
+    assert d.call(["AUTH", "pw"]) == "OK"
+    assert d.call(["GET", "x"]) == "(nil)"
+    assert c.call(["CONFIG", "SET", "requirepass", ""]) == "OK"
+    assert c.call(["ACL", "GENPASS", "555"]).byteCount == 141
+    s.close()
+}
+
+test "client-side caching: CLIENT TRACKING sends invalidations" {
+    let s = started()
+    let reader = connect(s)
+    let writer = connect(s)
+    assert reader.call(["HELLO", "3"]).contains("proto")
+    assert reader.call(["CLIENT", "TRACKING", "ON"]) == "OK"
+    assert writer.call(["SET", "k", "1"]) == "OK"
+    assert reader.call(["GET", "k"]) == "\"1\""
+    assert writer.call(["SET", "k", "2"]) == "OK"
+    let push = showReply(reader.next())
+    assert push.contains("invalidate") and push.contains("\"k\"")
+    // Read once more to be told again; a flush drops every key.
+    assert reader.call(["GET", "k"]) == "\"2\""
+    assert writer.call(["FLUSHALL"]) == "OK"
+    assert showReply(reader.next()).contains("invalidate")
+    assert reader.call(["CLIENT", "TRACKING", "OFF"]) == "OK"
+    assert reader.call(["CLIENT", "TRACKING", "ON", "BCAST", "PREFIX", "user:"]) == "OK"
+    assert reader.call(["CLIENT", "TRACKINGINFO"]).contains("bcast")
+    assert writer.call(["SET", "other", "1"]) == "OK"
+    assert writer.call(["SET", "user:1", "1"]) == "OK"
+    assert showReply(reader.next()).contains("user:1")
+    assert reader.call(["CLIENT", "TRACKING", "OFF"]) == "OK"
+    assert reader.call(["CLIENT", "TRACKING", "ON", "OPTIN"]) == "OK"
+    assert reader.call(["GET", "a"]) == "(nil)"
+    assert reader.call(["CLIENT", "CACHING", "YES"]) == "OK"
+    assert reader.call(["GET", "b"]) == "(nil)"
+    assert writer.call(["MSET", "a", "1", "b", "1"]) == "OK"
+    let only = showReply(reader.next())
+    assert only.contains("\"b\"") and not only.contains("\"a\"")
+    assert reader.call(["PING"]) == "PONG"
+    s.close()
+}
