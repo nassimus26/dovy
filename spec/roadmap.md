@@ -54,7 +54,7 @@ Status of `main` on 2026-12-10, read from the compiler's code, its conformance t
 
 **Keeping the summaries short.** The phase summaries in the README table and on dovy.cc's "Where it stands" stay one or two short sentences: the goal, and at most a brief note of what is left. When progress moves, change only their percentages; the detail of what is done goes in the item rows of the status tables below.
 
-**Overall: about 57%** (70.9 of 124.4 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 39% (48.9 of 124.4).
+**Overall: about 58%** (72.2 of 124.4 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 39% (48.9 of 124.4).
 
 ### Phase 0. Foundation: 100%
 
