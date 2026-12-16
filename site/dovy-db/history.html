@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>History · Dovy-DB documentation</title>
+<meta name="description" content="Dovy-DB can keep every version of a table's rows: what each row held, from which commit to which, and when. It is the SQL:2011 system-versioned table, kept by the storage engine itself rather than by triggers copying rows into a second table, so no write can skip it and it costs no extra write pe…">
+<link rel="canonical" href="https://dovy.cc/dovy-db/history.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/history.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-DB documentation, History">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="History · Dovy-DB documentation">
+<meta property="og:description" content="Dovy-DB can keep every version of a table's rows: what each row held, from which commit to which, and when. It is the SQL:2011 system-versioned table, kept by the storage engine itself rather than by triggers copying rows into a second table, so no write can skip it and it costs no extra write pe…">
+<meta property="og:url" content="https://dovy.cc/dovy-db/history.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "History",
+  "description": "Dovy-DB can keep every version of a table's rows: what each row held, from which commit to which, and when. It is the SQL:2011 system-versioned table, kept by the storage engine itself rather than by triggers copying rows into a second table, so no write can skip it and it costs no extra write pe…",
+  "url": "https://dovy.cc/dovy-db/history.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-DB", "url": "https://dovy.cc/dovy-db/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-DB documentation", "item": "https://dovy.cc/dovy-db/index.html"}, {"@type": "ListItem", "position": 3, "name": "History", "item": "https://dovy.cc/dovy-db/history.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-DB documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-DB</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+<li><a href="building.html">Building</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-models.html">Data models</a></li>
+<li><a href="transactions.html">Transactions</a></li>
+<li><a href="storage-format.html">Storage format</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="reactive.html">Reactive API</a></li>
+<li><a href="history.html" aria-current="page">History</a></li>
+<li><a href="backup-and-restore.html">Backup and restore</a></li>
+<li><a href="security.html">Security: encryption at rest</a></li>
+<li><a href="replication.html">Replication and distribution</a></li>
+<li><a href="cross-database-replication.html">Replicating between databases</a></li>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="sql-reference.html">SQL reference</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="testing.html">Testing</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-DB documentation</a></p>
+<h1>History</h1>
+<p class="hero-lead">Dovy-DB can keep every version of a table's rows: what each row held, from which commit to which, and when. It is the SQL:2011 system-versioned table, kept by the storage engine itself rather than by triggers copying rows into a second table, so no write can skip it and it costs no extra write per row.</p>
+</header>
+<h2 id="turning-it-on">Turning it on</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">alter table accounts set history = on
+alter table accounts set history = off</code></pre></div>
+<p>From the commit that turns it on, the engine keeps every version of the table's rows: flushes and merges, which otherwise drop the versions no open transaction can read any more, keep them. Each commit that writes such a row also records its wall-clock time. A row written before history was turned on keeps its last version, shown as valid from time 0. Turning it off lets the next merges drop the old versions. Dropping the table drops its history.</p>
+<p>History is kept for row tables. A column table (<code>with (storage = columns)</code>) refuses it, and <code>alter table ... set storage = columns</code> is refused while history is on.</p>
+<h2 id="reading-it">Reading it</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">-- Every version of every row: the table's columns, then valid_from and
+-- valid_to (wall-clock nanoseconds since 1970; valid_to is null for the
+-- current version) and commit_token, the commit that wrote it.
+select id, balance, valid_from, valid_to
+  from accounts for system_time all
+  where id = 7
+  order by commit_token
+
+-- The rows as they were at a time (nanoseconds since 1970).
+select * from accounts for system_time as of $1 a where a.balance &gt; 100</code></pre></div>
+<p><code>for system_time</code> comes after the table name and before its alias; the result is filtered, joined, grouped and ordered like any other. The same readings are the table functions <code>dovy_history('accounts')</code> and <code>dovy_as_of('accounts', time)</code>. Reading the history of a table that does not keep it fails with SQLSTATE 55000.</p>
+<p>A deleted row's last version has the deletion's time as its <code>valid_to</code>. Versions are exact to the commit: every commit that changed the row is a version, and a time between two commits reads the earlier one.</p>
+<h2 id="embedded">Embedded</h2>
+<p>In a program that embeds the engine, <code>db.keepVersions(prefix)</code> keeps every version of the keys under a prefix, <code>txn.versions(low, high)</code> lists them (<code>KeyVersion</code>: key, commit token, wall time, value or null for a deletion), and <code>commitAt(wall)</code> gives the newest commit at or before a wall-clock time among those that wrote kept keys. History is marked by the key <code>Y/&lt;prefix&gt;</code> and commit times are kept under <code>W/&lt;token&gt;</code>, both ordinary keys, so they are in backups and replicas.</p>
+<h2 id="from-the-orm">From the ORM</h2>
+<p><code>@History</code> on a row type (chapter 24.6 of the specification) uses this when the database is Dovy-DB: the first write or read of the table turns history on, and <code>history(id)</code> and <code>asOf(time)</code> read it with <code>for system_time</code>, with no <code>&lt;table&gt;_history</code> table to create. The engine records when a version was written, not who wrote it, so <code>changedBy</code> is null.</p>
+<h2 id="cost">Cost</h2>
+<p>A table with history grows with every update and delete, and its versions are never compacted away. Reads of the current rows step over the older versions of each row they read; a table updated very often keeps its hot rows' versions together, so a read reads them in the same blocks.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="reactive.html"><small>Previous</small>Reactive API</a><a class="next" href="backup-and-restore.html"><small>Next</small>Backup and restore</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#turning-it-on">Turning it on</a></li>
+<li><a href="#reading-it">Reading it</a></li>
+<li><a href="#embedded">Embedded</a></li>
+<li><a href="#from-the-orm">From the ORM</a></li>
+<li><a href="#cost">Cost</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>
