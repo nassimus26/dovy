@@ -316,7 +316,9 @@ fun publicationFunction(tree: Tree, decl: Int, a: Int, schema: Schema): RepoText
     var select = query
     if query == "" {
         let tableAt = annotationNamed(tree, decl, "Table")
-        let table = (if tableAt >= 0 then annotationString(tree, tableAt) else null) ?? return repoError("`$ty` has no `query` and no `@Table(\"name\")`: say which rows the publication `$name` offers")
+        // Neither: a contract of another database's publication, which
+        // this program reads but does not create.
+        let table = (if tableAt >= 0 then annotationString(tree, tableAt) else null) ?? return RepoText("", "")
         if schema.given and schema.error == "" {
             let t = schema.table(table) ?? return repoError("`$ty` publishes the table `$table`, which no migration creates")
             for c in cols {

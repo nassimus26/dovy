@@ -6,8 +6,7 @@
 // not (with the nearest suggested), a field of another type, a column that
 // may be null in a field that may not, a `@Computed` or `filter` reading a
 // column the publication has not, a key that is not the publication's, a
-// repository that would write the copy, and a `@Published` type that says
-// neither its query nor its table.
+// repository that would write the copy.
 
 import sql
 
@@ -57,8 +56,5 @@ trait Writers : sql.Repository<Copy, Int> {
     @Query("delete from h where id = :id")
     fun remove(id: Int): Result<Int>
 }
-
-@Published("nowhere", version = 1)
-value Nowhere(@Id id: Int)
 
 fun main() {}
