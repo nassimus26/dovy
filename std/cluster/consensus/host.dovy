@@ -25,6 +25,9 @@ pub value HostReady(pub batches: List<Batch>, pub groups: List<GroupReady>) {
     pub get isEmpty: Bool = batches.count == 0 and groups.count == 0
 }
 
+// A group's leader (0 for none known) and term.
+pub value GroupLeader(pub group: Int, pub leader: Int, pub term: Int)
+
 pub class RaftHost(pub node: Int, internal config: RaftConfig = RaftConfig()) {
     var groups = Map<Int, Raft>()
     var now = 0
@@ -44,6 +47,15 @@ pub class RaftHost(pub node: Int, internal config: RaftConfig = RaftConfig()) {
     }
 
     pub fun group(id: Int): Raft? = groups.get(id)
+
+    // Each group's leader and term as this node knows them.
+    pub fun leaders(): List<GroupLeader> {
+        var out = List<GroupLeader>()
+        for (g, raft) in groups {
+            out.add(GroupLeader(g, raft.currentLeader, raft.currentTerm))
+        }
+        return out
+    }
 
     // Stops running `group` here; its log is closed.
     pub fun close(group: Int) {

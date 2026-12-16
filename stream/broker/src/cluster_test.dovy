@@ -503,3 +503,65 @@ test "a new replica installs a snapshot and leaves the tiered batches in the sto
         stopNode(r, i)
     }
 }
+
+test "replicas pull the batches a large partition's snapshot lists" {
+    // Every snapshot lists its batches instead of carrying them.
+    let r = ring("pull", options = StreamOptions(retentionCheck = 1h, cleanerBackoff = 1h, defaultReplicas = 2, snapshotEvery = 5, snapshotMaxBytes = 0))
+    var made = false
+    for s in r.servers {
+        if s.coordinates {
+            made = s.createTopic("pulled", 1, Map()).ok() != null
+        }
+    }
+    assert made
+    assert soon({ r.servers.any({ it.leads("pulled", 0) }) })
+    var leader = 0
+    for i in 0..<3 {
+        if r.servers[i].leads("pulled", 0) {
+            leader = i
+        }
+    }
+    let holders = r.servers[leader].replicas("pulled", 0)
+    assert holders.count == 2
+    var settings = base(r)
+    settings["linger.ms"] = "0"
+    settings["batch.num.messages"] = "25"
+    let producer = mustOk(Producer.open(settings))
+    var out = List<Outgoing>()
+    for i in 0..<300 {
+        out.add(Outgoing("pulled", "rec $i".bytes(), partition = 0))
+    }
+    assert mustOk(producer.sendAll(out)).count == 300
+    producer.close()
+    var spare = 0
+    var follower = 0
+    for id in 1..3 {
+        if not holders.contains(id) {
+            spare = id
+        } else if id != leader + 1 {
+            follower = id
+        }
+    }
+    // The follower's place goes to the spare node, which installs a
+    // snapshot and pulls every batch from the leader.
+    let first = match r.servers[leader].moveReplica("pulled", 0, follower, spare) {
+        Ok(m) -> m
+        Err(e) -> fail(e.detail)
+    }
+    assert first
+    assert soon({ r.servers[spare - 1].logEnd("pulled", 0) == 300 }, tries = 1200)
+    assert r.servers[spare - 1].localStart("pulled", 0) == 0
+    assert soon({ not r.servers[spare - 1].replicas("pulled", 0).contains(follower) }, tries = 1200)
+    // Then the leader's place goes back to the first follower: both
+    // copies left were built from pulled batches.
+    let second = match r.servers[spare - 1].moveReplica("pulled", 0, leader + 1, follower) {
+        Ok(m) -> m
+        Err(e) -> fail(e.detail)
+    }
+    assert second
+    assert soon({ r.servers[follower - 1].logEnd("pulled", 0) == 300 }, tries = 1200)
+    assert consumeAll(r, "after-pull", "pulled", 300) == 300
+    for i in 0..<3 {
+        stopNode(r, i)
+    }
+}

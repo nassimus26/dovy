@@ -40,7 +40,7 @@ A topic made with `remote.storage.enable=true` keeps its older records in object
 - A consumer reading recent records reads from local disk, as before.
 - A consumer reading old records is served from the store: the segment holding the offset is fetched whole, checked, and kept in a cache (64 MiB by default, `StreamOptions.tierCacheBytes`), so reading on through it costs one request.
 - `ListOffsets` answers the earliest local offset (`-4`, `kafka-get-offsets.sh --time -4`) and the latest tiered one (`-5`), and a lookup by time finds the batch inside a segment.
-- A new replica, after a node joins or replicas move, receives a snapshot of the partition (its segments, producers and the batches not tiered yet) instead of the partition's whole log, and reads the tiered part from the store. In a test with 500,000 records over three partitions (52 MB), a fourth node took three replicas with 2 MB of local data.
+- A new replica, after a node joins or replicas move, installs a snapshot of the partition (its segments, producers and the batches not tiered yet, carried or pulled from another replica, see [Clusters](clusters.md)) instead of the partition's whole log, and reads the tiered part from the store. In a test with 500,000 records over three partitions (52 MB), a fourth node took three replicas with 2 MB of local data.
 
 | Setting | Effect |
 |---|---|

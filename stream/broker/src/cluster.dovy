@@ -69,6 +69,10 @@ internal enum MetaCommand {
     DeleteOffsets(group: String, refs: List<OffsetRef>)
     ChangeAcls(added: List<Acl>, removed: List<Acl>)
     ChangeScram(upserted: List<ScramCredential>, deleted: List<ScramDeletion>)
+    // A consumer group as its coordinator stored it (`StoredGroup`), and
+    // a group deleted.
+    StoreGroup(name: String, version: Int, record: Bytes)
+    DropGroup(name: String)
 }
 
 // The label every node of a Dovy-Stream cluster carries, and the one
@@ -91,6 +95,8 @@ internal enum PartCommand {
     Trim(start: Int)
     // A segment the leader copied to tiered storage.
     Tier(segment: Segment)
+    // A transaction marker with its transaction's serial (`TxnState.ended`).
+    Marker(batch: Bytes, now: Int, serial: Int)
 }
 
 // A broker's address, as clients reach it.
@@ -239,8 +245,19 @@ internal shared class PeerBook(first: List<RaftPeer>) {
     var peers = first
     // Nodes lost for longer than the grace: no new replicas go there.
     var leaving = Set<Int>()
+    // Nodes missing from the members right now, lost or not yet: no new
+    // replicas go there either, as Kafka places only on live brokers.
+    var absent = Set<Int>()
 
     internal fun all(): List<RaftPeer> = peers
+
+    internal fun setAbsent(nodes: List<Int>) {
+        var now = Set<Int>()
+        for n in nodes {
+            now.add(n)
+        }
+        absent = now
+    }
 
     internal fun add(p: RaftPeer): List<RaftPeer> {
         leaving.remove(p.id)
@@ -255,8 +272,11 @@ internal shared class PeerBook(first: List<RaftPeer>) {
 
     internal fun leavingNodes(): List<Int> = peers.map { it.id }.filter { leaving.contains(it) }
 
+    // Missing from the members now, or lost past the grace.
+    internal fun gone(node: Int): Bool = absent.contains(node) or leaving.contains(node)
+
     // The nodes new replicas may go to: voters, not lost.
-    internal fun placeable(): List<Int> = peers.filter { not it.learner and not leaving.contains(it.id) }.map { it.id }.sorted()
+    internal fun placeable(): List<Int> = peers.filter { not it.learner and not leaving.contains(it.id) and not absent.contains(it.id) }.map { it.id }.sorted()
 }
 
 // How this node takes part in the cluster: what the Kafka handlers ask
@@ -282,6 +302,19 @@ internal shared class Replication(
     internal fun leave(node: Int) {
         book.leave(node)
     }
+
+    internal fun setAbsent(nodes: List<Int>) {
+        book.setAbsent(nodes)
+    }
+
+    // The brokers Metadata and DescribeCluster list: the live ones, as
+    // Kafka leaves a fenced broker out.
+    internal fun isGone(node: Int): Bool = book.gone(node)
+
+    // The metadata group's term: a new one each time its leader changes.
+    internal fun metaTerm(): Int = service.term(META_GROUP)
+
+    internal fun liveBrokers(): List<BrokerAddress> = state.brokerList().filter { not book.gone(it.node) }
 
     internal fun knows(node: Int): Bool = book.all().any { it.id == node }
 
@@ -428,7 +461,7 @@ internal fun startReplication(b: Broker, scope: TaskScope, on: Cluster, id: Int,
             }
         }
     }
-    let feed = Channel<Committed>(capacity = 1024)
+    let feed = Channel<Committed>(capacity = 64)
     let service = match RaftService.start(on, id, peers, groups, feed, config, logs = "$dir/raft", join = join, layout = layout, entry = "stream.raft") {
         Ok(s) -> s
         Err(e) -> return Err(StreamError("the node's Raft logs: ${e.message}"))
@@ -437,30 +470,53 @@ internal fun startReplication(b: Broker, scope: TaskScope, on: Cluster, id: Int,
     on.handle("stream.submit") { r -> link.serveSubmit(r) }
     on.handle("stream.leaders") { r -> link.serveLeaders(r) }
     on.handle("stream.members") { r -> serveMembers(link, r) }
+    on.handle("stream.batches") { r -> Ok(serveBatches(b, r.payload)) }
+    // Two appliers: the metadata's entries (offsets, transactions, synced
+    // one by one) do not wait behind the partitions' records, nor the
+    // records behind them. Each keeps its groups' order. The Raft service
+    // hands entries over without waiting while both keep up.
+    let metaLane = Channel<Committed>(capacity = 256)
+    let partLane = Channel<Committed>(capacity = 64)
     scope.spawn {
         while true {
             let c = feed.receive() ?? break
-            if c.index <= state.appliedOf(c.group) {
-                continue
-            }
-            if c.snapshot {
-                // The metadata's log is never compacted, so only a
-                // partition's snapshot comes here.
-                if c.group != META_GROUP {
-                    installSnapshot(b, c)
-                    state.reached(c.group, c.index)
-                }
-                continue
-            }
-            let result = if c.group == META_GROUP { applyMeta(b, link, c) } else { applyPart(b, link, c) }
-            state.reached(c.group, c.index)
-            link.outcomes.put(c.group, c.index, result)
-            if c.group != META_GROUP {
-                maybeSnapshot(b, link, c)
+            if c.group == META_GROUP {
+                metaLane.send(c)
+            } else {
+                partLane.send(c)
             }
         }
+        metaLane.close()
+        partLane.close()
     }
+    scope.spawn { applyLane(b, link, state, metaLane) }
+    scope.spawn { applyLane(b, link, state, partLane) }
     return Ok(link)
+}
+
+// Apply what one lane of committed entries brings, in order.
+internal fun applyLane(b: Broker, link: Replication, state: ClusterState, lane: Channel<Committed>) {
+    while true {
+        let c = lane.receive() ?? break
+        if c.index <= state.appliedOf(c.group) {
+            continue
+        }
+        if c.snapshot {
+            // The metadata's log is never compacted, so only a
+            // partition's snapshot comes here.
+            if c.group != META_GROUP {
+                installSnapshot(b, c)
+                state.reached(c.group, c.index)
+            }
+            continue
+        }
+        let result = if c.group == META_GROUP { applyMeta(b, link, c) } else { applyPart(b, link, c) }
+        state.reached(c.group, c.index)
+        link.outcomes.put(c.group, c.index, result)
+        if c.group != META_GROUP {
+            maybeSnapshot(b, link, c)
+        }
+    }
 }
 
 internal fun code(error: Int): Bytes {
@@ -593,6 +649,20 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
                 Err(_) -> code(ERR_KAFKA_STORAGE_ERROR)
             }
         }
+        StoreGroup(name, version, record) -> {
+            var writes = [applied]
+            let old = readKey(b.db, groupKey(name)).ok() ?? null
+            let before = if old != null { binary.decode<StoredGroup>(old).ok()?.version ?? -1 } else { -1 }
+            if version > before {
+                writes.add(Change(groupKey(name), record))
+            }
+            _ = b.db.applyWrites(writes)
+            return code(ERR_NONE)
+        }
+        DropGroup(name) -> {
+            _ = b.db.applyWrites([applied, Change(groupKey(name), null)])
+            return code(ERR_NONE)
+        }
         ChangeScram(upserted, deleted) -> {
             return match changeScram(b.scram, upserted, deleted, [applied]) {
                 Ok(_) -> code(ERR_NONE)
@@ -699,7 +769,20 @@ internal fun applyPart(b: Broker, link: Replication, c: Committed): Bytes {
                     }
                 }
             }
-            return encodeAppended(part.append(parsed, now, b.options.syncWrites, [applied]))
+            // No sync of its own: the partition's Raft log, synced before
+            // the entry committed, keeps it until a snapshot, and the
+            // database is synced before one is taken.
+            return encodeAppended(part.append(parsed, now, false, [applied]))
+        }
+        Marker(batch, now, serial) -> {
+            let h = match readHeader(batch, 0, verifyCrc = false) {
+                Ok(h) -> h
+                Err(_) -> {
+                    _ = b.db.applyWrites([applied])
+                    return encodeAppended([Appended(ERR_CORRUPT_MESSAGE)])
+                }
+            }
+            return encodeAppended(part.append([(h, batch)], now, false, [applied], serial = serial))
         }
         Trim(start) -> {
             var writes = part.trimTo(start)
@@ -1109,6 +1192,17 @@ internal shared class MemberWatch() {
         }
         return out
     }
+
+    // The stream node ids of the members known and missing now.
+    internal fun missingNodes(): List<Int> {
+        var out = List<Int>()
+        for id in missing.keys {
+            let n = known[id] ?? continue
+            let s = streamNodeId(n) ?? continue
+            out.add(s)
+        }
+        return out
+    }
 }
 
 // The groups this node leads whose voters differ from the replicas the
@@ -1160,6 +1254,7 @@ internal fun watchMembers(b: Broker, link: Replication, grace: Duration) {
         for change in view.changes(on.nodes(STREAM_LABEL), __monotonicNanos(), grace.nanos) {
             onMemberChange(b, link, change, coordinating)
         }
+        link.setAbsent(view.missingNodes())
         // Every 5 s the coordinating node finishes what a change left
         // undone (a move that failed halfway, a lost node not drained), and
         // each leader brings its groups' voters in line with the metadata.
@@ -1171,4 +1266,39 @@ internal fun watchMembers(b: Broker, link: Replication, grace: Duration) {
             apart = syncVoters(b, link, apart)
         }
     }
+}
+
+// Consumer groups kept across coordinators: key "G" + the group's name.
+internal fun groupKey(name: String): Bytes = "G$name".bytes()
+
+internal fun loadGroups(db: Database): List<StoredGroup> {
+    var out = List<StoredGroup>()
+    let found = scanKeys(db, "G".bytes(), "H".bytes()).ok() ?? return out
+    for (_, v) in found {
+        let s = binary.decode<StoredGroup>(v).ok() ?? continue
+        out.add(s)
+    }
+    return out
+}
+
+// Store `g` if it settled in a new shape since it was last stored: in the
+// metadata group in a cluster, in the database alone.
+internal fun storeGroup(b: Broker, g: Group) {
+    let s = g.toStore() ?? return
+    let data = binary.encode(s)
+    let link = b.link()
+    if link == null {
+        _ = b.db.applyWrites([Change(groupKey(s.name), data)])
+        return
+    }
+    _ = link.meta(MetaCommand.StoreGroup(s.name, s.version, data))
+}
+
+internal fun dropGroup(b: Broker, name: String) {
+    let link = b.link()
+    if link == null {
+        _ = b.db.applyWrites([Change(groupKey(name), null)])
+        return
+    }
+    _ = link.meta(MetaCommand.DropGroup(name))
 }

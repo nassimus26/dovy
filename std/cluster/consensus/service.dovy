@@ -49,8 +49,31 @@ internal enum ServiceCommand {
     Stop
 }
 
+// Each group's leader and term as the serving loop last saw them, read
+// without a round through the loop (asked on every request a program
+// serves, they would queue behind its appends and syncs).
+pub shared class LeaderBook() {
+    var known: Map<Int, GroupLeader> = Map()
+
+    internal fun note(list: List<GroupLeader>) {
+        for l in list {
+            let had = known[l.group]
+            if had == null or had.leader != l.leader or had.term != l.term {
+                known[l.group] = l
+            }
+        }
+    }
+
+    internal fun forget(group: Int) {
+        _ = known.remove(group)
+    }
+
+    pub fun of(group: Int): GroupLeader? = known[group]
+}
+
 pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: Int, internal logs: String? = null, internal entry: String = "raft") : Closeable {
     let scope = TaskScope()
+    let book = LeaderBook()
     // Closed when the serving loop has stopped and answered every caller.
     let finished = Channel<Unit>(capacity = 1)
 
@@ -142,14 +165,20 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                 let command = next ?? break
                 match command {
                     ServiceCommand.Stop -> { stopping = true }
-                    ServiceCommand.Tick -> host.tick()
+                    ServiceCommand.Tick -> {
+                        host.tick()
+                        book.note(host.leaders())
+                    }
                     ServiceCommand.Step(b) -> {
                         if not cut.contains(b.from) {
                             host.step(b)
                         }
                     }
                     ServiceCommand.Cut(ids) -> { cut = ids }
-                    ServiceCommand.Drop(group) -> host.close(group)
+                    ServiceCommand.Drop(group) -> {
+                        host.close(group)
+                        book.forget(group)
+                    }
                     ServiceCommand.Compact(group, index, data) -> {
                         let raft = host.group(group)
                         if raft != null {
@@ -243,6 +272,12 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                 break
             }
             let ready = host.ready()
+            var changed = List<GroupLeader>()
+            for g in ready.groups {
+                let raft = host.group(g.group) ?? continue
+                changed.add(GroupLeader(g.group, raft.currentLeader, raft.currentTerm))
+            }
+            book.note(changed)
             // A leader's appends go out before its own log is synced: the
             // followers write while the leader does (Raft thesis 10.2.1).
             // That is safe because a reply is only taken in a later round,
@@ -420,8 +455,12 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         _ = post(inbox, ServiceCommand.Peers(peers))
     }
 
-    // The leader of `group` as this node knows it, 0 for none yet.
-    pub fun leader(group: Int): Int = status(group)?.leader ?? 0
+    // The leader of `group` as this node knows it, 0 for none yet: as the
+    // serving loop last saw it (at most a tick ago), without waiting for it.
+    pub fun leader(group: Int): Int = book.of(group)?.leader ?? 0
+
+    // The term of `group` on this node, as `leader` sees it; -1 for none.
+    pub fun term(group: Int): Int = book.of(group)?.term ?? -1
 
     pub fun close() {
         if post(inbox, ServiceCommand.Stop) {

@@ -57,6 +57,36 @@ internal value GroupView(internal name: String, internal state: String, internal
 
 internal fun monotonicMs(): Int = __monotonicNanos() / 1000000
 
+// A group as its coordinator stores it once it settles (its members have
+// their assignment, or it has none), through the metadata group in a
+// cluster: the node that coordinates next carries on with the same
+// generation and members, as Kafka's coordinator reloads a group from
+// `__consumer_offsets`.
+internal value StoredProtocol(internal name: String, internal metadata: Bytes)
+
+internal value StoredMember(
+    internal id: String,
+    internal clientId: String,
+    internal clientHost: String,
+    internal sessionMs: Int,
+    internal rebalanceMs: Int,
+    internal protocols: List<StoredProtocol>,
+    internal assignment: Bytes,
+    internal instanceId: String?,
+)
+
+internal value StoredGroup(
+    internal name: String,
+    // Grows with each record, so an older one applied late is ignored.
+    internal version: Int,
+    internal generation: Int,
+    internal protocolType: String,
+    internal protocol: String,
+    internal leader: String,
+    internal counter: Int,
+    internal members: List<StoredMember>,
+)
+
 internal shared class Group(internal name: String) {
     var state = GroupState.Empty
     var members: Map<String, Member> = Map()
@@ -66,8 +96,64 @@ internal shared class Group(internal name: String) {
     var leader = ""
     var deadline = 0
     var counter = 0
+    var version = 0
+    // The shape last stored: generation, state and members.
+    var storedAs = ""
 
     internal get currentGeneration: Int = generation
+
+    fun shape(): String {
+        var out = "$generation/${stateName(state)}"
+        for (id, _) in members {
+            out = "$out/$id"
+        }
+        return out
+    }
+
+    // The record to store, when the group settled in a shape not stored
+    // yet; null otherwise.
+    internal fun toStore(): StoredGroup? {
+        if state != GroupState.Stable and state != GroupState.Empty {
+            return null
+        }
+        let now = shape()
+        if now == storedAs {
+            return null
+        }
+        storedAs = now
+        version += 1
+        var list = List<StoredMember>()
+        for (_, m) in members {
+            list.add(StoredMember(m.id, m.clientId, m.clientHost, m.sessionMs, m.rebalanceMs, m.protocols.map { StoredProtocol(it.0, it.1) }, m.assignment, m.instanceId))
+        }
+        return StoredGroup(name, version, generation, protocolType, protocol, leader, counter, list)
+    }
+
+    // Carry on from a stored record: its members have a whole session
+    // from `now` to show up at this coordinator.
+    internal fun restore(s: StoredGroup, now: Int) {
+        version = s.version
+        generation = s.generation
+        protocolType = s.protocolType
+        protocol = s.protocol
+        leader = s.leader
+        counter = s.counter
+        var kept: Map<String, Member> = Map()
+        for m in s.members {
+            kept[m.id] = Member(m.id, m.clientId, m.clientHost, m.sessionMs, m.rebalanceMs, m.protocols.map { (it.name, it.metadata) }, now, m.assignment, null, null, m.instanceId)
+        }
+        members = kept
+        state = if members.isEmpty { GroupState.Empty } else { GroupState.Stable }
+        storedAs = shape()
+    }
+
+    // This node no longer coordinates: the waits end.
+    internal fun abandon() {
+        for (_, m) in members {
+            _ = m.joinReply?.trySend(JoinAnswer(ERR_NOT_COORDINATOR))
+            _ = m.syncReply?.trySend(SyncAnswer(ERR_NOT_COORDINATOR))
+        }
+    }
     internal get isEmpty: Bool = members.isEmpty
 
     // A member joins, or joins again; the answer comes on the channel.
@@ -337,9 +423,11 @@ internal shared class Group(internal name: String) {
         if gen != generation {
             return ERR_ILLEGAL_GENERATION
         }
-        // Kafka 4's coordinator keeps the session on heartbeats alone: a
-        // commit made while closing does not extend it.
-        if state == GroupState.PreparingRebalance {
+        // As Kafka's classic coordinator: a member of the current
+        // generation may still commit while the group prepares a
+        // rebalance (it is giving up its partitions), not once the new
+        // generation is being formed. Commits do not extend the session.
+        if state == GroupState.CompletingRebalance {
             return ERR_REBALANCE_IN_PROGRESS
         }
         return ERR_NONE
@@ -385,6 +473,29 @@ internal shared class Group(internal name: String) {
 // Every group the broker coordinates.
 internal shared class Groups() {
     var all: Map<String, Group> = Map()
+    // The metadata group's term the groups were loaded in; -1 before.
+    var term = -1
+
+    internal fun loadedIn(): Int = term
+
+    // Start coordinating in `t`: what an earlier term left here is stale,
+    // the stored records are what holds.
+    internal fun reset(t: Int, stored: List<StoredGroup>, now: Int) {
+        if t == term {
+            return
+        }
+        for (_, g) in all {
+            g.abandon()
+        }
+        var fresh: Map<String, Group> = Map()
+        for s in stored {
+            let g = Group(s.name)
+            g.restore(s, now)
+            fresh[s.name] = g
+        }
+        all = fresh
+        term = t
+    }
 
     internal fun get(name: String): Group {
         let g = all[name]

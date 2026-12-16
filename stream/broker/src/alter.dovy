@@ -391,6 +391,7 @@ internal fun deleteGroups(b: Broker, h: Header, r: Reader): Bytes {
                 error = forgetOffsets(b, name, offsets.map({ o -> OffsetRef(o.0, o.1) }))
                 if error == ERR_NONE {
                     b.groups.remove(name)
+                    dropGroup(b, name)
                 }
             }
         }
