@@ -279,7 +279,7 @@ impl BodyCk<'_> {
     /// it is, and the parameters of a side that is not one are sealed.
     fn sql_side(&mut self, e: ExprId, other: ExprId, ctx: &[(LocalId, String)], start: u32, out: &mut Out) -> Result<(), NoSql> {
         let first = out.params.len();
-        out.allow = self.sql_sealing(e) != "" && self.sql_column(e, ctx).is_some();
+        out.allow = !self.sql_sealing(e).is_empty() && self.sql_column(e, ctx).is_some();
         let done = self.sqlify(e, ctx, start, out);
         out.allow = false;
         done?;
@@ -492,7 +492,7 @@ impl BodyCk<'_> {
                     }
                     // `ids.contains(it.id)`: `id in (...)`.
                     (Some(r), "contains", Some(a)) if !self.reads_row(r, start) => {
-                        out.allow = self.sql_sealing(a) != "" && self.sql_column(a, ctx).is_some();
+                        out.allow = !self.sql_sealing(a).is_empty() && self.sql_column(a, ctx).is_some();
                         let done = self.sqlify(a, ctx, start, out);
                         out.allow = false;
                         done?;
