@@ -500,7 +500,12 @@ pub fun clusterChaos(c: ChaosConfig): Report {
     var nextId = c.nodes + 1
     var lost = Set<Int>()
     sleep(c.round)
+    let (rssAtStart, filesAtStart) = processUse()
     for round in 0..<c.rounds {
+        if round > 0 and round % 20 == 0 {
+            let (rss, files) = processUse()
+            printError("round $round: ${rss} MB resident, $files open files (${rssAtStart} MB and $filesAtStart at the start)")
+        }
         let live = members.all()
         let roll = rng.next(if c.midOperationCrashes { 6 } else { 4 })
         if roll == 0 and nextId <= c.maxNodes {
@@ -667,6 +672,11 @@ pub fun clusterChaos(c: ChaosConfig): Report {
         }
         stats.failure("the ranges did not settle on ${c.factor} live replicas each (live ${liveIds}; ${views.join("; ")})")
     }
+    let (rssAtEnd, filesAtEnd) = processUse()
+    stats.count("resident MB at the start", rssAtStart)
+    stats.count("resident MB at the end", rssAtEnd)
+    stats.count("open files at the start", filesAtStart)
+    stats.count("open files at the end", filesAtEnd)
     let report = reportOf("cluster chaos", settings, stats, start)
     // Every live node sees the same, settled state.
     let sent = transfers.sentAll()
