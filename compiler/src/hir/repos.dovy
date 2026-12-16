@@ -22,7 +22,7 @@ internal value Field(name: String, ty: String, id: Bool, generated: Bool, versio
 
 // The annotations that give a field its role: what the repository writes
 // into it (24.6).
-internal const ROLES: List<String> = ["CreatedAt", "UpdatedAt", "CreatedBy", "UpdatedBy", "DeletedAt", "TenantId"]
+internal const ROLES: List<String> = ["CreatedAt", "UpdatedAt", "CreatedBy", "UpdatedBy", "DeletedAt", "TenantId", "NaturalId"]
 
 // A lifecycle hook of a row type: a method marked `@BeforeInsert`,
 // `@BeforeUpdate` or `@BeforeWrite`, and whether it returns a `Result`.
@@ -1007,6 +1007,13 @@ internal fun repositoryClasses(tree: Tree, files: List<Tree>, schema: Schema): G
                 let soft = (rowType(files, p.row)?.soft) ?? false
                 let history = (rowType(files, p.row)?.history) ?? false
                 var sigs = crudSignatures(p.row, p.key, soft, history)
+                let rtn = rowType(files, p.row)
+                let nat = if rtn != null then roleField(rtn, "NaturalId") else null
+                if nat != null {
+                    let row = p.row
+                    let n = nat.ty.trim()
+                    sigs = replaceFirst(sigs, "}\n", "    fun findByNaturalId(v: $n): Result<$row?>\n    fun getByNaturalId(v: $n): Result<$row>\n}\n")
+                }
                 if isPaging(tree, decl) {
                     let row = p.row
                     sigs = replaceFirst(sigs, "}\n", "    fun page(page: sql.Page): Result<sql.PageOf<$row>>\n    fun pageSorted(page: sql.Page, sort: sql.Sort): Result<sql.PageOf<$row>>\n    fun allSorted(sort: sql.Sort): Result<List<$row>>\n}\n")
@@ -1805,6 +1812,13 @@ fun crudMethods(row: String, key: String, table: String, rt: RowType, k: Int, ow
     var historyFns = ""
     if rt.history {
         historyFns = "\n    pub fun history(id: $key): Result<List<sql.Version<$row>>> {\n        return Ok(sql.versions<$row>(db, \"select $all, validFrom, validTo, changedBy from ${table}_history where $id = ? order by validFrom\", [sql.toValue(id)])?)\n    }\n\n    pub fun asOf(time: sql.Instant): sql.Query<$row> = query().asOf(time)\n"
+    }
+    // `@NaturalId`: the row by its business key.
+    let nat = roleField(rt, "NaturalId")
+    if nat != null {
+        let nty = nat.ty.trim()
+        let ncol = nat.name
+        historyFns = "$historyFns\n    pub fun findByNaturalId(v: $nty): Result<$row?> {\n        return Ok(sql.one<$row>(db, \"select $all from $table where $ncol = ?$rand\", [sql.toValue(v)$ps])?)\n    }\n\n    pub fun getByNaturalId(v: $nty): Result<$row> {\n        return Ok(sql.exactlyOne<$row>(db, \"select $all from $table where $ncol = ?$rand\", [sql.toValue(v)$ps])?)\n    }\n"
     }
     var rowFns = "\n    fun __update$ty(x: $row): Result<$row> {\n        ${bodies[1]}\n    }\n"
     if owned {

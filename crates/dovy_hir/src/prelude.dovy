@@ -5653,6 +5653,10 @@ pub annotation Encrypted(deterministic: Bool = false) on Field
 /// period it held and who wrote it (24.6): `history(id)` and `asOf(time)`.
 pub annotation History on Type
 
+/// A field that is a row's business key besides its `@Id`, unique (24.6):
+/// the repository gets `findByNaturalId` and `getByNaturalId`.
+pub annotation NaturalId on Field
+
 /// A named condition every read of a row type's repository adds, written
 /// in SQL over its columns (24.6): `@Filter("active", "status <> 'closed'")`.
 /// `db.without("active") { ... }` reads without it.

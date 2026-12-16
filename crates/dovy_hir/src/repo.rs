@@ -34,7 +34,7 @@ struct Field {
 }
 
 /// The annotations that give a field its role.
-const ROLES: [&str; 6] = ["CreatedAt", "UpdatedAt", "CreatedBy", "UpdatedBy", "DeletedAt", "TenantId"];
+const ROLES: [&str; 7] = ["CreatedAt", "UpdatedAt", "CreatedBy", "UpdatedBy", "DeletedAt", "TenantId", "NaturalId"];
 
 /// A lifecycle hook of a row type: a method marked `@BeforeInsert`,
 /// `@BeforeUpdate` or `@BeforeWrite`, and whether it returns a `Result`.
@@ -796,6 +796,13 @@ pub(crate) fn repository_classes(parse: &Parse, files: &[Parse], errors: &mut Ve
                 let soft = row_type(files, &row).is_some_and(|t| t.soft);
                 let history = row_type(files, &row).is_some_and(|t| t.history);
                 let mut sigs = crud_signatures(&row, &key, soft, history);
+                if let Some(n) = row_type(files, &row).and_then(|t| t.role("NaturalId").map(|f| f.ty.trim().to_string())) {
+                    sigs = sigs.replacen(
+                        "}\n",
+                        &format!("    fun findByNaturalId(v: {n}): Result<{row}?>\n    fun getByNaturalId(v: {n}): Result<{row}>\n}}\n"),
+                        1,
+                    );
+                }
                 if is_paging(&decl) {
                     sigs = sigs.replacen("}\n", &format!("    fun page(page: sql.Page): Result<sql.PageOf<{row}>>\n    fun pageSorted(page: sql.Page, sort: sql.Sort): Result<sql.PageOf<{row}>>\n    fun allSorted(sort: sql.Sort): Result<List<{row}>>\n}}\n"), 1);
                 }
@@ -1514,6 +1521,23 @@ fn crud_methods(row: &str, key: &str, table: &str, rt: &RowType, k: usize, owned
         )
     } else {
         String::new()
+    };
+    // `@NaturalId`: the row by its business key.
+    let history_fns = match rt.role("NaturalId") {
+        Some(n) => format!(
+            r#"{history_fns}
+    pub fun findByNaturalId(v: {ty}): Result<{row}?> {{
+        return Ok(sql.one<{row}>(db, "select {all} from {table} where {col} = ?{rand}", [sql.toValue(v){ps}])?)
+    }}
+
+    pub fun getByNaturalId(v: {ty}): Result<{row}> {{
+        return Ok(sql.exactlyOne<{row}>(db, "select {all} from {table} where {col} = ?{rand}", [sql.toValue(v){ps}])?)
+    }}
+"#,
+            ty = n.ty.trim(),
+            col = n.name
+        ),
+        None => history_fns,
     };
     let (i, u) = write_bodies(row, table, rt, k);
     let row_fns = if owned {
