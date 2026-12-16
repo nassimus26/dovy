@@ -1,0 +1,153 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Lazy containers (30.4, 30.10, 30.13).
+
+@View
+fun Rows(n: Int) {
+    LazyColumn((0..<n).toList(), key = { it }) { i ->
+        Text("row $i")
+    }
+}
+
+@View
+fun Checks(n: Int) {
+    LazyColumn((0..<n).toList(), key = { it }) { i ->
+        let on = state(false)
+        Row {
+            Checkbox(on, label = "row $i")
+            if on.value {
+                Text("checked $i")
+            }
+        }
+    }
+}
+
+test "a million rows build as many elements as a hundred (30.13)" {
+    let small = render { Rows(100) }
+    let big = render { Rows(1000000) }
+    let a = small.memory()
+    let b = big.memory()
+    assert(a.elements == b.elements)
+    assert(b.elements < 200)
+    assert(b.arenaBytes - a.arenaBytes < 2000000)
+    expect(big.find(byText("row 0"))).toFindOne()
+    expect(big.find(byText("row 500"))).toFindNone()
+}
+
+test "a checkbox row keeps its state after scrolling away and back" {
+    let screen = render { Checks(10000) }
+    screen.find(byLabel("row 1")).click()
+    expect(screen.find(byText("checked 1"))).toFindOne()
+    // Focus moves on, so row 1 is no longer kept built.
+    screen.find(byLabel("row 2")).focus()
+    let list = screen.find(byRole(Role.List)).first() ?? fail("no list")
+    list.scrollBy(48 * 5000)
+    expect(screen.find(byLabel("row 1"))).toFindNone()
+    // The focused row stays built while it is focused.
+    expect(screen.find(byLabel("row 2"))).toFindOne()
+    list.scrollTo(0)
+    expect(screen.find(byText("checked 1"))).toFindOne()
+    expect(screen.find(byText("checked 2"))).toFindNone()
+}
+
+test "an item off screen is reached by index, built and focused in one line" {
+    let screen = render { Checks(100000) }
+    screen.find(byRole(Role.List)).first()?.item(70000)?.find(byRole(Role.Checkbox))?.focus()
+    expect(screen.find(byLabel("row 70000"))).toBeFocused()
+    expect(screen.find(byLabel("row 70000"))).toBeVisible()
+}
+
+test "arrow keys walk a lazy list past what is built" {
+    let screen = render(height = 300) { Checks(1000) }
+    screen.find(byLabel("row 0")).focus()
+    for _ in 0..<60 {
+        screen.press(Key.Down)
+    }
+    expect(screen.find(byLabel("row 60"))).toBeFocused()
+    let b = screen.find(byLabel("row 60")).first()?.bounds ?? fail("not built")
+    assert(b.y >= 0 and b.y + b.h <= 300)
+    screen.press(Key.Up)
+    expect(screen.find(byLabel("row 59"))).toBeFocused()
+}
+
+test "a list is one Tab stop, entered at the item last focused" {
+    let screen = render(height = 300) {
+        Column {
+            Button("Before") {}
+            Checks(500)
+            Button("After") {}
+        }
+    }
+    assert(screen.tabOrder().labels() == ["Before", "row 0", "After"])
+    screen.find(byLabel("row 3")).focus()
+    screen.pressTab()
+    expect(screen.find(byLabel("After"))).toBeFocused()
+    screen.pressShiftTab()
+    expect(screen.find(byLabel("row 3"))).toBeFocused()
+}
+
+@View
+fun Countries(names: List<String>) {
+    LazyColumn(names, key = { it }, label = { it }) { name ->
+        Button(name) {}
+    }
+}
+
+test "lazy search finds an item that is not built, by the label from its data" {
+    var names: List<String> = []
+    for i in 0..<5000 {
+        names.add("Country $i")
+    }
+    let screen = render { Countries(names) }
+    screen.find(byLabel("Country 4321")).focus()
+    expect(screen.find(byLabel("Country 4321"))).toBeFocused()
+}
+
+@View
+fun Tiles(n: Int) {
+    LazyGrid((0..<n).toList(), columns = 4, key = { it }) { i ->
+        Button("tile $i") {}
+    }
+}
+
+test "a cell of a lazy grid is reached by row and column (30.10)" {
+    let screen = render { Tiles(40000) }
+    screen.find(byRole(Role.Grid)).first()?.cell(
+        row = 2500,
+        column = 2,
+    )?.find(byRole(Role.Button))?.focus()
+    expect(screen.find(byLabel("tile 10002"))).toBeFocused()
+    screen.press(Key.Right)
+    expect(screen.find(byLabel("tile 10003"))).toBeFocused()
+    screen.press(Key.Down)
+    expect(screen.find(byLabel("tile 10007"))).toBeFocused()
+}
+
+@View
+fun Feed(items: State<List<Int>>) {
+    LazyColumn(items.value, key = { it }) { i ->
+        Text("post $i")
+    }
+}
+
+test "the view stays on its item when items are added above it" {
+    var cell: State<List<Int>>? = null
+    let screen = render {
+        let items = state((100..<1100).toList())
+        cell = items
+        Feed(items)
+    }
+    let list = screen.find(byRole(Role.List)).first() ?? fail("no list")
+    list.scrollTo(500)
+    let before = screen.find(byText("post 600")).first()?.bounds ?? fail("not built")
+    let items = cell ?? fail("no state")
+    var more = (0..<100).toList()
+    for x in items.value {
+        more.add(x)
+    }
+    items.value = more
+    screen.idle()
+    let after = screen.find(byText("post 600")).first()?.bounds ?? fail("lost")
+    assert(after.y == before.y)
+}
