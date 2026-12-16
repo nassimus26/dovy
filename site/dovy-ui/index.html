@@ -75,11 +75,13 @@
 <p class="side-group">Concepts</p>
 <ul>
 <li><a href="components-and-state.html">Components and state</a></li>
+<li><a href="focus-and-keyboard.html">Focus and the keyboard</a></li>
 <li><a href="layout.html">Layout</a></li>
 <li><a href="styling-and-animation.html">Styling and animation</a></li>
 </ul>
 <p class="side-group">Guides</p>
 <ul>
+<li><a href="coming-from-flutter.html">Coming from Flutter</a></li>
 <li><a href="rendering.html">Rendering</a></li>
 <li><a href="platforms.html">Platforms</a></li>
 <li><a href="the-web.html">The web</a></li>
@@ -113,15 +115,17 @@
 <h2 id="concepts">Concepts</h2>
 <div class="cards">
 <a class="card" href="components-and-state.html"><strong>Components and state</strong><span>A component is a function marked @View.</span></a>
+<a class="card" href="focus-and-keyboard.html"><strong>Focus and the keyboard</strong><span>Keyboard focus in Dovy-UI follows rules you can apply by reading the code: the Tab order is the order of the source, arrow keys move by the structure of the layout, and focus belongs to a component's </span></a>
 <a class="card" href="layout.html"><strong>Layout</strong><span>Responsiveness is part of layout, not a separate mechanism: every component lays itself out from the space its parent gives it, so the same component works on a phone, in a side panel of a desktop win</span></a>
 <a class="card" href="styling-and-animation.html"><strong>Styling and animation</strong><span>Styles are values: a theme is a set of typed tokens, components read tokens and never raw values, and a change of theme restyles an application at once.</span></a>
 </div>
 <h2 id="guides">Guides</h2>
 <div class="cards">
+<a class="card" href="coming-from-flutter.html"><strong>Coming from Flutter</strong><span>Dovy-UI was designed against what makes Flutter hard: a framework with many layers to learn before anything works, focus that moves on its own, no way to reach a widget and change it, and a long list </span></a>
 <a class="card" href="rendering.html"><strong>Rendering</strong><span>Dovy-UI owns the whole path from the component tree to the pixels, so layout, text and pixels are the same on every platform and tested once.</span></a>
 <a class="card" href="platforms.html"><strong>Platforms</strong><span>One interface, drawn the same everywhere, with what users expect from their system kept native on each.</span></a>
 <a class="card" href="the-web.html"><strong>The web</strong><span>On the web, a Dovy-UI application compiles to WebAssembly and draws into a canvas with the same renderer as every other platform.</span></a>
-<a class="card" href="testing-and-tools.html"><strong>Testing and tools</strong><span>A fast loop while building an interface, and tests that check the same pixels on every platform.</span></a>
+<a class="card" href="testing-and-tools.html"><strong>Testing and tools</strong><span>A fast loop while building an interface, and two kinds of tests: component tests that need no running application, and application tests that launch the real application and use it as a person would.</span></a>
 </div>
 <h2 id="reference">Reference</h2>
 <div class="cards">

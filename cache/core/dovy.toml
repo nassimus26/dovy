@@ -1,0 +1,12 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# The core of Dovy-Cache (Phase 5, step 5.2): Redis's RESP protocol
+# (RESP2 and RESP3), the keyspace with its data types, expiry and
+# eviction under a memory budget, pub/sub, transactions and scripts as
+# Dovy functions. `CacheServer` serves it over TCP; a Dovy program can
+# also run a node in-process, for its tests.
+[package]
+name = "dovycache"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"

@@ -51,7 +51,7 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
 
 - `spec/roadmap.md`, "Implementation status": the source of truth. It has
   one row per step, with a percentage and what is left. Overall on
-  2026-12-15: about 47% (59.0 of 124.4 units). Phase 4 is done (100%); its quiet-machine gate run is in Phase 7's "Performance in depth" row.
+  2026-12-16: about 52% (64.3 of 124.4 units). Phase 4 is done (100%); its quiet-machine gate run is in Phase 7's "Performance in depth" row.
   Since 2026-12-15, Phase 5 "Ecosystem" (named "Proofs of concept"
   until the rename that day) holds every product as a step (5.1 Dovy-DB, 5.2 Dovy-Cache, 5.3 Dovy-Stream,
   5.4 Dovy-AI, 5.5 Dovy-UI); the migration demo is Phase 6, Usable 0.x
@@ -176,8 +176,9 @@ that compares their dumps.
      turns it off. Calling a C-function-pointer field `f(x)` now works in
      both compilers.
    Left: the
-   bench gates' timings on dovyc builds on the reference machine; C
-   libraries (`[lib] type = "c"`); a cheaper key for native parts.
+   bench gates' timings on dovyc builds on the reference machine; a
+   cheaper key for native parts (C libraries are built since 15 Dec, by
+   the driver's `clib.dovy`).
    Python extension modules (`[lib] type = "python"`) are built on macOS and Linux
    (`compiler/src/driver/pyext.dovy`, test `selfhost_python`: same C code,
    the module imported from Python answers the same; checked on macOS only,
@@ -495,11 +496,54 @@ that compares their dumps.
    `driver/objfile.dovy` reads, `Timings.report` in build.dovy): the
    same parts, reasons, phases and messages, compared by the same test.
    Checking and lowering are one step in `dovyc`, counted as `check`.
-   Still only in `dovy`: `cluster`, `db`, `migrate`, `jupyter`, `dap`,
-   and of `build` the options `--cpu` (CLAIMED 15 Dec 21:10Z by the
-   thread on branch `claude/project-thread-sv90ll`),
-   `--cluster-manifest`, `--group` and `-p`. Idea
-   beyond them: `dovyc build` through the query session.
+   `dovyc build --cpu NAME` is done (15 Dec): `Layout.vectorBytes`
+   gives `Simd<T, auto>` its width (`vectorBytes` in build.dovy holds
+   the lists of `vector_bytes` in main.rs: a processor added to one goes
+   into the other; `native` asks clang what this machine has), release
+   builds and the optimized part of dev builds are compiled for the
+   processor, and the bill names it.
+   `dovyc build` builds what is not one program as `dovy` does (15 Dec):
+   a C library (`compiler/src/clib.dovy`, the port of clib.rs: archive,
+   shared library, exports list and header; the MSVC branch is written
+   and not run here), a package without `src/main.dovy` (checked,
+   `Checked package`), the members of a workspace with `--group` and
+   `-p` (`buildSelected` in build.dovy; `dovyc run -p` too), with
+   `--cluster-manifest` and the `Built PATH` lines; a single file's
+   program goes to the working directory, its release build to
+   `release/`. Test:
+   `dovyc_builds_libraries_and_members_as_dovy_does` in selfhost_unit
+   (it also compares `cluster manifest|check`, which the code
+   generation lane ported in `compiler/src/clustercmd.dovy`).
+   Fixed in `dovy` on the way: `build --group ... --cluster-manifest`
+   gave every member the manifest of the last one built.
+   `dovyc db new|migrate|status|queries|diff` is done (15 Dec):
+   `compiler/src/dbcmd.dovy` (db.rs), with `schemaTables` in
+   hir/schema.dovy and `repositoryQueries` in hir/repos.dovy. On the
+   way: `dovyc build`, `test` and `lsp` did not give the checker the
+   project's `migrations/` (`savedUnit` in main.dovy now takes their
+   texts), so a repository naming a column or a table no migration
+   makes was accepted; it is reported as by `dovy` now. Test:
+   `dovyc_manages_migrations_as_dovy_does` in selfhost_unit.
+   `dovyc jupyter install|cell|script` is done (15 Dec):
+   `compiler/src/jupytercmd.dovy` (jupyter.rs). The kernel is
+   `compiler/src/jupyter_kernel.py`, a copy of the one in
+   crates/dovy_cli/src that `embed` reads: change both together (the
+   test `dovyc_runs_notebook_cells_as_dovy_does` of selfhost_unit
+   compares what the two install). One difference, wanted: the
+   `kernel.json` of `dovyc` also carries `DOVY_STD`, `DOVY_PRELUDE` and
+   `DOVY_RUNTIME_DIR` when they are set at the install, since `dovyc`
+   finds its library through them.
+   `dovyc dap` is done (16 Dec): `compiler/src/dapcmd.dovy` (dap.rs),
+   two fibers and two `shared class` outputs; the fibers plugin is
+   `compiler/src/dap_fibers.py`, a copy of the one in crates/dovy_cli/src
+   (change both together). Test:
+   `dovyc_serves_a_debug_session_as_dovy_does` in selfhost_unit, which
+   needs `lldb-dap` and skips without it. Both adapters now end an
+   lldb-dap that does not leave within 5 s of its input closing
+   (LLVM 18 hangs there now and then, which left debuggers behind).
+   Still only in `dovy`: `migrate` (CLAIMED 16 Dec by the thread on
+   branch `claude/project-thread-sv90ll`).
+   Idea beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
    the program's `@Derive(Config)` types and `dovyc lsp` publishes their
@@ -644,10 +688,14 @@ that compares their dumps.
      fails because the trace of a list index out of range shows only
      `at List.get<Int> <prelude>:133` (dev and Linux show `at main`): the
      stack walk does not reach `main` from an inlined prelude frame there.
-   - macos-x64 after the Cranelift change: in run 49547168598 its `Test`
-     step was cancelled (by a push to the lane branch) after 2 h 40 min,
-     unfinished (macos-arm64: 1 h 54 min). Main run 49607278055 measures
-     it again (`Test` from 18:07 UTC; the job's limit is 23:03). Before
+   - macos-x64 after the Cranelift change (main run 49607278055): `Test`
+     took 4 h 19 min, within the job's 5 h. `selfhost_lower` went from
+     over 34 min to 4 min; the longest binaries now are conformance
+     (69 min, dev, release and mixed at once), interp (46), incremental
+     (43) and selfhost (30). If it nears 5 h again, skip `mixed` there.
+     Its failures in that run: `seq_time` and `cluster_simulation` on one
+     carrier (timing on a slow runner, not yet looked at), the Dovy-DB
+     tests, `string_search` unproven by the MIR verifier, llms-full.txt. Before
      it, `selfhost_lower` ran over 34 min there (1m46s on macos-arm64), and
      conformance shard 0/6 took 39 min dev, 56 min release, 99 min mixed.
      If still slow, give macos-x64 its own conformance job or skip `mixed`.
@@ -783,6 +831,53 @@ that compares their dumps.
    by retain/release per node), `mir(instance)` (lowering now 11 to 23%
    of a dovyc build; a per-function cache needs the lowering state's ids
    replayed or remapped), the gate machines and per-merge runs.
+
+8. **5.3 Dovy-Stream** (cloud thread, 15 Dec; `stream/`). Done: the
+   broker (`stream/broker`, package `dovystream`) answers 27 Kafka APIs;
+   Produce 3-11, Fetch 4-12 (with KIP-227 fetch sessions, `fetch.dovy`),
+   Metadata 0-12, ListOffsets 1-10, FindCoordinator 0-6, ApiVersions 0-4
+   and the flexible-only admin APIs (`admin.dovy`: DescribeCluster,
+   ListTransactions, DescribeTransactions, DescribeProducers) use codecs
+   generated from Kafka 4.4's JSON schemas: `python3
+   stream/tools/kafka_messages.py DIR` (DIR = `common/message` extracted
+   from kafka-clients-4.4.0.jar) writes `messages.dovy`; add a message to
+   its MESSAGES list to get its codec. The group, offset, topic and
+   transaction-writing APIs are still hand-written in non-flexible
+   versions. No topic IDs yet (all zero), so Fetch 13+ and Produce 12+
+   are not offered. Keeps
+   each record batch as one Dovy-DB key (`"b" topic 0 partition offset`),
+   and runs alone (`StreamServer.start`) or as a cluster
+   (`StreamServer.startCluster`, `cluster.dovy`): each partition a Raft
+   group on its replicas, the metadata a Raft group on every node, the
+   group coordinator on the metadata leader. `stream/server` is the
+   `dovy-stream` command (`--node-id`, `--cluster`, `--seeds`, `--nodes`
+   for a cluster, `--join` for a node added later, `--reassign-after`).
+   Replicas move by themselves: every node watches the members with label
+   `dovy-stream` (`streamLabels(id)`), the coordinating one makes a joining
+   node a metadata voter and evens replicas out; a node lost past the grace
+   has its replicas moved (`MetaCommand.Reassign` plus a voter change via
+   `stream.members` on the group's leader; the new replica replays the
+   group's whole Raft log, which is never compacted yet). Raft needs a
+   majority, so rf=2 partitions stop when one replica is lost. Tests:
+   `cd stream/broker && dovy test` (librdkafka; needs `librdkafka-dev`),
+   `stream/tests/clients.py` against a running broker (kafka-python,
+   confluent-kafka), Kafka 4.4's tools by hand. Transactions (`txn.dovy`):
+   the broker is the transaction coordinator, each transactional id's
+   state one Dovy-DB key "x"+id changed by `TxnCommand`s (in a cluster,
+   `MetaCommand.Txn` entries of the metadata group); `EndTxn` writes the
+   markers and completes before answering; partitions track each
+   producer's open transaction (`ProducerState.txnFirst`) for the last
+   stable offset and keep aborted ranges under "A" keys.
+   `stream/tests/transactions.py` checks exactly once with confluent-kafka.
+   The `kafka` package's transaction calls are now resumed with a 1 ms
+   timeout so they never hold a carrier thread (blocking C calls
+   deadlocked tests that run the broker in the same process). Log
+   compaction (`compact.dovy`, codecs in `codecs.dovy`: LZ4 frame and
+   Snappy decoded locally) cleans each replica's copy on its own.
+   `stream/tests/sessions.py` checks fetch sessions with raw requests.
+   Left, in order: flexible versions of the remaining APIs, tiered
+   storage, simulated fault runs, Kafka clients' own suites, benchmarks
+   against Kafka (in the cloud).
 
 ## Deploying dovy.cc
 

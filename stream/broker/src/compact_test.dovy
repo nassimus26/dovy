@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Log compaction through librdkafka: batches in every codec Kafka's
+// clients write, cleaned down to the newest record of each key, with
+// their offsets kept.
+
+import dovydb.{Database}
+import fs
+import kafka.{Producer, Consumer, Outgoing, Record, KafkaError}
+
+fun Result<T, KafkaError>.must<T>(): T = match self {
+    Ok(v) -> v
+    Err(e) -> fail("${e.name}: ${e.detail}")
+}
+
+fun cleanerServer(name: String): (Database, StreamServer) {
+    let dir = ".dovy-build/stream-compact-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let db = Database.open(dir).ok() ?? fail("db")
+    let server = match StreamServer.start(db, StreamOptions(retentionCheck = 1h)) {
+        Ok(s) -> s
+        Err(e) -> fail(e.detail)
+    }
+    return (db, server)
+}
+
+fun cleanerSettings(s: StreamServer): Map<String, String> {
+    var m: Map<String, String> = Map()
+    m["bootstrap.servers"] = s.bootstrap
+    m["broker.address.family"] = "v4"
+    return m
+}
+
+fun readEverything(s: StreamServer, topic: String, group: String, want: Int): List<Record> {
+    var m = cleanerSettings(s)
+    m["group.id"] = group
+    m["auto.offset.reset"] = "earliest"
+    m["fetch.wait.max.ms"] = "50"
+    let c = Consumer.open(m).must()
+    c.subscribe([topic]).must()
+    var out = List<Record>()
+    while out.count < want {
+        let r = c.poll(3s).must() ?? break
+        out.add(r)
+    }
+    c.close()
+    return out
+}
+
+test "a compacted topic keeps the newest record of each key, whatever the codec" {
+    let (db, server) = cleanerServer("codecs")
+    var configs: Map<String, String> = Map()
+    configs["cleanup.policy"] = "compact"
+    match server.createTopic("prices", 1, configs) {
+        Ok(_) -> {}
+        Err(e) -> fail(e.detail)
+    }
+    var round = 0
+    for codec in ["none", "gzip", "snappy", "lz4", "zstd"] {
+        var m = cleanerSettings(server)
+        m["compression.type"] = codec
+        m["linger.ms"] = "20"
+        let p = Producer.open(m).must()
+        var out = List<Outgoing>()
+        for i in 0..<50 {
+            out.add(Outgoing("prices", "$codec ${round * 50 + i}".bytes(), "item ${i % 10}"))
+        }
+        assert p.sendAll(out).must().count == 50
+        p.close()
+        round += 1
+    }
+    let (batches, removed) = server.compactNow()
+    assert batches > 0
+    assert removed == 240
+    let left = readEverything(server, "prices", "after-cleaning", 250)
+    assert left.count == 10
+    assert left.all({ (it.text ?? "").startsWith("zstd") })
+    assert left.map({ it.offset }) == (240..<250).toList()
+    // A second cleaning finds nothing more to do.
+    assert server.compactNow().1 == 0
+    // New records after the cleaning are read after the kept ones.
+    let p = Producer.open(cleanerSettings(server)).must()
+    _ = p.send("prices", "fresh", key = "item 3").must()
+    p.close()
+    let again = readEverything(server, "prices", "after-more", 11)
+    assert again.count == 11
+    assert again[10].offset == 250
+    server.close()
+    db.close()
+}
+
+test "a compacted topic is not trimmed by retention time" {
+    let (db, server) = cleanerServer("no-retention")
+    var configs: Map<String, String> = Map()
+    configs["cleanup.policy"] = "compact"
+    configs["retention.ms"] = "1"
+    match server.createTopic("settings", 1, configs) {
+        Ok(_) -> {}
+        Err(e) -> fail(e.detail)
+    }
+    let p = Producer.open(cleanerSettings(server)).must()
+    _ = p.send("settings", "dark", key = "theme").must()
+    p.close()
+    sleep(20ms)
+    server.enforceRetention()
+    assert readEverything(server, "settings", "readers", 1).count == 1
+    server.close()
+    db.close()
+}

@@ -1,0 +1,491 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// One numbered database of the keyspace (`SELECT n`): its keys, their
+// values, expiry times, the access marks that LRU and LFU eviction read,
+// and the memory each key takes. Keys live in parallel lists indexed by
+// a map, and a removed key's place is filled by the last key, so that a
+// random key is O(1) (`RANDOMKEY`, eviction and expiry samples) and
+// `SCAN`, which walks the places from the last down, returns every key
+// that was there for the whole scan.
+
+// The value of a key.
+pub enum Obj {
+    Str(bytes: Bytes)
+    Hash(h: HashObj)
+    Lst(l: ListObj)
+    St(s: SetObj)
+    Z(z: ZSetObj)
+    Strm(x: StreamObj)
+}
+
+pub fun typeName(o: Obj): String = match o {
+    Str(_) -> "string"
+    Hash(_) -> "hash"
+    Lst(_) -> "list"
+    St(_) -> "set"
+    Z(_) -> "zset"
+    Strm(_) -> "stream"
+}
+
+// The bytes a value takes, by the estimate each object keeps.
+pub fun objMemory(o: Obj): Int = match o {
+    Str(b) -> b.count
+    Hash(h) -> h.memory
+    Lst(l) -> l.memory
+    St(s) -> s.memory
+    Z(z) -> z.memory
+    Strm(x) -> x.memory
+}
+
+// Whether a collection has no elements left, so that its key goes.
+pub fun objEmpty(o: Obj): Bool = match o {
+    Str(_) -> false
+    Hash(h) -> h.count == 0
+    Lst(l) -> l.count == 0
+    St(s) -> s.count == 0
+    Z(z) -> z.count == 0
+    Strm(_) -> false
+}
+
+pub fun asHash(o: Obj): HashObj? = match o {
+    Hash(h) -> h
+    else -> null
+}
+
+pub fun asList(o: Obj): ListObj? = match o {
+    Lst(l) -> l
+    else -> null
+}
+
+pub fun asSet(o: Obj): SetObj? = match o {
+    St(s) -> s
+    else -> null
+}
+
+pub fun asZSet(o: Obj): ZSetObj? = match o {
+    Z(z) -> z
+    else -> null
+}
+
+pub fun asStream(o: Obj): StreamObj? = match o {
+    Strm(x) -> x
+    else -> null
+}
+
+pub fun asString(o: Obj): Bytes? = match o {
+    Str(b) -> b
+    else -> null
+}
+
+// What a key costs beyond its value: its name and its places in the
+// tables of the database.
+pub const KEY_OVERHEAD: Int = 48
+
+pub shared class Db(pub id: Int) {
+    var places: Map<Bytes, Int> = Map()
+    var names: List<Bytes> = []
+    var values: List<Obj> = []
+    // Unix time in milliseconds at which a key expires, or -1.
+    var expiry: List<Int> = []
+    // Last access, in milliseconds (LRU).
+    var touched: List<Int> = []
+    // Logarithmic access counter and the minute it was last decayed (LFU).
+    var hits: List<Int> = []
+    var hitMinute: List<Int> = []
+    var sizes: List<Int> = []
+    // Strings changed in place (APPEND, SETRANGE, SETBIT), which Redis
+    // reports as `raw` whatever their length.
+    var raw: List<Bool> = []
+    // The keys with an expiry, with their places, for the expiry cycle.
+    var volatileNames: List<Bytes> = []
+    var volatilePlaces: Map<Bytes, Int> = Map()
+    var used = 0
+    var expired = 0
+    var seed: u64 = 88172645463325252
+
+    pub get count: Int = names.count
+
+    pub get volatileCount: Int = volatileNames.count
+
+    pub get memory: Int = used
+
+    pub get expiredKeys: Int = expired
+
+    // The place of a live key, or -1; an expired key is removed first.
+    pub fun find(k: Bytes, now: Int): Int {
+        let p = places[k] ?? return -1
+        let e = expiry[p]
+        if e >= 0 and e <= now {
+            removeAt(p)
+            expired += 1
+            return -1
+        }
+        return p
+    }
+
+    // The value of a live key, marking it as used for LRU and LFU.
+    pub fun get(k: Bytes, now: Int): Obj? {
+        let p = find(k, now)
+        if p < 0 {
+            return null
+        }
+        mark(p, now)
+        return values[p]
+    }
+
+    // The value without marking it.
+    pub fun peek(k: Bytes, now: Int): Obj? {
+        let p = find(k, now)
+        return if p < 0 { null } else { values[p] }
+    }
+
+    pub fun exists(k: Bytes, now: Int): Bool = find(k, now) >= 0
+
+    fun mark(p: Int, now: Int) {
+        touched[p] = now
+        // LFU (Redis's lfu-log-factor 10, lfu-decay-time 1 minute): the
+        // counter grows with probability 1 / ((counter - 5) * 10 + 1)
+        // and loses one for each minute without access.
+        let minute = now / 60000
+        var c = hits[p]
+        let idle = minute - hitMinute[p]
+        if idle > 0 {
+            c = max(0, c - idle)
+            hitMinute[p] = minute
+        }
+        if c < 255 {
+            let base = max(0, c - 5)
+            let r = random() % 1000000
+            if r * (base * 10 + 1) < 1000000 {
+                c += 1
+            }
+        }
+        hits[p] = c
+    }
+
+    // The LFU counter of a key as `OBJECT FREQ` shows it.
+    pub fun frequency(k: Bytes, now: Int): Int? {
+        let p = find(k, now)
+        if p < 0 {
+            return null
+        }
+        let idle = now / 60000 - hitMinute[p]
+        let f: Int = max(0, hits[p] - max(0, idle))
+        return f
+    }
+
+    // Milliseconds since the key was used (`OBJECT IDLETIME`).
+    pub fun idle(k: Bytes, now: Int): Int? {
+        let p = find(k, now)
+        return if p < 0 { null } else { now - touched[p] }
+    }
+
+    // Sets a key's value, keeping its expiry unless `keepTtl` is false.
+    pub fun put(k: Bytes, v: Obj, now: Int, keepTtl: Bool = false) {
+        let p = find(k, now)
+        if p >= 0 {
+            values[p] = v
+            raw[p] = false
+            if not keepTtl {
+                setExpiryAt(p, -1)
+            }
+            mark(p, now)
+            resize(p)
+            return
+        }
+        places[k] = names.count
+        names.add(k)
+        values.add(v)
+        expiry.add(-1)
+        touched.add(now)
+        hits.add(5)
+        hitMinute.add(now / 60000)
+        sizes.add(0)
+        raw.add(false)
+        resize(names.count - 1)
+    }
+
+    // Recomputes a key's memory after its value changed in place, and
+    // removes it when its collection is empty.
+    pub fun refresh(k: Bytes) {
+        let p = places[k] ?? return
+        if objEmpty(values[p]) {
+            removeAt(p)
+            return
+        }
+        resize(p)
+    }
+
+    fun resize(p: Int) {
+        let s = names[p].count + KEY_OVERHEAD + objMemory(values[p])
+        used += s - sizes[p]
+        sizes[p] = s
+    }
+
+    pub fun memoryOf(k: Bytes, now: Int): Int? {
+        let p = find(k, now)
+        return if p < 0 { null } else { sizes[p] }
+    }
+
+    pub fun delete(k: Bytes, now: Int): Bool {
+        let p = find(k, now)
+        if p < 0 {
+            return false
+        }
+        removeAt(p)
+        return true
+    }
+
+    fun removeAt(p: Int) {
+        let k = names[p]
+        setExpiryAt(p, -1)
+        used -= sizes[p]
+        _ = places.remove(k)
+        let last = names.count - 1
+        if p != last {
+            let moved = names[last]
+            names[p] = moved
+            values[p] = values[last]
+            expiry[p] = expiry[last]
+            touched[p] = touched[last]
+            hits[p] = hits[last]
+            hitMinute[p] = hitMinute[last]
+            sizes[p] = sizes[last]
+            raw[p] = raw[last]
+            places[moved] = p
+        }
+        _ = names.removeLast()
+        _ = values.removeLast()
+        _ = expiry.removeLast()
+        _ = touched.removeLast()
+        _ = hits.removeLast()
+        _ = hitMinute.removeLast()
+        _ = sizes.removeLast()
+        _ = raw.removeLast()
+    }
+
+    // Marks a string as changed in place.
+    pub fun markRaw(k: Bytes) {
+        let p = places[k] ?? return
+        raw[p] = true
+    }
+
+    pub fun isRaw(k: Bytes): Bool {
+        let p = places[k] ?? return false
+        return raw[p]
+    }
+
+    fun setExpiryAt(p: Int, at: Int) {
+        let k = names[p]
+        let was = expiry[p]
+        expiry[p] = at
+        if was < 0 and at >= 0 {
+            volatilePlaces[k] = volatileNames.count
+            volatileNames.add(k)
+        } else if was >= 0 and at < 0 {
+            let i = volatilePlaces.remove(k) ?? return
+            let last = volatileNames.count - 1
+            if i != last {
+                let moved = volatileNames[last]
+                volatileNames[i] = moved
+                volatilePlaces[moved] = i
+            }
+            _ = volatileNames.removeLast()
+        }
+    }
+
+    // Sets when a live key expires (Unix ms, -1 for never); false when
+    // the key is not there. A time already past removes the key.
+    pub fun expireAt(k: Bytes, at: Int, now: Int): Bool {
+        let p = find(k, now)
+        if p < 0 {
+            return false
+        }
+        if at >= 0 and at <= now {
+            removeAt(p)
+            return true
+        }
+        setExpiryAt(p, at)
+        return true
+    }
+
+    // When a key expires: -2 when it is not there, -1 without expiry.
+    pub fun expiryOf(k: Bytes, now: Int): Int {
+        let p = find(k, now)
+        if p < 0 {
+            return -2
+        }
+        return expiry[p]
+    }
+
+    pub fun clear() {
+        places = Map()
+        names = []
+        values = []
+        expiry = []
+        touched = []
+        hits = []
+        hitMinute = []
+        sizes = []
+        raw = []
+        volatileNames = []
+        volatilePlaces = Map()
+        used = 0
+    }
+
+    // A pseudo-random number (xorshift64), for samples and `SPOP`.
+    // SplitMix64: uniform enough for sampling and random members.
+    pub fun random(): Int {
+        seed = seed.wrappingAdd(0x9E3779B97F4A7C15)
+        var z = seed
+        z = (z ^ (z >> 30)).wrappingMul(0xBF58476D1CE4E5B9)
+        z = (z ^ (z >> 27)).wrappingMul(0x94D049BB133111EB)
+        z = z ^ (z >> 31)
+        return Int(z >> 1)
+    }
+
+    pub fun randomKey(now: Int): Bytes? {
+        // A few tries, since a sampled key may have expired.
+        for _ in 0..<16 {
+            if names.count == 0 {
+                return null
+            }
+            let p = random() % names.count
+            let k = names[p]
+            if find(k, now) >= 0 {
+                return k
+            }
+        }
+        return null
+    }
+
+    // One step of the expiry cycle: looks at up to `sample` keys with an
+    // expiry and removes those whose time has passed; the share expired.
+    pub fun expireSample(sample: Int, now: Int): (Int, Int) {
+        var looked = 0
+        var gone = 0
+        while looked < sample and volatileNames.count > 0 {
+            let k = volatileNames[random() % volatileNames.count]
+            looked += 1
+            let p = places[k] ?? continue
+            if expiry[p] >= 0 and expiry[p] <= now {
+                removeAt(p)
+                expired += 1
+                gone += 1
+            }
+        }
+        return (looked, gone)
+    }
+
+    // A candidate for eviction among `sample` random keys (only keys
+    // with an expiry when `volatileOnly`), by `policy`: the least
+    // recently used, the least frequently used, the nearest expiry, or
+    // any. Its name and its score, lower to evict first.
+    pub fun evictionCandidate(policy: EvictionPolicy, volatileOnly: Bool, sample: Int, now: Int): (Bytes, Int)? {
+        var best: (Bytes, Int)? = null
+        let pool = if volatileOnly { volatileNames.count } else { names.count }
+        if pool == 0 {
+            return null
+        }
+        for _ in 0..<sample {
+            let k = if volatileOnly { volatileNames[random() % volatileNames.count] } else { names[random() % names.count] }
+            let p = places[k] ?? continue
+            let score = match policy {
+                Lru -> touched[p]
+                Lfu -> {
+                    let idle = now / 60000 - hitMinute[p]
+                    max(0, hits[p] - max(0, idle))
+                }
+                Ttl -> expiry[p]
+                Random -> 0
+                NoEviction -> 0
+            }
+            let b = best
+            if b == null or score < b.1 {
+                best = (k, score)
+            }
+        }
+        return best
+    }
+
+    // Removes a key for eviction; the bytes it freed.
+    pub fun evict(k: Bytes): Int {
+        let p = places[k] ?? return 0
+        let s = sizes[p]
+        removeAt(p)
+        return s
+    }
+
+    // `SCAN`: up to about `count` keys from `cursor`, with the next cursor
+    // (0 when done). Keys are visited from the last place down, so a key
+    // moved into a removed key's place comes from a place already visited.
+    pub fun scan(cursor: Int, count: Int, now: Int, typeFilter: String?): (Int, List<Bytes>) {
+        var at = if cursor <= 0 or cursor > names.count { names.count } else { cursor }
+        var out: List<Bytes> = []
+        var looked = 0
+        while at > 0 and looked < count {
+            at -= 1
+            looked += 1
+            let p = at
+            if p >= names.count {
+                continue
+            }
+            let e = expiry[p]
+            if e >= 0 and e <= now {
+                continue
+            }
+            let t = typeFilter
+            if t != null and typeName(values[p]) != t {
+                continue
+            }
+            out.add(names[p])
+        }
+        return (at, out)
+    }
+
+    pub fun keys(now: Int): List<Bytes> {
+        var out: List<Bytes> = []
+        for p in 0..<names.count {
+            let e = expiry[p]
+            if e < 0 or e > now {
+                out.add(names[p])
+            }
+        }
+        return out
+    }
+
+    // Everything a key is, to move or copy it between databases.
+    pub fun take(k: Bytes, now: Int): (Obj, Int)? {
+        let p = find(k, now)
+        if p < 0 {
+            return null
+        }
+        let entry = (values[p], expiry[p])
+        removeAt(p)
+        return entry
+    }
+
+    // The entry of a key without removing it.
+    pub fun entry(k: Bytes, now: Int): (Obj, Int)? {
+        let p = find(k, now)
+        return if p < 0 { null } else { (values[p], expiry[p]) }
+    }
+
+    // Puts a whole entry, with its expiry.
+    pub fun restore(k: Bytes, v: Obj, at: Int, now: Int) {
+        put(k, v, now)
+        if at >= 0 {
+            _ = expireAt(k, at, now)
+        }
+    }
+}
+
+// What to evict when memory passes `maxmemory`.
+pub enum EvictionPolicy {
+    NoEviction
+    Lru
+    Lfu
+    Ttl
+    Random
+}

@@ -1,0 +1,117 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Kafka's error codes and API keys, as its protocol numbers them.
+
+internal const ERR_UNKNOWN_SERVER_ERROR: Int = -1
+internal const ERR_NONE: Int = 0
+internal const ERR_OFFSET_OUT_OF_RANGE: Int = 1
+internal const ERR_CORRUPT_MESSAGE: Int = 2
+internal const ERR_UNKNOWN_TOPIC_OR_PARTITION: Int = 3
+internal const ERR_LEADER_NOT_AVAILABLE: Int = 5
+internal const ERR_NOT_LEADER_OR_FOLLOWER: Int = 6
+internal const ERR_REQUEST_TIMED_OUT: Int = 7
+internal const ERR_MESSAGE_TOO_LARGE: Int = 10
+internal const ERR_COORDINATOR_NOT_AVAILABLE: Int = 15
+internal const ERR_NOT_COORDINATOR: Int = 16
+internal const ERR_TRANSACTIONAL_ID_NOT_FOUND: Int = 105
+internal const ERR_INVALID_TOPIC_EXCEPTION: Int = 17
+internal const ERR_RECORD_LIST_TOO_LARGE: Int = 18
+internal const ERR_INVALID_REQUIRED_ACKS: Int = 21
+internal const ERR_ILLEGAL_GENERATION: Int = 22
+internal const ERR_INCONSISTENT_GROUP_PROTOCOL: Int = 23
+internal const ERR_INVALID_GROUP_ID: Int = 24
+internal const ERR_UNKNOWN_MEMBER_ID: Int = 25
+internal const ERR_INVALID_SESSION_TIMEOUT: Int = 26
+internal const ERR_REBALANCE_IN_PROGRESS: Int = 27
+internal const ERR_UNSUPPORTED_VERSION: Int = 35
+internal const ERR_TOPIC_ALREADY_EXISTS: Int = 36
+internal const ERR_INVALID_PARTITIONS: Int = 37
+internal const ERR_INVALID_REPLICATION_FACTOR: Int = 38
+internal const ERR_INVALID_CONFIG: Int = 40
+internal const ERR_INVALID_REQUEST: Int = 42
+internal const ERR_UNSUPPORTED_FOR_MESSAGE_FORMAT: Int = 43
+internal const ERR_OUT_OF_ORDER_SEQUENCE_NUMBER: Int = 45
+internal const ERR_INVALID_PRODUCER_EPOCH: Int = 47
+internal const ERR_INVALID_TXN_STATE: Int = 48
+internal const ERR_INVALID_PRODUCER_ID_MAPPING: Int = 49
+internal const ERR_INVALID_TRANSACTION_TIMEOUT: Int = 50
+internal const ERR_CONCURRENT_TRANSACTIONS: Int = 51
+internal const ERR_OPERATION_NOT_ATTEMPTED: Int = 55
+internal const ERR_KAFKA_STORAGE_ERROR: Int = 56
+internal const ERR_UNKNOWN_PRODUCER_ID: Int = 59
+internal const ERR_GROUP_ID_NOT_FOUND: Int = 69
+internal const ERR_INVALID_RECORD: Int = 87
+
+internal const API_PRODUCE: Int = 0
+internal const API_FETCH: Int = 1
+internal const API_LIST_OFFSETS: Int = 2
+internal const API_METADATA: Int = 3
+internal const API_OFFSET_COMMIT: Int = 8
+internal const API_OFFSET_FETCH: Int = 9
+internal const API_FIND_COORDINATOR: Int = 10
+internal const API_JOIN_GROUP: Int = 11
+internal const API_HEARTBEAT: Int = 12
+internal const API_LEAVE_GROUP: Int = 13
+internal const API_SYNC_GROUP: Int = 14
+internal const API_DESCRIBE_GROUPS: Int = 15
+internal const API_LIST_GROUPS: Int = 16
+internal const API_API_VERSIONS: Int = 18
+internal const API_CREATE_TOPICS: Int = 19
+internal const API_DELETE_TOPICS: Int = 20
+internal const API_DELETE_RECORDS: Int = 21
+internal const API_INIT_PRODUCER_ID: Int = 22
+internal const API_ADD_PARTITIONS_TO_TXN: Int = 24
+internal const API_ADD_OFFSETS_TO_TXN: Int = 25
+internal const API_END_TXN: Int = 26
+internal const API_TXN_OFFSET_COMMIT: Int = 28
+internal const API_DESCRIBE_CONFIGS: Int = 32
+internal const API_DESCRIBE_CLUSTER: Int = 60
+internal const API_DESCRIBE_PRODUCERS: Int = 61
+internal const API_DESCRIBE_TRANSACTIONS: Int = 65
+internal const API_LIST_TRANSACTIONS: Int = 66
+
+// An API the broker serves, with the versions it accepts. Every version
+// listed is one whose request and response the broker reads and writes in
+// full; the flexible versions (compact encodings, tagged fields) start
+// at `flexibleFrom`.
+internal value Api(internal key: Int, internal min: Int, internal max: Int, internal flexibleFrom: Int)
+
+internal fun apis(): List<Api> = [
+    Api(API_PRODUCE, 3, 11, 9),
+    Api(API_FETCH, 4, 12, 12),
+    Api(API_LIST_OFFSETS, 1, 10, 6),
+    Api(API_METADATA, 0, 12, 9),
+    Api(API_OFFSET_COMMIT, 2, 7, 8),
+    Api(API_OFFSET_FETCH, 1, 5, 6),
+    Api(API_FIND_COORDINATOR, 0, 6, 3),
+    Api(API_JOIN_GROUP, 0, 5, 6),
+    Api(API_HEARTBEAT, 0, 3, 4),
+    Api(API_LEAVE_GROUP, 0, 3, 4),
+    Api(API_SYNC_GROUP, 0, 3, 4),
+    Api(API_DESCRIBE_GROUPS, 0, 4, 5),
+    Api(API_LIST_GROUPS, 0, 2, 3),
+    Api(API_API_VERSIONS, 0, 4, 3),
+    Api(API_CREATE_TOPICS, 0, 4, 5),
+    Api(API_DELETE_TOPICS, 0, 3, 4),
+    Api(API_DELETE_RECORDS, 0, 1, 2),
+    Api(API_INIT_PRODUCER_ID, 0, 1, 2),
+    Api(API_ADD_PARTITIONS_TO_TXN, 0, 2, 3),
+    Api(API_ADD_OFFSETS_TO_TXN, 0, 2, 3),
+    Api(API_END_TXN, 0, 2, 3),
+    Api(API_TXN_OFFSET_COMMIT, 0, 2, 3),
+    Api(API_DESCRIBE_CONFIGS, 0, 3, 4),
+    Api(API_DESCRIBE_CLUSTER, 0, 1, 0),
+    Api(API_DESCRIBE_PRODUCERS, 0, 0, 0),
+    Api(API_DESCRIBE_TRANSACTIONS, 0, 0, 0),
+    Api(API_LIST_TRANSACTIONS, 0, 2, 0),
+]
+
+internal fun apiOf(key: Int): Api? {
+    for a in apis() {
+        if a.key == key {
+            return a
+        }
+    }
+    return null
+}

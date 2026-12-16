@@ -13,11 +13,6 @@ import types.{ERROR, UNIT, BOOL, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64}
 // A tuple has at most this many elements.
 internal const MAX_TUPLE: Int = 8
 
-// The bytes of the widest vector `Simd<T, auto>` counts on, and whether
-// C's `long` has 32 bits: those of the target, here the defaults of the
-// compiler written in Rust (`long` has 32 bits on Windows).
-const VECTOR_BYTES: Int = 16
-
 // The type written after `:` among the children of `node`, or -1; none
 // once `=` is met.
 internal fun writtenType(tree: Tree, node: Int): Int {
@@ -824,7 +819,7 @@ extend Collector {
         } else {
             return [t, sizeType(1)]
         }
-        let lanes = VECTOR_BYTES / bytes
+        let lanes = self.layout.vectorBytes / bytes
         return [t, sizeType(if lanes < 1 then 1 else lanes)]
     }
 

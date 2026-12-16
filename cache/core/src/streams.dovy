@@ -1,0 +1,486 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Streams: entries of fields and values under increasing IDs
+// (`ms-seq`), with consumer groups that hand each entry to one consumer
+// and keep it pending until it is acknowledged (`XADD`, `XREADGROUP`,
+// `XACK`, `XCLAIM`).
+
+import collections.{SortedTree}
+
+// An entry's ID: milliseconds and a sequence number in that millisecond.
+pub value StreamId(pub ms: u64, pub seq: u64) {
+    pub fun show(): String = "$ms-$seq"
+}
+
+pub const ZERO_ID: StreamId = StreamId(0, 0)
+pub const U64_MAX: u64 = 18446744073709551615
+pub const MAX_ID: StreamId = StreamId(U64_MAX, U64_MAX)
+
+pub fun idOrder(a: StreamId, b: StreamId): Int {
+    if a.ms != b.ms {
+        return if a.ms < b.ms { -1 } else { 1 }
+    }
+    if a.seq != b.seq {
+        return if a.seq < b.seq { -1 } else { 1 }
+    }
+    return 0
+}
+
+pub fun idText(id: StreamId): Bytes = "${id.ms}-${id.seq}".bytes()
+
+// The ID right after `id`, or null after the last possible one.
+pub fun nextId(id: StreamId): StreamId? {
+    if id.seq < U64_MAX {
+        return StreamId(id.ms, id.seq + 1)
+    }
+    if id.ms < U64_MAX {
+        return StreamId(id.ms + 1, 0)
+    }
+    return null
+}
+
+// The ID right before `id`, or null before the first.
+pub fun previousId(id: StreamId): StreamId? {
+    if id.seq > 0 {
+        return StreamId(id.ms, id.seq - 1)
+    }
+    if id.ms > 0 {
+        return StreamId(id.ms - 1, U64_MAX)
+    }
+    return null
+}
+
+// Reads `ms-seq`, or `ms` with `seq` taken as `missingSeq`; `-` and `+`
+// are the smallest and largest IDs.
+pub fun parseStreamId(b: Bytes, missingSeq: u64): StreamId? {
+    let text = b.decodeUtf8() ?? return null
+    if text == "-" {
+        return ZERO_ID
+    }
+    if text == "+" {
+        return MAX_ID
+    }
+    let parts = text.split("-")
+    if parts.count == 1 {
+        let ms = parseUnsigned(parts[0]) ?? return null
+        return StreamId(ms, missingSeq)
+    }
+    if parts.count != 2 {
+        return null
+    }
+    let ms = parseUnsigned(parts[0]) ?? return null
+    let seq = parseUnsigned(parts[1]) ?? return null
+    return StreamId(ms, seq)
+}
+
+// An unsigned 64-bit decimal number, as stream IDs are.
+fun parseUnsigned(text: String): u64? {
+    if text.isEmpty or text.byteCount > 20 {
+        return null
+    }
+    var v: u64 = 0
+    let b = text.bytes()
+    for i in 0..<b.count {
+        let c = Int(b[i])
+        if c < 0x30 or c > 0x39 {
+            return null
+        }
+        let d = u64(c - 0x30)
+        v = v.checkedMul(10) ?? return null
+        v = v.checkedAdd(d) ?? return null
+    }
+    return v
+}
+
+// An entry delivered to a consumer and not acknowledged yet.
+pub value Pending(pub consumer: Bytes, pub delivered: Int, pub deliveries: Int)
+
+// What `XPENDING key group` answers.
+pub value PendingSummary(pub count: Int, pub smallest: StreamId?, pub largest: StreamId?, pub perConsumer: List<(Bytes, Int)>)
+
+// A consumer of a group: when it was last seen and last read something.
+pub value ConsumerInfo(pub seen: Int, pub active: Int)
+
+// A consumer group: the last ID it delivered, its pending entries and
+// its consumers.
+pub shared class GroupObj(var lastId: StreamId, var entriesRead: Int) {
+    var pending: SortedTree<StreamId, Pending> = SortedTree()
+    var consumers: Map<Bytes, ConsumerInfo> = Map()
+
+    pub get last: StreamId = lastId
+
+    pub get read: Int = entriesRead
+
+    pub fun setLast(id: StreamId, read: Int) {
+        lastId = id
+        entriesRead = read
+    }
+
+    pub get pendingCount: Int = pending.count
+
+    pub get consumerCount: Int = consumers.count
+
+    // Makes a consumer; true when it is new.
+    pub fun ensureConsumer(name: Bytes, now: Int): Bool {
+        if consumers.containsKey(name) {
+            let c = consumers[name] ?? ConsumerInfo(now, -1)
+            consumers[name] = c.copy(seen = now)
+            return false
+        }
+        consumers[name] = ConsumerInfo(now, -1)
+        return true
+    }
+
+    pub fun active(name: Bytes, now: Int) {
+        consumers[name] = ConsumerInfo(now, now)
+    }
+
+    pub fun hasConsumer(name: Bytes): Bool = consumers.containsKey(name)
+
+    // Removes a consumer and its pending entries; how many it had.
+    pub fun deleteConsumer(name: Bytes): Int {
+        if consumers.remove(name) == null {
+            return 0
+        }
+        var gone: List<StreamId> = []
+        for (id, p) in pending.entries {
+            if p.consumer == name {
+                gone.add(id)
+            }
+        }
+        for id in gone {
+            _ = pending.remove(idOrder, id)
+        }
+        return gone.count
+    }
+
+    pub fun consumerList(): List<(Bytes, ConsumerInfo, Int)> {
+        var counts: Map<Bytes, Int> = Map()
+        for (_, p) in pending.entries {
+            counts[p.consumer] = (counts[p.consumer] ?? 0) + 1
+        }
+        return consumers.entries.map { (it.0, it.1, counts[it.0] ?? 0) }
+    }
+
+    pub fun deliver(id: StreamId, consumer: Bytes, now: Int) {
+        let old = pending.get(idOrder, id)
+        let n = if old != null { old.deliveries + 1 } else { 1 }
+        _ = pending.put(idOrder, id, Pending(consumer, now, n))
+    }
+
+    pub fun pendingOf(id: StreamId): Pending? = pending.get(idOrder, id)
+
+    pub fun ack(id: StreamId): Bool = pending.remove(idOrder, id) != null
+
+    // The pending entries from `start` to `end`, of one consumer or all,
+    // idle at least `minIdle` ms, at most `count`.
+    pub fun pendingRange(start: StreamId, end: StreamId, count: Int, consumer: Bytes?, minIdle: Int, now: Int): List<(StreamId, Pending)> {
+        var out: List<(StreamId, Pending)> = []
+        var at = pending.rank(idOrder, start)
+        while at < pending.count and out.count < count {
+            let (id, p) = pending.entryAt(at)
+            at += 1
+            if idOrder(id, end) > 0 {
+                break
+            }
+            let c = consumer
+            if c != null and p.consumer != c {
+                continue
+            }
+            if now - p.delivered < minIdle {
+                continue
+            }
+            out.add((id, p))
+        }
+        return out
+    }
+
+    // The pending entries of one consumer from `after`, for history reads.
+    pub fun pendingOfConsumer(consumer: Bytes, after: StreamId, count: Int): List<StreamId> {
+        var out: List<StreamId> = []
+        var at = pending.rank(idOrder, after)
+        while at < pending.count and (count <= 0 or out.count < count) {
+            let (id, p) = pending.entryAt(at)
+            at += 1
+            if p.consumer == consumer {
+                out.add(id)
+            }
+        }
+        return out
+    }
+
+    // The summary of `XPENDING key group`: count, smallest and largest
+    // IDs, and the count per consumer.
+    pub fun summary(): PendingSummary {
+        var counts: Map<Bytes, Int> = Map()
+        for (_, p) in pending.entries {
+            counts[p.consumer] = (counts[p.consumer] ?? 0) + 1
+        }
+        return PendingSummary(pending.count, pending.firstKey, pending.lastKey, counts.entries)
+    }
+
+    pub fun allPending(): List<(StreamId, Pending)> = pending.entries
+}
+
+// A stream: its entries in ID order, the last ID given, and its groups.
+internal value StreamNode(first: StreamId, live: Int, appended: Int, bytes: Int)
+
+pub shared class StreamObj() {
+    var entries: SortedTree<StreamId, List<Bytes>> = SortedTree()
+    var lastGiven: StreamId = ZERO_ID
+    var deletedMax: StreamId = ZERO_ID
+    var added = 0
+    var used = 0
+    var groupsByName: Map<Bytes, GroupObj> = Map()
+    var groupOrder: List<Bytes> = []
+    // The nodes of Redis's radix tree, oldest first: approximate trims
+    // remove whole nodes, so their sizes are kept as Redis would have them.
+    var nodes: List<StreamNode> = []
+
+    pub get count: Int = entries.count
+
+    pub get memory: Int = used
+
+    pub get lastId: StreamId = lastGiven
+
+    pub get maxDeletedId: StreamId = deletedMax
+
+    pub get entriesAdded: Int = added
+
+    pub get firstEntry: (StreamId, List<Bytes>)? = entries.first
+
+    pub get lastEntry: (StreamId, List<Bytes>)? = entries.last
+
+    // Adds an entry. `id` null is `*`; `ms` alone (with `autoSeq`) is
+    // `ms-*`. Fails with Redis's error text when the ID is not above the
+    // last one.
+    pub fun add(id: StreamId?, autoSeq: Bool, fields: List<Bytes>, now: Int, nodeEntries: Int = 100, nodeBytes: Int = 4096): Result<StreamId, String> {
+        let chosen = if id == null {
+            if u64(now) > lastGiven.ms { StreamId(u64(now), 0) } else {
+                nextId(lastGiven) ?? return Err("ERR The stream has exhausted the last possible ID, unable to add more items")
+            }
+        } else if autoSeq {
+            if id.ms == lastGiven.ms and count + added > 0 {
+                if lastGiven.seq == U64_MAX {
+                    return Err("ERR The ID specified in XADD is equal or smaller than the target stream top item")
+                }
+                StreamId(id.ms, lastGiven.seq + 1)
+            } else if id.ms < lastGiven.ms {
+                return Err("ERR The ID specified in XADD is equal or smaller than the target stream top item")
+            } else {
+                StreamId(id.ms, if id.ms == 0 { 1 } else { 0 })
+            }
+        } else {
+            if id.ms == 0 and id.seq == 0 {
+                return Err("ERR The ID specified in XADD must be greater than 0-0")
+            }
+            if idOrder(id, lastGiven) <= 0 {
+                return Err("ERR The ID specified in XADD is equal or smaller than the target stream top item")
+            }
+            id
+        }
+        _ = entries.put(idOrder, chosen, fields)
+        let size = fields.fold(8) { a, f -> a + f.count + 2 }
+        let n = nodes.count
+        if n == 0 or nodes[n - 1].appended >= nodeEntries or (nodeEntries > 0 and nodeBytes > 0 and nodes[n - 1].bytes + size >= nodeBytes) {
+            nodes.add(StreamNode(chosen, 1, 1, size))
+        } else {
+            let last = nodes[n - 1]
+            nodes[n - 1] = StreamNode(last.first, last.live + 1, last.appended + 1, last.bytes + size)
+        }
+        lastGiven = chosen
+        added += 1
+        used += entrySize(fields)
+        return Ok(chosen)
+    }
+
+    fun entrySize(fields: List<Bytes>): Int = fields.fold(32) { a, f -> a + f.count + 8 }
+
+    // The entries from `start` to `end`, both included, at most `count`
+    // (0 for all), backwards when `reverse`.
+    pub fun range(start: StreamId, end: StreamId, count: Int, reverse: Bool): List<(StreamId, List<Bytes>)> {
+        var out: List<(StreamId, List<Bytes>)> = []
+        if idOrder(start, end) > 0 {
+            return out
+        }
+        let from = entries.rank(idOrder, start)
+        let after = nextId(end)
+        let until = if after != null { entries.rank(idOrder, after) } else { entries.count }
+        if reverse {
+            var i = until - 1
+            while i >= from and (count <= 0 or out.count < count) {
+                out.add(entries.entryAt(i))
+                i -= 1
+            }
+        } else {
+            var i = from
+            while i < until and (count <= 0 or out.count < count) {
+                out.add(entries.entryAt(i))
+                i += 1
+            }
+        }
+        return out
+    }
+
+    pub fun get(id: StreamId): List<Bytes>? = entries.get(idOrder, id)
+
+    pub fun delete(id: StreamId): Bool {
+        let fields = entries.remove(idOrder, id) ?? return false
+        used -= entrySize(fields)
+        var lo = 0
+        var hi = nodes.count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if idOrder(nodes[mid].first, id) <= 0 {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        if nodes.count > 0 {
+            let node = nodes[lo]
+            if node.live <= 1 {
+                nodes.removeAt(lo)
+            } else {
+                nodes[lo] = StreamNode(node.first, node.live - 1, node.appended, node.bytes)
+            }
+        }
+        return true
+    }
+
+    // An entry removed by XDEL: the stream keeps the greatest such ID
+    // (trimming does not count, as in Redis).
+    pub fun tombstone(id: StreamId) {
+        if idOrder(id, deletedMax) > 0 {
+            deletedMax = id
+        }
+    }
+
+    // Removes the oldest entries until at most `maxLen` are left; how
+    // many went.
+    pub fun trimToLength(maxLen: Int, limit: Int): Int {
+        var gone = 0
+        while entries.count > maxLen and (limit <= 0 or gone < limit) {
+            let (id, _) = entries.first ?? break
+            _ = delete(id)
+            gone += 1
+        }
+        return gone
+    }
+
+    // Removes the entries below `minId`; how many went.
+    pub fun trimToMinId(minId: StreamId, limit: Int): Int {
+        var gone = 0
+        while limit <= 0 or gone < limit {
+            let (id, _) = entries.first ?? break
+            if idOrder(id, minId) >= 0 {
+                break
+            }
+            _ = delete(id)
+            gone += 1
+        }
+        return gone
+    }
+
+    // Removes whole nodes from the oldest while at least `maxLen` entries
+    // stay, or while a node's entries are all below `minId`, deleting at
+    // most `limit` entries; how many went.
+    pub fun trimNodes(maxLen: Int, minId: StreamId?, limit: Int): Int {
+        var gone = 0
+        while nodes.count > 0 {
+            let live = nodes[0].live
+            if minId == null {
+                if entries.count - live < maxLen {
+                    break
+                }
+            } else {
+                // The node's newest entry is the one before the next node.
+                let next = if nodes.count > 1 { nodes[1].first } else { null }
+                var newest = lastGiven
+                if next != null {
+                    let before = previousId(next) ?? break
+                    let found = range(ZERO_ID, before, 1, true)
+                    if found.count > 0 {
+                        newest = found[0].0
+                    }
+                } else {
+                    let l = entries.last ?? break
+                    newest = l.0
+                }
+                if idOrder(newest, minId) >= 0 {
+                    break
+                }
+            }
+            if limit > 0 and gone + live > limit {
+                break
+            }
+            for _ in 0..<live {
+                let (id, _) = entries.first ?? break
+                _ = delete(id)
+            }
+            gone += live
+        }
+        return gone
+    }
+
+    pub fun setLast(id: StreamId, entriesAdded: Int?, maxDeleted: StreamId?) {
+        lastGiven = id
+        if entriesAdded != null {
+            added = entriesAdded
+        }
+        if maxDeleted != null {
+            deletedMax = maxDeleted
+        }
+    }
+
+    pub fun group(name: Bytes): GroupObj? = groupsByName[name]
+
+    pub fun addGroup(name: Bytes, g: GroupObj): Bool {
+        if groupsByName.containsKey(name) {
+            return false
+        }
+        groupsByName[name] = g
+        groupOrder.add(name)
+        return true
+    }
+
+    pub fun removeGroup(name: Bytes): Bool {
+        if groupsByName.remove(name) == null {
+            return false
+        }
+        groupOrder = groupOrder.filter { it != name }
+        return true
+    }
+
+    pub fun groups(): List<(Bytes, GroupObj)> {
+        var out: List<(Bytes, GroupObj)> = []
+        for n in groupOrder {
+            let g = groupsByName[n] ?? continue
+            out.add((n, g))
+        }
+        return out
+    }
+
+    pub fun allEntries(): List<(StreamId, List<Bytes>)> = entries.entries
+}
+
+// A copy of a stream with its groups, for `COPY`.
+pub fun copyStream(x: StreamObj): StreamObj {
+    let out = StreamObj()
+    for (id, fields) in x.allEntries() {
+        _ = out.add(id, false, fields, 0)
+    }
+    out.setLast(x.lastId, x.entriesAdded, x.maxDeletedId)
+    for (name, g) in x.groups() {
+        let copy = GroupObj(g.last, g.read)
+        for (id, p) in g.allPending() {
+            copy.deliver(id, p.consumer, p.delivered)
+        }
+        for (cname, info, _) in g.consumerList() {
+            _ = copy.ensureConsumer(cname, info.seen)
+        }
+        _ = out.addGroup(name, copy)
+    }
+    return out
+}

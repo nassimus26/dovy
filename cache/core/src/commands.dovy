@@ -1,0 +1,310 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The commands the server knows, with Redis's arity, flags and key
+// positions: they check the number of arguments, tell writes from reads
+// (for `maxmemory`, `WATCH` and replicas), give `COMMAND` its answer and
+// find the keys of a command (for `WATCH` and hash slots).
+
+// A command: `arity` counts the name, negative for "at least"; the keys
+// are the arguments from `first` to `last` (negative from the end) by
+// `step`, or found by `keysOf` when the flags say `movablekeys`.
+pub value CommandSpec(pub name: String, pub arity: Int, pub flags: String, pub first: Int, pub last: Int, pub step: Int) {
+    pub fun has(flag: String): Bool = flags.split(",").contains(flag)
+
+    pub get isWrite: Bool = has("write")
+}
+
+pub fun commandTable(): List<CommandSpec> = [
+    CommandSpec("del", -2, "write", 1, -1, 1),
+    CommandSpec("unlink", -2, "write,fast", 1, -1, 1),
+    CommandSpec("exists", -2, "readonly,fast", 1, -1, 1),
+    CommandSpec("type", 2, "readonly,fast", 1, 1, 1),
+    CommandSpec("rename", 3, "write", 1, 2, 1),
+    CommandSpec("renamenx", 3, "write,fast", 1, 2, 1),
+    CommandSpec("copy", -3, "write,denyoom", 1, 2, 1),
+    CommandSpec("move", 3, "write,fast", 1, 1, 1),
+    CommandSpec("scan", -2, "readonly", 0, 0, 0),
+    CommandSpec("keys", 2, "readonly", 0, 0, 0),
+    CommandSpec("randomkey", 1, "readonly", 0, 0, 0),
+    CommandSpec("touch", -2, "readonly,fast", 1, -1, 1),
+    CommandSpec("object", -2, "readonly", 2, 2, 1),
+    CommandSpec("dump", 2, "readonly", 1, 1, 1),
+    CommandSpec("restore", -4, "write,denyoom", 1, 1, 1),
+    CommandSpec("expire", -3, "write,fast", 1, 1, 1),
+    CommandSpec("pexpire", -3, "write,fast", 1, 1, 1),
+    CommandSpec("expireat", -3, "write,fast", 1, 1, 1),
+    CommandSpec("pexpireat", -3, "write,fast", 1, 1, 1),
+    CommandSpec("ttl", 2, "readonly,fast", 1, 1, 1),
+    CommandSpec("pttl", 2, "readonly,fast", 1, 1, 1),
+    CommandSpec("expiretime", 2, "readonly,fast", 1, 1, 1),
+    CommandSpec("pexpiretime", 2, "readonly,fast", 1, 1, 1),
+    CommandSpec("persist", 2, "write,fast", 1, 1, 1),
+    CommandSpec("get", 2, "readonly,fast", 1, 1, 1),
+    CommandSpec("set", -3, "write,denyoom", 1, 1, 1),
+    CommandSpec("getset", 3, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("getdel", 2, "write,fast", 1, 1, 1),
+    CommandSpec("getex", -2, "write,fast", 1, 1, 1),
+    CommandSpec("setnx", 3, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("setex", 4, "write,denyoom", 1, 1, 1),
+    CommandSpec("psetex", 4, "write,denyoom", 1, 1, 1),
+    CommandSpec("mget", -2, "readonly,fast", 1, -1, 1),
+    CommandSpec("mset", -3, "write,denyoom", 1, -1, 2),
+    CommandSpec("msetnx", -3, "write,denyoom", 1, -1, 2),
+    CommandSpec("append", 3, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("strlen", 2, "readonly,fast", 1, 1, 1),
+    CommandSpec("getrange", 4, "readonly", 1, 1, 1),
+    CommandSpec("substr", 4, "readonly", 1, 1, 1),
+    CommandSpec("setrange", 4, "write,denyoom", 1, 1, 1),
+    CommandSpec("incr", 2, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("incrby", 3, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("incrbyfloat", 3, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("decr", 2, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("decrby", 3, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("lcs", -3, "readonly", 1, 2, 1),
+    CommandSpec("setbit", 4, "write,denyoom", 1, 1, 1),
+    CommandSpec("getbit", 3, "readonly,fast", 1, 1, 1),
+    CommandSpec("bitcount", -2, "readonly", 1, 1, 1),
+    CommandSpec("bitpos", -3, "readonly", 1, 1, 1),
+    CommandSpec("bitop", -4, "write,denyoom", 2, -1, 1),
+    CommandSpec("hset", -4, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("hmset", -4, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("hsetnx", 4, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("hget", 3, "readonly,fast", 1, 1, 1),
+    CommandSpec("hmget", -3, "readonly,fast", 1, 1, 1),
+    CommandSpec("hgetall", 2, "readonly", 1, 1, 1),
+    CommandSpec("hdel", -3, "write,fast", 1, 1, 1),
+    CommandSpec("hexists", 3, "readonly,fast", 1, 1, 1),
+    CommandSpec("hlen", 2, "readonly,fast", 1, 1, 1),
+    CommandSpec("hkeys", 2, "readonly", 1, 1, 1),
+    CommandSpec("hvals", 2, "readonly", 1, 1, 1),
+    CommandSpec("hstrlen", 3, "readonly,fast", 1, 1, 1),
+    CommandSpec("hincrby", 4, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("hincrbyfloat", 4, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("hscan", -3, "readonly", 1, 1, 1),
+    CommandSpec("hrandfield", -2, "readonly", 1, 1, 1),
+    CommandSpec("lpush", -3, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("rpush", -3, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("lpushx", -3, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("rpushx", -3, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("lpop", -2, "write,fast", 1, 1, 1),
+    CommandSpec("rpop", -2, "write,fast", 1, 1, 1),
+    CommandSpec("llen", 2, "readonly,fast", 1, 1, 1),
+    CommandSpec("lrange", 4, "readonly", 1, 1, 1),
+    CommandSpec("lindex", 3, "readonly", 1, 1, 1),
+    CommandSpec("lset", 4, "write,denyoom", 1, 1, 1),
+    CommandSpec("linsert", 5, "write,denyoom", 1, 1, 1),
+    CommandSpec("lrem", 4, "write", 1, 1, 1),
+    CommandSpec("ltrim", 4, "write", 1, 1, 1),
+    CommandSpec("lpos", -3, "readonly", 1, 1, 1),
+    CommandSpec("lmove", 5, "write,denyoom", 1, 2, 1),
+    CommandSpec("rpoplpush", 3, "write,denyoom", 1, 2, 1),
+    CommandSpec("lmpop", -4, "write,movablekeys", 0, 0, 0),
+    CommandSpec("sort", -2, "write,denyoom,movablekeys", 1, 1, 1),
+    CommandSpec("sort_ro", -2, "readonly,movablekeys", 1, 1, 1),
+    CommandSpec("blpop", -3, "write,blocking", 1, -2, 1),
+    CommandSpec("brpop", -3, "write,blocking", 1, -2, 1),
+    CommandSpec("blmove", 6, "write,denyoom,blocking", 1, 2, 1),
+    CommandSpec("brpoplpush", 4, "write,denyoom,blocking", 1, 2, 1),
+    CommandSpec("blmpop", -5, "write,blocking,movablekeys", 0, 0, 0),
+    CommandSpec("sadd", -3, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("srem", -3, "write,fast", 1, 1, 1),
+    CommandSpec("smembers", 2, "readonly", 1, 1, 1),
+    CommandSpec("sismember", 3, "readonly,fast", 1, 1, 1),
+    CommandSpec("smismember", -3, "readonly,fast", 1, 1, 1),
+    CommandSpec("scard", 2, "readonly,fast", 1, 1, 1),
+    CommandSpec("spop", -2, "write,fast", 1, 1, 1),
+    CommandSpec("srandmember", -2, "readonly", 1, 1, 1),
+    CommandSpec("smove", 4, "write,fast", 1, 2, 1),
+    CommandSpec("sinter", -2, "readonly", 1, -1, 1),
+    CommandSpec("sintercard", -3, "readonly,movablekeys", 0, 0, 0),
+    CommandSpec("sunion", -2, "readonly", 1, -1, 1),
+    CommandSpec("sdiff", -2, "readonly", 1, -1, 1),
+    CommandSpec("sinterstore", -3, "write,denyoom", 1, -1, 1),
+    CommandSpec("sunionstore", -3, "write,denyoom", 1, -1, 1),
+    CommandSpec("sdiffstore", -3, "write,denyoom", 1, -1, 1),
+    CommandSpec("sscan", -3, "readonly", 1, 1, 1),
+    CommandSpec("zadd", -4, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("zrem", -3, "write,fast", 1, 1, 1),
+    CommandSpec("zcard", 2, "readonly,fast", 1, 1, 1),
+    CommandSpec("zcount", 4, "readonly,fast", 1, 1, 1),
+    CommandSpec("zlexcount", 4, "readonly,fast", 1, 1, 1),
+    CommandSpec("zscore", 3, "readonly,fast", 1, 1, 1),
+    CommandSpec("zmscore", -3, "readonly,fast", 1, 1, 1),
+    CommandSpec("zincrby", 4, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("zrank", -3, "readonly,fast", 1, 1, 1),
+    CommandSpec("zrevrank", -3, "readonly,fast", 1, 1, 1),
+    CommandSpec("zrange", -4, "readonly", 1, 1, 1),
+    CommandSpec("zrevrange", -4, "readonly", 1, 1, 1),
+    CommandSpec("zrangestore", -5, "write,denyoom", 1, 2, 1),
+    CommandSpec("zrangebyscore", -4, "readonly", 1, 1, 1),
+    CommandSpec("zrevrangebyscore", -4, "readonly", 1, 1, 1),
+    CommandSpec("zrangebylex", -4, "readonly", 1, 1, 1),
+    CommandSpec("zrevrangebylex", -4, "readonly", 1, 1, 1),
+    CommandSpec("zremrangebyrank", 4, "write", 1, 1, 1),
+    CommandSpec("zremrangebyscore", 4, "write", 1, 1, 1),
+    CommandSpec("zremrangebylex", 4, "write", 1, 1, 1),
+    CommandSpec("zpopmin", -2, "write,fast", 1, 1, 1),
+    CommandSpec("zpopmax", -2, "write,fast", 1, 1, 1),
+    CommandSpec("bzpopmin", -3, "write,blocking,fast", 1, -2, 1),
+    CommandSpec("bzpopmax", -3, "write,blocking,fast", 1, -2, 1),
+    CommandSpec("zmpop", -4, "write,movablekeys", 0, 0, 0),
+    CommandSpec("bzmpop", -5, "write,blocking,movablekeys", 0, 0, 0),
+    CommandSpec("zunion", -3, "readonly,movablekeys", 0, 0, 0),
+    CommandSpec("zinter", -3, "readonly,movablekeys", 0, 0, 0),
+    CommandSpec("zdiff", -3, "readonly,movablekeys", 0, 0, 0),
+    CommandSpec("zunionstore", -4, "write,denyoom,movablekeys", 1, 1, 1),
+    CommandSpec("zinterstore", -4, "write,denyoom,movablekeys", 1, 1, 1),
+    CommandSpec("zdiffstore", -4, "write,denyoom,movablekeys", 1, 1, 1),
+    CommandSpec("zintercard", -3, "readonly,movablekeys", 0, 0, 0),
+    CommandSpec("zscan", -3, "readonly", 1, 1, 1),
+    CommandSpec("zrandmember", -2, "readonly", 1, 1, 1),
+    CommandSpec("xadd", -5, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("xlen", 2, "readonly,fast", 1, 1, 1),
+    CommandSpec("xrange", -4, "readonly", 1, 1, 1),
+    CommandSpec("xrevrange", -4, "readonly", 1, 1, 1),
+    CommandSpec("xdel", -3, "write,fast", 1, 1, 1),
+    CommandSpec("xtrim", -4, "write", 1, 1, 1),
+    CommandSpec("xread", -4, "readonly,blocking,movablekeys", 0, 0, 0),
+    CommandSpec("xreadgroup", -7, "write,blocking,movablekeys", 0, 0, 0),
+    CommandSpec("xgroup", -2, "write", 2, 2, 1),
+    CommandSpec("xack", -4, "write,fast", 1, 1, 1),
+    CommandSpec("xpending", -3, "readonly", 1, 1, 1),
+    CommandSpec("xclaim", -6, "write,fast", 1, 1, 1),
+    CommandSpec("xautoclaim", -6, "write,fast", 1, 1, 1),
+    CommandSpec("xinfo", -2, "readonly", 2, 2, 1),
+    CommandSpec("xsetid", -3, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("pfadd", -2, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("pfcount", -2, "readonly", 1, -1, 1),
+    CommandSpec("pfmerge", -2, "write,denyoom", 1, -1, 1),
+    CommandSpec("publish", 3, "pubsub,loading,stale,fast", 0, 0, 0),
+    CommandSpec("spublish", 3, "pubsub,loading,stale,fast", 1, 1, 1),
+    CommandSpec("subscribe", -2, "pubsub,noscript,loading,stale", 0, 0, 0),
+    CommandSpec("unsubscribe", -1, "pubsub,noscript,loading,stale", 0, 0, 0),
+    CommandSpec("psubscribe", -2, "pubsub,noscript,loading,stale", 0, 0, 0),
+    CommandSpec("punsubscribe", -1, "pubsub,noscript,loading,stale", 0, 0, 0),
+    CommandSpec("ssubscribe", -2, "pubsub,noscript,loading,stale", 1, -1, 1),
+    CommandSpec("sunsubscribe", -1, "pubsub,noscript,loading,stale", 1, -1, 1),
+    CommandSpec("pubsub", -2, "pubsub,loading,stale", 0, 0, 0),
+    CommandSpec("multi", 1, "noscript,loading,stale,fast", 0, 0, 0),
+    CommandSpec("exec", 1, "noscript,loading,stale,skip_slowlog", 0, 0, 0),
+    CommandSpec("discard", 1, "noscript,loading,stale,fast", 0, 0, 0),
+    CommandSpec("watch", -2, "noscript,loading,stale,fast", 1, -1, 1),
+    CommandSpec("unwatch", 1, "noscript,loading,stale,fast", 0, 0, 0),
+    CommandSpec("function", -2, "noscript", 0, 0, 0),
+    CommandSpec("fcall", -3, "noscript,movablekeys", 0, 0, 0),
+    CommandSpec("fcall_ro", -3, "noscript,readonly,movablekeys", 0, 0, 0),
+    CommandSpec("eval", -3, "noscript,movablekeys", 0, 0, 0),
+    CommandSpec("evalsha", -3, "noscript,movablekeys", 0, 0, 0),
+    CommandSpec("hello", -1, "noscript,loading,stale,fast", 0, 0, 0),
+    CommandSpec("auth", -2, "noscript,loading,stale,fast", 0, 0, 0),
+    CommandSpec("ping", -1, "fast", 0, 0, 0),
+    CommandSpec("echo", 2, "fast", 0, 0, 0),
+    CommandSpec("select", 2, "loading,stale,fast", 0, 0, 0),
+    CommandSpec("swapdb", 3, "write,fast", 0, 0, 0),
+    CommandSpec("client", -2, "noscript,loading,stale", 0, 0, 0),
+    CommandSpec("reset", 1, "noscript,loading,stale,fast", 0, 0, 0),
+    CommandSpec("quit", -1, "noscript,loading,stale,fast", 0, 0, 0),
+    CommandSpec("info", -1, "loading,stale", 0, 0, 0),
+    CommandSpec("dbsize", 1, "readonly,fast", 0, 0, 0),
+    CommandSpec("flushdb", -1, "write", 0, 0, 0),
+    CommandSpec("flushall", -1, "write", 0, 0, 0),
+    CommandSpec("config", -2, "admin,noscript,loading,stale", 0, 0, 0),
+    CommandSpec("time", 1, "loading,stale,fast", 0, 0, 0),
+    CommandSpec("memory", -2, "readonly", 0, 0, 0),
+    CommandSpec("command", -1, "loading,stale", 0, 0, 0),
+    CommandSpec("lastsave", 1, "loading,stale,fast", 0, 0, 0),
+    CommandSpec("save", 1, "admin,noscript", 0, 0, 0),
+    CommandSpec("bgsave", -1, "admin,noscript", 0, 0, 0),
+    CommandSpec("debug", -2, "admin,noscript,loading,stale", 0, 0, 0),
+    CommandSpec("slowlog", -2, "admin,loading,stale", 0, 0, 0),
+    CommandSpec("latency", -2, "admin,noscript,loading,stale", 0, 0, 0),
+    CommandSpec("wait", 3, "noscript", 0, 0, 0),
+    CommandSpec("readonly", 1, "loading,stale,fast", 0, 0, 0),
+    CommandSpec("readwrite", 1, "loading,stale,fast", 0, 0, 0),
+    CommandSpec("asking", 1, "fast", 0, 0, 0),
+    CommandSpec("cluster", -2, "", 0, 0, 0),
+    CommandSpec("lolwut", -1, "readonly,fast", 0, 0, 0)
+]
+
+lazy let commandIndex: Map<String, CommandSpec> = indexCommands()
+
+fun indexCommands(): Map<String, CommandSpec> {
+    var m: Map<String, CommandSpec> = Map()
+    for c in commandTable() {
+        m[c.name] = c
+    }
+    return m
+}
+
+// The spec of a command by its name in lower case.
+pub fun commandSpec(name: String): CommandSpec? = commandIndex[name]
+
+// The keys a command names. `args` holds the name first.
+pub fun keysOf(spec: CommandSpec, args: List<Bytes>): List<Bytes> {
+    let n = args.count
+    if spec.has("movablekeys") {
+        return movableKeys(spec.name, args)
+    }
+    if spec.first == 0 {
+        return []
+    }
+    var out: List<Bytes> = []
+    let last = if spec.last < 0 { n + spec.last } else { min(spec.last, n - 1) }
+    var i = spec.first
+    while i <= last and i < n {
+        out.add(args[i])
+        i += spec.step
+    }
+    return out
+}
+
+// Keys after a count of keys at `at`.
+fun counted(args: List<Bytes>, at: Int): List<Bytes> {
+    if at >= args.count {
+        return []
+    }
+    let k = parseInt(args[at]) ?? return []
+    var out: List<Bytes> = []
+    var i = at + 1
+    while i < args.count and out.count < k {
+        out.add(args[i])
+        i += 1
+    }
+    return out
+}
+
+fun movableKeys(name: String, args: List<Bytes>): List<Bytes> {
+    match name {
+        "lmpop" | "sintercard" | "zmpop" | "zunion" | "zinter" | "zdiff" | "zintercard" | "fcall" | "fcall_ro" | "eval" | "evalsha" -> return counted(args, if name == "fcall" or name == "fcall_ro" or name == "eval" or name == "evalsha" { 2 } else { 1 })
+        "blmpop" | "bzmpop" -> return counted(args, 2)
+        "sort" | "sort_ro" -> {
+            var out = [args[1]]
+            var i = 2
+            while i + 1 < args.count {
+                if (args[i].decodeUtf8() ?? "").upper() == "STORE" {
+                    out.add(args[i + 1])
+                }
+                i += 1
+            }
+            return out
+        }
+        "zunionstore" | "zinterstore" | "zdiffstore" -> {
+            var out = [args[1]]
+            out.addAll(counted(args, 2))
+            return out
+        }
+        "xread" | "xreadgroup" -> {
+            var i = 1
+            while i < args.count {
+                if (args[i].decodeUtf8() ?? "").upper() == "STREAMS" {
+                    let rest = args.count - i - 1
+                    return args.slice(i + 1, i + 1 + rest / 2)
+                }
+                i += 1
+            }
+            return []
+        }
+        else -> return []
+    }
+}

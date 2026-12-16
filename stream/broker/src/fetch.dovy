@@ -1,0 +1,257 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Fetch, with fetch sessions (KIP-227).
+//
+// A consumer that fetches the same partitions again and again need not
+// list them every time: it opens a session with a full fetch (session 0,
+// epoch 0), and its next fetches (the session's id, epochs 1, 2...) name
+// only the partitions whose offset changed and those to forget. The
+// broker keeps each session's partitions with the offsets and the high
+// watermark, last stable offset and log start it last answered, and an
+// incremental answer lists only the partitions with records, an error,
+// or one of those three changed. Sessions live in the broker's memory: a
+// lost one is answered FETCH_SESSION_ID_NOT_FOUND, and the client starts
+// a new one, as with Kafka.
+
+internal const ERR_FETCH_SESSION_ID_NOT_FOUND: Int = 70
+internal const ERR_INVALID_FETCH_SESSION_EPOCH: Int = 71
+
+// The most sessions kept; the one used least recently goes first.
+internal const MAX_FETCH_SESSIONS: Int = 1000
+
+internal value FetchPart(internal topic: String, internal index: Int, internal offset: Int, internal maxBytes: Int)
+
+// A partition of a session, with what the broker last told about it.
+internal value SessionPart(
+    internal part: FetchPart,
+    internal highWatermark: Int = -1,
+    internal lastStable: Int = -1,
+    internal logStart: Int = -1,
+)
+
+internal value FetchSession(internal id: Int, internal epoch: Int, internal parts: List<SessionPart>, internal used: Int)
+
+internal shared class FetchSessions() {
+    var all: Map<Int, FetchSession> = Map()
+    var next = 1
+
+    internal fun get(id: Int): FetchSession? = all[id]
+
+    // A new session with no partitions yet, under an id not in use.
+    internal fun open(now: Int): FetchSession {
+        if all.count >= MAX_FETCH_SESSIONS {
+            var oldest = -1
+            var when = 0
+            for (id, s) in all {
+                if oldest < 0 or s.used < when {
+                    oldest = id
+                    when = s.used
+                }
+            }
+            all.remove(oldest)
+        }
+        while next == 0 or all.containsKey(next) {
+            next = if next >= 2147483647 { 1 } else { next + 1 }
+        }
+        let s = FetchSession(next, 1, [], now)
+        all[next] = s
+        next = if next >= 2147483647 { 1 } else { next + 1 }
+        return s
+    }
+
+    internal fun put(s: FetchSession) {
+        all[s.id] = s
+    }
+
+    internal fun close(id: Int) {
+        all.remove(id)
+    }
+}
+
+internal fun partKey(topic: String, index: Int): String = "$topic\u{0}$index"
+
+// Fetch (1): the batches from each partition's offset, waiting up to
+// `max_wait_ms` for `min_bytes` when there are fewer.
+internal fun fetch(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readFetchRequest(r, v)
+    let committed = req.isolationLevel == 1
+    let now = monotonicMs()
+    var asked = List<FetchPart>()
+    for t in req.topics {
+        for p in t.partitions {
+            asked.add(FetchPart(t.topic, p.partition, p.fetchOffset, p.partitionMaxBytes))
+        }
+    }
+    // The session this fetch belongs to, and the partitions it reads.
+    var session: FetchSession? = null
+    var incremental = false
+    var wanted = asked
+    if v >= 7 {
+        if req.sessionId != 0 and req.sessionEpoch > 0 {
+            let s = b.sessions.get(req.sessionId)
+            if s == null {
+                return fetchError(v, ERR_FETCH_SESSION_ID_NOT_FOUND)
+            }
+            if s.epoch != req.sessionEpoch {
+                return fetchError(v, ERR_INVALID_FETCH_SESSION_EPOCH)
+            }
+            // The session's partitions, with the offsets this fetch
+            // changed, new ones added and forgotten ones gone.
+            var forgotten = Set<String>()
+            for f in req.forgottenTopicsData {
+                for p in f.partitions {
+                    forgotten.add(partKey(f.topic, p))
+                }
+            }
+            var changed: Map<String, FetchPart> = Map()
+            for a in asked {
+                changed[partKey(a.topic, a.index)] = a
+            }
+            var parts = List<SessionPart>()
+            var seen = Set<String>()
+            for sp in s.parts {
+                let k = partKey(sp.part.topic, sp.part.index)
+                if forgotten.contains(k) {
+                    continue
+                }
+                seen.add(k)
+                let c = changed[k]
+                parts.add(if c != null { sp.copy(part = c) } else { sp })
+            }
+            for a in asked {
+                if not seen.contains(partKey(a.topic, a.index)) {
+                    parts.add(SessionPart(a))
+                }
+            }
+            session = s.copy(parts = parts)
+            incremental = true
+            wanted = parts.map { it.part }
+        } else {
+            if req.sessionId != 0 {
+                b.sessions.close(req.sessionId)
+            }
+            if req.sessionEpoch == 0 {
+                let fresh = b.sessions.open(now)
+                session = fresh.copy(parts = asked.map { SessionPart(it) })
+            }
+        }
+    }
+    let wake = Channel<Int>(capacity = 1)
+    let started = monotonicMs()
+    var results = readParts(b, wanted, req.maxBytes, wake, committed)
+    while results.1 < max(req.minBytes, 1) and not results.2 {
+        let left = req.maxWaitMs - (monotonicMs() - started)
+        if left <= 0 {
+            break
+        }
+        let woke = select {
+            _ from wake -> true
+            after Duration(nanos = left * 1000000) -> false
+        }
+        if not woke {
+            break
+        }
+        results = readParts(b, wanted, req.maxBytes, wake, committed)
+    }
+    for f in wanted {
+        b.topics.get(f.topic)?.partitions?.getOrNull(f.index)?.unwatch(wake)
+    }
+    // What the answer lists: every partition, or in an incremental fetch
+    // those with something new; the session remembers what it told.
+    var answered = List<(FetchPart, ReadPlan, Bytes)>()
+    let s = session
+    if s != null {
+        var told: Map<String, (FetchPart, ReadPlan, Bytes)> = Map()
+        for res in results.0 {
+            told[partKey(res.0.topic, res.0.index)] = res
+        }
+        var parts = List<SessionPart>()
+        for sp in s.parts {
+            let res = told[partKey(sp.part.topic, sp.part.index)]
+            if res == null {
+                parts.add(sp)
+                continue
+            }
+            let (f, plan, data) = res
+            let news = not incremental or not data.isEmpty or plan.error != ERR_NONE or plan.highWatermark != sp.highWatermark or plan.lastStable != sp.lastStable or plan.logStart != sp.logStart
+            if news {
+                answered.add(res)
+            }
+            parts.add(SessionPart(f, plan.highWatermark, plan.lastStable, plan.logStart))
+        }
+        let nextEpoch = if s.epoch >= 2147483647 { 1 } else { s.epoch + 1 }
+        b.sessions.put(s.copy(epoch = if incremental { nextEpoch } else { 1 }, parts = parts, used = monotonicMs()))
+    } else {
+        answered = results.0
+    }
+    // Group the partitions by topic, in the order asked.
+    var order = List<String>()
+    var byTopic: Map<String, List<FetchResponsePartitionData>> = Map()
+    for (f, plan, data) in answered {
+        if byTopic[f.topic] == null {
+            order.add(f.topic)
+            byTopic[f.topic] = []
+        }
+        var l = byTopic[f.topic] ?? []
+        l.add(FetchResponsePartitionData(
+            partitionIndex = f.index,
+            errorCode = plan.error,
+            highWatermark = plan.highWatermark,
+            lastStableOffset = plan.lastStable,
+            logStartOffset = plan.logStart,
+            abortedTransactions = if committed { plan.aborted.map { FetchResponseAbortedTransaction(it.producerId, it.first) } } else { null },
+            records = data,
+        ))
+        byTopic[f.topic] = l
+    }
+    var topics = List<FetchResponseFetchableTopicResponse>()
+    for name in order {
+        topics.add(FetchResponseFetchableTopicResponse(topic = name, partitions = byTopic[name] ?? []))
+    }
+    let w = Writer()
+    writeFetchResponse(w, v, FetchResponse(sessionId = s?.id ?? 0, responses = topics))
+    return w.toBytes()
+}
+
+internal fun fetchError(v: Int, error: Int): Bytes {
+    let w = Writer()
+    writeFetchResponse(w, v, FetchResponse(errorCode = error))
+    return w.toBytes()
+}
+
+// Read every partition asked for once: the results, the bytes read, and
+// whether any partition answered with an error (which ends the wait).
+internal fun readParts(b: Broker, wanted: List<FetchPart>, maxBytes: Int, wake: Channel<Int>, committed: Bool): (List<(FetchPart, ReadPlan, Bytes)>, Int, Bool) {
+    var out = List<(FetchPart, ReadPlan, Bytes)>()
+    var total = 0
+    var errors = false
+    for f in wanted {
+        let part = b.topics.get(f.topic)?.partitions?.getOrNull(f.index)
+        if part == null {
+            out.add((f, ReadPlan(ERR_UNKNOWN_TOPIC_OR_PARTITION, -1, -1), Bytes.empty()))
+            errors = true
+            continue
+        }
+        if not b.leads(part) {
+            out.add((f, ReadPlan(ERR_NOT_LEADER_OR_FOLLOWER, -1, -1), Bytes.empty()))
+            errors = true
+            continue
+        }
+        part.watch(wake)
+        let room = if total == 0 { f.maxBytes } else { min(f.maxBytes, maxBytes - total) }
+        if room <= 0 {
+            out.add((f, ReadPlan(ERR_NONE, part.logEnd, part.logStart, part.lastStable()), Bytes.empty()))
+            continue
+        }
+        let plan = part.plan(f.offset, room, committed)
+        if plan.error != ERR_NONE {
+            errors = true
+        }
+        let data = readPlan(b.db, plan)
+        total += data.count
+        out.add((f, plan, data))
+    }
+    return (out, total, errors)
+}
