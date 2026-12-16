@@ -176,7 +176,7 @@ Status: implemented in `dovy test` (`crates/dovy_cli/src/docexamples.rs`) and in
 ## 18.7 REPL and scripts
 
 - `dovy repl` evaluates expressions and declarations interactively, with completion and type display, using the Cranelift JIT. It can load the current project.
-- A single file runs with `dovy run file.dovy`. A first line `#!/usr/bin/env dovy run` makes it executable.
+- A single file runs with `dovy run file.dovy`. A first line `#!/usr/bin/env dovy run` makes it executable. A running program can load such files too, without a rebuild, sandboxed: see [chapter 31](31-scripting.md).
 - **Scripts.** A file run this way that is outside any project and has no `main` is a script, and only a script may hold statements at the top level ([grammar](22-grammar.md)). The rules:
   - The statements, in order, are the body of a generated `fun main(args: List<String>): Result<Unit>`. `args` is in scope, `?` works at the top level, and an `Err` that reaches the end is reported like one returned from `main` ([9.6](09-errors.md)).
   - A top-level `let` or `var` is a local of that body. Functions and types declared in the script cannot see it; they take what they need as parameters, or the script uses `const` and `lazy let` as any file does.
