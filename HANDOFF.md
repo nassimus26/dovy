@@ -260,9 +260,8 @@ that compares their dumps.
    `DOVY_STD`, `DOVY_PRELUDE` and `DOVY_RUNTIME_DIR` set (or `--std`,
    `--prelude`, `--runtime`). Workspaces too (`--group`, `-p`, a virtual
    root testing its members; `check` over the members as well; `build` and `check` run the members in parallel as children named with the hidden `--member`, `test` too, with the members' test runs in turn (`give_turns`/`await_turn` = `giveTurns`/`awaitTurn`: a directory of markers named by `DOVY_MEMBER_TURNS`), `compiler/src/members.dovy` = `members.rs`; the shared `~/.dovy` is locked by `driver/cachelock.dovy` = `cachelock.rs`; (a `dovy` built before 12-16 evening still writes `dovy.lock` beside a member: rebuild `dovy` and do not commit those files, the test `committed_lock_files_name_local_packages_by_relative_paths` refuses them) members keep one build cache at the workspace root (`cache_dir` in main.rs, `cacheDir` in build.dovy) and one `dovy.lock` there (`lockfile.rs` + `workspace_graph` in project.rs = `driver/lockfile.dovy` + `workspaceGraph` in resolve.dovy; every reader and writer of a lock file goes through `lockfile::read|write|path`, `readLockOf|writeLockOf|lockPathOf`, which give a member its own view; test `dovyc_keeps_one_lock_file_for_a_workspace_as_dovy_does`); `compiler/src/driver/workspace.dovy`, a port
-   of `dovy_pkg::workspace`). Its gap: TeamCity results are printed when the run ends, because `os.run`
-   gives a program's output only once it has finished (std has no
-   streaming process API yet). Hidden helpers for comparing: `dovy unit
+   of `dovy_pkg::workspace`). Members at once stream the member in turn (`os.start` with both pipes). Features of dependencies (12.7) are in both: `dovy_pkg::features::of_graph` = `featuresOfGraph` in `driver/features.dovy` gives each package of the graph its features, kept per scope (`ProjectScope.features`, read per file by `facts::feature_in` = `Layout.featuresIn`); `dovyc` takes `--features` and `--no-default-features` before or after any command (`main` in main.dovy; `add` keeps its own); the test `dovyc_gives_dependencies_their_features_as_dovy_does`. Left in 12.7: `optional = true`, and imports left out by `@When` in resolution.
+   Hidden helpers for comparing: `dovy unit
    --build` (a unit without tests and dev-dependencies), `dovy mir-text
    --tests` and `dovyc unit-test-mir-lower` (the test view),
    `dovy mir-text --cover` and `dovyc mir-covered` (line coverage).
@@ -335,7 +334,7 @@ that compares their dumps.
    `import c` reads `long` with the target's width and passes clang the
    target's flags in both compilers (cimport.dovy `windows`, cimport.rs).
    Known gaps:
-   `--target` is on `dovyc build` only, not `dovyc test`; crypto runtimes
+   `--target` is on `dovyc build` and `dovyc test`; crypto runtimes
    are the host's only, as in `dovy`.
    `dovyc test` reads the runner's results while the tests run, through
    a pipe from `os.start` (test.dovy; it followed a file written through
