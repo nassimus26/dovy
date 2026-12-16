@@ -1180,9 +1180,16 @@ fn workspace_groups_choose_what_is_built_and_tested() {
     let out = dovy(ws, &["build", "--group", "nope"]);
     assert!(!out.status.success());
     assert!(stderr(&out).contains("no group `nope`"), "{}", stderr(&out));
+    // `check` covers the same members and builds nothing.
     let out = dovy(ws, &["check"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let out = dovy(ws, &["check", "--group", "all"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stderr(&out).matches("Checking ").count(), 3, "{}", stderr(&out));
+    assert!(!stderr(&out).contains("Built"), "{}", stderr(&out));
+    let out = dovy(ws, &["check", "--group", "all", "--watch"]);
     assert!(!out.status.success());
-    assert!(stderr(&out).contains("workspace"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("choose a member of the workspace with `-p`"), "{}", stderr(&out));
     // A member is still a project of its own.
     let out = dovy(&ws.join("packages/extra"), &["build"]);
     assert!(out.status.success(), "{}", stderr(&out));

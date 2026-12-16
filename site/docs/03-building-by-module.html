@@ -142,6 +142,7 @@
 <p><code>core</code> itself is always <code>cargo build --release -p dovy_cli</code> (or <code>cargo build</code> for a debug build), which builds nothing outside <code>crates/</code> and <code>std/</code>. Once the tool is built, <code>dovy</code> builds modules directly:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy build --group db       # every package of the database
 dovy test --group db,ui     # the tests of two modules
+dovy check --group ai       # the errors of a module, with nothing built
 dovy build -p dovydb_sql    # one package, and the packages it depends on</code></pre></div>
 <p>A package outside the group that a member depends on is built as that member's dependency, never as a target of its own: <code>dovy build -p dovydb_sql</code> builds <code>db/core</code> because the SQL package needs it, and nothing else.</p>
 <p><strong>Tests.</strong> <code>cargo test --workspace</code> tests <code>core</code> and, through <code>crates/dovy_cli/tests/build.rs</code>, every module, which is what continuous integration runs. To test <code>core</code> without a module, name the modules you want in <code>DOVY_MODULES</code>:</p>

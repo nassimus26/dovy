@@ -1181,6 +1181,7 @@ internal fun checkCommand(args: List<String>): Int {
     var named = false
     var effectsOf = ""
     var watching = false
+    var pathAt = 1
     var i = 1
     while i < args.count {
         let a = args[i]
@@ -1204,11 +1205,12 @@ internal fun checkCommand(args: List<String>): Int {
             continue
         }
         build.add(a)
-        if ["--std", "--prelude", "--runtime", "--target"].contains(a) and i + 1 < args.count {
+        if ["--std", "--prelude", "--runtime", "--target", "--group", "-p", "--package"].contains(a) and i + 1 < args.count {
             i += 1
             build.add(args[i])
         } else if not a.startsWith("-") {
             named = true
+            pathAt = build.count - 1
         }
         i += 1
     }
@@ -1222,6 +1224,52 @@ internal fun checkCommand(args: List<String>): Int {
             return 2
         }
     }
+    // The members of a workspace (12.6), each checked as if alone and
+    // named before its problems. `--watch` follows one program.
+    let members = match workspaceMembers(request.path, request.group, request.package) {
+        Ok(m)  -> m
+        Err(e) -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+    if members != null {
+        let all = members
+        if all.count == 1 {
+            request.path = all[0]
+        } else if watching {
+            printError("error: `dovy check --watch` follows one program; choose a member of the workspace with `-p`")
+            return 1
+        } else {
+            var failed = false
+            for m in all {
+                printError("Checking $m")
+                var one = build
+                one[pathAt] = m
+                let each = match buildRequest(one) {
+                    Ok(r)  -> r
+                    Err(e) -> {
+                        printError("error: $e")
+                        return 2
+                    }
+                }
+                each.group = null
+                each.package = null
+                match checkedAlone(each, effectsOf) {
+                    Ok(_)  -> {}
+                    Err(e) -> {
+                        if e != "" {
+                            printError("error: $m: $e")
+                        }
+                        failed = true
+                    }
+                }
+            }
+            return if failed then 1 else 0
+        }
+    }
+    request.group = null
+    request.package = null
     if watching {
         match watched(request) {
             Ok(_)  -> return 0

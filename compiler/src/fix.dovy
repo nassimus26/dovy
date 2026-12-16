@@ -6,7 +6,7 @@
 // "proven" (applied alone) or "compiles" (someone chooses it), and every
 // problem as JSON with its fixes and the first problem of its cause.
 
-import driver.lineCol
+import driver.{lineCol, workspaceMembers}
 import fs
 import json.JsonValue
 
@@ -14,7 +14,11 @@ import json.JsonValue
 const FIX_ROUNDS: Int = 8
 
 // The analysis of `key` and its problems, as the editor has them.
-internal fun analyzeKey(key: String, std: String, prelude: String): Result<(Analysis, List<LspProblem>), String> {
+internal fun analyzeKey(
+    key: String,
+    std: String,
+    prelude: String,
+): Result<(Analysis, List<LspProblem>), String> {
     let server = Server(std, prelude)
     server.quiet = true
     server.projects.add(server.load(key, not fs.isDirectory(key))?)
@@ -121,7 +125,9 @@ internal fun fixCommand(args: List<String>): Int {
             let fix = chosenFix(fixes, compiles)
             if fix == null {
                 for f in fixes {
-                    left.add("${fixLocation(a, p.file, p.start)}: ${p.message}\n  fix (${f.fixClass}): ${f.title}")
+                    left.add(
+                        "${fixLocation(a, p.file, p.start)}: ${p.message}\n  fix (${f.fixClass}): ${f.title}",
+                    )
                 }
                 i += 1
                 continue
@@ -215,9 +221,36 @@ internal fun checkJsonCommand(args: List<String>): Int {
         }
     }
     var key = "."
-    for r in rest {
-        if not r.startsWith("-") {
+    var group: String? = null
+    var package: String? = null
+    var at = 0
+    while at < rest.count {
+        let r = rest[at]
+        if (r == "--group" or r == "-p" or r == "--package") and at + 1 < rest.count {
+            at += 1
+            if r == "--group" {
+                group = rest[at]
+            } else {
+                package = rest[at]
+            }
+        } else if not r.startsWith("-") {
             key = r
+        }
+        at += 1
+    }
+    // In a workspace (12.6) the report is of one member.
+    match workspaceMembers(key, group, package) {
+        Ok(found) -> {
+            let members = found ?? [key]
+            if members.count != 1 {
+                printError("error: `dovy check --json` follows one program; choose a member of the workspace with `-p`")
+                return 1
+            }
+            key = members[0]
+        }
+        Err(e)    -> {
+            printError("error: $e")
+            return 1
         }
     }
     let (a, problems) = match analyzeKey(key, request.std, request.prelude) {
