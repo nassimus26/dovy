@@ -1034,9 +1034,22 @@ that compares their dumps.
    test file as unused and the Rust compiler does not (selfhost warnings).
    Left, in order: compacting group logs into snapshots, follower reads,
    `cache.invalidate(f)`, keyspace
-   notifications and CLIENT TRACKING, redis-py's own suite, benchmarks
-   against the latest Redis (in the cloud), simulated fault runs from a
-   seed.
+   notifications and CLIENT TRACKING, redis-py's own suite, simulated
+   fault runs from a seed, then faster pipelined and replicated writes.
+   Benchmark (16 Dec): `bench/cache/run.sh` against Redis 8.12.2 built
+   from source in /tmp (a Redis cluster needs
+   `--cluster-bus-port-protected-mode no`); `bench/cache/chart.py` draws
+   the inline SVG of site/ecosystem.html from the results JSON. Losses:
+   one node 73-82% of Redis one command at a time, 20-44% pipelined
+   (fiber wake/park cost); cluster reads 40%, writes 8% (CPU per write,
+   mostly small TCP sends between nodes). The std under `std/` is built
+   into the `dovy` binary: after editing it, `cargo build -p dovy_cli`
+   before `dovy build`, or the old std is compiled. Raft proposals now
+   share one append per `ready` (`Raft.unsent`) and RaftService sends
+   batches with the one-way `Cluster.post`. Tried and dropped: sending
+   leader and follower messages in one batch per node when nothing syncs
+   (the nodes then kept messaging each other at rest, about 100% CPU each:
+   a loop worth finding).
 
 11. **5.4 Dovy-AI** (cloud thread, 15-16 Dec; `std/tensor`, `std/ml`,
    `std/learn`, `bench/ai`, `ai/docs`). Done this lane: the AI suite
