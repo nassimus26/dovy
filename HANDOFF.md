@@ -919,8 +919,9 @@ that compares their dumps.
    --update-goldens`, images in `ui/core/goldens/`).
    Tests: `cd ui/core && dovy test`. Bootstrap state: `@View` is a
    `target.wrap` annotation and the composer travels in a `ContextKey`;
-   identity is function name + ordinal until the compiler pass (M2) gives
-   real call sites. Before pushing ui code, run the selfhost tests: they
+   built-in components get their identity from `@CallSite` parameters
+   (both compilers, 13.2); a program's own `@View` functions still use
+   name + ordinal until the wrap passes a site too (M2 step 2). Before pushing ui code, run the selfhost tests: they
    compare the compiler in Dovy on `ui/core`. Left, in order: sizes per
    block and `Reach.Scroll` (M4), the
    `@View` compiler pass in both compilers (M2), theme and full component

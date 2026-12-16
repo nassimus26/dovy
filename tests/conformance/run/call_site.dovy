@@ -1,0 +1,25 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@CallSite` parameters (13.2): a call that leaves one out gets a number
+// that tells it apart from every other call in the calling function, the
+// same at every run; a call inside a loop has one site.
+
+fun siteOf(label: String, @CallSite site: Int = 0): Int = site
+
+fun pair(): (Int, Int) = (siteOf("a"), siteOf("b"))
+
+fun main() {
+    let (a, b) = pair()
+    print(a != b)
+    print(a != 0 and b != 0)
+    print(pair() == pair())
+    print(siteOf("given", site = 7))
+    var seen: List<Int> = []
+    for _ in 0..<3 {
+        seen.add(siteOf("loop"))
+    }
+    print(seen[0] == seen[1] and seen[1] == seen[2])
+    let f: () -> Int = { siteOf("lambda") }
+    print(f() == f())
+}

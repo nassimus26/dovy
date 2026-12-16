@@ -170,13 +170,15 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     // The identity of the next thing named `site` in the composing scope:
     // the scope's identity, the keys around it, and its count among the
     // same sites under those keys.
-    internal fun nextIdentity(site: String): u64 {
+    internal fun nextIdentity(site: String): u64 = nextIdentityAt(hashText(site))
+
+    internal fun nextIdentityAt(site: u64): u64 {
         let sc = scopeAt(composing)
         var ctx = sc.identity
         for k in keyStack {
             ctx = mix(ctx, k)
         }
-        let slot = mix(ctx, hashText(site))
+        let slot = mix(ctx, site)
         let n = ordinals[slot] ?? 0
         ordinals[slot] = n + 1
         return mix(slot, u64(n))
@@ -198,8 +200,10 @@ pub class Window(pub title: String, pub content: () -> Unit) {
 
     // Emits an element of `kind` at the cursor: the same element as last
     // time when its identity matches, moved if it is further on.
-    internal fun emit(kind: u16, m: Modifier): u32 {
-        let id = nextIdentity(kindName(kind))
+    // `site` is the call's site (13.2), which tells apart the calls of
+    // one component; 0 where none was given.
+    internal fun emit(kind: u16, m: Modifier, site: Int = 0): u32 {
+        let id = if site == 0 then nextIdentity(kindName(kind)) else nextIdentityAt(bitsOf(site))
         let c = candidate()
         var e: u32 = 0
         if c != 0 and arena.kind[Int(c)] == kind and arena.identity[Int(c)] == id {
