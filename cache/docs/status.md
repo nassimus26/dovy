@@ -30,7 +30,7 @@ Not supported: Lua (`EVAL` answers that scripts are Dovy functions), keyspace no
 | Item | Weight | Done |
 |---|---|---|
 | The server: RESP2 and RESP3; strings, hashes, lists, sets, sorted sets and streams; expiry and eviction (LRU and LFU) under a memory budget; pub/sub; `MULTI`/`EXEC`; scripts as Dovy functions | 40% | 95% |
-| The cluster: hash slots resharded online, a Raft group per slot range with failover, rebalancing when a node joins or is lost with `MOVED` redirects, optional persistence on Dovy-DB's log, a `cache` store for `@Cached`. Left: compacting group logs into snapshots, reads from followers, `cache.invalidate(f)` | 40% | 85% |
+| The cluster: hash slots resharded online, a Raft group per slot range with failover, rebalancing when a node joins or is lost with `MOVED` redirects, optional persistence on Dovy-DB's log, a `cache` store for `@Cached`. Done since: group logs compacted into snapshots, which restarts and joining nodes start from. Left: reads from followers, `cache.invalidate(f)` | 40% | 92% |
 | Simulated fault runs replayable from a seed; Redis clients' test suites run against it; benchmarks against Redis published with the cases Dovy loses; this documentation completed. Done: Redis's suite on one node, the first benchmark (below). Left: the fault simulations, redis-py's own suite | 20% | 45% |
 
 ## Against Redis

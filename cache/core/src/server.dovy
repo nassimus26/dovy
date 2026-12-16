@@ -35,6 +35,9 @@ pub value CacheOptions(
     // In a cluster: how long a node may be missing before its replicas
     // move to the live nodes.
     pub lostAfter: Duration = 10s,
+    // In a cluster: entries a group applies between two snapshots of its
+    // keys, each of which replaces its log up to there; 0 never.
+    pub snapshotEvery: Int = 100000,
 )
 
 // Where the cluster's state is, once the node has joined it.
@@ -99,7 +102,7 @@ pub shared class CacheServer(internal listener: TcpListener, pub store: Store, i
         store.addScripts(options.scripts)
         let server = CacheServer(listener, store, Hub(), options.host, options.password)
         let groups = if options.groups > 0 { options.groups } else { peers.count }
-        let link = match startLink(store, server.scope, on, id, peers, groups, options.replicas, config, options.logs, options.join, options.lostAfter) {
+        let link = match startLink(store, server.scope, on, id, peers, groups, options.replicas, config, options.logs, options.join, options.lostAfter, options.snapshotEvery) {
             Ok(l) -> l
             Err(e) -> {
                 listener.close()

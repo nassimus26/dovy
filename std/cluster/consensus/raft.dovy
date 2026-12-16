@@ -279,6 +279,10 @@ pub value RaftConfig(
     // The bytes of entries one `Append` carries at most (always at least
     // one entry), so `maxInflight` messages of large entries stay bounded.
     pub maxBatchBytes: Int = 1048576,
+    // A replica that restarts hands its log's snapshot to the program
+    // first, as `Ready.snapshot`, for a state machine kept only in memory;
+    // off for one that keeps its own state on disk.
+    pub replaySnapshot: Bool = false,
 )
 
 pub value RaftStatus(
@@ -402,6 +406,9 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
         applied = (snap?.index) ?? 0
         if commit < applied {
             commit = applied
+        }
+        if config.replaySnapshot and snap != null {
+            pendingSnapshot = snap
         }
         rng = (config.seed * 7919 + id * 104729 + group * 1299709) % 2147483647
         if rng <= 0 {

@@ -213,6 +213,11 @@ internal value SlotKey(db: Int, key: Bytes, payload: Bytes, at: Int)
 
 internal value SlotDump(keys: List<SlotKey>)
 
+// A data group's keys at one index of its log, which replaces the log up
+// to there: its keys, the slots it no longer writes (moving out), and the
+// time of the entry it was taken at.
+internal value GroupSnapshot(keys: List<SlotKey>, frozen: List<Int>, now: Int)
+
 // A data group's entry: commands run as one step, at time `now`.
 internal value CacheEntry(db: Int, now: Int, proto: Int, commands: List<List<Bytes>>, multi: Bool)
 
@@ -378,6 +383,16 @@ pub shared class SlotMap() {
     }
 
     internal fun isFrozen(group: Int, slot: Int): Bool = frozen.contains(group * SLOTS + slot)
+
+    internal fun frozenOf(group: Int): List<Int> {
+        var out: List<Int> = []
+        for f in frozen {
+            if f / SLOTS == group {
+                out.add(f % SLOTS)
+            }
+        }
+        return out
+    }
 
     // How the slots would be split evenly over the groups: the moves, as
     // (slots, from, to), that take each group to its share.
@@ -551,6 +566,30 @@ internal shared class Applied() {
 
     internal fun reset(group: Int) {
         applied.remove(group)
+        sinceSnapshot.remove(group)
+        lastNow.remove(group)
+    }
+
+    // Entries applied since the group's last snapshot, and the time of the
+    // last one (a snapshot keeps the keys alive at that time, the same on
+    // every replica).
+    var sinceSnapshot: Map<Int, Int> = Map()
+    var lastNow: Map<Int, Int> = Map()
+
+    internal fun noteNow(group: Int, now: Int) {
+        lastNow[group] = now
+    }
+
+    internal fun counted(group: Int): Int {
+        let n = (sinceSnapshot[group] ?? 0) + 1
+        sinceSnapshot[group] = n
+        return n
+    }
+
+    internal fun nowOf(group: Int): Int = lastNow[group] ?? 0
+
+    internal fun snapshotTaken(group: Int) {
+        sinceSnapshot[group] = 0
     }
 }
 
@@ -1073,7 +1112,7 @@ internal fun firstLayout(nodes: List<Int>, groups: Int, replicas: Int): MetaComm
 
 // Start this node's part of a cluster on `on`: the metadata group and the
 // data groups, on every peer, applying what commits to `store`.
-internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, peers: List<RaftPeer>, groups: Int, replicas: Int, config: RaftConfig, logs: String?, join: Bool = false, grace: Duration = 10s): Result<CacheLink, String> {
+internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, peers: List<RaftPeer>, groups: Int, replicas: Int, config: RaftConfig, logs: String?, join: Bool = false, grace: Duration = 10s, snapshotEvery: Int = 100000): Result<CacheLink, String> {
     let nodes = peers.map { it.id }.sorted()
     let first = firstLayout(nodes, groups, replicas)
     var groupIds = [META_GROUP]
@@ -1111,7 +1150,9 @@ internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, pee
         }
     }
     let feed = Channel<Committed>(capacity = 1024)
-    let service = match RaftService.start(on, id, peers, groupIds, feed, config, logs = logs, join = join, layout = layout, entry = "cache.raft") {
+    // The keys live only in memory: a restarted replica gets its snapshot
+    // back first.
+    let service = match RaftService.start(on, id, peers, groupIds, feed, config.copy(replaySnapshot = true), logs = logs, join = join, layout = layout, entry = "cache.raft") {
         Ok(s) -> s
         Err(e) -> return Err("the node's Raft logs: ${e.message}")
     }
@@ -1127,16 +1168,29 @@ internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, pee
     scope.spawn {
         while true {
             let c = feed.receive() ?? break
-            if c.snapshot or c.index <= link.applied.of(c.group) {
+            if c.index <= link.applied.of(c.group) {
                 continue
             }
             // Entries of a group this node has left are not its own.
             if c.group != META_GROUP and not link.local.runs(c.group) {
                 continue
             }
+            if c.snapshot {
+                // The metadata's log is never compacted: only a data
+                // group's snapshot comes here, after a restart or when this
+                // replica fell behind the compacted log.
+                if c.group != META_GROUP {
+                    installGroup(store, link, c)
+                    link.applied.reached(c.group, c.index)
+                }
+                continue
+            }
             let result = if c.group == META_GROUP { applyMeta(link, c) } else { applyData(store, link, c) }
             link.applied.reached(c.group, c.index)
             link.outcomes.put(c.group, c.index, result)
+            if c.group != META_GROUP and snapshotEvery > 0 and link.applied.counted(c.group) >= snapshotEvery {
+                takeSnapshot(store, link, c.group, c.index)
+            }
         }
     }
     // A node that restarted acts on the metadata once it has replayed
@@ -1249,6 +1303,31 @@ internal fun applyMeta(link: CacheLink, c: Committed): Bytes {
     return encoded(OK, 3)
 }
 
+// Replaces group `group`'s log up to `index`, just applied, by its keys.
+// The keys are copied under the store's lock, so clients of this node wait
+// while that runs.
+internal fun takeSnapshot(store: Store, link: CacheLink, group: Int, index: Int) {
+    let now = link.applied.nowOf(group)
+    let keys = store.exportAll(link.spaces.dbOf(group), now)
+    let snap = GroupSnapshot(keys, link.slots.frozenOf(group), now)
+    link.service.compact(group, index, binary.encode(snap))
+    link.applied.snapshotTaken(group)
+}
+
+// Makes the group's keyspace on this node what a snapshot holds.
+internal fun installGroup(store: Store, link: CacheLink, c: Committed) {
+    let db = link.spaces.dbOf(c.group)
+    store.clearDb(db)
+    link.slots.thawAll(c.group)
+    if c.data.isEmpty {
+        return
+    }
+    let snap = binary.decode<GroupSnapshot>(c.data).ok() ?? fail("group ${c.group}'s snapshot cannot be read")
+    _ = store.importKeys(db, snap.keys, snap.now)
+    link.slots.freeze(c.group, snap.frozen)
+    link.applied.snapshotTaken(c.group)
+}
+
 internal fun applyData(store: Store, link: CacheLink, c: Committed): Bytes {
     if c.data.isEmpty {
         return encoded(OK, 3)
@@ -1256,6 +1335,7 @@ internal fun applyData(store: Store, link: CacheLink, c: Committed): Bytes {
     let slots = link.slots
     let db = link.spaces.dbOf(c.group)
     let e = binary.decode<CacheEntry>(c.data).ok() ?? return encoded(err("unreadable entry"), 3)
+    link.applied.noteNow(c.group, e.now)
     let first = e.commands[0]
     match text(first[0]) {
         "FLUSHSLOTS" -> {
