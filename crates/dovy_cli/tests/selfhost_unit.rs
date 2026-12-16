@@ -2177,6 +2177,15 @@ fn dovyc_builds_libraries_and_members_as_dovy_does() {
     let (_, together) = same("ws", &["check", "--group", "all", "--jobs", "3"]);
     let (_, in_turn) = same("ws", &["check", "--group", "all", "--jobs", "1"]);
     assert_eq!(together, in_turn);
+    // The members keep one cache of what they compiled, at the root.
+    for (who, cache) in [("rust", "cache"), ("dovy", "dovyc-cache")] {
+        let at = base.join(who).join("ws");
+        assert!(at.join("target/dev").join(cache).is_dir(), "{who}: no shared cache");
+        for member in ["apps/book", "apps/hello"] {
+            assert!(at.join(member).join("target/dev").is_dir(), "{who}: {member} was not built");
+            assert!(!at.join(member).join("target/dev").join(cache).exists(), "{who}: {member} has its own cache");
+        }
+    }
     // `check` covers the same members, naming each before its problems;
     // one member is checked as if alone.
     let (code, said) = same("ws", &["check"]);
