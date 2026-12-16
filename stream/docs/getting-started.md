@@ -19,7 +19,7 @@ dovy build stream/server --release -o dovy-stream
 | `--advertise HOST` | The host clients are told to connect to, when it differs from the one it listens on |
 | `--partitions N` | Partitions of a topic made on first use (1) |
 | `--no-auto-create` | Refuse topics no one created, as `auto.create.topics.enable=false` does |
-| `--no-sync` | Acknowledge a produce before the log is synced |
+| `--no-sync` | Acknowledge a produce before the log is synced (in a cluster, durability then comes from the replicas, as with Kafka; see [Operations](operations.md)) |
 
 Kafka's own tools work against it:
 

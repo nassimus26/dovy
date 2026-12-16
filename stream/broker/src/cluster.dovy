@@ -488,7 +488,7 @@ internal fun startReplication(b: Broker, scope: TaskScope, on: Cluster, id: Int,
         }
     }
     let feed = Channel<Committed>(capacity = 4096)
-    let service = match RaftService.start(on, id, peers, groups, feed, config, logs = "$dir/raft", join = join, layout = layout, entry = "stream.raft") {
+    let service = match RaftService.start(on, id, peers, groups, feed, config, logs = "$dir/raft", join = join, layout = layout, entry = "stream.raft", syncEntries = b.options.syncWrites) {
         Ok(s) -> s
         Err(e) -> return Err(StreamError("the node's Raft logs: ${e.message}"))
     }

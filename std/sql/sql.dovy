@@ -158,6 +158,8 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     var histories: Map<String, String> = Map()
     // Of those, the tables the database was asked to keep the versions of.
     var versioned: List<String> = []
+    // The named filters of each table (`@Filter`): name and condition.
+    var filters: Map<String, List<(String, String)>> = Map()
     // Whether a write here named its writer to a database that keeps
     // versions: the next ones say who, or that no one is named.
     var namedWriter = false
@@ -198,6 +200,53 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     pub fun keepHistory(table: String, key: String): Bool {
         histories[table] = key
         return true
+    }
+
+    // Add `condition` to every read of `table` under `name` (`@Filter`): a
+    // repository of such a type calls it when made.
+    pub fun keepFilter(table: String, name: String, condition: String): Bool {
+        var mine = filters[table] ?? []
+        mine.removeWhere { it.0 == name }
+        mine.add((name, condition))
+        filters[table] = mine
+        return true
+    }
+
+    // Run `body` with the named filter `name` off: the reads it makes see
+    // the rows the filter hides, in its fiber and the tasks it starts.
+    pub fun without<R>(name: String, body: () -> R): R {
+        let off = joined(filtersOffKey.get() ?? [], [name])
+        return filtersOffKey.with(off, body)
+    }
+
+    // The conditions of the filters of `table` that are on.
+    internal fun filtersOn(table: String): List<String> {
+        let mine = filters[table] ?? return []
+        let off = filtersOffKey.get() ?? []
+        var out: List<String> = []
+        for (name, c) in mine {
+            if not off.contains(name) {
+                out.add("($c)")
+            }
+        }
+        return out
+    }
+
+    // `text` with the filters turned off by `without` made true.
+    fun unfiltered(text: String): String {
+        if filters.count == 0 {
+            return text
+        }
+        let off = filtersOffKey.get() ?? return text
+        var out = text
+        for (_, mine) in filters {
+            for (name, c) in mine {
+                if off.contains(name) {
+                    out = out.replace("($c)", "(1 = 1)")
+                }
+            }
+        }
+        return out
     }
 
     // Cache the reads of `table` by its key `key` for `ttl`, and with
@@ -412,7 +461,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     }
 
     pub fun query(given: String, params: List<SqlValue> = []): Result<Rows, DbError> {
-        let text = onKeptVersions(given)?
+        let text = unfiltered(onKeptVersions(given)?)
         let table = if depth == 0 { cachedTable(text) } else { null }
         if table == null {
             return reader().query(text, params)
@@ -703,6 +752,7 @@ fun insertedColumns(text: String): List<String> {
 // The auditor and the tenant in context (24.6).
 lazy let auditorKey: ContextKey<String> = ContextKey<String>()
 lazy let tenantKey: ContextKey<SqlValue> = ContextKey<SqlValue>()
+lazy let filtersOffKey: ContextKey<List<String>> = ContextKey<List<String>>()
 
 // A database held in memory, empty.
 pub fun memory(): Database = Database(MemoryDriver())
@@ -1053,6 +1103,12 @@ pub value Rel<T>(items: List<T> = []) {
 
 pub fun loaded<T>(value: T): Rel<T> = Rel([value])
 
+// A window of rows read by `Query.scroll`, and where the next one starts
+// (null after the last).
+pub value Window<T>(pub rows: List<T>, pub next: SqlValue?) {
+    pub get hasNext: Bool = next != null
+}
+
 // A version of a row kept by `@History` (24.6): the row as it was, from
 // when to when (null: it still is), and who wrote it.
 pub value Version<T>(pub row: T, pub validFrom: Instant, pub validTo: Instant?, pub changedBy: String?)
@@ -1385,6 +1441,7 @@ pub value Query<T>(
             conds.add("$tenant = ?")
             vals.add(db.currentTenant()?)
         }
+        conds.addAll(db.filtersOn(table))
         return Ok(self.copy(conditions = joined(conds, conditions), values = joined(vals, values), scopedIn = true))
     }
 
@@ -1413,6 +1470,38 @@ pub value Query<T>(
             return self.copy(conditions = joined(conditions, ["${o.dropLast(5)} < ${key.text}"]), values = joined(values, key.params))
         }
         return self.copy(conditions = joined(conditions, ["$o > ${key.text}"]), values = joined(values, key.params))
+    }
+
+    // A window of at most `size` rows after the position `after` (null:
+    // from the start) in the order of `orderBy`, which reads one unique
+    // column, and the position of the next window, null after the last:
+    // `scroll(100, w.next)` reads the next one. It costs the same however
+    // far it is, and rows added meanwhile are neither skipped nor repeated.
+    pub fun scroll(size: Int, after: SqlValue? = null): Result<Window<T>> {
+        if order.count != 1 or size < 1 {
+            return Err(DbError(DbErrorKind.Driver, "`scroll` needs a size of at least 1 and one `orderBy` of a unique column"))
+        }
+        let o = order[0]
+        let down = o.endsWith(" desc")
+        let column = if down { o.dropLast(5) } else { o }
+        var q = self.copy(most = size + 1)
+        if after != null {
+            q = q.copy(conditions = joined(conditions, ["$column ${if down { "<" } else { ">" }} ?"]), values = joined(values, [after]))
+        }
+        let s = q.scoped()?
+        let rows = db.query(s.text(), s.parameters())?
+        var items: List<T> = reader(rows)?
+        var next: SqlValue? = null
+        if items.count > size {
+            items = items.take(size)
+            let name = unqualified(column)
+            let at = rows.column(name.split(".").last ?? name) ?? return Err(DbError(DbErrorKind.Mapping, "`scroll` reads its position from the column `$name`, which the query does not select"))
+            next = rows.rows[size - 1][at]
+        }
+        for p in paths {
+            items = loader(items, p)?
+        }
+        return Ok(Window(items, next))
     }
 
     // `update` writes into the column of `c` what `to` gives it:

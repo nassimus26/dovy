@@ -86,6 +86,9 @@ struct RowType {
     history: bool,
     /// The arguments of `@CachedRows` on the type, as written.
     cached: Option<String>,
+    /// `@Filter(name, condition)` on the type: its arguments as written,
+    /// and the condition as a Dovy string literal holds it.
+    filter: Option<(String, String)>,
 }
 
 impl RowType {
@@ -251,7 +254,13 @@ fn row_type_in(files: &[Parse], name: &str, prefix: &str, path: &str, depth: usi
                 let list = a.children().find(|n| n.kind() == ARG_LIST).map(|l| l.text().to_string()).unwrap_or_default();
                 list.trim().trim_start_matches('(').trim_end_matches(')').trim().to_string()
             });
-            return Some(RowType { table, fields, rels, order, soft, hooks, history, cached });
+            let filter = annotation_named(&decl, "Filter").and_then(|a| {
+                let list = a.children().find(|n| n.kind() == ARG_LIST).map(|l| l.text().to_string()).unwrap_or_default();
+                let args = list.trim().trim_start_matches('(').trim_end_matches(')').trim().to_string();
+                let strings = string_literals(&args);
+                strings.get(1).map(|c| (args, c.clone()))
+            });
+            return Some(RowType { table, fields, rels, order, soft, hooks, history, cached, filter });
         }
     }
     None
@@ -1139,6 +1148,9 @@ fn repository(
         if rt.history {
             kept.push_str(&format!("    let __history = db.keepHistory(\"{table}\", \"{idc}\")\n"));
         }
+        if let Some((args, _)) = &rt.filter {
+            kept.push_str(&format!("    let __filter = db.keepFilter(\"{table}\", {args})\n"));
+        }
         if let Some(args) = &rt.cached {
             let more = if args.is_empty() { String::new() } else { format!(", {args}") };
             kept.push_str(&format!("    let __cached = db.cacheRows(\"{table}\", \"{idc}\"{more})\n"));
@@ -1231,6 +1243,11 @@ impl Scope {
         if let Some(t) = tenant {
             read.push(format!("{} = ?", t.name));
             write.push(format!("{} = ?", t.name));
+        }
+        // A named filter goes in every read as written, in parentheses:
+        // `db.without(name)` finds it there to turn it off.
+        if let Some((_, c)) = &rt.filter {
+            read.push(format!("({})", c.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$")));
         }
         Scope { read, write, tenant: tenant.is_some() }
     }
@@ -1814,6 +1831,13 @@ impl Loaders {
         let table = t.table.clone().unwrap_or_default();
         let cols = t.fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>().join(", ");
         let deeper = if subs.is_empty() { None } else { Some(self.node(&target, subs, files)?) };
+        // A relation to many or to one child skips the soft-deleted ones;
+        // a parent (`@BelongsTo`) is the row it names, deleted or not.
+        let live = t
+            .role("DeletedAt")
+            .filter(|_| t.soft && r.kind != "BelongsTo")
+            .map(|d| format!(" and {} is null", d.name))
+            .unwrap_or_default();
         if r.kind == "ManyToMany" {
             let id = rt.id().map(|f| f.path.clone()).unwrap_or_default();
             let tid = t.id().map(|f| f.name.clone()).unwrap_or_default();
@@ -1841,7 +1865,7 @@ impl Loaders {
         }}
         var found: List<{target}> = []
         if others.count > 0 {{
-            found = sql.list<{target}>(db, "select {cols} from {table} where {tid} in (?)", [sql.SqlValue.Many(others)])?
+            found = sql.list<{target}>(db, "select {cols} from {table} where {tid} in (?){live}", [sql.SqlValue.Many(others)])?
         }}
 {deeper}        var out: List<{row}> = []
         for x in xs {{
@@ -1907,7 +1931,7 @@ impl Loaders {
         for x in xs {{
             keys.add(sql.toValue(x.{key_of_row}))
         }}
-        var found = sql.list<{target}>(db, "select {cols} from {table} where {column} in (?)", [sql.SqlValue.Many(keys)])?
+        var found = sql.list<{target}>(db, "select {cols} from {table} where {column} in (?){live}", [sql.SqlValue.Many(keys)])?
 {deeper}        var out: List<{row}> = []
         for x in xs {{
             {init}
@@ -2109,6 +2133,31 @@ pub(crate) fn diff(files: &[Parse], schema: &crate::schema::Schema) -> Vec<Strin
                 }
             }
         }
+    }
+    out
+}
+
+/// The texts of the string literals in `text`, in order, unescaped.
+fn string_literals(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '"' {
+            continue;
+        }
+        let mut s = String::new();
+        while let Some(d) = chars.next() {
+            match d {
+                '"' => break,
+                '\\' => {
+                    if let Some(e) = chars.next() {
+                        s.push(e);
+                    }
+                }
+                _ => s.push(d),
+            }
+        }
+        out.push(s);
     }
     out
 }

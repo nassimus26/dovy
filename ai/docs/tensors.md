@@ -98,3 +98,19 @@ Every complete program on this page is also in the [AI and numerical computing g
 ---
 
 This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the rest of Dovy-AI's documentation.
+
+## Ragged tensors
+
+A `RaggedTensor<T>` is a batch of rows of different lengths (sequences, token lists) held as one tensor of all their items and the offsets where each row starts, with no padding. `ragged(rows)` builds one, `fromPadded(batch, lengths)` cuts a dense batch back to its rows, and `padded(to)` and `mask(to)` give the dense batch and its mask. Arithmetic and `matmul(w)` run once over every item, as one tensor; `rowSums`, `rowMeans`, `rowMax`, `lastItems` and `softmax` run per row; `raggedAttention(q, k, v, heads, causal)` attends within each row only, so no padding is computed and no mask is needed.
+
+```kotlin dovy preview
+import tensor.{matrix, ragged, raggedAttention}
+
+fun main() {
+    let r = ragged([matrix([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]), matrix([[7.0, 8.0]])])
+    print(r.lengths)              // [3, 1]
+    print(r.rowSums().toList())   // [9, 12, 7, 8]
+    print(r.padded().shape)       // [2, 3, 2]
+    print(raggedAttention(r, r, r, heads = 2).values.shape)
+}
+```

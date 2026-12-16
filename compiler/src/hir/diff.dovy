@@ -73,7 +73,7 @@ fun dvar(text: String, tensor: Bool): DOp = DOp(text, true, tensor)
 
 const NO_OP: DOp = DOp("", false, false)
 
-const SCALAR_BRANCHES: String = "an `if` in a @Differentiable function works on scalars only yet"
+const SCALAR_BRANCHES: String = "a tensor in an `if` of a @Differentiable function needs a tensor parameter, and no mesh operation, yet"
 
 // The first node directly under `node`, or -1.
 fun firstKid(tree: Tree, node: Int): Int = tree.firstNode(node)
@@ -337,6 +337,9 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
     // The function's name, and the calls under its budget so far.
     internal var name: String = ""
     internal var sites: Int = 0
+    // A tensor parameter: the value a tensor temporary of a branch holds
+    // until its branch assigns it ("": none).
+    internal var placeholder: String = ""
     internal var mutable: List<String> = []
     internal var frame: Frame? = null
     internal var failed: String = ""
@@ -394,7 +397,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
 
     // A temporary, on a mesh when `mesh` names its type.
     fun tempOn(value: String, tensor: Bool, mesh: String): DOp {
-        if tensor and depth > 0 {
+        if tensor and depth > 0 and (mesh != "" or placeholder == "") {
             return fail(SCALAR_BRANCHES)
         }
         next += 1
@@ -407,12 +410,15 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             record(t, if mesh != "" then mesh else ty(tensor), if tensor then 1 else 0)
             return DOp(t, true, tensor, mesh)
         }
-        bind(t, elem, "0.0", value)
+        bind(t, ty(tensor), initial(tensor), value)
         if frame == null {
             addVar(t, tensor)
         }
         return DOp(t, true, tensor, mesh)
     }
+
+    // What a temporary declared before the forward pass starts as.
+    fun initial(tensor: Bool): String = if tensor and placeholder != "" then placeholder else "0.0"
 
     // A temporary that is a tensor on a mesh.
     fun meshTemp(value: String, kind: String): DOp = tempOn(value, true, kind)
@@ -842,10 +848,9 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         let c = "__c$next"
         bind(c, "Bool", "false", cond)
         let r = "__t$next"
-        hoisted.add("var $r: $elem = 0.0")
-        if frame == null {
-            addVar(r, false)
-        }
+        // The result's declaration, typed once the arms are known.
+        let decl = hoisted.count
+        hoisted.add("")
         let saved = backward
         backward = []
         let markForward = if forward.count > markForward0 then forward.count else markForward0
@@ -869,8 +874,16 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         let elseBack = backward
         forward.add("}")
         depth -= 1
-        if a.tensor or b.tensor {
+        if a.tensor != b.tensor {
+            return fail("both branches of an `if` must give a tensor, or both a scalar")
+        }
+        let tensor = a.tensor
+        if a.mesh != "" or b.mesh != "" or (tensor and placeholder == "") {
             return fail(SCALAR_BRANCHES)
+        }
+        hoisted[decl] = "var $r: ${ty(tensor)} = ${initial(tensor)}"
+        if frame == null {
+            addVar(r, tensor)
         }
         backward = saved
         backward.add("if $c {\n${reversed(thenBack).join("\n")}\n} else {\n${reversed(elseBack).join("\n")}\n}")
@@ -901,7 +914,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
                     continue
                 }
                 let t = rest.__slice(0, eq)
-                let adjoint = if not name.startsWith("__pb") and not name.startsWith("__c") and not name.startsWith("__kept") then 0 else -1
+                let adjoint = if not name.startsWith("__pb") and not name.startsWith("__c") and not name.startsWith("__kept") then (if t.startsWith("Tensor<") then 1 else 0) else -1
                 record(name, t, adjoint)
             }
             var spliced: List<String> = []
@@ -922,7 +935,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             }
             forward = spliced
         }
-        return dvar(r, false)
+        return dvar(r, tensor)
     }
 
     // The value of a block that is one expression.
@@ -2082,6 +2095,9 @@ fun derivatives(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String
         }
         if ptys[i].elem == "Mesh" {
             w.meshParams.add(pnames[i])
+        }
+        if w.placeholder == "" and ptys[i].tensor and ptys[i].mesh == "" {
+            w.placeholder = pnames[i]
         }
         i += 1
     }

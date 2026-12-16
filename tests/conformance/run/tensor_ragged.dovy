@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Ragged tensors (14.7): rows of different lengths in one buffer with
+// offsets, reduced per row, padded and cut back, multiplied as one
+// product, and attended over per row; scaledSoftmax on f64 as well.
+
+import tensor.{tensor, matrix, ragged, fromPadded, raggedAttention, RaggedTensor}
+
+fun main() {
+    let r: RaggedTensor<f64> = ragged([matrix([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]), matrix([[7.0, 8.0]])])
+    print("${r.count} ${r.lengths} ${r.itemShape} ${r.longest}")
+    print(r.rowSums().toList())
+    print(r.rowMeans().toList())
+    print(r.lastItems().toList())
+    let p = r.padded()
+    print("${p.shape} ${p.toList()}")
+    print(r.mask().toList())
+    print(fromPadded(p, r.lengths).offsets == r.offsets)
+    print((r + r * 2.0).values.toList())
+    print(r.matmul(matrix([[1.0], [1.0]])).values.toList())
+    let s = ragged([tensor([1.0, 1.0], [2]), tensor([0.0], [1])]).softmax()
+    print(s.values.toList())
+    let a = raggedAttention(r, r, r, heads = 2, causal = true)
+    print("${a.values.shape} ${a.row(1).toList()} ${a.row(0).slice(0, 0, 1).toList()}")
+    // Attention per row equals attention over that row alone, padded or not.
+    let long = r.row(0)
+    let alone = raggedAttention(ragged([long]), ragged([long]), ragged([long]), heads = 2, causal = true)
+    print(alone.values.toList() == a.row(0).toList())
+    let m = matrix([[1.0, 2.0], [3.0, 4.0]])
+    print(m.scaledSoftmax(0.5).toList())
+}
