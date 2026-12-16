@@ -23,7 +23,7 @@
 
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, TypeTable, ERROR}
-import hir.{Collected, Layout, FieldDef, collectedWith, isDifferentiable, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_TEST, FuncKind}
+import hir.{Collected, Layout, Problem, FieldDef, collectedWith, isDifferentiable, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_TEST, FuncKind}
 
 // What checking one function produced, and what it read to produce it.
 internal class Cached(internal key: String, internal start: Int, internal body: Body) {
@@ -80,6 +80,8 @@ internal class Incr {
     // The types with a field whose type the constructor infers.
     internal var inferredFields: Map<Int, Bool> = [:]
     internal var stats: IncrStats = IncrStats()
+    // Every error of the check, in the order they are shown.
+    internal var errors: List<Problem> = []
     // The bodies taken from the previous check, by id now.
     internal var reusedIds: Map<Int, Bool> = [:]
     // `effects(fn)` and the walk of each body, and `lockOrder(program)`,
@@ -103,6 +105,8 @@ pub class Session {
     var effects: Map<Int, EffCollected> = [:]
     var solved: Solved? = null
     pub var stats: IncrStats = IncrStats()
+    // The errors of the last check, by file and start.
+    pub var errors: List<Problem> = []
 
     // `evaluated` of `files`, the prelude last, reusing what the last
     // check of this session can give.
@@ -200,6 +204,7 @@ pub class Session {
         var produced = incr.produced
         var madeEffects = incr.effects
         var madeSolved = incr.solved
+        var found = incr.errors
         let now = declaredOf(cx)
         if signatures and now != declared or (incr.priorIds.count > 0 and countsOf(now) != countsOf(declared)) {
             // The declarations did not keep their ids after all: check
@@ -212,6 +217,7 @@ pub class Session {
             produced = fresh.produced
             madeEffects = fresh.effects
             madeSolved = fresh.solved
+            found = fresh.errors
         }
         cache = produced
         effects = madeEffects
@@ -223,6 +229,7 @@ pub class Session {
         declared = declaredOf(cx)
         identities = identitiesOf(cx)
         self.stats = stats
+        errors = found
         return out
     }
 }
