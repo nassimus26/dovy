@@ -95,14 +95,7 @@ fun walkFiles(base: String, rel: String, out: inout List<PkgFile>): Result<Unit,
 
 // Remove `path` and everything under it.
 pub fun removeTree(path: String) {
-    if fs.isDirectory(path) {
-        for name in fs.list(path).ok() ?? [] {
-            removeTree(joinPath(path, name))
-        }
-        let _ = fs.removeDir(path)
-    } else if fs.exists(path) {
-        let _ = fs.remove(path)
-    }
+    let _ = fs.removeAll(path)
 }
 
 // Run `git` with `args`; its output, or why it failed.
