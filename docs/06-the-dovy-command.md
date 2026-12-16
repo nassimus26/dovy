@@ -82,6 +82,7 @@ A build whose inputs did not change is skipped: `dovy build` and `dovy run` keep
 |---|---|
 | `dovy test` | Runs `test` blocks, `*_test.dovy` files and `tests/`, in parallel |
 | `dovy test --release` | The same tests against the optimized build |
+| `dovy test --watch` | Runs the tests again at every change, until stopped |
 | `dovy test --changed` | Only the tests that uncommitted changes can affect |
 | `dovy test --doc` | Only the examples in `///` comments, which every `dovy test` also runs |
 | `dovy test --coverage` | Also writes `target/test/lcov.info`; `--coverage-min 80` fails below 80% |

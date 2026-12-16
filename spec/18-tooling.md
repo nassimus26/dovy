@@ -193,7 +193,7 @@ Status: implemented in `dovy test` (`crates/dovy_cli/src/docexamples.rs`) and in
   - A program that ends by itself is reported with its status (`[shop] ended with status 0; waiting for a change`) and started again at the next change.
   - What follows `--` goes to the program at each start. The program reads the terminal and writes to it as under `dovy run`; the lines of `dovy` itself go to the standard error.
   - Ctrl-C ends the program and `dovy`, both hearing it from the terminal. A `SIGTERM` or `SIGINT` sent to `dovy` alone ends the program first, in order, then `dovy`, with the status a program ended by that signal has.
-  - Status: implemented in both compilers, tested by the `selfhost_unit` test `dovyc_runs_tasks_and_watches_runs_as_dovy_does` (a change, a build that fails, a program that leaves, a configuration file, the request to end). Not yet: replacing changed functions in the running process without restarting it, which waits for the JIT of [21.8](21-implementation.md#218-three-backends-one-behaviour); `dovy test --watch`.
+  - Status: implemented in both compilers, tested by the `selfhost_unit` test `dovyc_runs_tasks_and_watches_runs_as_dovy_does` (a change, a build that fails, a program that leaves, a configuration file, the request to end). Not yet: replacing changed functions in the running process without restarting it, which waits for the JIT of [21.8](21-implementation.md#218-three-backends-one-behaviour). `dovy test --watch` is the same loop for the tests ([19.12](19-testing.md#1912-running-tests)).
 
 ## 18.8 Code from schemas
 

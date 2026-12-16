@@ -152,7 +152,7 @@ fun watchedRun(request: BuildRequest, scratch: String, program: List<String>): I
             }
             return if by == os.Shutdown.Interrupt then 130 else 143
         }
-        let now = watchSeen(request)
+        let now = watchSeen(request, false)
         if last == null or last != now.files {
             if now.name != "" {
                 name = now.name
@@ -219,15 +219,15 @@ fun watchedRun(request: BuildRequest, scratch: String, program: List<String>): I
 
 // What a change is told by: the unit's name and each watched file's path
 // and contents, or why the unit cannot be read.
-class WatchSeen {
+internal class WatchSeen {
     internal var name = ""
     internal var files: List<String> = []
     internal var failure = ""
 }
 
-fun watchSeen(request: BuildRequest): WatchSeen {
+internal fun watchSeen(request: BuildRequest, tests: Bool): WatchSeen {
     let seen = WatchSeen()
-    let unit = match watchedUnit(request) {
+    let unit = match watchedUnit(request, tests) {
         Ok(u)  -> u
         Err(e) -> {
             seen.failure = e

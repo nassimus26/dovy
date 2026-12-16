@@ -244,6 +244,7 @@ bench "parsing a large document" {
 | `dovy test --release` | The same tests against the optimized build |
 | `dovy test --jobs 4` | At most 4 tests at once; the default is the number of cores |
 | `dovy test --fail-fast` | Stop at the first failure |
+| `dovy test --watch` | Run the tests, then again whenever a file of the project changes |
 | `dovy test --changed` | Only tests affected by uncommitted changes, found from the dependency graph of the packages |
 | `dovy test --coverage` | Line and branch coverage, as a report, in the editor, or as LCOV |
 | `dovy test --coverage-min 80` | Fail when coverage is below 80% |
@@ -269,10 +270,18 @@ bench "parsing a large document" {
   runner = "wine64"
   ```
 
+- **`--watch`** runs the tests, then waits and runs them again at every change, until it is stopped: the loop of working with tests beside the code.
+  - What is watched is what `dovy run --watch` watches ([18.7](18-tooling.md#187-repl-and-scripts)), with the test code and the development dependencies: every source file of the build, `dovy.toml`, and the files under `config/` and `migrations/`. In a workspace it is so for each member the run covers. They are read again four times a second.
+  - Each run is a whole `dovy test` with the same options, so `dovy test --watch pricing` keeps to one package, and `dovy test --watch --changed` to what the uncommitted changes can affect. A program or a test that does not compile is a run that failed, with its errors.
+  - Lines on standard error tell the runs apart: `[tests] passed; waiting for a change` or `[tests] failed; waiting for a change` after each, and `[tests] change seen, running` before the next.
+  - A change made while the tests run is not lost: the next run starts when this one ends.
+  - It cannot be combined with `--no-run`.
 - **`--no-run`** builds the test runner and prints `Built PATH` on standard error. With `--target` it needs no runner program: the tests can be copied to the machine they are for and run there, where the runner prints the results on its standard output.
 - A run fails when the runner ends without having run every selected test, whatever its exit status, and names the tests that did not run.
 
 **Status (`--target`, `--no-run`):** implemented in `dovy test` and in the test command of the compiler written in Dovy, for the native targets; tested for `linux-arm64` under qemu (`selfhost_cross`).
+
+**Status (`--watch`):** implemented in `dovy test` and in the test command of the compiler written in Dovy, with the same reports, tested by the `selfhost_unit` test `dovyc_runs_tasks_and_watches_runs_as_dovy_does`. A file a program reads by itself (data beside the code, golden images) is not watched.
 
 **Status (`--release`, `--changed`, `--doc`):** implemented in `dovy test` and in the test command of the compiler written in Dovy, with the same reports (`selfhost_test`). `--changed` works on packages, not yet on single declarations.
 
