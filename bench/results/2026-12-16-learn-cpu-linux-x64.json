@@ -14,19 +14,19 @@
       "title": "LinearRegression",
       "results": {
         "scikit-learn, 1 thread": {
-          "fit_ms": 2.95,
+          "fit_ms": 1.91,
           "score": 0.9995
         },
         "Dovy, 1 thread": {
-          "fit_ms": 2.6071929999999996,
+          "fit_ms": 1.36601,
           "score": 0.9994579077182095
         },
         "scikit-learn, 4 threads": {
-          "fit_ms": 2.54,
+          "fit_ms": 2.26,
           "score": 0.9995
         },
         "Dovy, 4 threads": {
-          "fit_ms": 1.6143939999999999,
+          "fit_ms": 1.41757,
           "score": 0.9994579077182095
         }
       }
@@ -35,19 +35,19 @@
       "title": "Ridge",
       "results": {
         "scikit-learn, 1 thread": {
-          "fit_ms": 2.4,
+          "fit_ms": 1.2,
           "score": 0.9995
         },
         "Dovy, 1 thread": {
-          "fit_ms": 2.577533,
+          "fit_ms": 1.317093,
           "score": 0.9994578868727358
         },
         "scikit-learn, 4 threads": {
-          "fit_ms": 1.36,
+          "fit_ms": 1.22,
           "score": 0.9995
         },
         "Dovy, 4 threads": {
-          "fit_ms": 1.5786229999999999,
+          "fit_ms": 1.494579,
           "score": 0.9994578868727358
         }
       }
@@ -56,19 +56,19 @@
       "title": "LogisticRegression",
       "results": {
         "scikit-learn, 1 thread": {
-          "fit_ms": 14.38,
+          "fit_ms": 8.4,
           "score": 0.7967
         },
         "Dovy, 1 thread": {
-          "fit_ms": 15.54394,
+          "fit_ms": 9.741795,
           "score": 0.7966666666666666
         },
         "scikit-learn, 4 threads": {
-          "fit_ms": 10.01,
+          "fit_ms": 8.37,
           "score": 0.7967
         },
         "Dovy, 4 threads": {
-          "fit_ms": 10.255336999999999,
+          "fit_ms": 9.25954,
           "score": 0.7966666666666666
         }
       }
@@ -77,19 +77,19 @@
       "title": "DecisionTreeClassifier",
       "results": {
         "scikit-learn, 1 thread": {
-          "fit_ms": 88.69,
+          "fit_ms": 78.92,
           "score": 0.796
         },
         "Dovy, 1 thread": {
-          "fit_ms": 98.426773,
+          "fit_ms": 32.332136,
           "score": 0.7946666666666666
         },
         "scikit-learn, 4 threads": {
-          "fit_ms": 85.84,
+          "fit_ms": 74.98,
           "score": 0.796
         },
         "Dovy, 4 threads": {
-          "fit_ms": 95.70269,
+          "fit_ms": 31.335187,
           "score": 0.7946666666666666
         }
       }
@@ -98,20 +98,20 @@
       "title": "DecisionTreeRegressor",
       "results": {
         "scikit-learn, 1 thread": {
-          "fit_ms": 70.84,
+          "fit_ms": 61.92,
           "score": 0.5758
         },
         "Dovy, 1 thread": {
-          "fit_ms": 76.221706,
-          "score": 0.5575886350414938
+          "fit_ms": 29.439873,
+          "score": 0.557588635041494
         },
         "scikit-learn, 4 threads": {
-          "fit_ms": 64.11,
+          "fit_ms": 56.64,
           "score": 0.5758
         },
         "Dovy, 4 threads": {
-          "fit_ms": 80.120055,
-          "score": 0.5575886350414938
+          "fit_ms": 29.563402999999997,
+          "score": 0.557588635041494
         }
       }
     },
@@ -119,19 +119,19 @@
       "title": "RandomForestClassifier",
       "results": {
         "scikit-learn, 1 thread": {
-          "fit_ms": 1152.49,
+          "fit_ms": 1076.69,
           "score": 0.9087
         },
         "Dovy, 1 thread": {
-          "fit_ms": 2056.6960440000003,
+          "fit_ms": 1678.474729,
           "score": 0.9093333333333333
         },
         "scikit-learn, 4 threads": {
-          "fit_ms": 372.2,
+          "fit_ms": 336.21,
           "score": 0.9087
         },
         "Dovy, 4 threads": {
-          "fit_ms": 499.523636,
+          "fit_ms": 443.276564,
           "score": 0.9093333333333333
         }
       }
@@ -140,20 +140,20 @@
       "title": "RandomForestRegressor",
       "results": {
         "scikit-learn, 1 thread": {
-          "fit_ms": 2118.95,
+          "fit_ms": 1713.04,
           "score": 0.8435
         },
         "Dovy, 1 thread": {
-          "fit_ms": 4161.4720099999995,
-          "score": 0.841987531908319
+          "fit_ms": 1641.5738509999999,
+          "score": 0.8419875319083191
         },
         "scikit-learn, 4 threads": {
-          "fit_ms": 513.6,
+          "fit_ms": 497.26,
           "score": 0.8435
         },
         "Dovy, 4 threads": {
-          "fit_ms": 1074.036482,
-          "score": 0.841987531908319
+          "fit_ms": 454.72856299999995,
+          "score": 0.8419875319083191
         }
       }
     },
@@ -161,19 +161,19 @@
       "title": "KMeans",
       "results": {
         "scikit-learn, 1 thread": {
-          "fit_ms": 7.67,
+          "fit_ms": 5.27,
           "score": 0.9999
         },
         "Dovy, 1 thread": {
-          "fit_ms": 10.320887,
+          "fit_ms": 8.427254,
           "score": 0.9998800000018608
         },
         "scikit-learn, 4 threads": {
-          "fit_ms": 5.05,
+          "fit_ms": 6.51,
           "score": 0.9999
         },
         "Dovy, 4 threads": {
-          "fit_ms": 9.453497,
+          "fit_ms": 10.763408,
           "score": 0.9998800000018608
         }
       }
