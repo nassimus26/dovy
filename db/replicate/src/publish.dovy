@@ -1,0 +1,328 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Publications served over PostgreSQL's logical replication protocol
+// (db/docs/cross-database-replication.md, "On the wire"): a subscriber's
+// `START_REPLICATION ... (publication_names 'customers_v1')` runs the
+// publication as a replication whose target is the connection. Each batch
+// is one `Begin` ... `Commit` of `pgoutput` messages at the source commit
+// token (the LSN); a new key is an `Insert`, a changed row an `Update`, a
+// key that left a `Delete`; a backfill or a resync is a `Truncate` and the
+// whole result in one transaction. The slot moves only as far as the
+// subscriber confirms. A Dovy-DB subscriber sends its own select over the
+// publication (`dovy_query`), run here on each row, so only what it keeps
+// travels.
+
+import dovydb.*
+import dovydb_sql.*
+import dovydb_server.{ReplicationService, ReplicationLink, LinkState}
+
+// Serve `db`'s publications: `PgServer.start(db, replication = { Publisher() })`.
+pub class Publisher() : ReplicationService {
+    pub fun createSlot(db: any Store, slot: String): Result<Int, SqlError> {
+        let one = db.oneDatabase() ?? return Err(SqlError("publications are served from one database", "0A000"))
+        return match one.setSlot(publicationSlot(slot)) {
+            Ok(t) -> Ok(t)
+            Err(e) -> Err(SqlError(e.detail, e.sqlState))
+        }
+    }
+
+    pub fun dropSlot(db: any Store, slot: String): Result<Unit, SqlError> {
+        let one = db.oneDatabase() ?? return Err(SqlError("publications are served from one database", "0A000"))
+        return match one.dropSlot(publicationSlot(slot)) {
+            Ok(_) -> Ok(Unit)
+            Err(e) -> Err(SqlError(e.detail, e.sqlState))
+        }
+    }
+
+    pub fun streamChanges(db: any Store, user: String, slot: String, start: Int, options: Map<String, String>, link: ReplicationLink): Result<Unit, SqlError> {
+        let one = db.oneDatabase() ?? return Err(SqlError("publications are served from one database", "0A000"))
+        let names = (options["publication_names"] ?? "").split(",").map { it.trim().replace("\"", "") }.filter { it != "" }
+        if names.count != 1 {
+            return Err(SqlError("name one publication in publication_names", "22023"))
+        }
+        let t = one.begin(Isolation.ReadCommitted)
+        let found = publicationDef(t, names[0])
+        t.rollback()
+        let d = match found {
+            Ok(v) -> v ?? return Err(SqlError("publication \"${names[0]}\" does not exist", "42704"))
+            Err(e) -> return Err(SqlError(e.detail, e.sqlState))
+        }
+        if not mayDescribe(d, user) {
+            return Err(SqlError("role \"$user\" may not subscribe to publication \"${names[0]}\"", "42501"))
+        }
+        let projection = match options["dovy_query"] {
+            null -> null
+            q -> match Projection.of(one, d, q) {
+                Ok(p) -> p
+                Err(e) -> return Err(e)
+            }
+        }
+        let stop = StopFlag()
+        let target = WireTarget(link, start, d, projection)
+        let r = Replication(d, one, target, fromCatalog = true, stop = stop)
+        r.entry = PUBLICATION_ENTRY
+        r.slotOverride = publicationSlot(slot)
+        r.atomicBackfill = true
+        let state = link.state
+        let scope = TaskScope()
+        scope.spawn {
+            while not state.isStopped {
+                sleep(20ms)
+            }
+            stop.stop()
+        }
+        r.run()
+        stop.stop()
+        state.stop()
+        scope.join()
+        scope.close()
+        return Ok(Unit)
+    }
+}
+
+pub fun publicationSlot(slot: String): String = "publication.$slot"
+
+// The rows of a publication as a table function, so a subscriber's
+// select runs over them.
+internal class RowsFunction(internal name: String, internal columns: List<Column>) : TableFunction {
+    internal var rows = List<List<Datum>>()
+
+    fun functionName(): String = name
+
+    fun functionColumns(): List<Column> = columns
+
+    fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> = Ok(rows)
+}
+
+// A subscriber's select over one publication, run on its rows.
+internal class Projection(internal db: Database, internal rows: RowsFunction, internal session: Session, internal select: Select, internal key: List<String>) {
+    internal static fun of(db: Database, d: ReplicationDef, query: String): Result<Projection, SqlError> {
+        let s = parseSelect(query)?
+        let plain = d.option("publication", "")
+        if s.from != plain or not s.joins.isEmpty or not s.groupBy.isEmpty {
+            return Err(SqlError("a subscription's query reads its publication \"$plain\" alone, row by row", "0A000"))
+        }
+        // The publication's columns, from its contract.
+        var columns = List<Column>()
+        for part in d.option("columns", "").split(", ") {
+            let space = part.indexOf(" ") ?? continue
+            let name = part.__slice(0, space.byte)
+            let type = match part.__slice(space.byte + 1, part.byteCount) {
+                "bigint" -> ColumnType.Integer
+                "double precision" -> ColumnType.Float
+                "boolean" -> ColumnType.Boolean
+                else -> ColumnType.Text
+            }
+            columns.add(Column(name, type))
+        }
+        let f = RowsFunction(plain, columns)
+        let session = Session(db, functions = [f])
+        let p = Projection(db, f, session, s.copy(fromArgs = []), d.key)
+        // Its result keeps the publication's key, by name.
+        let (cols, _) = p.run([])?
+        for k in d.key {
+            if not (cols.any { it.name == k }) {
+                return Err(SqlError("a subscription's query keeps the publication's key column \"$k\"", "42P10"))
+            }
+        }
+        return Ok(p)
+    }
+
+    internal fun run(input: List<List<Datum>>): Result<(List<Column>, List<List<Datum>>), SqlError> {
+        rows.rows = input
+        let t = db.begin(Isolation.ReadCommitted)
+        let r = session.resultIn(t, select)
+        t.rollback()
+        rows.rows = []
+        return r
+    }
+}
+
+// The PostgreSQL type of a column, by OID.
+internal fun oidOfType(t: ColumnType): Int = match t {
+    ColumnType.Integer -> 20
+    ColumnType.Float -> 701
+    ColumnType.Text -> 25
+    ColumnType.Boolean -> 16
+}
+
+internal fun cstring(b: ByteBuffer, s: String) {
+    b.addBytes(s.bytes())
+    b.add(u8(0))
+}
+
+internal fun datumText(d: Datum): String? = match d {
+    Datum.Null -> null
+    Datum.B(v) -> if v { "t" } else { "f" }
+    Datum.I(v) -> "$v"
+    Datum.F(v) -> "$v"
+    Datum.S(v) -> v
+}
+
+// `TupleData`: each column as text, null, or (`only` false at that place)
+// left out as null.
+internal fun tupleData(b: ByteBuffer, row: List<Datum>) {
+    b.addU16(row.count, true)
+    for d in row {
+        let text = datumText(d)
+        if text == null {
+            b.add(u8(110))
+        } else {
+            let bytes = text.bytes()
+            b.add(u8(116))
+            b.addU32(bytes.count, true)
+            b.addBytes(bytes)
+        }
+    }
+}
+
+internal const RELATION_OID: Int = 16384
+
+// A replication target that is a subscriber's connection.
+internal class WireTarget(internal link: ReplicationLink, internal start: Int, internal def: ReplicationDef, internal projection: Projection?) : ReplicationTarget {
+    internal var sentColumns = ""
+
+    pub fun targetName(): String = "subscriber"
+
+    pub fun stateOf(replication: String): Result<TargetState?, ReplicateError> {
+        if start <= 0 {
+            return Ok(null)
+        }
+        return Ok(TargetState(start, 0, "stream", start, 0, def.generation, def.rebuild, ""))
+    }
+
+    pub fun tableColumns(table: String): Result<List<Column>?, ReplicateError> = Ok(null)
+
+    pub fun createTable(table: String, columns: List<Column>, key: List<String>): Result<Unit, ReplicateError> = Ok(Unit)
+
+    pub fun addColumns(table: String, columns: List<Column>): Result<Bool, ReplicateError> = Ok(true)
+
+    pub fun dropTable(table: String): Result<Unit, ReplicateError> = Ok(Unit)
+
+    pub fun probe(b: Batch): ReplicateError? = null
+
+    pub fun rejectedKeys(replication: String): Result<List<String>, ReplicateError> = Ok([])
+
+    pub fun forget(replication: String): Result<Unit, ReplicateError> = Ok(Unit)
+
+    pub fun closeTarget() {}
+
+    pub override fun confirmed(token: Int): Int = link.state.flushedToken
+
+    pub override fun idle(token: Int) {
+        _ = link.keepalive(token)
+    }
+
+    internal fun gone(): ReplicateError = ReplicateError("the subscriber has gone", "08006")
+
+    internal fun send(b: ByteBuffer, token: Int): Result<Unit, ReplicateError> {
+        if not link.send(b.toBytes(), token, token) {
+            return Err(gone())
+        }
+        return Ok(Unit)
+    }
+
+    pub fun apply(given: Batch): Result<Unit, ReplicateError> {
+        let token = given.state.token
+        if given.upserts.isEmpty and given.deletes.isEmpty and not given.clear {
+            if not link.keepalive(token) {
+                return Err(gone())
+            }
+            return Ok(Unit)
+        }
+        var columns = given.columns
+        var upserts = given.upserts
+        var deletes = given.deletes
+        let p = projection
+        if p != null {
+            // The subscriber's select on the changed rows: rows it leaves
+            // out are keys that left its copy.
+            let (cols, kept) = match p.run(given.upserts) {
+                Ok(v) -> v
+                Err(e) -> return Err(ReplicateError(e.detail, e.code, retry = false))
+            }
+            let names = cols.map { it.name }
+            let place = def.key.map { k -> names.indexOf(k) ?? 0 }
+            var keptKeys = Set<String>()
+            for r in kept {
+                keptKeys.add(keyText(place.map { r[it] }))
+            }
+            let given_names = given.columns.map { it.name }
+            let givenPlace = def.key.map { k -> given_names.indexOf(k) ?? 0 }
+            for r in given.upserts {
+                let k = givenPlace.map { r[it] }
+                if not keptKeys.contains(keyText(k)) {
+                    deletes.add(k)
+                }
+            }
+            columns = cols
+            upserts = kept
+        }
+        let names = columns.map { it.name }
+        let keyPlace = def.key.map { k -> names.indexOf(k) ?? 0 }
+        let shape = columns.map { "${it.name}:${oidOfType(it.type)}" }.join(",")
+        // Begin.
+        let begin = ByteBuffer()
+        begin.add(u8(66))
+        begin.addI64(token, true)
+        begin.addI64(given.state.wall / 1000 - 946684800000000, true)
+        begin.addU32(token % 2147483647, true)
+        send(begin, token)?
+        if shape != sentColumns {
+            let r = ByteBuffer()
+            r.add(u8(82))
+            r.addU32(RELATION_OID, true)
+            cstring(r, "public")
+            cstring(r, def.option("publication", def.name))
+            r.add(u8(100))
+            r.addU16(columns.count, true)
+            for (i, c) in columns.indexed() {
+                r.add(u8(if keyPlace.contains(i) { 1 } else { 0 }))
+                cstring(r, c.name)
+                r.addU32(oidOfType(c.type), true)
+                r.addU32(4294967295, true)
+            }
+            send(r, token)?
+            sentColumns = shape
+        }
+        if given.clear {
+            let tr = ByteBuffer()
+            tr.add(u8(84))
+            tr.addU32(1, true)
+            tr.add(u8(0))
+            tr.addU32(RELATION_OID, true)
+            send(tr, token)?
+        }
+        for r in upserts {
+            let m = ByteBuffer()
+            m.add(u8(if given.clear or given.fresh.contains(keyText(keyPlace.map { r[it] })) { 73 } else { 85 }))
+            m.addU32(RELATION_OID, true)
+            m.add(u8(78))
+            tupleData(m, r)
+            send(m, token)?
+        }
+        for k in deletes {
+            let m = ByteBuffer()
+            m.add(u8(68))
+            m.addU32(RELATION_OID, true)
+            m.add(u8(75))
+            var row = List<Datum>()
+            for i in 0..<columns.count {
+                let at = keyPlace.indexOf(i)
+                row.add(if at != null { k[at] } else { Datum.Null })
+            }
+            tupleData(m, row)
+            send(m, token)?
+        }
+        // Commit.
+        let c = ByteBuffer()
+        c.add(u8(67))
+        c.add(u8(0))
+        c.addI64(token, true)
+        c.addI64(token, true)
+        c.addI64(given.state.wall / 1000 - 946684800000000, true)
+        send(c, token)?
+        return Ok(Unit)
+    }
+}

@@ -212,7 +212,11 @@ internal class ReplicationsView(internal database: String) : TableFunction {
     fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
         let reported = replicationBoard.of(database)
         var out = List<List<Datum>>()
-        for d in replicationDefs(kv)? {
+        var all = replicationDefs(kv)?
+        for d in subscriptionDefs(kv)? {
+            all.add(d)
+        }
+        for d in all {
             var s = ReplicationStatus(d.name, if d.local { "local ${d.target}" } else { d.target }, d.table, if d.paused { "paused" } else { "stopped" }, 0, 0, 0, 0, 0, 0, 0, "", 0)
             for r in reported {
                 if r.name == d.name {

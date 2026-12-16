@@ -40,7 +40,7 @@ pub shared class LinkState() {
         }
     }
 
-    internal fun stop() {
+    pub fun stop() {
         stopped = true
     }
 

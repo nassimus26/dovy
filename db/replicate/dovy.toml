@@ -14,6 +14,5 @@ license = "MIT OR Apache-2.0"
 dovydb = { path = "../core" }
 dovydb_sql = { path = "../sql" }
 postgres = { path = "../../db-drivers/postgres" }
-
-[dev-dependencies]
 dovydb_server = { path = "../server" }
+
