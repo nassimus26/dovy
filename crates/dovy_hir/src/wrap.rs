@@ -58,7 +58,14 @@ struct Made {
     states: Vec<(String, FuncId)>,
     /// Whether the block asks for the arguments by name.
     shows: bool,
+    /// Whether the block reads `call.site`: the wrapped function then
+    /// takes the call's site as a hidden last parameter (13.2).
+    sites: bool,
 }
+
+/// The hidden parameter giving a wrapped function its call's site: filled
+/// at each call like a `@CallSite` parameter, never written.
+pub(crate) const SITE_PARAM: &str = "__dovy_site";
 
 /// `comptime let name = Registry<E>()`.
 #[derive(Debug, Clone)]
@@ -311,6 +318,7 @@ fn make(cx: &mut Cx, k: usize) -> Option<Made> {
     let rest = &whole[usize::from(start - base)..usize::from(end - base)];
     let rest = types_named(rest, &a.target);
     let shows = rest.contains(&format!("{call}.argument("));
+    let sites = rest.contains(&format!("{call}.site"));
     let header = format!(
         "fun __dovy_wrap{n}{tparams}({0}: WrapTarget, {call}: WrappedCall<{0}_argsType, {0}_returnType>{state_params}{params}): {0}_returnType {{",
         a.target
@@ -318,7 +326,7 @@ fn make(cx: &mut Cx, k: usize) -> Option<Made> {
     let label = format!("@{}", ann_name(cx, a.ann));
     let template = placed_fun(cx, a.file, at, &label, &header, usize::from(start), &rest)?;
     cx.reflect.reflective.insert(template);
-    let made = Made { template, states, shows };
+    let made = Made { template, states, shows, sites };
     cx.applies[k].made = Some(made.clone());
     Some(made)
 }
@@ -482,6 +490,19 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
         })
         .collect();
     let target = target_text(&s);
+    // The outermost annotation reading `call.site`: the function takes
+    // its call's site as a hidden last parameter.
+    let sited = made[0].sites;
+    if sited {
+        cx.hir.funcs[f.0 as usize].params.push(crate::Param {
+            name: SITE_PARAM.to_string(),
+            ty: crate::Ty::INT,
+            default: None,
+            inout: false,
+            lazy: false,
+            variadic: false,
+        });
+    }
     for (level, ((k, u), m)) in list.iter().zip(&made).enumerate().rev() {
         let at = u.span.range;
         let template = bind(cx, uf, format!("__dovy_wrap{}", cx.applies[*k].ann.0), m.template);
@@ -528,10 +549,15 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
         } else {
             String::new()
         };
+        let site = if level == 0 && sited { format!(", site = {SITE_PARAM}") } else { String::new() };
         let call = format!(
-            "{template}({target}, WrappedCall({args}{shown}) {{ {inner}({}) }}{states}{annargs})",
+            "{template}({target}, WrappedCall({args}{shown}{site}) {{ {inner}({}) }}{states}{annargs})",
             names.join(", ")
         );
+        let mut header = header.clone();
+        if level == 0 && sited {
+            header.push(format!("{SITE_PARAM}: Int"));
+        }
         // A `mut fun` hands the wrap a lambda changing a copy of `self`,
         // which is written back once the wrap returns.
         let text = if s.mutates {

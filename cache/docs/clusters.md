@@ -27,7 +27,7 @@ In a program, `CacheServer.startCluster(on, id, peers, CacheOptions(...))` start
 
 The key space is cut into 16,384 hash slots, as in Redis Cluster: a key's slot is the CRC16 of the key (or of its hash tag, the part between `{` and `}`) modulo 16,384. The slots are split among groups, and each group is a Raft group of `cluster.consensus` kept on `--replicas` nodes. A metadata group, kept on every node, records the layout: which group owns each slot, which nodes keep each group, and where each node takes clients.
 
-A write goes to the leader of its slot's group, is agreed by a majority of the group's replicas, and is then applied on each of them at the same time and with the same random draws, so every replica ends in the same state. On a node, each group's keys live in a keyspace of their own, so a group's log only ever touches its own keys.
+A write goes to the leader of its slot's group, is agreed by a majority of the group's replicas, and is then applied on each of them at the same time and with the same random draws, so every replica ends in the same state. On a node, each group's keys live in a keyspace of their own, so a group's log only ever touches its own keys. Writes a client pipelines to one group, one after the other, go into the log as one entry and take one round of agreement between them, each still answered on its own; a write to another group, a read or anything else ends the run.
 
 A node that is not the slot's leader answers `MOVED slot host:port`, and a command whose keys lie in several slots answers `CROSSSLOT`, as Redis Cluster does. `SELECT` other than 0 is refused.
 
@@ -72,7 +72,6 @@ The metadata group's leader watches the nodes that carry the cache's label and k
 ## Not yet
 
 - Reads from followers: `READONLY` is accepted, but reads still go to the leader.
-- Snapshots: the Raft logs are kept on disk with `--dir` ([Persistence](persistence.md)), but a group's log is not compacted into snapshots yet, so a node that joins or restarts replays each group's log from the start.
 - Deterministic simulations of the cluster replayable from a seed, and Redis clients' own cluster test suites.
 
 ---

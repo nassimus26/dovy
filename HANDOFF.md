@@ -51,7 +51,7 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
 
 - `spec/roadmap.md`, "Implementation status": the source of truth. It has
   one row per step, with a percentage and what is left. Overall on
-  2026-12-16: about 52% (64.3 of 124.4 units). Phase 4 is done (100%); its quiet-machine gate run is in Phase 7's "Performance in depth" row.
+  2026-12-16: about 62% (77.0 of 125.1 units; Phase 7 grew to 14.4 units with scripts in a running program, chapter 31). Phase 4 is done (100%); its quiet-machine gate run is in Phase 7's "Performance in depth" row.
   Since 2026-12-15, Phase 5 "Ecosystem" (named "Proofs of concept"
   until the rename that day) holds every product as a step (5.1 Dovy-DB, 5.2 Dovy-Cache, 5.3 Dovy-Stream,
   5.4 Dovy-AI, 5.5 Dovy-UI); the migration demo is Phase 6, Usable 0.x
@@ -1033,20 +1033,23 @@ that compares their dumps.
    to a value with the 24.1 validation annotations (`form { }`,
    `FormField`, `submit`), the accessibility audit (labels, tap targets,
    contrast, Tab vs reading order), `animate()` on the window's clock
-   (`screen.advance`, reduced motion). M2 step 2 (call sites for the program's
-   own `@View` functions) needs the wrap to add a hidden `@CallSite`
-   parameter in both compilers, with signatures and ids kept identical:
-   deferred, the next compiler task of this lane.
+   (`screen.advance`, reduced motion). M2 step 2 done: a wrap block that
+   reads `call.site` makes both compilers add a hidden last parameter
+   `__dovy_site` to the wrapped function (wrap.rs / hir/wrap.dovy
+   SITE_PARAM), filled at each call with FNV(caller name, callee name,
+   k), k = count of earlier calls to the same callee text in the
+   caller's declaration with if/match arms counted from the same number
+   (check.rs site_walk / checker.dovy siteWalk), so `Mail`'s
+   `MessageList` is one place in every `Adaptive` arm (spec 30.2).
    Tests: `cd ui/core && dovy test`. Bootstrap state: `@View` is a
    `target.wrap` annotation and the composer travels in a `ContextKey`;
-   built-in components get their identity from `@CallSite` parameters
-   (both compilers, 13.2); a program's own `@View` functions still use
-   name + ordinal until the wrap passes a site too (M2 step 2). Before pushing ui code, run the selfhost tests: they
-   compare the compiler in Dovy on `ui/core`. Left, in order: sizes per
-   block and `Reach.Scroll` (M4), the
-   `@View` compiler pass in both compilers (M2), theme and full component
-   set, Linux shell and application tests, then GPU rendering (needs
-   hardware the cloud lacks).
+   identity comes from `@CallSite` (built-ins) and `call.site` (own
+   components). Before pushing ui code, run the selfhost tests: they
+   compare the compiler in Dovy on `ui/core`. Left, in order: typed
+   handles (`byType<T>()`, `ref<T>()`, `expose`) and the compile-time
+   checks of 30.11 (M2 rest), sizes per block and `Reach.Scroll` (M4),
+   full component set, Linux shell and application tests (M7), then GPU
+   rendering (needs hardware the cloud lacks).
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package
@@ -1101,10 +1104,17 @@ that compares their dumps.
    `cluster_test.dovy` writes `@cache.Cached` (not `import cache.{Cached}`):
    in the library view dovyc reports an annotation import used only in a
    test file as unused and the Rust compiler does not (selfhost warnings).
-   Left, in order: compacting group logs into snapshots, follower reads,
-   `cache.invalidate(f)`, keyspace
+   Snapshots (16 Dec): every `snapshotEvery` entries (100,000,
+   `--snapshot-every`) a data group's keys at the last entry's time go into
+   `GroupSnapshot` via `service.compact`; the cache starts Raft with
+   `RaftConfig.replaySnapshot = true`, so a restarted replica gets its
+   snapshot first (others keep state on disk and leave it off). Pipelined
+   writes to one group share one entry (`clusterGroup` in server.dovy;
+   `applyEntry` answers an Array for several non-MULTI commands).
+   Left, in order: follower reads, `cache.invalidate(f)`, keyspace
    notifications and CLIENT TRACKING, redis-py's own suite, simulated
-   fault runs from a seed, then faster pipelined and replicated writes.
+   fault runs from a seed, a sync-once-a-second mode for `--dir`, and
+   faster writes (runtime wake-ups dominate).
    Benchmark (16 Dec): `bench/cache/run.sh` against Redis 8.12.2 built
    from source in /tmp (a Redis cluster needs
    `--cluster-bus-port-protected-mode no`); `bench/cache/chart.py` draws
@@ -1141,7 +1151,12 @@ that compares their dumps.
    in the 4-core container. `Conv2d` unfolds into `[c*k*k, positions]`
    rows (`unfoldRows`/`foldRows`, runs copied in lanes) and multiplies
    `weight @ columns`; trees keep each node's rows in order of every
-   feature (`presorts`) or sort with `sortPairs`. Left, in order: fewer
+   feature (`presorts`) or sort with `sortPairs`. Matrix products read
+   strided operands in place (`gemmStrided`, `Strides`; full row-major A
+   slivers go straight to `microRows`), and attention uses
+   `scaledSoftmax`/`softmaxBackward`. The shared VM's speed swings up to
+   2x during a session: compare an old and a new build side by side
+   (alternating runs), never against numbers from earlier. Left, in order: fewer
    allocations per step (every op allocates its result), the typed
    `python.sklearn` binding, MLIR and fusion, the `gpu` package with
    CUDA and Metal, genta.

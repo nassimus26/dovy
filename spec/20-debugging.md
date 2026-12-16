@@ -58,6 +58,7 @@ A failure prints the stack of its fiber followed by the stack where the task was
 
 - `dovy repl` can attach to a paused program and evaluate expressions in the current frame.
 - `dovy run --watch` replaces the code of changed functions in a running dev build. State is kept when the layout of types has not changed.
+- Scripts that a shipped program loads at run time are reloaded when their files change, in release builds too ([31.6](31-scripting.md#316-hot-reload)).
 
 ## 20.6 Runtime inspection
 

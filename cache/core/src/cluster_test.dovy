@@ -26,7 +26,7 @@ internal fun soon(ready: () -> Bool, tries: Int = 400): Bool {
 
 internal value Ring(nodes: List<Cluster>, servers: List<CacheServer>)
 
-internal fun ring(name: String, count: Int = 3, replicas: Int = 3, lostAfter: Duration = 10s, logs: String? = null) : Ring {
+internal fun ring(name: String, count: Int = 3, replicas: Int = 3, lostAfter: Duration = 10s, logs: String? = null, snapshotEvery: Int = 100000) : Ring {
     let first = cluster.join(ClusterConfig(name = "$name-1", labels = cacheLabels(1))).ok() ?? fail("node 1")
     let seed = "127.0.0.1:${first.node.port}"
     var nodes = [first]
@@ -41,7 +41,7 @@ internal fun ring(name: String, count: Int = 3, replicas: Int = 3, lostAfter: Du
     }
     var servers = List<CacheServer>()
     for i in 0..<count {
-        let s = match CacheServer.startCluster(nodes[i], i + 1, peers, CacheOptions(port = 0, replicas = replicas, logs = if logs != null { "$logs/node-${i + 1}" } else { null }, lostAfter = lostAfter), RaftConfig(seed = i + 1)) {
+        let s = match CacheServer.startCluster(nodes[i], i + 1, peers, CacheOptions(port = 0, replicas = replicas, logs = if logs != null { "$logs/node-${i + 1}" } else { null }, lostAfter = lostAfter, snapshotEvery = snapshotEvery), RaftConfig(seed = i + 1)) {
             Ok(s) -> s
             Err(e) -> fail(e.detail)
         }
@@ -67,9 +67,11 @@ internal class Follower(let ring: Ring) {
 
     fun call(words: List<String>): String {
         var tries = 0
+        var last = ""
         while tries < 150 {
             let c = Client(TcpStream.connect("127.0.0.1", ring.servers[at].port).ok() ?? fail("connect"))
             let got = c.call(words)
+            last = "node ${at + 1}: $got"
             if got.startsWith("(error) MOVED ") {
                 let port = got.split(":").last ?? ""
                 var known = false
@@ -91,7 +93,7 @@ internal class Follower(let ring: Ring) {
             }
             tries += 1
         }
-        return "gave up"
+        return "gave up ($last)"
     }
 }
 
@@ -237,7 +239,7 @@ test "slots move between groups while a client keeps writing to them" {
 }
 
 // A new node joining the running ring `r`.
-internal fun grow(r: Ring, name: String, replicas: Int) : Ring {
+internal fun grow(r: Ring, name: String, replicas: Int, snapshotEvery: Int = 100000) : Ring {
     let i = r.nodes.count
     let seed = "127.0.0.1:${r.nodes[0].node.port}"
     let on = cluster.join(ClusterConfig(name = "$name-${i + 1}", seeds = [seed], labels = cacheLabels(i + 1))).ok() ?? fail("node ${i + 1}")
@@ -249,7 +251,7 @@ internal fun grow(r: Ring, name: String, replicas: Int) : Ring {
     for k in 0..i {
         peers.add(RaftPeer(k + 1, nodes[k].node))
     }
-    let s = match CacheServer.startCluster(on, i + 1, peers, CacheOptions(port = 0, replicas = replicas, join = true), RaftConfig(seed = i + 1)) {
+    let s = match CacheServer.startCluster(on, i + 1, peers, CacheOptions(port = 0, replicas = replicas, join = true, snapshotEvery = snapshotEvery), RaftConfig(seed = i + 1)) {
         Ok(s) -> s
         Err(e) -> fail(e.detail)
     }
@@ -347,6 +349,79 @@ test "a cluster restarted from its Raft logs keeps its keys" {
     assert c2.call(["SET", "after", "restart"]) == "OK"
     closeRing(r2)
     removeTree(dir)
+}
+
+test "group logs are compacted into snapshots, which a restarted cluster and a joining node start from" {
+    let dir = "/tmp/dovy-cache-snap-${__monotonicNanos()}"
+    let r = ring("cache-snap", logs = dir, snapshotEvery = 25)
+    let c = Follower(r)
+    for i in 0..<300 {
+        assert c.call(["SET", "key$i", "v$i"]) == "OK"
+    }
+    assert c.call(["HSET", "h", "a", "1", "b", "2"]) == "(integer) 2"
+    assert c.call(["SET", "gone", "soon", "PX", "1"]) == "OK"
+    assert c.call(["SET", "later", "x", "PX", "600000"]) == "OK"
+    // Every data group of node 1 has replaced its log by a snapshot.
+    let l1 = r.servers[0].link ?? fail("link")
+    let groups = l1.slots.groups()
+    assert soon({ groups.all({ fs.exists("$dir/node-1/group-$it/snapshot") }) })
+    closeRing(r)
+    // The cluster comes back from snapshots plus what the logs kept after them.
+    let r2 = ring("cache-snap-again", logs = dir, snapshotEvery = 25)
+    let c2 = Follower(r2)
+    for i in 0..<300 {
+        assert c2.call(["GET", "key$i"]) == "\"v$i\""
+    }
+    assert c2.call(["HGET", "h", "b"]) == "\"2\""
+    assert c2.call(["GET", "gone"]) == "(nil)"
+    assert c2.call(["GET", "later"]) == "\"x\""
+    assert c2.call(["PTTL", "later"]) != "(integer) -1"
+    assert c2.call(["SET", "key0", "changed"]) == "OK"
+    closeRing(r2)
+    removeTree(dir)
+    // A node that joins after the logs were compacted gets its replicas'
+    // keys as snapshots.
+    let r3 = ring("cache-snap-join", snapshotEvery = 25)
+    let c3 = Follower(r3)
+    for i in 0..<200 {
+        assert c3.call(["SET", "k$i", "$i"]) == "OK"
+    }
+    let r4 = grow(r3, "cache-snap-join", 3, snapshotEvery = 25)
+    let s4 = r4.servers[3]
+    assert soon({ evenly(s4, 4) })
+    let l4 = s4.link ?? fail("link")
+    // Node 4 is a replica of groups it joined late, and holds their keys.
+    assert soon({ l4.spaces.all().fold(0) { n, db -> n + l4.store.exportAll(db, 0).count } > 0 })
+    let c4 = Follower(r4)
+    for i in 0..<200 {
+        assert c4.call(["GET", "k$i"]) == "\"$i\""
+    }
+    closeRing(r4)
+}
+
+test "pipelined writes to one group share one entry, and each gets its own answer" {
+    let r = ring("cache-pipe")
+    let f = Follower(r)
+    assert f.call(["SET", "{p}first", "1"]) == "OK"
+    // `f.at` is now the node that leads the slot of {p}.
+    let c = Client(TcpStream.connect("127.0.0.1", r.servers[f.at].port).ok() ?? fail("connect"))
+    var wire = Bytes.empty()
+    for i in 0..<20 {
+        wire = wire + request(["SET", "{p}k$i", "v$i"])
+    }
+    wire = wire + request(["INCR", "{p}n"]) + request(["INCR", "{p}n"]) + request(["LPUSH", "{p}first", "x"]) + request(["GET", "{p}k3"])
+    _ = c.tcp.write(wire)
+    for i in 0..<20 {
+        assert showReply(c.next()) == "OK"
+    }
+    assert showReply(c.next()) == "(integer) 1"
+    assert showReply(c.next()) == "(integer) 2"
+    assert showReply(c.next()).startsWith("(error) WRONGTYPE")
+    assert showReply(c.next()) == "\"v3\""
+    for i in 0..<20 {
+        assert f.call(["GET", "{p}k$i"]) == "\"v$i\""
+    }
+    closeRing(r)
 }
 
 internal fun removeTree(path: String) {
