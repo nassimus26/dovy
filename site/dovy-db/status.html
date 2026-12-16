@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Status · Dovy-DB documentation</title>
-<meta name="description" content="Dovy-DB is about 98% done (step 5.1 of the roadmap, checked on 2026-12-15). Everything marked done below is on main with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.">
+<meta name="description" content="Dovy-DB is about 97% done (step 5.1 of the roadmap, checked on 2026-12-16). Everything marked done below is on main with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.">
 <link rel="canonical" href="https://dovy.cc/dovy-db/status.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/status.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Status · Dovy-DB documentation">
-<meta property="og:description" content="Dovy-DB is about 98% done (step 5.1 of the roadmap, checked on 2026-12-15). Everything marked done below is on main with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.">
+<meta property="og:description" content="Dovy-DB is about 97% done (step 5.1 of the roadmap, checked on 2026-12-16). Everything marked done below is on main with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.">
 <meta property="og:url" content="https://dovy.cc/dovy-db/status.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta name="twitter:card" content="summary">
@@ -22,7 +22,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Status",
-  "description": "Dovy-DB is about 98% done (step 5.1 of the roadmap, checked on 2026-12-15). Everything marked done below is on main with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.",
+  "description": "Dovy-DB is about 97% done (step 5.1 of the roadmap, checked on 2026-12-16). Everything marked done below is on main with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.",
   "url": "https://dovy.cc/dovy-db/status.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -109,7 +109,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-DB documentation</a></p>
 <h1>Status</h1>
-<p class="hero-lead">Dovy-DB is about 98% done (step 5.1 of the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>, checked on 2026-12-15). Everything marked done below is on <code>main</code> with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.</p>
+<p class="hero-lead">Dovy-DB is about 97% done (step 5.1 of the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>, checked on 2026-12-16). Everything marked done below is on <code>main</code> with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.</p>
 </header>
 <h2 id="done">Done</h2>
 <div class="table"><table>
@@ -129,7 +129,7 @@
 <h2 id="left">Left</h2>
 <div class="table"><table>
 <tr><th>Item</th><th>Status</th></tr>
-<tr><td>Replicating between databases: tables, columns, computed columns, joins and groups kept equal in another database, exactly once (<a href="cross-database-replication.html">page</a>)</td><td><code>create replication</code> runs, to Dovy-DB and PostgreSQL targets, through crashes and restores of either side; publications and subscriptions, <code>@Replicated</code> and the Dovy-Stream target are being built</td></tr>
+<tr><td>Replicating between databases: tables, columns, computed columns, joins and groups kept equal in another database, exactly once (<a href="cross-database-replication.html">page</a>)</td><td><code>create replication</code> runs, to Dovy-DB and PostgreSQL targets, through crashes and restores of either side; publications and subscriptions run between Dovy-DB databases over <code>pgoutput</code>; PostgreSQL's own subscribers, <code>@Replicated</code> and the Dovy-Stream target are being built</td></tr>
 <tr><td>Live top-n queries and live queries over a cluster</td><td>Planned, the last part of the reactive API</td></tr>
 <tr><td>The remaining long simulated fault runs and the full published benchmark set</td><td>In progress</td></tr>
 <tr><td>A prebuilt server binary that chooses its data models with <code>--features</code></td><td>Planned (<a href="building.html">Building</a>)</td></tr>
