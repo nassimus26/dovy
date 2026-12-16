@@ -38,6 +38,9 @@ pub value CacheOptions(
     // In a cluster: entries a group applies between two snapshots of its
     // keys, each of which replaces its log up to there; 0 never.
     pub snapshotEvery: Int = 100000,
+    // In a cluster: false runs the node without a port, for a program that
+    // only calls `execute` (simulated clusters in tests).
+    pub listen: Bool = true,
 )
 
 // Where the cluster's state is, once the node has joined it.
@@ -57,7 +60,7 @@ pub value CacheError(pub detail: String) : Error {
 }
 
 // A running server.
-pub shared class CacheServer(internal listener: TcpListener, pub store: Store, internal hub: Hub, internal host: String, internal password: String?) : Closeable {
+pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, internal hub: Hub, internal host: String, internal password: String?) : Closeable {
     let scope = TaskScope()
     let open = Clients()
     let cell = LinkCell()
@@ -66,7 +69,7 @@ pub shared class CacheServer(internal listener: TcpListener, pub store: Store, i
     pub get link: CacheLink? = cell.get()
 
     // The port it listens on.
-    pub get port: Int = (listener.localAddress().ok()?.port) ?? 0
+    pub get port: Int = (listener?.localAddress()?.ok()?.port) ?? 0
 
     // Starts a server (port 0 picks a free port).
     pub static fun start(options: CacheOptions = CacheOptions()): Result<CacheServer, NetError> {
@@ -89,10 +92,10 @@ pub shared class CacheServer(internal listener: TcpListener, pub store: Store, i
     // slots are spread over groups kept on `options.replicas` nodes each,
     // and clients are sent to each slot's leader with `MOVED`.
     pub static fun startCluster(on: Cluster, id: Int, peers: List<RaftPeer>, options: CacheOptions = CacheOptions(), config: RaftConfig = RaftConfig()): Result<CacheServer, CacheError> {
-        let listener = match TcpListener.bind(options.host, options.port) {
+        let listener: TcpListener? = if not options.listen { null } else { match TcpListener.bind(options.host, options.port) {
             Ok(l) -> l
             Err(e) -> return Err(CacheError(e.message))
-        }
+        } }
         let store = Store(1)
         store.clusterMode()
         if options.maxMemory > 0 {
@@ -105,13 +108,15 @@ pub shared class CacheServer(internal listener: TcpListener, pub store: Store, i
         let link = match startLink(store, server.scope, on, id, peers, groups, options.replicas, config, options.logs, options.join, options.lostAfter, options.snapshotEvery) {
             Ok(l) -> l
             Err(e) -> {
-                listener.close()
+                listener?.close()
                 return Err(CacheError(e))
             }
         }
         server.setLink(link)
         let s = server.scope
-        s.spawn { server.acceptAll() }
+        if listener != null {
+            s.spawn { server.acceptAll() }
+        }
         let host = options.host
         let port = server.port
         // Tell the cluster where clients reach this node.
@@ -126,13 +131,50 @@ pub shared class CacheServer(internal listener: TcpListener, pub store: Store, i
         return Ok(server)
     }
 
+    // Runs one command on this cluster node as a client would, without a
+    // connection: a write goes through its group's log here when this node
+    // leads the group, a read is answered from this node's copy; otherwise
+    // the answer is `MOVED`, `CROSSSLOT` or `TRYAGAIN`, as a client gets.
+    pub fun execute(words: List<Bytes>): Reply {
+        let l = link ?? return err("execute needs a cluster node")
+        if words.count == 0 {
+            return err("empty command")
+        }
+        let spec = lookupCommand(words[0]) ?? return err("unknown command '${text(words[0])}'")
+        if not arityOk(spec, words.count) {
+            return wrongArity(spec.name)
+        }
+        let keys = keysOf(spec, words)
+        if keys.count == 0 {
+            return err("execute takes commands on keys")
+        }
+        let slot = keySlot(keys[0])
+        for k in keys {
+            if keySlot(k) != slot {
+                return Reply.Error("CROSSSLOT Keys in request don't hash to the same slot")
+            }
+        }
+        let group = l.slots.groupOf(slot)
+        if group == 0 {
+            return Reply.Error("CLUSTERDOWN Hash slot not served")
+        }
+        if not l.leads(group) {
+            return Reply.Error("MOVED $slot node ${l.leaderOf(group)}")
+        }
+        if not spec.isWrite {
+            return store.run(l.spaces.dbOf(group), words, 3)
+        }
+        return l.write(group, 0, 3, [words], false)
+    }
+
     internal fun setLink(l: CacheLink) {
         cell.set(l)
     }
 
     internal fun acceptAll() {
+        let l = listener ?? return
         while true {
-            match listener.accept() {
+            match l.accept() {
                 Ok(tcp) -> {
                     let id = store.clientConnected()
                     if not open.add(id, tcp, addressOf(tcp)) {
@@ -164,12 +206,15 @@ pub shared class CacheServer(internal listener: TcpListener, pub store: Store, i
         if not open.close() {
             return
         }
-        let local = if host == "0.0.0.0" or host == "::" { "127.0.0.1" } else { host }
-        match TcpStream.connect(local, port) {
-            Ok(t) -> t.close()
-            Err(_) -> {}
+        let l0 = listener
+        if l0 != null {
+            let local = if host == "0.0.0.0" or host == "::" { "127.0.0.1" } else { host }
+            match TcpStream.connect(local, port) {
+                Ok(t) -> t.close()
+                Err(_) -> {}
+            }
+            l0.close()
         }
-        listener.close()
         for c in open.all() {
             _ = c.shutdownWrite()
         }
@@ -1152,8 +1197,17 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         return if g == 0 { db } else { l.spaces.dbOf(g) }
     }
 
+    // As on a Redis cluster node, the keys commands see the slots this node
+    // serves as a primary: the groups it leads (on a READONLY connection,
+    // every group it keeps), so the sum over the primaries counts each key
+    // once.
     fun keyless(l: CacheLink, a: List<Bytes>, cmd: String): Reply {
-        let dbs = l.spaces.all()
+        var dbs: List<Int> = []
+        for g in l.slots.groups().sorted() {
+            if l.leads(g) or (readOnly and l.local.runs(g)) {
+                dbs.add(l.spaces.dbOf(g))
+            }
+        }
         match cmd {
             "dbsize" -> {
                 var n = 0
@@ -1193,6 +1247,14 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 var pos = cursor % 4096
                 var inner = cursor / 4096
                 var keys: List<Reply> = []
+                var wanted = 10
+                var at = 2
+                while at + 1 < a.count {
+                    if text(a[at]).lower() == "count" {
+                        wanted = parseInt(a[at + 1]) ?? 10
+                    }
+                    at += 2
+                }
                 while pos < dbs.count {
                     var args = a
                     args[1] = "$inner".bytes()
@@ -1219,7 +1281,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                     }
                     pos += 1
                     inner = 0
-                    if keys.count > 0 and pos < dbs.count {
+                    if keys.count >= wanted and pos < dbs.count {
                         return Reply.Array([bulkText("$pos"), Reply.Array(keys)])
                     }
                 }
@@ -1635,13 +1697,21 @@ fun isMovingReply(r: Reply): Bool = match r {
 }
 
 // The nodes of group `g`, its leader first.
+// The nodes CLUSTER SLOTS and SHARDS show for group `g`: its leader, then
+// the replicas that lead no group. A Redis node is a primary or a replica,
+// never both, and clients keep one role per node: a node that leads one
+// group and follows another would be taken for a replica everywhere.
 fun nodesOf(l: CacheLink, g: Int, leader: Int): List<Int> {
     var out: List<Int> = []
     if leader != 0 {
         out.add(leader)
     }
+    var leaders: Set<Int> = Set()
+    for other in l.slots.groups() {
+        leaders.add(l.leaderOf(other))
+    }
     for n in l.slots.replicasOf(g) {
-        if n != leader {
+        if n != leader and not leaders.contains(n) {
             out.add(n)
         }
     }

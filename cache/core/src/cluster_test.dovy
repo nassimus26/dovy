@@ -115,7 +115,10 @@ test "a cluster sends clients to each slot's leader, and keeps the data of a los
     for i in 0..<30 {
         assert c.call(["GET", "key$i"]) == "\"v$i\""
     }
-    // Every node keeps every group here: DBSIZE and SCAN see them all.
+    // Every node keeps every group here: on a READONLY connection DBSIZE
+    // and SCAN see them all (without it, only the groups the node leads,
+    // as a Redis primary sees its own slots).
+    assert direct.call(["READONLY"]) == "OK"
     assert soon({ direct.call(["DBSIZE"]) == "(integer) 33" })
     var seen = 0
     var cursor = "0"
@@ -499,6 +502,7 @@ test "@Cached keeps its results in the cluster, shared by every process that use
     // they carry the time to live.
     let c = Follower(r)
     let d = Client(TcpStream.connect("127.0.0.1", r.servers[1].port).ok() ?? fail("connect"))
+    assert d.call(["READONLY"]) == "OK"
     assert soon({ d.call(["DBSIZE"]) == "(integer) 2" })
     // A second client, as another process would have, gets the kept value.
     disconnect(client)
