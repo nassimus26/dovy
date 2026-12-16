@@ -26,6 +26,19 @@ def check(cond, what):
     print("ok:", what)
 
 
+def eventually(test, seconds=5.0):
+    """Whether test() turns true within `seconds`. In a cluster, as with
+    Kafka, a node learns of a new or deleted topic shortly after the node
+    that answered the request: a client may ask another one first."""
+    end = time.time() + seconds
+    while True:
+        if test():
+            return True
+        if time.time() > end:
+            return False
+        time.sleep(0.1)
+
+
 def kafka_python(bootstrap):
     from kafka import KafkaAdminClient, KafkaConsumer, KafkaProducer, TopicPartition
     from kafka.admin import NewTopic
@@ -33,7 +46,7 @@ def kafka_python(bootstrap):
     topic = "kp-" + uuid.uuid4().hex[:8]
     admin = KafkaAdminClient(bootstrap_servers=bootstrap)
     admin.create_topics([NewTopic(topic, num_partitions=3, replication_factor=1)])
-    check(topic in admin.list_topics(), "kafka-python: topic created and listed")
+    check(eventually(lambda: topic in admin.list_topics()), "kafka-python: topic created and listed")
 
     producer = KafkaProducer(bootstrap_servers=bootstrap, acks="all", linger_ms=5)
     futures = [producer.send(topic, key=b"k%d" % i, value=b"v%d" % i) for i in range(300)]
@@ -72,7 +85,7 @@ def kafka_python(bootstrap):
     described = describe([group])
     check(group in str(described), "kafka-python: the group is described")
     admin.delete_topics([topic])
-    check(topic not in admin.list_topics(), "kafka-python: topic deleted")
+    check(eventually(lambda: topic not in admin.list_topics()), "kafka-python: topic deleted")
     admin.close()
     producer.close()
 
