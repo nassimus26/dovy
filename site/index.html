@@ -111,27 +111,18 @@ fun area(s: Shape): f64 = match s {     // exhaustive
     Rect(w, h) -&gt; w * h
 }
 
-fun load(name: String): Shape {   // can wait, no async fun
+fun load(name: String): Shape {     // may block: no `async fun` needed
     sleep(50ms)
     return if name == "wheel" { Shape.Circle(1.0) } else { Shape.Rect(2.0, 3.0) }
 }
 
 fun main() {
-    // Load the wheel and the door at the same time:
-    let wheel = async { load("wheel") }   // task 1 starts
-    let door  = async { load("door") }    // task 2 starts
-    // Wait for both: 50 ms in all, not 100.
+    let wheel = async { load("wheel") }   // wheel and door load at once
+    let door  = async { load("door") }
     let shapes = [await wheel, await door]
-    // One area per core, then the sum.
     let total = shapes.parMap { area(it) }.sum()
     print("${shapes.count} shapes, total area ${total}")
 }</code></pre>
-        <div class="run-viz" id="run-viz" hidden aria-hidden="true">
-          <div class="rv-caption" id="rv-caption">&nbsp;</div>
-          <div class="rv-row"><span class="rv-label">task 1 · load("wheel")</span><span class="rv-bar"><i id="rv-b1"></i></span></div>
-          <div class="rv-row"><span class="rv-label">task 2 · load("door")</span><span class="rv-bar"><i id="rv-b2"></i></span></div>
-          <div class="rv-cores"><span class="rv-core" id="rv-c1">core 1 · area(Circle) = 3.14159</span><span class="rv-core" id="rv-c2">core 2 · area(Rect) = 6.0</span><span class="rv-sum" id="rv-sum">sum = 9.14159</span><span class="rv-clock" id="rv-clock">0 ms</span></div>
-        </div>
         <div class="code-out"><span class="prompt">$ dovy run</span>
 2 shapes, total area 9.14159</div>
       </div>
@@ -672,6 +663,6 @@ dovy run</code></pre></div>
 </footer>
 <script src="common.js?v=20261215nav" defer></script>
 <script src="app.js?v=20261214v" defer></script>
-<script src="hero-run.js?v=20261216a" defer></script>
+<script src="hero-hints.js?v=20261216a" defer></script>
 </body>
 </html>

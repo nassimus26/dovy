@@ -478,19 +478,10 @@ table.data thead th { color: var(--ink-2); font-weight: 600; }
   .home-nav .links { gap: 8px 11px; font-size: .88rem; }
 }
 
-/* Home hero: the shapes.dovy program, animated as it runs (hero-run.js). */
-.code-card pre.rv-on { position: relative; }
-.rv-line { position: absolute; left: 0; right: 0; height: 1.6em; background: rgba(0, 168, 240, .16); border-left: 3px solid #00a8f0; pointer-events: none; transition: top .35s ease, opacity .3s; opacity: 0; }
-.run-viz { border-top: 1px solid rgba(255,255,255,.08); padding: 10px 20px 12px; font: 12px/1.5 var(--mono); color: #b8c3e6; display: grid; gap: 6px; }
-.rv-caption { color: #e6ecff; font-family: var(--font); font-size: 13px; min-height: 1.5em; }
-.rv-row { display: grid; grid-template-columns: 190px 1fr; align-items: center; gap: 10px; }
-.rv-bar { height: 8px; border-radius: 4px; background: rgba(255,255,255,.08); overflow: hidden; }
-.rv-bar i { display: block; height: 100%; width: 0; border-radius: 4px; background: linear-gradient(90deg, #00e8f2, #00a8f0); }
-.rv-bar i.done { background: #28c840; }
-.rv-cores { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.rv-core, .rv-sum { padding: 2px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,.12); opacity: .35; transition: opacity .3s, border-color .3s, background .3s; }
-.rv-core.on, .rv-sum.on { opacity: 1; border-color: #00a8f0; background: rgba(0,168,240,.14); }
-.rv-sum.on { border-color: #28c840; background: rgba(40,200,64,.14); color: #b9f6c8; }
-.rv-clock { margin-left: auto; color: #8b95b8; }
-.code-out.rv-wait { opacity: .25; transition: opacity .3s; }
-@media (max-width: 560px) { .rv-row { grid-template-columns: 1fr; gap: 3px; } }
+/* Home hero: hints on async, await and parMap (hero-hints.js). */
+.hint { text-decoration: underline dotted rgba(0, 168, 240, .7); text-underline-offset: 3px; cursor: help; outline: none; }
+.hint:focus-visible { box-shadow: 0 0 0 2px #00a8f0; border-radius: 3px; }
+.hint-tip { position: absolute; z-index: 50; max-width: 320px; padding: 10px 12px; border-radius: 10px; font: 13px/1.5 var(--font);
+  color: #e6ecff; background: #16204a; border: 1px solid rgba(0, 168, 240, .45); box-shadow: 0 14px 34px -12px rgba(0, 0, 0, .6); }
+.hint-tip b { color: #7fd8ff; font-family: var(--mono); font-weight: 600; }
+.hint-tip a { display: inline-block; margin-top: 6px; color: #00c8ff; font-weight: 600; }
