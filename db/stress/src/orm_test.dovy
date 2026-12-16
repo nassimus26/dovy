@@ -11,19 +11,11 @@ test "the service layer keeps the bank: @Transactional transfers, rollbacks half
         print("  $f")
     }
     assert r.ok
-    assert r.counters["transfers"] ?? 0 > 20
+    assert r.counters["service transfers"] ?? 0 > 20
     assert r.counters["rolled back half way"] ?? 0 > 0
     assert r.counters["fees rolled back in their savepoint"] ?? 0 > 0
     assert r.counters["conflicts retried"] ?? 0 > 0
 }
 
-@Timeout(300s)
-test "the service layer through kill -9 of the server keeps every acknowledged transfer and nothing rolled back" {
-    let r = ormCrash(freshDir("t-orm-crash"), OrmConfig(clients = 6, accounts = 12), 3)
-    print(r.line())
-    for f in r.failures {
-        print("  $f")
-    }
-    assert r.ok
-    assert r.counters["recoveries"] ?? 0 == 3
-}
+// The kill -9 run (`dovydb_stress orm-crash`) restarts this program as its
+// server, so it runs from the built program, not from the test binary.

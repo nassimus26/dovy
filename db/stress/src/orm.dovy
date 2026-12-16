@@ -129,7 +129,7 @@ class BankService(db: sql.Database, accounts: any AccountRepo, moves: any MoveRe
 }
 
 // What the clients did, by transfer id.
-shared class OrmLedger() {
+internal shared class OrmLedger() {
     var acked: Map<Int, (Int, Int, Int)> = Map()
     var refused: Set<Int> = Set()
     var vanished: Set<Int> = Set()
@@ -287,7 +287,7 @@ internal fun serviceCall(service: BankService, c: OrmConfig, rng: Rng, ledger: O
                         stats.count("fees rolled back in their savepoint")
                     }
                     stats.latency(now() - began)
-                    stats.count("transfers")
+                    stats.count("service transfers")
                     return true
                 }
                 Err(e) -> {
@@ -314,7 +314,7 @@ internal fun serviceCall(service: BankService, c: OrmConfig, rng: Rng, ledger: O
             Ok(_) -> {
                 ledger.ack(id, from, to, amount)
                 stats.latency(now() - began)
-                stats.count("transfers")
+                stats.count("service transfers")
                 return true
             }
             Err(e) -> {
@@ -351,7 +351,7 @@ internal fun serviceCall(service: BankService, c: OrmConfig, rng: Rng, ledger: O
 // transaction is unknown.
 internal fun lost(e: any Error): Bool {
     let m = e.message
-    return m.contains("closed") or m.contains("connection") or m.contains("reset") or m.contains("broken") or m.contains("end of") or m.contains("EOF")
+    return m.contains("[08007]") or m.contains("[08006]") or m.contains("[57P01]") or m.contains("closed") or m.contains("connection") or m.contains("reset") or m.contains("broken") or m.contains("end of") or m.contains("EOF")
 }
 
 // A client that opens a service transaction by hand, debits an account

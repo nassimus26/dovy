@@ -1615,6 +1615,15 @@ pub shared class ClusterDatabase(
                 return Ok(Unit)
             }
             tries += 1
+            // The first proposal may have been applied after all: then the
+            // layout already says so and there is nothing to propose again.
+            if reply.unknown {
+                _ = refreshLayout(leaders.get(range))
+                let now = layout().range(range)
+                if now != null and now.replicas == next and now.leaving == leaving {
+                    return Ok(Unit)
+                }
+            }
             if not reply.unknown or tries >= 5 {
                 return Err(DbError(DbErrorKind.Io, "range $range did not record its new replicas: ${reply.error}"))
             }
@@ -2345,7 +2354,13 @@ internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int, arch
         let def = binary.decode<RangeDef>(raw).ok() ?? return Ok(false)
         // `before` of a replicas entry is the replica a move takes out next.
         // Its `factor`, when not 0, is the range's new replication factor.
-        t.put(boundsKey(range), binary.encode(RangeDef(range, def.start, def.end, e.replicas, def.gen + 1, e.before, if e.factor > 0 { e.factor } else { def.factor })))?
+        // An entry that changes nothing (a proposal made again because its
+        // outcome was not learned) leaves the range and its gen alone.
+        let factor = if e.factor > 0 { e.factor } else { def.factor }
+        if e.replicas == def.replicas and e.before == def.leaving and factor == def.factor {
+            return Ok(true)
+        }
+        t.put(boundsKey(range), binary.encode(RangeDef(range, def.start, def.end, e.replicas, def.gen + 1, e.before, factor)))?
         return Ok(true)
     }
     if e.kind == 2 {
