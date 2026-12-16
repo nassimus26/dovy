@@ -67,7 +67,28 @@ pub fun commandTable(): List<CommandSpec> = [
     CommandSpec("bitcount", -2, "readonly", 1, 1, 1),
     CommandSpec("bitpos", -3, "readonly", 1, 1, 1),
     CommandSpec("bitop", -4, "write,denyoom", 2, -1, 1),
+    CommandSpec("bitfield", -2, "write,denyoom", 1, 1, 1),
+    CommandSpec("bitfield_ro", -2, "readonly,fast", 1, 1, 1),
+    CommandSpec("geoadd", -5, "write,denyoom", 1, 1, 1),
+    CommandSpec("geopos", -2, "readonly", 1, 1, 1),
+    CommandSpec("geodist", -4, "readonly", 1, 1, 1),
+    CommandSpec("geohash", -2, "readonly", 1, 1, 1),
+    CommandSpec("geosearch", -7, "readonly", 1, 1, 1),
+    CommandSpec("geosearchstore", -8, "write,denyoom", 1, 2, 1),
+    CommandSpec("georadius", -6, "write,denyoom,movablekeys", 1, 1, 1),
+    CommandSpec("georadius_ro", -6, "readonly", 1, 1, 1),
+    CommandSpec("georadiusbymember", -5, "write,denyoom,movablekeys", 1, 1, 1),
+    CommandSpec("georadiusbymember_ro", -5, "readonly", 1, 1, 1),
     CommandSpec("hset", -4, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("hexpire", -6, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("hpexpire", -6, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("hexpireat", -6, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("hpexpireat", -6, "write,denyoom,fast", 1, 1, 1),
+    CommandSpec("httl", -5, "readonly,fast", 1, 1, 1),
+    CommandSpec("hpttl", -5, "readonly,fast", 1, 1, 1),
+    CommandSpec("hexpiretime", -5, "readonly,fast", 1, 1, 1),
+    CommandSpec("hpexpiretime", -5, "readonly,fast", 1, 1, 1),
+    CommandSpec("hpersist", -5, "write,fast", 1, 1, 1),
     CommandSpec("hmset", -4, "write,denyoom,fast", 1, 1, 1),
     CommandSpec("hsetnx", 4, "write,denyoom,fast", 1, 1, 1),
     CommandSpec("hget", 3, "readonly,fast", 1, 1, 1),
@@ -297,6 +318,18 @@ fun movableKeys(name: String, args: List<Bytes>): List<Bytes> {
     match name {
         "lmpop" | "sintercard" | "zmpop" | "zunion" | "zinter" | "zdiff" | "zintercard" | "fcall" | "fcall_ro" | "eval" | "evalsha" -> return counted(args, if name == "fcall" or name == "fcall_ro" or name == "eval" or name == "evalsha" { 2 } else { 1 })
         "blmpop" | "bzmpop" -> return counted(args, 2)
+        "georadius" | "georadiusbymember" -> {
+            var out = [args[1]]
+            var i = 2
+            while i + 1 < args.count {
+                let w = (args[i].decodeUtf8() ?? "").upper()
+                if w == "STORE" or w == "STOREDIST" {
+                    out.add(args[i + 1])
+                }
+                i += 1
+            }
+            return out
+        }
         "sort" | "sort_ro" -> {
             var out = [args[1]]
             var i = 2

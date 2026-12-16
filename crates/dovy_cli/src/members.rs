@@ -3,12 +3,13 @@
 //! Each member is given to another `dovy` of the same command line, so a
 //! member is built exactly as `dovy build <member>` builds it and nothing
 //! of one build reaches another. What a member prints is held until the
-//! members before it have printed theirs: the output reads the same
-//! whatever finished first, and the same as with `--jobs 1`.
+//! members before it have ended, and passed on as it comes from then on:
+//! the output reads the same whatever finished first, and the same as
+//! with `--jobs 1`.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 
@@ -73,6 +74,35 @@ pub fn await_turn() -> bool {
     true
 }
 
+/// What a member has said that was not passed on yet, and how it ended
+/// once it has: whether it succeeded, or why it could not be started.
+#[derive(Default)]
+struct Said {
+    out: Vec<u8>,
+    err: Vec<u8>,
+    ended: Option<Result<bool, String>>,
+}
+
+/// Read `pipe` to its end into the place `at` gives.
+fn keep(
+    pipe: Option<impl std::io::Read>,
+    said: &Mutex<Vec<Said>>,
+    told: &Condvar,
+    at: impl Fn(&mut Vec<Said>) -> &mut Vec<u8>,
+) {
+    let Some(mut pipe) = pipe else { return };
+    let mut chunk = [0u8; 8192];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => {
+                at(&mut said.lock().unwrap_or_else(|e| e.into_inner())).extend_from_slice(&chunk[..n]);
+                told.notify_all();
+            }
+        }
+    }
+}
+
 /// Run this command once for each of `members`, `jobs` at a time, naming
 /// each with `--member`, with turns in the directory `turns` if one is
 /// given; `header` is printed before what a member said.
@@ -88,7 +118,7 @@ pub fn each(
     // The members write to a pipe: they colour what this process would.
     let colour = crate::diag::coloured();
     let next = AtomicUsize::new(0);
-    let done: Mutex<Vec<Option<std::io::Result<Output>>>> = Mutex::new(members.iter().map(|_| None).collect());
+    let said: Mutex<Vec<Said>> = Mutex::new(members.iter().map(|_| Said::default()).collect());
     let told = Condvar::new();
     let mut ok = true;
     std::thread::scope(|scope| {
@@ -99,44 +129,62 @@ pub fn each(
                     let Some(member) = members.get(i) else { break };
                     let mut cmd = Command::new(&exe);
                     cmd.args(&args).arg("--member").arg(member).stdin(Stdio::null());
+                    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
                     if let Some(dir) = turns {
                         cmd.env(TURNS, dir).env(TURN, i.to_string());
                     }
                     if colour {
                         cmd.env("CLICOLOR_FORCE", "1");
                     }
-                    let out = cmd.output();
+                    let ended = match cmd.spawn() {
+                        Ok(mut child) => {
+                            let (out, err) = (child.stdout.take(), child.stderr.take());
+                            // What the member says is kept as it comes, so
+                            // that it never waits to be read.
+                            std::thread::scope(|pipes| {
+                                pipes.spawn(|| keep(out, &said, &told, |s| &mut s[i].out));
+                                keep(err, &said, &told, |s| &mut s[i].err);
+                            });
+                            child.wait().map(|status| status.success()).map_err(|e| e.to_string())
+                        }
+                        Err(e) => Err(e.to_string()),
+                    };
                     if let Some(dir) = turns {
                         let _ = std::fs::write(dir.join(i.to_string()), "");
                     }
-                    done.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(out);
+                    said.lock().unwrap_or_else(|e| e.into_inner())[i].ended = Some(ended);
                     told.notify_all();
                 }
             });
         }
+        // The member whose turn it is to be heard is heard as it speaks.
         for (i, member) in members.iter().enumerate() {
-            let out = {
-                let mut all = done.lock().unwrap_or_else(|e| e.into_inner());
-                loop {
-                    if let Some(out) = all[i].take() {
-                        break out;
-                    }
-                    all = told.wait(all).unwrap_or_else(|e| e.into_inner());
-                }
-            };
             if let Some(line) = header(member) {
                 eprintln!("{line}");
             }
-            match out {
-                Ok(out) => {
-                    let _ = std::io::stdout().write_all(&out.stdout);
-                    let _ = std::io::stdout().flush();
-                    let _ = std::io::stderr().write_all(&out.stderr);
-                    ok &= out.status.success();
-                }
-                Err(e) => {
-                    eprintln!("error: {}: cannot start `dovy`: {e}", member.display());
-                    ok = false;
+            loop {
+                let (out, err, ended) = {
+                    let mut all = said.lock().unwrap_or_else(|e| e.into_inner());
+                    while all[i].out.is_empty() && all[i].err.is_empty() && all[i].ended.is_none() {
+                        all = told.wait(all).unwrap_or_else(|e| e.into_inner());
+                    }
+                    let one = &mut all[i];
+                    (std::mem::take(&mut one.out), std::mem::take(&mut one.err), one.ended.take())
+                };
+                let _ = std::io::stdout().write_all(&out);
+                let _ = std::io::stdout().flush();
+                let _ = std::io::stderr().write_all(&err);
+                match ended {
+                    None => {}
+                    Some(Ok(success)) => {
+                        ok &= success;
+                        break;
+                    }
+                    Some(Err(e)) => {
+                        eprintln!("error: {}: cannot start `dovy`: {e}", member.display());
+                        ok = false;
+                        break;
+                    }
                 }
             }
         }
