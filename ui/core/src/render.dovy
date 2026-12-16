@@ -19,33 +19,24 @@ pub enum Op {
     Unclip
 }
 
-/// The colours of the reference look until themes land.
-internal const INK: Color = Color(32, 33, 36, 255)
-internal const MUTED: Color = Color(110, 113, 120, 255)
-internal const PAPER: Color = Color(255, 255, 255, 255)
-internal const SURFACE: Color = Color(232, 234, 238, 255)
-internal const ACCENT: Color = Color(0, 99, 200, 255)
-internal const LINE: Color = Color(160, 164, 172, 255)
-internal const RING: Color = Color(0, 168, 240, 255)
-internal const SCRIM: Color = Color(0, 0, 0, 96)
-
 extend Window {
     /// The frame as a display list.
     pub fun displayList(): List<Op> {
         var ops: List<Op> = []
-        ops.add(Op.Fill(Rect(0, 0, width, height), PAPER))
+        let pal = palette()
+        ops.add(Op.Fill(Rect(0, 0, width, height), pal.paper))
         if root == 0 {
             return ops
         }
         self.paint(root, &ops)
         // Dialogs over the rest, behind a scrim.
         for d in openTraps() {
-            ops.add(Op.Fill(Rect(0, 0, width, height), SCRIM))
+            ops.add(Op.Fill(Rect(0, 0, width, height), pal.scrim))
             self.paint(d, &ops)
         }
         if focusedEl != 0 and keyboardModality {
             let b = boundsOf(focusedEl)
-            ops.add(Op.Stroke(Rect(b.x - 2, b.y - 2, b.w + 4, b.h + 4), RING, 2))
+            ops.add(Op.Stroke(Rect(b.x - 2, b.y - 2, b.w + 4, b.h + 4), pal.ring, 2))
         }
         return ops
     }
@@ -57,26 +48,29 @@ extend Window {
         }
         let b = boundsOf(e)
         let m = modsOf(e)
+        let pal = palette()
         if m != null and m.background != null {
-            ops.add(Op.Fill(b, m.background ?? PAPER))
+            ops.add(Op.Fill(b, m.background ?? pal.paper))
         }
         let enabled = isEnabled(e)
         if k == K_TEXT {
             let p = texts.get(arena.props[Int(e)])
-            self.paintText(p.text, p.size, b, INK, &ops)
+            let ink = if m != null and m.role == Role.Alert then pal.error else pal.ink
+            self.paintText(p.text, p.size, b, ink, &ops)
         } else if k == K_BUTTON {
             let p = buttons.get(arena.props[Int(e)])
             let primary = p.role == ButtonRole.Default
-            let fill = if not enabled then SURFACE else if primary then ACCENT else SURFACE
-            let ink = if not enabled then LINE else if primary then PAPER else INK
+            let fill =
+                if not enabled then pal.surface else if primary then pal.accent else pal.surface
+            let ink = if not enabled then pal.line else if primary then pal.onAccent else pal.ink
             ops.add(Op.Fill(b, fill))
             let label = labelOf(e) ?? p.label
             let s = textSize(label, 14, INF)
             ops.add(Op.Glyphs(b.x + (b.w - s.w) / 2, b.y + (b.h - s.h) / 2, label, 14, ink))
         } else if k == K_FIELD {
             let p = fields.get(arena.props[Int(e)])
-            ops.add(Op.Fill(b, PAPER))
-            ops.add(Op.Stroke(b, if enabled then LINE else SURFACE, 1))
+            ops.add(Op.Fill(b, pal.paper))
+            ops.add(Op.Stroke(b, if enabled then pal.line else pal.surface, 1))
             let v = p.value.peek()
             let shown =
                 if v.isEmpty then p.label else if p.secure then "*".repeat(v.charCount()) else v
@@ -87,7 +81,7 @@ extend Window {
                     b.y + (b.h - 17.5) / 2,
                     shown,
                     14,
-                    if v.isEmpty then MUTED else INK,
+                    if v.isEmpty then pal.muted else pal.ink,
                 ),
             )
             ops.add(Op.Unclip)
@@ -95,11 +89,11 @@ extend Window {
             let p = checks.get(arena.props[Int(e)])
             let box = Rect(b.x + 4, b.y + (b.h - 16) / 2, 16, 16)
             if p.value.peek() {
-                ops.add(Op.Fill(box, if enabled then ACCENT else LINE))
-                ops.add(Op.Fill(Rect(box.x + 4, box.y + 7, 8, 2), PAPER))
+                ops.add(Op.Fill(box, if enabled then pal.accent else pal.line))
+                ops.add(Op.Fill(Rect(box.x + 4, box.y + 7, 8, 2), pal.paper))
             } else {
-                ops.add(Op.Fill(box, PAPER))
-                ops.add(Op.Stroke(box, LINE, 1))
+                ops.add(Op.Fill(box, pal.paper))
+                ops.add(Op.Stroke(box, pal.line, 1))
             }
             let label = labelOf(e) ?? p.label
             ops.add(
@@ -108,12 +102,12 @@ extend Window {
                     b.y + (b.h - 17.5) / 2,
                     label,
                     14,
-                    if enabled then INK else LINE,
+                    if enabled then pal.ink else pal.line,
                 ),
             )
         } else if k == K_DIALOG {
-            ops.add(Op.Fill(b, PAPER))
-            ops.add(Op.Stroke(b, LINE, 1))
+            ops.add(Op.Fill(b, pal.paper))
+            ops.add(Op.Stroke(b, pal.line, 1))
         }
         let clips = k == K_SCROLL or k == K_LAZY
         if clips {

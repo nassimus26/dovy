@@ -1,0 +1,346 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Replications between databases under real crashes
+// (db/docs/cross-database-replication.md): the source database, with the
+// program that runs its replications and a writer, is one process (this
+// program's `replica-source` command); the target database is another,
+// served over PostgreSQL's protocol (`serve`). At random moments one of
+// them, or both, is killed with SIGKILL and started again on its
+// directory. At the end every replication must hold exactly the result
+// of its query over the source: a whole table, a join with computed
+// columns and a filter, and a group. A commit lost or applied twice, a
+// row left behind or a stale row all show as a difference.
+
+import os
+import os.{Process}
+import sql
+import sql.{SqlValue}
+import dovydb.{Database, Datum}
+import dovydb_sql.{Session}
+import dovydb_replicate.{Replications}
+
+pub value ReplicaCrashConfig(
+    pub rounds: Int = 8,
+    pub minRun: Duration = 300ms,
+    pub maxRun: Duration = 2s,
+    pub seed: Int = 1,
+)
+
+// Each replication: its name, the query over the source, and the query
+// of the target giving the same rows in the same order.
+internal const REPLICAS: List<(String, String, String)> = [
+    ("whole", "select id, owner, balance from accounts order by id", "select id, owner, balance from accounts order by id"),
+    ("rich", "select a.id, o.name, a.balance * 2 from accounts a join owners o on o.id = a.owner where a.balance > 50 order by a.id", "select id, name, doubled from rich order by id"),
+    ("totals", "select owner, count(*), sum(balance) from accounts group by owner order by owner", "select owner, n, total from totals order by owner"),
+]
+
+internal fun targetUrl(port: Int): String = "postgresql://dovy@127.0.0.1:$port/db?sslmode=disable"
+
+// The source's tables and replications, made before any process runs.
+internal fun setUpSource(dir: String, port: Int): Result<Unit, String> {
+    let db = match Database.open(dir) {
+        Ok(d) -> d
+        Err(e) -> return Err(e.detail)
+    }
+    let s = Session(db)
+    let url = targetUrl(port)
+    var statements = [
+        "create table owners (id int primary key, name text)",
+        "create table accounts (id int primary key, owner int, balance int)",
+        "create replication whole to '$url' into accounts",
+        "create replication rich to '$url' into rich (key id) as select a.id, o.name, a.balance * 2 as doubled from accounts a join owners o on o.id = a.owner where a.balance > 50",
+        "create replication totals to '$url' into totals (key owner) as select owner, count(*) as n, sum(balance) as total from accounts group by owner",
+    ]
+    for i in 1..10 {
+        statements.add("insert into owners values ($i, 'owner $i')")
+    }
+    for i in 1..100 {
+        statements.add("insert into accounts values ($i, ${1 + i % 10}, ${i % 90})")
+    }
+    for text in statements {
+        match s.execute(text) {
+            Ok(_) -> {}
+            Err(e) -> {
+                db.close()
+                return Err("$text: ${e.message}")
+            }
+        }
+    }
+    db.close()
+    return Ok(Unit)
+}
+
+internal fun shownDatum(d: Datum): String = match d {
+    Datum.Null -> "null"
+    Datum.B(v) -> if v { "t" } else { "f" }
+    Datum.I(v) -> "$v"
+    Datum.F(v) -> "${Int(v)}"
+    Datum.S(v) -> v
+}
+
+internal fun shownValue(v: SqlValue): String = match v {
+    SqlValue.Null -> "null"
+    SqlValue.Boolean(b) -> if b { "t" } else { "f" }
+    SqlValue.Integer(n) -> "$n"
+    SqlValue.Real(x) -> "${Int(x)}"
+    SqlValue.Text(t) -> t
+    SqlValue.Many(_) -> "?"
+}
+
+// One random transaction of the writer; errors (a conflict, a key taken)
+// are part of the run.
+internal fun writeSome(s: Session, rng: Rng) {
+    _ = s.execute("begin")
+    for _ in 0..<(1 + rng.next(4)) {
+        let id = 1 + rng.next(200)
+        let text = match rng.next(6) {
+            0 -> "insert into accounts values ($id, ${1 + rng.next(10)}, ${rng.next(100)}) on conflict (id) do update set balance = excluded.balance"
+            1 -> "delete from accounts where id = $id"
+            2 -> "update owners set name = 'owner ${rng.next(1000)}' where id = ${1 + rng.next(10)}"
+            3 -> "update accounts set owner = ${1 + rng.next(10)} where id = $id"
+            else -> "update accounts set balance = balance + ${rng.next(41) - 20} where id = $id"
+        }
+        match s.execute(text) {
+            Ok(_) -> {}
+            Err(_) -> {
+                _ = s.execute("rollback")
+                return
+            }
+        }
+    }
+    _ = s.execute("commit")
+}
+
+// The `replica-source` command: open the source, run its replications,
+// and write until killed; with `verify`, stop writing and wait until
+// every replication holds its query's result, printing `converged` or
+// what differs.
+pub fun replicaSource(dir: String, port: Int, seed: Int, verify: Bool): Bool {
+    let db = match Database.open(dir) {
+        Ok(d) -> d
+        Err(e) -> {
+            print("failed: ${e.detail}")
+            return false
+        }
+    }
+    let running = match Replications.start(db) {
+        Ok(r) -> r
+        Err(e) -> {
+            print("failed: ${e.message}")
+            return false
+        }
+    }
+    let s = Session(db)
+    print("ready")
+    if not verify {
+        let rng = Rng.seeded(seed)
+        while true {
+            writeSome(s, rng)
+        }
+    }
+    let target = match connectTo(port) {
+        Ok(c) -> c
+        Err(e) -> {
+            print("failed: cannot reach the target: ${e.detail}")
+            return false
+        }
+    }
+    let started = now()
+    var last = ""
+    while now() - started < 120000000000 {
+        var differs = List<String>()
+        for (name, here, there) in REPLICAS {
+            let want = match s.execute(here) {
+                Ok(rs) -> rs.rows.map { r -> r.map(shownDatum).join("|") }
+                Err(e) -> ["error ${e.message}"]
+            }
+            let got = match target.query(there) {
+                Ok(rows) -> rows.rows.map { r -> r.map(shownValue).join("|") }
+                Err(e) -> ["error ${e.detail}"]
+            }
+            if want != got {
+                var missing = want.filter { not got.contains(it) }
+                var extra = got.filter { not want.contains(it) }
+                differs.add("$name: ${want.count} rows wanted, ${got.count} held; missing ${missing.take(5)}, extra ${extra.take(5)}")
+            }
+        }
+        if differs.isEmpty {
+            let (_, newest) = db.slots().ok() ?? (Map<String, Int>(), 0)
+            print("converged at commit $newest")
+            running.close()
+            db.close()
+            return true
+        }
+        last = differs.join("; ")
+        sleep(100ms)
+    }
+    var states = List<String>()
+    match s.execute("select name, state, applied_token, source_token, last_error from dovy_replications") {
+        Ok(rs) -> {
+            for r in rs.rows {
+                states.add(r.map(shownDatum).join("|"))
+            }
+        }
+        Err(_) -> {}
+    }
+    print("diverged: $last; replications $states")
+    running.close()
+    db.close()
+    return false
+}
+
+// Start a child process of this program with `args`, and wait for its
+// first line.
+internal fun startChild(exe: String, args: List<String>): Result<(Process, String), String> {
+    let p = match os.start(exe, args, stderr = os.Stdio.Inherit) {
+        Ok(p) -> p
+        Err(e) -> return Err("start ${args[0]}: ${e.message}")
+    }
+    var text = ""
+    let started = now()
+    while not text.contains("\n") {
+        if now() - started > 60000000000 {
+            p.close()
+            return Err("${args[0]} did not start within a minute: $text")
+        }
+        let got = match p.stdout.read(4096) {
+            Ok(s) -> s
+            Err(e) -> return Err("reading ${args[0]}: ${e.message}")
+        }
+        if got == "" {
+            return Err("${args[0]} ended before starting: $text (status ${p.status().ok() ?? null})")
+        }
+        text = text + got
+    }
+    return Ok((p, text.split("\n")[0]))
+}
+
+// Read the rest of a child's output until it ends.
+internal fun restOf(p: Process): String {
+    var text = ""
+    while true {
+        let got = p.stdout.read(4096).ok() ?? ""
+        if got == "" {
+            return text
+        }
+        text = text + got
+    }
+    return text
+}
+
+internal fun killed(p: Process) {
+    _ = p.kill()
+    _ = p.wait()
+    p.close()
+}
+
+pub fun replicaCrash(dir: String, c: ReplicaCrashConfig): Report {
+    let stats = Stats()
+    let settings = "${c.rounds} rounds, seed ${c.seed}"
+    let start = now()
+    let exe = os.executablePath() ?? {
+        stats.failure("cannot find this program's path")
+        return reportOf("replication crash loop", settings, stats, start)
+    }
+    let rng = Rng.seeded(c.seed)
+    let sourceDir = "$dir/source"
+    let targetDir = "$dir/target"
+    // The target first, for its port; later starts reuse it.
+    let (firstTarget, line) = match startChild(exe, ["serve", targetDir, "0"]) {
+        Ok(v) -> v
+        Err(e) -> {
+            stats.failure(e)
+            return reportOf("replication crash loop", settings, stats, start)
+        }
+    }
+    let port = line.drop("listening on ".charCount()).trim().toInt() ?? 0
+    var target: Process? = firstTarget
+    match setUpSource(sourceDir, port) {
+        Ok(_) -> {}
+        Err(e) -> {
+            stats.failure("set up: $e")
+            killed(firstTarget)
+            return reportOf("replication crash loop", settings, stats, start)
+        }
+    }
+    var source: Process? = null
+    for round in 0..<c.rounds {
+        if target == null {
+            match startChild(exe, ["serve", targetDir, "$port"]) {
+                Ok((p, _)) -> {
+                    target = p
+                }
+                Err(e) -> {
+                    stats.failure("round $round: $e")
+                    break
+                }
+            }
+        }
+        if source == null {
+            match startChild(exe, ["replica-source", sourceDir, "$port", "${c.seed * 31 + round}"]) {
+                Ok((p, first)) -> {
+                    if first != "ready" {
+                        stats.failure("round $round: the source said $first")
+                        break
+                    }
+                    source = p
+                }
+                Err(e) -> {
+                    stats.failure("round $round: $e")
+                    break
+                }
+            }
+        }
+        let span = c.maxRun.nanos - c.minRun.nanos
+        sleep(Duration(c.minRun.nanos + (if span > 0 { rng.next(Int(span / 1000000) + 1) * 1000000 } else { 0 })))
+        // Kill the source, the target, or both at once.
+        let which = rng.next(3)
+        let src = source
+        if which != 1 and src != null {
+            killed(src)
+            source = null
+            stats.count("source kills")
+        }
+        let dst = target
+        if which != 0 and dst != null {
+            killed(dst)
+            target = null
+            stats.count("target kills")
+        }
+        stats.count("rounds")
+    }
+    let src = source
+    if src != null {
+        killed(src)
+    }
+    if target == null {
+        match startChild(exe, ["serve", targetDir, "$port"]) {
+            Ok((p, _)) -> {
+                    target = p
+                }
+            Err(e) -> stats.failure("restart of the target: $e")
+        }
+    }
+    match startChild(exe, ["replica-source", sourceDir, "$port", "0", "verify"]) {
+        Ok((p, first)) -> {
+            if first != "ready" {
+                stats.failure("verify: the source said $first")
+            }
+            let rest = restOf(p).trim()
+            _ = p.wait()
+            p.close()
+            if rest.startsWith("converged at commit ") {
+                stats.count("source commits", rest.drop("converged at commit ".charCount()).toInt() ?? 0)
+            } else {
+                stats.failure(rest)
+            }
+        }
+        Err(e) -> stats.failure("verify: $e")
+    }
+    let dst = target
+    if dst != null {
+        killed(dst)
+    }
+    return reportOf("replication crash loop", settings, stats, start)
+}

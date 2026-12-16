@@ -1,0 +1,433 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Where a replication writes (db/docs/cross-database-replication.md): a
+// table of a Dovy-DB database in the same program, or of a server that
+// speaks PostgreSQL's protocol (Dovy-DB or PostgreSQL itself). Each batch
+// is written in one transaction together with the replication's row of
+// `dovy_replication`, which holds the source commit token it reached.
+
+import dovydb.*
+import dovydb_sql.*
+
+// An error of a replication; `retry` when trying again later may help
+// (a target that cannot be reached), false when it cannot (a key the
+// query gives twice).
+pub value ReplicateError(pub detail: String, pub code: String = "", pub retry: Bool = true) : Error {
+    pub get message: String = if code == "" { detail } else { "$detail ($code)" }
+}
+
+// What a target holds for one replication: the source commit token its
+// rows are at, that commit's wall-clock time, its phase (`backfill` while
+// the first copy is written, then `stream`), the backfill's token and how
+// many of its rows are written, the definition's counters it follows, and
+// the result's columns (`name:type,...`).
+pub value TargetState(
+    pub token: Int,
+    pub wall: Int,
+    pub phase: String,
+    pub backfillToken: Int,
+    pub position: Int,
+    pub generation: Int,
+    pub rebuild: Int,
+    pub columns: String,
+    // The source's history id when the state was written: a source
+    // restored from a backup has another.
+    pub history: String = ""
+)
+
+// One target transaction: rows written (by key), keys deleted, and the
+// state that goes with them. With `keep`, every key of the table not in
+// it is deleted too (a resync); with `clear`, the table is emptied first.
+pub value Batch(
+    pub replication: String,
+    pub table: String,
+    pub columns: List<Column>,
+    pub key: List<String>,
+    pub upserts: List<List<Datum>>,
+    pub deletes: List<List<Datum>>,
+    pub state: TargetState,
+    pub keep: List<List<Datum>>? = null,
+    pub clear: Bool = false,
+    // Rows quarantined in this transaction (`on_row_error = 'quarantine'`).
+    pub rejects: List<Reject> = [],
+    // Keys whose reject rows go: written now, or every one with `clearRejects`.
+    pub cleared: List<String> = [],
+    pub clearRejects: Bool = false
+)
+
+// A row that failed: its key (as `keyText`), the source token, the row as
+// computed ("" when it could not be) and the error.
+pub value Reject(pub key: String, pub token: Int, pub row: String, pub error: String)
+
+// A target of replications.
+pub trait ReplicationTarget {
+    // How it is shown in `dovy_replications`.
+    fun targetName(): String
+
+    // The state it holds for `replication`, or null when it holds none.
+    fun stateOf(replication: String): Result<TargetState?, ReplicateError>
+
+    // The columns of `table`, or null when there is no such table.
+    fun tableColumns(table: String): Result<List<Column>?, ReplicateError>
+
+    // Create `table` with `columns`, its primary key `key`.
+    fun createTable(table: String, columns: List<Column>, key: List<String>): Result<Unit, ReplicateError>
+
+    // Add `columns` to `table`; false when the target cannot.
+    fun addColumns(table: String, columns: List<Column>): Result<Bool, ReplicateError>
+
+    // Drop `table`.
+    fun dropTable(table: String): Result<Unit, ReplicateError>
+
+    // Write `b` and its state in one transaction.
+    fun apply(b: Batch): Result<Unit, ReplicateError>
+
+    // Try `b`'s rows without its state, and undo them: the error the
+    // target gives, or null when it takes them.
+    fun probe(b: Batch): ReplicateError?
+
+    // The keys of `replication`'s quarantined rows.
+    fun rejectedKeys(replication: String): Result<List<String>, ReplicateError>
+
+    // Remove the state held for `replication`.
+    fun forget(replication: String): Result<Unit, ReplicateError>
+
+    fun closeTarget()
+}
+
+// ---------------------------------------------------------------- SQL targets
+
+// How a SQL target is reached: one statement on its own, or several in
+// one transaction.
+pub trait SqlLink {
+    fun linkName(): String
+
+    fun query(text: String, params: List<Datum>): Result<List<List<Datum>>, ReplicateError>
+
+    fun atomically(statements: List<(String, List<Datum>)>): Result<Unit, ReplicateError>
+
+    // Run `statements` in one transaction and roll it back.
+    fun undone(statements: List<(String, List<Datum>)>): Result<Unit, ReplicateError>
+
+    // The columns of `table`, or null when it does not exist.
+    fun columnsOf(table: String): Result<List<Column>?, ReplicateError>
+
+    fun canAddColumns(): Bool
+
+    fun closeLink()
+}
+
+internal fun quoted(name: String): String = "\"${name.replace("\"", "\"\"")}\""
+
+pub fun sqlType(t: ColumnType): String = match t {
+    ColumnType.Integer -> "bigint"
+    ColumnType.Float -> "double precision"
+    ColumnType.Text -> "text"
+    ColumnType.Boolean -> "boolean"
+}
+
+internal fun encodeColumns(columns: List<Column>): String =
+    columns.map { "${it.name}:${sqlType(it.type)}" }.join(",")
+
+internal const STATE_TABLE: String = "dovy_replication"
+internal const REJECTS_TABLE: String = "dovy_replication_rejects"
+
+internal fun asInt(d: Datum): Int = match d {
+    Datum.I(v) -> v
+    Datum.F(v) -> Int(v)
+    Datum.S(v) -> v.toInt() ?? 0
+    else -> 0
+}
+
+internal fun asText(d: Datum): String = match d {
+    Datum.S(v) -> v
+    Datum.I(v) -> v.toString()
+    Datum.F(v) -> "$v"
+    Datum.B(v) -> if v { "true" } else { "false" }
+    Datum.Null -> ""
+}
+
+// A target reached through SQL: its tables are written with `insert ...
+// on conflict ... do update` and `delete`, and its state kept in the
+// table `dovy_replication`.
+pub class SqlTarget(internal link: any SqlLink) : ReplicationTarget {
+    internal var ready = false
+
+    pub fun targetName(): String = link.linkName()
+
+    internal fun prepare(): Result<Unit, ReplicateError> {
+        if ready {
+            return Ok(Unit)
+        }
+        match link.query("create table if not exists $STATE_TABLE (name text primary key, token bigint not null, wall bigint not null, phase text not null, backfill_token bigint not null, position bigint not null, generation bigint not null, rebuild bigint not null, columns text not null, history text not null)", []) {
+            Ok(_) -> {}
+            Err(e) -> {
+                // Another replication into this database created it at the
+                // same moment.
+                if link.columnsOf(STATE_TABLE)? == null {
+                    return Err(e)
+                }
+            }
+        }
+        match link.query("create table if not exists $REJECTS_TABLE (replication text not null, key text not null, token bigint not null, row text not null, error text not null, at bigint not null, primary key (replication, key))", []) {
+            Ok(_) -> {}
+            Err(e) -> {
+                if link.columnsOf(REJECTS_TABLE)? == null {
+                    return Err(e)
+                }
+            }
+        }
+        ready = true
+        return Ok(Unit)
+    }
+
+    pub fun stateOf(replication: String): Result<TargetState?, ReplicateError> {
+        prepare()?
+        let rows = link.query("select token, wall, phase, backfill_token, position, generation, rebuild, columns, history from $STATE_TABLE where name = \$1", [Datum.S(replication)])?
+        if rows.isEmpty {
+            return Ok(null)
+        }
+        let r = rows[0]
+        return Ok(TargetState(asInt(r[0]), asInt(r[1]), asText(r[2]), asInt(r[3]), asInt(r[4]), asInt(r[5]), asInt(r[6]), asText(r[7]), asText(r[8])))
+    }
+
+    pub fun tableColumns(table: String): Result<List<Column>?, ReplicateError> = link.columnsOf(table)
+
+    pub fun createTable(table: String, columns: List<Column>, key: List<String>): Result<Unit, ReplicateError> {
+        let cols = columns.map { "${quoted(it.name)} ${sqlType(it.type)}" }.join(", ")
+        let pk = key.map { quoted(it) }.join(", ")
+        _ = link.query("create table ${quoted(table)} ($cols, primary key ($pk))", [])?
+        return Ok(Unit)
+    }
+
+    pub fun addColumns(table: String, columns: List<Column>): Result<Bool, ReplicateError> {
+        if not link.canAddColumns() {
+            return Ok(false)
+        }
+        var statements = List<(String, List<Datum>)>()
+        for c in columns {
+            statements.add(("alter table ${quoted(table)} add column ${quoted(c.name)} ${sqlType(c.type)}", []))
+        }
+        link.atomically(statements)?
+        return Ok(true)
+    }
+
+    pub fun dropTable(table: String): Result<Unit, ReplicateError> {
+        _ = link.query("drop table if exists ${quoted(table)}", [])?
+        return Ok(Unit)
+    }
+
+    internal fun keyFilter(key: List<String>, from: Int): String {
+        var parts = List<String>()
+        for (i, k) in key.indexed() {
+            parts.add("${quoted(k)} = \$${from + i}")
+        }
+        return parts.join(" and ")
+    }
+
+    pub fun apply(b: Batch): Result<Unit, ReplicateError> {
+        prepare()?
+        var statements = dataStatements(b)?
+        for (text, params) in rejectStatements(b) {
+            statements.add((text, params))
+        }
+        let st = b.state
+        statements.add(("insert into $STATE_TABLE (name, token, wall, phase, backfill_token, position, generation, rebuild, columns, history) values (\$1, \$2, \$3, \$4, \$5, \$6, \$7, \$8, \$9, \$10) on conflict (name) do update set token = excluded.token, wall = excluded.wall, phase = excluded.phase, backfill_token = excluded.backfill_token, position = excluded.position, generation = excluded.generation, rebuild = excluded.rebuild, columns = excluded.columns, history = excluded.history",
+            [Datum.S(b.replication), Datum.I(st.token), Datum.I(st.wall), Datum.S(st.phase), Datum.I(st.backfillToken), Datum.I(st.position), Datum.I(st.generation), Datum.I(st.rebuild), Datum.S(st.columns), Datum.S(st.history)]))
+        return link.atomically(statements)
+    }
+
+    pub fun probe(b: Batch): ReplicateError? {
+        let statements = match dataStatements(b) {
+            Ok(v) -> v
+            Err(e) -> return e
+        }
+        return match link.undone(statements) {
+            Ok(_) -> null
+            Err(e) -> e
+        }
+    }
+
+    pub fun rejectedKeys(replication: String): Result<List<String>, ReplicateError> {
+        prepare()?
+        let rows = link.query("select key from $REJECTS_TABLE where replication = \$1", [Datum.S(replication)])?
+        return Ok(rows.map { asText(it[0]) })
+    }
+
+    internal fun rejectStatements(b: Batch): List<(String, List<Datum>)> {
+        var out = List<(String, List<Datum>)>()
+        if b.clearRejects {
+            out.add(("delete from $REJECTS_TABLE where replication = \$1", [Datum.S(b.replication)]))
+        }
+        for k in b.cleared {
+            out.add(("delete from $REJECTS_TABLE where replication = \$1 and key = \$2", [Datum.S(b.replication), Datum.S(k)]))
+        }
+        for r in b.rejects {
+            out.add(("insert into $REJECTS_TABLE (replication, key, token, row, error, at) values (\$1, \$2, \$3, \$4, \$5, \$6) on conflict (replication, key) do update set token = excluded.token, row = excluded.row, error = excluded.error, at = excluded.at",
+                [Datum.S(b.replication), Datum.S(r.key), Datum.I(r.token), Datum.S(r.row), Datum.S(r.error), Datum.I(__wallNanos() / 1000000)]))
+        }
+        return out
+    }
+
+    // The statements that write `b`'s rows, without its state.
+    internal fun dataStatements(b: Batch): Result<List<(String, List<Datum>)>, ReplicateError> {
+        let t = quoted(b.table)
+        let names = b.columns.map { it.name }
+        var deletes = b.deletes
+        let kept = b.keep
+        if kept != null and not b.clear {
+            // Every key the table holds that the result no longer gives.
+            var keep = Set<String>()
+            for k in kept {
+                keep.add(keyText(k))
+            }
+            let held = link.query("select ${b.key.map { quoted(it) }.join(", ")} from $t", [])?
+            for k in held {
+                if not keep.contains(keyText(k)) {
+                    deletes.add(k)
+                }
+            }
+        }
+        var statements = List<(String, List<Datum>)>()
+        if b.clear {
+            statements.add(("delete from $t", []))
+        }
+        let del = "delete from $t where ${keyFilter(b.key, 1)}"
+        for k in deletes {
+            statements.add((del, k))
+        }
+        let cols = names.map { quoted(it) }.join(", ")
+        var marks = List<String>()
+        for i in 1..names.count {
+            marks.add("\$$i")
+        }
+        let others = names.filter { not b.key.contains(it) }
+        let onConflict = if others.isEmpty { "do nothing" } else { "do update set ${others.map { "${quoted(it)} = excluded.${quoted(it)}" }.join(", ")}" }
+        let ins = "insert into $t ($cols) values (${marks.join(", ")}) on conflict (${b.key.map { quoted(it) }.join(", ")}) $onConflict"
+        for r in b.upserts {
+            statements.add((ins, r))
+        }
+        return Ok(statements)
+    }
+
+    pub fun forget(replication: String): Result<Unit, ReplicateError> {
+        prepare()?
+        _ = link.query("delete from $STATE_TABLE where name = \$1", [Datum.S(replication)])?
+        return Ok(Unit)
+    }
+
+    pub fun closeTarget() {
+        link.closeLink()
+    }
+}
+
+// A key's values as one text, to compare keys of either side.
+pub fun keyText(values: List<Datum>): String = values.map { d ->
+    match d {
+        Datum.Null -> "N"
+        Datum.B(v) -> if v { "Bt" } else { "Bf" }
+        Datum.I(v) -> "I$v"
+        Datum.F(v) -> if v == f64(Int(v)) and v < 9.0e18 and v > -9.0e18 { "I${Int(v)}" } else { "F$v" }
+        Datum.S(v) -> "S$v"
+    }
+}.join("\u{1}")
+
+// ---------------------------------------------------------------- a Dovy-DB database of this program
+
+internal fun sqlError(e: SqlError): ReplicateError = ReplicateError(e.detail, e.code, retry = e.code.startsWith("40") or e.code.startsWith("08") or e.code == "55P03" or e.code == "57014")
+
+// A Dovy-DB database the program opened, written through SQL.
+pub class LocalLink(internal name: String, internal db: Database) : SqlLink {
+    internal let session = Session(db)
+
+    pub fun linkName(): String = "local $name"
+
+    pub fun query(text: String, params: List<Datum>): Result<List<List<Datum>>, ReplicateError> {
+        return match session.execute(text, params) {
+            Ok(rs) -> Ok(rs.rows)
+            Err(e) -> Err(sqlError(e))
+        }
+    }
+
+    pub fun atomically(statements: List<(String, List<Datum>)>): Result<Unit, ReplicateError> {
+        // Committed as one transaction, run again after a serialization
+        // failure: nothing else writes the replication's tables, so a
+        // conflict only comes from a reader's lock.
+        var attempts = 0
+        while true {
+            attempts += 1
+            match session.execute("begin") {
+                Ok(_) -> {}
+                Err(e) -> return Err(sqlError(e))
+            }
+            var failure: SqlError? = null
+            for (text, params) in statements {
+                match session.execute(text, params) {
+                    Ok(_) -> {}
+                    Err(e) -> {
+                        failure = e
+                        break
+                    }
+                }
+            }
+            let f = failure
+            if f == null {
+                match session.execute("commit") {
+                    Ok(_) -> return Ok(Unit)
+                    Err(e) -> {
+                        if not e.code.startsWith("40") or attempts >= 5 {
+                            return Err(sqlError(e))
+                        }
+                    }
+                }
+            } else {
+                _ = session.execute("rollback")
+                if not f.code.startsWith("40") or attempts >= 5 {
+                    return Err(sqlError(f))
+                }
+            }
+        }
+        return Err(ReplicateError("gave up"))
+    }
+
+    pub fun undone(statements: List<(String, List<Datum>)>): Result<Unit, ReplicateError> {
+        match session.execute("begin") {
+            Ok(_) -> {}
+            Err(e) -> return Err(sqlError(e))
+        }
+        var failure: SqlError? = null
+        for (text, params) in statements {
+            match session.execute(text, params) {
+                Ok(_) -> {}
+                Err(e) -> {
+                    failure = e
+                    break
+                }
+            }
+        }
+        _ = session.execute("rollback")
+        let f = failure
+        return if f == null { Ok(Unit) } else { Err(sqlError(f)) }
+    }
+
+    pub fun columnsOf(table: String): Result<List<Column>?, ReplicateError> {
+        return match session.execute("select * from ${quoted(table)} limit 0") {
+            Ok(rs) -> {
+                var out = List<Column>()
+                for i in 0..<rs.columns.count {
+                    out.add(Column(rs.columns[i], rs.types[i]))
+                }
+                Ok(out)
+            }
+            Err(e) -> if e.code == "42P01" { Ok(null) } else { Err(sqlError(e)) }
+        }
+    }
+
+    pub fun canAddColumns(): Bool = false
+
+    pub fun closeLink() {
+        _ = session.execute("rollback")
+    }
+}
+

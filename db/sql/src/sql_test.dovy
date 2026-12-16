@@ -690,8 +690,9 @@ test "two sessions that open a table at the same time share one sequence of row 
     let shared = Schema()
     let cat = Catalog([Tables()])
     let t = db.begin()
-    let a = shared.adopt(cat.table(t, "pairs").ok() ?? fail("first open"))
-    let b = shared.adopt(cat.table(t, "pairs").ok() ?? fail("second open"))
+    let definition = (cat.find(t, "pairs").ok() ?? null)?.definition ?? fail("no entry")
+    let a = shared.adopt(cat.table(t, "pairs").ok() ?? fail("first open"), definition)
+    let b = shared.adopt(cat.table(t, "pairs").ok() ?? fail("second open"), definition)
     let x = a.insert(t, [Datum.I(1)]).ok() ?? -1
     let y = b.insert(t, [Datum.I(2)]).ok() ?? -1
     assert x > 0 and y > 0 and x != y
@@ -722,5 +723,28 @@ test "the integrity pass finds nothing in sound tables, and finds a lost index e
     assert problems.any({ it.contains("index") and it.contains("1 entries for 2 rows") })
     assert problems.any({ it.contains("no entry for row") })
     assert problems.any({ it.contains("unique key") and it.contains("entries for") })
+    db.close()
+}
+
+test "a table dropped and created again with other columns is seen with its new columns" {
+    let db = open("recreate")
+    let s = Session(db)
+    ok(s, "create table t (id int primary key, name text)")
+    ok(s, "insert into t values (1, 'a')")
+    ok(s, "drop table t")
+    ok(s, "create table t (id int primary key, name text, price float)")
+    ok(s, "insert into t (id, name, price) values (1, 'b', 2.5)")
+    assert q(s, "select id, name, price from t") == ["1|b|2.5"]
+    db.close()
+}
+
+test "two sessions opened on one database without a shared schema keep each other's rows" {
+    let db = open("two-sessions")
+    let a = Session(db)
+    ok(a, "create table notes (body text)")
+    let b = Session(db)
+    ok(a, "insert into notes values ('from a')")
+    ok(b, "insert into notes values ('from b')")
+    assert q(Session(db), "select body from notes order by body") == ["from a", "from b"]
     db.close()
 }

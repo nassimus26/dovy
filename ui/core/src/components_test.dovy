@@ -275,3 +275,31 @@ test "state inside a keyed block follows its key, and state after a loop keeps i
     expect(screen.find(byText("note kept"))).toFindOne()
     assert(checked.count > 0)
 }
+
+@View
+fun Optional(first: State<Bool>) {
+    let a = state("")
+    let b = state("")
+    Column {
+        if first.value {
+            TextField(a, label = "First")
+        }
+        TextField(b, label = "Second")
+    }
+}
+
+test "each call has its own identity, so a field keeps focus when one before it goes (13.2)" {
+    var cell: State<Bool>? = null
+    let screen = render {
+        let first = state(true)
+        cell = first
+        Optional(first)
+    }
+    let second = screen.find(byLabel("Second")).first() ?? fail("no field")
+    second.focus()
+    (cell ?? fail("no state")).value = false
+    screen.idle()
+    expect(screen.find(byLabel("First"))).toFindNone()
+    expect(screen.find(byLabel("Second"))).toBeFocused()
+    assert(second.focused)
+}

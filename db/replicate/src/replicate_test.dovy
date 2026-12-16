@@ -1,0 +1,304 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Replications between databases (db/docs/cross-database-replication.md):
+// whole tables, some columns, computed columns, filters, joins and groups
+// kept equal in another database, through every kind of change; schema
+// and query changes; stops and restarts without a lost or repeated
+// commit; a target over PostgreSQL's protocol.
+
+import dovydb.*
+import dovydb_sql.*
+import dovydb_server.{PgServer}
+import fs
+
+internal fun openDb(name: String): Database {
+    let dir = ".dovy-build/replicate-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return match Database.open(dir) {
+        Ok(db) -> db
+        Err(e) -> fail(e.detail)
+    }
+}
+
+internal fun show(d: Datum): String = match d {
+    Datum.Null -> "null"
+    Datum.B(v) -> if v { "t" } else { "f" }
+    Datum.I(v) -> "$v"
+    Datum.F(v) -> "$v"
+    Datum.S(v) -> v
+}
+
+internal fun q(s: Session, sql: String): List<String> = match s.execute(sql) {
+    Ok(rs) -> rs.rows.map { r -> r.map(show).join("|") }
+    Err(e) -> ["error ${e.code}: ${e.message}"]
+}
+
+internal fun ok(s: Session, sql: String) {
+    match s.execute(sql) {
+        Ok(_) -> {}
+        Err(e) -> fail("$sql: ${e.code} ${e.message}")
+    }
+}
+
+// Wait until `target`'s answer to `there` is `source`'s answer to
+// `here`, at most 20 seconds; fail with both otherwise.
+internal fun converges(source: Session, here: String, target: Session, there: String) {
+    var tries = 0
+    while true {
+        let want = q(source, here)
+        let got = q(target, there)
+        if want == got {
+            return
+        }
+        tries += 1
+        if tries > 2000 {
+            fail("the target did not converge:\nwant $want\n got $got\n${q(source, "select name, state, applied_token, source_token, last_error from dovy_replications")}")
+        }
+        sleep(10ms)
+    }
+}
+
+internal fun stateOf(s: Session, name: String): String {
+    let rows = q(s, "select state from dovy_replications where name = '$name'")
+    return if rows.isEmpty { "none" } else { rows[0] }
+}
+
+internal fun waitState(s: Session, name: String, want: String) {
+    var tries = 0
+    while stateOf(s, name) != want {
+        tries += 1
+        if tries > 2000 {
+            fail("replication $name is ${stateOf(s, name)}, not $want: ${q(s, "select last_error from dovy_replications where name = '$name'")}")
+        }
+        sleep(10ms)
+    }
+}
+
+internal fun startAll(source: Database, locals: Map<String, Database>): Replications = match Replications.start(source, locals) {
+    Ok(r) -> r
+    Err(e) -> fail(e.message)
+}
+
+test "a whole table, some columns, computed columns and a filter follow every change" {
+    let src = openDb("basic-src")
+    let dst = openDb("basic-dst")
+    let s = Session(src)
+    let d = Session(dst)
+    ok(s, "create table customers (id int primary key, name text, email text, credit int, active boolean)")
+    ok(s, "insert into customers values (1, 'Ada', 'ADA@X.ORG', 10, true), (2, 'Bob', 'bob@x.org', 20, false)")
+    ok(s, "create replication whole to local billing into customers")
+    ok(s, "create replication slim to local billing into active_customers (key id) as select id, lower(email) as email, credit * 100 as cents from customers where active")
+    let running = startAll(src, ["billing": dst])
+    converges(s, "select * from customers order by id", d, "select * from customers order by id")
+    converges(s, "select id, lower(email), credit * 100 from customers where active order by id", d, "select * from active_customers order by id")
+    // Inserts, updates, deletes, a row that leaves and one that comes in.
+    ok(s, "insert into customers values (3, 'Cy', 'Cy@X.org', 5, true)")
+    ok(s, "update customers set email = 'Ada@New.org', credit = 11 where id = 1")
+    ok(s, "update customers set active = true where id = 2")
+    ok(s, "update customers set active = false where id = 3")
+    ok(s, "delete from customers where id = 1")
+    // A change of a column the copy does not hold.
+    ok(s, "update customers set name = 'Robert' where id = 2")
+    converges(s, "select * from customers order by id", d, "select * from customers order by id")
+    converges(s, "select id, lower(email), credit * 100 from customers where active order by id", d, "select * from active_customers order by id")
+    // A transaction of many statements arrives whole.
+    ok(s, "begin")
+    for i in 10..60 {
+        ok(s, "insert into customers values ($i, 'n$i', 'E$i@x', $i, ${i % 2 == 0})")
+    }
+    ok(s, "commit")
+    converges(s, "select * from customers order by id", d, "select * from customers order by id")
+    converges(s, "select id, lower(email), credit * 100 from customers where active order by id", d, "select * from active_customers order by id")
+    waitState(s, "slim", "streaming")
+    assert q(d, "select count(*) from dovy_replication where token > 0") == ["2"]
+    running.close()
+    src.close()
+    dst.close()
+}
+
+test "a join of several tables keeps each row of the copy up to date" {
+    let src = openDb("join-src")
+    let dst = openDb("join-dst")
+    let s = Session(src)
+    let d = Session(dst)
+    ok(s, "create table customers (id int primary key, name text, address_id int)")
+    ok(s, "create table addresses (id int primary key, city text)")
+    ok(s, "create table orders (id int primary key, customer_id int, total int)")
+    ok(s, "insert into addresses values (1, 'Paris'), (2, 'Lyon')")
+    ok(s, "insert into customers values (1, 'Ada', 1), (2, 'Bob', 2), (3, 'Cy', null)")
+    ok(s, "insert into orders values (1, 1, 100), (2, 1, 50), (3, 2, 70), (4, 3, 5)")
+    let view = "select o.id, o.total, c.name, a.city from orders o join customers c on c.id = o.customer_id left join addresses a on a.id = c.address_id"
+    ok(s, "create replication orders_view to local reporting into order_lines (key id) as $view")
+    let running = startAll(src, ["reporting": dst])
+    let want = "$view order by o.id"
+    converges(s, want, d, "select id, total, name, city from order_lines order by id")
+    // A change of a customer reaches each of their orders; of an address, each order of its customers.
+    ok(s, "update customers set name = 'Ada L.' where id = 1")
+    ok(s, "update addresses set city = 'Marseille' where id = 2")
+    ok(s, "update customers set address_id = 2 where id = 3")
+    converges(s, want, d, "select id, total, name, city from order_lines order by id")
+    // An address deleted: the left join gives null; a customer deleted: the inner join drops their orders.
+    ok(s, "delete from addresses where id = 1")
+    ok(s, "delete from customers where id = 2")
+    ok(s, "insert into orders values (5, 3, 9)")
+    ok(s, "update orders set customer_id = 1 where id = 4")
+    converges(s, want, d, "select id, total, name, city from order_lines order by id")
+    ok(s, "insert into customers values (2, 'Bob again', 1)")
+    converges(s, want, d, "select id, total, name, city from order_lines order by id")
+    running.close()
+    src.close()
+    dst.close()
+}
+
+test "groups with aggregates are kept as a summary" {
+    let src = openDb("group-src")
+    let dst = openDb("group-dst")
+    let s = Session(src)
+    let d = Session(dst)
+    ok(s, "create table orders (id int primary key, customer_id int, total int)")
+    ok(s, "insert into orders values (1, 1, 100), (2, 1, 50), (3, 2, 70)")
+    let summary = "select customer_id, count(*) as orders, sum(total) as spent from orders group by customer_id"
+    ok(s, "create replication spend to local crm into spending (key customer_id) as $summary")
+    let running = startAll(src, ["crm": dst])
+    converges(s, "$summary order by customer_id", d, "select customer_id, orders, spent from spending order by customer_id")
+    ok(s, "insert into orders values (4, 3, 1), (5, 2, 30)")
+    ok(s, "update orders set customer_id = 3 where id = 1")
+    ok(s, "delete from orders where id = 3")
+    converges(s, "$summary order by customer_id", d, "select customer_id, orders, spent from spending order by customer_id")
+    ok(s, "delete from orders where customer_id = 3")
+    converges(s, "$summary order by customer_id", d, "select customer_id, orders, spent from spending order by customer_id")
+    running.close()
+    src.close()
+    dst.close()
+}
+
+test "a new query, a pause and a refresh; a dropped replication releases its slot" {
+    let src = openDb("alter-src")
+    let dst = openDb("alter-dst")
+    let s = Session(src)
+    let d = Session(dst)
+    ok(s, "create table products (id int primary key, name text, price float, stock int)")
+    ok(s, "insert into products values (1, 'tea', 2.5, 3), (2, 'cake', 4.0, 0)")
+    ok(s, "create replication shop to local shop into catalog (key id) as select id, name from products")
+    let running = startAll(src, ["shop": dst])
+    converges(s, "select id, name from products order by id", d, "select * from catalog order by id")
+    // The query gains columns: the target is made again with them.
+    ok(s, "alter replication shop as select id, name, price * 1.2 as price_with_tax, case when stock > 0 then 'yes' else 'no' end as in_stock from products")
+    ok(s, "insert into products values (3, 'jam', 3.0, 7)")
+    let wide = "select id, name, price * 1.2, case when stock > 0 then 'yes' else 'no' end from products order by id"
+    converges(s, wide, d, "select id, name, price_with_tax, in_stock from catalog order by id")
+    // Paused: nothing moves; resumed: it catches up.
+    ok(s, "alter replication shop pause")
+    waitState(s, "shop", "paused")
+    ok(s, "update products set stock = 0 where id = 3")
+    sleep(200ms)
+    assert q(d, "select in_stock from catalog where id = 3") == ["yes"]
+    ok(s, "alter replication shop resume")
+    converges(s, wide, d, "select id, name, price_with_tax, in_stock from catalog order by id")
+    // Refreshed: filled again from a new backfill, rows written by hand gone.
+    ok(d, "insert into catalog values (99, 'stray', 0.0, 'no')")
+    ok(s, "refresh replication shop")
+    converges(s, wide, d, "select id, name, price_with_tax, in_stock from catalog order by id")
+    let (slots, _) = src.slots().ok() ?? fail("no slots")
+    assert slots["replication.shop"] != null
+    ok(s, "drop replication shop")
+    var tries = 0
+    while (src.slots().ok() ?? fail("no slots")).0["replication.shop"] != null {
+        tries += 1
+        assert tries < 2000
+        sleep(10ms)
+    }
+    running.close()
+    src.close()
+    dst.close()
+}
+
+test "stopped and started again, it goes on from the target's token without losing or repeating a commit" {
+    let src = openDb("restart-src")
+    let dst = openDb("restart-dst")
+    let s = Session(src)
+    let d = Session(dst)
+    ok(s, "create table events (id int primary key, n int)")
+    ok(s, "create table totals (id int primary key, sum int)")
+    ok(s, "insert into totals values (1, 0)")
+    ok(s, "create replication copy to local sink into totals_copy (key id) as select id, sum from totals")
+    var running = startAll(src, ["sink": dst])
+    for round in 0..<3 {
+        for i in 1..20 {
+            ok(s, "update totals set sum = sum + $i where id = 1")
+        }
+        running.close()
+        // Commits while nothing runs: the slot keeps them.
+        for i in 1..10 {
+            ok(s, "update totals set sum = sum + 1000 where id = 1")
+        }
+        _ = src.flush()
+        running = startAll(src, ["sink": dst])
+        converges(s, "select id, sum from totals", d, "select id, sum from totals_copy")
+        _ = round
+    }
+    assert q(d, "select sum from totals_copy") == ["${3 * (210 + 10000)}"]
+    running.close()
+    src.close()
+    dst.close()
+}
+
+test "a replication defined in code, with a transform" {
+    let src = openDb("code-src")
+    let dst = openDb("code-dst")
+    let s = Session(src)
+    ok(s, "create table users (id int primary key, email text, admin boolean)")
+    ok(s, "insert into users values (1, 'a@x', true), (2, 'b@x', false)")
+    let flag = StopFlag()
+    // Admins are not copied, and e-mails are masked.
+    let r = Replication.of("masked", src, "select id, email, admin from users", "users_public", ["id"], SqlTarget(LocalLink("public", dst)), transform = { row ->
+        if row[2] == Datum.B(true) { null } else { [row[0], Datum.S("***"), row[2]] }
+    }, stop = flag)
+    let watcher = TaskScope()
+    watcher.spawn {
+        let w = Session(src)
+        let d = Session(dst)
+        var tries = 0
+        while q(d, "select id, email from users_public order by id") != ["2|***"] and tries < 2000 {
+            tries += 1
+            sleep(10ms)
+        }
+        ok(w, "insert into users values (3, 'c@x', false), (4, 'd@x', true)")
+        ok(w, "update users set admin = true where id = 2")
+        while q(d, "select id, email from users_public order by id") != ["3|***"] and tries < 4000 {
+            tries += 1
+            sleep(10ms)
+        }
+        flag.stop()
+    }
+    r.run()
+    watcher.close()
+    assert q(Session(dst), "select id, email from users_public order by id") == ["3|***"]
+    src.close()
+    dst.close()
+}
+
+test "a target over PostgreSQL's protocol" {
+    let src = openDb("pg-src")
+    let dst = openDb("pg-dst")
+    let server = match PgServer.start(dst) {
+        Ok(v) -> v
+        Err(e) -> fail(e.detail)
+    }
+    let s = Session(src)
+    let d = Session(dst)
+    ok(s, "create table items (id int primary key, name text, qty int)")
+    ok(s, "insert into items values (1, 'a', 1), (2, 'b', 2)")
+    ok(s, "create replication remote to 'postgresql://dovy@127.0.0.1:${server.port}/db?sslmode=disable' into items_copy (key id) as select id, name, qty * 2 as twice from items")
+    let running = startAll(src, Map())
+    converges(s, "select id, name, qty * 2 from items order by id", d, "select * from items_copy order by id")
+    ok(s, "update items set qty = 10 where id = 1")
+    ok(s, "delete from items where id = 2")
+    ok(s, "insert into items values (3, 'c', 3)")
+    converges(s, "select id, name, qty * 2 from items order by id", d, "select * from items_copy order by id")
+    running.close()
+    server.close()
+    src.close()
+    dst.close()
+}

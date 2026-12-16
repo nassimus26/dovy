@@ -30,6 +30,10 @@ internal class Scope(id: u32, window: Window) : Observer {
     internal var visited: Int = 0
     internal var alive: Bool = true
     internal var disposers: List<() -> Unit> = []
+    // The ambient values provided above this component (30.2).
+    internal var ambients: Map<String, any Slot> = [:]
+    // The route it was made in, or 0 (router.dovy).
+    internal var route: u64 = 0
     internal var appeared: Bool = false
 
     internal fun invalidate() {
@@ -239,6 +243,13 @@ extend Window {
         sc.keyedSeen.add(k)
         if lazyDepth > 0 {
             retainable.add(k)
+        }
+        if currentRoute != 0 {
+            var set = routeSlots[currentRoute] ?? []
+            if not set.contains(k) {
+                set.add(k)
+                routeSlots[currentRoute] = set
+            }
         }
         return SlotAddr(composing, -1, k)
     }

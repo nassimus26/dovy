@@ -164,6 +164,46 @@ internal shared class MemberLog() {
     }
 }
 
+// What this node runs: the data groups open here, and whether the
+// metadata may open and drop groups yet (not while a node that restarted
+// replays the metadata's past).
+internal shared class Local(start: Bool) {
+    var opened: Set<Int> = Set()
+    var acting = start
+
+    internal fun open(group: Int): Bool {
+        if opened.contains(group) {
+            return false
+        }
+        opened.add(group)
+        return true
+    }
+
+    internal fun close(group: Int): Bool {
+        if not opened.contains(group) {
+            return false
+        }
+        opened.remove(group)
+        return true
+    }
+
+    internal fun groups(): List<Int> {
+        var out: List<Int> = []
+        for g in opened {
+            out.add(g)
+        }
+        return out.sorted()
+    }
+
+    internal fun live(): Bool = acting
+
+    internal fun runs(group: Int): Bool = opened.contains(group)
+
+    internal fun act() {
+        acting = true
+    }
+}
+
 // A change of one group's voters, asked of its leader.
 internal value MembersRequest(group: Int, add: Int, remove: Int)
 
@@ -529,6 +569,7 @@ pub shared class CacheLink(
     internal store: Store,
     internal logs: String?,
     internal board: LeaderBoard = LeaderBoard(),
+    internal local: Local = Local(true),
     internal members: MemberLog = MemberLog(),
 ) {
     internal get peers: List<RaftPeer> = book.all()
@@ -686,14 +727,14 @@ pub shared class CacheLink(
     // This node now keeps group `group`: it starts empty and replays the
     // group's log from its leader.
     internal fun gain(group: Int) {
-        store.clearDb(spaces.dbOf(group))
-        applied.reset(group)
-        slots.thawAll(group)
-        service.open(group, [])
+        if local.open(group) {
+            service.open(group, [])
+        }
     }
 
     // This node no longer keeps group `group`: its keys go.
     internal fun lose(group: Int) {
+        _ = local.close(group)
         service.drop(group)
         store.clearDb(spaces.dbOf(group))
         applied.reset(group)
@@ -706,6 +747,27 @@ pub shared class CacheLink(
             }
             _ = fs.removeDir(d)
         }
+    }
+
+    // After a restart, once the metadata has replayed what its leader has
+    // committed: open the groups the layout gives this node, and drop the
+    // ones it no longer does.
+    internal fun settleLocal() {
+        local.act()
+        for g in slots.groups() {
+            if slots.replicasOf(g).contains(id) {
+                gain(g)
+            }
+        }
+        for g in local.groups() {
+            if not slots.replicasOf(g).contains(id) {
+                lose(g)
+            }
+        }
+    }
+
+    internal fun close() {
+        service.close()
     }
 
     // The leader of `group`: add or remove one voter, waiting until the
@@ -1028,12 +1090,37 @@ internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, pee
         }
         else -> {}
     }
+    // A node that restarts from its logs runs the groups it has logs of;
+    // the metadata then says which it keeps.
+    var restarting = false
+    let dir = logs
+    if dir != null and not join {
+        var found: List<Int> = []
+        for name in fs.list(dir).ok() ?? [] {
+            if name.startsWith("group-") {
+                let g = name.split("-")[1].toInt() ?? continue
+                if g != META_GROUP {
+                    found.add(g)
+                }
+            }
+        }
+        if found.count > 0 or fs.exists("$dir/group-$META_GROUP") {
+            restarting = true
+            groupIds = [META_GROUP]
+            groupIds.addAll(found.sorted())
+        }
+    }
     let feed = Channel<Committed>(capacity = 1024)
     let service = match RaftService.start(on, id, peers, groupIds, feed, config, logs = logs, join = join, layout = layout, entry = "cache.raft") {
         Ok(s) -> s
         Err(e) -> return Err("the node's Raft logs: ${e.message}")
     }
-    let link = CacheLink(on, id, service, PeerBook(peers), Outcomes(), SlotMap(), Spaces(store), Applied(), store, logs)
+    let link = CacheLink(on, id, service, PeerBook(peers), Outcomes(), SlotMap(), Spaces(store), Applied(), store, logs, local = Local(not restarting))
+    for g in groupIds {
+        if g != META_GROUP {
+            _ = link.local.open(g)
+        }
+    }
     on.handle("cache.submit") { r -> link.serveSubmit(r) }
     on.handle("cache.leaders") { r -> link.serveLeaders(r) }
     on.handle("cache.members") { r -> link.serveMembers(r) }
@@ -1044,12 +1131,29 @@ internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, pee
                 continue
             }
             // Entries of a group this node has left are not its own.
-            if c.group != META_GROUP and link.slots.ready() and not link.slots.replicasOf(c.group).contains(link.id) {
+            if c.group != META_GROUP and not link.local.runs(c.group) {
                 continue
             }
             let result = if c.group == META_GROUP { applyMeta(link, c) } else { applyData(store, link, c) }
             link.applied.reached(c.group, c.index)
             link.outcomes.put(c.group, c.index, result)
+        }
+    }
+    // A node that restarted acts on the metadata once it has replayed
+    // what the metadata's leader has committed.
+    if restarting {
+        scope.spawn {
+            var steady = 0
+            while steady < 3 {
+                sleep(200ms)
+                let st = link.service.status(META_GROUP) ?? continue
+                if st.leader != 0 and link.slots.ready() and link.applied.of(META_GROUP) >= st.commit {
+                    steady += 1
+                } else {
+                    steady = 0
+                }
+            }
+            link.settleLocal()
         }
     }
     // The first metadata leader writes the first layout; a cluster that
@@ -1119,6 +1223,9 @@ internal fun applyMeta(link: CacheLink, c: Committed): Bytes {
             let before = link.slots.replicasOf(group).contains(link.id)
             link.slots.apply(cmd)
             let after = link.slots.replicasOf(group).contains(link.id)
+            if not link.local.live() {
+                return encoded(OK, 3)
+            }
             if after and not before {
                 link.gain(group)
             } else if before and not after {
@@ -1131,8 +1238,7 @@ internal fun applyMeta(link: CacheLink, c: Committed): Bytes {
                 return encoded(OK, 3)
             }
             link.slots.apply(cmd)
-            if nodes.contains(link.id) {
-                link.store.clearDb(link.spaces.dbOf(group))
+            if nodes.contains(link.id) and link.local.live() and link.local.open(group) {
                 link.service.open(group, nodes)
             }
             return encoded(OK, 3)

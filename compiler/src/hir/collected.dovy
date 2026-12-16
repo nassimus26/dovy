@@ -1407,6 +1407,8 @@ pub class Collected(c: Collector) {
 
     // Whether the project is a library, which has no `fun main`.
     pub get library: Bool = c.layout.library
+
+    pub get effectsOf: String = c.layout.effectsOf
     // Whether the build enables the feature `name` (chapter 12.7).
     pub fun featureEnabled(name: String): Bool = c.layout.features.contains(name)
     // The operating system and architecture the build is for.
@@ -1599,6 +1601,11 @@ pub class Collected(c: Collector) {
 
     // The package `file` imports under `name`, or -1.
     pub fun alias(file: Int, name: String): Int = c.pkgs.alias(file, name)
+
+    // Records as used every import of `file` named `name`.
+    pub fun markImportNamed(file: Int, name: String) {
+        c.pkgs.markNamed(file, name)
+    }
 
     // Why the last `qualifiedItem` found nothing, or "" when it reported
     // nothing.

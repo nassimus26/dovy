@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Caching in services · Dovy-Cache documentation</title>
-<meta name="description" content="Most caching in an application is a function whose results are worth keeping. Dovy does that with one annotation, @Cached, and with memoize for a function value. Both work today, in one program; the Dovy-Cache server will become their shared store.">
+<meta name="description" content="Most caching in an application is a function whose results are worth keeping. Dovy does that with one annotation, @Cached, and with memoize for a function value. Both work today, in one program, and @Cached can keep its results in a Dovy-Cache cluster shared by every instance of a service.">
 <link rel="canonical" href="https://dovy.cc/dovy-cache/caching-in-services.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-cache/caching-in-services.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Caching in services · Dovy-Cache documentation">
-<meta property="og:description" content="Most caching in an application is a function whose results are worth keeping. Dovy does that with one annotation, @Cached, and with memoize for a function value. Both work today, in one program; the Dovy-Cache server will become their shared store.">
+<meta property="og:description" content="Most caching in an application is a function whose results are worth keeping. Dovy does that with one annotation, @Cached, and with memoize for a function value. Both work today, in one program, and @Cached can keep its results in a Dovy-Cache cluster shared by every instance of a service.">
 <meta property="og:url" content="https://dovy.cc/dovy-cache/caching-in-services.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta name="twitter:card" content="summary">
@@ -22,7 +22,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Caching in services",
-  "description": "Most caching in an application is a function whose results are worth keeping. Dovy does that with one annotation, @Cached, and with memoize for a function value. Both work today, in one program; the Dovy-Cache server will become their shared store.",
+  "description": "Most caching in an application is a function whose results are worth keeping. Dovy does that with one annotation, @Cached, and with memoize for a function value. Both work today, in one program, and @Cached can keep its results in a Dovy-Cache cluster shared by every instance of a service.",
   "url": "https://dovy.cc/dovy-cache/caching-in-services.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -103,7 +103,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Cache documentation</a></p>
 <h1>Caching in services</h1>
-<p class="hero-lead">Most caching in an application is a function whose results are worth keeping. Dovy does that with one annotation, <code>@Cached</code>, and with <code>memoize</code> for a function value. Both work today, in one program; the Dovy-Cache server will become their shared store.</p>
+<p class="hero-lead">Most caching in an application is a function whose results are worth keeping. Dovy does that with one annotation, <code>@Cached</code>, and with <code>memoize</code> for a function value. Both work today, in one program, and <code>@Cached</code> can keep its results in a Dovy-Cache cluster shared by every instance of a service.</p>
 </header>
 <h2 id="cached-works-today">@Cached (works today)</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cache.{Cached}
@@ -133,14 +133,29 @@ fun main() {
 
 let slowSquare = cache.memoize(size = 10) { n: Int -&gt; n * n }
 print("${slowSquare(7)} ${slowSquare(7)}")    // 49 49, computed once</code></pre></div>
-<h2 id="a-cache-shared-by-every-instance-planned">A cache shared by every instance (planned)</h2>
-<div class="note"><strong>Planned.</strong> A pluggable store for <code>@Cached</code> and <code>cache.invalidate(f)</code> are specified (chapter 24.7 of the specification) and not built yet.</div>
-<p>A service running on several machines wants one cache, not one per process. The store behind <code>@Cached</code> is a trait, and Dovy-Cache is its first remote store:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Cached(ttl = 10min, store = "orders-cache")
-fun exchangeRate(from: Currency, to: Currency): Result&lt;Decimal&gt; = ratesApi.get(from, to)</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[cache.orders-cache]
-url = "dovy-cache://cache1:6379,cache2:6379,cache3:6379"</code></pre></div>
-<p>Values cross the network in Dovy's binary encoding, keys are derived from the function and its arguments, and <code>cache.invalidate(exchangeRate)</code> drops every entry of a function across the cluster.</p>
+<h2 id="a-cache-shared-by-every-instance-works-today">A cache shared by every instance (works today)</h2>
+<p>A service running on several machines wants one cache, not one per process. <code>@Cached(store = "name")</code> keeps its results in the store registered under that name, and a Dovy-Cache client is such a store:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cache
+import cache.{Cached}
+import dovycache.{CacheClient, cacheStore}
+
+@Cached(ttl = 10min, store = "rates")
+fun exchangeRate(from: String, to: String): Result&lt;f64, RateError&gt; = ratesApi.get(from, to)
+
+fun main() {
+    let client = CacheClient.connect("cache1", 7301, prefix = "orders:")
+    cache.useStore("rates", cacheStore(client))
+    print(exchangeRate("EUR", "USD"))    // computed, then kept in the cluster
+}</code></pre></div>
+<ul>
+<li>The key is the function's name and its arguments in Dovy's binary encoding, under the client's <code>prefix</code>; the value is the result in the same encoding, sent with <code>SET ... PX</code> when <code>ttl</code> is given. The arguments and the result must be able to cross machines (values, enums, collections and the like).</li>
+<li>Of a function returning <code>Result</code>, only <code>Ok</code> values are kept.</li>
+<li>Until a store is registered under the name, and after <code>cache.dropStore(name)</code>, the function keeps its results in the process, as without <code>store</code>.</li>
+<li><code>CacheClient</code> sends each command to the node that owns the key's slot, learned from <code>MOVED</code> answers, waits out <code>TRYAGAIN</code>, and keeps its connections for the next call. It speaks RESP2, so it works against a Redis server or cluster too.</li>
+<li>A store is a <code>cache.CacheStore</code>: three functions, <code>get</code>, <code>put</code> and <code>remove</code>, safe to share between fibers, so any client can be one.</li>
+</ul>
+<p>Tested by <code>cache/core/src/cluster_test.dovy</code> (a three-node cluster shared by two clients) and the conformance program <code>tests/conformance/run/cache_store.dovy</code>.</p>
+<p>Not yet: <code>cache.invalidate(f)</code> to drop every entry of a function across the cluster, and stores named in <code>dovy.toml</code>.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -151,7 +166,7 @@ url = "dovy-cache://cache1:6379,cache2:6379,cache3:6379"</code></pre></div>
 <ul>
 <li><a href="#cached-works-today">@Cached (works today)</a></li>
 <li><a href="#memoize-works-today">memoize (works today)</a></li>
-<li><a href="#a-cache-shared-by-every-instance-planned">A cache shared by every instance (planned)</a></li>
+<li><a href="#a-cache-shared-by-every-instance-works-today">A cache shared by every instance (works today)</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
 </nav>

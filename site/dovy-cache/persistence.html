@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Persistence · Dovy-Cache documentation</title>
-<meta name="description" content="A cache can lose its data on a restart, and most do. When one must not, Dovy-Cache keeps its writes on Dovy-DB's write-ahead log.">
+<meta name="description" content="A cache can lose its data on a restart, and most do. When one must not, a Dovy-Cache cluster keeps every write in the Raft logs of its groups on disk, and a node, or the whole cluster, starts again from them.">
 <link rel="canonical" href="https://dovy.cc/dovy-cache/persistence.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-cache/persistence.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Persistence · Dovy-Cache documentation">
-<meta property="og:description" content="A cache can lose its data on a restart, and most do. When one must not, Dovy-Cache keeps its writes on Dovy-DB's write-ahead log.">
+<meta property="og:description" content="A cache can lose its data on a restart, and most do. When one must not, a Dovy-Cache cluster keeps every write in the Raft logs of its groups on disk, and a node, or the whole cluster, starts again from them.">
 <meta property="og:url" content="https://dovy.cc/dovy-cache/persistence.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta name="twitter:card" content="summary">
@@ -22,7 +22,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Persistence",
-  "description": "A cache can lose its data on a restart, and most do. When one must not, Dovy-Cache keeps its writes on Dovy-DB's write-ahead log.",
+  "description": "A cache can lose its data on a restart, and most do. When one must not, a Dovy-Cache cluster keeps every write in the Raft logs of its groups on disk, and a node, or the whole cluster, starts again from them.",
   "url": "https://dovy.cc/dovy-cache/persistence.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -103,21 +103,23 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Cache documentation</a></p>
 <h1>Persistence</h1>
-<p class="hero-lead">A cache can lose its data on a restart, and most do. When one must not, Dovy-Cache keeps its writes on Dovy-DB's write-ahead log.</p>
+<p class="hero-lead">A cache can lose its data on a restart, and most do. When one must not, a Dovy-Cache cluster keeps every write in the Raft logs of its groups on disk, and a node, or the whole cluster, starts again from them.</p>
 </header>
-<div class="note"><strong>Planned.</strong> Persistence is specified for the server and not built yet.</div>
-<h2 id="modes">Modes</h2>
-<div class="table"><table>
-<tr><th>Mode</th><th>What survives a restart</th><th>Cost</th></tr>
-<tr><td><code>none</code> (default)</td><td>Nothing; the cache starts empty</td><td>None</td></tr>
-<tr><td><code>snapshot</code></td><td>The data as of the last snapshot, taken every <code>snapshot-every</code></td><td>A background copy; writes after the snapshot are lost</td></tr>
-<tr><td><code>log</code></td><td>Every acknowledged write</td><td>Each write is appended to the log; writes that arrive together share one sync (group commit), as in Dovy-DB</td></tr>
-</table></div>
-<p>In a cluster, a write is acknowledged once a majority of its range's replicas has it, so even with <code>none</code> an acknowledged write survives the loss of a minority of nodes; persistence adds survival of a restart of the whole cluster.</p>
-<h2 id="why-dovy-dbs-log-and-not-an-append-only-file">Why Dovy-DB's log and not an append-only file</h2>
-<p>Redis's append-only file is rewritten in the background to stay small. Dovy-DB's log is already checksummed record by record, cut off cleanly at a torn tail after a crash, and compacted by snapshots; it is tested by crashing at every byte offset. Reusing it gives the cache the same recovery guarantees with none of the code written twice.</p>
+<h2 id="keeping-the-logs-on-disk-works-today">Keeping the logs on disk (works today)</h2>
+<p>Give each node a directory:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-cache --port 7301 --node-id 1 --cluster 127.0.0.1:7401 --seeds 127.0.0.1:7401 --dir /var/lib/dovy-cache</code></pre></div>
+<p>In a program, <code>CacheOptions(logs = "/var/lib/dovy-cache")</code> does the same. Each group the node keeps has its log in <code>group-N</code> under that directory, written by <code>cluster.consensus</code>'s <code>FileLog</code>: checksummed records, a torn tail dropped after a crash, the same log Dovy-DB's replication runs on.</p>
+<p>A write is acknowledged once a majority of its group's replicas has it in their logs. So even without <code>--dir</code> an acknowledged write survives the loss of a minority of nodes; the logs on disk add survival of a restart of every node.</p>
 <h2 id="restarting">Restarting</h2>
-<p>A node that restarts with <code>log</code> or <code>snapshot</code> loads its last snapshot, replays the log after it and rejoins its Raft groups, which send it the writes it missed. Keys whose time to live passed while it was down are dropped as they load.</p>
+<p>A node that finds logs in its directory runs the groups it has logs of, and replays them into memory: each entry is applied again at the time it was first applied, so keys whose time to live passed while the node was down are gone when it is back. It then replays the metadata, and only once it has caught up with what the metadata's leader has committed does it act on it, opening the groups the layout now gives it and dropping the ones it no longer keeps. Groups that missed writes while the node was down get them from their leaders.</p>
+<p>Three <code>dovy-cache</code> processes, holding 5,000 keys, were killed with <code>kill -9</code> and started again: every key was there (<code>cache/core/src/cluster_test.dovy</code> does the same in one process, with a slot moved before the restart).</p>
+<h2 id="not-yet">Not yet</h2>
+<ul>
+<li><strong>Snapshots.</strong> A group's log is not compacted yet: it grows with every write, and a restart replays it from the start. Compacting it into a snapshot of the group's keys (the <code>DUMP</code> payloads a slot move already sends) is next.</li>
+<li><strong>One node.</strong> A server started without <code>--node-id</code> keeps its data in memory only.</li>
+</ul>
+<h2 id="why-the-raft-log-and-not-an-append-only-file">Why the Raft log and not an append-only file</h2>
+<p>Redis's append-only file is a second copy of every write, rewritten in the background to stay small. In a Dovy-Cache cluster every write is already in a Raft log, checksummed record by record and cut off cleanly at a torn tail after a crash; keeping that log on disk gives the cache its recovery with no second format to write.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -126,9 +128,10 @@
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
 <ul>
-<li><a href="#modes">Modes</a></li>
-<li><a href="#why-dovy-dbs-log-and-not-an-append-only-file">Why Dovy-DB's log and not an append-only file</a></li>
+<li><a href="#keeping-the-logs-on-disk-works-today">Keeping the logs on disk (works today)</a></li>
 <li><a href="#restarting">Restarting</a></li>
+<li><a href="#not-yet">Not yet</a></li>
+<li><a href="#why-the-raft-log-and-not-an-append-only-file">Why the Raft log and not an append-only file</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
 </nav>

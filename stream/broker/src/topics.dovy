@@ -9,7 +9,15 @@ import dovydb.{Database, DbError, Change}
 // client gives is kept and shown, not used.
 internal const DEFAULT_RETENTION_MS: Int = 604800000
 
-internal value Topic(internal name: String, internal partitions: List<Partition>, internal configs: Map<String, String>) {
+// `factor` is the number of replicas each partition should have (0 when
+// a topic stored before it was kept: then the fewest any partition has).
+internal value Topic(internal name: String, internal partitions: List<Partition>, internal configs: Map<String, String>, internal factor: Int = 0) {
+    internal get replication: Int {
+        if factor > 0 {
+            return factor
+        }
+        return partitions.map({ it.replicaList().count }).min() ?? 1
+    }
     internal get retentionMs: Int = (configs["retention.ms"]?.toInt()) ?? DEFAULT_RETENTION_MS
     internal get retentionBytes: Int = (configs["retention.bytes"]?.toInt()) ?? -1
     internal get compacted: Bool = (configs["cleanup.policy"] ?? "delete").contains("compact")
@@ -49,8 +57,9 @@ internal fun validTopicName(name: String): Bool {
 }
 
 // Where a topic's partitions live: the Raft group of each, and its
-// replicas (node ids); one node keeps group 0 and no replicas.
-internal value Placement(internal groups: List<Int>, internal replicas: List<List<Int>>)
+// replicas (node ids), and how many replicas each should have; one node
+// keeps group 0 and no replicas.
+internal value Placement(internal groups: List<Int>, internal replicas: List<List<Int>>, internal factor: Int = 0)
 
 internal fun encodeTopic(partitions: Int, configs: Map<String, String>, placement: Placement? = null): Bytes {
     let w = Writer()
@@ -70,6 +79,7 @@ internal fun encodeTopic(partitions: Int, configs: Map<String, String>, placemen
                 w.int32(r)
             }
         }
+        w.int32(placement.factor)
     }
     return w.toBytes()
 }
@@ -99,7 +109,8 @@ internal fun decodeTopic(b: Bytes): StoredTopic? {
             }
             replicas.add(rs)
         }
-        placement = Placement(groups, replicas)
+        let factor = if r.left >= 4 { r.int32() } else { 0 }
+        placement = Placement(groups, replicas, factor)
     }
     if r.bad {
         return null
@@ -155,7 +166,7 @@ internal fun storeTopic(db: Database, name: String, partitions: Int, configs: Ma
         writes.add(e)
     }
     db.applyWrites(writes)?
-    return Ok(Topic(name, partitionsOf(db, name, partitions, placement), configs))
+    return Ok(Topic(name, partitionsOf(db, name, partitions, placement), configs, placement?.factor ?? 0))
 }
 
 internal fun partitionsOf(db: Database, name: String, partitions: Int, placement: Placement?): List<Partition> {
@@ -266,7 +277,7 @@ internal fun loadTopics(db: Database): Result<List<Topic>, DbError> {
         for i in 0..<n {
             ps[i].restore(entries[i], bounds[i], producers[i], aborted[i], segs[i])
         }
-        out.add(Topic(name, ps, configs))
+        out.add(Topic(name, ps, configs, stored.placement?.factor ?? 0))
     }
     return Ok(out)
 }

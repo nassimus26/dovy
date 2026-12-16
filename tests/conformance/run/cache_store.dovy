@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Cached(store = "...")` (24.7): results kept in a store outside the
+// process, registered by name with `cache.useStore`; before a store is
+// registered, and after `cache.dropStore`, the function keeps its results
+// in the process. Of a `Result`, only `Ok` values reach the store.
+
+import cache
+import cache.{Cached, CacheStore}
+
+shared class MapStore() {
+    var m: Map<Bytes, Bytes> = Map()
+    var puts = 0
+    pub fun get(key: Bytes): Bytes? = m[key]
+    pub fun put(key: Bytes, value: Bytes, ttl: Duration?) {
+        m[key] = value
+        puts += 1
+    }
+    pub fun remove(key: Bytes): Bool = m.remove(key) != null
+    pub fun count(): Int = puts
+}
+
+shared class Tally() {
+    var n: Int = 0
+    pub fun bump(): Int {
+        n = n + 1
+        return n
+    }
+}
+
+lazy let calls: Tally = Tally()
+
+value Oops(message: String) : Error
+
+@Cached(store = "shared")
+fun square(x: Int): Int {
+    _ = calls.bump()
+    return x * x
+}
+
+@Cached(store = "shared", ttl = 1min)
+fun price(item: String, qty: Int): Result<f64> {
+    _ = calls.bump()
+    if qty <= 0 {
+        return Err(Oops("no quantity"))
+    }
+    return Ok(f64(qty) * 2.5)
+}
+
+fun main() {
+    print(square(3))
+    let s = MapStore()
+    cache.useStore("shared", CacheStore({ k -> s.get(k) }, { k, v, t -> s.put(k, v, t) }, { k -> s.remove(k) }))
+    print(square(4))
+    print(square(4))
+    print(price("tea", 2))
+    print(price("tea", 2))
+    print(price("tea", 0).ok())
+    print(price("tea", 0).ok())
+    print("calls ${calls.bump() - 1}, puts ${s.count()}")
+    cache.dropStore("shared")
+    print(square(5))
+    print(square(4))
+}
