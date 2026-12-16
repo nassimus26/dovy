@@ -1004,10 +1004,18 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
                 membership = Membership.decode(e.data)
                 pendingConfig = e.index
                 if role == Role.Leader {
-                    for n in membership.members() {
+                    let members = membership.members()
+                    for n in members {
                         if not progress.containsKey(n) {
                             progress[n] = Progress(store.lastIndex() + 1)
                         }
+                    }
+                    // A node taken out forgets what it held: if it comes
+                    // back, the leader probes it from scratch rather than
+                    // from what it matched before.
+                    let gone = progress.keys.filter({ n -> n != id and not members.contains(n) })
+                    for n in gone {
+                        _ = progress.remove(n)
                     }
                 }
             }

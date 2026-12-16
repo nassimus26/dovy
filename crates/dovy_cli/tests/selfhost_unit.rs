@@ -2995,6 +2995,190 @@ fn dovyc_migrates_python_as_dovy_does() {
     assert_eq!(same(&[], &["--from", "python", "shop.py", "--out", "@/none"]).0, Some(1));
 }
 
+const LEDGER: &str = r#"shared class Ledger {
+    var total = 0
+
+    pub fun sum(): Int = total
+
+    pub fun add(n: Int) {
+        total += n
+    }
+
+    @ParksLocked
+    pub fun settle(n: Int) {
+        sleep(1ms)
+        total += n
+    }
+}
+
+shared class Audit(let ledger: Ledger) {
+    var seen = 0
+
+    pub fun record(n: Int) {
+        seen += 1
+        ledger.add(n)
+    }
+}
+
+fun pause() {
+    sleep(1ms)
+}
+
+fun slowly(l: Ledger) {
+    pause()
+    l.add(1)
+}
+
+@NoSuspend
+fun plain(a: Int): Int = a + 1
+
+fun main() {
+    let l = Ledger()
+    let a = Audit(l)
+    a.record(2)
+    l.settle(3)
+    slowly(l)
+    print(plain(l.sum()))
+}
+"#;
+
+/// `dovyc check` with `--effects NAME` and `--watch` says what `dovy
+/// check` says: what each function may do while it runs (chapter 9.9),
+/// and, watching, the errors and the verdict after each change, the
+/// second check reusing the bodies the change left alone (chapter 21.3).
+#[test]
+fn dovyc_explains_effects_and_watches_as_dovy_does() {
+    if cfg!(windows) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    let rust = PathBuf::from(env!("CARGO_BIN_EXE_dovy"));
+    let hello = base.join("runtime");
+    write(&hello, "plain.dovy", "fun main() {\n    print(1)\n}\n");
+    let built = Command::new(&rust).args(["build", "plain.dovy"]).current_dir(&hello).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let command = |who: &str| -> Command {
+        let work = base.join(format!("by-{who}"));
+        let mut cmd = if who == "rust" {
+            Command::new(&rust)
+        } else {
+            let mut c = Command::new(&exe);
+            c.env("DOVY_STD", root().join("std"))
+                .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+                .env("DOVY_RUNTIME_DIR", hello.join(".dovy-build"));
+            c
+        };
+        cmd.arg("check").current_dir(&work).env("NO_COLOR", "1");
+        cmd
+    };
+    for who in ["rust", "dovyc"] {
+        write(&base.join(format!("by-{who}")), "dovy.toml", "[package]\nname = \"ledger\"\nversion = \"0.1.0\"\n");
+        write(&base.join(format!("by-{who}")), "src/main.dovy", LEDGER);
+    }
+    let run = |who: &str, args: &[&str]| -> (Option<i32>, String, String) {
+        let out = command(who).args(args).output().unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let same = |args: &[&str]| -> (Option<i32>, String, String) {
+        let a = run("rust", args);
+        let b = run("dovyc", args);
+        assert_eq!(a, b, "`check {}` of dovy, then of dovyc", args.join(" "));
+        b
+    };
+    assert_eq!(same(&[]), (Some(0), String::new(), String::new()));
+    for name in ["sum", "add", "settle", "pause", "slowly", "plain", "main", "nope"] {
+        let (status, out, _) = same(&["--effects", name]);
+        assert_eq!(status, Some(0), "{name}");
+        assert!(!out.is_empty(), "{name}");
+    }
+    let record = same(&["--effects=record"]).1;
+    assert!(record.contains("  takes the lock of `Ledger`: Audit.record → Ledger.add\n"), "{record}");
+    let settle = same(&["--effects", "settle"]).1;
+    assert!(
+        settle.contains("Ledger.settle\n  holds the lock of `Ledger`\n  may park: Ledger.settle → `sleep`\n"),
+        "{settle}"
+    );
+    assert!(same(&["--effects", "plain"]).1.contains("plain\n  @NoSuspend\n  never parks\n"));
+    assert_eq!(same(&["--effects", "nope"]).1, "no function with a body is called `nope`\n");
+    // Each says in its own words how the command is used.
+    assert_eq!(run("rust", &["--effects"]).0, Some(2));
+    assert_eq!(run("dovyc", &["--effects"]).0, Some(2));
+
+    // Watching: the first check, one after an edit that leaves two
+    // errors, one after an edit that mends them.
+    let broken = LEDGER.replace("a.record(2)", "a.record(\"two\")\n    print(nope)");
+    let mended = LEDGER.replace("a.record(2)", "a.record(4)");
+    let watched = |who: &str| -> String {
+        let log = base.join(format!("{who}.log"));
+        let mut child = command(who)
+            .arg("--watch")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        let verdicts = |n: usize| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(180);
+            loop {
+                let text = std::fs::read_to_string(&log).unwrap_or_default();
+                if text.lines().filter(|l| l.starts_with("[ledger] ")).count() >= n && text.ends_with('\n') {
+                    return;
+                }
+                if std::time::Instant::now() > until {
+                    panic!("{who} gave no verdict {n}:\n{text}");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        };
+        verdicts(1);
+        std::fs::write(base.join(format!("by-{who}")).join("src/main.dovy"), &broken).unwrap();
+        verdicts(2);
+        std::fs::write(base.join(format!("by-{who}")).join("src/main.dovy"), &mended).unwrap();
+        verdicts(3);
+        child.kill().unwrap();
+        let _ = child.wait();
+        std::fs::write(base.join(format!("by-{who}")).join("src/main.dovy"), LEDGER).unwrap();
+        std::fs::read_to_string(&log).unwrap()
+    };
+    // Without the counts and the time: the bodies each session reuses
+    // are compared by `the_dovy_compiler_checks_incrementally_as_from_scratch`.
+    let verdicts_only = |text: &str| -> String {
+        text.lines()
+            .map(|l| if l.starts_with("[ledger] ") { l.split(';').next().unwrap_or(l) } else { l })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let a = watched("rust");
+    let b = watched("dovyc");
+    assert_eq!(verdicts_only(&a), verdicts_only(&b), "dovy:\n{a}\ndovyc:\n{b}");
+    let lines: Vec<&str> = b.lines().filter(|l| l.starts_with("[ledger] ")).collect();
+    assert_eq!(lines.len(), 3, "{b}");
+    assert!(lines[0].starts_with("[ledger] no errors; "), "{b}");
+    assert!(lines[1].starts_with("[ledger] 2 errors; "), "{b}");
+    assert!(lines[2].starts_with("[ledger] no errors; "), "{b}");
+    assert!(b.contains("error: cannot find `nope`\n"), "{b}");
+    // "N bodies checked, M reused, in T ms".
+    for (text, who) in [(&a, "dovy"), (&b, "dovyc")] {
+        for (i, line) in text.lines().filter(|l| l.starts_with("[ledger] ")).enumerate() {
+            let words: Vec<&str> = line.split(';').nth(1).unwrap_or("").split_whitespace().collect();
+            let checked: usize = words[0].parse().unwrap_or_else(|_| panic!("{line}"));
+            let reused: usize = words[3].parse().unwrap_or_else(|_| panic!("{line}"));
+            assert!(words[5] == "in" && words[7] == "ms", "{line}");
+            if i == 0 {
+                assert_eq!(reused, 0, "{who}: {line}");
+            } else {
+                assert!(reused > 4 * checked, "{who} reuses what the change left alone: {line}");
+            }
+        }
+    }
+}
+
 /// The scripts `dovyc` carries (`embed` reads only inside its project)
 /// are copies of the ones `dovy` carries: a change goes to both.
 #[test]

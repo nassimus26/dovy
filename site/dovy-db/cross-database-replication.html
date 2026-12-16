@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Replicating between databases · Dovy-DB documentation</title>
+<meta name="description" content="A service that owns its database often needs data that another service owns: the billing service needs the customers of the accounts service, the search service needs the products of the catalogue service. With one database per service, the same table ends up copied into several databases, and ea…">
+<link rel="canonical" href="https://dovy.cc/dovy-db/cross-database-replication.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-db/cross-database-replication.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-DB documentation, Replicating between databases">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Replicating between databases · Dovy-DB documentation">
+<meta property="og:description" content="A service that owns its database often needs data that another service owns: the billing service needs the customers of the accounts service, the search service needs the products of the catalogue service. With one database per service, the same table ends up copied into several databases, and ea…">
+<meta property="og:url" content="https://dovy.cc/dovy-db/cross-database-replication.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Replicating between databases",
+  "description": "A service that owns its database often needs data that another service owns: the billing service needs the customers of the accounts service, the search service needs the products of the catalogue service. With one database per service, the same table ends up copied into several databases, and ea…",
+  "url": "https://dovy.cc/dovy-db/cross-database-replication.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-DB", "url": "https://dovy.cc/dovy-db/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-DB documentation", "item": "https://dovy.cc/dovy-db/index.html"}, {"@type": "ListItem", "position": 3, "name": "Replicating between databases", "item": "https://dovy.cc/dovy-db/cross-database-replication.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-DB documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-DB</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+<li><a href="building.html">Building</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="data-models.html">Data models</a></li>
+<li><a href="transactions.html">Transactions</a></li>
+<li><a href="storage-format.html">Storage format</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="reactive.html">Reactive API</a></li>
+<li><a href="backup-and-restore.html">Backup and restore</a></li>
+<li><a href="security.html">Security: encryption at rest</a></li>
+<li><a href="replication.html">Replication and distribution</a></li>
+<li><a href="cross-database-replication.html" aria-current="page">Replicating between databases</a></li>
+<li><a href="clusters.html">Clusters</a></li>
+<li><a href="operations.html">Operations</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="sql-reference.html">SQL reference</a></li>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-DB documentation</a></p>
+<h1>Replicating between databases</h1>
+<p class="hero-lead">A service that owns its database often needs data that another service owns: the billing service needs the customers of the accounts service, the search service needs the products of the catalogue service. With one database per service, the same table ends up copied into several databases, and each team writes its own copier: a job that polls for changes, a queue that loses an event when a consumer crashes, a nightly full copy. Dovy-DB does this once, inside the database: a <strong>replication</strong> keeps a table of another database equal to the result of a query over this one, continuously, without losing or repeating a change.</p>
+</header>
+<div class="note">Status: specified on 2026-12-16, being built. This page describes the design; <a href="status.html">Status</a> says which parts run.</div>
+<p>This is not the <a href="replication.html">replication between nodes</a> of one database, which keeps identical copies of the same data for safety. Here the databases are separate, belong to different services, and the copy is usually not identical: it can be the whole table, a few of its columns, columns computed from others, rows that pass a filter, or a combination of several tables joined together, like a view kept in another database.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">create replication customers_for_billing
+  to 'postgresql://sync@billing-db:5432/billing'
+  into customers (key id)
+  as select c.id, c.name, lower(c.email) as email,
+            a.city, a.country,
+            c.credit_limit * 100 as credit_limit_cents
+     from customers c
+     left join addresses a on a.id = c.address_id
+     where c.active;</code></pre></div>
+<p>From then on, the <code>customers</code> table of the billing database holds exactly the rows this query gives, and follows every commit of the accounts database: a renamed customer, a moved address, a customer no longer active (its row leaves the copy).</p>
+<h2 id="what-a-replication-is">What a replication is</h2>
+<p>A replication has four parts:</p>
+<div class="table"><table>
+<tr><th>Part</th><th>Is</th></tr>
+<tr><td>A <strong>source</strong></td><td>The database the replication is created in and reads from: a Dovy-DB database, embedded or served</td></tr>
+<tr><td>A <strong>query</strong></td><td>A <code>select</code> over the source's tables: the whole table (<code>select * from t</code>), a few columns, computed columns, a filter, joins of several tables, or groups with aggregates</td></tr>
+<tr><td>A <strong>key</strong></td><td>The columns of the query's result that name each of its rows (<code>key (id)</code>); every row of the result has a different key</td></tr>
+<tr><td>A <strong>target</strong></td><td>A table in another database: a Dovy-DB database, in this program or reached over PostgreSQL's protocol, or a PostgreSQL database. Other kinds of target (a Dovy-Stream topic, a Dovy-Cache, a program's own code) implement one trait</td></tr>
+</table></div>
+<p>Whatever the query, the guarantee is the same: after each commit on the target, the target table holds the result the query gave on the source at one of the source's commits, and the commits it shows only move forward.</p>
+<h2 id="kinds-of-copy">Kinds of copy</h2>
+<p>Every kind is the same mechanism with a different query, so a replication can start as a plain copy and become a transformation with <code>alter replication ... as select ...</code>.</p>
+<p><strong>A whole table.</strong> <code>as select * from products</code>, with the key the table's primary key. <code>create replication r to '...' into products</code> without <code>as</code> means exactly this.</p>
+<p><strong>Some columns.</strong> <code>as select id, name, price from products</code>: the other columns never leave the source, which is also how a service shares a table without its private columns.</p>
+<p><strong>Computed columns.</strong> Any expression the SQL dialect knows: <code>price * (1 + vat) as price_with_tax</code>, <code>lower(email) as email</code>, <code>case when stock &gt; 0 then 'yes' else 'no' end as in_stock</code>, <code>first_name || ' ' || last_name as full_name</code>. Expressions are computed on the source, at the source commit the row belongs to.</p>
+<p><strong>Some rows.</strong> <code>where country = 'FR' and not deleted</code>: a row that stops matching leaves the copy, one that starts matching comes in.</p>
+<p><strong>Combinations of tables.</strong> <code>from orders o join customers c on c.id = o.customer_id left join addresses a on a.id = c.address_id</code>: a denormalized table, such as a read model for one screen. A change of any of the joined tables reaches every row of the copy it takes part in: renaming a customer updates each of their orders in the copy.</p>
+<p><strong>Groups.</strong> <code>select customer_id, count(*) as orders, sum(total) as spent from orders group by customer_id</code>, with the group columns as the key: a summary kept in another database, updated when any order of a group changes.</p>
+<p><strong>Dovy code.</strong> A program that embeds the replication can add a function that maps each row of the result to the row written, or drops it (<code>transform = { row -&gt; ... }</code>). It must give the same output for the same row, since it can be called again for a row after a restart.</p>
+<h2 id="how-it-stays-correct">How it stays correct</h2>
+<h3 id="changes-recomputed-not-shipped">Changes recomputed, not shipped</h3>
+<p>A replication does not send the source's changes to the target as they are, since one changed customer can change a hundred rows of a joined copy, and a column that is not copied changes nothing at all. For each source commit (or batch of them), it finds the <strong>keys of the result that the commit can change</strong>, computes the result's rows for those keys at that commit, and writes them to the target:</p>
+<p>1. The commit's writes, read from the source's <a href="replication.html#change-feed">change feed</a>, give the rows it inserted, updated or deleted in the tables the query reads. 2. For each such row, the query restricted to that row (its table's primary key equal to the row's) gives the keys it contributed to before the commit and the keys it contributes to after. Their union is the set of keys the commit can change. 3. The query restricted to those keys, at the commit, gives their new rows. A key the query no longer gives is deleted from the target. 4. The rows, the deletions and the source commit token are written to the target in one transaction.</p>
+<p>Reading the source as it was before the commit and at the commit is a snapshot read at a past commit token; the source keeps those versions for as long as a replication needs them (see <a href="#retention-on-the-source">retention</a>). Changes to tables the query does not read are skipped at step 1, and changes to columns it does not use give rows equal to those already written, so the target writes nothing for them.</p>
+<p>Because the target receives the result's rows and never increments or deltas, writing them twice gives the same table. That is what makes recovery simple: whatever was or was not done before a crash, redoing a commit is harmless.</p>
+<h3 id="exactly-once-in-order">Exactly once, in order</h3>
+<p>The target stores, in a table of its own (<code>dovy_replication</code>), each replication's name and the source commit token it has applied, and that row is written <strong>in the same transaction</strong> as the data. So the target's data and its token always agree: either a batch is there with its token or neither is. After a crash of the source, the target or the program running the replication, the replication reads the target's token and goes on from the next source commit. No commit is lost (the source kept everything after that token) and none is applied twice (the token moved with the data).</p>
+<p>Source commits are applied in commit order. Several commits can go into one target transaction (a batch, up to <code>batch_commits</code> commits or <code>batch_rows</code> rows), and then the target goes from the state of one source commit to that of a later one, never to a state the source did not have. Two replications into the same target database are independent: each has its own token, and a transaction on the target sees each of them at its own point.</p>
+<h3 id="retention-on-the-source">Retention on the source</h3>
+<p>Each replication holds a <strong>slot</strong> on the source, a durable mark of the oldest commit token it still needs. The source keeps the log segments and row versions after the oldest slot's token: compaction does not drop them and a flush does not delete those segments. The slot moves forward after each batch the target has committed.</p>
+<p>A replication that stops (its target is down, it is paused, it failed) holds the slot back, and the source keeps growing. <code>max_retention</code> (default <code>7 days</code>) and <code>max_retained_size</code> (default 10 % of the database's size, at least 1 GiB) bound it: past either, the slot is released, the replication's state becomes <code>lost</code>, and it must be rebuilt (<code>refresh replication r</code>), which backfills the target again. The status view shows how much each slot holds back.</p>
+<h3 id="backfill">Backfill</h3>
+<p>A new replication first copies the result the query gives at one source commit, the <strong>backfill</strong>, then follows the commits after it. The slot is taken first, so nothing committed during the backfill is missed. The rows are written in key order in batches, each with its progress (the backfill token and the last key written) in <code>dovy_replication</code>, so a backfill that is stopped goes on from its last batch instead of starting again. While it runs, the target holds part of the result, and the replication's state is <code>backfilling</code>; with <code>backfill = 'atomic'</code>, the whole result is written in one target transaction instead, so the target goes from empty to complete.</p>
+<p><code>initial = 'truncate'</code> (the default for a table the replication creates) empties the target table first; <code>initial = 'merge'</code> keeps its rows and deletes the keys the result does not have at the end of the backfill.</p>
+<h3 id="schema-changes">Schema changes</h3>
+<p>A source commit that changes the catalog entry of a table the query reads (a constraint, its storage, its columns, the table dropped or created again) stops the replication at that commit, which then plans the query again against the source's schema at that commit:</p>
+<ul>
+<li><strong>The query still runs and gives the same columns</strong> (a column it does not read was added, a constraint changed, the table moved between row and column storage): the replication <strong>resyncs</strong>: it computes the whole result at that commit and writes only the rows that differ from the target's, in one target transaction with the token. It goes on as before.</li>
+<li><strong>The result gains columns</strong> (a <code>select *</code> over a table that gained a column): with <code>on_schema_change = 'evolve'</code> (the default), the target table gains the same columns (<code>alter table ... add column</code>, where the target supports it), then the replication resyncs. A target that cannot add columns is created again under the same name and filled in one transaction. With <code>on_schema_change = 'stop'</code>, the replication stops with state <code>failed</code> so that someone decides.</li>
+<li><strong>The query no longer runs</strong> (a column or table it reads was dropped or renamed): the replication stops with state <code>failed</code> and the error; its slot keeps the commits after it. <code>alter replication r as select ...</code> with a query that runs again resyncs the target and goes on from there.</li>
+</ul>
+<p>Changing a replication's query (<code>alter replication ... as select ...</code>) is handled the same way, at the commit that changes it: same columns, a resync; other columns, the target evolves or is created again.</p>
+<p>The target table is the replication's: when the replication creates it (<code>create_target = true</code>, the default when it does not exist), its columns are those of the query's result and its primary key the replication's key. When it already exists, its columns must have the result's names and compatible types, and the key columns must be its primary key or a unique constraint, which the replication checks at creation and after each schema change.</p>
+<h3 id="failures">Failures</h3>
+<p>A target that cannot be reached, refuses a login or fails a transaction is tried again with exponential backoff (from 100 ms up to <code>retry_max</code>, default 1 minute), and the state shows <code>retrying</code> with the last error. Nothing is skipped: the replication stays at the commit it could not apply. An error that retrying cannot fix (a key given twice by the query, a type the target refuses, a constraint of the target violated) stops it with state <code>failed</code>, the source commit token and the error; <code>alter replication r resume</code> tries again once the cause is fixed.</p>
+<h2 id="watching-lag">Watching lag</h2>
+<p>Every replication of a source is a row of the view <code>dovy_replications</code>:</p>
+<div class="table"><table>
+<tr><th>Column</th><th>Is</th></tr>
+<tr><td><code>name</code>, <code>target</code>, <code>target_table</code></td><td>What it is</td></tr>
+<tr><td><code>state</code></td><td><code>backfilling</code>, <code>streaming</code>, <code>retrying</code>, <code>paused</code>, <code>failed</code> or <code>lost</code></td></tr>
+<tr><td><code>applied_token</code></td><td>The last source commit token the target holds</td></tr>
+<tr><td><code>source_token</code></td><td>The source's newest commit token</td></tr>
+<tr><td><code>behind_commits</code></td><td>Source commits after <code>applied_token</code></td></tr>
+<tr><td><code>lag_ms</code></td><td>How long ago, in milliseconds, the oldest source commit not yet applied was made (0 when none is waiting)</td></tr>
+<tr><td><code>rows_written</code>, <code>batches</code></td><td>Rows written to the target and target transactions, since the replication was created</td></tr>
+<tr><td><code>retained_bytes</code></td><td>The log and versions its slot holds back on the source</td></tr>
+<tr><td><code>last_error</code>, <code>last_error_at</code></td><td>The last error, kept after a retry succeeds</td></tr>
+</table></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">select name, state, lag_ms, behind_commits from dovy_replications where lag_ms &gt; 5000;</code></pre></div>
+<p>The same figures come from <code>Replications.status()</code> in a program, and a replication's <code>lag_ms</code> and <code>behind_commits</code> are exported as metrics where the server exports metrics (<a href="operations.html">Operations</a>). The target's own <code>dovy_replication</code> table holds each replication's token and the source wall-clock time of that commit, so the target's side can tell how fresh its copy is without asking the source.</p>
+<h2 id="sql">SQL</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">create replication [if not exists] name
+  to 'url' | local database_name
+  into target_table [(key column, ...)]
+  [as select ...]
+  [with (option = value, ...)]
+
+alter replication name as select ...
+alter replication name set (option = value, ...)
+alter replication name pause | resume
+refresh replication name
+drop replication name [keep slot]
+
+select * from dovy_replications</code></pre></div>
+<p><code>to</code> names the target: a URL as PostgreSQL's drivers take it (<code>postgresql://user@host:port/database?sslmode=require</code>) for a Dovy-DB server or a PostgreSQL server, or <code>local name</code> for a Dovy-DB database the same program opened. Passwords are never stored in the catalog: the URL names a user, and the password comes from <code>password_from</code> (<code>env:NAME</code> or <code>file:PATH</code>, read by the program running the replication).</p>
+<p><code>drop replication</code> releases the slot and leaves the target table and its rows in place; its row in the target's <code>dovy_replication</code> is removed if the target can be reached.</p>
+<div class="table"><table>
+<tr><th>Option</th><th>Default</th><th>Means</th></tr>
+<tr><td><code>create_target</code></td><td><code>true</code></td><td>Create the target table when it does not exist</td></tr>
+<tr><td><code>initial</code></td><td><code>truncate</code> for a created table, else <code>merge</code></td><td>What the backfill does with the target's rows</td></tr>
+<tr><td><code>backfill</code></td><td><code>batched</code></td><td><code>batched</code> (resumable, the target fills in batches) or <code>atomic</code> (one transaction)</td></tr>
+<tr><td><code>on_schema_change</code></td><td><code>evolve</code></td><td><code>evolve</code> or <code>stop</code></td></tr>
+<tr><td><code>batch_commits</code>, <code>batch_rows</code></td><td><code>1000</code>, <code>10000</code></td><td>The most source commits and rows in one target transaction</td></tr>
+<tr><td><code>max_delay</code></td><td><code>0 ms</code></td><td>How long to wait for more commits before writing a batch; a longer delay makes fewer, larger target transactions</td></tr>
+<tr><td><code>max_retention</code>, <code>max_retained_size</code></td><td><code>7 days</code>, 10 % of the database</td><td>How far behind the slot may hold the source</td></tr>
+<tr><td><code>retry_max</code></td><td><code>1 min</code></td><td>The longest wait between two attempts</td></tr>
+<tr><td><code>password_from</code></td><td>none</td><td>Where the target's password comes from</td></tr>
+</table></div>
+<p>What the query may hold: one or more tables of the source (row or column storage), each with a primary key; inner and left joins on equalities; any expression; a filter; <code>group by</code> with <code>count</code>, <code>sum</code>, <code>avg</code>, <code>min</code> and <code>max</code>; <code>distinct</code>. It may not use <code>order by</code>, <code>limit</code>, <code>offset</code>, locking clauses or table functions (a vector search's result is not a set of rows a change can be traced to). The key must be columns of the result, and the query must give each key once; a query that gives a key twice stops the replication at that commit.</p>
+<h2 id="in-a-program">In a program</h2>
+<p>A program that embeds Dovy-DB runs the replications of its databases with <code>Replications</code>, which reads their definitions from the catalog, runs each on a fiber of its own and keeps going until it is closed:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovydb.*
+import dovydb_sql.*
+import dovydb_replicate.*
+
+fun main(): Result&lt;Unit&gt; {
+    let accounts = Database.open("data/accounts")?
+    let session = Session(accounts)
+    session.execute("""
+        create replication if not exists customers_for_billing
+          to 'postgresql://sync@billing-db:5432/billing'
+          into customers (key id)
+          as select id, name, lower(email) as email from customers where active
+          with (password_from = 'env:BILLING_DB_PASSWORD')
+        """)?
+    let running = Replications.start(accounts)?
+    // ... serve the program ...
+    for s in running.status() {
+        print("${s.name}: ${s.state}, ${s.lagMs} ms behind")
+    }
+    running.close()
+    return Ok(())
+}</code></pre></div>
+<p><code>Replication(name, source, query, key, target)</code> with a <code>ReplicationTarget</code> runs one replication without SQL, and takes the <code>transform</code> function. The targets that come with the package are <code>DatabaseTarget(db)</code> (a Dovy-DB database in the same program) and <code>SqlTarget(url)</code> (a Dovy-DB or PostgreSQL server, through the <code>postgres</code> driver); any other implements <code>ReplicationTarget</code>: read the token it holds for a replication, and write a batch of rows, deletions and the new token at once.</p>
+<h2 id="what-it-is-not">What it is not</h2>
+<ul>
+<li><strong>Not two-way.</strong> A target table is written by its replication only; a write to it from its own service is overwritten when the source changes that key. A service that must change shared data asks the owner's service to change it.</li>
+<li><strong>Not distributed transactions.</strong> The target follows the source a short time behind, consistently; a transaction on the target never waits for the source, and the source never waits for the target.</li>
+<li><strong>Not a message queue.</strong> It keeps a table equal to a query. To react to each event, follow the source's <a href="reactive.html">change feed</a> or publish to Dovy-Stream.</li>
+</ul>
+<h2 id="later">Later</h2>
+<ul>
+<li>Following a source over the network from the target's side (a replication created in the target database, reading another server's change feed and past snapshots over the wire protocol), so the consuming service owns the definition.</li>
+<li>Replications over a cluster source: one token for the whole cluster comes with cluster-wide change feeds, as for live queries.</li>
+<li>Targets other than tables: a Dovy-Stream topic (one record per changed key), a Dovy-Cache (keys kept equal to the result), a search index.</li>
+<li>Sources other than Dovy-DB: PostgreSQL's logical replication and MySQL's binary log read through the drivers.</li>
+</ul>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="replication.html"><small>Previous</small>Replication and distribution</a><a class="next" href="clusters.html"><small>Next</small>Clusters</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#what-a-replication-is">What a replication is</a></li>
+<li><a href="#kinds-of-copy">Kinds of copy</a></li>
+<li><a href="#how-it-stays-correct">How it stays correct</a></li>
+<li><a href="#watching-lag">Watching lag</a></li>
+<li><a href="#sql">SQL</a></li>
+<li><a href="#in-a-program">In a program</a></li>
+<li><a href="#what-it-is-not">What it is not</a></li>
+<li><a href="#later">Later</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

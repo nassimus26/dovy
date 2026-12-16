@@ -1,0 +1,244 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Dovy-Stream inside `deterministic { }` (19.9, 29.11): three brokers
+// over a simulated network that loses and delays messages, on simulated
+// disks that tear what a crash left unsynced, on a virtual clock, with
+// the order of fibers picked by the seed. Producers write while a node is
+// cut off, healed, crashed, and replaced by a new node that the cluster
+// moves the lost node's replicas to. Every acknowledged record must be
+// read back once at its offset, every replica must end with the same
+// log, and the same seed must replay the whole run exactly.
+
+import cluster
+import cluster.{Cluster, Faults, Simulation}
+import cluster.consensus.{RaftPeer, RaftConfig}
+import fs
+import fs.{DiskFaults}
+import dovydb.{Database}
+
+fun simOptions(): StreamOptions = StreamOptions(listen = false, retentionCheck = 1h, reassignAfter = Duration(2000000000), snapshotEvery = 20)
+
+fun simBroker(sim: Simulation, index: Int, id: Int, on: Cluster, peers: List<RaftPeer>, join: Bool): StreamServer = sim.run(index) {
+    _ = fs.createDir("/stream-$id", parents = true)
+    let db = Database.open("/stream-$id/db").ok() ?? fail("db of node $id")
+    match StreamServer.startCluster(db, on, id, peers, "/stream-$id", simOptions().copy(join = join), config = RaftConfig(seed = id)) {
+        Ok(s) -> s
+        Err(e) -> fail(e.detail)
+    }
+}
+
+// Produce one record, `acks=all`: its offset, or -1 when the outcome is
+// not known (the record may or may not be in the log).
+fun simProduce(s: StreamServer, topic: String, partition: Int, value: String): Int {
+    let batch = buildBatch(0, monotonicMs(), -1, -1, -1, 0, [(null, value.bytes())])
+    let w = Writer()
+    writeProduceRequest(w, 9, ProduceRequest(acks = -1, timeoutMs = 5000, topicData = [
+        ProduceRequestTopicProduceData(name = topic, partitionData = [ProduceRequestPartitionProduceData(partition, batch)]),
+    ]))
+    let answer = s.call(API_PRODUCE, 9, w.toBytes()) ?? return -1
+    let resp = readProduceResponse(Reader(answer, 0), 9)
+    let parts = resp.responses.first?.partitionResponses ?? return -1
+    let pr = parts.first ?? return -1
+    return if pr.errorCode == ERR_NONE { pr.baseOffset } else { -1 }
+}
+
+// Every record of a partition, read from `s`: (offset, value).
+fun simReadAll(s: StreamServer, topic: String, partition: Int): List<(Int, String)>? {
+    var out = List<(Int, String)>()
+    var offset = 0
+    while true {
+        let w = Writer()
+        writeFetchRequest(w, 12, FetchRequest(maxWaitMs = 0, minBytes = 0, topics = [
+            FetchRequestFetchTopic(topic = topic, partitions = [FetchRequestFetchPartition(partition = partition, fetchOffset = offset, partitionMaxBytes = 1048576)]),
+        ]))
+        let answer = s.call(API_FETCH, 12, w.toBytes()) ?? return null
+        let resp = readFetchResponse(Reader(answer, 0), 12)
+        let pd = resp.responses.first?.partitions?.first ?? return null
+        if pd.errorCode != ERR_NONE {
+            return null
+        }
+        let records = pd.records ?? Bytes.empty()
+        if records.isEmpty {
+            return out
+        }
+        let batches = splitBatches(records).ok() ?? return null
+        for (h, raw) in batches {
+            for rec in recordsOf(raw) ?? return null {
+                if rec.offset >= offset {
+                    out.add((rec.offset, rec.value?.decodeUtf8() ?? ""))
+                }
+            }
+            offset = h.baseOffset + h.lastOffsetDelta + 1
+        }
+        if offset >= pd.highWatermark {
+            return out
+        }
+    }
+}
+
+fun simLeader(servers: List<StreamServer?>, topic: String, partition: Int): StreamServer? {
+    for s in servers {
+        if s != null and s.leads(topic, partition) {
+            return s
+        }
+    }
+    return null
+}
+
+fun simChaos(seed: Int): String {
+    return deterministic<String>(seed = seed, explore = true) {
+        let start = __monotonicNanos()
+        var log = List<String>()
+        let faults = Faults(drop = 0.02, delay = Duration(500000), jitter = Duration(2000000), seed = seed)
+        let sim = cluster.simulate(3, faults, disks = DiskFaults(tornWrites = true, seed = seed), labels = [streamLabels(1), streamLabels(2), streamLabels(3)]).ok() ?? fail("simulate")
+        var nodes = List<Cluster>()
+        for i in 0..2 {
+            nodes.add(sim.at(i) ?? fail("node $i"))
+        }
+        assert soon({ nodes.all({ it.nodes().count == 3 }) })
+        let peers = [RaftPeer(1, nodes[0].node), RaftPeer(2, nodes[1].node), RaftPeer(3, nodes[2].node)]
+        var servers = List<StreamServer?>()
+        for i in 0..2 {
+            servers.add(simBroker(sim, i, i + 1, nodes[i], peers, false))
+        }
+        assert soon({ servers.any({ it?.coordinates ?? false }) })
+        var made = false
+        for s in servers {
+            if s != null and s.coordinates {
+                made = s.createTopic("ledger", 3).ok() != null
+            }
+        }
+        assert made
+        for p in 0..<3 {
+            assert soon({ simLeader(servers, "ledger", p) != null })
+        }
+        log.add("leaders at ${(__monotonicNanos() - start) / 1000000}ms")
+        // What producers were told: value -> offset; and what they sent
+        // without knowing the outcome.
+        let acked = Channel<(Int, Int, String)>(capacity = 10000)
+        let unknown = Channel<String>(capacity = 10000)
+        let live = SimServers(servers)
+        let scope = TaskScope()
+        for f in 0..1 {
+            scope.spawn {
+                var n = 0
+                while n < 60 {
+                    let partition = (f + n) % 3
+                    let value = "w$f-$n"
+                    let leader = simLeader(live.all(), "ledger", partition)
+                    if leader == null {
+                        unknown.send(value)
+                    } else {
+                        let offset = simProduce(leader, "ledger", partition, value)
+                        if offset >= 0 {
+                            acked.send((partition, offset, value))
+                        } else {
+                            unknown.send(value)
+                        }
+                    }
+                    n += 1
+                    sleep(Duration(15000000))
+                }
+            }
+        }
+        sleep(Duration(150000000))
+        sim.isolate(2)
+        sleep(Duration(400000000))
+        sim.heal()
+        sleep(Duration(200000000))
+        // Node 3 crashes, its unsynced writes torn; a new node, 4, joins in
+        // its place, and the cluster moves node 3's replicas to it.
+        sim.crash(2)
+        live.set(2, null)
+        servers[2]?.close()
+        sleep(Duration(200000000))
+        let back = sim.restart(2, labels = streamLabels(4)).ok() ?? fail("restart")
+        assert soon({ back.nodes().count == 3 })
+        live.set(2, simBroker(sim, 2, 4, back, [peers[0], peers[1], peers[2], RaftPeer(4, back.node)], true))
+        scope.join()
+        scope.close()
+        let now = live.all()
+        for p in 0..<3 {
+            assert soon({ (simLeader(now, "ledger", p)?.replicas("ledger", p) ?? []).sorted() == [1, 2, 4] }, tries = 6000)
+        }
+        // Every replica ends with the leader's log.
+        for p in 0..<3 {
+            assert soon({
+                let ends = now.map({ it?.logEnd("ledger", p) ?? -2 })
+                ends.all({ it == ends[0] })
+            }, tries = 4000)
+        }
+        acked.close()
+        unknown.close()
+        var told = Map<String, (Int, Int)>()
+        while true {
+            let a = acked.receive() ?? break
+            told[a.2] = (a.0, a.1)
+        }
+        var maybe = Set<String>()
+        while true {
+            let u = unknown.receive() ?? break
+            maybe.add(u)
+        }
+        var total = 0
+        var found = Set<String>()
+        for p in 0..<3 {
+            let leader = simLeader(now, "ledger", p) ?? fail("no leader of $p")
+            let records = simReadAll(leader, "ledger", p) ?? fail("partition $p not read")
+            var last = -1
+            for (offset, value) in records {
+                // Offsets only go up, and a value is in the log once.
+                assert offset > last
+                last = offset
+                assert not found.contains(value)
+                found.add(value)
+                let t = told[value]
+                if t != null {
+                    assert t == (p, offset)
+                } else {
+                    assert maybe.contains(value)
+                }
+            }
+            total += records.count
+        }
+        // Nothing acknowledged is lost.
+        for (value, _) in told {
+            assert found.contains(value)
+        }
+        log.add("${told.count} acknowledged, ${maybe.count} unknown, $total read, done at ${(__monotonicNanos() - start) / 1000000}ms")
+        for s in now {
+            s?.close()
+        }
+        sim.close()
+        log.join(", ")
+    }
+}
+
+// The brokers running, as the producers see them while nodes come and go.
+internal shared class SimServers(first: List<StreamServer?>) {
+    var list = first
+
+    internal fun all(): List<StreamServer?> = list
+
+    internal fun set(i: Int, s: StreamServer?) {
+        list[i] = s
+    }
+}
+
+@Serial
+test "a simulated cluster keeps every acknowledged record through a cut, a crash and a new node, and replays from its seed" {
+    let one = simChaos(7)
+    assert one.contains("acknowledged")
+    assert simChaos(7) == one
+}
+
+// Seeds that once found a bug: a move stopped halfway by a timeout, a node
+// taken out while another voter was lost, a leader probing a returning
+// node from what it matched before it left.
+@Serial
+test "simulated clusters keep every acknowledged record under other seeds" {
+    for seed in [2, 3, 6, 11, 16] {
+        assert simChaos(seed).contains("120 acknowledged")
+    }
+}
