@@ -190,6 +190,7 @@ pub fun aclCommandTable(): List<AclCommand> = [
     AclCommand("keys", 163843, false, false),
     AclCommand("lastsave", 155648, false, false),
     AclCommand("latency", 32768, false, false),
+    AclCommand("monitor", 172032, false, false),
     AclCommand("latency|doctor", 172032, false, false),
     AclCommand("latency|graph", 172032, false, false),
     AclCommand("latency|help", 32768, false, false),

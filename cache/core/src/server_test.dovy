@@ -208,6 +208,21 @@ test "keyspace notifications: notify-keyspace-events, keyspace and keyevent chan
     s.close()
 }
 
+test "MONITOR shows each command, those Lua scripts call too" {
+    let s = started()
+    let mon = connect(s)
+    let c = connect(s)
+    assert mon.call(["MONITOR"]) == "OK"
+    assert c.call(["SET", "foo\"bar", "v\n"]) == "OK"
+    let line = showReply(mon.next())
+    assert line.contains(" [0 127.0.0.1:")
+    assert line.endsWith("] \"SET\" \"foo\\\"bar\" \"v\\n\"")
+    assert c.call(["EVAL", "return redis.call('GET', 'k')", "0"]) == "(nil)"
+    assert showReply(mon.next()).endsWith(" [0 lua] \"GET\" \"k\"")
+    assert showReply(mon.next()).contains("\"EVAL\"")
+    s.close()
+}
+
 test "eviction under a memory budget" {
     let s = started(CacheOptions(maxMemory = 20000, policy = "allkeys-lru"))
     let c = connect(s)

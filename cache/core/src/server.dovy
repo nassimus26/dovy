@@ -232,6 +232,7 @@ pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, 
                         }
                         h.dropClient(id)
                         clients.remove(id)
+                        st.monitorFeed.active.store(clients.monitorCount())
                         st.clientGone()
                         tcp.close()
                     }
@@ -284,7 +285,18 @@ internal shared class Clients() {
     var infos: Map<Int, ClientInfo> = Map()
     var protos: Map<Int, Int> = Map()
     var sinks: Map<Int, Sink> = Map()
+    var monitors: Map<Int, Wire> = Map()
     var closed = false
+
+    // MONITOR: the connections that watch every command; how many now.
+    internal fun addMonitor(id: Int, w: Wire): Int {
+        monitors[id] = w
+        return monitors.count
+    }
+
+    internal fun monitorCount(): Int = monitors.count
+
+    internal fun monitorWires(): List<Wire> = monitors.values
 
     internal fun add(id: Int, t: TcpStream, addr: String): Bool {
         if closed {
@@ -300,6 +312,7 @@ internal shared class Clients() {
         _ = infos.remove(id)
         _ = protos.remove(id)
         _ = sinks.remove(id)
+        _ = monitors.remove(id)
     }
 
     internal fun setSink(id: Int, s: Sink) {
@@ -391,6 +404,7 @@ internal shared class Sink(let wire: Wire) {
 // caused, which no command's reply carries out).
 internal fun deliverAll(store: Store, clients: Clients, hub: Hub) {
     publishNotices(store, hub)
+    deliverMonitor(store, clients)
     let ob = store.outbox
     if ob.waiting.load() == 0 {
         return
@@ -408,6 +422,23 @@ internal fun publishNotices(store: Store, hub: Hub) {
     }
     for n in store.notices.take() {
         _ = publish(hub, n.channel, n.message, false)
+    }
+}
+
+// Sends the lines of the commands run to the connections that monitor.
+internal fun deliverMonitor(store: Store, clients: Clients) {
+    let feed = store.monitorFeed
+    if feed.waiting.load() == 0 {
+        return
+    }
+    let lines = feed.take()
+    let all = ByteBuffer()
+    for l in lines {
+        _ = all.addBytes(l)
+    }
+    let data = all.toBytes()
+    for w in clients.monitorWires() {
+        _ = w.write(data)
     }
 }
 
@@ -761,7 +792,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
 
     // The spec of a command that may run in a batch, or null.
     fun batchable(a: List<Bytes>): CommandSpec? {
-        if link != null or inMulti or subscriptions > 0 or not authenticated or tracker != null or not aclFree() {
+        if link != null or inMulti or subscriptions > 0 or not authenticated or tracker != null or not aclFree() or store.monitorFeed.active.load() > 0 {
             return null
         }
         let spec = lookupCommand(a[0]) ?? return null
@@ -785,6 +816,9 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
 
     fun flush(): Bool {
         publishNotices(store, hub)
+        if store.monitorFeed.active.load() > 0 {
+            deliverMonitor(store, clients)
+        }
         let ob = store.outbox
         if ob.trackers.load() == 0 {
             if out.count == 0 {
@@ -809,7 +843,14 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
 
     internal fun handle(a: List<Bytes>): Reply {
         let cmd = text(a[0]).lower()
+        let feed = store.monitorFeed
         let r = handleCommand(a, cmd)
+        if feed.active.load() > 0 and cmd != "monitor" and cmd != "auth" and not isError(r) {
+            let spec = commandSpec(cmd)
+            if spec != null and not spec.has("admin") {
+                feed.add(monitorLine(db, address, a))
+            }
+        }
         // CLIENT CACHING's answer holds for the next command only.
         if caching and cmd != "client" and not inMulti {
             caching = false
@@ -872,6 +913,17 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 OK
             }
             "reset" -> reset()
+            "monitor" -> {
+                if inMulti {
+                    return err("MONITOR not allowed in transactions")
+                }
+                reply(OK)
+                _ = flush()
+                store.monitorFeed.active.store(clients.addMonitor(id, wire))
+                // The OK went out before the first line; this one does not.
+                replyMode = 2
+                OK
+            }
             "select" -> {
                 if a.count != 2 {
                     return wrongArity("select")
@@ -2170,7 +2222,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
 
 // The commands a connection answers itself rather than the store.
 fun isConnectionCommand(cmd: String): Bool = match cmd {
-    "ping" | "quit" | "reset" | "select" | "hello" | "cluster" | "readonly" | "readwrite" | "asking" | "auth" | "acl" | "config" | "client" | "multi" | "discard" | "exec" | "watch" | "unwatch" -> true
+    "ping" | "quit" | "reset" | "monitor" | "select" | "hello" | "cluster" | "readonly" | "readwrite" | "asking" | "auth" | "acl" | "config" | "client" | "multi" | "discard" | "exec" | "watch" | "unwatch" -> true
     "subscribe" | "psubscribe" | "ssubscribe" | "unsubscribe" | "punsubscribe" | "sunsubscribe" | "publish" | "spublish" | "pubsub" -> true
     else -> false
 }

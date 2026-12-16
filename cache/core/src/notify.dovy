@@ -176,3 +176,66 @@ internal fun eventsOf(name: String, a: List<Bytes>, keys: List<Bytes>, reply: Re
         else -> return all(name, cls)
     }
 }
+
+// MONITOR: the lines of the commands run, until the connections that
+// monitor get them.
+pub shared class MonitorFeed() {
+    // How many connections monitor.
+    pub let active: Atomic<Int> = Atomic(0)
+    pub let waiting: Atomic<Int> = Atomic(0)
+    var lines: List<Bytes> = []
+
+    pub fun add(line: Bytes) {
+        if active.load() == 0 {
+            return
+        }
+        lines.add(line)
+        waiting.store(lines.count)
+    }
+
+    pub fun take(): List<Bytes> {
+        let out = lines
+        lines = []
+        waiting.store(0)
+        return out
+    }
+}
+
+// A command as MONITOR shows it: `+SECONDS.MICROS [DB CLIENT] "word"...`,
+// each word quoted and escaped as Redis's sdscatrepr writes it.
+pub fun monitorLine(db: Int, client: String, words: List<Bytes>): Bytes {
+    let micros = __clockWallNanos() / 1000
+    let out = ByteBuffer()
+    let frac = "${micros % 1000000}"
+    _ = out.addText("+${micros / 1000000}.${"000000".drop(frac.byteCount)}$frac [$db $client]")
+    for w in words {
+        _ = out.addText(" \"")
+        for b in w {
+            let c = Int(b)
+            match c {
+                92 -> { _ = out.addText("\\\\") }
+                34 -> { _ = out.addText("\\\"") }
+                10 -> { _ = out.addText("\\n") }
+                13 -> { _ = out.addText("\\r") }
+                9 -> { _ = out.addText("\\t") }
+                7 -> { _ = out.addText("\\a") }
+                8 -> { _ = out.addText("\\b") }
+                else -> {
+                    if c >= 32 and c < 127 {
+                        _ = out.add(b)
+                    } else {
+                        _ = out.addText("\\x${hex2(c)}")
+                    }
+                }
+            }
+        }
+        _ = out.addText("\"")
+    }
+    _ = out.addText("\r\n")
+    return out.toBytes()
+}
+
+fun hex2(c: Int): String {
+    let digits = "0123456789abcdef"
+    return digits.drop(c / 16).take(1) + digits.drop(c % 16).take(1)
+}

@@ -199,6 +199,7 @@ pub shared class Store(databases: Int = 16) {
     var notifyFlags = 0
     var quiet = false
     pub let notices: Notices = Notices()
+    pub let monitorFeed: MonitorFeed = MonitorFeed()
 
     pub fun clusterMode() {
         inCluster = true
@@ -1453,6 +1454,12 @@ pub shared class Store(databases: Int = 16) {
 
     // The keys the last Lua script wrote, as written ones.
     fun touchWritten(e: LuaEngine) {
+        if e.calls.count > 0 {
+            for (d, words) in e.calls {
+                monitorFeed.add(monitorLine(d, "lua", words))
+            }
+            e.calls = []
+        }
         let w = e.written
         if w.isEmpty {
             return
@@ -1491,6 +1498,7 @@ pub shared class Store(databases: Int = 16) {
                 luaState = ScriptState(bodies, luaState.libraries, luaState.version)
             }
         }
+        e.monitoring = monitorFeed.active.load() > 0
         let r = e.eval(dbs, db, a, name == "eval_ro" or name == "evalsha_ro", sha, body, now, limits)
         touchWritten(e)
         return r
@@ -1544,6 +1552,7 @@ pub shared class Store(databases: Int = 16) {
         let s = scripts[text(a[1]).lower()]
         if s == null {
             let e = engine ?? return err("Function not found")
+            e.monitoring = monitorFeed.active.load() > 0
             let r = e.fcall(luaState, dbs, db, a, readOnly, now, limits) ?? return err("Function not found")
             touchWritten(e)
             return r

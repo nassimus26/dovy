@@ -243,6 +243,7 @@ pub fun commandTable(): List<CommandSpec> = [
     CommandSpec("bgsave", -1, "admin,noscript", 0, 0, 0),
     CommandSpec("debug", -2, "admin,noscript,loading,stale", 0, 0, 0),
     CommandSpec("slowlog", -2, "admin,loading,stale", 0, 0, 0),
+    CommandSpec("monitor", 1, "admin,noscript,loading,stale", 0, 0, 0),
     CommandSpec("latency", -2, "admin,noscript,loading,stale", 0, 0, 0),
     CommandSpec("wait", 3, "noscript", 0, 0, 0),
     CommandSpec("readonly", 1, "loading,stale,fast", 0, 0, 0),
