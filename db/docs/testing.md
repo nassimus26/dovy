@@ -95,7 +95,7 @@ Every scenario, and which of the five properties it checks (✓). A scenario che
 Not covered yet, and planned:
 
 - Rolling upgrades with nodes of two versions in one cluster. This needs two releases; until then every build must open a database written by an earlier one (the upgrade test).
-- Soak runs of a day or more. A 300-round run (12 minutes, 52,879 operations, ORM clients, clocks 2 s apart) passes every check. It also shows memory growing by about 5 MB for each node restarted inside the test process: the Raft replicas of the stopped nodes stay alive. A run with no faults, or with partitions only, levels off at about 220 MB. Open files stay flat. Finding what keeps those replicas alive is the open item. `chaos --faults none|restarts|partitions` runs one kind of fault at a time to measure this.
+- Soak runs of a day or more. A 300-round run (12 minutes, 52,879 operations, ORM clients, clocks 2 s apart) passes every check. It also shows resident memory growing with the work done: about 30 KB per transaction, all of it live objects in the allocator's small blocks. It grows faster with node restarts than with partitions or no faults. Stopped nodes are freed: their databases, Raft groups and logs are no longer counted. About 40% of the growth is each range's Raft log, which keeps its last 10,000 entries in memory whatever their size, so this part grows with the number of ranges. Bounding the logs by bytes, and finding what holds the rest, is the open item. Open files stay flat. `chaos --faults none|restarts|partitions` runs one kind of fault at a time, and each progress line gives the small-block megabytes beside the resident ones.
 
 ## Results
 

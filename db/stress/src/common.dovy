@@ -6,6 +6,7 @@
 // for its databases.
 
 import fs
+import memory
 import os
 
 // A Lehmer generator: the same seed gives the same choices.
@@ -258,3 +259,7 @@ pub fun processUse(): (Int, Int) {
     let files = (fs.list("/proc/self/fd").ok() ?? []).count
     return (rss, files)
 }
+
+// The allocator's small-block pages in megabytes: the rest of the
+// resident memory is large blocks, stacks and the program itself.
+pub fun smallBlockMegabytes(): Int = memory.stats().chunkBytes / 1048576
