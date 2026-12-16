@@ -1140,3 +1140,60 @@ test "a node that restarts after missing a split does not run the new range on i
         nodes[i].close()
     }
 }
+
+test "a node that missed a split and caught up from a copy of the parent still votes in the new range, which keeps a majority when another node is lost" {
+    let a = cluster.join(ClusterConfig(name = "passive-a")).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "passive-b", seeds = [seed])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "passive-c", seeds = [seed])).ok() ?? fail("c")
+    var nodes = [a, b, c]
+    assert soon { nodes.all({ it.nodes().count == 3 }) }
+    let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
+    let layout = Layout.spread([ck("g"), ck("n"), ck("t")], [1, 2, 3], 3)
+    var dbs = List<ClusterDatabase>()
+    var dirs = List<String>()
+    // Logs keep one entry, compacted every 100 ms: a node that falls
+    // behind catches up from a copy of the range.
+    for i in 0..2 {
+        let dir = ".dovy-build/cluster-test-passive-$i-${__wallNanos()}"
+        _ = fs.createDir(dir, parents = true)
+        dirs.add(dir)
+        dbs.add(ClusterDatabase.start(dir, nodes[i], i + 1, peers, layout, config = RaftConfig(seed = i + 1), keepEntries = 1, compactEvery = Duration(100000000)).must())
+    }
+    for r in layout.ranges {
+        assert soon { dbs.any({ it.leads(r.id) }) }
+    }
+    let port = c.node.port
+    dbs[2].close()
+    nodes[2].close()
+    let newId = dbs[0].split(2, ck("k")).must() ?? fail("the split was refused")
+    assert patiently { dbs[0].leads(newId) or dbs[1].leads(newId) }
+    for n in 1..20 {
+        _ = dbs[0].transact<Unit> { t ->
+            t.put(ck("hat"), ck("$n"))
+            t.put(ck("lime"), ck("$n"))
+            Ok(Unit)
+        }.must()
+    }
+    sleep(Duration(500000000))
+    let back = cluster.join(ClusterConfig(name = "passive-c2", port = port, seeds = [seed])).ok() ?? fail("rejoin")
+    assert patiently { back.nodes().count == 3 }
+    let now = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, back.node)]
+    dbs[2] = ClusterDatabase.start(dirs[2], back, 3, now, dbs[0].layout(), config = RaftConfig(seed = 7), keepEntries = 1, compactEvery = Duration(100000000)).must()
+    assert patiently { (dbs[2].localValue(ck("hat"))?.decodeUtf8() ?? "") == "20" }
+    // Node 2 is lost: the new range has nodes 1 and 3 left, a majority
+    // only if node 3 runs it.
+    dbs[1].close()
+    nodes[1].close()
+    assert patiently { dbs[0].leads(newId) or dbs[2].leads(newId) }
+    _ = dbs[0].transact<Unit> { t ->
+        t.put(ck("lime"), ck("21"))
+        Ok(Unit)
+    }.must()
+    assert patiently { (dbs[2].localValue(ck("lime"))?.decodeUtf8() ?? "") == "21" }
+    assert cv(dbs[2], "lime") == "21"
+    dbs[0].close()
+    nodes[0].close()
+    dbs[2].close()
+    nodes[2].close()
+}

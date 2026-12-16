@@ -347,3 +347,32 @@ test "a wait that closes two cycles at once breaks both" {
     assert locks.deadlockCount == 2
     assert locks.waitingCount == 0
 }
+
+test "waiters are served first come first: a newcomer that conflicts with an earlier waiter queues behind it" {
+    let locks = Locks()
+    // 1 shares the row; 2 wants it exclusively and waits.
+    _ = locks.lockRow(1, "t", key("a"), RowLock.Share).held()
+    let writer = async { locks.lockRow(2, "t", key("a"), RowLock.Update) }
+    parked(locks, 1)
+    // 3 only wants to share it, which 1 allows, but 2 came first.
+    let reader = async { locks.lockRow(3, "t", key("a"), RowLock.Share) }
+    parked(locks, 2)
+    assert locks.held(3).isEmpty
+    locks.releaseAll(1)
+    assert (await writer).held()
+    assert locks.held(3).isEmpty
+    locks.releaseAll(2)
+    assert (await reader).held()
+    assert locks.waitingCount == 0
+    // A holder that strengthens its lock goes ahead of the queue.
+    _ = locks.lockRow(4, "t", key("b"), RowLock.Share).held()
+    _ = locks.lockRow(5, "t", key("b"), RowLock.Share).held()
+    let other = async { locks.lockRow(6, "t", key("b"), RowLock.Update) }
+    parked(locks, 1)
+    locks.releaseAll(5)
+    assert locks.lockRow(4, "t", key("b"), RowLock.Update).held()
+    locks.releaseAll(4)
+    assert (await other).held()
+    locks.releaseAll(6)
+    locks.releaseAll(3)
+}
