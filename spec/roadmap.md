@@ -54,7 +54,7 @@ Status of `main` on 2026-12-10, read from the compiler's code, its conformance t
 
 **Keeping the summaries short.** The phase summaries in the README table and on dovy.cc's "Where it stands" stay one or two short sentences: the goal, and at most a brief note of what is left. When progress moves, change only their percentages; the detail of what is done goes in the item rows of the status tables below.
 
-**Overall: about 52%** (64.3 of 124.4 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 39% (48.9 of 124.4).
+**Overall: about 52%** (64.8 of 124.4 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 39% (48.9 of 124.4).
 
 ### Phase 0. Foundation: 100%
 
@@ -126,7 +126,7 @@ Five products written in Dovy, each a project of its own and a step of this phas
 |---|---|---|---|
 | 🔄 | 5.1 Database: Dovy-DB | 98% | 16.5 |
 | ⬜ | 5.2 Distributed cache: Dovy-Cache | 0% | 7 |
-| 🔄 | 5.3 Message broker: Dovy-Stream | 59% | 9 |
+| 🔄 | 5.3 Message broker: Dovy-Stream | 64% | 9 |
 | 🔄 | 5.4 Deep learning: Dovy-AI | 35% | 16.5 |
 | ⬜ | 5.5 User interfaces: Dovy-UI | 0% | 12 |
 
@@ -158,13 +158,13 @@ A server written in Dovy in the manner of Redis, after the database whose cluste
 | ⬜ | Dovy-Cache in a cluster: hash-slot sharding with resharding online, a Raft group per slot range with failover, rebalancing when a node joins or is lost (slots migrate key by key, clients follow `MOVED`/`ASK` redirects, nothing is lost), optional persistence on the database's log, and a `cache` backend for `@Cached` and the shared cache of 24 | 0% | 40% |
 | ⬜ | Simulated cluster tests with lost nodes, partitions and disk faults, replayable from a seed; existing Redis clients' suites run against it; benchmarks against Redis published with the cases Dovy loses; documentation | 0% | 20% |
 
-#### 5.3 Message broker: Dovy-Stream: 59%
+#### 5.3 Message broker: Dovy-Stream: 64%
 
-A server written in Dovy in the manner of Kafka, on the same cluster runtime, consensus and write-ahead log, also after the compiler written in Dovy. Its broker runs as one node today (`stream/broker`), answering Kafka's clients and tools with its partitions stored in Dovy-DB; replication by Raft across nodes is next.
+A server written in Dovy in the manner of Kafka, on the same cluster runtime, consensus and write-ahead log, also after the compiler written in Dovy. Its broker (`stream/broker`) runs as one node or as a Raft-replicated cluster, answering Kafka's clients and tools with its partitions stored in Dovy-DB.
 
 | | Item | Done | Weight |
 |---|---|---|---|
-| 🔄 | Dovy-Stream: topics as partitioned logs on the database's write-ahead log, replicated by Raft, with partitions reassigned and replicas moved when a node joins or is lost; Kafka's wire protocol (produce, fetch, metadata, admin, consumer groups with rebalancing and committed offsets); retention by time and size, log compaction. Done: one node (`stream/broker`, the `dovy-stream` command) answering 18 of Kafka's APIs, read and written in full in the versions it lists: produce, fetch that waits for the next produce, list offsets, metadata with topics made on first use, create and delete topics, delete records, and consumer groups with rebalancing, session timeouts and committed offsets; partitions as logs on Dovy-DB, each record batch one key written through its write-ahead log and kept as the producer wrote it; retention by time and size; each partition a Raft group on its replicas and the metadata a Raft group on every node, with failover to another replica and a restarted node catching up; replicas moved when a node joins (it becomes a metadata voter and takes replicas from the busiest nodes, copying their logs) or is lost past a grace (its replicas go to the live nodes holding fewest); log compaction keeping the newest record of each key at its offset, reading batches of every codec; tested with librdkafka (the `kafka` package), kafka-python, confluent-kafka and Kafka 4.4's Java client and tools. Left: the flexible versions of every API, fetch sessions | 85% | 45% |
+| 🔄 | Dovy-Stream: topics as partitioned logs on the database's write-ahead log, replicated by Raft, with partitions reassigned and replicas moved when a node joins or is lost; Kafka's wire protocol (produce, fetch, metadata, admin, consumer groups with rebalancing and committed offsets); retention by time and size, log compaction. Done: one node (`stream/broker`, the `dovy-stream` command) answering 27 of Kafka's APIs, read and written in full in the versions it lists, the newest in flexible versions with codecs generated from Kafka 4.4's own schemas: produce, fetch that waits for the next produce with incremental fetch sessions, list offsets, metadata with topics made on first use, create and delete topics, delete records, the admin APIs of `kafka-transactions.sh` and `kafka-cluster.sh`, and consumer groups with rebalancing, session timeouts and committed offsets; partitions as logs on Dovy-DB, each record batch one key written through its write-ahead log and kept as the producer wrote it; retention by time and size; each partition a Raft group on its replicas and the metadata a Raft group on every node, with failover to another replica and a restarted node catching up; replicas moved when a node joins (it becomes a metadata voter and takes replicas from the busiest nodes, copying their logs) or is lost past a grace (its replicas go to the live nodes holding fewest); log compaction keeping the newest record of each key at its offset, reading batches of every codec; tested with librdkafka (the `kafka` package), kafka-python, confluent-kafka and Kafka 4.4's Java client and tools. Left: the flexible versions of the group, offset, topic and transaction-writing APIs | 95% | 45% |
 | 🔄 | Dovy-Stream guarantees: idempotent and transactional producers, exactly-once reads with transactions, tiered storage to object storage, and the `kafka` package of Phase 3 tested against it. Done: idempotent producers, with producer ids that survive a restart and retried batches stored once; transactions, with the broker as transaction coordinator (state replicated through the metadata group), producers fenced by epoch, commit and abort markers, `read_committed` up to the last stable offset with aborted transactions listed, timeouts; exactly once checked with a consume-transform-produce copier while the coordinator is killed; the `kafka` package tested against the broker. Left: tiered storage | 60% | 35% |
 | ⬜ | Simulated cluster tests with lost nodes, partitions and disk faults, replayable from a seed; existing Kafka clients' suites run against it; benchmarks against Kafka published with the cases Dovy loses; documentation | 0% | 20% |
 
