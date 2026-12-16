@@ -891,13 +891,15 @@ that compares their dumps.
    overrides/rules (spec 30.10), component tests (`render`, `expect`),
    lazy containers (`LazyColumn`, `LazyRow`, `LazyGrid`: anchor by key,
    focused item kept built, changed state retained, reach by index, key,
-   cell or declared label).
+   cell or declared label), the display list and CPU reference
+   rasterizer with PNG golden images (`toMatchGolden`, `dovy test
+   --update-goldens`, images in `ui/core/goldens/`).
    Tests: `cd ui/core && dovy test`. Bootstrap state: `@View` is a
    `target.wrap` annotation and the composer travels in a `ContextKey`;
    identity is function name + ordinal until the compiler pass (M2) gives
    real call sites. Before pushing ui code, run the selfhost tests: they
    compare the compiler in Dovy on `ui/core`. Left, in order: sizes per
-   block and `Reach.Scroll` (M4), display list and CPU rasterizer with PNG goldens (M5), the
+   block and `Reach.Scroll` (M4), the
    `@View` compiler pass in both compilers (M2), theme and full component
    set, Linux shell and application tests, then GPU rendering (needs
    hardware the cloud lacks).

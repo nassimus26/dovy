@@ -6,8 +6,19 @@
 // `expect` runs the window to idle first, so a test never sleeps and
 // never waits for the screen to be still.
 
+import fs
+import os
+
 /// A window built for a test, and what a test does with it.
-pub class Screen(pub window: Window) {
+pub class Screen(pub window: Window) : Expectable {
+    fun expectation(): QueryExpectation = QueryExpectation(Query(window, 0, 0, Finder([])), true)
+
+    /// The frame drawn by the CPU reference rasterizer.
+    pub fun image(): Image {
+        idle()
+        return window.rasterize()
+    }
+
     /// Every element the finder finds.
     pub fun find(f: Finder): Query = window.find(f)
 
@@ -121,9 +132,14 @@ pub fun render(
 
 /// Expectations about what a query finds (30.12); each runs the window to
 /// idle first and fails the test with what was found instead.
-pub fun expect(q: Query): QueryExpectation = QueryExpectation(q)
+pub fun expect<S: Expectable>(subject: S): QueryExpectation = subject.expectation()
 
-pub class QueryExpectation(q: Query) {
+/// What `expect` takes: a query, or a whole screen.
+pub trait Expectable {
+    fun expectation(): QueryExpectation
+}
+
+pub class QueryExpectation(internal var q: Query, internal var whole: Bool = false) {
     internal fun found(): List<u32> {
         q.window.settle()
         return q.evaluate()
@@ -215,4 +231,67 @@ pub class QueryExpectation(q: Query) {
             fail("expected bounds ($x, $y, $w, $h), found (${b.x}, ${b.y}, ${b.w}, ${b.h})")
         }
     }
+}
+
+extend QueryExpectation {
+    /// The pixels of the screen, or of the one element found, match the
+    /// golden image `name` under `goldens/`, drawn by the CPU reference
+    /// rasterizer, identical on every machine (30.12). Elements that
+    /// `mask` finds are painted over first. `dovy test --update-goldens`
+    /// writes the images instead; a mismatch writes the image drawn
+    /// and a difference image under `goldens/failures/`.
+    pub fun toMatchGolden(name: String, mask: List<Finder> = []) {
+        let w = self.q.window
+        w.settle()
+        var img = w.rasterize()
+        if not self.whole {
+            let xs = self.q.evaluate()
+            if xs.count != 1 {
+                fail("a golden image of one element, found ${self.near()}")
+            }
+            img = img.crop(w.boundsOf(xs[0]))
+        }
+        let origin = if self.whole then Rect(0, 0, 0, 0) else w.boundsOf(self.q.evaluate()[0])
+        for f in mask {
+            for e in w.findIn(w.root, f) {
+                let b = w.boundsOf(e)
+                img.mask(Rect(b.x - origin.x, b.y - origin.y, b.w, b.h))
+            }
+        }
+        checkGolden(img, name)
+    }
+}
+
+// Compares `img` with the golden file `name`, or writes it.
+internal fun checkGolden(img: Image, name: String) {
+    let dir = os.env("DOVY_GOLDENS") ?? "goldens"
+    let path = "$dir/$name"
+    let png = img.png()
+    if os.env("DOVY_UPDATE_GOLDENS") == "1" {
+        writeFile(path, png)
+        return
+    }
+    if not fs.exists(path) {
+        fail("no golden image `$path`: `dovy test --update-goldens` writes it")
+    }
+    let bytes = fs.readBytes(path).ok() ?? fail("cannot read `$path`")
+    let golden = Image.fromPng(bytes) ?? fail("`$path` is not a PNG image this reader takes")
+    let n = img.differences(golden)
+    if n == 0 {
+        return
+    }
+    let stem = if name.endsWith(".png") then name.dropLast(4) else name
+    writeFile("$dir/failures/$stem.png", png)
+    writeFile("$dir/failures/$stem-diff.png", img.diffWith(golden).png())
+    let what =
+        if n < 0 then "has another size (${img.width} by ${img.height}, the golden ${golden.width} by ${golden.height})" else "differs in $n pixels"
+    fail("the image $what from `$path`; see `$dir/failures/$stem.png` and `$stem-diff.png`")
+}
+
+internal fun writeFile(path: String, bytes: Bytes) {
+    let slash = path.lastIndexOf("/")
+    if slash != null {
+        _ = fs.createDir(path.slice(StrIndex(0), slash), parents = true)
+    }
+    fs.writeBytes(path, bytes).ok() ?? fail("cannot write `$path`")
 }
