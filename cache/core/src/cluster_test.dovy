@@ -24,12 +24,12 @@ internal fun soon(ready: () -> Bool, tries: Int = 400): Bool {
 
 internal value Ring(nodes: List<Cluster>, servers: List<CacheServer>)
 
-internal fun ring(name: String, count: Int = 3, replicas: Int = 3) : Ring {
-    let first = cluster.join(ClusterConfig(name = "$name-1")).ok() ?? fail("node 1")
+internal fun ring(name: String, count: Int = 3, replicas: Int = 3, lostAfter: Duration = 10s) : Ring {
+    let first = cluster.join(ClusterConfig(name = "$name-1", labels = cacheLabels(1))).ok() ?? fail("node 1")
     let seed = "127.0.0.1:${first.node.port}"
     var nodes = [first]
     for i in 2..count {
-        nodes.add(cluster.join(ClusterConfig(name = "$name-$i", seeds = [seed])).ok() ?? fail("node $i"))
+        nodes.add(cluster.join(ClusterConfig(name = "$name-$i", seeds = [seed], labels = cacheLabels(i))).ok() ?? fail("node $i"))
     }
     let all = nodes
     assert soon({ all.all({ it.nodes().count == count }) })
@@ -39,7 +39,7 @@ internal fun ring(name: String, count: Int = 3, replicas: Int = 3) : Ring {
     }
     var servers = List<CacheServer>()
     for i in 0..<count {
-        let s = match CacheServer.startCluster(nodes[i], i + 1, peers, CacheOptions(port = 0, replicas = replicas), RaftConfig(seed = i + 1)) {
+        let s = match CacheServer.startCluster(nodes[i], i + 1, peers, CacheOptions(port = 0, replicas = replicas, lostAfter = lostAfter), RaftConfig(seed = i + 1)) {
             Ok(s) -> s
             Err(e) -> fail(e.detail)
         }
@@ -232,4 +232,83 @@ test "slots move between groups while a client keeps writing to them" {
     }
     assert c.call(["GET", "{c}n"]) == "\"200\""
     closeRing(r)
+}
+
+// A new node joining the running ring `r`.
+internal fun grow(r: Ring, name: String, replicas: Int) : Ring {
+    let i = r.nodes.count
+    let seed = "127.0.0.1:${r.nodes[0].node.port}"
+    let on = cluster.join(ClusterConfig(name = "$name-${i + 1}", seeds = [seed], labels = cacheLabels(i + 1))).ok() ?? fail("node ${i + 1}")
+    var nodes = r.nodes
+    nodes.add(on)
+    let all = nodes
+    assert soon({ all.all({ it.nodes().count == i + 1 }) })
+    var peers = List<RaftPeer>()
+    for k in 0..i {
+        peers.add(RaftPeer(k + 1, nodes[k].node))
+    }
+    let s = match CacheServer.startCluster(on, i + 1, peers, CacheOptions(port = 0, replicas = replicas, join = true), RaftConfig(seed = i + 1)) {
+        Ok(s) -> s
+        Err(e) -> fail(e.detail)
+    }
+    var servers = r.servers
+    servers.add(s)
+    return Ring(nodes, servers)
+}
+
+internal fun evenly(s: CacheServer, groups: Int): Bool {
+    let l = s.link ?? return false
+    let counts = l.slots.slotCounts()
+    return counts.count == groups and counts.values.all({ it == SLOTS / groups or it == SLOTS / groups + 1 }) and l.slots.movingCount() == 0
+}
+
+test "a node that joins gets replicas and a group of its own, and the slots spread over it" {
+    let r0 = ring("cache-grow", replicas = 2)
+    let c0 = Follower(r0)
+    for i in 0..<60 {
+        assert c0.call(["SET", "key$i", "v$i"]) == "OK"
+    }
+    let r = grow(r0, "cache-grow", 2)
+    let ss = r.servers
+    assert soon({ ss.all({ evenly(it, 4) }) }, tries = 1600)
+    let l4 = r.servers[3].link ?? fail("link")
+    assert soon({ l4.slots.ready() and l4.slots.groups().count == 4 })
+    // Four groups of two replicas over four nodes: two each.
+    assert soon({
+        let held = l4.slots.replicaCounts([1, 2, 3, 4])
+        held.values.all({ it == 2 })
+    }, tries = 1600)
+    let c = Follower(r)
+    for i in 0..<60 {
+        assert c.call(["GET", "key$i"]) == "\"v$i\""
+    }
+    assert c.call(["SET", "after", "join"]) == "OK"
+    // The new node serves clients too.
+    let direct = Client(TcpStream.connect("127.0.0.1", r.servers[3].port).ok() ?? fail("connect"))
+    assert direct.call(["CLUSTER", "INFO"]).contains("cluster_state:ok")
+    closeRing(r)
+}
+
+test "the replicas of a node lost for good move to the live nodes" {
+    let r = ring("cache-lost", count = 4, replicas = 3, lostAfter = 2s)
+    let c = Follower(r)
+    for i in 0..<40 {
+        assert c.call(["SET", "key$i", "v$i"]) == "OK"
+    }
+    stopNode(r, 3)
+    let rest = Ring(r.nodes.filter { it !== r.nodes[3] }, r.servers.filter { it !== r.servers[3] })
+    let l1 = rest.servers[0].link ?? fail("link")
+    assert soon({ l1.slots.groups().all({ g ->
+        let rs = l1.slots.replicasOf(g)
+        rs.count == 3 and not rs.contains(4)
+    }) }, tries = 2400)
+    let c2 = Follower(rest)
+    for i in 0..<40 {
+        assert c2.call(["GET", "key$i"]) == "\"v$i\""
+    }
+    assert c2.call(["SET", "after", "loss"]) == "OK"
+    // Each live node keeps every key now: three replicas on three nodes.
+    let ss = rest.servers
+    assert soon({ ss.all({ it.store.slotKeyCount(keySlot("key7".bytes())) == 1 }) })
+    closeRing(rest)
 }

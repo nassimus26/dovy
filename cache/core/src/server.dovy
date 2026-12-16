@@ -30,6 +30,11 @@ pub value CacheOptions(
     // In a cluster: where the Raft logs are kept, so a node that restarts
     // gets its data back; null keeps them in memory.
     pub logs: String? = null,
+    // In a cluster: this node joins one already running, as a new node.
+    pub join: Bool = false,
+    // In a cluster: how long a node may be missing before its replicas
+    // move to the live nodes.
+    pub lostAfter: Duration = 10s,
 )
 
 // Where the cluster's state is, once the node has joined it.
@@ -94,7 +99,7 @@ pub shared class CacheServer(internal listener: TcpListener, pub store: Store, i
         store.addScripts(options.scripts)
         let server = CacheServer(listener, store, Hub(), options.host, options.password)
         let groups = if options.groups > 0 { options.groups } else { peers.count }
-        let link = match startLink(store, server.scope, on, id, peers, groups, options.replicas, config, options.logs) {
+        let link = match startLink(store, server.scope, on, id, peers, groups, options.replicas, config, options.logs, options.join, options.lostAfter) {
             Ok(l) -> l
             Err(e) -> {
                 listener.close()
