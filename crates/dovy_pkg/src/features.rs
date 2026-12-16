@@ -69,10 +69,26 @@ fn entry<'a>(manifest: &'a Manifest, key: &str) -> Option<&'a Dep> {
     manifest.dependencies.iter().chain(&manifest.dev_dependencies).find(|d| d.key == key)
 }
 
-/// The features of each package of `graph`, in the graph's order, when
-/// the command line asks the root for `asked` and, unless `no_default`,
-/// its defaults.
-pub fn of_graph(graph: &Graph, asked: &[String], no_default: bool) -> Result<Vec<Vec<String>>, String> {
+/// What a build takes of a graph.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Built {
+    /// The features of each package, in the graph's order.
+    pub features: Vec<Vec<String>>,
+    /// Whether each package is part of the build: the root, and what is
+    /// reached from it without passing an optional dependency left out.
+    pub used: Vec<bool>,
+    /// For each package, the keys of its optional dependencies that the
+    /// build leaves out.
+    pub off: Vec<Vec<String>>,
+}
+
+/// The features of each package of `graph` when the command line asks the
+/// root for `asked` and, unless `no_default`, its defaults, and which
+/// packages the build leaves out.
+///
+/// An optional dependency is a feature of the package that declares it,
+/// by its key: enabled like any other, and by `key/feature`.
+pub fn of_graph(graph: &Graph, asked: &[String], no_default: bool) -> Result<Built, String> {
     let count = graph.packages.len();
     // Dependents before what they depend on: the graph has no cycle.
     let mut order = Vec::with_capacity(count);
@@ -96,21 +112,49 @@ pub fn of_graph(graph: &Graph, asked: &[String], no_default: bool) -> Result<Vec
     order.reverse();
 
     let mut wanted: Vec<(Vec<String>, bool)> = vec![(Vec::new(), false); count];
+    let mut built = Built { features: vec![Vec::new(); count], used: vec![false; count], off: vec![Vec::new(); count] };
     if count > 0 {
         wanted[0] = (asked.to_vec(), !no_default);
+        built.used[0] = true;
     }
-    let mut out = vec![Vec::new(); count];
     for p in order {
+        if !built.used[p] {
+            continue;
+        }
         let package = &graph.packages[p];
         let shown =
             if package.manifest.name.is_empty() { package.name.as_str() } else { package.manifest.name.as_str() };
         let who = (p != 0).then(|| format!("the package `{shown}`"));
-        let (own, theirs) = closure(&package.manifest.features, &wanted[p].0, wanted[p].1, who.as_deref())?;
+        let mut table = package.manifest.features.clone();
+        for d in package.manifest.dependencies.iter().filter(|d| d.optional) {
+            if !table.iter().any(|(k, _)| *k == d.key) {
+                table.push((d.key.clone(), Vec::new()));
+            }
+        }
+        // `key/feature` of an optional dependency asks for the dependency
+        // too, which is the feature `key` of this package.
+        let optional = |key: &str| package.manifest.dependencies.iter().any(|d| d.optional && d.key == key);
+        let mut asks = wanted[p].0.clone();
+        let (own, theirs) = loop {
+            let (own, theirs) = closure(&table, &asks, wanted[p].1, who.as_deref())?;
+            let more: Vec<String> =
+                theirs.iter().map(|(k, _)| k).filter(|k| optional(k) && !own.contains(k)).cloned().collect();
+            if more.is_empty() {
+                break (own, theirs);
+            }
+            asks.extend(more);
+        };
         for (key, d) in &package.deps {
-            let (features, defaults) = match entry(&package.manifest, key) {
+            let found = entry(&package.manifest, key);
+            let (features, defaults) = match found {
                 Some(e) => (e.features.as_slice(), e.default_features),
                 None => (&[][..], true),
             };
+            if found.is_some_and(|e| e.optional) && !own.contains(key) {
+                built.off[p].push(key.clone());
+                continue;
+            }
+            built.used[*d] = true;
             let want = &mut wanted[*d];
             want.1 |= defaults;
             for f in features.iter().chain(theirs.iter().filter(|(k, _)| k == key).map(|(_, f)| f)) {
@@ -119,9 +163,32 @@ pub fn of_graph(graph: &Graph, asked: &[String], no_default: bool) -> Result<Vec
                 }
             }
         }
-        out[p] = own;
+        built.features[p] = own;
     }
-    Ok(out)
+    Ok(built)
+}
+
+/// `graph` without what `built` leaves out: the packages of the build,
+/// each with the dependencies it has in it, and each kept package's
+/// place in `graph`. The lock file's entries stay whole, since the file
+/// does not depend on the features of one build.
+pub fn pruned(graph: &Graph, built: &Built) -> (Graph, Vec<usize>) {
+    let kept: Vec<usize> = (0..graph.packages.len()).filter(|p| built.used[*p]).collect();
+    let place = |old: usize| kept.iter().position(|k| *k == old);
+    let packages = kept
+        .iter()
+        .map(|&old| {
+            let mut package = graph.packages[old].clone();
+            package.deps = package
+                .deps
+                .iter()
+                .filter(|(key, _)| !built.off[old].contains(key))
+                .filter_map(|(key, d)| Some((key.clone(), place(*d)?)))
+                .collect();
+            package
+        })
+        .collect();
+    (Graph { packages, lock: graph.lock.clone(), warnings: graph.warnings.clone() }, kept)
 }
 
 #[cfg(test)]
@@ -145,5 +212,49 @@ mod tests {
         assert_eq!(e, "the package `http` has no feature `nope`; its features are json, search, fast");
         let e = closure(&[], &["nope".to_string()], true, Some("the package `http`")).unwrap_err();
         assert_eq!(e, "the package `http` has no feature `nope`: it declares none");
+    }
+
+    #[test]
+    fn an_optional_dependency_is_left_out_until_a_feature_enables_it() {
+        use crate::resolve::Package;
+        let package = |name: &str, manifest: &str, deps: &[(&str, usize)]| Package {
+            name: name.to_string(),
+            root: std::path::PathBuf::from("/p").join(name),
+            manifest: crate::manifest::parse(manifest, std::path::Path::new("/p")).unwrap(),
+            deps: deps.iter().map(|(k, d)| (k.to_string(), *d)).collect(),
+            locked: None,
+        };
+        let graph = Graph {
+            packages: vec![
+                package(
+                    "",
+                    "[package]\nname = \"app\"\n[features]\nfar = [\"opt/far\"]\n[dependencies]\n\
+                     lib = { path = \"lib\" }\nopt = { path = \"opt\", optional = true }\n",
+                    &[("lib", 1), ("opt", 2)],
+                ),
+                package("lib", "[package]\nname = \"lib\"\n", &[]),
+                package(
+                    "opt",
+                    "[package]\nname = \"opt\"\n[features]\nfar = []\n[dependencies]\ndeep = { path = \"deep\" }\nlib = { path = \"lib\" }\n",
+                    &[("deep", 3), ("lib", 1)],
+                ),
+                package("deep", "[package]\nname = \"deep\"\n", &[]),
+            ],
+            lock: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let without = of_graph(&graph, &[], false).unwrap();
+        assert_eq!(without.used, [true, true, false, false]);
+        assert_eq!(without.off[0], ["opt"]);
+        let (taken, kept) = pruned(&graph, &without);
+        assert_eq!(kept, [0, 1]);
+        assert_eq!(taken.packages[0].deps, [("lib".to_string(), 1)]);
+        for asked in ["opt", "far"] {
+            let with = of_graph(&graph, &[asked.to_string()], false).unwrap();
+            assert_eq!(with.used, [true; 4], "{asked}");
+            assert!(with.features[0].contains(&"opt".to_string()), "{asked}");
+            assert_eq!(with.features[2], if asked == "far" { vec!["far".to_string()] } else { Vec::new() });
+            assert_eq!(pruned(&graph, &with).0.packages[2].deps, [("deep".to_string(), 3), ("lib".to_string(), 1)]);
+        }
     }
 }

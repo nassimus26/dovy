@@ -165,6 +165,9 @@ pub struct Dep {
     /// Whether it asks for the dependency's `default` features too:
     /// `default-features = false` leaves them out.
     pub default_features: bool,
+    /// `optional = true` (12.7): part of the build only when a feature
+    /// of the package that declares it enables it.
+    pub optional: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -284,7 +287,7 @@ pub fn parse_dep(key: &str, value: &toml::Value, base: &Path) -> Result<Dep, Str
             "{ctx}: the key is the name the code imports, so it is a lowercase identifier (`http`, `my_utils`)"
         ));
     }
-    let (features, default_features) = match value {
+    let (features, default_features, optional) = match value {
         toml::Value::Table(t) => {
             let features = match t.get("features") {
                 None => Vec::new(),
@@ -303,9 +306,14 @@ pub fn parse_dep(key: &str, value: &toml::Value, base: &Path) -> Result<Dep, Str
                 Some(toml::Value::Boolean(b)) => *b,
                 Some(_) => return Err(format!("{ctx}: `default-features` is `true` or `false`")),
             };
-            (features, default_features)
+            let optional = match t.get("optional") {
+                None => false,
+                Some(toml::Value::Boolean(b)) => *b,
+                Some(_) => return Err(format!("{ctx}: `optional` is `true` or `false`")),
+            };
+            (features, default_features, optional)
         }
-        _ => (Vec::new(), true),
+        _ => (Vec::new(), true, false),
     };
     let source = match value {
         toml::Value::String(s) => {
@@ -323,6 +331,7 @@ pub fn parse_dep(key: &str, value: &toml::Value, base: &Path) -> Result<Dep, Str
                     source: Source::Registry(Registry { package: key.to_string(), registry: None, index: None, req }),
                     features: Vec::new(),
                     default_features: true,
+                    optional: false,
                 });
             }
             let (url, id) = normalize_url(repo).map_err(|e| format!("{ctx}: {e}"))?;
@@ -378,6 +387,7 @@ pub fn parse_dep(key: &str, value: &toml::Value, base: &Path) -> Result<Dep, Str
                     }),
                     features,
                     default_features,
+                    optional,
                 });
             }
             if registry.is_some() || package.is_some() {
@@ -427,7 +437,7 @@ pub fn parse_dep(key: &str, value: &toml::Value, base: &Path) -> Result<Dep, Str
         }
         _ => return Err(format!("{ctx}: write a string such as \"github.com/owner/repo@1.0\", or a table")),
     };
-    Ok(Dep { key: key.to_string(), source, features, default_features })
+    Ok(Dep { key: key.to_string(), source, features, default_features, optional })
 }
 
 /// Parse a manifest; `dir` is its directory, which `path` entries are
@@ -475,7 +485,12 @@ pub fn script_manifest(name: &str, lines: &[(usize, String)], dir: &Path) -> Res
         if keys.contains(key) {
             return Err(format!("line {at}: the dependency `{key}` is declared twice"));
         }
-        parse_dep(key, value, dir).map_err(|e| format!("line {at}: {e}"))?;
+        let dep = parse_dep(key, value, dir).map_err(|e| format!("line {at}: {e}"))?;
+        if dep.optional {
+            return Err(format!(
+                "line {at}: the dependency `{key}` is `optional`, which a script has no feature to enable; a project's dovy.toml declares optional dependencies"
+            ));
+        }
         keys.push(key.clone());
         text.push_str(line);
         text.push('\n');
@@ -580,8 +595,15 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
     if let Some(d) = dev_dependencies.iter().find(|d| dependencies.iter().any(|x| x.key == d.key)) {
         return Err(format!("`{}` is in both [dependencies] and [dev-dependencies]", d.key));
     }
+    if let Some(d) = dev_dependencies.iter().find(|d| d.optional) {
+        return Err(format!(
+            "dependency `{}`: `optional` is for [dependencies]; a development dependency is already left out of what is not a test",
+            d.key
+        ));
+    }
     // What a feature enables exists (12.7): a feature of this package,
-    // or `key/feature` of one of its dependencies.
+    // the key of an optional dependency, which is a feature by that
+    // name, or `key/feature` of one of its dependencies.
     for (name, list) in &features {
         for f in list {
             match f.split_once('/') {
@@ -596,6 +618,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
                     }
                 }
                 None if features.iter().any(|(k, _)| k == f) => {}
+                None if dependencies.iter().any(|d| d.optional && d.key == *f) => {}
                 None => {
                     return Err(format!(
                         "[features] {name}: `{f}` is not a feature of this package; declare it with `{f} = []`"
@@ -1043,6 +1066,17 @@ mod tests {
         assert!(with("fast = [\"db/tls\"]").unwrap_err().contains("`db`, which is not a dependency of this package"));
         assert!(with("fast = [\"quick\"]").unwrap_err().contains("`quick` is not a feature of this package"));
         assert!(with("fast = [\"pg/\"]").unwrap_err().contains("is not the name of a feature"));
+        assert!(dep("pg", "{ path = \"../pg\", optional = true }").unwrap().optional);
+        assert!(dep("pg", "{ path = \"../pg\", optional = \"yes\" }").unwrap_err().contains("`true` or `false`"));
+        let optional = |features: &str, section: &str| {
+            parse(
+                &format!("[package]\nname = \"a\"\n[features]\n{features}\n[{section}]\npg = {{ path = \"../pg\", optional = true }}\n"),
+                Path::new("/p"),
+            )
+            .map(|m| m.features.len())
+        };
+        assert_eq!(optional("sql = [\"pg\"]\nfast = [\"pg/tls\"]", "dependencies"), Ok(2));
+        assert!(optional("", "dev-dependencies").unwrap_err().contains("`optional` is for [dependencies]"));
     }
 
     #[test]
