@@ -1,0 +1,191 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `SORT` and `SORT_RO`: the elements of a list, set or sorted set, sorted
+// by their value or by keys named after them, with values of other keys
+// fetched for each.
+
+value SortItem(element: Bytes, score: f64, weight: Bytes?)
+
+// `SORT key [BY pattern] [LIMIT offset count] [GET pattern ...]
+// [ASC|DESC] [ALPHA] [STORE destination]`
+pub fun cmdSort(c: Cx, a: List<Bytes>, readOnly: Bool): Reply {
+    var by: Bytes? = null
+    var dontSort = false
+    var offset = 0
+    var count = -1
+    var gets: List<Bytes> = []
+    var desc = false
+    var alpha = false
+    var store: Bytes? = null
+    let r = Args(a, 2)
+    while r.more {
+        let w = r.peekWord()
+        r.at += 1
+        match w {
+            "ASC" -> {
+                desc = false
+            }
+            "DESC" -> {
+                desc = true
+            }
+            "ALPHA" -> {
+                alpha = true
+            }
+            "LIMIT" -> {
+                if r.left < 2 {
+                    return syntaxError()
+                }
+                offset = r.nextInt() ?? return notInteger()
+                count = r.nextInt() ?? return notInteger()
+            }
+            "STORE" -> {
+                if readOnly {
+                    return syntaxError()
+                }
+                store = r.next() ?? return syntaxError()
+            }
+            "BY" -> {
+                let p = r.next() ?? return syntaxError()
+                by = p
+                if p.indexOf(0x2A) == null {
+                    dontSort = true
+                }
+            }
+            "GET" -> {
+                let p = r.next() ?? return syntaxError()
+                gets.add(p)
+            }
+            else -> return syntaxError()
+        }
+    }
+    var elements: List<Bytes> = []
+    var fromZSet = false
+    let o = c.db.get(a[1], c.now)
+    if o != null {
+        match o {
+            Lst(l) -> {
+                elements = l.all()
+            }
+            St(s) -> {
+                elements = s.members()
+            }
+            Z(z) -> {
+                elements = z.all().map { it.member }
+                fromZSet = true
+            }
+            else -> return wrongType()
+        }
+    }
+    // A set's order is not defined: sort it anyway when the result is
+    // stored, so that it is the same everywhere.
+    if dontSort and store != null and not fromZSet {
+        var sorted = elements
+        sorted.sortWith { x, y -> compareBytes(x, y) }
+        elements = sorted
+    }
+    var items: List<SortItem> = []
+    for e in elements {
+        var weight: Bytes? = e
+        if dontSort {
+            weight = null
+        } else {
+            let p = by
+            if p != null {
+                weight = lookup(c, p, e)
+            }
+        }
+        var score = 0.0
+        if not dontSort and not alpha {
+            let wb = weight
+            if wb != null {
+                score = parseDouble(wb) ?? return err("One or more scores can't be converted into double")
+            }
+        }
+        items.add(SortItem(e, score, weight))
+    }
+    if not dontSort {
+        items.sortWith { x, y ->
+            var cmp = 0
+            if alpha {
+                let xw = x.weight
+                let yw = y.weight
+                cmp = if xw == null and yw == null { 0 } else if xw == null { -1 } else if yw == null { 1 } else { compareBytes(xw, yw) }
+            } else {
+                cmp = if x.score < y.score { -1 } else if x.score > y.score { 1 } else { 0 }
+            }
+            if cmp == 0 {
+                cmp = compareBytes(x.element, y.element)
+            }
+            if desc { -cmp } else { cmp }
+        }
+    } else if desc and fromZSet {
+        items = items.reversed()
+    }
+    let n = items.count
+    var start = if offset < 0 { 0 } else { offset }
+    var take = if count < 0 { n } else { count }
+    if start > n {
+        start = n
+    }
+    if start + take > n {
+        take = n - start
+    }
+    var out: List<Bytes?> = []
+    for i in start..<(start + take) {
+        let e = items[i].element
+        if gets.count == 0 {
+            out.add(e)
+        } else {
+            for g in gets {
+                out.add(lookup(c, g, e))
+            }
+        }
+    }
+    let dest = store
+    if dest != null {
+        _ = c.db.delete(dest, c.now)
+        if out.count > 0 {
+            let l = ListObj()
+            for b in out {
+                l.pushBack(b ?? Bytes.empty())
+            }
+            c.db.put(dest, Obj.Lst(l), c.now)
+        }
+        return Reply.Integer(out.count)
+    }
+    return Reply.Array(out.map { b -> if b == null { Reply.Nil } else { Reply.Bulk(b) } })
+}
+
+// The value a `BY` or `GET` pattern names for `e`: `#` is `e` itself;
+// the first `*` is replaced by `e`, and `key->field` reads a hash field.
+fun lookup(c: Cx, pattern: Bytes, e: Bytes): Bytes? {
+    if pattern.count == 1 and pattern[0] == 0x23 {
+        return e
+    }
+    let star = pattern.indexOf(0x2A) ?? return null
+    var keyPart = pattern
+    var field: Bytes? = null
+    var i = star + 1
+    while i + 1 < pattern.count {
+        if pattern[i] == 0x2D and pattern[i + 1] == 0x3E and i + 2 < pattern.count {
+            keyPart = pattern.slice(0, i)
+            field = pattern.drop(i + 2)
+            break
+        }
+        i += 1
+    }
+    let key = keyPart.slice(0, star) + e + keyPart.drop(star + 1)
+    let o = c.db.get(key, c.now) ?? return null
+    let f = field
+    if f != null {
+        return match o {
+            Hash(h) -> h.get(f)
+            else -> null
+        }
+    }
+    return match o {
+        Str(b) -> b
+        else -> null
+    }
+}

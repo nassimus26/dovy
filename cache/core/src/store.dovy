@@ -1,0 +1,1030 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The store: the numbered databases and everything that runs across
+// them. Each command runs under the store's lock, so commands are atomic
+// and `EXEC` and scripts run with no other client's command in between,
+// as in Redis. The store also keeps the memory budget, the versions of
+// watched keys, the scripts loaded, the configuration and the counts
+// `INFO` shows.
+
+// The version this server reports to clients that check Redis's.
+pub const REDIS_VERSION: String = "7.4.0"
+pub const DOVY_CACHE_VERSION: String = "0.1.0"
+
+// A key of one database, for `WATCH`.
+pub value WatchKey(pub db: Int, pub key: Bytes)
+
+// A watched key and the version it had when it was watched.
+pub value Watched(pub key: WatchKey, pub version: Int)
+
+// The error a script returns; its writes are undone.
+pub value ScriptError(pub message: String) : Error
+
+// What a script sees: its keys, its arguments, and the commands it may
+// run on its database, which run inside the script's step.
+pub value ScriptCall(pub keys: List<Bytes>, pub args: List<Bytes>, internal cx: Cx) {
+    // Runs a command; an unknown or server-wide command is an error reply.
+    pub fun call(words: List<Bytes>): Reply {
+        if words.count == 0 {
+            return err("empty command")
+        }
+        let name = text(words[0]).lower()
+        let spec = commandSpec(name) ?? return err("unknown command '${text(words[0])}' in script")
+        if not arityOk(spec, words.count) {
+            return wrongArity(name)
+        }
+        if spec.has("blocking") or spec.has("pubsub") or spec.has("noscript") {
+            return err("This Redis command is not allowed from script")
+        }
+        let r = runKeyed(cx, words, name) ?? return err("This Redis command is not allowed from script")
+        if spec.isWrite {
+            for k in keysOf(spec, words) {
+                cx.db.refresh(k)
+            }
+        }
+        return r
+    }
+
+    // `call` with text words.
+    pub fun run(words: List<String>): Reply = call(words.map { it.bytes() })
+
+    pub fun key(i: Int): Bytes = keys[i]
+
+    pub fun arg(i: Int): Bytes = args[i]
+}
+
+// A script: a Dovy function run with `FCALL name numkeys key... arg...`.
+pub value CacheScript(pub name: String, pub library: String, pub readOnly: Bool, pub body: shared (ScriptCall) -> Result<Reply, ScriptError>)
+
+pub fun arityOk(spec: CommandSpec, n: Int): Bool = if spec.arity >= 0 { n == spec.arity } else { n >= -spec.arity }
+
+fun makeDbs(n: Int): List<Db> {
+    var out: List<Db> = []
+    for i in 0..<n {
+        out.add(Db(i))
+    }
+    return out
+}
+
+// The time in Unix milliseconds, following the test clock in tests.
+pub fun nowMillis(): Int = __clockWallNanos() / 1000000
+
+// Reads a memory size as Redis's configuration does: `100`, `10kb`,
+// `64mb`, `1gb`, `1k` (1000)...
+pub fun parseMemory(text: String): Int? {
+    let t = text.lower()
+    let units = [("gb", 1073741824), ("mb", 1048576), ("kb", 1024), ("g", 1000000000), ("m", 1000000), ("k", 1000), ("b", 1)]
+    for (suffix, factor) in units {
+        if t.endsWith(suffix) {
+            let n = t.dropLast(suffix.charCount()).toInt() ?? return null
+            return n.checkedMul(factor)
+        }
+    }
+    return t.toInt()
+}
+
+pub fun policyOf(name: String): (EvictionPolicy, Bool)? = match name {
+    "noeviction" -> (EvictionPolicy.NoEviction, false)
+    "allkeys-lru" -> (EvictionPolicy.Lru, false)
+    "allkeys-lfu" -> (EvictionPolicy.Lfu, false)
+    "allkeys-random" -> (EvictionPolicy.Random, false)
+    "volatile-lru" -> (EvictionPolicy.Lru, true)
+    "volatile-lfu" -> (EvictionPolicy.Lfu, true)
+    "volatile-random" -> (EvictionPolicy.Random, true)
+    "volatile-ttl" -> (EvictionPolicy.Ttl, true)
+    else -> null
+}
+
+fun defaultConfig(): Map<String, String> = [
+    "maxmemory": "0",
+    "maxmemory-policy": "noeviction",
+    "maxmemory-samples": "5",
+    "databases": "16",
+    "port": "6379",
+    "bind": "127.0.0.1",
+    "timeout": "0",
+    "save": "",
+    "appendonly": "no",
+    "lfu-log-factor": "10",
+    "lfu-decay-time": "1",
+    "hz": "10",
+    "protected-mode": "no",
+    "proto-max-bulk-len": "536870912",
+    "hash-max-listpack-entries": "128",
+    "hash-max-listpack-value": "64",
+    "list-max-listpack-size": "-2",
+    "set-max-intset-entries": "512",
+    "set-max-listpack-entries": "128",
+    "set-max-listpack-value": "64",
+    "zset-max-listpack-entries": "128",
+    "zset-max-listpack-value": "64",
+    "notify-keyspace-events": "",
+    "slowlog-log-slower-than": "10000",
+    "slowlog-max-len": "128",
+    "maxclients": "10000",
+    "cluster-enabled": "no",
+    "busy-reply-threshold": "5000",
+    "lua-time-limit": "5000",
+]
+
+pub shared class Store(databases: Int = 16) {
+    var dbs: List<Db> = makeDbs(databases)
+    var maxMemory = 0
+    var policy = EvictionPolicy.NoEviction
+    var volatileOnly = false
+    var samples = 5
+    var changes = 0
+    var versions: Map<WatchKey, Int> = Map()
+    var watchers: Map<WatchKey, Int> = Map()
+    var scripts: Map<String, CacheScript> = Map()
+    var config: Map<String, String> = defaultConfig()
+    var evicted = 0
+    var commands = 0
+    var hits = 0
+    var misses = 0
+    var started = nowMillis()
+    var lastSave = nowMillis() / 1000
+    var connections = 0
+    var connected = 0
+    var blockedClients = 0
+    var limits = EncodingLimits()
+
+    pub get databaseCount: Int = dbs.count
+
+    // A number that changes after every write, for clients that wait.
+    pub get changeCount: Int = changes
+
+    // Waits until a write happened after `seen`.
+    pub fun waitChange(seen: Int) {
+        waitUntil { changes != seen }
+    }
+
+    pub fun clientConnected(): Int {
+        connections += 1
+        connected += 1
+        return connections
+    }
+
+    // Clients waiting for a write, in the order they blocked. A write
+    // moves them all to `woken`, which is served one client at a time in
+    // that order, as Redis serves blocked clients: each, once it has run
+    // its command again, signals the next.
+    var waiters: List<Waiter> = []
+    var woken: List<Waiter> = []
+    var tickets = 0
+
+    pub fun ticket(): Int {
+        tickets += 1
+        return tickets
+    }
+
+    fun addWaiter(w: Waiter) {
+        var i = waiters.count
+        while i > 0 and waiters[i - 1].ticket > w.ticket {
+            i -= 1
+        }
+        waiters.insert(i, w)
+    }
+
+    // Takes the client out of both queues; true if it was the next to be
+    // served.
+    fun takeWaiter(c: Channel<Bool>): Bool {
+        let head = woken.count > 0 and woken[0].signal === c
+        waiters = waiters.filter { it.signal !== c }
+        woken = woken.filter { it.signal !== c }
+        return head
+    }
+
+    fun signalNext() {
+        if woken.count > 0 {
+            _ = woken[0].signal.trySend(true)
+        }
+    }
+
+    pub fun removeWaiter(c: Channel<Bool>) {
+        if takeWaiter(c) {
+            signalNext()
+        }
+    }
+
+    fun wakeWaiters() {
+        if waiters.count == 0 {
+            return
+        }
+        let idle = woken.count == 0
+        var merged: List<Waiter> = []
+        var i = 0
+        var j = 0
+        while i < woken.count or j < waiters.count {
+            if j >= waiters.count or (i < woken.count and woken[i].ticket < waiters[j].ticket) {
+                merged.add(woken[i])
+                i += 1
+            } else {
+                merged.add(waiters[j])
+                j += 1
+            }
+        }
+        woken = merged
+        waiters = []
+        if idle {
+            signalNext()
+        }
+    }
+
+    // Keys blocked clients wait on: how many clients each, and how many
+    // of those are unblocked by the key's deletion (XREADGROUP).
+    var blockingKeys: Map<WatchKey, (Int, Int)> = [:]
+
+    pub fun blocking(by: Int, db: Int, keys: List<Bytes>, onNoKey: Bool) {
+        blockedClients += by
+        for k in keys {
+            let w = WatchKey(db, k)
+            let (n, m) = blockingKeys[w] ?? (0, 0)
+            let nn = n + by
+            let mm = if onNoKey { m + by } else { m }
+            if nn <= 0 {
+                blockingKeys.remove(w)
+            } else {
+                blockingKeys[w] = (nn, mm)
+            }
+        }
+    }
+
+    fun blockingKeysOnNoKey(): Int {
+        var n = 0
+        for (_, c) in blockingKeys {
+            if c.1 > 0 {
+                n += 1
+            }
+        }
+        return n
+    }
+
+    pub fun clientGone() {
+        connected -= 1
+    }
+
+    // The bytes the keys and values of every database take.
+    pub get memory: Int {
+        var total = 0
+        for d in dbs {
+            total += d.memory
+        }
+        return total
+    }
+
+    // Adds scripts, replacing those of the same name.
+    pub fun addScripts(list: List<CacheScript>) {
+        for s in list {
+            scripts[s.name.lower()] = s
+        }
+    }
+
+    // Sets a configuration parameter; an error reply when it is not valid.
+    pub fun configure(name: String, value: String): Reply {
+        let key = name.lower().replace("ziplist", "listpack")
+        match key {
+            "maxmemory" -> {
+                maxMemory = parseMemory(value) ?? return err("CONFIG SET failed (possibly related to argument 'maxmemory') - argument couldn't be parsed into an integer")
+            }
+            "maxmemory-policy" -> {
+                let (p, v) = policyOf(value.lower()) ?? return err("CONFIG SET failed (possibly related to argument 'maxmemory-policy') - argument(s) must be one of the following: volatile-lru, allkeys-lru, volatile-lfu, allkeys-lfu, volatile-random, allkeys-random, volatile-ttl, noeviction")
+                policy = p
+                volatileOnly = v
+            }
+            "maxmemory-samples" -> {
+                let n = value.toInt() ?? return err("CONFIG SET failed (possibly related to argument 'maxmemory-samples') - argument couldn't be parsed into an integer")
+                if n < 1 or n > 64 {
+                    return err("CONFIG SET failed (possibly related to argument 'maxmemory-samples') - argument must be between 1 and 64 inclusive")
+                }
+                samples = n
+            }
+            "databases" | "port" | "bind" | "cluster-enabled" -> return err("CONFIG SET failed (possibly related to argument '$key') - can't set immutable config")
+            // Tuning parameters of Redis's own encodings and the like are
+            // kept and shown by CONFIG GET; they change nothing here.
+            else -> {}
+        }
+        config[key] = if key == "maxmemory" { "$maxMemory" } else { value }
+        limits = limitsOf(config)
+        return OK
+    }
+
+    // Runs one command on database `db` for a client speaking `proto`.
+    // Connection commands (`SELECT`, `MULTI`, `SUBSCRIBE`...) are the
+    // connection's own and never reach here.
+    pub fun run(db: Int, a: List<Bytes>, proto: Int): Reply {
+        let now = nowMillis()
+        return runOne(db, a, proto, now)
+    }
+
+    // Runs a blocking command; when it finds nothing to take (or a key of
+    // another type), `signal` is told of the next write, under the same
+    // lock, so the command's own run never wakes it and no write is missed.
+    pub fun runOrWait(db: Int, a: List<Bytes>, proto: Int, signal: Channel<Bool>, ticket: Int): Reply {
+        let head = takeWaiter(signal)
+        let now = nowMillis()
+        let r = runOne(db, a, proto, now)
+        let waits = match r {
+            Error(_) -> isWrongTypeReply(r) and sourceChangedType(db, a, now)
+            else -> keepsWaiting(r)
+        }
+        if waits {
+            addWaiter(Waiter(ticket, signal))
+        }
+        if head {
+            signalNext()
+        }
+        // An empty reply tells the caller to wait on.
+        return if waits { Reply.NilArray } else { r }
+    }
+
+    // Whether a key a blocking command takes from now holds another type:
+    // such a client waits on, as in Redis. XREADGROUP is answered with
+    // the error, and a destination of another type is too.
+    fun sourceChangedType(db: Int, a: List<Bytes>, now: Int): Bool {
+        let name = text(a[0]).lower()
+        if name == "xreadgroup" {
+            return false
+        }
+        if name == "xread" {
+            return true
+        }
+        let want = if name.startsWith("bz") { "zset" } else { "list" }
+        let spec = commandSpec(name) ?? return true
+        let keys = if name == "brpoplpush" or name == "blmove" { [a[1]] } else { keysOf(spec, a) }
+        for k in keys {
+            let o = dbs[db].peek(k, now) ?? continue
+            if typeName(o) != want {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun runOne(db: Int, a: List<Bytes>, proto: Int, now: Int): Reply {
+        let name = text(a[0]).lower()
+        let spec = commandSpec(name) ?? return unknownCommand(a)
+        if not arityOk(spec, a.count) {
+            return wrongArity(name)
+        }
+        commands += 1
+        if spec.has("denyoom") and maxMemory > 0 and not freeMemory(now) {
+            return Reply.Error("OOM command not allowed when used memory > 'maxmemory'.")
+        }
+        let cx = Cx(dbs[db], now, proto, limits)
+        let reply = runKeyed(cx, a, name) ?? runServer(db, a, name, proto, now)
+        if spec.isWrite {
+            let keys = keysOf(spec, a)
+            for k in keys {
+                dbs[db].refresh(k)
+            }
+            // SORT writes only with STORE, to its last key.
+            let changed = if name == "sort" { keys.drop(1) } else { keys }
+            // A blocking command that found nothing changed nothing:
+            // waking the other blocked clients would only wake this one.
+            let idle = spec.has("blocking") and keepsWaiting(reply)
+            if not isError(reply) and not idle and changed.count > 0 {
+                touchedKeys(db, changed)
+            }
+            let d = dbs[db]
+            for k in keys {
+                let o = d.peek(k, now) ?? continue
+                promote(o, limits)
+            }
+        }
+        countHits(name, reply)
+        return reply
+    }
+
+    fun countHits(name: String, reply: Reply) {
+        if name == "get" or name == "hget" or name == "getex" or name == "getdel" {
+            match reply {
+                Nil -> {
+                    misses += 1
+                }
+                Bulk(_) -> {
+                    hits += 1
+                }
+                else -> {}
+            }
+        }
+    }
+
+    fun touchedKeys(db: Int, keys: List<Bytes>) {
+        changes += 1
+        wakeWaiters()
+        if watchers.count == 0 {
+            return
+        }
+        for k in keys {
+            let w = WatchKey(db, k)
+            if watchers.containsKey(w) {
+                versions[w] = (versions[w] ?? 0) + 1
+            }
+        }
+    }
+
+    fun touchAll(db: Int) {
+        changes += 1
+        wakeWaiters()
+        for (w, _) in watchers {
+            if db < 0 or w.db == db {
+                versions[w] = (versions[w] ?? 0) + 1
+            }
+        }
+    }
+
+    // Evicts keys by the policy until memory is under the budget; false
+    // when it cannot.
+    fun freeMemory(now: Int): Bool {
+        var guard = 0
+        while memory > maxMemory {
+            if policy == EvictionPolicy.NoEviction {
+                return false
+            }
+            var best: (Int, Bytes, Int)? = null
+            for d in dbs {
+                let cand = d.evictionCandidate(policy, volatileOnly, samples, now) ?? continue
+                let b = best
+                if b == null or cand.1 < b.2 {
+                    best = (d.id, cand.0, cand.1)
+                }
+            }
+            let (db, k, _) = best ?? return false
+            _ = dbs[db].evict(k)
+            touchedKeys(db, [k])
+            evicted += 1
+            guard += 1
+            if guard > 1000000 {
+                return false
+            }
+        }
+        return true
+    }
+
+    // One round of the active expiry cycle over every database, as
+    // Redis's: sample 20 keys with an expiry, and again while more than
+    // a quarter of a sample had expired.
+    pub fun expireCycle() {
+        let now = nowMillis()
+        for d in dbs {
+            for _ in 0..<16 {
+                let (looked, gone) = d.expireSample(20, now)
+                if looked == 0 or gone * 4 <= looked {
+                    break
+                }
+            }
+        }
+    }
+
+    // `XREAD ... STREAMS key... id...` with each `$` turned into the
+    // stream's last ID, so a blocking read waits for entries added after
+    // it started.
+    pub fun resolveStreamIds(db: Int, a: List<Bytes>): List<Bytes> {
+        let o = readOptions(a, 1, false).ok() ?? return a
+        let n = (a.count - o.streamsAt) / 2
+        var out = a
+        let cx = Cx(dbs[db], nowMillis(), 2)
+        for i in 0..<n {
+            let at = o.streamsAt + n + i
+            if text(a[at]) == "\$" {
+                out[at] = idText(lastIdOf(cx, a[o.streamsAt + i]))
+            }
+        }
+        return out
+    }
+
+    // `WATCH`: the versions of the keys now, counted as watched.
+    pub fun watch(db: Int, keys: List<Bytes>): List<Watched> {
+        var out: List<Watched> = []
+        for k in keys {
+            let w = WatchKey(db, k)
+            watchers[w] = (watchers[w] ?? 0) + 1
+            // A key that expires while watched counts as changed.
+            let e = dbs[db].expiryOf(k, nowMillis())
+            out.add(Watched(w, (versions[w] ?? 0) * 2 + (if e >= 0 { 1 } else { 0 })))
+        }
+        return out
+    }
+
+    pub fun unwatch(list: List<Watched>) {
+        for item in list {
+            let n = (watchers[item.key] ?? 1) - 1
+            if n <= 0 {
+                _ = watchers.remove(item.key)
+                _ = versions.remove(item.key)
+            } else {
+                watchers[item.key] = n
+            }
+        }
+    }
+
+    fun stillWatched(list: List<Watched>, now: Int): Bool {
+        for item in list {
+            let v = versions[item.key] ?? 0
+            let e = dbs[item.key.db].expiryOf(item.key.key, now)
+            if v * 2 + (if e >= 0 { 1 } else { 0 }) != item.version {
+                return false
+            }
+            // Watched with a time to live that has since run out.
+            if item.version % 2 == 1 and e == -2 {
+                return false
+            }
+        }
+        return true
+    }
+
+    // `EXEC`: runs the queued commands as one step, unless a watched key
+    // changed (the null array). The database `SELECT`s inside leave.
+    pub fun exec(db: Int, queued: List<List<Bytes>>, proto: Int, watched: List<Watched>): (Reply, Int) {
+        let now = nowMillis()
+        if not stillWatched(watched, now) {
+            return (Reply.NilArray, db)
+        }
+        var current = db
+        var out: List<Reply> = []
+        for a in queued {
+            let name = text(a[0]).lower()
+            if name == "select" {
+                let n = parseInt(a[1]) ?? -1
+                if n < 0 or n >= dbs.count {
+                    out.add(err("DB index is out of range"))
+                } else {
+                    current = n
+                    out.add(OK)
+                }
+                continue
+            }
+            out.add(runOne(current, a, proto, now))
+        }
+        return (Reply.Array(out), current)
+    }
+
+    // The commands that are not on the keys of one database.
+    fun runServer(db: Int, a: List<Bytes>, name: String, proto: Int, now: Int): Reply = match name {
+        "dbsize" -> Reply.Integer(dbs[db].count)
+        "flushdb" -> {
+            dbs[db].clear()
+            touchAll(db)
+            OK
+        }
+        "flushall" -> {
+            for d in dbs {
+                d.clear()
+            }
+            touchAll(-1)
+            OK
+        }
+        "swapdb" -> swapDb(a)
+        "move" -> moveKey(db, a, now)
+        "copy" -> copyKey(db, a, now)
+        "echo" -> Reply.Bulk(a[1])
+        "ping" -> if a.count > 1 { Reply.Bulk(a[1]) } else { Reply.Simple("PONG") }
+        "time" -> {
+            let us = __clockWallNanos() / 1000
+            Reply.Array([bulkText("${us / 1000000}"), bulkText("${us % 1000000}")])
+        }
+        "lastsave" -> Reply.Integer(lastSave)
+        "save" -> {
+            lastSave = now / 1000
+            OK
+        }
+        "bgsave" -> {
+            lastSave = now / 1000
+            Reply.Simple("Background saving started")
+        }
+        "info" -> Reply.Verbatim("txt", info(a, now))
+        "config" -> configCommand(a)
+        "memory" -> memoryCommand(db, a, now)
+        "command" -> commandCommand(a)
+        "debug" -> debugCommand(db, a, now)
+        "slowlog" -> slowlogCommand(a)
+        "latency" -> {
+            match word(a[1]) {
+                "LATEST" | "HISTORY" -> Reply.Array([])
+                "RESET" -> Reply.Integer(0)
+                else -> Reply.Array([])
+            }
+        }
+        "lolwut" -> Reply.Verbatim("txt", "Dovy-Cache ver. $DOVY_CACHE_VERSION\n")
+        "wait" -> Reply.Integer(0)
+        "function" -> functionCommand(a)
+        "fcall" | "fcall_ro" -> fcall(db, a, name == "fcall_ro", proto, now)
+        "eval" | "evalsha" | "eval_ro" | "evalsha_ro" | "script" -> err("Lua scripts are not supported: Dovy-Cache runs scripts as Dovy functions, loaded into the server and called with FCALL (see FUNCTION LIST)")
+        "cluster" -> err("This instance has cluster support disabled")
+        "readonly" | "readwrite" | "asking" -> err("This instance has cluster support disabled")
+        else -> unknownCommand(a)
+    }
+
+    fun swapDb(a: List<Bytes>): Reply {
+        let x = parseInt(a[1]) ?? return err("invalid first DB index")
+        let y = parseInt(a[2]) ?? return err("invalid second DB index")
+        if x < 0 or x >= dbs.count or y < 0 or y >= dbs.count {
+            return err("DB index is out of range")
+        }
+        let t = dbs[x]
+        dbs[x] = dbs[y]
+        dbs[y] = t
+        touchAll(x)
+        touchAll(y)
+        return OK
+    }
+
+    fun moveKey(db: Int, a: List<Bytes>, now: Int): Reply {
+        let to = parseInt(a[2]) ?? return err("DB index is out of range")
+        if to < 0 or to >= dbs.count {
+            return err("DB index is out of range")
+        }
+        if to == db {
+            return err("source and destination objects are the same")
+        }
+        if not dbs[db].exists(a[1], now) or dbs[to].exists(a[1], now) {
+            return Reply.Integer(0)
+        }
+        let (o, at) = dbs[db].take(a[1], now) ?? return Reply.Integer(0)
+        dbs[to].restore(a[1], o, at, now)
+        touchedKeys(to, [a[1]])
+        return Reply.Integer(1)
+    }
+
+    // `COPY source destination [DB n] [REPLACE]`
+    fun copyKey(db: Int, a: List<Bytes>, now: Int): Reply {
+        var to = db
+        var replace = false
+        let r = Args(a, 3)
+        while r.more {
+            let w = r.peekWord()
+            r.at += 1
+            match w {
+                "DB" -> {
+                    to = r.nextInt() ?? return err("value is not an integer or out of range")
+                    if to < 0 or to >= dbs.count {
+                        return err("DB index is out of range")
+                    }
+                }
+                "REPLACE" -> {
+                    replace = true
+                }
+                else -> return syntaxError()
+            }
+        }
+        if to == db and a[1] == a[2] {
+            return err("source and destination objects are the same")
+        }
+        let (o, at) = dbs[db].entry(a[1], now) ?? return Reply.Integer(0)
+        if dbs[to].exists(a[2], now) {
+            if not replace {
+                return Reply.Integer(0)
+            }
+            _ = dbs[to].delete(a[2], now)
+        }
+        dbs[to].restore(a[2], copyObj(o), at, now)
+        touchedKeys(to, [a[2]])
+        return Reply.Integer(1)
+    }
+
+    fun configCommand(a: List<Bytes>): Reply {
+        let sub = word(a[1])
+        match sub {
+            "GET" -> {
+                if a.count < 3 {
+                    return wrongArity("config|get")
+                }
+                var pairs: List<(Reply, Reply)> = []
+                for p in a.drop(2) {
+                    let pattern = text(p).lower().bytes()
+                    for (k, v) in config {
+                        let seen = pairs.any { showReply(it.0) == "\"$k\"" }
+                        if globMatch(pattern, k.bytes()) and not seen {
+                            pairs.add((bulkText(k), bulkText(v)))
+                        }
+                    }
+                }
+                return Reply.MapReply(pairs)
+            }
+            "SET" -> {
+                if a.count < 4 or a.count % 2 != 0 {
+                    return wrongArity("config|set")
+                }
+                var i = 2
+                while i < a.count {
+                    let r = configure(text(a[i]), text(a[i + 1]))
+                    if isError(r) {
+                        return r
+                    }
+                    i += 2
+                }
+                return OK
+            }
+            "RESETSTAT" -> {
+                commands = 0
+                hits = 0
+                misses = 0
+                evicted = 0
+                return OK
+            }
+            "REWRITE" -> return OK
+            "HELP" -> return bulks(["CONFIG <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "GET <pattern>", "SET <directive> <value>", "RESETSTAT", "REWRITE", "HELP"].map { it.bytes() })
+            else -> return err("unknown subcommand '${text(a[1])}'. Try CONFIG HELP.")
+        }
+    }
+
+    fun memoryCommand(db: Int, a: List<Bytes>, now: Int): Reply {
+        match word(a[1]) {
+            "USAGE" -> {
+                if a.count < 3 {
+                    return wrongArity("memory|usage")
+                }
+                let n = dbs[db].memoryOf(a[2], now) ?? return Reply.Nil
+                return Reply.Integer(n)
+            }
+            "STATS" -> return Reply.MapReply([(bulkText("dataset.bytes"), Reply.Integer(memory)), (bulkText("keys.count"), Reply.Integer(dbs.fold(0) { s, d -> s + d.count }))])
+            "DOCTOR" -> return Reply.Verbatim("txt", "Hi Sam, I can't find any memory issue in your instance. I can only account for what occurs on this base.")
+            "PURGE" -> return OK
+            "MALLOC-STATS" -> return Reply.Verbatim("txt", "Stats not supported for the current allocator")
+            "HELP" -> return bulks(["MEMORY <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "DOCTOR", "MALLOC-STATS", "PURGE", "STATS", "USAGE <key> [SAMPLES <count>]", "HELP"].map { it.bytes() })
+            else -> return err("unknown subcommand '${text(a[1])}'. Try MEMORY HELP.")
+        }
+    }
+
+    fun commandCommand(a: List<Bytes>): Reply {
+        if a.count == 1 {
+            return Reply.Array(commandTable().map { commandInfo(it) })
+        }
+        match word(a[1]) {
+            "COUNT" -> return Reply.Integer(commandTable().count)
+            "INFO" -> return Reply.Array(a.drop(2).map { n ->
+                let spec = commandSpec(text(n).lower())
+                if spec != null { commandInfo(spec) } else { Reply.NilArray }
+            })
+            "DOCS" -> return Reply.MapReply([])
+            "LIST" -> return bulks(commandTable().map { it.name.bytes() })
+            "GETKEYS" -> {
+                if a.count < 3 {
+                    return wrongArity("command|getkeys")
+                }
+                let words = a.drop(2)
+                let spec = commandSpec(text(words[0]).lower()) ?? return err("Invalid command specified")
+                if not arityOk(spec, words.count) {
+                    return err("Invalid number of arguments specified for command")
+                }
+                let keys = keysOf(spec, words)
+                if keys.count == 0 {
+                    return err("The command has no key arguments")
+                }
+                return bulks(keys)
+            }
+            else -> return err("unknown subcommand '${text(a[1])}'. Try COMMAND HELP.")
+        }
+    }
+
+    fun debugCommand(db: Int, a: List<Bytes>, now: Int): Reply {
+        match word(a[1]) {
+            "SLEEP" -> return OK
+            "SET-ACTIVE-EXPIRE" -> return OK
+            "JMAP" -> return OK
+            "QUICKLIST-PACKED-THRESHOLD" -> return OK
+            "CHANGE-REPL-ID" -> return OK
+            "OBJECT" -> {
+                if a.count < 3 {
+                    return syntaxError()
+                }
+                let o = dbs[db].peek(a[2], now) ?? return err("no such key")
+                return Reply.Simple("Value at:0x0 refcount:1 encoding:${encodingOf(o)} serializedlength:${objMemory(o)} lru:0 lru_seconds_idle:${(dbs[db].idle(a[2], now) ?? 0) / 1000}")
+            }
+            "RELOAD" | "LOADAOF" -> return OK
+            else -> return err("DEBUG subcommand not supported by Dovy-Cache: '${text(a[1])}'")
+        }
+    }
+
+    fun slowlogCommand(a: List<Bytes>): Reply = match word(a[1]) {
+        "GET" -> Reply.Array([])
+        "LEN" -> Reply.Integer(0)
+        "RESET" -> OK
+        else -> bulks(["SLOWLOG <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "GET [<count>]", "LEN", "RESET", "HELP"].map { it.bytes() })
+    }
+
+    // `FUNCTION LIST | DELETE | FLUSH | STATS | LOAD | DUMP | RESTORE`:
+    // scripts are Dovy functions compiled into the server, so `LOAD`
+    // with source text is refused and the others act on the scripts the
+    // server was built with.
+    fun functionCommand(a: List<Bytes>): Reply {
+        match word(a[1]) {
+            "LIST" -> {
+                var libraries: Map<String, List<CacheScript>> = Map()
+                for (_, s) in scripts {
+                    var l = libraries[s.library] ?? []
+                    l.add(s)
+                    libraries[s.library] = l
+                }
+                return Reply.Array(libraries.entries.map { entry ->
+                    Reply.MapReply([
+                        (bulkText("library_name"), bulkText(entry.0)),
+                        (bulkText("engine"), bulkText("DOVY")),
+                        (bulkText("functions"), Reply.Array(entry.1.map { s ->
+                            Reply.MapReply([
+                                (bulkText("name"), bulkText(s.name)),
+                                (bulkText("description"), Reply.Nil),
+                                (bulkText("flags"), Reply.SetReply(if s.readOnly { [bulkText("no-writes")] } else { [] })),
+                            ])
+                        })),
+                    ])
+                })
+            }
+            "DELETE" -> {
+                if a.count != 3 {
+                    return wrongArity("function|delete")
+                }
+                let lib = text(a[2])
+                let before = scripts.count
+                var kept: Map<String, CacheScript> = Map()
+                for (n, s) in scripts {
+                    if s.library != lib {
+                        kept[n] = s
+                    }
+                }
+                if kept.count == before {
+                    return err("Library not found")
+                }
+                scripts = kept
+                return OK
+            }
+            "FLUSH" -> {
+                scripts = Map()
+                return OK
+            }
+            "STATS" -> return Reply.MapReply([(bulkText("running_script"), Reply.Nil), (bulkText("engines"), Reply.MapReply([(bulkText("DOVY"), Reply.MapReply([(bulkText("libraries_count"), Reply.Integer(Set<String>().also(scripts.values.map { it.library }).count)), (bulkText("functions_count"), Reply.Integer(scripts.count))]))]))])
+            "LOAD" | "RESTORE" -> return err("Dovy-Cache scripts are Dovy functions compiled into the server (CacheServer.start(scripts = ...)); FUNCTION LOAD with Lua source is not supported")
+            "DUMP" -> return Reply.Bulk(Bytes.empty())
+            "KILL" -> return Reply.Error("NOTBUSY No scripts in execution right now.")
+            "HELP" -> return bulks(["FUNCTION <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "LIST", "DELETE <library-name>", "FLUSH", "STATS", "HELP"].map { it.bytes() })
+            else -> return err("unknown subcommand '${text(a[1])}'. Try FUNCTION HELP.")
+        }
+    }
+
+    // `FCALL name numkeys key... arg...`: runs the script under the
+    // store's lock; when it returns `Err`, the keys it was given get back
+    // the values they had before it ran.
+    fun fcall(db: Int, a: List<Bytes>, readOnly: Bool, proto: Int, now: Int): Reply {
+        let s = scripts[text(a[1]).lower()] ?? return err("Function not found")
+        let n = parseInt(a[2]) ?? return err("Bad number of keys provided")
+        if n < 0 or 3 + n > a.count {
+            return err("Number of keys can't be greater than number of args")
+        }
+        if readOnly and not s.readOnly {
+            return err("Can not execute a script with write flag using *_ro command.")
+        }
+        let keys = a.slice(3, 3 + n)
+        let args = a.drop(3 + n)
+        let d = dbs[db]
+        var saved: List<(Bytes, Obj, Int)> = []
+        var absent: List<Bytes> = []
+        for k in keys {
+            let e = d.entry(k, now)
+            if e != null {
+                saved.add((k, copyObj(e.0), e.1))
+            } else {
+                absent.add(k)
+            }
+        }
+        let body = s.body
+        let result = body(ScriptCall(keys, args, Cx(d, now, proto, limits)))
+        match result {
+            Ok(r) -> {
+                touchedKeys(db, keys)
+                return r
+            }
+            Err(e) -> {
+                for k in absent {
+                    _ = d.delete(k, now)
+                }
+                for (k, o, at) in saved {
+                    _ = d.delete(k, now)
+                    d.restore(k, o, at, now)
+                }
+                return err(e.message)
+            }
+        }
+    }
+
+    // `INFO [section...]`
+    fun info(a: List<Bytes>, now: Int): String {
+        let wanted = a.drop(1).map { text(it).lower() }
+        let all = wanted.count == 0 or wanted.contains("all") or wanted.contains("everything") or wanted.contains("default")
+        let out = StringBuilder()
+        fun section(name: String, body: String) {
+            if all or wanted.contains(name) {
+                if out.byteCount > 0 {
+                    out.append("\r\n")
+                }
+                out.append("# ${title(name)}\r\n")
+                out.append(body)
+            }
+        }
+        let uptime = (now - started) / 1000
+        section("server", "redis_version:$REDIS_VERSION\r\ndovy_cache_version:$DOVY_CACHE_VERSION\r\nredis_mode:standalone\r\narch_bits:64\r\nprocess_id:0\r\ntcp_port:${config["port"] ?? "6379"}\r\nuptime_in_seconds:$uptime\r\nuptime_in_days:${uptime / 86400}\r\nhz:10\r\nexecutable:dovy-cache\r\n")
+        section("clients", "connected_clients:$connected\r\nblocked_clients:$blockedClients\r\ntotal_blocking_keys:${blockingKeys.count}\r\ntotal_blocking_keys_on_nokey:${blockingKeysOnNoKey()}\r\nmaxclients:10000\r\n")
+        let used = memory
+        section("memory", "used_memory:$used\r\nused_memory_human:${used / 1024}K\r\nused_memory_dataset:$used\r\nmaxmemory:$maxMemory\r\nmaxmemory_policy:${config["maxmemory-policy"] ?? "noeviction"}\r\nmem_allocator:dovy\r\n")
+        section("persistence", "loading:0\r\nrdb_changes_since_last_save:0\r\nrdb_bgsave_in_progress:0\r\nrdb_last_save_time:$lastSave\r\naof_enabled:0\r\n")
+        var expired = 0
+        for d in dbs {
+            expired += d.expiredKeys
+        }
+        section("stats", "total_connections_received:$connections\r\ntotal_commands_processed:$commands\r\nexpired_keys:$expired\r\nevicted_keys:$evicted\r\nkeyspace_hits:$hits\r\nkeyspace_misses:$misses\r\n")
+        section("replication", "role:master\r\nconnected_slaves:0\r\n")
+        section("cpu", "used_cpu_sys:0.0\r\nused_cpu_user:0.0\r\n")
+        section("cluster", "cluster_enabled:0\r\n")
+        let ks = StringBuilder()
+        for d in dbs {
+            if d.count > 0 {
+                ks.append("db${d.id}:keys=${d.count},expires=${d.volatileCount},avg_ttl=0\r\n")
+            }
+        }
+        section("keyspace", ks.build())
+        return out.build()
+    }
+}
+
+pub fun unknownCommand(a: List<Bytes>): Reply {
+    let args = a.drop(1).take(20).map { "'${text(it)}' " }.join("")
+    return err("unknown command '${text(a[0])}', with args beginning with: $args")
+}
+
+// A command as `COMMAND` and `COMMAND INFO` describe it.
+pub fun commandInfo(c: CommandSpec): Reply {
+    let flags = c.flags.split(",").filter { not it.isEmpty }
+    return Reply.Array([
+        bulkText(c.name),
+        Reply.Integer(c.arity),
+        Reply.SetReply(flags.map { Reply.Simple(it) }),
+        Reply.Integer(c.first),
+        Reply.Integer(c.last),
+        Reply.Integer(c.step),
+        Reply.SetReply([]),
+        Reply.SetReply([]),
+        Reply.Array([]),
+        Reply.Array([]),
+    ])
+}
+
+fun title(name: String): String = match name {
+    "server" -> "Server"
+    "clients" -> "Clients"
+    "memory" -> "Memory"
+    "persistence" -> "Persistence"
+    "stats" -> "Stats"
+    "replication" -> "Replication"
+    "cpu" -> "CPU"
+    "cluster" -> "Cluster"
+    "keyspace" -> "Keyspace"
+    else -> name
+}
+
+fun Set<String>.also(items: List<String>): Set<String> {
+    var s = self
+    for m in items {
+        s.add(m)
+    }
+    return s
+}
+
+fun limitOf(config: Map<String, String>, name: String, fallback: Int): Int = (config[name] ?? "").toInt() ?? fallback
+
+fun limitsOf(config: Map<String, String>): EncodingLimits {
+    let listSize = limitOf(config, "list-max-listpack-size", -2)
+    let listBytes = match listSize {
+        -1 -> 4096
+        -2 -> 8192
+        -3 -> 16384
+        -4 -> 32768
+        -5 -> 65536
+        else -> if listSize > 0 { listSize * 64 } else { 8192 }
+    }
+    return EncodingLimits(
+        limitOf(config, "hash-max-listpack-entries", 128),
+        limitOf(config, "hash-max-listpack-value", 64),
+        listBytes,
+        limitOf(config, "set-max-intset-entries", 512),
+        limitOf(config, "set-max-listpack-entries", 128),
+        limitOf(config, "set-max-listpack-value", 64),
+        limitOf(config, "zset-max-listpack-entries", 128),
+        limitOf(config, "zset-max-listpack-value", 64),
+        limitOf(config, "stream-node-max-entries", 100),
+        limitOf(config, "stream-node-max-bytes", 4096),
+    )
+}
+
+internal fun keepsWaiting(r: Reply): Bool = match r {
+    Nil -> true
+    NilArray -> true
+    else -> false
+}
+
+internal fun isWrongTypeReply(r: Reply): Bool = match r {
+    Error(t) -> t.startsWith("WRONGTYPE")
+    else -> false
+}
+
+internal value Waiter(ticket: Int, signal: Channel<Bool>)

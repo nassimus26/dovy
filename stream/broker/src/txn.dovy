@@ -1,0 +1,376 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Transactions, as Kafka's transaction coordinator keeps them.
+//
+// A producer with a `transactional.id` gets a producer id and an epoch
+// from `InitProducerId`; each new `InitProducerId` for the same id bumps
+// the epoch, which fences the producer that had it before. A transaction
+// names its partitions (`AddPartitionsToTxn`) and consumer groups
+// (`AddOffsetsToTxn`) before writing to them, sends the groups' offsets
+// with `TxnOffsetCommit`, and ends with `EndTxn`.
+//
+// The state of each transactional id is one key of the database, "x" and
+// the id, changed only by `TxnCommand`s: in a cluster they are entries of
+// the metadata group, applied on every node, so a new coordinator finds
+// every transaction where the old one left it. Ending a transaction is
+// three steps: the state moves to PrepareCommit or PrepareAbort, a marker
+// (a control batch) is written to each of its partitions, then the state
+// moves to CompleteCommit or CompleteAbort and a commit's offsets are
+// stored. A coordinator that finds a transaction prepared and not
+// completed writes its markers again (a second marker changes nothing)
+// and completes it; one ongoing past its timeout is aborted with a new
+// epoch, which fences its producer.
+//
+// What a partition keeps of transactions (`log.dovy`): the first offset of
+// each producer's open transaction, which bounds the last stable offset
+// (what `read_committed` consumers may read), and the aborted
+// transactions, which a fetch lists so that consumers skip their records.
+
+import dovydb.{Database, DbError, Change}
+import encoding.binary
+
+internal const TXN_EMPTY: Int = 0
+internal const TXN_ONGOING: Int = 1
+internal const TXN_PREPARE_COMMIT: Int = 2
+internal const TXN_PREPARE_ABORT: Int = 3
+internal const TXN_COMPLETE_COMMIT: Int = 4
+internal const TXN_COMPLETE_ABORT: Int = 5
+
+// The longest transaction timeout accepted (Kafka's
+// `transaction.max.timeout.ms`).
+internal const TXN_MAX_TIMEOUT_MS: Int = 900000
+
+internal value TxnPart(internal topic: String, internal partition: Int)
+
+internal value PendingOffset(internal group: String, internal entry: CommitEntry)
+
+internal value TxnState(
+    internal id: String,
+    internal producerId: Int,
+    internal epoch: Int,
+    internal timeoutMs: Int,
+    internal phase: Int,
+    internal parts: List<TxnPart>,
+    internal groups: List<String>,
+    internal offsets: List<PendingOffset>,
+    // When the ongoing transaction began, in milliseconds since 1970.
+    internal started: Int,
+)
+
+internal enum TxnCommand {
+    Init(id: String, timeoutMs: Int)
+    Add(id: String, producerId: Int, epoch: Int, parts: List<TxnPart>, groups: List<String>, now: Int)
+    Offsets(id: String, producerId: Int, epoch: Int, group: String, entries: List<CommitEntry>)
+    Prepare(id: String, producerId: Int, epoch: Int, commit: Bool)
+    // Abort the ongoing transaction with a new epoch: its timeout passed,
+    // or a producer called InitProducerId again.
+    Fence(id: String)
+    Complete(id: String)
+}
+
+// What a command answered: for `Prepare` and `Fence`, the partitions
+// that need a marker, with the producer id and epoch to write it with.
+internal value TxnAnswer(
+    internal error: Int,
+    internal producerId: Int = -1,
+    internal epoch: Int = -1,
+    internal parts: List<TxnPart> = [],
+    internal commit: Bool = false,
+)
+
+internal fun txnKey(id: String): Bytes = "x$id".bytes()
+
+internal shared class Transactions(internal db: Database) {
+    var all: Map<String, TxnState> = Map()
+
+    internal fun get(id: String): TxnState? = all[id]
+
+    internal fun list(): List<TxnState> = all.values
+
+    internal fun restore(s: TxnState) {
+        all[s.id] = s
+    }
+
+    // Apply `cmd`, storing the new state with `extra` in one write; a new
+    // producer id, when one is needed, is `nextId`.
+    @ParksLocked
+    internal fun apply(cmd: TxnCommand, nextId: Int, extra: List<Change>, offsets: Offsets): TxnAnswer {
+        let (answer, next) = decide(all, cmd, nextId)
+        if next == null {
+            if not extra.isEmpty {
+                _ = db.applyWrites(extra)
+            }
+            return answer
+        }
+        var writes = extra
+        writes.add(Change(txnKey(next.id), binary.encode(next)))
+        let before = all[next.id]
+        let committing = next.phase == TXN_COMPLETE_COMMIT and before != null and before.phase == TXN_PREPARE_COMMIT
+        if committing and before != null and not before.offsets.isEmpty {
+            // The transaction's offsets are stored with its completion.
+            var byGroup: Map<String, List<(String, Int, CommittedOffset)>> = Map()
+            for o in before.offsets {
+                var l = byGroup[o.group] ?? []
+                l.add((o.entry.topic, o.entry.partition, CommittedOffset(o.entry.offset, o.entry.metadata)))
+                byGroup[o.group] = l
+            }
+            var first = true
+            for (group, commits) in byGroup {
+                let stored = commitOffsets(offsets, group, commits, if first { writes } else { [] })
+                if stored.ok() == null {
+                    return TxnAnswer(ERR_KAFKA_STORAGE_ERROR)
+                }
+                first = false
+            }
+        } else {
+            match db.applyWrites(writes) {
+                Ok(_) -> {}
+                Err(_) -> return TxnAnswer(ERR_KAFKA_STORAGE_ERROR)
+            }
+        }
+        all[next.id] = next
+        return answer
+    }
+}
+
+// Whether `producerId` and `epoch` are the ones `s` holds: an error code.
+internal fun checkProducer(s: TxnState?, producerId: Int, epoch: Int): Int {
+    if s == null or s.producerId != producerId {
+        return ERR_INVALID_PRODUCER_ID_MAPPING
+    }
+    if epoch != s.epoch {
+        return ERR_INVALID_PRODUCER_EPOCH
+    }
+    return ERR_NONE
+}
+
+// What `cmd` answers and the state it leaves (null: unchanged).
+internal fun decide(all: Map<String, TxnState>, cmd: TxnCommand, nextId: Int): (TxnAnswer, TxnState?) {
+    match cmd {
+        Init(id, timeoutMs) -> {
+            let s = all[id]
+            if s == null {
+                if nextId < 0 {
+                    return (TxnAnswer(ERR_COORDINATOR_NOT_AVAILABLE), null)
+                }
+                let fresh = TxnState(id, nextId, 0, timeoutMs, TXN_EMPTY, [], [], [], 0)
+                return (TxnAnswer(ERR_NONE, nextId, 0), fresh)
+            }
+            if s.phase == TXN_ONGOING or s.phase == TXN_PREPARE_COMMIT or s.phase == TXN_PREPARE_ABORT {
+                return (TxnAnswer(ERR_CONCURRENT_TRANSACTIONS), null)
+            }
+            // A new epoch; a new producer id once the epoch would overflow.
+            var pid = s.producerId
+            var epoch = s.epoch + 1
+            if epoch >= 32767 {
+                if nextId < 0 {
+                    return (TxnAnswer(ERR_COORDINATOR_NOT_AVAILABLE), null)
+                }
+                pid = nextId
+                epoch = 0
+            }
+            let next = TxnState(id, pid, epoch, timeoutMs, TXN_EMPTY, [], [], [], 0)
+            return (TxnAnswer(ERR_NONE, pid, epoch), next)
+        }
+        Add(id, producerId, epoch, parts, groups, now) -> {
+            let s = all[id]
+            let problem = checkProducer(s, producerId, epoch)
+            if problem != ERR_NONE or s == null {
+                return (TxnAnswer(problem), null)
+            }
+            if s.phase == TXN_PREPARE_COMMIT or s.phase == TXN_PREPARE_ABORT {
+                return (TxnAnswer(ERR_CONCURRENT_TRANSACTIONS), null)
+            }
+            var ps = if s.phase == TXN_ONGOING { s.parts } else { List<TxnPart>() }
+            var gs = if s.phase == TXN_ONGOING { s.groups } else { List<String>() }
+            let os = if s.phase == TXN_ONGOING { s.offsets } else { List<PendingOffset>() }
+            let started = if s.phase == TXN_ONGOING { s.started } else { now }
+            for p in parts {
+                if not ps.contains(p) {
+                    ps.add(p)
+                }
+            }
+            for g in groups {
+                if not gs.contains(g) {
+                    gs.add(g)
+                }
+            }
+            return (TxnAnswer(ERR_NONE, s.producerId, s.epoch), s.copy(phase = TXN_ONGOING, parts = ps, groups = gs, offsets = os, started = started))
+        }
+        Offsets(id, producerId, epoch, group, entries) -> {
+            let s = all[id]
+            let problem = checkProducer(s, producerId, epoch)
+            if problem != ERR_NONE or s == null {
+                return (TxnAnswer(problem), null)
+            }
+            if s.phase != TXN_ONGOING or not s.groups.contains(group) {
+                return (TxnAnswer(ERR_INVALID_TXN_STATE), null)
+            }
+            var os = s.offsets.filter { o -> not (o.group == group and entries.any({ e -> e.topic == o.entry.topic and e.partition == o.entry.partition })) }
+            for e in entries {
+                os.add(PendingOffset(group, e))
+            }
+            return (TxnAnswer(ERR_NONE, s.producerId, s.epoch), s.copy(offsets = os))
+        }
+        Prepare(id, producerId, epoch, commit) -> {
+            let s = all[id]
+            let problem = checkProducer(s, producerId, epoch)
+            if problem != ERR_NONE or s == null {
+                return (TxnAnswer(problem), null)
+            }
+            let preparing = if commit { TXN_PREPARE_COMMIT } else { TXN_PREPARE_ABORT }
+            let completed = if commit { TXN_COMPLETE_COMMIT } else { TXN_COMPLETE_ABORT }
+            if s.phase == TXN_ONGOING {
+                return (TxnAnswer(ERR_NONE, s.producerId, s.epoch, s.parts, commit), s.copy(phase = preparing))
+            }
+            if s.phase == preparing {
+                // Asked again: the markers are written again.
+                return (TxnAnswer(ERR_NONE, s.producerId, s.epoch, s.parts, commit), null)
+            }
+            if s.phase == completed {
+                return (TxnAnswer(ERR_NONE, s.producerId, s.epoch, [], commit), null)
+            }
+            return (TxnAnswer(ERR_INVALID_TXN_STATE), null)
+        }
+        Fence(id) -> {
+            let s = all[id] ?? return (TxnAnswer(ERR_INVALID_PRODUCER_ID_MAPPING), null)
+            if s.phase == TXN_PREPARE_COMMIT or s.phase == TXN_PREPARE_ABORT {
+                // Already ending: finish it as it was decided.
+                return (TxnAnswer(ERR_NONE, s.producerId, s.epoch, s.parts, s.phase == TXN_PREPARE_COMMIT), null)
+            }
+            if s.phase != TXN_ONGOING {
+                return (TxnAnswer(ERR_NONE, s.producerId, s.epoch), null)
+            }
+            let epoch = if s.epoch + 1 >= 32767 { s.epoch } else { s.epoch + 1 }
+            return (TxnAnswer(ERR_NONE, s.producerId, epoch, s.parts, false), s.copy(epoch = epoch, phase = TXN_PREPARE_ABORT))
+        }
+        Complete(id) -> {
+            let s = all[id] ?? return (TxnAnswer(ERR_INVALID_PRODUCER_ID_MAPPING), null)
+            if s.phase == TXN_PREPARE_COMMIT {
+                return (TxnAnswer(ERR_NONE, s.producerId, s.epoch), s.copy(phase = TXN_COMPLETE_COMMIT, parts = [], groups = [], offsets = []))
+            }
+            if s.phase == TXN_PREPARE_ABORT {
+                return (TxnAnswer(ERR_NONE, s.producerId, s.epoch), s.copy(phase = TXN_COMPLETE_ABORT, parts = [], groups = [], offsets = []))
+            }
+            return (TxnAnswer(ERR_NONE, s.producerId, s.epoch), null)
+        }
+    }
+}
+
+internal fun loadTransactions(db: Database, into: Transactions): Result<Unit, DbError> {
+    for (_, v) in scanKeys(db, "x".bytes(), "y".bytes())? {
+        let s = binary.decode<TxnState>(v).ok() ?? continue
+        into.restore(s)
+    }
+    return Ok(())
+}
+
+// Run `cmd` where transactions are decided: through the metadata group in
+// a cluster, here alone.
+internal fun runTxn(b: Broker, cmd: TxnCommand): TxnAnswer {
+    let link = b.link()
+    if link != null {
+        let answer = match link.meta(MetaCommand.Txn(cmd)) {
+            Ok(a) -> a
+            Err(_) -> return TxnAnswer(ERR_COORDINATOR_NOT_AVAILABLE)
+        }
+        return binary.decode<TxnAnswer>(answer).ok() ?? TxnAnswer(codeOf(answer))
+    }
+    var nextId = -1
+    if cmd is TxnCommand.Init {
+        nextId = b.producerIds.take().ok() ?? -1
+    }
+    return b.txns.apply(cmd, nextId, [], b.offsets)
+}
+
+// The record of a transaction marker: its key says commit or abort.
+internal fun markerBatch(producerId: Int, epoch: Int, commit: Bool, now: Int): Bytes {
+    let key = Writer()
+    key.int16(0)
+    key.int16(if commit { 1 } else { 0 })
+    let value = Writer()
+    value.int16(0)
+    value.int32(0)
+    return buildBatch(0, now, producerId, epoch, -1, 16 | 32, [(key.toBytes(), value.toBytes())])
+}
+
+// Whether a control batch commits (true), aborts (false), or is not a
+// transaction marker (null).
+internal fun markerCommits(batch: Bytes): Bool? {
+    let records = recordsOf(batch) ?? return null
+    if records.count != 1 {
+        return null
+    }
+    let key = records[0].key ?? return null
+    if key.count < 4 {
+        return null
+    }
+    return match key.readI16(2, true) {
+        1 -> true
+        0 -> false
+        else -> null
+    }
+}
+
+// Write a marker to one partition, through its leader in a cluster,
+// trying again while the leader moves: an error code.
+internal fun writeMarker(b: Broker, p: TxnPart, producerId: Int, epoch: Int, commit: Bool): Int {
+    let part = b.topics.get(p.topic)?.partitions?.getOrNull(p.partition) ?? return ERR_NONE
+    let now = __clockWallNanos() / 1000000
+    let batch = markerBatch(producerId, epoch, commit, now)
+    let link = b.link()
+    if link == null {
+        let h = match readHeader(batch, 0, verifyCrc = false) {
+            Ok(h) -> h
+            Err(_) -> return ERR_CORRUPT_MESSAGE
+        }
+        let done = part.append([(h, batch)], now, b.options.syncWrites)
+        return done[0].error
+    }
+    let started = monotonicMs()
+    var last = ERR_REQUEST_TIMED_OUT
+    while monotonicMs() - started < 30000 {
+        match link.submit(part.group, binary.encode(PartCommand.Append([batch], now))) {
+            Ok(answer) -> {
+                let done = decodeAppended(answer) ?? [Appended(ERR_UNKNOWN_SERVER_ERROR)]
+                last = if done.isEmpty { ERR_UNKNOWN_SERVER_ERROR } else { done[0].error }
+                if last == ERR_NONE {
+                    return ERR_NONE
+                }
+            }
+            Err(_) -> {}
+        }
+        sleep(100ms)
+    }
+    return last
+}
+
+// End a prepared transaction: its markers, then its completion. An
+// error code; on failure the transaction stays prepared, and the
+// coordinator's next round finishes it.
+internal fun finishTxn(b: Broker, id: String, prepared: TxnAnswer): Int {
+    for p in prepared.parts {
+        let e = writeMarker(b, p, prepared.producerId, prepared.epoch, prepared.commit)
+        if e != ERR_NONE {
+            return e
+        }
+    }
+    return runTxn(b, TxnCommand.Complete(id)).error
+}
+
+// The coordinator's round: abort the transactions past their timeout,
+// and finish those a coordinator prepared and did not complete.
+internal fun expireTransactions(b: Broker) {
+    let now = __clockWallNanos() / 1000000
+    for s in b.txns.list() {
+        let late = s.phase == TXN_ONGOING and now - s.started > s.timeoutMs
+        let stuck = s.phase == TXN_PREPARE_COMMIT or s.phase == TXN_PREPARE_ABORT
+        if late or stuck {
+            let answer = runTxn(b, TxnCommand.Fence(s.id))
+            if answer.error == ERR_NONE {
+                _ = finishTxn(b, s.id, answer)
+            }
+        }
+    }
+}

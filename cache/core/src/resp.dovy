@@ -1,0 +1,546 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Redis's serialization protocol, RESP2 and RESP3: requests read from
+// the bytes a client sent (arrays of bulk strings, and the inline
+// commands `redis-cli` and telnet send), and replies written in the
+// protocol each connection chose with `HELLO`.
+//
+// RESP3 types that RESP2 lacks are written as RESP2 does: a map as a
+// flat array of keys and values, a set as an array, a double as a bulk
+// string, a boolean as the integer 1 or 0, null as the null bulk string,
+// and a push message as an array.
+
+// A reply to a command.
+pub enum Reply {
+    // `+OK`
+    Simple(text: String)
+    // `-ERR ...`: the text starts with the error's code.
+    Error(text: String)
+    Integer(n: Int)
+    Bulk(bytes: Bytes)
+    // The null bulk string (`$-1`, `_` in RESP3).
+    Nil
+    // The null array (`*-1`, `_` in RESP3).
+    NilArray
+    Array(items: List<Reply>)
+    // A map in RESP3, a flat array of keys and values in RESP2.
+    MapReply(pairs: List<(Reply, Reply)>)
+    // A set in RESP3, an array in RESP2.
+    SetReply(items: List<Reply>)
+    // A double in RESP3, a bulk string in RESP2.
+    Double(x: f64)
+    // A boolean in RESP3, the integer 1 or 0 in RESP2.
+    Boolean(b: Bool)
+    // A verbatim string in RESP3 (`=`), a bulk string in RESP2.
+    Verbatim(format: String, text: String)
+    // An out-of-band push message in RESP3 (`>`), an array in RESP2.
+    Push(items: List<Reply>)
+    // A reply already encoded, written as it is.
+    Raw(bytes: Bytes)
+}
+
+pub const OK: Reply = Reply.Simple("OK")
+pub const QUEUED: Reply = Reply.Simple("QUEUED")
+
+// An error reply with the generic `ERR` code.
+pub fun err(text: String): Reply = Reply.Error("ERR $text")
+
+pub fun wrongType(): Reply = Reply.Error("WRONGTYPE Operation against a key holding the wrong kind of value")
+
+pub fun syntaxError(): Reply = err("syntax error")
+
+pub fun notInteger(): Reply = err("value is not an integer or out of range")
+
+pub fun notFloat(): Reply = err("value is not a valid float")
+
+pub fun wrongArity(name: String): Reply = err("wrong number of arguments for '${name.lower()}' command")
+
+pub fun bulkText(text: String): Reply = Reply.Bulk(text.bytes())
+
+pub fun bulkOrNil(b: Bytes?): Reply = if b != null { Reply.Bulk(b) } else { Reply.Nil }
+
+pub fun bulks(items: List<Bytes>): Reply = Reply.Array(items.map { Reply.Bulk(it) })
+
+// Whether a reply is an error.
+pub fun isError(r: Reply): Bool = match r {
+    Error(_) -> true
+    else -> false
+}
+
+// Writes `r` in RESP2 (`proto` 2) or RESP3 (`proto` 3).
+pub fun encode(out: ByteBuffer, r: Reply, proto: Int) {
+    match r {
+        Simple(t) -> line(out, 0x2B, t)
+        Error(t) -> line(out, 0x2D, t)
+        Integer(n) -> line(out, 0x3A, "$n")
+        Bulk(b) -> {
+            line(out, 0x24, "${b.count}")
+            out.addBytes(b)
+            crlf(out)
+        }
+        Nil -> if proto >= 3 { out.addText("_\r\n") } else { out.addText("\$-1\r\n") }
+        NilArray -> if proto >= 3 { out.addText("_\r\n") } else { out.addText("*-1\r\n") }
+        Array(items) -> {
+            line(out, 0x2A, "${items.count}")
+            for it in items {
+                encode(out, it, proto)
+            }
+        }
+        MapReply(pairs) -> {
+            if proto >= 3 {
+                line(out, 0x25, "${pairs.count}")
+            } else {
+                line(out, 0x2A, "${pairs.count * 2}")
+            }
+            for (k, v) in pairs {
+                encode(out, k, proto)
+                encode(out, v, proto)
+            }
+        }
+        SetReply(items) -> {
+            line(out, if proto >= 3 { 0x7E } else { 0x2A }, "${items.count}")
+            for it in items {
+                encode(out, it, proto)
+            }
+        }
+        Double(x) -> if proto >= 3 {
+            line(out, 0x2C, formatDouble(x))
+        } else {
+            encode(out, bulkText(formatDouble(x)), proto)
+        }
+        Boolean(b) -> if proto >= 3 {
+            out.addText(if b { "#t\r\n" } else { "#f\r\n" })
+        } else {
+            line(out, 0x3A, if b { "1" } else { "0" })
+        }
+        Verbatim(format, text) -> if proto >= 3 {
+            let body = "$format:$text"
+            line(out, 0x3D, "${body.byteCount}")
+            out.addText(body)
+            crlf(out)
+        } else {
+            encode(out, bulkText(text), proto)
+        }
+        Push(items) -> {
+            line(out, if proto >= 3 { 0x3E } else { 0x2A }, "${items.count}")
+            for it in items {
+                encode(out, it, proto)
+            }
+        }
+        Raw(b) -> out.addBytes(b)
+    }
+}
+
+// The bytes of one reply.
+pub fun encoded(r: Reply, proto: Int): Bytes {
+    let out = ByteBuffer()
+    encode(out, r, proto)
+    return out.toBytes()
+}
+
+fun line(out: ByteBuffer, kind: Int, text: String) {
+    out.add(u8(kind))
+    out.addText(text)
+    crlf(out)
+}
+
+fun crlf(out: ByteBuffer) {
+    out.add(13)
+    out.add(10)
+}
+
+// A double as Redis writes it: the shortest text that reads back as the
+// same number, `inf` and `-inf` for the infinities.
+pub fun formatDouble(x: f64): String {
+    if x != x {
+        return "nan"
+    }
+    if x == 1.0 / 0.0 {
+        return "inf"
+    }
+    if x == -1.0 / 0.0 {
+        return "-inf"
+    }
+    if x == 0.0 {
+        return "0"
+    }
+    // The shortest digits that read back as `x`, then laid out as Redis's
+    // fpconv_dtoa lays them out: plain when short, else `d.ddde+N`.
+    let neg = x < 0.0
+    let shown = "${if neg { -x } else { x }}"
+    var mantissa = shown
+    var e = 0
+    let parts = shown.split("e")
+    if parts.count == 2 {
+        mantissa = parts[0]
+        e = parts[1].replace("+", "").toInt() ?? 0
+    }
+    let halves = mantissa.split(".")
+    let whole = halves[0]
+    let frac = if halves.count > 1 { halves[1] } else { "" }
+    var digits = (whole + frac).bytes()
+    var k = e - frac.byteCount
+    var first = 0
+    while first < digits.count - 1 and digits[first] == 0x30 {
+        first += 1
+    }
+    digits = digits.drop(first)
+    while digits.count > 1 and digits[digits.count - 1] == 0x30 {
+        digits = digits.slice(0, digits.count - 1)
+        k += 1
+    }
+    var nd = digits.count
+    let point = k + nd - 1
+    let exp = if point < 0 { -point } else { point }
+    let sign = if neg { "-" } else { "" }
+    let ds = digits.decodeUtf8() ?? ""
+    if k >= 0 and exp < nd + 7 {
+        return sign + ds + "0".repeat(k)
+    }
+    if k < 0 and (k > -7 or exp < 4) {
+        let offset = nd + k
+        if offset <= 0 {
+            return sign + "0." + "0".repeat(-offset) + ds
+        }
+        return sign + (digits.slice(0, offset).decodeUtf8() ?? "") + "." + (digits.drop(offset).decodeUtf8() ?? "")
+    }
+    nd = min(nd, 18 - (if neg { 1 } else { 0 }))
+    var out = sign + (digits.slice(0, 1).decodeUtf8() ?? "")
+    if nd > 1 {
+        out = out + "." + (digits.slice(1, nd).decodeUtf8() ?? "")
+    }
+    return out + "e" + (if point < 0 { "-" } else { "+" }) + "$exp"
+}
+
+// Reads a double as Redis does: a decimal or exponent form, or `inf`,
+// `+inf`, `-inf` in any case; null for anything else, NaN included.
+pub fun parseDouble(b: Bytes): f64? {
+    let text = b.decodeUtf8() ?? return null
+    if text.isEmpty or text.byteCount > 5120 {
+        return null
+    }
+    let lowered = text.lower()
+    if lowered == "inf" or lowered == "+inf" or lowered == "infinity" or lowered == "+infinity" {
+        return 1.0 / 0.0
+    }
+    if lowered == "-inf" or lowered == "-infinity" {
+        return -1.0 / 0.0
+    }
+    if text.trim() != text {
+        return null
+    }
+    let x = text.toFloat() ?? return null
+    if x != x {
+        return null
+    }
+    return x
+}
+
+// Reads a 64-bit signed integer written in decimal with no spaces, no
+// `+` and no leading zeros, as Redis does; null when it is not one or
+// does not fit.
+pub fun parseInt(b: Bytes): Int? {
+    let n = b.count
+    if n == 0 or n > 20 {
+        return null
+    }
+    var i = 0
+    let negative = b[0] == 0x2D
+    if negative {
+        i = 1
+        if n == 1 {
+            return null
+        }
+    }
+    if b[i] == 0x30 and n > i + 1 {
+        return null
+    }
+    // Accumulate as a negative number, which reaches i64's minimum.
+    var v = 0
+    while i < n {
+        let c = Int(b[i])
+        if c < 0x30 or c > 0x39 {
+            return null
+        }
+        let d = c - 0x30
+        let times = v.checkedMul(10) ?? return null
+        v = times.checkedSub(d) ?? return null
+        i += 1
+    }
+    if negative {
+        if v == 0 and n == 2 and b[1] == 0x30 {
+            return null
+        }
+        return v
+    }
+    return v.checkedMul(-1)
+}
+
+// What reading a request from a buffer gave.
+pub enum Parsed {
+    // A command and its arguments, and where the next request starts.
+    Command(args: List<Bytes>, next: Int)
+    // More bytes are needed.
+    Incomplete
+    // The request is malformed: the connection is closed after the error.
+    Malformed(text: String)
+}
+
+// The longest bulk string a request may carry, as Redis's default
+// `proto-max-bulk-len` (512 MB).
+const MAX_BULK: Int = 536870912
+const MAX_ARGS: Int = 1048576
+const MAX_INLINE: Int = 65536
+
+// Reads the request starting at `at` in `buf`.
+pub fun parseRequest(buf: Bytes, at: Int): Parsed {
+    if at >= buf.count {
+        return Parsed.Incomplete
+    }
+    if buf[at] != 0x2A {
+        return parseInline(buf, at)
+    }
+    let first = buf.indexOf(13, at) ?? {
+        if buf.count - at > MAX_INLINE {
+            return Parsed.Malformed("Protocol error: too big mbulk count string")
+        }
+        return Parsed.Incomplete
+    }
+    if first + 1 >= buf.count {
+        return Parsed.Incomplete
+    }
+    let count = parseInt(buf.slice(at + 1, first)) ?? return Parsed.Malformed("Protocol error: invalid multibulk length")
+    if count > MAX_ARGS {
+        return Parsed.Malformed("Protocol error: invalid multibulk length")
+    }
+    var p = first + 2
+    var args: List<Bytes> = []
+    for _ in 0..<count {
+        if p >= buf.count {
+            return Parsed.Incomplete
+        }
+        if buf[p] != 0x24 {
+            return Parsed.Malformed("Protocol error: expected '\$', got '${Char(u32(buf[p]))}'")
+        }
+        let end = buf.indexOf(13, p) ?? {
+            if buf.count - p > MAX_INLINE {
+                return Parsed.Malformed("Protocol error: too big bulk count string")
+            }
+            return Parsed.Incomplete
+        }
+        let size = parseInt(buf.slice(p + 1, end)) ?? return Parsed.Malformed("Protocol error: invalid bulk length")
+        if size < 0 or size > MAX_BULK {
+            return Parsed.Malformed("Protocol error: invalid bulk length")
+        }
+        let start = end + 2
+        if start + size + 2 > buf.count {
+            return Parsed.Incomplete
+        }
+        args.add(buf.slice(start, start + size))
+        p = start + size + 2
+    }
+    return Parsed.Command(args, p)
+}
+
+// An inline command: words separated by spaces, ended by a newline, with
+// double and single quotes as `redis-cli` reads them.
+fun parseInline(buf: Bytes, at: Int): Parsed {
+    let nl = buf.indexOf(10, at) ?? {
+        if buf.count - at > MAX_INLINE {
+            return Parsed.Malformed("Protocol error: too big inline request")
+        }
+        return Parsed.Incomplete
+    }
+    var end = nl
+    if end > at and buf[end - 1] == 13 {
+        end -= 1
+    }
+    let words = splitArgs(buf.slice(at, end)) ?? return Parsed.Malformed("Protocol error: unbalanced quotes in request")
+    return Parsed.Command(words, nl + 1)
+}
+
+// Splits a line into words as `redis-cli` does (sdssplitargs): spaces
+// separate words, "..." holds escapes (\n, \r, \t, \b, \a, \xHH) and
+// '...' holds \' only. Null when a quote is not closed.
+pub fun splitArgs(line: Bytes): List<Bytes>? {
+    var out: List<Bytes> = []
+    var i = 0
+    let n = line.count
+    while true {
+        while i < n and isSpace(line[i]) {
+            i += 1
+        }
+        if i >= n {
+            return out
+        }
+        let word = ByteBuffer()
+        var inDouble = false
+        var inSingle = false
+        var done = false
+        while not done {
+            if inDouble {
+                if i >= n {
+                    return null
+                }
+                let c = line[i]
+                if c == 0x5C and i + 3 < n and line[i + 1] == 0x78 and isHex(line[i + 2]) and isHex(line[i + 3]) {
+                    word.add(u8(hexValue(line[i + 2]) * 16 + hexValue(line[i + 3])))
+                    i += 3
+                } else if c == 0x5C and i + 1 < n {
+                    i += 1
+                    let e = line[i]
+                    word.add(match e {
+                        0x6E -> u8(10)
+                        0x72 -> u8(13)
+                        0x74 -> u8(9)
+                        0x62 -> u8(8)
+                        0x61 -> u8(7)
+                        else -> e
+                    })
+                } else if c == 0x22 {
+                    if i + 1 < n and not isSpace(line[i + 1]) {
+                        return null
+                    }
+                    done = true
+                } else {
+                    word.add(c)
+                }
+            } else if inSingle {
+                if i >= n {
+                    return null
+                }
+                let c = line[i]
+                if c == 0x5C and i + 1 < n and line[i + 1] == 0x27 {
+                    i += 1
+                    word.add(0x27)
+                } else if c == 0x27 {
+                    if i + 1 < n and not isSpace(line[i + 1]) {
+                        return null
+                    }
+                    done = true
+                } else {
+                    word.add(c)
+                }
+            } else {
+                if i >= n {
+                    done = true
+                } else {
+                    let c = line[i]
+                    if isSpace(c) {
+                        done = true
+                    } else if c == 0x22 {
+                        inDouble = true
+                    } else if c == 0x27 {
+                        inSingle = true
+                    } else {
+                        word.add(c)
+                    }
+                }
+            }
+            if i < n {
+                i += 1
+            }
+        }
+        out.add(word.toBytes())
+    }
+    return out
+}
+
+fun isSpace(c: u8): Bool = c == 0x20 or c == 9 or c == 10 or c == 13 or c == 11 or c == 12
+
+fun isHex(c: u8): Bool = (c >= 0x30 and c <= 0x39) or (c >= 0x61 and c <= 0x66) or (c >= 0x41 and c <= 0x46)
+
+fun hexValue(c: u8): Int = if c <= 0x39 { Int(c) - 0x30 } else if c >= 0x61 { Int(c) - 0x61 + 10 } else { Int(c) - 0x41 + 10 }
+
+// Reads one reply, as a client does: for the client of this package and
+// the tests. Null when more bytes are needed.
+pub fun parseReply(buf: Bytes, at: Int): (Reply, Int)? {
+    if at >= buf.count {
+        return null
+    }
+    let end = buf.indexOf(13, at) ?? return null
+    if end + 1 >= buf.count {
+        return null
+    }
+    let kind = buf[at]
+    let head = buf.slice(at + 1, end).decodeUtf8() ?? ""
+    let next = end + 2
+    return match Int(kind) {
+        0x2B -> (Reply.Simple(head), next)
+        0x2D -> (Reply.Error(head), next)
+        0x3A -> (Reply.Integer(head.toInt() ?? 0), next)
+        0x2C -> (Reply.Double(parseDouble(head.bytes()) ?? 0.0), next)
+        0x23 -> (Reply.Boolean(head == "t"), next)
+        0x5F -> (Reply.Nil, next)
+        0x24 | 0x3D -> {
+            let size = head.toInt() ?? -1
+            if size < 0 {
+                return (Reply.Nil, next)
+            }
+            if next + size + 2 > buf.count {
+                return null
+            }
+            (Reply.Bulk(buf.slice(next, next + size)), next + size + 2)
+        }
+        0x2A | 0x7E | 0x3E | 0x25 -> {
+            let n = head.toInt() ?? -1
+            if n < 0 {
+                return (Reply.NilArray, next)
+            }
+            let total = if kind == 0x25 { n * 2 } else { n }
+            var items: List<Reply> = []
+            var p = next
+            for _ in 0..<total {
+                let (r, q) = parseReply(buf, p) ?? return null
+                items.add(r)
+                p = q
+            }
+            if kind == 0x25 {
+                var pairs: List<(Reply, Reply)> = []
+                for i in 0..<n {
+                    pairs.add((items[2 * i], items[2 * i + 1]))
+                }
+                (Reply.MapReply(pairs), p)
+            } else if kind == 0x7E {
+                (Reply.SetReply(items), p)
+            } else if kind == 0x3E {
+                (Reply.Push(items), p)
+            } else {
+                (Reply.Array(items), p)
+            }
+        }
+        else -> (Reply.Error("ERR unknown reply type"), next)
+    }
+}
+
+// A request as a client writes it: an array of bulk strings.
+pub fun request(args: List<String>): Bytes {
+    let out = ByteBuffer()
+    out.addText("*${args.count}\r\n")
+    for a in args {
+        let b = a.bytes()
+        out.addText("\$${b.count}\r\n")
+        out.addBytes(b)
+        out.addText("\r\n")
+    }
+    return out.toBytes()
+}
+
+// A reply as `redis-cli` shows it, on one line: for tests.
+pub fun showReply(r: Reply): String = match r {
+    Simple(t) -> t
+    Error(t) -> "(error) $t"
+    Integer(n) -> "(integer) $n"
+    Bulk(b) -> "\"${b.decodeUtf8() ?? b.hex()}\""
+    Nil -> "(nil)"
+    NilArray -> "(nil)"
+    Array(items) -> "[${items.map { showReply(it) }.join(", ")}]"
+    MapReply(pairs) -> "{${pairs.map { "${showReply(it.0)}: ${showReply(it.1)}" }.join(", ")}}"
+    SetReply(items) -> "~[${items.map { showReply(it) }.join(", ")}]"
+    Double(x) -> "(double) ${formatDouble(x)}"
+    Boolean(b) -> if b { "(true)" } else { "(false)" }
+    Verbatim(_, t) -> "\"$t\""
+    Push(items) -> ">[${items.map { showReply(it) }.join(", ")}]"
+    Raw(b) -> b.decodeUtf8() ?? b.hex()
+}

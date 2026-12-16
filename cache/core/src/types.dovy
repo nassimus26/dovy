@@ -1,0 +1,422 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import collections.{SortedTree}
+
+// The values a key holds. A string is a `Bytes` in the keyspace's own
+// lists; the other types are objects changed in place, so that adding a
+// field to a hash of a million fields does not copy the other fields.
+// Each keeps an estimate of the memory it takes, which the keyspace adds
+// up for `maxmemory` and `MEMORY USAGE`.
+
+// The bytes an element costs beyond its own bytes: its place in the
+// tables that hold it.
+pub const ELEMENT_OVERHEAD: Int = 16
+
+// A hash: fields and their values.
+pub shared class HashObj() {
+    // The encoding Redis would use, which only grows (see `promote`).
+    var level = 0
+    var longest = 0
+
+    pub get encodingLevel: Int = level
+
+    pub get longestElement: Int = longest
+
+    pub fun promote(to: Int) {
+        if to > level {
+            level = to
+        }
+    }
+
+    var fields: Map<Bytes, Bytes> = Map()
+    var used = 0
+
+    pub get count: Int = fields.count
+
+    pub get memory: Int = used
+
+    pub fun get(field: Bytes): Bytes? = fields[field]
+
+    pub fun contains(field: Bytes): Bool = fields.containsKey(field)
+
+    // Sets a field; true when the field is new.
+    pub fun set(field: Bytes, value: Bytes): Bool {
+        longest = max(longest, max(field.count, value.count))
+        let old = fields[field]
+        fields[field] = value
+        if old != null {
+            used += value.count - old.count
+            return false
+        }
+        used += field.count + value.count + ELEMENT_OVERHEAD
+        return true
+    }
+
+    // Removes a field; true when it was there.
+    pub fun remove(field: Bytes): Bool {
+        let old = fields.remove(field) ?? return false
+        used -= field.count + old.count + ELEMENT_OVERHEAD
+        return true
+    }
+
+    pub fun entries(): List<(Bytes, Bytes)> = fields.entries
+
+    pub fun keys(): List<Bytes> = fields.keys
+
+    pub fun values(): List<Bytes> = fields.values
+
+}
+
+// A list: a ring of elements, O(1) at both ends and by position.
+pub shared class ListObj() {
+    // The encoding Redis would use, which only grows (see `promote`).
+    var level = 0
+    var longest = 0
+
+    pub get encodingLevel: Int = level
+
+    pub get longestElement: Int = longest
+
+    pub fun promote(to: Int) {
+        if to > level {
+            level = to
+        }
+    }
+
+    var ring: List<Bytes> = []
+    var head = 0
+    var size = 0
+    var used = 0
+
+    pub get count: Int = size
+
+    pub get memory: Int = used
+
+    fun grow() {
+        if size < ring.count {
+            return
+        }
+        let capacity = if ring.count == 0 { 8 } else { ring.count * 2 }
+        var next: List<Bytes> = []
+        for i in 0..<size {
+            next.add(ring[(head + i) % ring.count])
+        }
+        while next.count < capacity {
+            next.add(Bytes.empty())
+        }
+        ring = next
+        head = 0
+    }
+
+    pub fun pushBack(v: Bytes) {
+        longest = max(longest, v.count)
+        grow()
+        ring[(head + size) % ring.count] = v
+        size += 1
+        used += v.count + ELEMENT_OVERHEAD
+    }
+
+    pub fun pushFront(v: Bytes) {
+        longest = max(longest, v.count)
+        grow()
+        head = (head - 1 + ring.count) % ring.count
+        ring[head] = v
+        size += 1
+        used += v.count + ELEMENT_OVERHEAD
+    }
+
+    pub fun popFront(): Bytes? {
+        if size == 0 {
+            return null
+        }
+        let v = ring[head]
+        ring[head] = Bytes.empty()
+        head = (head + 1) % ring.count
+        size -= 1
+        used -= v.count + ELEMENT_OVERHEAD
+        return v
+    }
+
+    pub fun popBack(): Bytes? {
+        if size == 0 {
+            return null
+        }
+        let at = (head + size - 1) % ring.count
+        let v = ring[at]
+        ring[at] = Bytes.empty()
+        size -= 1
+        used -= v.count + ELEMENT_OVERHEAD
+        return v
+    }
+
+    // The element at `index` from the front (0 ..< count).
+    pub fun at(index: Int): Bytes = ring[(head + index) % ring.count]
+
+    pub fun setAt(index: Int, v: Bytes) {
+        let p = (head + index) % ring.count
+        used += v.count - ring[p].count
+        ring[p] = v
+    }
+
+    // The elements from `start` to `stop`, both included, already in range.
+    pub fun range(start: Int, stop: Int): List<Bytes> {
+        var out: List<Bytes> = []
+        var i = start
+        while i <= stop {
+            out.add(ring[(head + i) % ring.count])
+            i += 1
+        }
+        return out
+    }
+
+    pub fun all(): List<Bytes> = range(0, size - 1)
+
+    // Replaces every element.
+    pub fun replace(items: List<Bytes>) {
+        ring = []
+        head = 0
+        size = 0
+        used = 0
+        for v in items {
+            pushBack(v)
+        }
+    }
+
+}
+
+// A set: members with their places in a list, so that a random member
+// is O(1).
+pub shared class SetObj() {
+    var allInts = true
+
+    pub get onlyIntegers: Bool = allInts
+
+    // The encoding Redis would use, which only grows (see `promote`).
+    var level = 0
+    var longest = 0
+
+    pub get encodingLevel: Int = level
+
+    pub get longestElement: Int = longest
+
+    pub fun promote(to: Int) {
+        if to > level {
+            level = to
+        }
+    }
+
+    var places: Map<Bytes, Int> = Map()
+    var items: List<Bytes> = []
+    var used = 0
+
+    pub get count: Int = items.count
+
+    pub get memory: Int = used
+
+    pub fun contains(m: Bytes): Bool = places.containsKey(m)
+
+    pub fun add(m: Bytes): Bool {
+        if places.containsKey(m) {
+            return false
+        }
+        longest = max(longest, m.count)
+        if allInts and parseInt(m) == null {
+            allInts = false
+        }
+        places[m] = items.count
+        items.add(m)
+        used += m.count + ELEMENT_OVERHEAD
+        return true
+    }
+
+    pub fun remove(m: Bytes): Bool {
+        let at = places.remove(m) ?? return false
+        let last = items.count - 1
+        if at != last {
+            let moved = items[last]
+            items[at] = moved
+            places[moved] = at
+        }
+        items.removeLast()
+        used -= m.count + ELEMENT_OVERHEAD
+        return true
+    }
+
+    pub fun memberAt(index: Int): Bytes = items[index]
+
+    pub fun members(): List<Bytes> = items
+
+}
+
+// A member of a sorted set in the set's order: by score, then by the
+// member's bytes.
+pub value ZKey(pub score: f64, pub member: Bytes)
+
+pub fun zorder(a: ZKey, b: ZKey): Int {
+    if a.score < b.score {
+        return -1
+    }
+    if a.score > b.score {
+        return 1
+    }
+    return compareBytes(a.member, b.member)
+}
+
+// Bytes compared as unsigned bytes, the shorter first when one starts
+// the other, as Redis compares members (memcmp).
+pub fun compareBytes(a: Bytes, b: Bytes): Int {
+    let n = min(a.count, b.count)
+    for i in 0..<n {
+        let x = a[i]
+        let y = b[i]
+        if x != y {
+            return if x < y { -1 } else { 1 }
+        }
+    }
+    return a.count - b.count
+}
+
+// A sorted set: each member's score, and the members in order in a
+// balanced tree that counts its nodes, so ranks are O(log n).
+pub shared class ZSetObj() {
+    // The encoding Redis would use, which only grows (see `promote`).
+    var level = 0
+    var longest = 0
+
+    pub get encodingLevel: Int = level
+
+    pub get longestElement: Int = longest
+
+    pub fun promote(to: Int) {
+        if to > level {
+            level = to
+        }
+    }
+
+    var scores: Map<Bytes, f64> = Map()
+    var tree: SortedTree<ZKey, Bool> = SortedTree()
+    var used = 0
+
+    pub get count: Int = scores.count
+
+    pub get memory: Int = used
+
+    pub fun score(m: Bytes): f64? = scores[m]
+
+    // Sets a member's score; true when the member is new.
+    pub fun set(m: Bytes, s: f64): Bool {
+        longest = max(longest, m.count)
+        let old = scores[m]
+        if old != null {
+            if old == s {
+                return false
+            }
+            _ = tree.remove(zorder, ZKey(old, m))
+            scores[m] = s
+            _ = tree.put(zorder, ZKey(s, m), true)
+            return false
+        }
+        scores[m] = s
+        _ = tree.put(zorder, ZKey(s, m), true)
+        used += m.count + 8 + 2 * ELEMENT_OVERHEAD
+        return true
+    }
+
+    pub fun remove(m: Bytes): Bool {
+        let old = scores.remove(m) ?? return false
+        _ = tree.remove(zorder, ZKey(old, m))
+        used -= m.count + 8 + 2 * ELEMENT_OVERHEAD
+        return true
+    }
+
+    // The member at `index` in order (0 ..< count).
+    pub fun at(index: Int): ZKey = tree.entryAt(index).0
+
+    // How many members come before `m`, or null when it is not there.
+    pub fun rank(m: Bytes): Int? {
+        let s = scores[m] ?? return null
+        return tree.rank(zorder, ZKey(s, m))
+    }
+
+    // The members from `start` to `stop`, both included, already in range.
+    pub fun range(start: Int, stop: Int): List<ZKey> {
+        var out: List<ZKey> = []
+        var i = start
+        while i <= stop {
+            out.add(tree.entryAt(i).0)
+            i += 1
+        }
+        return out
+    }
+
+    // The first position whose score is above `min` (at or above when
+    // `inclusive`).
+    pub fun firstAbove(min: f64, inclusive: Bool): Int {
+        var lo = 0
+        var hi = scores.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let s = tree.entryAt(mid).0.score
+            if s > min or (inclusive and s == min) {
+                hi = mid
+            } else {
+                lo = mid + 1
+            }
+        }
+        return lo
+    }
+
+    // The first position whose member is above `min` in byte order (at
+    // or above when `inclusive`), for sets whose scores are all equal.
+    pub fun firstAboveLex(min: Bytes, inclusive: Bool): Int {
+        var lo = 0
+        var hi = scores.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let c = compareBytes(tree.entryAt(mid).0.member, min)
+            if c > 0 or (inclusive and c == 0) {
+                hi = mid
+            } else {
+                lo = mid + 1
+            }
+        }
+        return lo
+    }
+
+    pub fun all(): List<ZKey> = tree.keys
+
+}
+
+// Copies of the objects, for `COPY`.
+pub fun copyHash(h: HashObj): HashObj {
+    let out = HashObj()
+    for (f, v) in h.entries() {
+        _ = out.set(f, v)
+    }
+    return out
+}
+
+pub fun copyList(l: ListObj): ListObj {
+    let out = ListObj()
+    for v in l.all() {
+        out.pushBack(v)
+    }
+    return out
+}
+
+pub fun copySet(s: SetObj): SetObj {
+    let out = SetObj()
+    for m in s.members() {
+        _ = out.add(m)
+    }
+    return out
+}
+
+pub fun copyZSet(z: ZSetObj): ZSetObj {
+    let out = ZSetObj()
+    for k in z.all() {
+        _ = out.set(k.member, k.score)
+    }
+    return out
+}

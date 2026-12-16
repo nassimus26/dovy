@@ -1,0 +1,314 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// C libraries, `[lib] type = "c"` (chapter 15.2), as
+// crates/dovy_cli/src/clib.rs builds them: the project's objects and the
+// runtime, as a static archive and a shared library that export only the
+// `@Export` functions, with a generated C header.
+
+import driver.{msvcLinker, toolchainFor, BuildUnit, Toolchain}
+import fs
+import mir.{textOf, Program}
+import os
+
+// What a DLL links besides its own code: the C runtime, and what the
+// Dovy runtime calls in Windows.
+const MSVC_DLL_LIBS: List<String> = [
+    "kernel32.lib",
+    "msvcrt.lib",
+    "ucrt.lib",
+    "vcruntime.lib",
+    "legacy_stdio_definitions.lib",
+    "ws2_32.lib",
+    "userenv.lib",
+    "ntdll.lib",
+    "bcrypt.lib",
+    "advapi32.lib",
+    "synchronization.lib",
+    "winmm.lib",
+]
+
+// Build the C library of `unit` from `objects` and `runtime` into the
+// directory `out`: the paths written, archive first.
+internal fun buildCLibrary(
+    unit: BuildUnit,
+    program: Program,
+    objects: List<String>,
+    runtime: String,
+    out: String,
+    libs: List<String>,
+): Result<List<String>, String> {
+    let name = unit.name
+    let triple = unit.target
+    let tc = toolchainFor(triple)?
+    var symbols: List<String> = []
+    for e in program.exports {
+        symbols.add(textOf(program.functions[e.func].symbol))
+    }
+    if symbols.isEmpty {
+        printError(
+            "warning: the C library `$name` exports nothing; mark the functions C calls `@Export`",
+        )
+    }
+    match fs.createDir(out, parents = true) {
+        Ok(_)  -> {}
+        Err(e) -> return Err("cannot create $out: ${e.message}")
+    }
+    var written: List<String> = []
+    if triple.contains("windows-msvc") {
+        if tc.cross {
+            return Err(
+                "a C library for MSVC targets is built on Windows; from here, build for windows-x64-gnu",
+            )
+        }
+        written = cLibraryMsvc(objects, runtime, name, symbols, out, libs, triple)?
+    } else {
+        written = cLibraryUnix(objects, runtime, name, symbols, out, libs, tc)?
+    }
+    let include = fs.join(out, "include")
+    match fs.createDir(include, parents = true) {
+        Ok(_)  -> {}
+        Err(e) -> return Err("cannot create $out: ${e.message}")
+    }
+    let header = fs.join(include, "$name.h")
+    var generated: List<String?> = []
+    for f in unit.files {
+        generated.add(if f.generated then f.text else null)
+    }
+    cLibraryWrite(header, cHeaderText(name, program, generated))?
+    written.add(header)
+    return Ok(written)
+}
+
+// The archive and shared library with the C compiler driver and `ar`,
+// or LLVM's for another target: `.a` with `.so`, `.dylib`, or for
+// MinGW `.dll` with its import library `lib<name>.dll.a`.
+fun cLibraryUnix(objects: List<String>, runtime: String, name: String, symbols: List<String>, out: String, libs: List<String>, tc: Toolchain): Result<List<String>, String> {
+    let triple = tc.triple
+    // The static archive: the runtime's members, then the program's objects.
+    let archive = fs.join(out, "lib$name.a")
+    let members = match fs.readBytes(runtime) {
+        Ok(b)  -> b
+        Err(e) -> return Err("cannot write $archive: ${e.message}")
+    }
+    match fs.writeBytes(archive, members) {
+        Ok(_)  -> {}
+        Err(e) -> return Err("cannot write $archive: ${e.message}")
+    }
+    let ar = tc.ar()
+    var archiving = ["rs", archive]
+    archiving.addAll(objects)
+    cLibraryRun(ar, archiving, "archiving", ar)?
+
+    // The shared library: only the exported symbols are visible.
+    let apple = triple.contains("apple")
+    let mingw = triple.endsWith("windows-gnu")
+    let shared = fs.join(out, if apple then "lib$name.dylib" else if mingw then "$name.dll" else "lib$name.so")
+    let linker = os.env("DOVY_LINKER")
+    var args: List<String> = []
+    if linker == null and tc.cross {
+        args.addAll(tc.targetFlags())
+        args.addAll(tc.linkFlags())
+    }
+    var extra: List<String> = []
+    if apple {
+        let list = fs.join(out, "$name.exports")
+        var text = StringBuilder()
+        for s in symbols {
+            text.append("_$s\n")
+        }
+        cLibraryWrite(list, text.build())?
+        args.addAll(["-dynamiclib", "-Wl,-install_name,@rpath/lib$name.dylib", "-Wl,-exported_symbols_list,$list", "-Wl,-dead_strip"])
+    } else if mingw {
+        // A module-definition file lists what the DLL exports.
+        let def = fs.join(out, "$name.def")
+        var text = StringBuilder()
+        for s in symbols {
+            text.append("    $s\n")
+        }
+        cLibraryWrite(def, "LIBRARY $name.dll\nEXPORTS\n${text.build()}")?
+        let implib = fs.join(out, "lib$name.dll.a")
+        args.addAll(["-shared", def, "-Wl,--out-implib,$implib"])
+        extra.add(implib)
+    } else {
+        let list = fs.join(out, "$name.exports")
+        var globals = StringBuilder()
+        for s in symbols {
+            globals.append(" $s;")
+        }
+        cLibraryWrite(list, "{\n  global:${globals.build()}\n  local: *;\n};\n")?
+        args.addAll(["-shared", "-Wl,--version-script=$list", "-Wl,--gc-sections"])
+    }
+    args.addAll(objects)
+    args.addAll([runtime, "-o", shared])
+    args.addAll(libs)
+    if tc.cross {
+        args.addAll(tc.systemLibs())
+    }
+    cLibraryRun(linker ?? (if tc.cross then tc.clang else "cc"), args, "linking the shared library", "a C compiler such as cc")?
+    var written = [archive, shared]
+    written.addAll(extra)
+    return Ok(written)
+}
+
+// The static library `<name>.lib` with `lib.exe`, and `<name>.dll` with
+// its import library `<name>.dll.lib` with `link.exe`, exporting what a
+// module-definition file lists.
+fun cLibraryMsvc(objects: List<String>, runtime: String, name: String, symbols: List<String>, out: String, libs: List<String>, triple: String): Result<List<String>, String> {
+    // `lib.exe` is beside `link.exe`.
+    var lib = os.env("DOVY_AR") ?? ""
+    var link = os.env("DOVY_LINKER") ?? ""
+    var paths: List<String> = []
+    if lib == "" or link == "" {
+        let msvc = msvcLinker(triple)?
+        paths = msvc.libPaths
+        if link == "" {
+            link = msvc.program
+        }
+        if lib == "" {
+            lib = if msvc.program.endsWith("link.exe") then msvc.program.dropLast(8) + "lib.exe" else "lib.exe"
+        }
+    }
+    let archive = fs.join(out, "$name.lib")
+    var archiving = ["/NOLOGO", "/OUT:$archive", runtime]
+    archiving.addAll(objects)
+    cLibraryRun(lib, archiving, "archiving", "lib.exe")?
+
+    let def = fs.join(out, "$name.def")
+    var text = StringBuilder()
+    for s in symbols {
+        text.append("    $s\n")
+    }
+    cLibraryWrite(def, "LIBRARY $name.dll\nEXPORTS\n${text.build()}")?
+    let dll = fs.join(out, "$name.dll")
+    let implib = fs.join(out, "$name.dll.lib")
+    var args = ["/NOLOGO", "/DLL", "/DEBUG", "/INCREMENTAL:NO", "/OPT:REF", "/DEF:$def", "/OUT:$dll", "/IMPLIB:$implib"]
+    args.addAll(paths)
+    args.addAll(objects)
+    args.add(runtime)
+    args.addAll(MSVC_DLL_LIBS)
+    for l in libs {
+        if l.startsWith("-L") {
+            args.add("/LIBPATH:${l.drop(2)}")
+        } else if l.startsWith("-l") {
+            args.add("${l.drop(2)}.lib")
+        } else {
+            args.add(l)
+        }
+    }
+    cLibraryRun(link, args, "linking the DLL", "link.exe")?
+    return Ok([archive, dll, implib])
+}
+
+// The C header of a library: the structs its functions use, then one
+// declaration for each `@Export`. A struct from a header that `import c`
+// read is that header's: it is included rather than declared again.
+// `generated` holds, for each file of the unit, its text when the
+// compiler wrote it.
+internal fun cHeaderText(name: String, program: Program, generated: List<String?>): String {
+    var guard = StringBuilder()
+    var at = 0
+    while at < name.byteCount {
+        let b = name.__byte(at)
+        if b >= 97 and b <= 122 {
+            guard.append("ABCDEFGHIJKLMNOPQRSTUVWXYZ".__slice(b - 97, b - 96))
+        } else if (b >= 65 and b <= 90) or (b >= 48 and b <= 57) {
+            guard.append(name.__slice(at, at + 1))
+        } else if b < 128 or b >= 192 {
+            // One `_` for a character, whatever its bytes.
+            guard.append("_")
+        }
+        at += 1
+    }
+    let g = guard.build()
+    var s = StringBuilder()
+    s.append("/* $name.h: the C interface of the Dovy library `$name`, generated by dovy\n * from its `@Export` functions. Do not edit: it is written again at each build. */\n")
+    s.append("#ifndef DOVY_${g}_H\n#define DOVY_${g}_H\n\n#include <stdbool.h>\n#include <stdint.h>\n\n")
+    s.append("#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n")
+    var included: List<String> = []
+    for st in program.cStructDecls {
+        let text = if st.file >= 0 and st.file < generated.count then generated[st.file] else null
+        let bound = if text != null then boundHeader(text) else null
+        let n = textOf(st.name)
+        let int = st.valuesTy
+        if bound != null {
+            if not included.contains(bound) {
+                s.append("#include \"$bound\"\n")
+                included.add(bound)
+            }
+        } else if int != null {
+            var items = StringBuilder()
+            for v in st.values {
+                items.append("    ${n}_${textOf(v.name)} = ${v.value},\n")
+            }
+            // C before C23 cannot fix an enum's type, so only an
+            // `int32_t` one is a C enum; the others are their integer.
+            if textOf(int) == "int32_t" {
+                s.append("typedef enum $n {\n${items.build()}} $n;\n\n")
+            } else {
+                s.append("typedef ${textOf(int)} $n;\nenum {\n${items.build()}};\n\n")
+            }
+        } else {
+            var fields = StringBuilder()
+            for f in st.fields {
+                // A field is kept as its type, then its name.
+                fields.append("    ${cDeclare(textOf(f.name), textOf(f.ty))};\n")
+            }
+            s.append("typedef struct $n {\n${fields.build()}} $n;\n\n")
+        }
+    }
+    if not included.isEmpty {
+        s.append("\n")
+    }
+    var i = 0
+    while i < program.exports.count and i < program.prototypes.count {
+        let p = program.prototypes[i]
+        let symbol = textOf(program.functions[program.exports[i].func].symbol)
+        var params: List<String> = []
+        for q in p.params {
+            params.add(cDeclare(textOf(q.name), textOf(q.ty)))
+        }
+        s.append("${textOf(p.ret)} $symbol(${if params.isEmpty then "void" else params.join(", ")});\n")
+        i += 1
+    }
+    s.append("\n#ifdef __cplusplus\n}\n#endif\n\n#endif\n")
+    return s.build()
+}
+
+// The header a file of `import c` bindings was written from.
+fun boundHeader(text: String): String? {
+    let first = text.split("\n")[0]
+    let lead = "// The bindings of the C header \""
+    if not first.startsWith(lead) {
+        return null
+    }
+    let parts = first.__slice(lead.byteCount, first.byteCount).split("\"")
+    return if parts.count < 2 then null else parts[0]
+}
+
+// `ty name`, with a function pointer's name inside its parentheses.
+internal fun cDeclare(ty: String, name: String): String {
+    let parts = ty.split("(*)")
+    if parts.count > 1 {
+        return "${parts[0]}(*$name)${parts.drop(1).join("(*)")}"
+    }
+    return if ty.endsWith("*") then "$ty$name" else "$ty $name"
+}
+
+fun cLibraryWrite(path: String, text: String): Result<Unit, String> {
+    match fs.writeText(path, text) {
+        Ok(_)  -> return Ok(Unit)
+        Err(e) -> return Err("cannot write $path: ${e.message}")
+    }
+}
+
+fun cLibraryRun(program: String, args: List<String>, what: String, tool: String): Result<Unit, String> {
+    let out = match os.run(program, args) {
+        Ok(o)  -> o
+        Err(e) -> return Err("$what failed: cannot run $tool (${e.message})")
+    }
+    if not out.success {
+        return Err("$what failed\n  command: $program ${args.join(" ")}\n${out.stdout}${out.stderr}")
+    }
+    return Ok(Unit)
+}

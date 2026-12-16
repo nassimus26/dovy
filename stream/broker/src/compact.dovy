@@ -1,0 +1,192 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Log compaction (`cleanup.policy=compact`): a partition keeps the last
+// record of each key, as Kafka's log cleaner does.
+//
+// The cleaner looks at the batches below the last stable offset that are
+// older than `min.compaction.lag.ms`, once the part written since the
+// last cleaning is at least `min.cleanable.dirty.ratio` of them. It finds
+// the newest offset of each key there, then rewrites each batch with only
+// the records that are still the newest of their key: a batch keeps its
+// base offset, its last offset, its timestamps and its producer, so
+// offsets never move and consumers see gaps, as with Kafka. A batch left
+// with no record is deleted. A tombstone (a record with no value) stays
+// for `delete.retention.ms` after its batch was written, so consumers
+// that read slowly still see the delete, then goes. Records of aborted
+// transactions go; transaction markers stay. Rewritten batches are stored
+// uncompressed.
+//
+// Each replica cleans its own copy, as each Kafka broker does: what the
+// cleaner keeps depends only on the log and the clock, and offsets are
+// the same everywhere.
+
+import dovydb.{Database}
+
+internal const DEFAULT_DIRTY_RATIO: f64 = 0.5
+internal const DEFAULT_DELETE_RETENTION_MS: Int = 86400000
+
+// One record of a batch, as stored: its bytes, from its length on, are
+// kept as they are when the record stays.
+internal value RawRecord(internal offset: Int, internal key: Bytes?, internal tombstone: Bool, internal raw: Bytes)
+
+// The records of a batch, decompressed; null when they do not decode.
+internal fun rawRecords(batch: Bytes, h: BatchHeader): List<RawRecord>? {
+    let body = decompress(h.compression, batch.drop(HEADER_BYTES)).ok() ?? return null
+    let r = Reader(body)
+    var out = List<RawRecord>()
+    for i in 0..<h.recordCount {
+        let begin = r.at
+        let length = r.varint()
+        let start = r.at
+        let end = start + length
+        if r.bad or length < 0 or end > body.count {
+            return null
+        }
+        _ = r.int8()
+        _ = r.varint()
+        let delta = r.varint()
+        let kn = r.varint()
+        let key: Bytes? = if kn < 0 { null } else { r.take(kn) }
+        let vn = r.varint()
+        if r.bad or r.at > end {
+            return null
+        }
+        r.at = end
+        out.add(RawRecord(h.baseOffset + delta, key, vn < 0, body.slice(begin, end)))
+    }
+    return out
+}
+
+// `batch` with only `kept` of its records, uncompressed; its offsets,
+// timestamps and producer unchanged.
+internal fun rebuilt(batch: Bytes, kept: List<RawRecord>): Bytes {
+    let tail = ByteBuffer()
+    tail.addU16(batch.readU16(21, true) & 0xFFF8, true)
+    tail.addBytes(batch.slice(23, 57))
+    tail.addU32(kept.count, true)
+    for k in kept {
+        tail.addBytes(k.raw)
+    }
+    let afterCrc = tail.toBytes()
+    let out = ByteBuffer()
+    out.addBytes(batch.slice(0, 8))
+    out.addU32(afterCrc.count + 9, true)
+    out.addBytes(batch.slice(12, 17))
+    out.addU32(afterCrc.crc32c(), true)
+    out.addBytes(afterCrc)
+    return out.toBytes()
+}
+
+// Whether `offset` of producer `producerId` falls in an aborted
+// transaction.
+internal fun inAborted(aborted: List<AbortedTxn>, producerId: Int, offset: Int): Bool =
+    aborted.any { it.producerId == producerId and it.first <= offset and offset <= it.last }
+
+// What a cleaning changed.
+internal value Cleaned(internal batches: Int, internal removed: Int)
+
+// Clean `part` of `t` if it is dirty enough: the batches rewritten and
+// the records removed.
+internal fun compactPartition(db: Database, t: Topic, part: Partition, now: Int, force: Bool = false): Cleaned {
+    let view = part.cleanView()
+    let lagMs = (t.configs["min.compaction.lag.ms"]?.toInt()) ?? 0
+    let ratio = (t.configs["min.cleanable.dirty.ratio"]?.toFloat()) ?? DEFAULT_DIRTY_RATIO
+    let deleteMs = (t.configs["delete.retention.ms"]?.toInt()) ?? DEFAULT_DELETE_RETENTION_MS
+    // The cleanable batches: below the last stable offset, old enough.
+    var end = 0
+    var total = 0
+    var dirty = 0
+    for e in view.entries {
+        if e.last >= view.lastStable or now - e.maxTimestamp < lagMs {
+            break
+        }
+        end += 1
+        total += e.size
+        if e.last >= view.cleanedTo {
+            dirty += e.size
+        }
+    }
+    if end == 0 or dirty == 0 {
+        return Cleaned(0, 0)
+    }
+    if not force and f64(dirty) < ratio * f64(total) {
+        return Cleaned(0, 0)
+    }
+    let upTo = view.entries[end - 1].last + 1
+    let low = batchKey(part.topic, part.index, view.entries[0].base)
+    let high = batchKey(part.topic, part.index, upTo)
+    let stored = scanKeys(db, low, high).ok() ?? return Cleaned(0, 0)
+    // The newest offset of each key.
+    var batches = List<(Bytes, BatchHeader, List<RawRecord>?)>()
+    var newest: Map<Bytes, Int> = Map()
+    for (_, batch) in stored {
+        let h = readHeader(batch, 0, verifyCrc = false).ok() ?? continue
+        if h.control {
+            batches.add((batch, h, null))
+            continue
+        }
+        let records = rawRecords(batch, h)
+        batches.add((batch, h, records))
+        let rs = records ?? continue
+        if h.transactional and inAborted(view.aborted, h.producerId, h.baseOffset) {
+            continue
+        }
+        for rec in rs {
+            let k = rec.key
+            if k != null {
+                newest[k] = rec.offset
+            }
+        }
+    }
+    var changes = List<(Entry, Bytes?)>()
+    var removed = 0
+    for (batch, h, records) in batches {
+        let rs = records ?? continue
+        let aborted = h.transactional and inAborted(view.aborted, h.producerId, h.baseOffset)
+        let expired = now - h.maxTimestamp > deleteMs
+        var kept = List<RawRecord>()
+        for rec in rs {
+            let k = rec.key
+            let latest = k == null or newest[k] == rec.offset
+            if not aborted and latest and not (rec.tombstone and expired) {
+                kept.add(rec)
+            }
+        }
+        if kept.count == rs.count {
+            continue
+        }
+        removed += rs.count - kept.count
+        let e = Entry(h.baseOffset, h.baseOffset + h.lastOffsetDelta, h.maxTimestamp, h.size)
+        if kept.isEmpty {
+            changes.add((e, null))
+        } else {
+            let nb = rebuilt(batch, kept)
+            changes.add((e.copy(size = nb.count), nb))
+        }
+    }
+    part.replaceBatches(changes, upTo)
+    return Cleaned(changes.count, removed)
+}
+
+// Clean every partition of the compacted topics this node keeps.
+internal fun compactAll(b: Broker, force: Bool = false): Cleaned {
+    let now = __clockWallNanos() / 1000000
+    let link = b.link()
+    var batches = 0
+    var removed = 0
+    for t in b.topics.list() {
+        if not t.compacted {
+            continue
+        }
+        for p in t.partitions {
+            if link != null and not p.replicaList().contains(link.id) {
+                continue
+            }
+            let c = compactPartition(b.db, t, p, now, force)
+            batches += c.batches
+            removed += c.removed
+        }
+    }
+    return Cleaned(batches, removed)
+}

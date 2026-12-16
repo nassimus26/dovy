@@ -1,0 +1,196 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The admin APIs that exist only in flexible versions: what
+// `kafka-cluster.sh`, `kafka-transactions.sh` and the admin clients of
+// every Kafka client library ask a cluster about itself.
+
+internal fun txnPhaseName(phase: Int): String = match phase {
+    TXN_EMPTY -> "Empty"
+    TXN_ONGOING -> "Ongoing"
+    TXN_PREPARE_COMMIT -> "PrepareCommit"
+    TXN_PREPARE_ABORT -> "PrepareAbort"
+    TXN_COMPLETE_COMMIT -> "CompleteCommit"
+    TXN_COMPLETE_ABORT -> "CompleteAbort"
+    else -> "Dead"
+}
+
+// Whether this node is the transaction and group coordinator: the leader
+// of the metadata group, or the only node.
+internal fun coordinates(b: Broker): Bool {
+    let link = b.link()
+    return link == null or link.leaderOf(META_GROUP) == link.id
+}
+
+// DescribeCluster (60): the brokers, the cluster id and the controller.
+internal fun describeCluster(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readDescribeClusterRequest(r, v)
+    let link = b.link()
+    let me = BrokerAddress(b.nodeId(), b.host, b.port)
+    var brokers = link?.state?.brokerList() ?? [me]
+    if not brokers.any({ it.node == me.node }) {
+        brokers.add(me)
+    }
+    let controller = if link != null { link.leaderOf(META_GROUP) } else { me.node }
+    let w = Writer()
+    writeDescribeClusterResponse(w, v, DescribeClusterResponse(
+        endpointType = req.endpointType,
+        clusterId = b.options.clusterId,
+        controllerId = if controller == 0 { -1 } else { controller },
+        brokers = brokers.map { DescribeClusterResponseDescribeClusterBroker(it.node, it.host, it.port) },
+    ))
+    return w.toBytes()
+}
+
+// ListTransactions (66): the transactions this coordinator keeps. Every
+// node holds every transaction's state, but only the coordinator lists
+// them, as the admin client asks each broker and adds up the answers.
+internal fun listTransactions(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readListTransactionsRequest(r, v)
+    let known = ["Empty", "Ongoing", "PrepareCommit", "PrepareAbort", "CompleteCommit", "CompleteAbort", "Dead", "PrepareEpochFence"]
+    let unknown = req.stateFilters.filter { not known.contains(it) }
+    var states = List<ListTransactionsResponseTransactionState>()
+    if coordinates(b) {
+        let now = __clockWallNanos() / 1000000
+        for s in b.txns.list() {
+            let name = txnPhaseName(s.phase)
+            if not req.stateFilters.isEmpty and not req.stateFilters.contains(name) {
+                continue
+            }
+            if not req.producerIdFilters.isEmpty and not req.producerIdFilters.contains(s.producerId) {
+                continue
+            }
+            // v1: only transactions running longer than this.
+            if req.durationFilter >= 0 and (s.phase != TXN_ONGOING or now - s.started < req.durationFilter) {
+                continue
+            }
+            let pattern = req.transactionalIdPattern
+            if pattern != null and not pattern.isEmpty and not matchesPattern(s.id, pattern) {
+                continue
+            }
+            states.add(ListTransactionsResponseTransactionState(s.id, s.producerId, name))
+        }
+    }
+    let w = Writer()
+    writeListTransactionsResponse(w, v, ListTransactionsResponse(unknownStateFilters = unknown, transactionStates = states))
+    return w.toBytes()
+}
+
+// A transactional id pattern (v2), a Java regular expression matched
+// against the whole id: `.` is any character, `*` repeats what is
+// before it, every other character is itself.
+internal fun matchesPattern(id: String, pattern: String): Bool {
+    let text = id.chars().toList()
+    let pat = pattern.chars().toList()
+    // The pattern's pieces: a character (null for any) and whether it
+    // repeats.
+    var pieces = List<(Char?, Bool)>()
+    var k = 0
+    while k < pat.count {
+        let c: Char? = if pat[k] == '.' { null } else { pat[k] }
+        let star = k + 1 < pat.count and pat[k + 1] == '*'
+        pieces.add((c, star))
+        k += if star { 2 } else { 1 }
+    }
+    // ok[j]: the text read so far matches the first j pieces.
+    var ok = List<Bool>()
+    ok.add(true)
+    for j in 0..<pieces.count {
+        ok.add(ok[j] and pieces[j].1)
+    }
+    for ch in text {
+        var next = List<Bool>()
+        next.add(false)
+        for j in 0..<pieces.count {
+            let (c, star) = pieces[j]
+            let fits = c == null or c == ch
+            // Piece j takes this character, after the pieces before it
+            // (or again, when it repeats); or a repeating piece takes none.
+            let took = fits and (ok[j] or (star and ok[j + 1]))
+            next.add(took or (star and next[j]))
+        }
+        ok = next
+    }
+    return ok[pieces.count]
+}
+
+// DescribeTransactions (65): the state of each transactional id asked
+// for, from the coordinator.
+internal fun describeTransactions(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readDescribeTransactionsRequest(r, v)
+    let mine = coordinates(b)
+    var states = List<DescribeTransactionsResponseTransactionState>()
+    for id in req.transactionalIds {
+        if not mine {
+            states.add(DescribeTransactionsResponseTransactionState(errorCode = ERR_NOT_COORDINATOR, transactionalId = id))
+            continue
+        }
+        let s = b.txns.get(id)
+        if s == null {
+            states.add(DescribeTransactionsResponseTransactionState(errorCode = ERR_TRANSACTIONAL_ID_NOT_FOUND, transactionalId = id))
+            continue
+        }
+        var byTopic: Map<String, List<Int>> = Map()
+        for p in s.parts {
+            var l = byTopic[p.topic] ?? []
+            l.add(p.partition)
+            byTopic[p.topic] = l
+        }
+        var topics = List<DescribeTransactionsResponseTopicData>()
+        for (topic, parts) in byTopic {
+            topics.add(DescribeTransactionsResponseTopicData(topic, parts))
+        }
+        states.add(DescribeTransactionsResponseTransactionState(
+            transactionalId = id,
+            transactionState = txnPhaseName(s.phase),
+            transactionTimeoutMs = s.timeoutMs,
+            transactionStartTimeMs = if s.phase == TXN_ONGOING { s.started } else { -1 },
+            producerId = s.producerId,
+            producerEpoch = s.epoch,
+            topics = topics,
+        ))
+    }
+    let w = Writer()
+    writeDescribeTransactionsResponse(w, v, DescribeTransactionsResponse(transactionStates = states))
+    return w.toBytes()
+}
+
+// DescribeProducers (61): the producers that wrote to each partition,
+// from the partition's leader.
+internal fun describeProducers(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readDescribeProducersRequest(r, v)
+    var topics = List<DescribeProducersResponseTopicResponse>()
+    for t in req.topics {
+        let topic = b.topics.get(t.name)
+        var parts = List<DescribeProducersResponsePartitionResponse>()
+        for index in t.partitionIndexes {
+            let part = topic?.partitions?.getOrNull(index)
+            if part == null {
+                parts.add(DescribeProducersResponsePartitionResponse(partitionIndex = index, errorCode = ERR_UNKNOWN_TOPIC_OR_PARTITION))
+                continue
+            }
+            if not b.leads(part) {
+                parts.add(DescribeProducersResponsePartitionResponse(partitionIndex = index, errorCode = ERR_NOT_LEADER_OR_FOLLOWER))
+                continue
+            }
+            var active = List<DescribeProducersResponseProducerState>()
+            for (id, s) in part.producerList() {
+                active.add(DescribeProducersResponseProducerState(
+                    producerId = id,
+                    producerEpoch = s.epoch,
+                    lastSequence = s.lastSequence,
+                    currentTxnStartOffset = s.txnFirst,
+                ))
+            }
+            parts.add(DescribeProducersResponsePartitionResponse(partitionIndex = index, activeProducers = active))
+        }
+        topics.add(DescribeProducersResponseTopicResponse(t.name, parts))
+    }
+    let w = Writer()
+    writeDescribeProducersResponse(w, v, DescribeProducersResponse(topics = topics))
+    return w.toBytes()
+}
