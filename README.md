@@ -305,7 +305,7 @@ Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hour
 | 5. Ecosystem | the sum of its steps | 🔄 45% | Five products written in Dovy that prove it on real workloads, each a step of this phase |
 | 5.1 Database: Dovy-DB | 2 to 3 weeks | 🔄 98% | A multi-model transactional database written in Dovy, with row and column tables, isolation levels, row and table locks and deadlock detection, on one node and on a cluster |
 | 5.2 Distributed cache: Dovy-Cache | 2 to 3 weeks, after Phase 4 | ⬜ 0% | A distributed cache compatible with Redis clients, written in Dovy on the database's cluster runtime, rebalancing when a node joins or is lost, benchmarked against Redis |
-| 5.3 Message broker: Dovy-Stream | 2.5 to 4 weeks, after Phase 4 | 🔄 59% | A message broker compatible with Kafka clients, written in Dovy on the database's cluster runtime, rebalancing partitions when a node joins or is lost, benchmarked against Kafka |
+| 5.3 Message broker: Dovy-Stream | 2.5 to 4 weeks, after Phase 4 | 🔄 64% | A message broker compatible with Kafka clients, written in Dovy on the database's cluster runtime, rebalancing partitions when a node joins or is lost, benchmarked against Kafka |
 | 5.4 Deep learning: Dovy-AI | 2 to 4 weeks | 🔄 35% | Dovy's own deep-learning stack, with native tensors, CUDA and Metal kernels and compiled autodiff, benchmarked against PyTorch |
 | 5.5 User interfaces: Dovy-UI | 3 to 5 weeks | ⬜ 0% | One UI toolkit drawing the same responsive interface on macOS, Windows, Linux, iOS, Android and the web ([chapter 30](spec/30-user-interfaces.md)) |
 | 6. Migration demo | 4 to 7 days | ⬜ 0% | A real Java service migrated, tests passing, benchmarks published |
