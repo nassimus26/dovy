@@ -260,7 +260,7 @@ that compares their dumps.
    `DOVY_STD`, `DOVY_PRELUDE` and `DOVY_RUNTIME_DIR` set (or `--std`,
    `--prelude`, `--runtime`). Workspaces too (`--group`, `-p`, a virtual
    root testing its members; `check` over the members as well; `build` and `check` run the members in parallel as children named with the hidden `--member`, `test` too, with the members' test runs in turn (`give_turns`/`await_turn` = `giveTurns`/`awaitTurn`: a directory of markers named by `DOVY_MEMBER_TURNS`), `compiler/src/members.dovy` = `members.rs`; the shared `~/.dovy` is locked by `driver/cachelock.dovy` = `cachelock.rs`; (a `dovy` built before 12-16 evening still writes `dovy.lock` beside a member: rebuild `dovy` and do not commit those files, the test `committed_lock_files_name_local_packages_by_relative_paths` refuses them) members keep one build cache at the workspace root (`cache_dir` in main.rs, `cacheDir` in build.dovy) and one `dovy.lock` there (`lockfile.rs` + `workspace_graph` in project.rs = `driver/lockfile.dovy` + `workspaceGraph` in resolve.dovy; every reader and writer of a lock file goes through `lockfile::read|write|path`, `readLockOf|writeLockOf|lockPathOf`, which give a member its own view; test `dovyc_keeps_one_lock_file_for_a_workspace_as_dovy_does`); `compiler/src/driver/workspace.dovy`, a port
-   of `dovy_pkg::workspace`). Members at once stream the member in turn (`os.start` with both pipes). Features of dependencies (12.7) are in both: `dovy_pkg::features::of_graph` = `featuresOfGraph` in `driver/features.dovy` gives each package of the graph its features, kept per scope (`ProjectScope.features`, read per file by `facts::feature_in` = `Layout.featuresIn`); `dovyc` takes `--features` and `--no-default-features` before or after any command (`main` in main.dovy; `add` keeps its own); the test `dovyc_gives_dependencies_their_features_as_dovy_does`. Optional dependencies too (`Dep.optional`; `of_graph` gives a `Built` with `used` and `off`, `features::pruned` = `takenGraph` leaves the unused packages out of the unit while C/Python libraries and the lock keep the whole graph; `ProjectScope.off` words the error of an import left out; `dovy add --optional`). Left in 12.7: C/Python libraries of an optional dependency left out are still installed, and imports left out by `@When` in resolution.
+   of `dovy_pkg::workspace`). Members at once stream the member in turn (`os.start` with both pipes). Features of dependencies (12.7) are in both: `dovy_pkg::features::of_graph` = `featuresOfGraph` in `driver/features.dovy` gives each package of the graph its features, kept per scope (`ProjectScope.features`, read per file by `facts::feature_in` = `Layout.featuresIn`); `dovyc` takes `--features` and `--no-default-features` before or after any command (`main` in main.dovy; `add` keeps its own); the test `dovyc_gives_dependencies_their_features_as_dovy_does`. Optional dependencies too (`Dep.optional`; `of_graph` gives a `Built` with `used` and `off`, `features::pruned` = `takenGraph` leaves the unused packages out of the unit while C/Python libraries and the lock keep the whole graph; `ProjectScope.off` words the error of an import left out; `dovy add --optional`). Imports left out by `@When` bring nothing in: the textual scans for imports (std packages, `import c|openapi|proto`) read `Unit::scan_text` = `scanText` (driver/project.dovy), which is `when::settled` = `settledText`: the file without what every build for the target and features leaves out (tests or not, either profile). `@When` in dovyc reads the target's system (`layout.targetOs`), not the host's. Left in 12.7: C/Python libraries of an optional dependency left out are still installed.
    Hidden helpers for comparing: `dovy unit
    --build` (a unit without tests and dev-dependencies), `dovy mir-text
    --tests` and `dovyc unit-test-mir-lower` (the test view),
@@ -1023,9 +1023,8 @@ that compares their dumps.
    by (group, index). DONE that evening: waiting keyed by (group, index)
    (b1b2106a, 216k -> 277k rec/s 100 B on 3 nodes) and `--no-sync` in a
    cluster = `RaftService.start(syncEntries = false)`: logs synced only on
-   a term change (362k rec/s 100 B, 41k 1 KiB; Kafka 495k / 100k). Not in
-   the published chart yet: rerun bench (add a dovy-3-nosync config to
-   bench-all like dovy-1-nosync) and republish. Quick 3-node check script: two runs of p100-all and
+   a term change (362k rec/s 100 B, 41k 1 KiB; Kafka 495k / 100k). Republished (raw has dovy-3-nosync too): sync 1 node 41-88%, 3 nodes
+   24-52%, consume 91% / 137%; nosync 1 node 60-110%, 3 nodes 31-65%. Quick 3-node check script: two runs of p100-all and
    p1k-all on 8-partition RF 3 topics with Kafka's perf tools against
    bench/stream/dovy.sh 3 (DOVY_STREAM picks the binary).
 
@@ -1180,9 +1179,10 @@ that compares their dumps.
    keyUsage, or Python 3.13 refuses it), pip cryptography+requests: 958
    pass on three nodes, 956 on one. Keyspace notifications (notify.dovy),
    MONITOR and CLIENT KILL filters/CLIENT LIST TYPE|ID done since; their
-   redis-py tests pass. Left, in order: `cache.invalidate(f)`, SCRIPT KILL
-   (scripts run under the store lock, so it needs BUSY replies and a stop
-   flag the interpreter's step() checks), another client's suite,
+   redis-py tests pass. SCRIPT KILL too (ScriptWatch atomics read
+   without the store lock; Interp.step sleeps 0 ms every 65536 steps so
+   other fibers run, since the runtime does not preempt). Left, in
+   order: `cache.invalidate(f)`, another client's suite,
    a sync-once-a-second mode for `--dir`, faster writes (runtime
    wake-ups dominate; the Stream lane works on fiber switching).
    Benchmark (16 Dec): `bench/cache/run.sh` against Redis 8.12.2 built

@@ -273,10 +273,10 @@ pub fn add(unit: &mut Unit) {
     let first = |path: &str| path.split('.').next().unwrap_or(path).to_string();
     let mut wanted: BTreeSet<&str> = BTreeSet::new();
     let mut queue: Vec<&str> = Vec::new();
-    for (f, file) in unit.files.iter().enumerate() {
+    for f in 0..unit.files.len() {
         let hides = unit.file_scope.get(f).and_then(|s| hidden.get(*s));
         queue.extend(
-            imported(&file.text)
+            imported(&unit.scan_text(f))
                 .into_iter()
                 .filter(|p| all.contains(first(p).as_str()) && !hides.is_some_and(|h| h.contains(&first(p))))
                 .filter_map(package_of),
@@ -288,8 +288,9 @@ pub fn add(unit: &mut Unit) {
         }
         for (pkg, _, text) in FILES {
             if *pkg == p {
+                let text = dovy_hir::when::settled(text, &[]).unwrap_or_else(|| text.to_string());
                 queue.extend(
-                    imported(text).into_iter().filter(|p| all.contains(first(p).as_str())).filter_map(package_of),
+                    imported(&text).into_iter().filter(|p| all.contains(first(p).as_str())).filter_map(package_of),
                 );
             }
         }

@@ -200,6 +200,12 @@ pub shared class Store(databases: Int = 16) {
     var quiet = false
     pub let notices: Notices = Notices()
     pub let monitorFeed: MonitorFeed = MonitorFeed()
+    pub let scriptWatch: ScriptWatch = ScriptWatch()
+    // SLOWLOG: the slow commands, oldest first, and the next entry's id.
+    var slowlog: List<SlowEntry> = []
+    var slowId = 0
+    var slowerThan = 10000
+    var slowMax = 128
 
     pub fun clusterMode() {
         inCluster = true
@@ -386,6 +392,24 @@ pub shared class Store(databases: Int = 16) {
                 trackingChanged()
                 return OK
             }
+            "slowlog-log-slower-than" | "slowlog-max-len" -> {
+                let n = value.toInt() ?? return err("CONFIG SET failed (possibly related to argument '$key') - argument couldn't be parsed into an integer")
+                if key == "slowlog-max-len" {
+                    slowMax = max(n, 0)
+                    while slowlog.count > slowMax {
+                        slowlog.removeAt(0)
+                    }
+                } else {
+                    slowerThan = n
+                }
+            }
+            "busy-reply-threshold" | "lua-time-limit" -> {
+                let n = value.toInt() ?? return err("CONFIG SET failed (possibly related to argument '$key') - argument couldn't be parsed into an integer")
+                scriptWatch.threshold.store(n)
+                config["busy-reply-threshold"] = "$n"
+                config["lua-time-limit"] = "$n"
+                return OK
+            }
             "databases" | "port" | "bind" | "cluster-enabled" -> return err("CONFIG SET failed (possibly related to argument '$key') - can't set immutable config")
             // Tuning parameters of Redis's own encodings and the like are
             // kept and shown by CONFIG GET; they change nothing here.
@@ -401,6 +425,7 @@ pub shared class Store(databases: Int = 16) {
     // connection's own and never reach here.
     // `client` is the connection asking (for NOLOOP tracking); when
     // `remember`, the keys a read names are tracked for it.
+    @ParksLocked
     pub fun run(db: Int, a: List<Bytes>, proto: Int, client: Int = 0, remember: Bool = false, engine: LuaEngine? = null): Reply {
         let now = nowMillis()
         caller = client
@@ -570,6 +595,7 @@ pub shared class Store(databases: Int = 16) {
     // what one read brought; a bug in one answers that one with an error.
     // The batch shares one reading of the clock, as Redis's commands share
     // the time cached for one turn of its event loop.
+    @ParksLocked
     pub fun runBatch(db: Int, batch: List<List<Bytes>>, proto: Int, specs: List<CommandSpec> = [], client: Int = 0, engine: LuaEngine? = null): List<Reply> {
         var out: List<Reply> = []
         let now = nowMillis()
@@ -596,6 +622,7 @@ pub shared class Store(databases: Int = 16) {
     // Runs a blocking command; when it finds nothing to take (or a key of
     // another type), `signal` is told of the next write, under the same
     // lock, so the command's own run never wakes it and no write is missed.
+    @ParksLocked
     pub fun runOrWait(db: Int, a: List<Bytes>, proto: Int, signal: Channel<Bool>, ticket: Int): Reply {
         let head = takeWaiter(signal)
         let now = nowMillis()
@@ -661,6 +688,7 @@ pub shared class Store(databases: Int = 16) {
 
     // Runs one command and keeps its statistics; `rerun` is a blocked
     // command run again, which Redis counts as one call.
+    @ParksLocked
     fun runOne(db: Int, a: List<Bytes>, proto: Int, now: Int, rerun: Bool = false, known: CommandSpec? = null, engine: LuaEngine? = null): Reply {
         let spec = known ?? lookupCommand(a[0])
         if spec == null {
@@ -691,11 +719,17 @@ pub shared class Store(databases: Int = 16) {
         if failed {
             countError(reply)
         }
+        let micros = (__monotonicNanos() - t0) / 1000
+        if not waiting and not spec.has("skip_slowlog") {
+            noteSlow(a, micros)
+        }
         if not waiting or not rerun {
             countCommand(name, if rerun { 0 } else { 1 }, (__monotonicNanos() - t0) / 1000, 0, if failed { 1 } else { 0 })
         }
         return reply
     }
+
+    @ParksLocked
 
     fun execute(db: Int, a: List<Bytes>, proto: Int, now: Int, name: String, spec: CommandSpec, engine: LuaEngine?): Reply {
         let cx = Cx(dbs[db], now, proto, limits)
@@ -897,6 +931,7 @@ pub shared class Store(databases: Int = 16) {
 
     // `EXEC`: runs the queued commands as one step, unless a watched key
     // changed (the null array). The database `SELECT`s inside leave.
+    @ParksLocked
     pub fun exec(db: Int, queued: List<List<Bytes>>, proto: Int, watched: List<Watched>, client: Int = 0, engine: LuaEngine? = null): (Reply, Int) {
         let now = nowMillis()
         caller = client
@@ -925,6 +960,7 @@ pub shared class Store(databases: Int = 16) {
     // Runs an entry of a replicated group: the same commands at the same
     // time `now`, with random draws started from `seed`, so every replica
     // ends in the same state.
+    @ParksLocked
     pub fun applyEntry(db: Int, now: Int, proto: Int, seed: Int, commands: List<List<Bytes>>, multi: Bool, engine: LuaEngine? = null, notify: Bool = true): Reply {
         quiet = not notify
         let r = applyCommands(db, now, proto, seed, commands, multi, engine)
@@ -934,6 +970,8 @@ pub shared class Store(databases: Int = 16) {
         quiet = false
         return r
     }
+
+    @ParksLocked
 
     fun applyCommands(db: Int, now: Int, proto: Int, seed: Int, commands: List<List<Bytes>>, multi: Bool, engine: LuaEngine?): Reply {
         for d in dbs {
@@ -1062,6 +1100,7 @@ pub shared class Store(databases: Int = 16) {
     }
 
     // The commands that are not on the keys of one database.
+    @ParksLocked
     fun runServer(db: Int, a: List<Bytes>, name: String, proto: Int, now: Int, engine: LuaEngine?): Reply = match name {
         "dbsize" -> Reply.Integer(dbs[db].count)
         "flushdb" -> {
@@ -1304,10 +1343,43 @@ pub shared class Store(databases: Int = 16) {
         }
     }
 
+    fun noteSlow(a: List<Bytes>, micros: Int) {
+        if slowerThan < 0 or micros < slowerThan or slowMax == 0 {
+            return
+        }
+        slowlog.add(SlowEntry(slowId, nowMillis() / 1000, micros, slowArgs(a), "", ""))
+        slowId += 1
+        if slowlog.count > slowMax {
+            slowlog.removeAt(0)
+        }
+    }
+
     fun slowlogCommand(a: List<Bytes>): Reply = match word(a[1]) {
-        "GET" -> Reply.Array([])
-        "LEN" -> Reply.Integer(0)
-        "RESET" -> OK
+        "GET" -> {
+            var n = 10
+            if a.count > 2 {
+                n = parseInt(a[2]) ?? return err("count should be greater than or equal to -1")
+                if n < -1 {
+                    return err("count should be greater than or equal to -1")
+                }
+            }
+            if n == -1 or n > slowlog.count {
+                n = slowlog.count
+            }
+            var out: List<Reply> = []
+            var i = slowlog.count - 1
+            while out.count < n and i >= 0 {
+                let e = slowlog[i]
+                out.add(Reply.Array([Reply.Integer(e.id), Reply.Integer(e.at), Reply.Integer(e.micros), Reply.Array(e.args.map { Reply.Bulk(it) }), bulkText(e.addr), bulkText(e.name)]))
+                i -= 1
+            }
+            Reply.Array(out)
+        }
+        "LEN" -> Reply.Integer(slowlog.count)
+        "RESET" -> {
+            slowlog = []
+            OK
+        }
         else -> bulks(["SLOWLOG <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "GET [<count>]", "LEN", "RESET", "HELP"].map { it.bytes() })
     }
 
@@ -1327,6 +1399,7 @@ pub shared class Store(databases: Int = 16) {
         })),
     ])
 
+    @ParksLocked
     fun functionCommand(a: List<Bytes>, engine: LuaEngine?): Reply {
         match word(a[1]) {
             "LIST" -> {
@@ -1479,6 +1552,7 @@ pub shared class Store(databases: Int = 16) {
     // `SCRIPT LOAD | EXISTS | FLUSH | KILL | HELP`
     // EVAL, EVALSHA, EVAL_RO and EVALSHA_RO; EVAL keeps the script in the
     // cache, as Redis does.
+    @ParksLocked
     fun evalCommand(db: Int, a: List<Bytes>, name: String, now: Int, engine: LuaEngine?): Reply {
         let e = engine ?? return err("Lua scripts run on a client connection")
         let bySha = name == "evalsha" or name == "evalsha_ro"
@@ -1499,6 +1573,7 @@ pub shared class Store(databases: Int = 16) {
             }
         }
         e.monitoring = monitorFeed.active.load() > 0
+        e.watch = scriptWatch
         let r = e.eval(dbs, db, a, name == "eval_ro" or name == "evalsha_ro", sha, body, now, limits)
         touchWritten(e)
         return r
@@ -1548,11 +1623,13 @@ pub shared class Store(databases: Int = 16) {
     // `FCALL name numkeys key... arg...`: runs the script under the
     // store's lock; when it returns `Err`, the keys it was given get back
     // the values they had before it ran.
+    @ParksLocked
     fun fcall(db: Int, a: List<Bytes>, readOnly: Bool, proto: Int, now: Int, engine: LuaEngine?): Reply {
         let s = scripts[text(a[1]).lower()]
         if s == null {
             let e = engine ?? return err("Function not found")
             e.monitoring = monitorFeed.active.load() > 0
+            e.watch = scriptWatch
             let r = e.fcall(luaState, dbs, db, a, readOnly, now, limits) ?? return err("Function not found")
             touchWritten(e)
             return r
@@ -1743,3 +1820,24 @@ internal fun isWrongTypeReply(r: Reply): Bool = match r {
 internal value Waiter(ticket: Int, signal: Channel<Bool>)
 
 internal value CommandStat(calls: Int, usec: Int, rejected: Int, failed: Int)
+
+// A SLOWLOG entry: its id, when it ran (seconds), for how long
+// (microseconds), the command (at most 32 words of at most 128 bytes, as
+// Redis keeps it), and the client's address and name.
+internal value SlowEntry(id: Int, at: Int, micros: Int, args: List<Bytes>, addr: String, name: String)
+
+internal fun slowArgs(a: List<Bytes>): List<Bytes> {
+    var out: List<Bytes> = []
+    for (i, w) in a.indexed() {
+        if i == 31 and a.count > 32 {
+            out.add("... (${a.count - 31} more arguments)".bytes())
+            break
+        }
+        if w.count > 128 {
+            out.add(w.take(128) + "... (${w.count - 128} more bytes)".bytes())
+        } else {
+            out.add(w)
+        }
+    }
+    return out
+}

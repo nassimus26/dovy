@@ -82,6 +82,47 @@ pub(crate) fn without_excluded(files: &[Parse], build: &Build) -> (Option<Vec<Pa
     (out, errors)
 }
 
+/// `text` without what `@When` leaves out of every build for the current
+/// target with `features`: with tests or without, in either profile. It
+/// is what the `dovy` command reads to find the packages and the foreign
+/// libraries a file imports, before it knows more of the build, so that
+/// an import for another system or of a feature left off brings nothing
+/// (12.7). `None` when nothing is left out; a condition in error leaves
+/// nothing out here, and is reported when the file is compiled.
+pub fn settled(text: &str, features: &[String]) -> Option<String> {
+    if !text.contains("@When") {
+        return None;
+    }
+    let root = dovy_syntax::parse(text).syntax();
+    let mut common: Option<Vec<TextRange>> = None;
+    for (test, profile) in [(false, "dev"), (true, "dev"), (false, "release"), (true, "release")] {
+        let build = Build {
+            os: crate::facts::os(),
+            arch: crate::facts::arch(),
+            profile: profile.to_string(),
+            test,
+            features: features.to_vec(),
+        };
+        let (mut cut, mut errors) = (Vec::new(), Vec::new());
+        visit(&root, 0, &build, &mut cut, &mut errors);
+        if !errors.is_empty() {
+            return None;
+        }
+        // What both leave out: a range of one inside a range of the other.
+        common = Some(match common {
+            None => cut,
+            Some(before) => {
+                let mut both: Vec<TextRange> =
+                    before.iter().filter(|r| cut.iter().any(|c| c.contains_range(**r))).copied().collect();
+                both.extend(cut.iter().filter(|c| before.iter().any(|r| r.contains_range(**c) && r != *c)));
+                both
+            }
+        });
+    }
+    let cut = common.unwrap_or_default();
+    if cut.is_empty() { None } else { Some(blanked(text, &cut)) }
+}
+
 /// The nodes under `node` that `@When` leaves out, outermost first.
 fn visit(node: &SyntaxNode, file: usize, build: &Build, cut: &mut Vec<TextRange>, errors: &mut Vec<FileError>) {
     for n in node.children() {
@@ -340,4 +381,28 @@ fn blanked(text: &str, cut: &[TextRange]) -> String {
         }
     }
     String::from_utf8(bytes).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod settled_tests {
+    use super::settled;
+
+    #[test]
+    fn imports_left_out_of_every_build_are_blanked() {
+        let other = if crate::facts::os() == "linux" { "windows" } else { "linux" };
+        let text = format!(
+            "@When(os = \"{other}\")\nimport c \"other.h\" as other\n\n@When(feature = \"tls\")\nimport net.tls\n\n\
+             @When(test)\nimport time\n\n@When(profile = \"release\")\nimport fs\n\nimport os\n"
+        );
+        let without = settled(&text, &[]).expect("something is left out");
+        assert_eq!(without.len(), text.len());
+        assert!(!without.contains("other.h") && !without.contains("net.tls"));
+        // What tests or a profile decide is kept: the scan runs before they are known.
+        assert!(without.contains("import time") && without.contains("import fs") && without.contains("import os"));
+        let with = settled(&text, &["tls".to_string()]).expect("the header is left out");
+        assert!(with.contains("import net.tls") && !with.contains("other.h"));
+        assert_eq!(settled("import os\n", &[]), None);
+        // A condition in error leaves nothing out here.
+        assert_eq!(settled("@When(os = \"linx\")\nimport os\n", &[]), None);
+    }
 }

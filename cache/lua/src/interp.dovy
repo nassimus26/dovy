@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+import sync.{Atomic}
+
 // Runs Lua: walks the tree the parser built. Each call has a frame of
 // cells, one per local of its function, made fresh each time a local is
 // declared, so closures made in a loop each keep their own.
@@ -22,6 +24,10 @@ pub class Interp() {
     pub var budget = 0
     internal var steps = 0
     pub var stopped: String? = null
+    // Set by another fiber to stop the run (SCRIPT KILL), with the
+    // message the run fails with.
+    pub var interrupt: Atomic<Int>? = null
+    pub var interruptMessage = "Script killed by user with SCRIPT KILL..."
     // The chunk running and the line of the statement running, which
     // errors are prefixed with.
     pub var chunk = "user_script"
@@ -53,6 +59,19 @@ pub class Interp() {
         let s = stopped
         if s != null {
             return Err(luaError(s))
+        }
+        if steps % 1024 == 0 {
+            let i = interrupt
+            if i != null {
+                if i.load() != 0 {
+                    return Err(luaError(interruptMessage))
+                }
+                // A long script lets the other fibers run now and then,
+                // so SCRIPT KILL and the BUSY replies reach their clients.
+                if steps % 65536 == 0 {
+                    sleep(0ms)
+                }
+            }
         }
         return Ok(())
     }
@@ -104,6 +123,10 @@ pub class Interp() {
     }
 
     internal fun execBlock(body: List<Node>, f: Frame): Result<Int, LuaError> {
+        // An empty loop body still counts, so `while true do end` stops.
+        if body.isEmpty {
+            step()?
+        }
         for st in body {
             let flow = match exec(st, f) {
                 Ok(x) -> x

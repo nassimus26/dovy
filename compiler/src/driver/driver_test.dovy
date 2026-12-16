@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import fs
+import hir.{settledText}
 import json.{JsonValue}
 import os
 
@@ -415,4 +416,15 @@ test "a feature enables what it lists, as features.rs has it" {
     assert optional.dependencies[0].optional
     assert parseManifest("[package]\nname = \"a\"\n[dev-dependencies]\npg = { path = \"../pg\", optional = true }\n", "/p").ok() == null
     assert parseManifest("[package]\nname = \"a\"\n[features]\nfast = [\"db/tls\"]\n", "/p").ok() == null
+}
+
+test "imports left out of every build are blanked, as when.rs has it" {
+    let text = "@When(os = \"windows\")\nimport c \"other.h\" as other\n\n@When(feature = \"tls\")\nimport net.tls\n\n@When(test)\nimport time\n\n@When(profile = \"release\")\nimport fs\n\nimport os\n"
+    let without = settledText(text, [], "linux", "x64")
+    assert without.byteCount == text.byteCount
+    assert not without.contains("other.h") and not without.contains("net.tls")
+    assert without.contains("import time") and without.contains("import fs") and without.contains("import os")
+    let with = settledText(text, ["tls"], "windows", "x64")
+    assert with.contains("import net.tls") and with.contains("other.h")
+    assert settledText("@When(os = \"linx\")\nimport os\n", [], "linux", "x64").contains("import os")
 }

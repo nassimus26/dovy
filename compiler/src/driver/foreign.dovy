@@ -123,7 +123,7 @@ internal fun wantedOf(unit: BuildUnit, lang: String, word: String): List<Wanted>
         let f = unit.files[i]
         if f.text.contains(word) {
             let scope = if i < unit.fileScope.count then unit.fileScope[i] else -1
-            for imp in foreignImportsOf(f.text, f.script) {
+            for imp in foreignImportsOf(scanText(unit, i), f.script) {
                 if imp.lang != lang {
                     continue
                 }

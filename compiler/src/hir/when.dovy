@@ -24,15 +24,88 @@ const WHEN_ARCHES: List<String> = ["x64", "arm64", "wasm32"]
 // The build profiles.
 const WHEN_PROFILES: List<String> = ["dev", "release"]
 
-// The target this compiler builds for.
-const WHEN_OS: String = Target.os()
-const WHEN_ARCH: String = Target.arch()
-
 // What a build is for, as `@When` reads it.
 internal class WhenBuild(internal os: String, internal arch: String, internal profile: String, internal test: Bool, internal layout: Layout)
 
-// The build `layout` describes.
-internal fun buildOf(layout: Layout): WhenBuild = WhenBuild(WHEN_OS, WHEN_ARCH, if layout.release then "release" else "dev", layout.tests, layout)
+// The build `layout` describes, for the target it names (`--target`).
+internal fun buildOf(layout: Layout): WhenBuild = WhenBuild(layout.targetOs, layout.targetArch, if layout.release then "release" else "dev", layout.tests, layout)
+
+// `text` without what `@When` leaves out of every build for `os` and
+// `arch` with `features`: with tests or without, in either profile. It
+// is what the driver reads to find the packages and the foreign libraries
+// a file imports, before it knows more of the build, so that an import
+// for another system or of a feature left off brings nothing (12.7). A
+// condition in error leaves nothing out here, and is reported when the
+// file is compiled (`settled` of when.rs).
+pub fun settledText(text: String, features: List<String>, os: String, arch: String): String {
+    if not text.contains("@When") {
+        return text
+    }
+    let tree = parse(text)
+    if tree.count == 0 {
+        return text
+    }
+    let layout = Layout()
+    layout.features = features
+    var starts: List<Int> = []
+    var ends: List<Int> = []
+    var first = true
+    for profile in WHEN_PROFILES {
+        for test in [false, true] {
+            let out = WhenExcluded([])
+            let w = WhenReader(tree, 0, WhenBuild(os, arch, profile, test, layout), out)
+            w.visit(0)
+            if out.errors.count > 0 {
+                return text
+            }
+            if first {
+                starts = w.cutStarts
+                ends = w.cutEnds
+                first = false
+                continue
+            }
+            // What both leave out: a range of one inside a range of the
+            // other.
+            var bothStarts: List<Int> = []
+            var bothEnds: List<Int> = []
+            var i = 0
+            while i < starts.count {
+                var j = 0
+                var inside = false
+                while j < w.cutStarts.count {
+                    if w.cutStarts[j] <= starts[i] and ends[i] <= w.cutEnds[j] {
+                        inside = true
+                    }
+                    j += 1
+                }
+                if inside {
+                    bothStarts.add(starts[i])
+                    bothEnds.add(ends[i])
+                }
+                i += 1
+            }
+            var j = 0
+            while j < w.cutStarts.count {
+                var inside = false
+                i = 0
+                while i < starts.count {
+                    if starts[i] <= w.cutStarts[j] and w.cutEnds[j] <= ends[i] and (starts[i] != w.cutStarts[j] or ends[i] != w.cutEnds[j]) {
+                        inside = true
+                    }
+                    i += 1
+                }
+                if inside {
+                    bothStarts.add(w.cutStarts[j])
+                    bothEnds.add(w.cutEnds[j])
+                }
+                j += 1
+            }
+            starts = bothStarts
+            ends = bothEnds
+        }
+    }
+    return if starts.isEmpty then text else whenBlanked(text, starts, ends)
+}
 
 // The files without what `@When` leaves out, and the errors found reading
 // the conditions, with the syntax errors of the code left out.

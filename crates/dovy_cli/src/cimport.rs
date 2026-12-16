@@ -189,7 +189,7 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         if !f.text.contains("import") {
             continue;
         }
-        let parse = f.parse();
+        let parse = unit.scan_parse(i);
         for decl in parse.tree().decls() {
             let Some(imp) = ForeignImport::of(&decl) else { continue };
             let scope = unit.file_scope.get(i).copied();

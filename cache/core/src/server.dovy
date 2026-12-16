@@ -881,6 +881,16 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         if not authenticated and cmd != "auth" and cmd != "hello" and cmd != "quit" and cmd != "reset" {
             return Reply.Error("NOAUTH Authentication required.")
         }
+        let w = store.scriptWatch
+        let since = w.started.load()
+        if since > 0 {
+            if (cmd == "script" or cmd == "function") and a.count == 2 and word(a[1]) == "KILL" {
+                return killScript(cmd == "function")
+            }
+            if nowMillis() - since >= w.threshold.load() and not ["quit", "reset", "auth", "hello"].contains(cmd) {
+                return Reply.Error("BUSY Redis is busy running a script. You can only call SCRIPT KILL or SHUTDOWN NOSAVE.")
+            }
+        }
         let refused = aclDenied(a, cmd)
         if refused != null {
             if inMulti {
@@ -1680,6 +1690,22 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 _ = sk.send(store.outbox, hub, to, clients.protoOf(to), Bytes.empty())
             }
         }
+    }
+
+    // SCRIPT KILL and FUNCTION KILL, asked while a script runs.
+    fun killScript(function: Bool): Reply {
+        let w = store.scriptWatch
+        if w.started.load() == 0 {
+            return Reply.Error("NOTBUSY No scripts in execution right now.")
+        }
+        if (w.function.load() == 1) != function {
+            return Reply.Error(if function { "NOTBUSY No scripts in execution right now." } else { "BUSY Redis is busy running a function. You can only call FUNCTION KILL or SHUTDOWN NOSAVE." })
+        }
+        if w.wrote.load() != 0 {
+            return Reply.Error("UNKILLABLE Sorry the script already executed write commands against the dataset. You can either wait the script termination or kill the server in a hard way using the SHUTDOWN NOSAVE command.")
+        }
+        w.kill.store(1)
+        return OK
     }
 
     // `CLIENT KILL addr`, or `CLIENT KILL filter value...`: how many it
