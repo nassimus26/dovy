@@ -134,16 +134,16 @@
 <tr><td>Simulated fault runs replayable from a seed; Kafka clients' test suites run against it; benchmarks against Kafka published with the cases Dovy loses; this documentation completed</td><td>20%</td><td>75%: simulated fault runs replayable from a seed; librdkafka's and franz-go's test suites against three nodes, franz-go's at its full default load, librdkafka's with a node lost and one joining; the first benchmark against Kafka, below. Left: producer throughput, and this documentation completed</td></tr>
 </table></div>
 <h2 id="benchmark-against-kafka">Benchmark against Kafka</h2>
-<p>The first benchmark, on 2026-12-16, ran Apache Kafka 4.4.0 (the latest release, KRaft mode, OpenJDK 21.0.13, a 1 GiB heap per node, default settings) and <code>dovy-stream</code> built by dovy 0.1.1 one after the other on one 4-core x86-64 cloud machine, measured by Kafka's own <code>kafka-producer-perf-test</code> and <code>kafka-consumer-perf-test</code>, on topics of 8 partitions (median of three runs; three replicas on three nodes). Dovy loses every case today:</p>
+<p>The benchmark of 2026-12-16 ran Apache Kafka 4.4.0 (the latest release, KRaft mode, OpenJDK 21.0.13, a 1 GiB heap per node, default settings) and <code>dovy-stream</code> built by dovy 0.1.1 one after the other on one 4-core x86-64 cloud machine, measured by Kafka's own <code>kafka-producer-perf-test</code> and <code>kafka-consumer-perf-test</code>, on topics of 8 partitions (median of three runs; three replicas on three nodes). Dovy loses every case today:</p>
 <div class="table"><table>
 <tr><th>Case</th><th>One node: Dovy / Kafka</th><th>Three nodes: Dovy / Kafka</th></tr>
-<tr><td>Produce 100 B records, <code>acks=all</code></td><td>150k / 844k records/s (18%)</td><td>63k / 524k (12%)</td></tr>
-<tr><td>Produce 1 KiB records, <code>acks=all</code></td><td>11k / 197k (6%)</td><td>4.6k / 101k (5%)</td></tr>
-<tr><td>Produce 100 B records, <code>acks=1</code></td><td>72k / 917k (8%)</td><td>29k / 547k (5%)</td></tr>
-<tr><td>Consume 100 B records</td><td>848k / 1.54M (55%)</td><td>1.20M / 1.24M (97%)</td></tr>
-<tr><td>99th percentile latency at 5,000 records/s</td><td>586 ms / 10 ms</td><td>2,063 ms / 20 ms</td></tr>
+<tr><td>Produce 100 B records, <code>acks=all</code></td><td>514k / 649k records/s (79%)</td><td>120k / 495k (24%)</td></tr>
+<tr><td>Produce 1 KiB records, <code>acks=all</code></td><td>51k / 155k (33%)</td><td>12k / 100k (12%)</td></tr>
+<tr><td>Produce 100 B records, <code>acks=1</code></td><td>378k / 679k (56%)</td><td>90k / 523k (17%)</td></tr>
+<tr><td>Consume 100 B records</td><td>968k / 1.31M (74%)</td><td>1.08M / 1.19M (91%)</td></tr>
+<tr><td>99th percentile latency at 5,000 records/s</td><td>235 ms / 8 ms</td><td>733 ms / 17 ms</td></tr>
 </table></div>
-<p>Dovy also slows as its store grows: its second and third runs are up to three times slower than the first, where Kafka's get faster as the JVM warms up. Dovy syncs every produce to disk before answering and Kafka by default does not, but running Dovy with <code>--no-sync</code> gives the same figures, so the disk is not what holds it back; finding what does is the next step. The chart is on the <a href="https://dovy.cc/ecosystem.html#stream">ecosystem page</a>; the raw output, the scripts and the summary are in <code>bench/stream</code> and <code>bench/results/2026-12-16-stream-vs-kafka-linux-x64.json</code>.</p>
+<p>Dovy syncs every produce to disk before answering and Kafka by default does not; running Dovy with <code>--no-sync</code> changes little, so the disk is not what holds it back. On three nodes each record is committed through Raft on its three replicas before the producer hears back. A first run the same morning had Dovy's producers at 5 to 18% of Kafka and slowing as its store grew (up to three times slower by the third run): CRC-32C was computed in software (now the CPU's own instruction, for every Dovy program) and the database merged its tables inside the write path every few megabytes (the broker now opens it with a 64 MiB memtable and ten tables before a merge). Merging off the write path, and the cost per record on a cluster, are what is left. The chart is on the <a href="https://dovy.cc/ecosystem.html#stream">ecosystem page</a>; the raw output, the scripts and the summary are in <code>bench/stream</code> and <code>bench/results/2026-12-16-stream-vs-kafka-linux-x64.json</code>.</p>
 <h2 id="done-when">Done when</h2>
 <p>Existing Kafka clients run their own test suites against a three-node cluster that loses a node and keeps serving, and gains a node and rebalances onto it without stopping; simulated fault runs pass; the benchmarks against Kafka are published.</p>
 <aside class="licence" aria-label="Licence">
