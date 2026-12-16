@@ -557,7 +557,8 @@ that compares their dumps.
    test file that named a private type of its project in its signature
    was refused by `dovyc` alone (19.2).
    Every command of `dovy` is now in `dovyc`. Still only in `dovy`:
-   `check --watch` and `check --effects NAME`.
+   `check --watch` and `check --effects NAME` (both CLAIMED 16 Dec by
+   the thread on branch `claude/project-thread-sv90ll`).
    Idea beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
