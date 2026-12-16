@@ -116,6 +116,7 @@ fun defaultConfig(): Map<String, String> = [
     "list-max-listpack-size": "-2",
     "set-max-intset-entries": "512",
     "set-max-listpack-entries": "128",
+    "set-max-listpack-value": "64",
     "zset-max-listpack-entries": "128",
     "zset-max-listpack-value": "64",
     "notify-keyspace-events": "",
@@ -147,6 +148,7 @@ pub shared class Store(databases: Int = 16) {
     var connections = 0
     var connected = 0
     var blockedClients = 0
+    var limits = EncodingLimits()
 
     pub get databaseCount: Int = dbs.count
 
@@ -162,6 +164,28 @@ pub shared class Store(databases: Int = 16) {
         connections += 1
         connected += 1
         return connections
+    }
+
+    // Clients waiting for a write: each is signalled once, at the next
+    // write, and adds itself again to wait for another.
+    var waiters: List<Channel<Bool>> = []
+
+    pub fun addWaiter(c: Channel<Bool>) {
+        waiters.add(c)
+    }
+
+    pub fun removeWaiter(c: Channel<Bool>) {
+        waiters = waiters.filter { it !== c }
+    }
+
+    fun wakeWaiters() {
+        if waiters.count == 0 {
+            return
+        }
+        for w in waiters {
+            _ = w.trySend(true)
+        }
+        waiters = []
     }
 
     pub fun blocking(by: Int) {
@@ -190,7 +214,7 @@ pub shared class Store(databases: Int = 16) {
 
     // Sets a configuration parameter; an error reply when it is not valid.
     pub fun configure(name: String, value: String): Reply {
-        let key = name.lower()
+        let key = name.lower().replace("ziplist", "listpack")
         match key {
             "maxmemory" -> {
                 maxMemory = parseMemory(value) ?? return err("CONFIG SET failed (possibly related to argument 'maxmemory') - argument couldn't be parsed into an integer")
@@ -213,6 +237,7 @@ pub shared class Store(databases: Int = 16) {
             else -> {}
         }
         config[key] = if key == "maxmemory" { "$maxMemory" } else { value }
+        limits = limitsOf(config)
         return OK
     }
 
@@ -222,6 +247,47 @@ pub shared class Store(databases: Int = 16) {
     pub fun run(db: Int, a: List<Bytes>, proto: Int): Reply {
         let now = nowMillis()
         return runOne(db, a, proto, now)
+    }
+
+    // Runs a blocking command; when it finds nothing to take (or a key of
+    // another type), `signal` is told of the next write, under the same
+    // lock, so the command's own run never wakes it and no write is missed.
+    pub fun runOrWait(db: Int, a: List<Bytes>, proto: Int, signal: Channel<Bool>): Reply {
+        let now = nowMillis()
+        let r = runOne(db, a, proto, now)
+        let waits = match r {
+            Error(_) -> isWrongTypeReply(r) and sourceChangedType(db, a, now)
+            else -> keepsWaiting(r)
+        }
+        if waits {
+            waiters.add(signal)
+            // An empty reply tells the caller to wait on.
+            return Reply.NilArray
+        }
+        return r
+    }
+
+    // Whether a key a blocking command takes from now holds another type:
+    // such a client waits on, as in Redis. XREADGROUP is answered with
+    // the error, and a destination of another type is too.
+    fun sourceChangedType(db: Int, a: List<Bytes>, now: Int): Bool {
+        let name = text(a[0]).lower()
+        if name == "xreadgroup" {
+            return false
+        }
+        if name == "xread" {
+            return true
+        }
+        let want = if name.startsWith("bz") { "zset" } else { "list" }
+        let spec = commandSpec(name) ?? return true
+        let keys = if name == "brpoplpush" or name == "blmove" { [a[1]] } else { keysOf(spec, a) }
+        for k in keys {
+            let o = dbs[db].peek(k, now) ?? continue
+            if typeName(o) != want {
+                return true
+            }
+        }
+        return false
     }
 
     fun runOne(db: Int, a: List<Bytes>, proto: Int, now: Int): Reply {
@@ -244,6 +310,11 @@ pub shared class Store(databases: Int = 16) {
             if not isError(reply) {
                 touchedKeys(db, keys)
             }
+            let d = dbs[db]
+            for k in keys {
+                let o = d.peek(k, now) ?? continue
+                promote(o, limits)
+            }
         }
         countHits(name, reply)
         return reply
@@ -265,6 +336,7 @@ pub shared class Store(databases: Int = 16) {
 
     fun touchedKeys(db: Int, keys: List<Bytes>) {
         changes += 1
+        wakeWaiters()
         if watchers.count == 0 {
             return
         }
@@ -278,6 +350,7 @@ pub shared class Store(databases: Int = 16) {
 
     fun touchAll(db: Int) {
         changes += 1
+        wakeWaiters()
         for (w, _) in watchers {
             if db < 0 or w.db == db {
                 versions[w] = (versions[w] ?? 0) + 1
@@ -838,4 +911,39 @@ fun Set<String>.also(items: List<String>): Set<String> {
         s.add(m)
     }
     return s
+}
+
+fun limitOf(config: Map<String, String>, name: String, fallback: Int): Int = (config[name] ?? "").toInt() ?? fallback
+
+fun limitsOf(config: Map<String, String>): EncodingLimits {
+    let listSize = limitOf(config, "list-max-listpack-size", -2)
+    let listBytes = match listSize {
+        -1 -> 4096
+        -2 -> 8192
+        -3 -> 16384
+        -4 -> 32768
+        -5 -> 65536
+        else -> if listSize > 0 { listSize * 64 } else { 8192 }
+    }
+    return EncodingLimits(
+        limitOf(config, "hash-max-listpack-entries", 128),
+        limitOf(config, "hash-max-listpack-value", 64),
+        listBytes,
+        limitOf(config, "set-max-intset-entries", 512),
+        limitOf(config, "set-max-listpack-entries", 128),
+        limitOf(config, "set-max-listpack-value", 64),
+        limitOf(config, "zset-max-listpack-entries", 128),
+        limitOf(config, "zset-max-listpack-value", 64),
+    )
+}
+
+internal fun keepsWaiting(r: Reply): Bool = match r {
+    Nil -> true
+    NilArray -> true
+    else -> false
+}
+
+internal fun isWrongTypeReply(r: Reply): Bool = match r {
+    Error(t) -> t.startsWith("WRONGTYPE")
+    else -> false
 }

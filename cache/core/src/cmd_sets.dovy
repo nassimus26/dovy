@@ -138,6 +138,9 @@ pub fun cmdSRandMember(c: Cx, a: List<Bytes>): Reply {
     if n == null {
         return Reply.Bulk(s.memberAt(c.db.random() % s.count))
     }
+    if n < -4611686018427387903 {
+        return err("value is out of range")
+    }
     return bulks(pickRandom(c, s.count, n).map { s.memberAt(it) })
 }
 
@@ -260,7 +263,8 @@ pub fun cmdSInterCard(c: Cx, a: List<Bytes>): Reply {
     while r.more {
         if r.peekWord() == "LIMIT" {
             r.at += 1
-            limit = r.nextInt() ?? return err("LIMIT can't be negative")
+            let given = r.next() ?? return syntaxError()
+            limit = parseInt(given) ?? return notInteger()
             if limit < 0 {
                 return err("LIMIT can't be negative")
             }
@@ -959,7 +963,7 @@ fun aggregateScores(a: f64, b: f64, how: String): f64 = match how {
 pub fun cmdZInterCard(c: Cx, a: List<Bytes>): Reply {
     let n = parseInt(a[1]) ?? return err("numkeys should be greater than 0")
     if n <= 0 {
-        return err("numkeys should be greater than 0")
+        return err("at least 1 input key is needed for 'zintercard' command")
     }
     if 2 + n > a.count {
         return err("Number of keys can't be greater than number of args")
@@ -969,7 +973,8 @@ pub fun cmdZInterCard(c: Cx, a: List<Bytes>): Reply {
     while r.more {
         if r.peekWord() == "LIMIT" {
             r.at += 1
-            limit = r.nextInt() ?? return err("LIMIT can't be negative")
+            let given = r.next() ?? return syntaxError()
+            limit = parseInt(given) ?? return notInteger()
             if limit < 0 {
                 return err("LIMIT can't be negative")
             }
@@ -1036,6 +1041,9 @@ pub fun cmdZRandMember(c: Cx, a: List<Bytes>): Reply {
     }
     if n == null {
         return Reply.Bulk(z.at(c.db.random() % z.count).member)
+    }
+    if n < -4611686018427387903 {
+        return err("value is out of range")
     }
     return withScores(c, pickRandom(c, z.count, n).map { z.at(it) }, scores)
 }

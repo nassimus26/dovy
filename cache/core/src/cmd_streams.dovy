@@ -37,15 +37,15 @@ fun entriesReply(items: List<(StreamId, List<Bytes>)>): Reply = Reply.Array(item
 // when it is not one, or when an excluded bound leaves nothing.
 fun rangeBound(b: Bytes, start: Bool): Result<StreamId?, Reply> {
     if b.count > 0 and b[0] == 0x28 {
-        let id = parseStreamId(b.drop(1), if start { 0 } else { 9223372036854775807 }) ?? return Err(invalidId())
+        let id = parseStreamId(b.drop(1), if start { 0 } else { U64_MAX }) ?? return Err(invalidId())
         return Ok(if start { nextId(id) } else { previousId(id) })
     }
-    let id = parseStreamId(b, if start { 0 } else { 9223372036854775807 }) ?? return Err(invalidId())
+    let id = parseStreamId(b, if start { 0 } else { U64_MAX }) ?? return Err(invalidId())
     return Ok(id)
 }
 
 // How to trim: by length or by smallest ID, from `MAXLEN` / `MINID`.
-value Trim(maxLen: Int, minId: StreamId?, limit: Int)
+value Trim(maxLen: Int, minId: StreamId?, limit: Int, approx: Bool)
 
 // Reads `MAXLEN|MINID [=|~] threshold [LIMIT n]` at `r`.
 fun parseTrim(r: Args, kind: String): Result<Trim, Reply> {
@@ -73,18 +73,47 @@ fun parseTrim(r: Args, kind: String): Result<Trim, Reply> {
             return Err(err("The MAXLEN argument must be >= 0."))
         }
         // An approximate trim removes as an exact one does here.
-        return Ok(Trim(n, null, limit))
+        return Ok(Trim(n, null, limit, approx))
     }
     let id = parseStreamId(th, 0) ?? return Err(invalidId())
-    return Ok(Trim(-1, id, limit))
+    return Ok(Trim(-1, id, limit, approx))
 }
 
+// Entries in one node of Redis's radix tree (`stream-node-max-entries`):
+// an approximate trim (`~`) removes whole nodes only, as Redis does.
+const NODE_ENTRIES: Int = 100
+
 fun applyTrim(x: StreamObj, t: Trim): Int {
-    let min = t.minId
-    if min != null {
-        return x.trimToMinId(min, t.limit)
+    var limit = t.limit
+    if t.approx {
+        if limit == 0 {
+            limit = NODE_ENTRIES * 100
+        }
+        limit = limit / NODE_ENTRIES * NODE_ENTRIES
+        if limit == 0 {
+            return 0
+        }
     }
-    return x.trimToLength(t.maxLen, t.limit)
+    let minId = t.minId
+    if minId != null {
+        if t.approx {
+            // Count what would go, then keep it to whole nodes.
+            let before = previousId(minId)
+            let below = if before == null { 0 } else { x.range(ZERO_ID, before, 0, false).count }
+            let whole = min(below / NODE_ENTRIES * NODE_ENTRIES, limit)
+            return x.trimToLength(x.count - whole, 0)
+        }
+        return x.trimToMinId(minId, limit)
+    }
+    if t.approx {
+        let extra = x.count - t.maxLen
+        if extra <= 0 {
+            return 0
+        }
+        let whole = min(extra / NODE_ENTRIES * NODE_ENTRIES, limit)
+        return x.trimToLength(x.count - whole, 0)
+    }
+    return x.trimToLength(t.maxLen, limit)
 }
 
 // `XADD key [NOMKSTREAM] [MAXLEN|MINID [=|~] n [LIMIT c]] *|id field value...`
@@ -128,6 +157,10 @@ pub fun cmdXAdd(c: Cx, a: List<Bytes>): Reply {
                 id = parseStreamId(idArg, 0)
             }
         }
+    }
+    let explicit = id
+    if explicit != null and not autoSeq and explicit.ms == 0 and explicit.seq == 0 {
+        return err("The ID specified in XADD must be greater than 0-0")
     }
     let x = match streamAt(c, a[1], not noMake) {
         Ok(x) -> x ?? return Reply.Nil

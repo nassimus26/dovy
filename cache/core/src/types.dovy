@@ -15,6 +15,20 @@ pub const ELEMENT_OVERHEAD: Int = 16
 
 // A hash: fields and their values.
 pub shared class HashObj() {
+    // The encoding Redis would use, which only grows (see `promote`).
+    var level = 0
+    var longest = 0
+
+    pub get encodingLevel: Int = level
+
+    pub get longestElement: Int = longest
+
+    pub fun promote(to: Int) {
+        if to > level {
+            level = to
+        }
+    }
+
     var fields: Map<Bytes, Bytes> = Map()
     var used = 0
 
@@ -28,6 +42,7 @@ pub shared class HashObj() {
 
     // Sets a field; true when the field is new.
     pub fun set(field: Bytes, value: Bytes): Bool {
+        longest = max(longest, max(field.count, value.count))
         let old = fields[field]
         fields[field] = value
         if old != null {
@@ -55,6 +70,20 @@ pub shared class HashObj() {
 
 // A list: a ring of elements, O(1) at both ends and by position.
 pub shared class ListObj() {
+    // The encoding Redis would use, which only grows (see `promote`).
+    var level = 0
+    var longest = 0
+
+    pub get encodingLevel: Int = level
+
+    pub get longestElement: Int = longest
+
+    pub fun promote(to: Int) {
+        if to > level {
+            level = to
+        }
+    }
+
     var ring: List<Bytes> = []
     var head = 0
     var size = 0
@@ -81,6 +110,7 @@ pub shared class ListObj() {
     }
 
     pub fun pushBack(v: Bytes) {
+        longest = max(longest, v.count)
         grow()
         ring[(head + size) % ring.count] = v
         size += 1
@@ -88,6 +118,7 @@ pub shared class ListObj() {
     }
 
     pub fun pushFront(v: Bytes) {
+        longest = max(longest, v.count)
         grow()
         head = (head - 1 + ring.count) % ring.count
         ring[head] = v
@@ -157,6 +188,24 @@ pub shared class ListObj() {
 // A set: members with their places in a list, so that a random member
 // is O(1).
 pub shared class SetObj() {
+    var allInts = true
+
+    pub get onlyIntegers: Bool = allInts
+
+    // The encoding Redis would use, which only grows (see `promote`).
+    var level = 0
+    var longest = 0
+
+    pub get encodingLevel: Int = level
+
+    pub get longestElement: Int = longest
+
+    pub fun promote(to: Int) {
+        if to > level {
+            level = to
+        }
+    }
+
     var places: Map<Bytes, Int> = Map()
     var items: List<Bytes> = []
     var used = 0
@@ -170,6 +219,10 @@ pub shared class SetObj() {
     pub fun add(m: Bytes): Bool {
         if places.containsKey(m) {
             return false
+        }
+        longest = max(longest, m.count)
+        if allInts and parseInt(m) == null {
+            allInts = false
         }
         places[m] = items.count
         items.add(m)
@@ -227,6 +280,20 @@ pub fun compareBytes(a: Bytes, b: Bytes): Int {
 // A sorted set: each member's score, and the members in order in a
 // balanced tree that counts its nodes, so ranks are O(log n).
 pub shared class ZSetObj() {
+    // The encoding Redis would use, which only grows (see `promote`).
+    var level = 0
+    var longest = 0
+
+    pub get encodingLevel: Int = level
+
+    pub get longestElement: Int = longest
+
+    pub fun promote(to: Int) {
+        if to > level {
+            level = to
+        }
+    }
+
     var scores: Map<Bytes, f64> = Map()
     var tree: SortedTree<ZKey, Bool> = SortedTree()
     var used = 0
@@ -239,6 +306,7 @@ pub shared class ZSetObj() {
 
     // Sets a member's score; true when the member is new.
     pub fun set(m: Bytes, s: f64): Bool {
+        longest = max(longest, m.count)
         let old = scores[m]
         if old != null {
             if old == s {

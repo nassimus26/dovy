@@ -144,20 +144,60 @@ pub fun cmdObject(c: Cx, a: List<Bytes>): Reply {
 // The encoding Redis would report for a value of this size.
 pub fun encodingOf(o: Obj): String = match o {
     Str(b) -> if b.count <= 20 and parseInt(b) != null { "int" } else if b.count <= 44 { "embstr" } else { "raw" }
-    Hash(h) -> if h.count <= 128 { "listpack" } else { "hashtable" }
-    Lst(l) -> if l.count <= 128 { "listpack" } else { "quicklist" }
-    St(s) -> {
-        let ints = s.count <= 512 and s.members().all { parseInt(it) != null }
-        if ints {
-            "intset"
-        } else if s.count <= 128 {
-            "listpack"
-        } else {
-            "hashtable"
-        }
+    Hash(h) -> if h.encodingLevel == 0 { "listpack" } else { "hashtable" }
+    Lst(l) -> if l.encodingLevel == 0 { "listpack" } else { "quicklist" }
+    St(s) -> match s.encodingLevel {
+        0 -> "intset"
+        1 -> "listpack"
+        else -> "hashtable"
     }
-    Z(z) -> if z.count <= 128 { "listpack" } else { "skiplist" }
+    Z(z) -> if z.encodingLevel == 0 { "listpack" } else { "skiplist" }
     Strm(_) -> "stream"
+}
+
+// The limits of Redis's small encodings, from the configuration.
+pub value EncodingLimits(
+    pub hashEntries: Int = 128,
+    pub hashValue: Int = 64,
+    pub listBytes: Int = 8192,
+    pub setIntEntries: Int = 512,
+    pub setEntries: Int = 128,
+    pub setValue: Int = 64,
+    pub zsetEntries: Int = 128,
+    pub zsetValue: Int = 64,
+)
+
+// Moves a value to the encoding Redis would have moved it to; never
+// back, as Redis never converts back.
+pub fun promote(o: Obj, l: EncodingLimits) {
+    match o {
+        Hash(h) -> {
+            if h.count > l.hashEntries or h.longestElement > l.hashValue {
+                h.promote(1)
+            }
+        }
+        Lst(x) -> {
+            if x.memory > l.listBytes {
+                x.promote(1)
+            }
+        }
+        St(s) -> {
+            if s.onlyIntegers and s.count <= l.setIntEntries {
+                s.promote(0)
+            } else if s.count <= l.setEntries and s.longestElement <= l.setValue {
+                s.promote(1)
+            } else {
+                s.promote(2)
+            }
+        }
+        Z(z) -> {
+            if z.count > l.zsetEntries or z.longestElement > l.zsetValue {
+                z.promote(1)
+            }
+        }
+        Str(_) -> {}
+        Strm(_) -> {}
+    }
 }
 
 // `EXPIRE`, `PEXPIRE`, `EXPIREAT` and `PEXPIREAT`, with `NX`, `XX`, `GT`

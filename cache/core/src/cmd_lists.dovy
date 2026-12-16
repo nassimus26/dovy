@@ -181,6 +181,9 @@ pub fun cmdHRandField(c: Cx, a: List<Bytes>): Reply {
     if n == null {
         return Reply.Bulk(all[c.db.random() % all.count].0)
     }
+    if n < -4611686018427387903 {
+        return err("value is out of range")
+    }
     let picked = pickRandom(c, all.count, n)
     var out: List<Reply> = []
     for i in picked {
@@ -205,6 +208,9 @@ pub fun pickRandom(c: Cx, size: Int, count: Int): List<Int> {
         return out
     }
     if count < 0 {
+        if count < -4611686018427387903 {
+            return out
+        }
         for _ in 0..<(-count) {
             out.add(c.db.random() % size)
         }
@@ -302,7 +308,7 @@ pub fun cmdPush(c: Cx, a: List<Bytes>, front: Bool, onlyIfExists: Bool): Reply {
 // `LPOP key [count]` and `RPOP key [count]`.
 pub fun cmdPop(c: Cx, a: List<Bytes>, front: Bool): Reply {
     if a.count > 3 {
-        return syntaxError()
+        return wrongArity(text(a[0]))
     }
     var count: Int? = null
     if a.count == 3 {

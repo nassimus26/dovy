@@ -253,15 +253,13 @@ pub fun serialize(o: Obj): Bytes {
             let items = x.allEntries()
             out.addU32(items.count)
             for (id, fields) in items {
-                out.addI64(id.ms)
-                out.addI64(id.seq)
+                blob(out, idText(id))
                 out.addU32(fields.count)
                 for f in fields {
                     blob(out, f)
                 }
             }
-            out.addI64(x.lastId.ms)
-            out.addI64(x.lastId.seq)
+            blob(out, idText(x.lastId))
             out.addI64(x.entriesAdded)
         }
     }
@@ -362,14 +360,14 @@ pub fun deserialize(payload: Bytes): Obj? {
         5 -> {
             let x = StreamObj()
             for _ in 0..<r.u32() {
-                let id = StreamId(r.i64(), r.i64())
+                let id = parseStreamId(r.blob(), 0) ?? return null
                 var fields: List<Bytes> = []
                 for _ in 0..<r.u32() {
                     fields.add(r.blob())
                 }
                 _ = x.add(id, false, fields, 0)
             }
-            let last = StreamId(r.i64(), r.i64())
+            let last = parseStreamId(r.blob(), 0) ?? return null
             x.setLast(last, r.i64(), null)
             Obj.Strm(x)
         }
