@@ -1329,7 +1329,11 @@ pub shared class Store(databases: Int = 16) {
                 if not arityOk(spec, words.count) {
                     return err("Invalid number of arguments specified for command")
                 }
-                let keys = keysOf(spec, words)
+                var keys = keysOf(spec, words)
+                if keys.count == 0 and words.count > 1 {
+                    // A subcommand's keys, by its key specs (MEMORY USAGE).
+                    keys = (keysAndFlags("${spec.name}|${text(words[1]).lower()}", words) ?? []).map { it.0 }
+                }
                 if keys.count == 0 {
                     return err("The command has no key arguments")
                 }
