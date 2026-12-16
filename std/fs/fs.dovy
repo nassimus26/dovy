@@ -557,6 +557,27 @@ pub fun remove(path: String): Result<Unit, IoError> = done(REMOVE, path)
 // Delete an empty directory.
 pub fun removeDir(path: String): Result<Unit, IoError> = done(REMOVE_DIR, path)
 
+// Delete what is at `path`: a file, or a directory with everything in
+// it, however deep. A symbolic link is deleted itself, never what it
+// leads to, also when it is found inside. Nothing at `path` is not an
+// error. On a failure, what was deleted before it stays deleted.
+pub fun removeAll(path: String): Result<Unit, IoError> {
+    if isLink(path) {
+        // A link to a directory is a directory to Windows.
+        return match remove(path) {
+            Ok(_)  -> Ok(Unit)
+            Err(e) -> if removeDir(path).ok() != null then Ok(Unit) else Err(e)
+        }
+    }
+    if not isDirectory(path) {
+        return if exists(path) then remove(path) else Ok(Unit)
+    }
+    for name in list(path)? {
+        removeAll(join(path, name))?
+    }
+    return removeDir(path)
+}
+
 // Move or rename a file or directory, replacing a file at `to`.
 pub fun rename(from: String, to: String): Result<Unit, IoError> = done(RENAME, from, to)
 
