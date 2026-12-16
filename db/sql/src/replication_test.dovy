@@ -69,3 +69,27 @@ test "case expressions, searched and simple" {
     assert q(s, "select sum(case when n > 10 then 1 else 0 end) from t") == ["1"]
     db.close()
 }
+
+test "publications are versioned contracts, granted to roles; subscriptions are kept" {
+    let db = Database.open(".dovy-build/publication-test-${__wallNanos()}").ok() ?? fail("open")
+    let s = Session(db)
+    ok(s, "create table customers (id int primary key, name text, email text, active boolean)")
+    ok(s, "create publication customers version 1 (key id) as select id, name, email, active from customers")
+    ok(s, "grant subscribe on publication customers to billing_sync")
+    assert q(s, "select name, version, key, columns, wire_name, grants from dovy_publications") == ["customers|1|{id}|id bigint, name text, email text, active boolean|customers_v1|billing_sync"]
+    // The query may change while the contract holds; not the columns.
+    ok(s, "alter publication customers version 1 as select id, name, lower(email) as email, active from customers")
+    assert code(s, "alter publication customers version 1 as select id, name from customers") == "42P17"
+    ok(s, "create publication customers version 2 (key id) as select id, name from customers")
+    assert q(s, "select version, grants from dovy_publications order by version") == ["1|billing_sync", "2|billing_sync"]
+    assert code(s, "create publication customers version 2 as select id from customers") == "42710"
+    ok(s, "drop publication customers version 1")
+    assert q(s, "select version from dovy_publications") == ["2"]
+    ok(s, "create subscription billing_customers from 'postgresql://billing_sync@accounts:5432/accounts' publication customers version 2 into customers_copy (key id) as select id, upper(name) as name from customers with (on_row_error = 'quarantine')")
+    assert code(s, "create subscription bad from 'x' publication customers version 2 into c2 as select c.id from customers c join other o on o.id = c.id") == "0A000"
+    ok(s, "alter subscription billing_customers pause")
+    ok(s, "refresh subscription billing_customers")
+    ok(s, "drop subscription billing_customers")
+    assert code(s, "drop subscription billing_customers") == "42704"
+    db.close()
+}

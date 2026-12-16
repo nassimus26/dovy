@@ -1,0 +1,209 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Publications and subscriptions (db/docs/cross-database-replication.md,
+// "Between services"): the contracts a database offers other services,
+// as `create publication` writes them, the roles granted each, the
+// `dovy_publications` view, and the subscriptions a database keeps to
+// other databases' publications. Publications are served, and
+// subscriptions run, by the `dovydb_replicate` package.
+
+import dovydb.*
+
+pub const PUBLICATION_ENTRY: String = "publication:"
+pub const SUBSCRIPTION_ENTRY: String = "subscription:"
+
+// A publication version, as a replication definition: `name` is
+// `<name>_v<version>` (its name on the wire), `query` and `key` its
+// result, and its options hold its columns (`columns`, the contract:
+// `name type, ...`), its plain name and version, and the roles granted it
+// (`grants`, separated by commas).
+pub fun publicationDefs(kv: any Kv): Result<List<ReplicationDef>, DbError> {
+    var out = List<ReplicationDef>()
+    for e in Catalog([ReplicationDefs()]).list(kv)? {
+        if e.model == "replication" and e.name.startsWith(PUBLICATION_ENTRY) {
+            out.add(decodeReplication(e.definition))
+        }
+    }
+    return Ok(out)
+}
+
+// The publication version `wireName` (`<name>_v<version>`), or null.
+pub fun publicationDef(kv: any Kv, wireName: String): Result<ReplicationDef?, DbError> {
+    let e = Catalog([ReplicationDefs()]).find(kv, "$PUBLICATION_ENTRY$wireName")? ?? return Ok(null)
+    return Ok(decodeReplication(e.definition))
+}
+
+// Whether `role` may subscribe to `d`.
+pub fun mayDescribe(d: ReplicationDef, role: String): Bool {
+    let grants = d.option("grants", "").split(",")
+    return grants.contains(role) or grants.contains("public")
+}
+
+// A subscription: `target` is the source's URL, `table` the table it
+// keeps here, `query` its select over the publication (empty: the whole
+// publication), and the option `publication` the publication's wire name.
+pub fun subscriptionDefs(kv: any Kv): Result<List<ReplicationDef>, DbError> {
+    var out = List<ReplicationDef>()
+    for e in Catalog([ReplicationDefs()]).list(kv)? {
+        if e.model == "replication" and e.name.startsWith(SUBSCRIPTION_ENTRY) {
+            out.add(decodeReplication(e.definition))
+        }
+    }
+    return Ok(out)
+}
+
+pub fun subscriptionDef(kv: any Kv, name: String): Result<ReplicationDef?, DbError> {
+    let e = Catalog([ReplicationDefs()]).find(kv, "$SUBSCRIPTION_ENTRY$name")? ?? return Ok(null)
+    return Ok(decodeReplication(e.definition))
+}
+
+// The options `create subscription ... with (...)` takes.
+pub const SUBSCRIPTION_OPTIONS: List<String> = ["create_target", "initial", "on_schema_change", "batch_commits", "max_delay", "retry_max", "password_from", "on_row_error", "on_source_restore"]
+
+// The columns of a result as a contract: `name type, ...`.
+pub fun contractOf(columns: List<Column>): String = columns.map { c ->
+    let t = match c.type {
+        ColumnType.Integer -> "bigint"
+        ColumnType.Float -> "double precision"
+        ColumnType.Text -> "text"
+        ColumnType.Boolean -> "boolean"
+    }
+    "${c.name} $t"
+}.join(", ")
+
+// `dovy_publications`: each publication version, its key, its columns
+// and the roles granted it.
+internal class PublicationsView() : TableFunction {
+    fun functionName(): String = "dovy_publications"
+
+    fun functionColumns(): List<Column> = [
+        Column("name", ColumnType.Text), Column("version", ColumnType.Integer), Column("key", ColumnType.Text),
+        Column("columns", ColumnType.Text), Column("wire_name", ColumnType.Text), Column("grants", ColumnType.Text)
+    ]
+
+    fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
+        var out = List<List<Datum>>()
+        for d in publicationDefs(kv)? {
+            out.add([Datum.S(d.option("publication", "")), Datum.I(d.option("version", "0").toInt() ?? 0), Datum.S("{${d.key.join(",")}}"),
+                Datum.S(d.option("columns", "")), Datum.S(d.name), Datum.S(d.option("grants", ""))])
+        }
+        return Ok(out)
+    }
+}
+
+extend Session {
+    internal fun storeDef(t: any StoreTxn, entry: String, d: ReplicationDef): Result<Unit, SqlError> {
+        if lift(catalog.find(t, entry))? != null {
+            lift(catalog.drop(t, entry))?
+        }
+        _ = lift(catalog.create(t, entry, "replication", encodeReplication(d)))?
+        return Ok(Unit)
+    }
+
+    internal fun publicationIn(t: any StoreTxn, op: String, name: String, version: Int, key: List<String>, query: String, role: String): Result<ResultSet, SqlError> {
+        if op == "grant" or op == "revoke" {
+            var found = false
+            for d in lift(publicationDefs(t))? {
+                if d.option("publication", "") == name {
+                    found = true
+                    var grants = d.option("grants", "").split(",").filter { it != "" and it != role }
+                    if op == "grant" {
+                        grants.add(role)
+                    }
+                    var opts = d.options
+                    opts["grants"] = grants.join(",")
+                    self.storeDef(t, "$PUBLICATION_ENTRY${d.name}", d.copy(options = opts))?
+                }
+            }
+            if not found {
+                return Err(replicationError("publication \"$name\" does not exist", "42704"))
+            }
+            return Ok(ResultSet([], [], [], if op == "grant" { "GRANT" } else { "REVOKE" }))
+        }
+        let wire = "${name}_v$version"
+        let entry = "$PUBLICATION_ENTRY$wire"
+        let have = lift(publicationDef(t, wire))?
+        if op == "drop" {
+            if have == null {
+                return Err(replicationError("publication \"$name\" version $version does not exist", "42704"))
+            }
+            lift(catalog.drop(t, entry))?
+            return Ok(ResultSet([], [], [], "DROP PUBLICATION"))
+        }
+        let s = parseSelect(query)?
+        checkReplicationQuery(s)?
+        let (columns, _) = resultIn(t, s)?
+        let contract = contractOf(columns)
+        if op == "create" {
+            if have != null {
+                return Err(replicationError("publication \"$name\" version $version already exists", "42710"))
+            }
+            var grants = ""
+            for d in lift(publicationDefs(t))? {
+                if d.option("publication", "") == name {
+                    grants = d.option("grants", "")
+                }
+            }
+            let k = replicationKey(t, s, columns, key)?
+            let opts: Map<String, String> = ["columns": contract, "publication": name, "version": "$version", "grants": grants]
+            self.storeDef(t, entry, ReplicationDef(wire, "", false, "", k, query, opts))?
+            return Ok(ResultSet([], [], [], "CREATE PUBLICATION"))
+        }
+        let d = have ?? return Err(replicationError("publication \"$name\" version $version does not exist", "42704"))
+        if contract != d.option("columns", "") {
+            return Err(replicationError("the new query gives ($contract), not the columns of version $version (${d.option("columns", "")}): publish a new version", "42P17"))
+        }
+        let k = replicationKey(t, s, columns, d.key)?
+        if k != d.key {
+            return Err(replicationError("the new query's key is $k, not the key of version $version (${d.key}): publish a new version", "42P17"))
+        }
+        self.storeDef(t, entry, d.copy(query = query, generation = d.generation + 1))?
+        return Ok(ResultSet([], [], [], "ALTER PUBLICATION"))
+    }
+
+    internal fun subscriptionIn(t: any StoreTxn, op: String, name: String, url: String, publication: String, version: Int, table: String, key: List<String>, query: String, options: List<(String, String)>): Result<ResultSet, SqlError> {
+        let entry = "$SUBSCRIPTION_ENTRY$name"
+        let have = lift(subscriptionDef(t, name))?
+        if op == "create" {
+            if have != null {
+                return Err(replicationError("subscription \"$name\" already exists", "42710"))
+            }
+            var opts = Map<String, String>()
+            for (k, v) in options {
+                if not SUBSCRIPTION_OPTIONS.contains(k) {
+                    return Err(replicationError("unknown subscription option \"$k\"", "42601"))
+                }
+                opts[k] = v
+            }
+            opts["publication"] = "${publication}_v$version"
+            if query != "" {
+                let s = parseSelect(query)?
+                if s.from != publication or not s.joins.isEmpty or not s.groupBy.isEmpty {
+                    return Err(replicationError("a subscription's query reads its publication \"$publication\" alone, row by row (no join or group yet)", "0A000"))
+                }
+            }
+            storeDef(t, entry, ReplicationDef(name, url, false, table, key, query, opts))?
+            return Ok(ResultSet([], [], [], "CREATE SUBSCRIPTION"))
+        }
+        let d = have ?? return Err(replicationError("subscription \"$name\" does not exist", "42704"))
+        return match op {
+            "drop" -> {
+                lift(catalog.drop(t, entry))?
+                Ok(ResultSet([], [], [], "DROP SUBSCRIPTION"))
+            }
+            "pause" -> {
+                storeDef(t, entry, d.copy(paused = true))?
+                Ok(ResultSet([], [], [], "ALTER SUBSCRIPTION"))
+            }
+            "resume" -> {
+                storeDef(t, entry, d.copy(paused = false, generation = d.generation + 1))?
+                Ok(ResultSet([], [], [], "ALTER SUBSCRIPTION"))
+            }
+            else -> {
+                storeDef(t, entry, d.copy(rebuild = d.rebuild + 1))?
+                Ok(ResultSet([], [], [], "REFRESH SUBSCRIPTION"))
+            }
+        }
+    }
+}

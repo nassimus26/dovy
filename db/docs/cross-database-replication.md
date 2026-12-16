@@ -1,6 +1,6 @@
 # Replicating between databases
 
-> Status: specified on 2026-12-16, being built: first `create replication` (the engine every other form runs on), then publications and subscriptions, then `@Replicated` and `@Published`. This page describes the design; [Status](status.md) says which parts run.
+> Status: `create replication` runs (package `dovydb_replicate`, 2026-12-16): whole tables, columns, computed columns, filters, joins and groups, to another Dovy-DB database in the same program or to a Dovy-DB or PostgreSQL server; exactly once through crashes of either side (a kill -9 loop in `dovydb_stress replicate`) and through backups restored on either side; rows that fail stop it or are quarantined (`on_row_error`). Publications and subscriptions run between Dovy-DB databases over PostgreSQL's logical replication protocol (`pgoutput`, the server started with `PgServer.start(db, replication = { Publisher() })`), with the subscriber's select run at the source; a subscriber's select reads one publication, row by row (joins of publications come later). Still being built: PostgreSQL's own `CREATE SUBSCRIPTION` and Debezium against Dovy-DB (they also read PostgreSQL's catalog), `@Replicated` and `@Published`, the retention limits and the Dovy-Stream target. [Status](status.md) keeps the list.
 
 A service that owns its database often needs data that another service owns: the billing service needs the customers of the accounts service, the search service needs the products of the catalogue service. With one database per service, the same table ends up copied into several databases, and each team writes its own copier: a job that polls for changes, a queue that loses an event when a consumer crashes, a nightly full copy. Dovy-DB does this once, inside the database: a **replication** keeps a table of another database equal to the result of a query over this one, continuously, without losing or repeating a change.
 
@@ -136,7 +136,7 @@ Every replication of a source is a row of the view `dovy_replications`:
 | Column | Is |
 |---|---|
 | `name`, `target`, `target_table` | What it is |
-| `state` | `backfilling`, `streaming`, `retrying`, `paused`, `failed` or `lost` |
+| `state` | `backfilling`, `streaming`, `reconciling`, `retrying`, `paused`, `failed` or `lost` |
 | `applied_token` | The last source commit token the target holds |
 | `source_token` | The source's newest commit token |
 | `behind_commits` | Source commits after `applied_token` |
@@ -144,6 +144,7 @@ Every replication of a source is a row of the view `dovy_replications`:
 | `rows_written`, `batches` | Rows written to the target and target transactions, since the replication was created |
 | `retained_bytes` | The log and versions its slot holds back on the source |
 | `last_error`, `last_error_at` | The last error, kept after a retry succeeds |
+| `rejects` | Rows held in the target's `dovy_replication_rejects` (`on_row_error = 'quarantine'`) |
 
 ```sql
 select name, state, lag_ms, behind_commits from dovy_replications where lag_ms > 5000;

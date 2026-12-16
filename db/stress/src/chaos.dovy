@@ -24,7 +24,7 @@
 import cluster
 import cluster.{Cluster, ClusterConfig, Rebalancer}
 import cluster.consensus.{RaftPeer, RaftConfig}
-import dovydb.{DbError, DbErrorKind}
+import dovydb.{DbError, DbErrorKind, Isolation}
 import dovydb_cluster.*
 
 pub value ChaosConfig(
@@ -37,6 +37,16 @@ pub value ChaosConfig(
     pub round: Duration = 1500ms,
     pub grace: Duration = 2s,
     pub seed: Int = 1,
+    // Clients running list-append transactions beside the transfers,
+    // whose history the isolation checker reads at the end.
+    pub appenders: Int = 0,
+    pub appendKeys: Int = 12,
+    // Cut the power of every node at once after the rounds, restart them
+    // all on their directories, then check.
+    pub powerCut: Bool = false,
+    // Also crash nodes in the middle of a range split and of a replica
+    // move.
+    pub midOperationCrashes: Bool = false,
 )
 
 shared class Member(internal id: Int, internal dir: String, internal port: Int, internal node: Cluster, internal db: ClusterDatabase) {
@@ -91,6 +101,89 @@ internal fun accountKey(i: Int): Bytes {
     return "$l-acct-$i".bytes()
 }
 
+// List keys spread over every range, like the accounts.
+internal fun listKey(k: Int): Bytes {
+    let letters = "abcdefghijklmnopqrstuvwxyz"
+    let l = letters.bytes().slice(k % 26, k % 26 + 1).decodeUtf8() ?? "a"
+    return "$l-list-$k".bytes()
+}
+
+// One list-append transaction on a cluster node, recorded whatever its end.
+internal fun clusterAppend(member: Member, keys: Int, rng: Rng, rec: Recorder, stats: Stats) {
+    let id = rec.id()
+    let began = now()
+    let base = (id / (keys * 20)) * keys
+    rec.used(base + keys)
+    // The plan is drawn first, so a transaction given up on still says
+    // which elements it may have appended.
+    var plan = List<Mop>()
+    var appended = Set<Int>()
+    for s in 0..<(1 + rng.next(4)) {
+        let key = base + rng.next(keys)
+        if rng.next(2) == 0 or appended.contains(key) {
+            plan.add(Mop(false, key))
+        } else {
+            appended.add(key)
+            plan.add(Mop(true, key, id * 16 + s))
+        }
+    }
+    let writes = plan.filter { it.append }
+    let outcome = timeout<(List<Mop>, Result<Unit, DbError>, Bool)>(90s) {
+        let t = member.db.begin()
+        var mops = List<Mop>()
+        var failed: DbError? = null
+        for m in plan {
+            let current = match t.get(listKey(m.key)) {
+                Ok(v) -> v
+                Err(e) -> {
+                    failed = e
+                    break
+                }
+            }
+            if not m.append {
+                mops.add(Mop(false, m.key, 0, listOf(current)))
+                continue
+            }
+            let text = current?.decodeUtf8() ?? ""
+            t.put(listKey(m.key), (if text == "" { "${m.element}" } else { "$text,${m.element}" }).bytes())
+            mops.add(m)
+        }
+        let stepError = failed
+        if stepError != null {
+            t.rollback()
+            let refused: Result<Unit, DbError> = Err(stepError)
+            (mops, refused, false)
+        } else {
+            (mops, t.commit(), true)
+        }
+    }
+    let (mops, r, committing) = outcome ?? {
+        if not member.isStopped() {
+            stats.failure("append T$id on running node ${member.id} did not end in 90 s")
+        }
+        stats.count("appends of unknown outcome")
+        rec.add(Txn(id, writes, false, began, -1, true))
+        return
+    }
+    match r {
+        Ok(_) -> {
+            stats.count("appends committed")
+            rec.add(Txn(id, mops, true, began, now()))
+        }
+        Err(e) -> {
+            if not committing or e.kind == DbErrorKind.Conflict {
+                // Rolled back before its commit, or refused by it.
+                stats.count("appends refused")
+                rec.add(Txn(id, mops, false, began, 0))
+            } else {
+                // A dead node or a lost majority: the outcome is unknown.
+                stats.count("appends of unknown outcome")
+                rec.add(Txn(id, writes, false, began, -1, true))
+            }
+        }
+    }
+}
+
 internal fun recordKey(id: Int): Bytes = numbered("x-rec-", id)
 
 // The membership watches, kept by the fiber that runs the rounds.
@@ -110,8 +203,8 @@ class Watches() {
     }
 }
 
-internal fun startMember(id: Int, dir: String, port: Int, seeds: List<String>, peers: List<RaftPeer>, layout: Layout, c: ChaosConfig, watches: Watches): Result<Member, String> {
-    let node = match cluster.join(ClusterConfig(name = "chaos-$id", port = port, seeds = seeds, labels = databaseLabels(id))) {
+internal fun startMember(id: Int, dir: String, port: Int, seeds: List<String>, peers: List<RaftPeer>, layout: Layout, c: ChaosConfig, watches: Watches, alone: Bool = false): Result<Member, String> {
+    let node = match cluster.join(ClusterConfig(name = "chaos-$id", port = port, seeds = seeds, labels = databaseLabels(id), startAlone = alone)) {
         Ok(n) -> n
         Err(e) -> return Err("node $id: ${e.message}")
     }
@@ -136,6 +229,28 @@ internal fun startMember(id: Int, dir: String, port: Int, seeds: List<String>, p
     }
     watches.add(id, db.rebalanceOnMembership(grace = c.grace, every = Duration(100000000)))
     return Ok(Member(id, dir, node.node.port, node, db))
+}
+
+// Crash `victim` and restart it on its directory and port before its
+// grace period ends.
+internal fun crashAndRestart(victim: Member, members: Members, watches: Watches, c: ChaosConfig, stats: Stats, what: String) {
+    _ = members.remove(victim.id)
+    stopMember(victim, watches)
+    sleep(Duration(c.grace.nanos / 4))
+    var known = List<RaftPeer>()
+    for m in members.all() {
+        known.add(RaftPeer(m.id, m.node.node))
+    }
+    let anyDb = members.all()[0].db
+    let rejoin = members.all().map({ m -> "127.0.0.1:${m.port}" })
+    match startMember(victim.id, victim.dir, victim.port, rejoin, known, anyDb.layout(), c, watches) {
+        Ok(m) -> {
+            members.add(m)
+            stats.count("crashes")
+            printError("$what ${victim.id} crashed and restarted")
+        }
+        Err(e) -> stats.failure("$what: restart of ${victim.id}: $e")
+    }
 }
 
 internal fun stopMember(m: Member, watches: Watches) {
@@ -292,6 +407,27 @@ pub fun clusterChaos(c: ChaosConfig): Report {
             }
         }
     }
+    let rec = Recorder()
+    for a in 0..<c.appenders {
+        let seed = c.seed * 31337 + a
+        load.spawn {
+            let rng = Rng.seeded(seed)
+            var turn = a
+            while running.get("stop") == 0 {
+                let member = members.pick(turn) ?? break
+                clusterAppend(member, c.appendKeys, rng, rec, stats)
+                turn += 1
+            }
+        }
+    }
+    // No transfer at all for 150 s, through any fault, is a freeze.
+    let watch = watchdog(stats, 150s, load, {
+        var groups = List<String>()
+        for m in members.all() {
+            groups.add("node ${m.id}: ${m.db.describeGroups()}")
+        }
+        "in flight: ${inflight.busy()}; ${groups.join("; ")}"
+    })
     // The rounds.
     let rng = Rng.seeded(c.seed)
     var nextId = c.nodes + 1
@@ -299,16 +435,19 @@ pub fun clusterChaos(c: ChaosConfig): Report {
     sleep(c.round)
     for round in 0..<c.rounds {
         let live = members.all()
-        let roll = rng.next(4)
+        let roll = rng.next(if c.midOperationCrashes { 6 } else { 4 })
         if roll == 0 and nextId <= c.maxNodes {
             let id = nextId
             nextId += 1
             let current = live[0].db.layout()
             var known = List<RaftPeer>()
+            // Every live member is a seed: the first node may be gone.
+            var liveSeeds = List<String>()
             for m in live {
                 known.add(RaftPeer(m.id, m.node.node))
+                liveSeeds.add("127.0.0.1:${m.node.node.port}")
             }
-            match startMember(id, freshDir("chaos-node-$id"), 0, seeds, known, current, c, watches) {
+            match startMember(id, freshDir("chaos-node-$id"), 0, liveSeeds, known, current, c, watches) {
                 Ok(m) -> {
                     members.add(m)
                     stats.count("joins")
@@ -319,24 +458,52 @@ pub fun clusterChaos(c: ChaosConfig): Report {
         } else if roll == 1 or (roll == 0) {
             // A node crashes and comes back on its directory and port
             // before its grace period ends.
-            let victim = live[rng.next(live.count)]
-            _ = members.remove(victim.id)
-            stopMember(victim, watches)
-            sleep(Duration(c.grace.nanos / 4))
-            var known = List<RaftPeer>()
-            for m in members.all() {
-                known.add(RaftPeer(m.id, m.node.node))
-            }
-            let anyDb = members.all()[0].db
-            let rejoin = members.all().map({ m -> "127.0.0.1:${m.port}" })
-            match startMember(victim.id, victim.dir, victim.port, rejoin, known, anyDb.layout(), c, watches) {
-                Ok(m) -> {
-                    members.add(m)
-                    stats.count("crashes")
-                    printError("round $round at ${(now() - start) / 1000000} ms: node ${victim.id} crashed and restarted")
+            crashAndRestart(live[rng.next(live.count)], members, watches, c, stats, "round $round at ${(now() - start) / 1000000} ms: node")
+        } else if roll == 4 {
+            // A range splits while the leader of the range crashes.
+            let letters = "abcdefghijklmnopqrstuvwxyz"
+            let i = rng.next(26)
+            let at = "${letters.bytes().slice(i, i + 1).decodeUtf8() ?? "m"}-split-$round".bytes()
+            let range = live[0].db.layout().rangeOf(at)
+            let leader = live.find({ m -> m.db.leads(range.id) }) ?? live[rng.next(live.count)]
+            let asker = live[rng.next(live.count)]
+            let side = TaskScope()
+            side.spawn {
+                let r = timeout(60s) { asker.db.split(range.id, at) }
+                if r == null and not asker.isStopped() {
+                    stats.failure("round $round: a split of range ${range.id} on running node ${asker.id} did not end in 60 s")
                 }
-                Err(e) -> stats.failure("round $round: restart of ${victim.id}: $e")
             }
+            sleep(Duration(1000000 * rng.next(200)))
+            crashAndRestart(leader, members, watches, c, stats, "round $round at ${(now() - start) / 1000000} ms: split of range ${range.id} at ${at.decodeUtf8() ?? ""}, then leader")
+            side.close()
+            stats.count("splits under a crash")
+        } else if roll == 5 {
+            // A range's replica moves while the node it leaves or the node
+            // it goes to crashes.
+            let layoutNow = live[0].db.layout()
+            let range = layoutNow.ranges[rng.next(layoutNow.ranges.count)]
+            let targets = live.filter { not range.replicas.contains(it.id) }
+            let sources = live.filter { range.replicas.contains(it.id) }
+            if targets.isEmpty or sources.isEmpty {
+                sleep(c.round)
+                continue
+            }
+            let from = sources[rng.next(sources.count)]
+            let to = targets[rng.next(targets.count)]
+            let asker = live[rng.next(live.count)]
+            let side = TaskScope()
+            side.spawn {
+                let r = timeout(60s) { asker.db.move(range.id, from.id, to.id) }
+                if r == null and not asker.isStopped() {
+                    stats.failure("round $round: a move of range ${range.id} on running node ${asker.id} did not end in 60 s")
+                }
+            }
+            sleep(Duration(1000000 * rng.next(300)))
+            let victim = if rng.next(2) == 0 { from } else { to }
+            crashAndRestart(victim, members, watches, c, stats, "round $round at ${(now() - start) / 1000000} ms: move of range ${range.id} from ${from.id} to ${to.id}, then node")
+            side.close()
+            stats.count("moves under a crash")
         } else if roll == 2 and live.count > c.factor {
             // A node is lost for good.
             let victim = live[rng.next(live.count)]
@@ -385,9 +552,52 @@ pub fun clusterChaos(c: ChaosConfig): Report {
             printError("  node ${m.id}: ${m.db.describeGroups()}")
         }
     }
-    load.join()
+    watch.join(load)
+    watch.close()
     watchdog.close()
     load.close()
+    if c.powerCut {
+        // Every node loses power at once, then all come back on their
+        // directories and ports.
+        let before = members.all()
+        let layoutBefore = before[0].db.layout()
+        var known = List<RaftPeer>()
+        for m in before {
+            known.add(RaftPeer(m.id, m.node.node))
+        }
+        for m in before {
+            _ = members.remove(m.id)
+            stopMember(m, watches)
+        }
+        printError("power cut: ${before.count} nodes stopped at once")
+        stats.count("power cuts")
+        let addresses = before.map({ m -> "127.0.0.1:${m.port}" })
+        for m in before {
+            let others = addresses.filter { it != "127.0.0.1:${m.port}" }
+            match startMember(m.id, m.dir, m.port, others, known, layoutBefore, c, watches, alone = true) {
+                Ok(back) -> members.add(back)
+                Err(e) -> stats.failure("power cut: restart of ${m.id}: $e")
+            }
+        }
+        for r in layoutBefore.ranges {
+            if not within(30s, { members.all().any({ it.db.leads(r.id) }) }) {
+                stats.failure("power cut: range ${r.id} elected no leader")
+            }
+        }
+    }
+    // Every range ends with its replicas on live nodes, at least as many
+    // as the factor, whatever the faults stopped half way.
+    let liveIds = members.all().map({ m -> m.id })
+    let settled = within(c.grace + 60s, {
+        members.all().all({ m -> m.db.layout().ranges.all({ r -> r.replicas.count >= c.factor and r.replicas.all({ liveIds.contains(it) }) }) })
+    })
+    if not settled {
+        var views = List<String>()
+        for m in members.all() {
+            views.add("node ${m.id} sees " + m.db.layout().ranges.map({ r -> "${r.id}:${r.replicas}" }).join(" "))
+        }
+        stats.failure("the ranges did not settle on ${c.factor} live replicas each (live ${liveIds}; ${views.join("; ")})")
+    }
     let report = reportOf("cluster chaos", settings, stats, start)
     // Every live node sees the same, settled state.
     let sent = transfers.sentAll()
@@ -407,12 +617,69 @@ pub fun clusterChaos(c: ChaosConfig): Report {
             stats.failure("node ${m.id}: $lastProblem")
         }
     }
+    if c.appenders > 0 {
+        checkAppends(members.all(), rec, stats)
+    }
     stats.count("live nodes at the end", members.count())
     stats.count("transfers sent", sent.count)
     for m in members.all() {
         stopMember(m, watches)
     }
     return Report(report.workload, report.settings, report.seconds, report.operations, report.p50, report.p99, report.p999, report.maxMicros, stats.counters(), stats.failureList())
+}
+
+// The isolation checker over the list-append history: every live node
+// must read the same final lists, and the history must be serializable.
+internal fun checkAppends(live: List<Member>, rec: Recorder, stats: Stats) {
+    var first: Map<Int, List<Int>>? = null
+    for m in live {
+        var finals = Map<Int, List<Int>>()
+        var read = false
+        let end = now() + 20000000000
+        while not read and now() < end {
+            let t = m.db.begin()
+            var ok = true
+            finals = Map()
+            for k in 0..<rec.keys {
+                match t.get(listKey(k)) {
+                    Ok(v) -> {
+                        finals[k] = listOf(v)
+                    }
+                    Err(_) -> {
+                        ok = false
+                        break
+                    }
+                }
+            }
+            t.rollback()
+            read = ok
+            if not read {
+                sleep(200ms)
+            }
+        }
+        if not read {
+            stats.failure("node ${m.id}: the final lists could not be read")
+            continue
+        }
+        let seen = first
+        if seen == null {
+            first = finals
+        } else if seen != finals {
+            stats.failure("node ${m.id} reads other final lists than node ${live[0].id}")
+        }
+    }
+    let finals = first ?? return
+    let history = rec.all()
+    let found = check(history, finals, Isolation.Serializable)
+    stats.count("isolation history", history.count)
+    for (kind, n) in found.counts {
+        stats.count(if kind.startsWith("allowed") { kind } else { "anomaly: $kind" }, n)
+    }
+    for ex in found.examples {
+        if not ex.startsWith("allowed") {
+            stats.failure(ex)
+        }
+    }
 }
 
 internal fun moveMoney(t: ClusterTransaction, a: Int, b: Int, amount: Int, id: Int): Result<Unit, DbError> {

@@ -44,12 +44,13 @@ pub fun durationMs(text: String, otherwise: Int): Int {
 }
 
 // What a replication is doing, as `dovy_replications` shows it.
-pub enum ReplicationState { Starting, Backfilling, Streaming, Retrying, Paused, Failed, Lost, Stopped }
+pub enum ReplicationState { Starting, Backfilling, Streaming, Reconciling, Retrying, Paused, Failed, Lost, Stopped }
 
 pub fun stateName(s: ReplicationState): String = match s {
     ReplicationState.Starting -> "starting"
     ReplicationState.Backfilling -> "backfilling"
     ReplicationState.Streaming -> "streaming"
+    ReplicationState.Reconciling -> "reconciling"
     ReplicationState.Retrying -> "retrying"
     ReplicationState.Paused -> "paused"
     ReplicationState.Failed -> "failed"
@@ -78,6 +79,7 @@ internal shared class Figures() {
     var batches = 0
     var lastError = ""
     var lastErrorAt = 0
+    var rejectCount = 0
 
     internal fun set(s: ReplicationState) {
         state = s
@@ -104,7 +106,21 @@ internal shared class Figures() {
         lastErrorAt = __wallNanos() / 1000000
     }
 
+    internal fun rejected(n: Int) {
+        rejectCount = n
+    }
+
+    internal fun rejects(): Int = rejectCount
+
     internal fun snapshot(): (ReplicationState, Int, Int, Int, Int, Int, String, Int) = (state, appliedToken, appliedWall, pendingWall, rows, batches, lastError, lastErrorAt)
+}
+
+internal fun shownDatum(d: Datum): String = match d {
+    Datum.Null -> "null"
+    Datum.B(v) -> if v { "true" } else { "false" }
+    Datum.I(v) -> "$v"
+    Datum.F(v) -> "$v"
+    Datum.S(v) -> v
 }
 
 // A source row a batch changed: its table and its row id.
@@ -129,6 +145,25 @@ pub class Replication(
     internal var select = parseSelect("select 1").ok() ?? fail("a constant query does not parse")
     internal var keyExprs = List<Expr>()
     internal var lastStateWrite = 0
+    // The source's history id, read at each turn.
+    internal var sourceHistory = ""
+    // The keys quarantined in the target, by `keyText`.
+    internal var rejected = Set<String>()
+    // Where the definition lives (a publication's is under
+    // `PUBLICATION_ENTRY`), the slot when not the replication's own, and
+    // whether a backfill is written in one transaction whatever the
+    // options say (a subscriber over the wire).
+    pub var entry: String = REPLICATION_ENTRY
+    pub var slotOverride: String = ""
+    pub var atomicBackfill: Bool = false
+
+    internal fun slot(): String = if slotOverride != "" { slotOverride } else { slotName(def.name) }
+
+    internal fun lookup(t: any Kv): Result<ReplicationDef?, DbError> =
+        if entry == PUBLICATION_ENTRY { publicationDef(t, def.name) } else { replicationDef(t, def.name) }
+    // Tokens applied, with when: the slot stays `restore_margin` behind,
+    // so that a target restored from a recent backup replays from it.
+    internal var heldTokens = List<(Int, Int)>()
 
     // A replication defined in code, without SQL: `query` over `source`
     // kept in `table` of `target`, by `key`.
@@ -151,7 +186,7 @@ pub class Replication(
         let now = __wallNanos()
         let lag = if behind == 0 or pendingWall == 0 { 0 } else { (now - pendingWall) / 1000000 }
         _ = appliedWall
-        return ReplicationStatus(def.name, target.targetName(), def.table, stateName(state), applied, newest, behind, if lag < 0 { 0 } else { lag }, rows, batches, retainedBytes(), lastError, lastErrorAt)
+        return ReplicationStatus(def.name, target.targetName(), def.table, stateName(state), applied, newest, behind, if lag < 0 { 0 } else { lag }, rows, batches, retainedBytes(), lastError, lastErrorAt, figures.rejects())
     }
 
     internal fun retainedBytes(): Int {
@@ -226,6 +261,16 @@ pub class Replication(
         }
         t.rollback()
         return found
+    }
+
+    // `s` giving only the key columns: what finds the keys a change
+    // touches, without computing (and failing on) the other columns.
+    internal fun keysOnly(s: Select): Select {
+        var items = List<SelectItem>()
+        for (i, k) in def.key.indexed() {
+            items.add(SelectItem(keyExprs[i], k, null))
+        }
+        return s.copy(items = items, orderBy = [], limit = null, offset = null)
     }
 
     internal fun restricted(extra: Expr): Select {
@@ -349,9 +394,9 @@ pub class Replication(
             upserts.add(r)
             keep.add(keyOf(columns, r))
         }
-        let state = TargetState(token, wall, phase, token, rowsByKey.count, def.generation, def.rebuild, columnsText(columns))
+        let state = TargetState(token, wall, phase, token, rowsByKey.count, def.generation, def.rebuild, columnsText(columns), sourceHistory)
         let clear = created or (st == null and def.option("initial", "truncate") == "truncate")
-        target.apply(Batch(def.name, def.table, columns, def.key, upserts, [], state, keep = if clear { null } else { keep }, clear = clear))?
+        write(Batch(def.name, def.table, columns, def.key, upserts, [], state, keep = if clear { null } else { keep }, clear = clear, clearRejects = true))?
         figures.wrote(token, wall, upserts.count)
         lastStateWrite = __wallNanos()
         return Ok(state)
@@ -369,11 +414,11 @@ pub class Replication(
     // Start the first copy: the slot taken at the newest commit, whose
     // result is the backfill.
     internal fun startBackfill(): Result<TargetState, ReplicateError> {
-        let token = match source.setSlot(slotName(def.name)) {
+        let token = match source.setSlot(slot()) {
             Ok(v) -> v
             Err(e) -> return Err(ReplicateError(e.detail, e.sqlState))
         }
-        return Ok(TargetState(0, 0, "backfill", token, 0, def.generation, def.rebuild, ""))
+        return Ok(TargetState(0, 0, "backfill", token, 0, def.generation, def.rebuild, "", sourceHistory))
     }
 
     // Write the backfill's rows in key order, `batch_rows` a transaction,
@@ -387,7 +432,7 @@ pub class Replication(
         t.rollback()
         let (columns, rows) = made?
         let wall = __wallNanos()
-        if def.option("backfill", "batched") == "atomic" {
+        if atomicBackfill or def.option("backfill", "batched") == "atomic" {
             return resync(token, wall, if st.position == 0 { null } else { st }, "stream")
         }
         let rowsByKey = byKey(columns, rows)?
@@ -419,8 +464,8 @@ pub class Replication(
             if last and merge {
                 keep = ordered.map { keyOf(columns, it.1) }
             }
-            state = TargetState(if last { token } else { 0 }, if last { wall } else { 0 }, if last { "stream" } else { "backfill" }, token, end, def.generation, def.rebuild, columnsText(columns))
-            target.apply(Batch(def.name, def.table, columns, def.key, chunk, [], state, keep = keep, clear = first and not merge))?
+            state = TargetState(if last { token } else { 0 }, if last { wall } else { 0 }, if last { "stream" } else { "backfill" }, token, end, def.generation, def.rebuild, columnsText(columns), sourceHistory)
+            write(Batch(def.name, def.table, columns, def.key, chunk, [], state, keep = keep, clear = first and not merge, clearRejects = first))?
             figures.wrote(if last { token } else { 0 }, wall, chunk.count)
             report()
             first = false
@@ -451,7 +496,7 @@ pub class Replication(
     // Whether commit `e` changes the definition or the schema of a table
     // the query reads.
     internal fun isControl(e: ChangeEvent): Bool {
-        var watched = ["${CATALOG_KEYS}$REPLICATION_ENTRY${def.name}"]
+        var watched = ["${CATALOG_KEYS}$entry${def.name}"]
         for (table, _) in tablesOf(select) {
             watched.add("$CATALOG_KEYS$table")
             watched.add("${CATALOG_KEYS}constraints:$table")
@@ -515,7 +560,7 @@ pub class Replication(
                 let upto: Int = min(at + 500, values.count)
                 let part = values.slice(at, upto)
                 at += 500
-                let (columns, rows) = resultAt(t, restricted(anyOf(pk.map { Expr.Col(alias, it) }, part)))?
+                let (columns, rows) = resultAt(t, keysOnly(restricted(anyOf(pk.map { Expr.Col(alias, it) }, part))))?
                 for r in rows {
                     let k = keyOf(columns, r)
                     into[keyText(k)] = k
@@ -541,6 +586,120 @@ pub class Replication(
             }
         }
         return Ok((columns, all))
+    }
+
+    internal fun quarantining(): Bool = def.option("on_row_error", "stop") == "quarantine"
+
+    // `rowsFor`, and with `on_row_error = 'quarantine'` a key whose row
+    // cannot be computed is left out and added to `rejects`.
+    internal fun rowsOrRejects(t: any StoreTxn, keys: List<List<Datum>>, token: Int, rejects: inout List<Reject>): Result<(List<Column>, Map<String, List<Datum>>), ReplicateError> {
+        let all = rowsFor(t, keys)
+        match all {
+            Ok(v) -> return Ok(v)
+            Err(e) -> {
+                if e.retry or not quarantining() {
+                    return Err(e)
+                }
+            }
+        }
+        var columns = List<Column>()
+        var rows = Map<String, List<Datum>>()
+        for k in keys {
+            match rowsFor(t, [k]) {
+                Ok((cols, one)) -> {
+                    if not cols.isEmpty {
+                        columns = cols
+                    }
+                    for (kt, r) in one {
+                        rows[kt] = r
+                    }
+                }
+                Err(err) -> {
+                    if err.retry {
+                        return Err(err)
+                    }
+                    rejects.add(Reject(keyText(k), token, "", err.detail))
+                }
+            }
+        }
+        return Ok((columns, rows))
+    }
+
+    // Write `b` to the target. Keys it writes that were quarantined leave
+    // the rejects; with `on_row_error = 'quarantine'`, rows the target
+    // refuses are found one by one and quarantined in the same
+    // transaction as the others.
+    internal fun write(given: Batch): Result<Unit, ReplicateError> {
+        var cleared = List<String>()
+        if not rejected.isEmpty {
+            var keys = given.upserts.map { keyText(keyOf(given.columns, it)) }
+            for k in given.deletes {
+                keys.add(keyText(k))
+            }
+            for k in keys {
+                if rejected.contains(k) and not (given.rejects.any { it.key == k }) {
+                    cleared.add(k)
+                }
+            }
+        }
+        let b = given.copy(cleared = cleared)
+        match target.apply(b) {
+            Ok(_) -> {
+                settleRejects(b)
+                return Ok(Unit)
+            }
+            Err(e) -> {
+                if e.retry or not quarantining() {
+                    return Err(e)
+                }
+                var upserts = List<List<Datum>>()
+                var deletes = List<List<Datum>>()
+                var rejects = b.rejects
+                for r in b.upserts {
+                    let refused = target.probe(Batch(def.name, def.table, b.columns, def.key, [r], [], b.state))
+                    if refused != null {
+                        if refused.retry {
+                            return Err(refused)
+                        }
+                        rejects.add(Reject(keyText(keyOf(b.columns, r)), b.state.token, r.map(shownDatum).join("|"), refused.detail))
+                    } else {
+                        upserts.add(r)
+                    }
+                }
+                for k in b.deletes {
+                    let refused = target.probe(Batch(def.name, def.table, b.columns, def.key, [], [k], b.state))
+                    if refused != null {
+                        if refused.retry {
+                            return Err(refused)
+                        }
+                        rejects.add(Reject(keyText(k), b.state.token, "", refused.detail))
+                    } else {
+                        deletes.add(k)
+                    }
+                }
+                if rejects.count == b.rejects.count {
+                    // No row alone is refused: the batch as a whole is.
+                    return Err(e)
+                }
+                let fixed = b.copy(upserts = upserts, deletes = deletes, rejects = rejects, cleared = b.cleared.filter { k -> not (rejects.any { it.key == k }) })
+                target.apply(fixed)?
+                settleRejects(fixed)
+                return Ok(Unit)
+            }
+        }
+    }
+
+    internal fun settleRejects(b: Batch) {
+        if b.clearRejects {
+            rejected = Set<String>()
+        }
+        for k in b.cleared {
+            rejected.remove(k)
+        }
+        for r in b.rejects {
+            rejected.add(r.key)
+        }
+        figures.rejected(rejected.count)
     }
 
     // Apply the commits `events`, none of them a control commit, after the
@@ -586,7 +745,7 @@ pub class Replication(
                 touched[table] = ids
             }
         }
-        let state = TargetState(last.commit, last.wall, "stream", st.backfillToken, st.position, st.generation, st.rebuild, st.columns)
+        let state = TargetState(last.commit, last.wall, "stream", st.backfillToken, st.position, st.generation, st.rebuild, st.columns, sourceHistory)
         if touched.isEmpty {
             return Ok(Applied(state, 0, false))
         }
@@ -606,26 +765,37 @@ pub class Replication(
         for (_, k) in keys {
             keyList.add(k)
         }
-        let (columnsBefore, before) = rowsFor(base, keyList)?
-        let (columnsAfter, after) = rowsFor(end, keyList)?
-        _ = columnsBefore
+        var rejects = List<Reject>()
+        // A row that could not be computed before the batch is taken as
+        // absent.
+        var unknown = List<Reject>()
+        let (columnsBefore, before) = rowsOrRejects(base, keyList, last.commit, &unknown)?
+        let (columnsAfter, after) = rowsOrRejects(end, keyList, last.commit, &rejects)?
+        var failed = Set<String>()
+        for r in rejects {
+            failed.add(r.key)
+        }
         var upserts = List<List<Datum>>()
         var deletes = List<List<Datum>>()
+        var fresh = List<String>()
         for (k, r) in after {
             if before[k] != r {
                 upserts.add(r)
+                if before[k] == null {
+                    fresh.add(keyText(keyOf(columnsAfter, r)))
+                }
             }
         }
         for (k, r) in before {
-            if after[k] == null {
+            if after[k] == null and not failed.contains(k) {
                 deletes.add(keyOf(columnsBefore, r))
             }
         }
-        if upserts.isEmpty and deletes.isEmpty {
+        if upserts.isEmpty and deletes.isEmpty and rejects.isEmpty {
             return Ok(Applied(state, 0, false))
         }
         let columns = if columnsAfter.isEmpty { columnsBefore } else { columnsAfter }
-        target.apply(Batch(def.name, def.table, columns, def.key, upserts, deletes, state))?
+        write(Batch(def.name, def.table, columns, def.key, upserts, deletes, state, rejects = rejects, fresh = fresh))?
         return Ok(Applied(state, upserts.count + deletes.count, true))
     }
 
@@ -638,10 +808,56 @@ pub class Replication(
         return Ok(Unit)
     }
 
+    // Move the slot to the newest applied token older than
+    // `restore_margin`.
     internal fun moveSlot(token: Int) {
-        if not stop.isStopped {
-            _ = source.setSlot(slotName(def.name), token)
+        if stop.isStopped {
+            return
         }
+        let now = __wallNanos()
+        let margin = durationMs(def.option("restore_margin", ""), 86400000) * 1000000
+        // One entry a second at most: the newest token applied in it.
+        let n = heldTokens.count
+        if n > 0 and now - heldTokens[n - 1].1 < 1000000000 {
+            heldTokens[n - 1] = (token, heldTokens[n - 1].1)
+        } else {
+            heldTokens.add((token, now))
+        }
+        var to = -1
+        var keep = List<(Int, Int)>()
+        for (t, at) in heldTokens {
+            if now - at >= margin {
+                to = t
+            } else {
+                keep.add((t, at))
+            }
+        }
+        heldTokens = keep
+        // Never past what the target says it holds (a subscriber's
+        // confirmed position).
+        let confirmed = target.confirmed(token)
+        if to > confirmed {
+            to = confirmed
+        }
+        if to > 0 {
+            _ = source.setSlot(slot(), to)
+        }
+    }
+
+    // Write the whole result at the newest commit over the target's
+    // copy, removing the rows the source no longer gives: after the
+    // source or the target was restored from a backup.
+    internal fun reconcile(st: TargetState): Result<TargetState, ReplicateError> {
+        figures.set(ReplicationState.Reconciling)
+        report()
+        let token = match source.setSlot(slot()) {
+            Ok(v) -> v
+            Err(e) -> return Err(ReplicateError(e.detail, e.sqlState))
+        }
+        heldTokens = []
+        let state = resync(token, __wallNanos(), st, "stream")?
+        moveSlot(state.token)
+        return Ok(state)
     }
 
     // Release the slot of a dropped replication, unless it was dropped
@@ -651,7 +867,7 @@ pub class Replication(
         let kept = t.get(keepSlotKey(def.name)).ok() ?? null
         t.rollback()
         if kept == null {
-            _ = source.dropSlot(slotName(def.name))
+            _ = source.dropSlot(slot())
         }
         forgetReplication(source, def.name)
     }
@@ -662,7 +878,7 @@ pub class Replication(
             return Ok(def)
         }
         let t = past(token)?
-        let d = replicationDef(t, def.name)
+        let d = lookup(t)
         t.rollback()
         return match d {
             Ok(v) -> Ok(v)
@@ -708,6 +924,7 @@ pub class Replication(
                         idle += 1
                         if idle % 250 == 0 {
                             report()
+                            target.idle(st.token)
                         }
                         if stop.isStopped {
                             break
@@ -799,7 +1016,7 @@ pub class Replication(
     internal fun turn(): Result<Bool, ReplicateError> {
         if fromCatalog {
             let t = source.begin(Isolation.ReadCommitted)
-            let found = replicationDef(t, def.name)
+            let found = lookup(t)
             t.rollback()
             let d = match found {
                 Ok(v) -> v ?? return Ok(false)
@@ -814,11 +1031,20 @@ pub class Replication(
             return Ok(true)
         }
         plan(def)?
+        sourceHistory = match source.history() {
+            Ok(v) -> v
+            Err(e) -> return Err(ReplicateError(e.detail, e.sqlState))
+        }
+        rejected = Set<String>()
+        for k in target.rejectedKeys(def.name)? {
+            rejected.add(k)
+        }
+        figures.rejected(rejected.count)
         let st = target.stateOf(def.name)?
         var state = if st == null or st.rebuild != def.rebuild { startBackfill()? } else { st }
         if state.phase == "backfill" {
             // The backfill's token must still be held.
-            match source.setSlot(slotName(def.name), state.backfillToken) {
+            match source.setSlot(slot(), state.backfillToken) {
                 Ok(_) -> {}
                 Err(e) -> {
                     if e.sqlState == "55000" {
@@ -834,14 +1060,28 @@ pub class Replication(
             }
             moveSlot(state.token)
         }
-        match source.setSlot(slotName(def.name), state.token) {
+        let (_, newest) = match source.slots() {
+            Ok(v) -> v
+            Err(e) -> return Err(ReplicateError(e.detail, e.sqlState))
+        }
+        if (state.history != "" and state.history != sourceHistory) or state.token > newest {
+            // The source was restored from a backup: the copy may hold rows
+            // it lost.
+            if def.option("on_source_restore", "reconcile") == "stop" {
+                figures.set(ReplicationState.Failed)
+                return Err(ReplicateError("the source was restored from a backup (its history changed): refresh replication ${def.name} to copy it again", "55000", retry = false))
+            }
+            state = reconcile(state)?
+        }
+        match source.setSlot(slot(), state.token) {
             Ok(_) -> {}
             Err(e) -> {
-                if e.sqlState == "55000" {
-                    figures.set(ReplicationState.Lost)
-                    return Err(ReplicateError("the source no longer holds the commits after token ${state.token}: refresh replication ${def.name}", "55000", retry = false))
+                if e.sqlState != "55000" {
+                    return Err(ReplicateError(e.detail, e.sqlState))
                 }
-                return Err(ReplicateError(e.detail, e.sqlState))
+                // The target is behind what the source still holds: it was
+                // restored from an older backup.
+                state = reconcile(state)?
             }
         }
         if state.generation != def.generation {
@@ -915,7 +1155,7 @@ pub class Replication(
         while not stop.isStopped {
             sleepFor(200)
             let t = source.begin(Isolation.ReadCommitted)
-            let found = replicationDef(t, def.name).ok() ?? null
+            let found = lookup(t).ok() ?? null
             t.rollback()
             let d = found ?? return false
             if d.generation != generation or d.rebuild != rebuild {
@@ -936,17 +1176,22 @@ pub fun targetOf(d: ReplicationDef, locals: Map<String, Database>): Result<any R
         let db = locals[d.target] ?? return Err(ReplicateError("no database named \"${d.target}\" was given to this program's replications", "42704"))
         return Ok(SqlTarget(LocalLink(d.target, db)))
     }
-    var password = ""
+    return Ok(SqlTarget(PgLink.url(d.target, passwordOf(d)?)?))
+}
+
+// The password `password_from` names: `env:NAME` or `file:PATH`.
+pub fun passwordOf(d: ReplicationDef): Result<String, ReplicateError> {
     let from = d.option("password_from", "")
     if from.startsWith("env:") {
-        password = os.env(from.__slice(4, from.byteCount)) ?? return Err(ReplicateError("the environment variable of $from is not set", "28P01"))
-    } else if from.startsWith("file:") {
-        password = match fs.readText(from.__slice(5, from.byteCount)) {
-            Ok(t) -> t.trim()
-            Err(e) -> return Err(ReplicateError("cannot read the password of $from: ${e.message}", "28P01"))
+        return Ok(os.env(from.__slice(4, from.byteCount)) ?? return Err(ReplicateError("the environment variable of $from is not set", "28P01")))
+    }
+    if from.startsWith("file:") {
+        return match fs.readText(from.__slice(5, from.byteCount)) {
+            Ok(t) -> Ok(t.trim())
+            Err(e) -> Err(ReplicateError("cannot read the password of $from: ${e.message}", "28P01"))
         }
     }
-    return Ok(SqlTarget(PgLink.url(d.target, password)?))
+    return Ok("")
 }
 
 // The replications defined in a database's catalog, each run on a fiber
@@ -1009,7 +1254,21 @@ internal fun watchReplications(source: Database, locals: Map<String, Database>, 
                 }
             }
         }
+        let subs = subscriptionDefs(t).ok() ?? []
         t.rollback()
+        // This database's subscriptions to other databases' publications.
+        for d in subs {
+            let key = "$SUBSCRIPTION_ENTRY${d.name}"
+            if running.has(key) {
+                continue
+            }
+            let flag = StopFlag()
+            running.add(key, flag)
+            scope.spawn {
+                runSubscription(d.name, source, flag)
+                running.remove(key)
+            }
+        }
         let names = defs.map { it.name }
         for d in defs {
             if running.has(d.name) {

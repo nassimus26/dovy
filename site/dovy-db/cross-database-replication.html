@@ -93,6 +93,7 @@
 <ul>
 <li><a href="sql-reference.html">SQL reference</a></li>
 <li><a href="api-reference.html">API reference</a></li>
+<li><a href="testing.html">Testing</a></li>
 <li><a href="status.html">Status</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
@@ -110,7 +111,7 @@
 <h1>Replicating between databases</h1>
 <p class="hero-lead">A service that owns its database often needs data that another service owns: the billing service needs the customers of the accounts service, the search service needs the products of the catalogue service. With one database per service, the same table ends up copied into several databases, and each team writes its own copier: a job that polls for changes, a queue that loses an event when a consumer crashes, a nightly full copy. Dovy-DB does this once, inside the database: a <strong>replication</strong> keeps a table of another database equal to the result of a query over this one, continuously, without losing or repeating a change.</p>
 </header>
-<div class="note">Status: specified on 2026-12-16, being built: first <code>create replication</code> (the engine every other form runs on), then publications and subscriptions, then <code>@Replicated</code> and <code>@Published</code>. This page describes the design; <a href="status.html">Status</a> says which parts run.</div>
+<div class="note">Status: <code>create replication</code> runs (package <code>dovydb_replicate</code>, 2026-12-16): whole tables, columns, computed columns, filters, joins and groups, to another Dovy-DB database in the same program or to a Dovy-DB or PostgreSQL server; exactly once through crashes of either side (a kill -9 loop in <code>dovydb_stress replicate</code>) and through backups restored on either side; rows that fail stop it or are quarantined (<code>on_row_error</code>). Publications and subscriptions run between Dovy-DB databases over PostgreSQL's logical replication protocol (<code>pgoutput</code>, the server started with <code>PgServer.start(db, replication = { Publisher() })</code>), with the subscriber's select run at the source; a subscriber's select reads one publication, row by row (joins of publications come later). Still being built: PostgreSQL's own <code>CREATE SUBSCRIPTION</code> and Debezium against Dovy-DB (they also read PostgreSQL's catalog), <code>@Replicated</code> and <code>@Published</code>, the retention limits and the Dovy-Stream target. <a href="status.html">Status</a> keeps the list.</div>
 <p>This is not the <a href="replication.html">replication between nodes</a> of one database, which keeps identical copies of the same data for safety. Here the databases are separate, belong to different services, and the copy is usually not identical: it can be the whole table, a few of its columns, columns computed from others, rows that pass a filter, or a combination of several tables joined together, like a view kept in another database.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">create replication customers_for_billing
   to 'postgresql://sync@billing-db:5432/billing'
@@ -199,7 +200,7 @@
 <div class="table"><table>
 <tr><th>Column</th><th>Is</th></tr>
 <tr><td><code>name</code>, <code>target</code>, <code>target_table</code></td><td>What it is</td></tr>
-<tr><td><code>state</code></td><td><code>backfilling</code>, <code>streaming</code>, <code>retrying</code>, <code>paused</code>, <code>failed</code> or <code>lost</code></td></tr>
+<tr><td><code>state</code></td><td><code>backfilling</code>, <code>streaming</code>, <code>reconciling</code>, <code>retrying</code>, <code>paused</code>, <code>failed</code> or <code>lost</code></td></tr>
 <tr><td><code>applied_token</code></td><td>The last source commit token the target holds</td></tr>
 <tr><td><code>source_token</code></td><td>The source's newest commit token</td></tr>
 <tr><td><code>behind_commits</code></td><td>Source commits after <code>applied_token</code></td></tr>
@@ -207,6 +208,7 @@
 <tr><td><code>rows_written</code>, <code>batches</code></td><td>Rows written to the target and target transactions, since the replication was created</td></tr>
 <tr><td><code>retained_bytes</code></td><td>The log and versions its slot holds back on the source</td></tr>
 <tr><td><code>last_error</code>, <code>last_error_at</code></td><td>The last error, kept after a retry succeeds</td></tr>
+<tr><td><code>rejects</code></td><td>Rows held in the target's <code>dovy_replication_rejects</code> (<code>on_row_error = 'quarantine'</code>)</td></tr>
 </table></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">select name, state, lag_ms, behind_commits from dovy_replications where lag_ms &gt; 5000;</code></pre></div>
 <p>The same figures come from <code>Replications.status()</code> in a program, and a replication's <code>lag_ms</code> and <code>behind_commits</code> are exported as metrics where the server exports metrics (<a href="operations.html">Operations</a>). The target's own <code>dovy_replication</code> table holds each replication's token and the source wall-clock time of that commit, so the target's side can tell how fresh its copy is without asking the source.</p>

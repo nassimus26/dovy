@@ -16,6 +16,7 @@ import sql.{SqlValue}
 import postgres
 import dovydb.{Database, Isolation}
 import dovydb_server.{PgServer}
+import dovydb_sql.*
 
 pub value WireConfig(
     pub accounts: Int = 100,
@@ -166,6 +167,31 @@ pub fun wireTransfer(c: sql.Database, level: Isolation, accounts: Int, rng: Rng,
     return "acked"
 }
 
+// The integrity pass of every table of `db` (dovydb_sql's checkIntegrity):
+// each problem is a failure.
+pub fun integrityOf(db: Database, stats: Stats, what: String) {
+    match Session(db).checkIntegrity() {
+        Ok(problems) -> {
+            for p in problems {
+                stats.failure("$what: integrity: $p")
+            }
+            stats.count("integrity checks")
+        }
+        Err(e) -> stats.failure("$what: integrity pass: ${e.message}")
+    }
+}
+
+// The integrity pass of the database in `dir`, opened for it alone.
+pub fun integrity(dir: String, stats: Stats, what: String) {
+    match Database.open(dir) {
+        Ok(db) -> {
+            integrityOf(db, stats, what)
+            db.close()
+        }
+        Err(e) -> stats.failure("$what: the database does not open: ${e.message}")
+    }
+}
+
 // Check the tables against what the clients know. `inFlight` lists the
 // transfers whose outcome no client saw (a crash).
 pub fun checkBank(c: sql.Database, accounts: Int, opening: Int, transfers: Transfers, stats: Stats, what: String) {
@@ -235,7 +261,7 @@ pub fun checkBank(c: sql.Database, accounts: Int, opening: Int, transfers: Trans
 }
 
 // Clients and auditors against a server on `port`, until `deadline`.
-pub fun wireClients(port: Int, c: WireConfig, transfers: Transfers, stats: Stats, deadline: Int) {
+pub fun wireClients(port: Int, c: WireConfig, transfers: Transfers, stats: Stats, deadline: Int, describe: shared () -> String = nothingSaid) {
     let scope = TaskScope()
     let total = c.accounts * c.opening
     for w in 0..<c.clients {
@@ -290,7 +316,9 @@ pub fun wireClients(port: Int, c: WireConfig, transfers: Transfers, stats: Stats
             }
         }
     }
-    scope.join()
+    let watch = watchdog(stats, 30s, scope, describe)
+    watch.join(scope)
+    watch.close()
 }
 
 // The bank through the wire protocol against a server in this process.
@@ -324,10 +352,13 @@ pub fun wireBank(dir: String, c: WireConfig): Report {
     }
     let transfers = Transfers()
     let start = now()
-    wireClients(server.port, c, transfers, stats, start + c.duration.nanos)
+    wireClients(server.port, c, transfers, stats, start + c.duration.nanos, { db.locks.describe() })
     let report = reportOf("sql bank", settings, stats, start)
     checkBank(admin, c.accounts, c.opening, transfers, stats, "at the end")
+    integrityOf(db, stats, "at the end")
     server.close()
     db.close()
     return Report(report.workload, report.settings, report.seconds, report.operations, report.p50, report.p99, report.p999, report.maxMicros, stats.counters(), stats.failureList())
 }
+
+internal fun nothingSaid(): String = ""
