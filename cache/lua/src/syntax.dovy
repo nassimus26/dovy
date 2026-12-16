@@ -1,0 +1,1033 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Lua 5.1's syntax: a lexer, and a parser that builds a tree of `Node`s
+// with every name resolved: a local is a slot of its function's frame,
+// a variable of an enclosing function an upvalue, any other a global.
+
+// Token kinds.
+const T_EOF: Int = 0
+const T_NAME: Int = 1
+const T_NUM: Int = 2
+const T_STR: Int = 3
+const T_OP: Int = 4
+const T_KEYWORD: Int = 5
+
+const KEYWORDS: List<String> = ["and", "break", "do", "else", "elseif", "end", "false", "for", "function", "if", "in", "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while"]
+
+value Token(kind: Int, text: String, bytes: Bytes, num: f64, line: Int)
+
+// Node kinds: expressions.
+pub const E_NIL: Int = 1
+pub const E_TRUE: Int = 2
+pub const E_FALSE: Int = 3
+pub const E_NUM: Int = 4
+pub const E_STR: Int = 5
+pub const E_VARARG: Int = 6
+pub const E_FUNC: Int = 7
+pub const E_LOCAL: Int = 8
+pub const E_UPVAL: Int = 9
+pub const E_GLOBAL: Int = 10
+pub const E_INDEX: Int = 11
+pub const E_CALL: Int = 12
+pub const E_METHOD: Int = 13
+pub const E_BINOP: Int = 14
+pub const E_AND: Int = 15
+pub const E_OR: Int = 16
+pub const E_NOT: Int = 17
+pub const E_NEG: Int = 18
+pub const E_LEN: Int = 19
+pub const E_TABLE: Int = 20
+pub const E_PAREN: Int = 21
+// Table constructor entries.
+pub const T_POS: Int = 30
+pub const T_KV: Int = 31
+// Statements.
+pub const S_LOCAL: Int = 40
+pub const S_ASSIGN: Int = 41
+pub const S_CALL: Int = 42
+pub const S_DO: Int = 43
+pub const S_WHILE: Int = 44
+pub const S_REPEAT: Int = 45
+pub const S_IF: Int = 46
+pub const S_FORNUM: Int = 47
+pub const S_FORIN: Int = 48
+pub const S_RETURN: Int = 49
+pub const S_BREAK: Int = 50
+pub const S_LOCALFUNC: Int = 51
+
+// Binary operators.
+pub const OP_ADD: Int = 1
+pub const OP_SUB: Int = 2
+pub const OP_MUL: Int = 3
+pub const OP_DIV: Int = 4
+pub const OP_MOD: Int = 5
+pub const OP_POW: Int = 6
+pub const OP_CONCAT: Int = 7
+pub const OP_EQ: Int = 8
+pub const OP_NE: Int = 9
+pub const OP_LT: Int = 10
+pub const OP_LE: Int = 11
+pub const OP_GT: Int = 12
+pub const OP_GE: Int = 13
+
+// One node of the tree. Which fields mean what depends on the kind.
+pub class Node(pub kind: Int, pub line: Int) {
+    pub var a: Node? = null
+    pub var b: Node? = null
+    pub var c: Node? = null
+    pub var list: List<Node> = []
+    pub var list2: List<Node> = []
+    pub var num: f64 = 0.0
+    pub var str: Bytes = Bytes.empty()
+    pub var slot: Int = 0
+    pub var slots: List<Int> = []
+    pub var proto: FuncProto? = null
+}
+
+// A function as written: its parameters (the first slots of its frame),
+// its body, how many slots its frame has, and where each upvalue comes
+// from (a slot of the enclosing function's frame, or one of its upvalues).
+pub class FuncProto(pub name: String) {
+    pub var params = 0
+    pub var vararg = false
+    pub var body: List<Node> = []
+    pub var slots = 0
+    pub var upFromLocal: List<Bool> = []
+    pub var upIndex: List<Int> = []
+    pub var upNames: List<String> = []
+}
+
+class Lexer(internal let src: Bytes, internal let chunk: String) {
+    internal var at = 0
+    internal var line = 1
+
+    internal fun error(msg: String): LuaError = luaError("$chunk:$line: $msg")
+
+    internal fun peekByte(off: Int): Int = if at + off < src.count { Int(src[at + off]) } else { -1 }
+
+    internal fun skipSpace(): Result<Unit, LuaError> {
+        while at < src.count {
+            let c = Int(src[at])
+            if c == 10 {
+                line += 1
+                at += 1
+            } else if c == 32 or c == 9 or c == 13 or c == 11 or c == 12 {
+                at += 1
+            } else if c == 45 and peekByte(1) == 45 {
+                at += 2
+                if peekByte(0) == 91 {
+                    let level = longLevel()
+                    if level >= 0 {
+                        _ = longString(level)?
+                        continue
+                    }
+                }
+                while at < src.count and src[at] != 10 {
+                    at += 1
+                }
+            } else {
+                break
+            }
+        }
+        return Ok(())
+    }
+
+    // At `[`: the level of a long bracket `[==[`, or -1.
+    internal fun longLevel(): Int {
+        var i = at + 1
+        var level = 0
+        while i < src.count and src[i] == 61 {
+            level += 1
+            i += 1
+        }
+        if i < src.count and src[i] == 91 {
+            return level
+        }
+        return -1
+    }
+
+    internal fun longString(level: Int): Result<Bytes, LuaError> {
+        at += level + 2
+        // A first newline is skipped.
+        if peekByte(0) == 13 {
+            at += 1
+        }
+        if peekByte(0) == 10 {
+            line += 1
+            at += 1
+        }
+        let start = at
+        while at < src.count {
+            let c = src[at]
+            if c == 93 {
+                var i = at + 1
+                var n = 0
+                while i < src.count and src[i] == 61 {
+                    n += 1
+                    i += 1
+                }
+                if n == level and i < src.count and src[i] == 93 {
+                    let s = src.slice(start, at)
+                    at = i + 1
+                    return Ok(s)
+                }
+            }
+            if c == 10 {
+                line += 1
+            }
+            at += 1
+        }
+        return Err(error("unfinished long string"))
+    }
+
+    internal fun next(): Result<Token, LuaError> {
+        skipSpace()?
+        if at >= src.count {
+            return Ok(Token(T_EOF, "<eof>", EMPTY_BYTES, 0.0, line))
+        }
+        let c = Int(src[at])
+        if isAlpha(c) {
+            let start = at
+            while at < src.count and (isAlpha(Int(src[at])) or isDigit(Int(src[at]))) {
+                at += 1
+            }
+            let word = text(src.slice(start, at))
+            return Ok(Token(if KEYWORDS.contains(word) { T_KEYWORD } else { T_NAME }, word, EMPTY_BYTES, 0.0, line))
+        }
+        if isDigit(c) or (c == 46 and isDigit(peekByte(1))) {
+            let start = at
+            if c == 48 and (peekByte(1) == 120 or peekByte(1) == 88) {
+                at += 2
+                while at < src.count and isHex(Int(src[at])) {
+                    at += 1
+                }
+            } else {
+                while at < src.count {
+                    let d = Int(src[at])
+                    if isDigit(d) or d == 46 {
+                        at += 1
+                    } else if (d == 101 or d == 69) {
+                        at += 1
+                        if peekByte(0) == 43 or peekByte(0) == 45 {
+                            at += 1
+                        }
+                    } else {
+                        break
+                    }
+                }
+            }
+            let t = src.slice(start, at)
+            let n = parseNumber(t) ?? return Err(error("malformed number near '${text(t)}'"))
+            return Ok(Token(T_NUM, text(t), EMPTY_BYTES, n, line))
+        }
+        if c == 34 or c == 39 {
+            return Ok(Token(T_STR, "", quoted(c)?, 0.0, line))
+        }
+        if c == 91 {
+            let level = longLevel()
+            if level >= 0 {
+                let s = longString(level)?
+                return Ok(Token(T_STR, "", s, 0.0, line))
+            }
+        }
+        for op in ["...", "..", "==", "~=", "<=", ">="] {
+            if matchesAt(op) {
+                at += op.byteCount
+                return Ok(Token(T_OP, op, EMPTY_BYTES, 0.0, line))
+            }
+        }
+        let single = "+-*/%^#<>=(){}[];:,."
+        let ch = text(src.slice(at, at + 1))
+        if single.contains(ch) {
+            at += 1
+            return Ok(Token(T_OP, ch, EMPTY_BYTES, 0.0, line))
+        }
+        return Err(error("unexpected symbol near '$ch'"))
+    }
+
+    internal fun matchesAt(op: String): Bool {
+        let b = op.bytes()
+        if at + b.count > src.count {
+            return false
+        }
+        for i in 0..<b.count {
+            if src[at + i] != b[i] {
+                return false
+            }
+        }
+        return true
+    }
+
+    internal fun quoted(q: Int): Result<Bytes, LuaError> {
+        at += 1
+        var out = ByteBuffer()
+        while true {
+            if at >= src.count {
+                return Err(error("unfinished string"))
+            }
+            let c = Int(src[at])
+            if c == q {
+                at += 1
+                break
+            }
+            if c == 10 {
+                return Err(error("unfinished string"))
+            }
+            if c == 92 {
+                at += 1
+                let e = peekByte(0)
+                at += 1
+                match e {
+                    110 -> {
+                        _ = out.add(10)
+                    }
+                    116 -> {
+                        _ = out.add(9)
+                    }
+                    114 -> {
+                        _ = out.add(13)
+                    }
+                    97 -> {
+                        _ = out.add(7)
+                    }
+                    98 -> {
+                        _ = out.add(8)
+                    }
+                    102 -> {
+                        _ = out.add(12)
+                    }
+                    118 -> {
+                        _ = out.add(11)
+                    }
+                    10 -> {
+                        line += 1
+                        _ = out.add(10)
+                    }
+                    else -> {
+                        if isDigit(e) {
+                            var v = e - 48
+                            var k = 0
+                            while k < 2 and isDigit(peekByte(0)) {
+                                v = v * 10 + peekByte(0) - 48
+                                at += 1
+                                k += 1
+                            }
+                            if v > 255 {
+                                return Err(error("escape sequence too large"))
+                            }
+                            _ = out.add(u8(v))
+                        } else if e < 0 {
+                            return Err(error("unfinished string"))
+                        } else {
+                            _ = out.add(u8(e))
+                        }
+                    }
+                }
+                continue
+            }
+            _ = out.add(u8(c))
+            at += 1
+        }
+        return Ok(out.toBytes())
+    }
+}
+
+fun isAlpha(c: Int): Bool = (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or c == 95
+
+fun isDigit(c: Int): Bool = c >= 48 and c <= 57
+
+fun isHex(c: Int): Bool = isDigit(c) or (c >= 97 and c <= 102) or (c >= 65 and c <= 70)
+
+pub fun text(b: Bytes): String {
+    let t = b.decodeUtf8()
+    if t != null {
+        return t
+    }
+    var out = ByteBuffer()
+    for x in b {
+        _ = out.add(if x < 128 { x } else { u8(63) })
+    }
+    return out.toBytes().decodeUtf8() ?? ""
+}
+
+// A number as Lua reads one: decimal or hexadecimal, with spaces around.
+pub fun parseNumber(b: Bytes): f64? {
+    var s = text(b).trim()
+    if s.isEmpty {
+        return null
+    }
+    var neg = false
+    var body = s
+    if body.startsWith("-") {
+        neg = true
+        body = body.drop(1)
+    } else if body.startsWith("+") {
+        body = body.drop(1)
+    }
+    if body.startsWith("0x") or body.startsWith("0X") {
+        let digits = body.drop(2)
+        if digits.isEmpty {
+            return null
+        }
+        var v = 0.0
+        for byte in digits.bytes() {
+            let c = Int(byte)
+            let d = if isDigit(c) { c - 48 } else if c >= 97 and c <= 102 { c - 87 } else if c >= 65 and c <= 70 { c - 55 } else { return null }
+            v = v * 16.0 + f64(d)
+        }
+        return if neg { -v } else { v }
+    }
+    let lower = body.lower()
+    if lower.contains("n") or lower.contains("i") or lower.contains("x") {
+        // No "nan" or "inf" in Lua's syntax.
+        return null
+    }
+    for byte in body.bytes() {
+        let c = Int(byte)
+        if not (isDigit(c) or c == 46 or c == 101 or c == 69 or c == 43 or c == 45) {
+            return null
+        }
+    }
+    let v = body.toFloat() ?? return null
+    return if neg { -v } else { v }
+}
+
+// What the parser knows of one function being parsed.
+class FuncState(internal let parent: FuncState?, internal let proto: FuncProto) {
+    internal var names: List<String> = []
+    internal var slotOf: List<Int> = []
+
+    internal fun declare(name: String): Int {
+        let slot = proto.slots
+        proto.slots += 1
+        names.add(name)
+        slotOf.add(slot)
+        return slot
+    }
+
+    internal fun local(name: String): Int {
+        var i = names.count - 1
+        while i >= 0 {
+            if names[i] == name {
+                return slotOf[i]
+            }
+            i -= 1
+        }
+        return -1
+    }
+
+    // The upvalue `name` is, adding it when first used; -1 for a global.
+    internal fun upvalue(name: String): Int {
+        for i in 0..<proto.upNames.count {
+            if proto.upNames[i] == name {
+                return i
+            }
+        }
+        let p = parent ?? return -1
+        let slot = p.local(name)
+        if slot >= 0 {
+            return addUp(name, true, slot)
+        }
+        let up = p.upvalue(name)
+        if up < 0 {
+            return -1
+        }
+        return addUp(name, false, up)
+    }
+
+    internal fun addUp(name: String, fromLocal: Bool, index: Int): Int {
+        proto.upNames.add(name)
+        proto.upFromLocal.add(fromLocal)
+        proto.upIndex.add(index)
+        return proto.upNames.count - 1
+    }
+}
+
+pub class Parser(src: Bytes, internal let chunk: String) {
+    internal let lexer = Lexer(src, chunk)
+    internal var tok = Token(T_EOF, "", EMPTY_BYTES, 0.0, 1)
+    internal var ahead: Token? = null
+    internal var fs = FuncState(null, FuncProto("main chunk"))
+
+    internal fun error(msg: String): LuaError = luaError("$chunk:${tok.line}: $msg")
+
+    internal fun near(): String = match tok.kind {
+        T_EOF -> "<eof>"
+        T_STR -> text(tok.bytes)
+        else -> tok.text
+    }
+
+    internal fun advance(): Result<Unit, LuaError> {
+        let a = ahead
+        if a != null {
+            tok = a
+            ahead = null
+        } else {
+            tok = lexer.next()?
+        }
+        return Ok(())
+    }
+
+    internal fun peek(): Result<Token, LuaError> {
+        let a = ahead
+        if a != null {
+            return Ok(a)
+        }
+        let t = lexer.next()?
+        ahead = t
+        return Ok(t)
+    }
+
+    internal fun isAssignAhead(): Result<Bool, LuaError> {
+        let t = peek()?
+        return Ok(t.kind == T_OP and t.text == "=")
+    }
+
+    internal fun isOp(s: String): Bool = tok.kind == T_OP and tok.text == s
+
+    internal fun isKw(s: String): Bool = tok.kind == T_KEYWORD and tok.text == s
+
+    internal fun expectOp(s: String): Result<Unit, LuaError> {
+        if not isOp(s) {
+            return Err(error("'$s' expected near '${near()}'"))
+        }
+        return advance()
+    }
+
+    internal fun expectKw(s: String): Result<Unit, LuaError> {
+        if not isKw(s) {
+            return Err(error("'$s' expected near '${near()}'"))
+        }
+        return advance()
+    }
+
+    internal fun name(): Result<String, LuaError> {
+        if tok.kind != T_NAME {
+            return Err(error("<name> expected near '${near()}'"))
+        }
+        let n = tok.text
+        advance()?
+        return Ok(n)
+    }
+
+    // The whole chunk, as the body of a function taking `...`.
+    pub fun chunkProto(): Result<FuncProto, LuaError> {
+        advance()?
+        fs.proto.vararg = true
+        fs.proto.body = block()?
+        if tok.kind != T_EOF {
+            return Err(error("'<eof>' expected near '${near()}'"))
+        }
+        return Ok(fs.proto)
+    }
+
+    internal fun blockEnds(): Bool = tok.kind == T_EOF or isKw("end") or isKw("else") or isKw("elseif") or isKw("until")
+
+    internal fun block(): Result<List<Node>, LuaError> {
+        let mark = fs.names.count
+        let out = statements()?
+        scopeEnd(mark)
+        return Ok(out)
+    }
+
+    internal fun scopeEnd(mark: Int) {
+        while fs.names.count > mark {
+            _ = fs.names.removeAt(fs.names.count - 1)
+            _ = fs.slotOf.removeAt(fs.slotOf.count - 1)
+        }
+    }
+
+    internal fun statements(): Result<List<Node>, LuaError> {
+        var out: List<Node> = []
+        while not blockEnds() {
+            if isKw("return") {
+                let n = Node(S_RETURN, tok.line)
+                advance()?
+                if not blockEnds() and not isOp(";") {
+                    n.list = exprList()?
+                }
+                if isOp(";") {
+                    advance()?
+                }
+                out.add(n)
+                if not blockEnds() {
+                    return Err(error("'end' expected near '${near()}'"))
+                }
+                break
+            }
+            if isKw("break") {
+                out.add(Node(S_BREAK, tok.line))
+                advance()?
+                if isOp(";") {
+                    advance()?
+                }
+                continue
+            }
+            out.add(statement()?)
+            if isOp(";") {
+                advance()?
+            }
+        }
+        return Ok(out)
+    }
+
+    internal fun statement(): Result<Node, LuaError> {
+        let line = tok.line
+        if isKw("local") {
+            advance()?
+            if isKw("function") {
+                advance()?
+                let n = Node(S_LOCALFUNC, line)
+                let nm = name()?
+                n.slot = fs.declare(nm)
+                n.a = function(nm, false)?
+                return Ok(n)
+            }
+            var names = [name()?]
+            while isOp(",") {
+                advance()?
+                names.add(name()?)
+            }
+            let n = Node(S_LOCAL, line)
+            if isOp("=") {
+                advance()?
+                n.list = exprList()?
+            }
+            // The names are visible only after the values.
+            for nm in names {
+                n.slots.add(fs.declare(nm))
+            }
+            return Ok(n)
+        }
+        if isKw("function") {
+            advance()?
+            var nameText = name()?
+            var target = variable(nameText)
+            var method = false
+            while isOp(".") or isOp(":") {
+                let colon = isOp(":")
+                advance()?
+                let key = name()?
+                nameText = "$nameText${if colon { ":" } else { "." }}$key"
+                let idx = Node(E_INDEX, line)
+                idx.a = target
+                idx.b = strNode(key, line)
+                target = idx
+                if colon {
+                    method = true
+                    break
+                }
+            }
+            let n = Node(S_ASSIGN, line)
+            n.list = [target]
+            n.list2 = [function(nameText, method)?]
+            return Ok(n)
+        }
+        if isKw("do") {
+            advance()?
+            let n = Node(S_DO, line)
+            n.list = block()?
+            expectKw("end")?
+            return Ok(n)
+        }
+        if isKw("while") {
+            advance()?
+            let n = Node(S_WHILE, line)
+            n.a = expr()?
+            expectKw("do")?
+            n.list = block()?
+            expectKw("end")?
+            return Ok(n)
+        }
+        if isKw("repeat") {
+            advance()?
+            let n = Node(S_REPEAT, line)
+            // The condition sees the body's locals.
+            let mark = fs.names.count
+            n.list = statements()?
+            expectKw("until")?
+            n.a = expr()?
+            scopeEnd(mark)
+            return Ok(n)
+        }
+        if isKw("if") {
+            advance()?
+            let n = Node(S_IF, line)
+            n.list.add(expr()?)
+            expectKw("then")?
+            let first = Node(S_DO, line)
+            first.list = block()?
+            n.list2.add(first)
+            while isKw("elseif") {
+                advance()?
+                n.list.add(expr()?)
+                expectKw("then")?
+                let b = Node(S_DO, tok.line)
+                b.list = block()?
+                n.list2.add(b)
+            }
+            if isKw("else") {
+                advance()?
+                let b = Node(S_DO, tok.line)
+                b.list = block()?
+                n.c = b
+            }
+            expectKw("end")?
+            return Ok(n)
+        }
+        if isKw("for") {
+            advance()?
+            let first = name()?
+            if isOp("=") {
+                advance()?
+                let n = Node(S_FORNUM, line)
+                n.a = expr()?
+                expectOp(",")?
+                n.b = expr()?
+                if isOp(",") {
+                    advance()?
+                    n.c = expr()?
+                }
+                expectKw("do")?
+                let mark = fs.names.count
+                n.slot = fs.declare(first)
+                n.list = block()?
+                scopeEnd(mark)
+                expectKw("end")?
+                return Ok(n)
+            }
+            var names = [first]
+            while isOp(",") {
+                advance()?
+                names.add(name()?)
+            }
+            expectKw("in")?
+            let n = Node(S_FORIN, line)
+            n.list2 = exprList()?
+            expectKw("do")?
+            let mark = fs.names.count
+            for nm in names {
+                n.slots.add(fs.declare(nm))
+            }
+            n.list = block()?
+            scopeEnd(mark)
+            expectKw("end")?
+            return Ok(n)
+        }
+        // A call or an assignment.
+        let e = suffixed()?
+        if isOp("=") or isOp(",") {
+            var targets = [e]
+            while isOp(",") {
+                advance()?
+                targets.add(suffixed()?)
+            }
+            expectOp("=")?
+            for t in targets {
+                if t.kind != E_LOCAL and t.kind != E_UPVAL and t.kind != E_GLOBAL and t.kind != E_INDEX {
+                    return Err(error("syntax error near '${near()}'"))
+                }
+            }
+            let n = Node(S_ASSIGN, line)
+            n.list = targets
+            n.list2 = exprList()?
+            return Ok(n)
+        }
+        if e.kind != E_CALL and e.kind != E_METHOD {
+            return Err(error("syntax error near '${near()}'"))
+        }
+        let n = Node(S_CALL, line)
+        n.a = e
+        return Ok(n)
+    }
+
+    internal fun strNode(s: String, line: Int): Node {
+        let n = Node(E_STR, line)
+        n.str = s.bytes()
+        return n
+    }
+
+    internal fun variable(nm: String): Node {
+        let line = tok.line
+        let slot = fs.local(nm)
+        if slot >= 0 {
+            let n = Node(E_LOCAL, line)
+            n.slot = slot
+            n.str = nm.bytes()
+            return n
+        }
+        let up = fs.upvalue(nm)
+        if up >= 0 {
+            let n = Node(E_UPVAL, line)
+            n.slot = up
+            n.str = nm.bytes()
+            return n
+        }
+        let n = Node(E_GLOBAL, line)
+        n.str = nm.bytes()
+        return n
+    }
+
+    internal fun function(nm: String, method: Bool): Result<Node, LuaError> {
+        let line = tok.line
+        let proto = FuncProto(nm)
+        let outer = fs
+        fs = FuncState(outer, proto)
+        if method {
+            _ = fs.declare("self")
+            proto.params += 1
+        }
+        expectOp("(")?
+        if not isOp(")") {
+            while true {
+                if isOp("...") {
+                    advance()?
+                    proto.vararg = true
+                    break
+                }
+                _ = fs.declare(name()?)
+                proto.params += 1
+                if not isOp(",") {
+                    break
+                }
+                advance()?
+            }
+        }
+        expectOp(")")?
+        proto.body = block()?
+        expectKw("end")?
+        fs = outer
+        let n = Node(E_FUNC, line)
+        n.proto = proto
+        return Ok(n)
+    }
+
+    internal fun exprList(): Result<List<Node>, LuaError> {
+        var out = [expr()?]
+        while isOp(",") {
+            advance()?
+            out.add(expr()?)
+        }
+        return Ok(out)
+    }
+
+    internal fun primary(): Result<Node, LuaError> {
+        if tok.kind == T_NAME {
+            let nm = tok.text
+            let n = variable(nm)
+            advance()?
+            return Ok(n)
+        }
+        if isOp("(") {
+            let line = tok.line
+            advance()?
+            let inner = expr()?
+            expectOp(")")?
+            // Parentheses cut a call's values to one.
+            let n = Node(E_PAREN, line)
+            n.a = inner
+            return Ok(n)
+        }
+        return Err(error("unexpected symbol near '${near()}'"))
+    }
+
+    internal fun suffixed(): Result<Node, LuaError> {
+        var e = primary()?
+        while true {
+            let line = tok.line
+            if isOp(".") {
+                advance()?
+                let n = Node(E_INDEX, line)
+                n.a = e
+                n.b = strNode(name()?, line)
+                e = n
+            } else if isOp("[") {
+                advance()?
+                let n = Node(E_INDEX, line)
+                n.a = e
+                n.b = expr()?
+                expectOp("]")?
+                e = n
+            } else if isOp(":") {
+                advance()?
+                let n = Node(E_METHOD, line)
+                n.a = e
+                n.str = (name()?).bytes()
+                n.list = callArgs()?
+                e = n
+            } else if isOp("(") or isOp("{") or tok.kind == T_STR {
+                let n = Node(E_CALL, line)
+                n.a = e
+                n.list = callArgs()?
+                e = n
+            } else {
+                return Ok(e)
+            }
+        }
+        return Ok(e)
+    }
+
+    internal fun callArgs(): Result<List<Node>, LuaError> {
+        if tok.kind == T_STR {
+            let n = Node(E_STR, tok.line)
+            n.str = tok.bytes
+            advance()?
+            return Ok([n])
+        }
+        if isOp("{") {
+            return Ok([table()?])
+        }
+        expectOp("(")?
+        if isOp(")") {
+            advance()?
+            return Ok([])
+        }
+        let args = exprList()?
+        expectOp(")")?
+        return Ok(args)
+    }
+
+    internal fun table(): Result<Node, LuaError> {
+        let n = Node(E_TABLE, tok.line)
+        expectOp("{")?
+        while not isOp("}") {
+            if isOp("[") {
+                advance()?
+                let e = Node(T_KV, tok.line)
+                e.a = expr()?
+                expectOp("]")?
+                expectOp("=")?
+                e.b = expr()?
+                n.list.add(e)
+            } else if tok.kind == T_NAME and isAssignAhead()? {
+                let e = Node(T_KV, tok.line)
+                e.a = strNode(tok.text, tok.line)
+                advance()?
+                advance()?
+                e.b = expr()?
+                n.list.add(e)
+            } else {
+                let e = Node(T_POS, tok.line)
+                e.a = expr()?
+                n.list.add(e)
+            }
+            if isOp(",") or isOp(";") {
+                advance()?
+            } else {
+                break
+            }
+        }
+        expectOp("}")?
+        return Ok(n)
+    }
+
+    internal fun simple(): Result<Node, LuaError> {
+        let line = tok.line
+        if tok.kind == T_NUM {
+            let n = Node(E_NUM, line)
+            n.num = tok.num
+            advance()?
+            return Ok(n)
+        }
+        if tok.kind == T_STR {
+            let n = Node(E_STR, line)
+            n.str = tok.bytes
+            advance()?
+            return Ok(n)
+        }
+        if isKw("nil") {
+            advance()?
+            return Ok(Node(E_NIL, line))
+        }
+        if isKw("true") {
+            advance()?
+            return Ok(Node(E_TRUE, line))
+        }
+        if isKw("false") {
+            advance()?
+            return Ok(Node(E_FALSE, line))
+        }
+        if isOp("...") {
+            if not fs.proto.vararg {
+                return Err(error("cannot use '...' outside a vararg function near '...'"))
+            }
+            advance()?
+            return Ok(Node(E_VARARG, line))
+        }
+        if isOp("{") {
+            return table()
+        }
+        if isKw("function") {
+            advance()?
+            return function("anonymous", false)
+        }
+        return suffixed()
+    }
+
+    // Binary operators by priority, left and right, as Lua 5.1's.
+    internal fun binary(): (Int, Int, Int)? {
+        if tok.kind == T_KEYWORD {
+            if tok.text == "or" {
+                return (-1, 1, 1)
+            }
+            if tok.text == "and" {
+                return (-2, 2, 2)
+            }
+            return null
+        }
+        if tok.kind != T_OP {
+            return null
+        }
+        return match tok.text {
+            "<" -> (OP_LT, 3, 3)
+            ">" -> (OP_GT, 3, 3)
+            "<=" -> (OP_LE, 3, 3)
+            ">=" -> (OP_GE, 3, 3)
+            "~=" -> (OP_NE, 3, 3)
+            "==" -> (OP_EQ, 3, 3)
+            ".." -> (OP_CONCAT, 5, 4)
+            "+" -> (OP_ADD, 6, 6)
+            "-" -> (OP_SUB, 6, 6)
+            "*" -> (OP_MUL, 7, 7)
+            "/" -> (OP_DIV, 7, 7)
+            "%" -> (OP_MOD, 7, 7)
+            "^" -> (OP_POW, 10, 9)
+            else -> null
+        }
+    }
+
+    internal fun expr(): Result<Node, LuaError> = subexpr(0)
+
+    internal fun subexpr(limit: Int): Result<Node, LuaError> {
+        let line = tok.line
+        var left = Node(E_NIL, line)
+        if isKw("not") or isOp("-") or isOp("#") {
+            let kind = if isKw("not") { E_NOT } else if isOp("-") { E_NEG } else { E_LEN }
+            advance()?
+            let n = Node(kind, line)
+            n.a = subexpr(8)?
+            left = n
+        } else {
+            left = simple()?
+        }
+        while true {
+            let (op, lp, rp) = binary() ?? break
+            if lp <= limit {
+                break
+            }
+            advance()?
+            let right = subexpr(rp)?
+            let kind = if op == -1 { E_OR } else if op == -2 { E_AND } else { E_BINOP }
+            let n = Node(kind, line)
+            n.slot = op
+            n.a = left
+            n.b = right
+            left = n
+        }
+        return Ok(left)
+    }
+}
+
+// Parses a chunk of Lua.
+pub fun parseChunk(src: Bytes, chunk: String): Result<FuncProto, LuaError> = Parser(src, chunk).chunkProto()
