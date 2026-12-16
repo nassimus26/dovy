@@ -2,7 +2,7 @@
 
 A Dovy-Stream cluster is a set of identical nodes running one binary. Each partition is a Raft group placed on some of them; partitions and replicas move by themselves when a node joins or is lost.
 
-> **Status.** Replication works: each partition is a Raft group on its replicas, the metadata is a Raft group on every node, a lost leader is replaced by another replica, a restarted node catches up from its log, and replicas move by themselves when a node joins or is lost. Zones, leadership moved for balance, leaders balanced by load, and snapshots for a replica that falls behind a compacted log are planned. See [Status](status.md).
+> **Status.** Replication works: each partition is a Raft group on its replicas, the metadata is a Raft group on every node, a lost leader is replaced by another replica, a restarted node catches up from its log, replicas move by themselves when a node joins or is lost, and partitions' Raft logs are replaced by snapshots, so a replica that falls behind installs one. Zones, leadership moved for balance and leaders balanced by load are planned. See [Status](status.md).
 
 ## Running a cluster
 
@@ -46,7 +46,8 @@ A topic's partitions are spread so that every node leads about the same number o
 
 Every node watches the cluster's members (SWIM). The coordinating node, the live one with the smallest member id, makes the moves; any node can take over that role when it is lost.
 
-- **A node joins.** It becomes a voter of the metadata group, and the coordinating node moves replicas onto it from the nodes keeping the most, one at a time, until no two nodes differ by more than one replica. A move adds the new replica first: the metadata records it, the new node opens the partition's group empty and replays the group's whole log, which rebuilds the partition with the same offsets and producer state, then the group's leader makes it a voter. Then the old replica goes: the leader removes its vote, the metadata records it, and the old node drops the group and deletes its copy. The partition serves producers and consumers throughout. *Planned:* moving leadership onto the new node, and a snapshot from tiered storage in place of the whole log.
+- **A node joins.** It becomes a voter of the metadata group, and the coordinating node moves replicas onto it from the nodes keeping the most, one at a time, until no two nodes differ by more than one replica. A move adds the new replica first: the metadata records it, the new node opens the partition's group empty and installs the partition's latest snapshot, then replays the log after it, which rebuilds the partition with the same offsets and producer state, then the group's leader makes it a voter. Then the old replica goes: the leader removes its vote, the metadata records it, and the old node drops the group and deletes its copy. The partition serves producers and consumers throughout. *Planned:* moving leadership onto the new node.
+- **Snapshots.** Every 1,000 entries or 32 MiB of a partition's Raft log, each replica replaces the log up to there by a snapshot: the partition's bounds, producers, aborted transactions and tiered segments, and its local batches. Small partitions' snapshots carry the batches; above 1 MiB a snapshot lists them, and a replica that installs it keeps the batches it already has and pulls the others from the partition's other replicas, 16 MiB at a time (`snapshot.dovy`). A node's Raft logs stay bounded however large its partitions grow.
 - **A node is lost** for longer than a grace period (`--reassign-after`, 30 seconds by default). Each partition it held gets a new replica on the live node keeping the fewest, and the lost one is removed, so the replication factor comes back. A restart or a short cut within the grace moves nothing; a node that comes back later catches up the metadata, drops what it no longer keeps, and gets replicas again from the rebalancing.
 - **A partition with no leader does not move.** Changing a Raft group's voters needs its leader, so a partition that lost a majority of its replicas keeps them until enough are back. With two replicas, losing either one stops the partition; three replicas keep serving through the loss of one, which is why 3 is the default.
 - **Clients follow.** Producers and consumers learn the new leaders from metadata, as they do in Kafka; a request sent to a node that no longer leads a partition gets `NOT_LEADER_OR_FOLLOWER` and is retried at the new leader.
@@ -74,7 +75,13 @@ It is also tested by deterministic simulations replayable from a seed (`stream/b
 - a voter change reported done before its final configuration committed;
 - a Raft leader probing a returning node from what that node held before it left.
 
-*Planned:* Kafka clients' own test suites against a three-node cluster that loses a node and keeps serving, then gains one and rebalances onto it.
+Kafka clients' own test suites run against three `dovy-stream` processes (see [Compatibility](compatibility.md)): librdkafka's suite passes whole on three nodes, and passes again with a node killed partway through and a fourth node joining later, apart from the two tests that ask for three replicas while only two nodes are alive, which Kafka refuses too. franz-go's suite runs there as well. Those runs found what follows, all fixed:
+
+- a topic created in the seconds after a node died could be placed on it: new replicas now go only to nodes the membership sees, and `Metadata` and `DescribeCluster` leave a missing node out, as Kafka leaves out a fenced broker, and list a replica on it as offline;
+- a node's applier held the Raft service when it fell behind, so groups lost their leaders under load: partitions' records are applied without a sync of their own (their Raft log, synced before they commit, keeps them, and the database is synced before a snapshot drops that log), in a lane of their own beside the metadata's, and every leader lookup reads a book the service keeps rather than waiting for its loop;
+- elections every second or so under load: a node's groups now hold their leaders through a busy disk, with Kafka's KRaft timings (a heartbeat every 100 ms, an election after 1 to 2 s without one);
+- a consumer group's members were unknown to a new coordinator: the groups are now stored through the metadata group (see [Consumer groups](consumer-groups.md));
+- the transaction coordinator's round aborted a transaction begun just after the one it saw prepared, fencing a live producer: the round now names the transaction it saw, and waits two rounds before finishing one left prepared.
 
 ---
 
