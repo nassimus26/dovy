@@ -158,6 +158,9 @@ fun main(args: List<String>): Result<Unit> {
         ok = emit(lockStorm(c), json) and ok
     }
     let edge = EdgeConfig(clients = a.int("clients", 32), accounts = a.int("accounts", 100), duration = Duration(seconds * 1000000000), level = a.level(Isolation.ReadCommitted), seed = seed)
+    if what == "orm" or what == "edges" or what == "all" {
+        ok = emit(orm(freshDir("orm"), OrmConfig(clients = edge.clients, accounts = max(10, edge.accounts / 2), duration = edge.duration, seed = edge.seed)), json) and ok
+    }
     if what == "drops" or what == "edges" or what == "all" {
         ok = emit(drops(freshDir("drops"), edge), json) and ok
     }

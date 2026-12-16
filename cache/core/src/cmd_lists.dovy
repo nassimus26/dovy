@@ -132,7 +132,7 @@ pub fun cmdHIncrBy(c: Cx, a: List<Bytes>): Reply {
         n = parseInt(old) ?? return err("hash value is not an integer")
     }
     let v = n.checkedAdd(by) ?? return err("increment or decrement would overflow")
-    _ = h.set(a[2], intBytes(v))
+    _ = h.update(a[2], intBytes(v))
     return Reply.Integer(v)
 }
 
@@ -154,8 +154,8 @@ pub fun cmdHIncrByFloat(c: Cx, a: List<Bytes>): Reply {
     if v != v or v == 1.0 / 0.0 or v == -1.0 / 0.0 {
         return err("increment would produce NaN or Infinity")
     }
-    let shown = formatDouble(v).bytes()
-    _ = h.set(a[2], shown)
+    let shown = formatDouble(v, plain = true).bytes()
+    _ = h.update(a[2], shown)
     return Reply.Bulk(shown)
 }
 
@@ -178,6 +178,12 @@ pub fun cmdHRandField(c: Cx, a: List<Bytes>): Reply {
     }
     let n = count
     if h == null {
+        return if n == null { Reply.Nil } else { Reply.Array([]) }
+    }
+    // HRANDFIELD drops the fields whose time has passed first, as Redis.
+    _ = h.expireAll(c.now)
+    if h.count == 0 {
+        _ = c.db.delete(a[1], c.now)
         return if n == null { Reply.Nil } else { Reply.Array([]) }
     }
     let all = h.entries()
@@ -289,6 +295,141 @@ pub fun cmdHScan(c: Cx, a: List<Bytes>): Reply {
         }
     }
     return Reply.Array([bulkText("0"), bulks(out)])
+}
+
+// ---- Fields that expire (HEXPIRE, HTTL, HPERSIST...) ----
+
+// The latest time a field may expire at, as Redis's.
+const FIELD_TTL_MAX: Int = 70368744177663
+
+// The fields after `FIELDS numfields` at `at`, or the error to answer.
+fun fieldList(a: List<Bytes>, at: Int): Result<List<Bytes>, Reply> {
+    if at + 1 >= a.count or word(a[at]) != "FIELDS" {
+        return Err(err("Mandatory argument FIELDS is missing or not at the right position"))
+    }
+    let n = parseInt(a[at + 1]) ?? return Err(err("Parameter `numFields` should be greater than 0"))
+    if n <= 0 {
+        return Err(err("Parameter `numFields` should be greater than 0"))
+    }
+    if n != a.count - at - 2 {
+        return Err(err("The `numfields` parameter must match the number of arguments"))
+    }
+    return Ok(a.drop(at + 2))
+}
+
+// HEXPIRE, HPEXPIRE, HEXPIREAT and HPEXPIREAT: `unit` is 1000 for
+// seconds, 1 for milliseconds. Each field answers -2 (no such field), 0
+// (the condition failed), 1 (set) or 2 (deleted: the time has passed).
+pub fun cmdHExpire(c: Cx, a: List<Bytes>, unit: Int, absolute: Bool, name: String): Reply {
+    let t = parseInt(a[2]) ?? return notInteger()
+    if t < 0 {
+        return err("invalid expire time, must be >= 0")
+    }
+    var cond = ""
+    var i = 3
+    let w = word(a[i])
+    if w == "NX" or w == "XX" or w == "GT" or w == "LT" {
+        cond = w
+        i += 1
+    }
+    let fields = match fieldList(a, i) {
+        Ok(f) -> f
+        Err(e) -> return e
+    }
+    let ms = t.checkedMul(unit) ?? return err("invalid expire time in '$name' command")
+    let at = if absolute { ms } else { ms.checkedAdd(c.now) ?? return err("invalid expire time in '$name' command") }
+    if at > FIELD_TTL_MAX {
+        return err("invalid expire time in '$name' command")
+    }
+    let h = match hashAt(c, a[1], false) {
+        Ok(h) -> h ?? return Reply.Array(fields.map { _ -> Reply.Integer(-2) })
+        Err(e) -> return e
+    }
+    var out: List<Reply> = []
+    var set = false
+    for f in fields {
+        if not h.contains(f) {
+            out.add(Reply.Integer(-2))
+            continue
+        }
+        let cur = h.ttlOf(f)
+        let refused = match cond {
+            "NX" -> cur != null
+            "XX" -> cur == null
+            "GT" -> cur == null or at <= cur
+            "LT" -> cur != null and at >= cur
+            else -> false
+        }
+        if refused {
+            out.add(Reply.Integer(0))
+            continue
+        }
+        if at <= c.now {
+            _ = h.remove(f)
+            out.add(Reply.Integer(2))
+            continue
+        }
+        h.setTtl(f, at)
+        set = true
+        out.add(Reply.Integer(1))
+    }
+    if set {
+        c.db.noteFieldTtl(a[1])
+    }
+    return Reply.Array(out)
+}
+
+// HTTL (mode 0), HPTTL (1), HEXPIRETIME (2) and HPEXPIRETIME (3): -2 for
+// no such field, -1 for a field that does not expire.
+pub fun cmdHTtl(c: Cx, a: List<Bytes>, mode: Int): Reply {
+    let fields = match fieldList(a, 2) {
+        Ok(f) -> f
+        Err(e) -> return e
+    }
+    let h = match hashAt(c, a[1], false) {
+        Ok(h) -> h ?? return Reply.Array(fields.map { _ -> Reply.Integer(-2) })
+        Err(e) -> return e
+    }
+    return Reply.Array(fields.map { f ->
+        if not h.contains(f) {
+            Reply.Integer(-2)
+        } else {
+            let t = h.ttlOf(f)
+            if t == null {
+                Reply.Integer(-1)
+            } else {
+                let at = t
+                Reply.Integer(match mode {
+                    0 -> (at - c.now + 999) / 1000
+                    1 -> at - c.now
+                    2 -> at / 1000
+                    else -> at
+                })
+            }
+        }
+    })
+}
+
+// HPERSIST: -2 for no such field, -1 for one that does not expire, 1 when
+// its expiry went.
+pub fun cmdHPersist(c: Cx, a: List<Bytes>): Reply {
+    let fields = match fieldList(a, 2) {
+        Ok(f) -> f
+        Err(e) -> return e
+    }
+    let h = match hashAt(c, a[1], false) {
+        Ok(h) -> h ?? return Reply.Array(fields.map { _ -> Reply.Integer(-2) })
+        Err(e) -> return e
+    }
+    return Reply.Array(fields.map { f ->
+        if not h.contains(f) {
+            Reply.Integer(-2)
+        } else if h.persist(f) {
+            Reply.Integer(1)
+        } else {
+            Reply.Integer(-1)
+        }
+    })
 }
 
 // ---- Lists ----

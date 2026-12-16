@@ -67,12 +67,19 @@ The metadata group's leader watches the nodes that carry the cache's label and k
 
 ## Clients
 
-`CLUSTER SLOTS`, `CLUSTER SHARDS`, `CLUSTER NODES`, `CLUSTER INFO`, `CLUSTER KEYSLOT`, `CLUSTER COUNTKEYSINSLOT`, `CLUSTER GETKEYSINSLOT`, `CLUSTER MYID`, `MOVED`, `CROSSSLOT`, `TRYAGAIN`, `CLUSTERDOWN`, `ASKING`, `READONLY` and `READWRITE` behave as in Redis Cluster, so cluster-aware clients route by slot as they do with Redis. `DBSIZE`, `KEYS`, `SCAN` and `RANDOMKEY` see the keys of every group a node keeps.
+`CLUSTER SLOTS`, `CLUSTER SHARDS`, `CLUSTER NODES`, `CLUSTER INFO`, `CLUSTER KEYSLOT`, `CLUSTER COUNTKEYSINSLOT`, `CLUSTER GETKEYSINSLOT`, `CLUSTER MYID`, `MOVED`, `CROSSSLOT`, `TRYAGAIN`, `CLUSTERDOWN`, `ASKING`, `READONLY` and `READWRITE` behave as in Redis Cluster, so cluster-aware clients route by slot as they do with Redis.
+
+A Redis node is a primary or a replica, never both, and clients keep one role per node. A Dovy-Cache node usually leads one group and follows others, so `CLUSTER SLOTS` and `CLUSTER SHARDS` list each slot range's leader, and as its replicas only the nodes that lead no group. As on a Redis primary, `DBSIZE`, `KEYS`, `SCAN`, `RANDOMKEY` and `FLUSHALL` work on the groups the node leads, so their sum over the primaries counts each key once.
+
+After `READONLY`, a node answers reads of every slot whose group it keeps a replica of, as a Redis replica does, and `DBSIZE`, `KEYS` and `SCAN` see every group it keeps. A client that sends `READONLY` to any node can spread its reads; clients that pick replicas from `CLUSTER SLOTS` (redis-py's `read_from_replicas`, Lettuce's `ReadFrom.REPLICA`) do so only for the nodes listed as replicas. A replica may be a moment behind its leader; writes still get `MOVED` to the leader, and `READWRITE` sends reads back there too.
+
+## Tested under faults
+
+`cache/core/src/sim_test.dovy` runs a three-node cluster inside one process on the simulated network and disks of `cluster.simulate`: messages dropped and delayed, writes torn by a crash. Two clients write while a node is cut off and healed; the node then crashes and a new node takes its place, and the cluster moves its replicas over; then another node crashes and restarts from what its disk kept. Every write a client was told succeeded must read back, the shared list must hold each value at most once and on every replica alike, and a run with the same seed must give the same result. Eight seeds run with the tests; 230 seeds ran clean on 2026-12-16. The runs found two bugs, fixed: a group's new log directory was not yet durable in its parent when a crash came, and a metadata leader that had never seen a dead node did not replace it.
 
 ## Not yet
 
-- Reads from followers: `READONLY` is accepted, but reads still go to the leader.
-- Deterministic simulations of the cluster replayable from a seed, and Redis clients' own cluster test suites.
+- `cache.invalidate(f)` across the nodes of a cluster.
 
 ---
 

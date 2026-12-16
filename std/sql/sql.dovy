@@ -170,8 +170,19 @@ pub class Database(driver: any Driver) {
         }
         driver.execute("begin", [])?
         depth = 1
-        let out = body()
+        // A failure inside (a bug, a timeout) rolls back too, then goes on
+        // failing: left open, the transaction would hold the failed work,
+        // and the next call on this connection would join it and commit it.
+        let caught = catchFailure { body() }
         depth = 0
+        let out = match caught {
+            Ok(r) -> r
+            Err(failure) -> {
+                reading = false
+                _ = driver.execute("rollback", [])
+                fail(failure.message)
+            }
+        }
         match out {
             Ok(_) -> driver.execute("commit", [])?
             Err(_) -> driver.execute("rollback", [])?

@@ -252,6 +252,45 @@ pub shared class StreamObj() {
 
     pub get firstEntry: (StreamId, List<Bytes>)? = entries.first
 
+    // Whether an entry at or after `start` was deleted (Redis's
+    // `streamRangeHasTombstones` with no end).
+    pub fun tombstonesFrom(start: StreamId): Bool {
+        if entries.count == 0 or (deletedMax.ms == 0 and deletedMax.seq == 0) {
+            return false
+        }
+        return idOrder(deletedMax, start) >= 0
+    }
+
+    // How many entries were added up to `id`, when the stream can tell;
+    // -1 when it cannot (Redis's `streamEstimateDistanceFromFirstEverEntry`).
+    pub fun readUpTo(id: StreamId): Int {
+        if added == 0 {
+            return 0
+        }
+        let noDeletes = deletedMax.ms == 0 and deletedMax.seq == 0
+        if entries.count == 0 and idOrder(id, deletedMax) < 1 {
+            return added
+        }
+        let toLast = idOrder(id, lastGiven)
+        if toLast == 0 {
+            return added
+        }
+        if toLast > 0 {
+            return -1
+        }
+        let (first, _) = entries.first ?? return -1
+        if noDeletes or idOrder(deletedMax, first) < 0 {
+            let toFirst = idOrder(id, first)
+            if toFirst < 0 {
+                return added - entries.count
+            }
+            if toFirst == 0 {
+                return added - entries.count + 1
+            }
+        }
+        return -1
+    }
+
     pub get lastEntry: (StreamId, List<Bytes>)? = entries.last
 
     // Adds an entry. `id` null is `*`; `ms` alone (with `autoSeq`) is
