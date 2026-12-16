@@ -67,9 +67,11 @@ internal class Follower(let ring: Ring) {
 
     fun call(words: List<String>): String {
         var tries = 0
+        var last = ""
         while tries < 150 {
             let c = Client(TcpStream.connect("127.0.0.1", ring.servers[at].port).ok() ?? fail("connect"))
             let got = c.call(words)
+            last = "node ${at + 1}: $got"
             if got.startsWith("(error) MOVED ") {
                 let port = got.split(":").last ?? ""
                 var known = false
@@ -91,7 +93,7 @@ internal class Follower(let ring: Ring) {
             }
             tries += 1
         }
-        return "gave up"
+        return "gave up ($last)"
     }
 }
 
@@ -390,8 +392,9 @@ test "group logs are compacted into snapshots, which a restarted cluster and a j
     let l4 = s4.link ?? fail("link")
     // Node 4 is a replica of groups it joined late, and holds their keys.
     assert soon({ l4.spaces.all().fold(0) { n, db -> n + l4.store.exportAll(db, 0).count } > 0 })
+    let c4 = Follower(r4)
     for i in 0..<200 {
-        assert c3.call(["GET", "k$i"]) == "\"$i\""
+        assert c4.call(["GET", "k$i"]) == "\"$i\""
     }
     closeRing(r4)
 }
