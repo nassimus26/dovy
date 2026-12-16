@@ -106,7 +106,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-AI documentation</a></p>
 <h1>Tensors</h1>
-<p class="hero-lead"><code>Tensor&lt;T&gt;</code> is an n-dimensional array of <code>f32</code>, <code>f64</code>, <code>f16</code>, <code>bf16</code> or <code>Int</code>, in the <code>tensor</code> package. It is written in Dovy and runs on the CPU today, with its inner loops on Dovy's SIMD lanes. Large matrix products pack their operands into panels and run a register-tiled kernel on every core, choosing AVX-512 or AVX2 and FMA lanes from the CPU the program is built for (<code>--cpu</code>, read through <code>Target.cpuHas</code>); <code>exp</code>, <code>tanh</code>, GELU and <code>softmax</code> of <code>f32</code> tensors run on vector polynomials.</p>
+<p class="hero-lead"><code>Tensor&lt;T&gt;</code> is an n-dimensional array of <code>f32</code>, <code>f64</code>, <code>f16</code>, <code>bf16</code> or <code>Int</code>, in the <code>tensor</code> package. It is written in Dovy and runs on the CPU today, with its inner loops on Dovy's SIMD lanes. Large matrix products pack their operands into panels and run a register-tiled kernel on every core, choosing AVX-512 or AVX2 and FMA lanes from the CPU the program is built for (<code>--cpu</code>, read through <code>Target.cpuHas</code>). They read transposed and strided views (<code>.t</code>, attention heads split out of features) through their steps, without copying them first; <code>exp</code>, <code>tanh</code>, GELU and <code>softmax</code> of <code>f32</code> tensors run on vector polynomials.</p>
 </header>
 <h2 id="making-tensors">Making tensors</h2>
 <div class="table"><table>
@@ -119,7 +119,7 @@
 <tr><td><code>loadNpy(path)</code>, <code>openNpy(path)</code></td><td>NumPy <code>.npy</code> files, whole or row by row</td></tr>
 </table></div>
 <h2 id="operations">Operations</h2>
-<p>Arithmetic broadcasts like NumPy's; <code>@</code> is the matrix product, batched over leading dimensions; views such as <code>.t</code>, <code>slice</code> and <code>row</code> copy nothing; reductions (<code>sum</code>, <code>mean</code>, <code>max</code>, <code>min</code>, <code>argmax</code>) work on the whole tensor or along an axis, with <code>keep</code> to keep the reduced axis; <code>softmax</code>, <code>relu</code>, <code>tanh</code> and the other activations are methods.</p>
+<p>Arithmetic broadcasts like NumPy's; <code>@</code> is the matrix product, batched over leading dimensions; views such as <code>.t</code>, <code>slice</code> and <code>row</code> copy nothing; reductions (<code>sum</code>, <code>mean</code>, <code>max</code>, <code>min</code>, <code>argmax</code>) work on the whole tensor or along an axis, with <code>keep</code> to keep the reduced axis; <code>softmax</code>, <code>relu</code>, <code>tanh</code> and the other activations are methods. <code>scaledSoftmax(scale, causal)</code> scales and masks attention scores and takes their softmax in one pass, and <code>softmaxBackward(grad, scale)</code> gives its gradient.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, matrix, vector, tensor, ones, randn, arange, eye}
 
 fun main() {

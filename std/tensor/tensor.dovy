@@ -996,6 +996,53 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         return e / e.sum(a, keep = true)
     }
 
+    // `softmax` along the last axis of `self * scale`, as attention takes
+    // it: with `causal`, the last two dimensions are a square of query by
+    // key positions and each query gives the keys after it no weight (as
+    // if a large negative number were added there), so their `exp` is not
+    // computed. One pass per row for contiguous `f32` tensors.
+    pub fun scaledSoftmax(scale: T, causal: Bool = false): Tensor<T> {
+        if rank < 1 or (causal and (rank < 2 or dims[rank - 1] != dims[rank - 2])) {
+            fail("scaledSoftmax${if causal { " with causal" } else { "" }} needs ${if causal { "a square in the last two dimensions" } else { "a dimension" }}, not ${dims}")
+        }
+        let n = dims[rank - 1]
+        if __sameType<T, f32>() and isContiguous and n > 0 {
+            let x = __as<List<T>, List<f32>>(data)
+            var out = repeated(f32(0), count)
+            softmaxRowsScaled(&out, x, start, count / n, n, __as<T, f32>(scale), causal)
+            return Tensor(__as<List<f32>, List<T>>(out), dims, rowMajor(dims), 0, kind)
+        }
+        if not causal {
+            return withScalar(scale, 2).softmax(-1)
+        }
+        var mask: List<T> = []
+        let low = kind.zero - kind.fromFloat(1e9)
+        for i in 0..<n {
+            for j in 0..<n {
+                mask.add(if j > i { low } else { kind.zero })
+            }
+        }
+        return (withScalar(scale, 2) + Tensor(mask, [n, n], rowMajor([n, n]), 0, kind)).softmax(-1)
+    }
+
+    // The adjoint of `scaledSoftmax` (and, with `scale` 1, of `softmax`
+    // along the last axis), `self` being its result: `self * (grad -
+    // sum(grad * self)) * scale`, the sum taken along each row.
+    pub fun softmaxBackward(grad: Tensor<T>, scale: T): Tensor<T> {
+        if grad.dims != dims or rank < 1 {
+            fail("softmaxBackward: a gradient of ${grad.dims} for a softmax of ${dims}")
+        }
+        let n = dims[rank - 1]
+        if __sameType<T, f32>() and isContiguous and grad.isContiguous and n > 0 {
+            let p = __as<List<T>, List<f32>>(data)
+            let g = __as<List<T>, List<f32>>(grad.data)
+            var out = repeated(f32(0), count)
+            softmaxBackwardRows(&out, p, start, g, grad.start, count / n, n, __as<T, f32>(scale))
+            return Tensor(__as<List<f32>, List<T>>(out), dims, rowMajor(dims), 0, kind)
+        }
+        return self * (grad - (grad * self).sum(-1, keep = true)) * Tensor([scale], [], [], 0, kind)
+    }
+
     // --- Matrix product ---
 
     // `self @ other`: matrices (`[m, k] @ [k, n]`), a matrix and a vector,
@@ -1036,10 +1083,38 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         var shape = batch
         shape.add(m)
         shape.add(n)
-        let a = expandTo(left).contiguous()
-        let b = other.expandTo(right).contiguous()
         let stacks = product(batch)
         var c = repeated(kind.zero, stacks * m * n)
+        if packs(m, k, n) {
+            // Packing reads each operand through its steps, so views
+            // (transposes, heads split out of features) are not copied.
+            let a = expandTo(left)
+            let b = other.expandTo(right)
+            let r = batch.count
+            var index = repeated(0, r)
+            for s in 0..<stacks {
+                var ao = a.start
+                var bo = b.start
+                for d in 0..<r {
+                    ao += index[d] * a.steps[d]
+                    bo += index[d] * b.steps[d]
+                }
+                let strides = Strides(a.steps[r], a.steps[r + 1], b.steps[r], b.steps[r + 1])
+                gemmStrided(a.data, ao, b.data, bo, strides, &c, s * m * n, m, k, n, kind.zero)
+                var d = r - 1
+                while d >= 0 {
+                    index[d] += 1
+                    if index[d] < batch[d] {
+                        break
+                    }
+                    index[d] = 0
+                    d -= 1
+                }
+            }
+            return Tensor(c, shape, rowMajor(shape), 0, kind)
+        }
+        let a = expandTo(left).contiguous()
+        let b = other.expandTo(right).contiguous()
         for s in 0..<stacks {
             gemmShared(a.data, a.start + s * m * k, b.data, b.start + s * k * n, &c, s * m * n, m, k, n, kind.zero)
         }
@@ -1169,6 +1244,34 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         }
         var out: List<T> = []
         out.reserve(outer * inner)
+        if how == 0 and n > 0 {
+            // Sums in lanes: along the last axis, eight partial sums per
+            // row added at the end; along another, each row of the axis
+            // added to the result in lanes, element by element in order.
+            if inner == 1 {
+                for o in 0..<outer {
+                    out.add(sumRun(data, start + o * n, n, kind.zero))
+                }
+            } else {
+                out.addAll(data.slice(start, start + inner))
+                for o in 0..<outer {
+                    let block = start + o * n * inner
+                    let row = o * inner
+                    if o > 0 {
+                        out.addAll(data.slice(block, block + inner))
+                    }
+                    for i in 1..<n {
+                        addRun(&out, row, data, block + i * inner, inner)
+                    }
+                }
+            }
+            var summed = dims
+            summed[a] = 1
+            if not keep {
+                summed.removeAt(a)
+            }
+            return Tensor(out, summed, rowMajor(summed), 0, kind)
+        }
         for o in 0..<outer {
             let block = start + o * n * inner
             let row = out.count
@@ -1436,6 +1539,46 @@ fun scaledAddInto<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, k: T, b: 
     }
 }
 
+// The sum of `x[from ..< from + n]`: two vectors of partial sums, then
+// the tail.
+fun sumRun<T: Add + Sub + Mul + Div>(x: List<T>, from: Int, n: Int, zero: T): T {
+    var i = 0
+    var total = zero
+    if n >= 2 * LANES {
+        var a: Simd<T, 8> = Simd.load(x, from)
+        var b: Simd<T, 8> = Simd.load(x, from + LANES)
+        i = 2 * LANES
+        while i + 2 * LANES <= n {
+            let u: Simd<T, 8> = Simd.load(x, from + i)
+            let v: Simd<T, 8> = Simd.load(x, from + i + LANES)
+            a = a + u
+            b = b + v
+            i += 2 * LANES
+        }
+        total = (a + b).sum()
+    }
+    while i < n {
+        total = total + x[from + i]
+        i += 1
+    }
+    return total
+}
+
+// `c[co + i] = c[co + i] + x[xo + i]` for `i` below `n`.
+fun addRun<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, x: List<T>, xo: Int, n: Int) {
+    var i = 0
+    while i + LANES <= n {
+        let u: Simd<T, 8> = Simd.load(c, co + i)
+        let v: Simd<T, 8> = Simd.load(x, xo + i)
+        c.store(co + i, u + v)
+        i += LANES
+    }
+    while i < n {
+        c[co + i] = c[co + i] + x[xo + i]
+        i += 1
+    }
+}
+
 // `c[co + i] = c[co + i] * k` for `i` below `n`.
 fun scaleInto<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, k: T, n: Int) {
     var i = 0
@@ -1677,6 +1820,104 @@ fun softmaxRows(out: inout List<f32>, x: List<f32>, from: Int, rows: Int, n: Int
     }
 }
 
+// `softmaxRows` of `x * scale`; with `causal`, row `r` of each square of
+// `n` rows reads only its first `r % n + 1` elements and leaves the rest
+// of `out` (zero) as it is.
+fun softmaxRowsScaled(out: inout List<f32>, x: List<f32>, from: Int, rows: Int, n: Int, scale: f32, causal: Bool) {
+    let powers = POWERS_OF_TWO
+    let k: Simd<f32, 8> = Simd.splat(scale)
+    for r in 0..<rows {
+        let at = from + r * n
+        let o = r * n
+        let len = if causal { r % n + 1 } else { n }
+        var best = x[at] * scale
+        var i = 0
+        if len >= LANES {
+            var m: Simd<f32, 8> = Simd.load(x, at)
+            i = LANES
+            while i + LANES <= len {
+                let v: Simd<f32, 8> = Simd.load(x, at + i)
+                m = m.max(v)
+                i += LANES
+            }
+            best = (m * k).reduceMax()
+        }
+        while i < len {
+            let v = x[at + i] * scale
+            if v > best {
+                best = v
+            }
+            i += 1
+        }
+        let shift: Simd<f32, 8> = Simd.splat(best)
+        var total = f32(0)
+        i = 0
+        while i + LANES <= len {
+            let v: Simd<f32, 8> = Simd.load(x, at + i)
+            let e = expLanes(v * k - shift, powers)
+            out.store(o + i, e)
+            total += e.sum()
+            i += LANES
+        }
+        while i < len {
+            let e = f32(expOf(f64(x[at + i] * scale - best)))
+            out[o + i] = e
+            total += e
+            i += 1
+        }
+        let inverse: Simd<f32, 8> = Simd.splat(f32(1) / total)
+        i = 0
+        while i + LANES <= len {
+            let v: Simd<f32, 8> = Simd.load(out, o + i)
+            out.store(o + i, v * inverse)
+            i += LANES
+        }
+        let q = f32(1) / total
+        while i < len {
+            out[o + i] = out[o + i] * q
+            i += 1
+        }
+    }
+}
+
+// `out = p * (g - sum(g * p)) * scale`, row by row.
+fun softmaxBackwardRows(out: inout List<f32>, p: List<f32>, pf: Int, g: List<f32>, gf: Int, rows: Int, n: Int, scale: f32) {
+    let k: Simd<f32, 8> = Simd.splat(scale)
+    for r in 0..<rows {
+        let a = pf + r * n
+        let b = gf + r * n
+        let o = r * n
+        var dot = f32(0)
+        var i = 0
+        if n >= LANES {
+            var acc: Simd<f32, 8> = Simd.splat(f32(0))
+            while i + LANES <= n {
+                let u: Simd<f32, 8> = Simd.load(p, a + i)
+                let v: Simd<f32, 8> = Simd.load(g, b + i)
+                acc = acc + u * v
+                i += LANES
+            }
+            dot = acc.sum()
+        }
+        while i < n {
+            dot += p[a + i] * g[b + i]
+            i += 1
+        }
+        let d: Simd<f32, 8> = Simd.splat(dot)
+        i = 0
+        while i + LANES <= n {
+            let u: Simd<f32, 8> = Simd.load(p, a + i)
+            let v: Simd<f32, 8> = Simd.load(g, b + i)
+            out.store(o + i, u * (v - d) * k)
+            i += LANES
+        }
+        while i < n {
+            out[o + i] = p[a + i] * (g[b + i] - dot) * scale
+            i += 1
+        }
+    }
+}
+
 // `out[o + i] = src[from + i]` for `i` below `n`, eight lanes at a time.
 fun copyRun<T: Add + Sub + Mul + Div>(out: inout List<T>, o: Int, src: List<T>, from: Int, n: Int) {
     var i = 0
@@ -1836,16 +2077,40 @@ fun gemmShared<T: Add + Sub + Mul + Div>(
     n: Int,
     zero: T,
 ) {
-    // A panel narrower than `b` would be mostly zeros, and every tile an
-    // edge: 16 lanes need 32 columns, 8 lanes 16.
-    if m < 2 * MR or k < 8 or n < 16 or m * n * k < 65536 {
+    if not packs(m, k, n) {
         gemm(a, ao, b, bo, &c, co, m, k, n)
         return
     }
+    gemmStrided(a, ao, b, bo, Strides(k, 1, n, 1), &c, co, m, k, n, zero)
+}
+
+// Whether a product is large enough to pack: a panel narrower than `b`
+// would be mostly zeros, and every tile an edge (16 lanes need 32
+// columns, 8 lanes 16).
+fun packs(m: Int, k: Int, n: Int): Bool = m >= 2 * MR and k >= 8 and n >= 16 and m * n * k >= 65536
+
+// How far apart the rows and columns of `a` and `b` are in their lists.
+value Strides(internal aRow: Int, internal aColumn: Int, internal bRow: Int, internal bColumn: Int)
+
+// The packed product of `gemmShared`, with `a` and `b` read through
+// their strides.
+fun gemmStrided<T: Add + Sub + Mul + Div>(
+    a: List<T>,
+    ao: Int,
+    b: List<T>,
+    bo: Int,
+    strides: Strides,
+    c: inout List<T>,
+    co: Int,
+    m: Int,
+    k: Int,
+    n: Int,
+    zero: T,
+) {
     if WIDE and n >= 32 {
-        gemmPacked<T, 16>(a, ao, b, bo, &c, co, m, k, n, zero)
+        gemmPacked<T, 16>(a, ao, b, bo, strides, &c, co, m, k, n, zero)
     } else {
-        gemmPacked<T, 8>(a, ao, b, bo, &c, co, m, k, n, zero)
+        gemmPacked<T, 8>(a, ao, b, bo, strides, &c, co, m, k, n, zero)
     }
 }
 
@@ -1863,6 +2128,7 @@ fun gemmPacked<T: Add + Sub + Mul + Div, N: Int>(
     ao: Int,
     b: List<T>,
     bo: Int,
+    strides: Strides,
     c: inout List<T>,
     co: Int,
     m: Int,
@@ -1870,13 +2136,13 @@ fun gemmPacked<T: Add + Sub + Mul + Div, N: Int>(
     n: Int,
     zero: T,
 ) {
-    let packed = packB<T, N>(b, bo, k, n, zero)
+    let packed = packB<T, N>(b, bo, strides.bRow, strides.bColumn, k, n, zero)
     let workers = Int(unsafe { dovy_rt_worker_count() })
     let slivers = (m + MR - 1) / MR
     let most = if m * n * k < 1048576 { 1 } else { slivers }
     let parts = if workers < most { workers } else { most }
     if parts < 2 {
-        gemmRows<T, N>(a, ao, packed, &c, co, m, k, n, zero)
+        gemmRows<T, N>(a, ao, strides.aRow, strides.aColumn, packed, &c, co, m, k, n, zero)
         return
     }
     // Rows in whole slivers, as evenly as they go.
@@ -1886,11 +2152,11 @@ fun gemmPacked<T: Add + Sub + Mul + Div, N: Int>(
     while r0 < m {
         let r1 = if r0 + per < m { r0 + per } else { m }
         let rows = r1 - r0
-        let from = ao + r0 * k
+        let from = ao + r0 * strides.aRow
         let start = segment(c, co + r0 * n, co + r1 * n)
         tasks.add(async {
             var part = start
-            gemmRows<T, N>(a, from, packed, &part, 0, rows, k, n, zero)
+            gemmRows<T, N>(a, from, strides.aRow, strides.aColumn, packed, &part, 0, rows, k, n, zero)
             part
         })
         r0 = r1
@@ -1903,10 +2169,11 @@ fun gemmPacked<T: Add + Sub + Mul + Div, N: Int>(
     }
 }
 
-// `b` (`k` by `n` from `bo`) as panels of `2 * N` columns: the block of
+// `b` (`k` by `n` from `bo`, rows `rowStep` and columns `columnStep`
+// apart) as panels of `2 * N` columns: the block of
 // `k` from `pk` (`kn` rows) starts at `pk * width`, and its panel `j` at
 // `pk * width + j * kn * 2 * N`, one row of the panel after another.
-fun packB<T: Add + Sub + Mul + Div, N: Int>(b: List<T>, bo: Int, k: Int, n: Int, zero: T): List<T> {
+fun packB<T: Add + Sub + Mul + Div, N: Int>(b: List<T>, bo: Int, rowStep: Int, columnStep: Int, k: Int, n: Int, zero: T): List<T> {
     let nr = 2 * N
     let panels = (n + nr - 1) / nr
     let width = panels * nr
@@ -1917,17 +2184,28 @@ fun packB<T: Add + Sub + Mul + Div, N: Int>(b: List<T>, bo: Int, k: Int, n: Int,
         for j in 0..<panels {
             let cols = if n - j * nr < nr { n - j * nr } else { nr }
             let to0 = pk * width + j * kn * nr
-            for p in 0..<kn {
-                let from = bo + (pk + p) * n + j * nr
-                let to = to0 + p * nr
-                if cols == nr {
-                    let lo: Simd<T, N> = Simd.load(b, from)
-                    let hi: Simd<T, N> = Simd.load(b, from + N)
-                    out.store(to, lo)
-                    out.store(to + N, hi)
-                } else {
-                    for q in 0..<cols {
-                        out[to + q] = b[from + q]
+            if columnStep == 1 {
+                for p in 0..<kn {
+                    let from = bo + (pk + p) * rowStep + j * nr
+                    let to = to0 + p * nr
+                    if cols == nr {
+                        let lo: Simd<T, N> = Simd.load(b, from)
+                        let hi: Simd<T, N> = Simd.load(b, from + N)
+                        out.store(to, lo)
+                        out.store(to + N, hi)
+                    } else {
+                        for q in 0..<cols {
+                            out[to + q] = b[from + q]
+                        }
+                    }
+                }
+            } else {
+                // Columns apart (a transposed `b`): each column of the
+                // panel read along its run, written down the panel.
+                for q in 0..<cols {
+                    let from = bo + pk * rowStep + (j * nr + q) * columnStep
+                    for p in 0..<kn {
+                        out[to0 + p * nr + q] = b[from + p * rowStep]
                     }
                 }
             }
@@ -1938,10 +2216,13 @@ fun packB<T: Add + Sub + Mul + Div, N: Int>(b: List<T>, bo: Int, k: Int, n: Int,
 }
 
 // `c` (rows `0..<m` from `co`, `n` apart) plus `a` (the same rows from
-// `ao`, `k` apart) times the packed `b`.
+// `ao`, `rowStep` apart, their columns `columnStep` apart) times the
+// packed `b`.
 fun gemmRows<T: Add + Sub + Mul + Div, N: Int>(
     a: List<T>,
     ao: Int,
+    rowStep: Int,
+    columnStep: Int,
     packed: List<T>,
     c: inout List<T>,
     co: Int,
@@ -1967,12 +2248,30 @@ fun gemmRows<T: Add + Sub + Mul + Div, N: Int>(
             // `p` side by side, zeros past the last row.
             for sl in 0..<slivers {
                 let to0 = sl * kn * SLIVER
+                let first = ic + sl * MR
+                if columnStep == 1 and first + MR <= m {
+                    // Read where it is by `microRows`.
+                    continue
+                }
+                if rowStep == 1 and first + MR <= m {
+                    // A transposed `a`: the sliver's 6 rows are side by
+                    // side in each column, so each `p` is one short run.
+                    let from = ao + first + pk * columnStep
+                    for p in 0..<kn {
+                        let at = from + p * columnStep
+                        let to = to0 + p * SLIVER
+                        for r in 0..<MR {
+                            block[to + r] = a[at + r]
+                        }
+                    }
+                    continue
+                }
                 for r in 0..<MR {
                     let row = ic + sl * MR + r
                     if row < m {
-                        let from = ao + row * k + pk
+                        let from = ao + row * rowStep + pk * columnStep
                         for p in 0..<kn {
-                            block[to0 + p * SLIVER + r] = a[from + p]
+                            block[to0 + p * SLIVER + r] = a[from + p * columnStep]
                         }
                     } else {
                         for p in 0..<kn {
@@ -1987,7 +2286,9 @@ fun gemmRows<T: Add + Sub + Mul + Div, N: Int>(
                 for sl in 0..<slivers {
                     let rows = if mc - sl * MR < MR { mc - sl * MR } else { MR }
                     let at = co + (ic + sl * MR) * n + j * nr
-                    if rows == MR and cols == nr {
+                    if rows == MR and cols == nr and columnStep == 1 {
+                        microRows<T, N>(a, ao + (ic + sl * MR) * rowStep + pk, rowStep, packed, pb, kn, &c, at, n)
+                    } else if rows == MR and cols == nr {
                         micro<T, N>(block, sl * kn * SLIVER, packed, pb, kn, &c, at, n)
                     } else {
                         // A tile past the edge of `c`: through a full one.
@@ -1996,7 +2297,11 @@ fun gemmRows<T: Add + Sub + Mul + Div, N: Int>(
                                 edge[r * nr + q] = if r < rows and q < cols { c[at + r * n + q] } else { zero }
                             }
                         }
-                        micro<T, N>(block, sl * kn * SLIVER, packed, pb, kn, &edge, 0, nr)
+                        if rows == MR and columnStep == 1 {
+                            microRows<T, N>(a, ao + (ic + sl * MR) * rowStep + pk, rowStep, packed, pb, kn, &edge, 0, nr)
+                        } else {
+                            micro<T, N>(block, sl * kn * SLIVER, packed, pb, kn, &edge, 0, nr)
+                        }
                         for r in 0..<rows {
                             for q in 0..<cols {
                                 c[at + r * n + q] = edge[r * nr + q]
@@ -2069,6 +2374,99 @@ fun micro<T: Add + Sub + Mul + Div, N: Int>(
         let s3: Simd<T, N> = Simd.splat(ap.__masked(x + 3))
         let s4: Simd<T, N> = Simd.splat(ap.__masked(x + 4))
         let s5: Simd<T, N> = Simd.splat(ap.__masked(x + 5))
+        if fused {
+            c30 = b0.fma(s3, c30)
+            c31 = b1.fma(s3, c31)
+            c40 = b0.fma(s4, c40)
+            c41 = b1.fma(s4, c41)
+            c50 = b0.fma(s5, c50)
+            c51 = b1.fma(s5, c51)
+        } else {
+            c30 = c30 + b0 * s3
+            c31 = c31 + b1 * s3
+            c40 = c40 + b0 * s4
+            c41 = c41 + b1 * s4
+            c50 = c50 + b0 * s5
+            c51 = c51 + b1 * s5
+        }
+    }
+    // Stored through copies: a sum whose address is taken would have to
+    // live in memory through the loop above.
+    storeTile<T, N>(&c, co, c00)
+    storeTile<T, N>(&c, co + N, c01)
+    storeTile<T, N>(&c, co + ldc, c10)
+    storeTile<T, N>(&c, co + ldc + N, c11)
+    storeTile<T, N>(&c, co + 2 * ldc, c20)
+    storeTile<T, N>(&c, co + 2 * ldc + N, c21)
+    storeTile<T, N>(&c, co + 3 * ldc, c30)
+    storeTile<T, N>(&c, co + 3 * ldc + N, c31)
+    storeTile<T, N>(&c, co + 4 * ldc, c40)
+    storeTile<T, N>(&c, co + 4 * ldc + N, c41)
+    storeTile<T, N>(&c, co + 5 * ldc, c50)
+    storeTile<T, N>(&c, co + 5 * ldc + N, c51)
+}
+
+// `micro` reading the 6 rows of `a` where they are (`lda` apart, each
+// one run), for a row-major `a` that is not packed.
+fun microRows<T: Add + Sub + Mul + Div, N: Int>(
+    ap: List<T>,
+    ao: Int,
+    lda: Int,
+    bp: List<T>,
+    bo: Int,
+    kn: Int,
+    c: inout List<T>,
+    co: Int,
+    ldc: Int,
+) {
+    // Checked once here, so the loop below reads without checks.
+    require(ao >= 0 and lda >= 0 and ao + 5 * lda + kn <= ap.count and bo >= 0 and bo + kn * 2 * N <= bp.count, "a block is short")
+    let r1 = ao + lda
+    let r2 = r1 + lda
+    let r3 = r2 + lda
+    let r4 = r3 + lda
+    let r5 = r4 + lda
+    require(co >= 0 and co + 5 * ldc + 2 * N <= c.count, "a tile is outside c")
+    var c00: Simd<T, N> = Simd.load(c, co)
+    var c01: Simd<T, N> = Simd.load(c, co + N)
+    var c10: Simd<T, N> = Simd.load(c, co + ldc)
+    var c11: Simd<T, N> = Simd.load(c, co + ldc + N)
+    var c20: Simd<T, N> = Simd.load(c, co + 2 * ldc)
+    var c21: Simd<T, N> = Simd.load(c, co + 2 * ldc + N)
+    var c30: Simd<T, N> = Simd.load(c, co + 3 * ldc)
+    var c31: Simd<T, N> = Simd.load(c, co + 3 * ldc + N)
+    var c40: Simd<T, N> = Simd.load(c, co + 4 * ldc)
+    var c41: Simd<T, N> = Simd.load(c, co + 4 * ldc + N)
+    var c50: Simd<T, N> = Simd.load(c, co + 5 * ldc)
+    var c51: Simd<T, N> = Simd.load(c, co + 5 * ldc + N)
+    // Read once: a constant is a call, which would poll for preemption
+    // in the loop.
+    let fused = FMA
+    for p in 0..<kn {
+        let b0: Simd<T, N> = Simd.load(bp, bo + p * 2 * N)
+        let b1: Simd<T, N> = Simd.load(bp, bo + p * 2 * N + N)
+        // The 6 rows' values for `p`.
+        let s0: Simd<T, N> = Simd.splat(ap[ao + p])
+        let s1: Simd<T, N> = Simd.splat(ap[r1 + p])
+        let s2: Simd<T, N> = Simd.splat(ap[r2 + p])
+        if fused {
+            c00 = b0.fma(s0, c00)
+            c01 = b1.fma(s0, c01)
+            c10 = b0.fma(s1, c10)
+            c11 = b1.fma(s1, c11)
+            c20 = b0.fma(s2, c20)
+            c21 = b1.fma(s2, c21)
+        } else {
+            c00 = c00 + b0 * s0
+            c01 = c01 + b1 * s0
+            c10 = c10 + b0 * s1
+            c11 = c11 + b1 * s1
+            c20 = c20 + b0 * s2
+            c21 = c21 + b1 * s2
+        }
+        let s3: Simd<T, N> = Simd.splat(ap[r3 + p])
+        let s4: Simd<T, N> = Simd.splat(ap[r4 + p])
+        let s5: Simd<T, N> = Simd.splat(ap[r5 + p])
         if fused {
             c30 = b0.fma(s3, c30)
             c31 = b1.fma(s3, c31)

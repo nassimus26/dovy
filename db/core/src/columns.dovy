@@ -1173,7 +1173,60 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
         if not delete(kv, id)? {
             return Ok(null)
         }
-        return Ok(insert(kv, values)?)
+        let moved = insert(kv, values)?
+        // The old id points at the new one, so a transaction that waited
+        // on the old row finds the row as this update left it.
+        kv.kvPut(keyOf("f/", id), beKey(moved))?
+        return Ok(moved)
+    }
+
+    // The row `id` as stored now, in a column table: in the delta or in a
+    // chunk, unless deleted; null if it is not there.
+    pub fun fetch(kv: any Kv, id: Int): Result<List<Datum>?, DbError> {
+        if storage == Storage.Rows {
+            return get(kv, id)
+        }
+        let delta = kv.kvGet(keyOf("d/", id))?
+        if delta != null {
+            return Ok(openRow(kv, decodeRow(delta), null)?)
+        }
+        for (k, m) in kv.kvScan(prefix("m/"), after(prefix("m/")))? {
+            let meta = ChunkMeta.decode(m)
+            if id < meta.minRow or id > meta.maxRow {
+                continue
+            }
+            let chunk = fixedAt(k, k.count - 8, 8)
+            let ids = decodeInts(kv.kvGet(columnKey(chunk, -1))? ?? Bytes.empty(), meta.rows)
+            let at = ids.indexOf(id) ?? continue
+            if kv.kvGet(keyOf("x/", chunk).add(beKey(at, 4)))? != null {
+                return Ok(null)
+            }
+            var stored = List<Datum>()
+            for c in 0..<columns.count {
+                let bytes = kv.kvGet(columnKey(chunk, c))? ?? Bytes.empty()
+                stored.add(decodeColumn(columns[c].storedType, bytes, meta.rows)[at])
+            }
+            return Ok(openRow(kv, stored, null)?)
+        }
+        return Ok(null)
+    }
+
+    // The row that row `id` is now, following the updates that gave it
+    // new ids in a column table: its id and values, or null once deleted.
+    pub fun latest(kv: any Kv, id: Int): Result<(Int, List<Datum>)?, DbError> {
+        var at = id
+        while true {
+            let row = fetch(kv, at)?
+            if row != null {
+                return Ok((at, row))
+            }
+            if storage == Storage.Rows {
+                return Ok(null)
+            }
+            let next = kv.kvGet(keyOf("f/", at))? ?? return Ok(null)
+            at = fixedAt(next, 0, 8)
+        }
+        return Ok(null)
     }
 
     internal fun columnKey(chunk: Int, column: Int): Bytes =
