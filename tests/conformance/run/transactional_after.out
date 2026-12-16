@@ -1,0 +1,8 @@
+still inside: true
+mail: order 1 placed
+stock: reserved for 1
+still inside: true
+log: order 2 rolled back
+true
+no transaction: at once
+1
