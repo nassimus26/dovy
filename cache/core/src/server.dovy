@@ -170,6 +170,10 @@ pub shared class CacheServer(internal listener: TcpListener, pub store: Store, i
         for c in open.all() {
             _ = c.shutdownWrite()
         }
+        let l = link
+        if l != null {
+            l.close()
+        }
         scope.close()
     }
 }

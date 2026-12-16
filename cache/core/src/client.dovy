@@ -1,0 +1,196 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A client of Dovy-Cache, or of any Redis server or cluster: commands sent
+// over RESP2, each to the node that owns its key's slot (learned from
+// `MOVED` answers), on connections kept for the next call. Safe to share
+// between fibers. `cacheStore(client)` makes it the store behind
+// `@Cached(store = ...)`:
+//
+//     let client = CacheClient.connect("127.0.0.1", 7301)
+//     cache.useStore("rates", cacheStore(client))
+
+import cache.{CacheStore}
+import net.{TcpStream}
+
+pub shared class CacheClient(pub host: String, pub port: Int, pub prefix: String = "") {
+    // Where each slot's leader takes clients, as `MOVED` said.
+    var owners: Map<Int, (String, Int)> = Map()
+    var idle: Map<String, List<TcpStream>> = Map()
+    var opened = 0
+
+    pub static fun connect(host: String, port: Int, prefix: String = ""): CacheClient = CacheClient(host, port, prefix)
+
+    internal fun addressFor(slot: Int): (String, Int) = owners[slot] ?? (host, port)
+
+    internal fun learn(slot: Int, at: (String, Int)) {
+        owners[slot] = at
+    }
+
+    internal fun take(addr: String): TcpStream? {
+        var list = idle[addr] ?? return null
+        if list.isEmpty {
+            return null
+        }
+        let c = list.removeAt(list.count - 1)
+        idle[addr] = list
+        return c
+    }
+
+    // Keeps `c` for the next call; false when enough are kept already.
+    internal fun keep(addr: String, c: TcpStream): Bool {
+        var list = idle[addr] ?? []
+        if list.count >= 16 {
+            return false
+        }
+        list.add(c)
+        idle[addr] = list
+        return true
+    }
+
+    internal fun countOpened() {
+        opened += 1
+    }
+
+    // How many connections the client has opened: to show they are kept.
+    pub fun connections(): Int = opened
+
+    internal fun drain(): List<TcpStream> {
+        var out: List<TcpStream> = []
+        for (_, list) in idle {
+            out.addAll(list)
+        }
+        idle = Map()
+        return out
+    }
+}
+
+// Closes the connections the client keeps.
+pub fun disconnect(client: CacheClient) {
+    for c in client.drain() {
+        c.close()
+    }
+}
+
+// One exchange on a connection: the request out, one reply back; null when
+// the connection failed.
+internal fun exchange(c: TcpStream, req: Bytes): Reply? {
+    if c.write(req).ok() == null {
+        return null
+    }
+    var buf = Bytes.empty()
+    while true {
+        let got = parseReply(buf, 0)
+        if got != null {
+            return got.0
+        }
+        let more = c.read(65536).ok() ?? return null
+        if more.count == 0 {
+            return null
+        }
+        buf = buf + more
+    }
+    return null
+}
+
+// Sends `words` to the node owning the slot of `key` (any node when null),
+// following `MOVED` and waiting out `TRYAGAIN`; the reply.
+pub fun send(client: CacheClient, words: List<Bytes>, key: Bytes? = null): Reply {
+    let slot = if key != null { keySlot(key) } else { -1 }
+    var (host, port) = if slot >= 0 { client.addressFor(slot) } else { (client.host, client.port) }
+    let req = requestBytes(words)
+    var tries = 0
+    while tries < 20 {
+        tries += 1
+        let addr = "$host:$port"
+        var conn = client.take(addr)
+        if conn == null {
+            match TcpStream.connect(host, port) {
+                Ok(c) -> {
+                    client.countOpened()
+                    conn = c
+                }
+                Err(_) -> {
+                    // A node that is gone: start again from the first one.
+                    host = client.host
+                    port = client.port
+                    sleep(50ms)
+                    continue
+                }
+            }
+        }
+        let c = conn ?? continue
+        let r = exchange(c, req) ?? {
+            c.close()
+            continue
+        }
+        if not client.keep(addr, c) {
+            c.close()
+        }
+        match r {
+            Error(m) -> {
+                if m.startsWith("MOVED ") {
+                    let parts = m.split(" ")
+                    let at = (parts.last ?? "").split(":")
+                    if parts.count == 3 and at.count == 2 {
+                        host = at[0]
+                        port = at[1].toInt() ?? port
+                        if slot >= 0 {
+                            client.learn(slot, (host, port))
+                        }
+                        continue
+                    }
+                }
+                if m.startsWith("TRYAGAIN") or m.startsWith("CLUSTERDOWN") {
+                    sleep(50ms)
+                    continue
+                }
+            }
+            else -> {}
+        }
+        return r
+    }
+    return Reply.Error("TRYAGAIN no node answered for this key")
+}
+
+internal fun requestBytes(words: List<Bytes>): Bytes {
+    let out = ByteBuffer()
+    out.addText("*${words.count}\r\n")
+    for w in words {
+        out.addText("\$${w.count}\r\n")
+        out.addBytes(w)
+        out.addText("\r\n")
+    }
+    return out.toBytes()
+}
+
+// The client as a `cache.CacheStore`: `GET`, `SET` with `PX` and `DEL`,
+// each key under the client's prefix.
+pub fun cacheStore(client: CacheClient): CacheStore {
+    let prefix = client.prefix.bytes()
+    return CacheStore(
+        { key ->
+            let k = prefix + key
+            match send(client, ["GET".bytes(), k], k) {
+                Bulk(b) -> b
+                else -> null
+            }
+        },
+        { key, value, ttl ->
+            let k = prefix + key
+            var words = ["SET".bytes(), k, value]
+            if ttl != null {
+                words.add("PX".bytes())
+                words.add("${max(1, ttl.nanos / 1000000)}".bytes())
+            }
+            _ = send(client, words, k)
+        },
+        { key ->
+            let k = prefix + key
+            match send(client, ["DEL".bytes(), k], k) {
+                Integer(n) -> n > 0
+                else -> false
+            }
+        },
+    )
+}

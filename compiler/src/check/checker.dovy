@@ -14,6 +14,7 @@ import hir.{closestName, NOT_YET, Program, FuncDef, FieldDef, Param, FuncKind, A
 import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_FIELD_GETTER, SOURCE_PARENT_INIT, SOURCE_SCRIPT, SOURCE_TEST, SOURCE_SETTER, SOURCE_LAZY_FIELD}
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION, ITEM_ALIAS}
 import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VARIANT, MEMBER_STATIC_GETTER}
+import hir.{ON_PARAM}
 
 // Where a body stands: not started, being checked, or done.
 internal const NOT_STARTED: Int = 0
@@ -94,6 +95,8 @@ pub class Checker(pub cx: Collected) {
     pub var unported: Map<Int, String> = [:]
     // The functions marked `@AutoShard`, once found (autoshard.dovy).
     internal var autoShardMarked: Set<Int>? = null
+    // The `@CallSite` parameters (13.2), once found: `func * 4096 + index`.
+    internal var callSiteParams: Set<Int>? = null
     pub var errors: List<BodyError> = []
     internal var extensions: Map<String, List<Extension>> = [:]
     // The generic functions that reflect on their type parameters, checked
@@ -908,6 +911,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var guard: Int = -1
     // The result `return` checks against; null while inferring.
     internal var ret: Type? = null
+    // The `@CallSite` arguments filled in this body so far.
+    internal var callSites: Int = 0
     internal var body: Body = Body()
     internal var scopes: Scopes = Scopes()
     internal var narrow: List<Fact> = []
@@ -7385,7 +7390,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             inf.unify(types, r, h)
         }
         cVarargs = self.cVariadic(f)
-        let written = matchArgs(fd.name, fd.params, args, start, end, inf) ?? return errorExpr(start, end)
+        var written = matchArgs(fd.name, fd.params, args, start, end, inf) ?? return errorExpr(start, end)
+        written = self.fillCallSites(f, written, start, end)
         if fd.kind == FuncKind.MutMethod and receiver >= 0 {
             let root = self.rootLocal(receiver)
             if root >= 0 {
@@ -7589,6 +7595,52 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         c.places = [0]
         c.tys = [elem]
         return body.exprs.count - 1
+    }
+
+    // A `@CallSite` parameter left out of a call gets the call's site
+    // (13.2): the calling function's name hashed with the count of such
+    // calls before it in the body.
+    internal fun fillCallSites(f: Int, written: Written, start: Int, end: Int): Written {
+        var sites = ck.callSiteParams
+        if sites == null {
+            var found: Set<Int> = []
+            for u in program.annotations {
+                if u.on == ON_PARAM {
+                    let def = program.annotationDefs[u.ann]
+                    if def.builtin and def.name == "CallSite" {
+                        found.add(u.id * 4096 + u.index)
+                    }
+                }
+            }
+            ck.callSiteParams = found
+            sites = found
+        }
+        let set = sites ?? return written
+        if set.isEmpty {
+            return written
+        }
+        var items = written.items
+        var places = written.places
+        var i = 0
+        while i < program.funcs[f].params.count {
+            if not places.contains(i) and set.contains(f * 4096 + i) {
+                var h = -3750763034362895579
+                let name = program.funcs[func].name
+                var b = 0
+                while b < name.byteCount {
+                    h = (h ^ Int(name.byteAt(b))).wrappingMul(1099511628211)
+                    b += 1
+                }
+                h = (h ^ callSites).wrappingMul(1099511628211)
+                callSites += 1
+                let lit = alloc(E_LIT, INT, start, end)
+                lit.lit = Lit(L_INT, h, "")
+                items.add(body.exprs.count - 1)
+                places.add(i)
+            }
+            i += 1
+        }
+        return Written(items, places)
     }
 
     internal fun matchArgs(fname: String, params: List<Param>, args: List<Int>, at: Int, atEnd: Int, inf: Infer): Written? {

@@ -9,6 +9,7 @@
 // results. `memoize` turns a function into a cached one.
 
 import collections.{RecencyMap}
+import encoding.binary
 
 // What a cache has done since it was made or last cleared.
 pub value CacheStats(
@@ -256,14 +257,102 @@ pub fun memoize<K: Hash, V>(size: Int = 0, ttl: Duration? = null, f: shared (K) 
     return { key -> cache.getOrLoad(key) { f(key) } }
 }
 
+// A store outside the process, shared by every process that uses it, such
+// as a Dovy-Cache cluster or a Redis server: `@Cached(store = "rates")`
+// keeps its results in the store registered under that name. It is three
+// functions, safe to share, so any client can be one.
+pub value CacheStore(
+    // The value kept under a key, if any.
+    pub get: shared (Bytes) -> Bytes?,
+    // Keep a value under a key, for a time when given.
+    pub put: shared (Bytes, Bytes, Duration?) -> Unit,
+    // Forget a key; whether it was there.
+    pub remove: shared (Bytes) -> Bool,
+)
+
+shared class Stores() {
+    var named: Map<String, CacheStore> = Map()
+
+    internal fun put(name: String, store: CacheStore) {
+        named[name] = store
+    }
+
+    internal fun get(name: String): CacheStore? = named[name]
+
+    internal fun remove(name: String) {
+        named.remove(name)
+    }
+}
+
+lazy let stores: Stores = Stores()
+
+// Register `store` under `name`, for `@Cached(store = name)`; until a store
+// is registered, such a function keeps its results in the process.
+pub fun useStore(name: String, store: CacheStore) {
+    stores.put(name, store)
+}
+
+// Stop using the store registered under `name`.
+pub fun dropStore(name: String) {
+    stores.remove(name)
+}
+
+pub fun storeNamed(name: String): CacheStore? = stores.get(name)
+
+// `load()`'s value, kept in `store` under `key`: what another process kept
+// there is taken as it is.
+pub fun throughStore<V>(store: CacheStore, key: Bytes, ttl: Duration?, load: () -> V): V {
+    let hit = store.get(key)
+    if hit != null {
+        match binary.decode<V>(hit) {
+            Ok(v) -> return v
+            Err(_) -> {}
+        }
+    }
+    let v = load()
+    store.put(key, binary.encode(v), ttl)
+    return v
+}
+
+// The same for a `Result`: only an `Ok` value is kept.
+pub fun throughStoreOk<T, E>(store: CacheStore, key: Bytes, ttl: Duration?, load: () -> Result<T, E>): Result<T, E> {
+    let hit = store.get(key)
+    if hit != null {
+        match binary.decode<T>(hit) {
+            Ok(v) -> return Ok(v)
+            Err(_) -> {}
+        }
+    }
+    let r = load()
+    match r {
+        Ok(v) -> store.put(key, binary.encode(v), ttl)
+        Err(_) -> {}
+    }
+    return r
+}
+
 // Keeps the results of a function per argument tuple, in a `Cache` of its
 // own with this size bound and time to live (chapter 24.7). The arguments
 // must implement `Hash`. Of a function returning a `Result`, only `Ok`
 // results are kept. Safe from every fiber, and each missing key is loaded
-// once at a time.
-pub annotation Cached(size: Int = 0, ttl: Duration? = null) on Function {
+// once at a time. With `store`, the results go to the `CacheStore`
+// registered under that name (`cache.useStore`), shared with every process
+// that uses it, keyed by the function's name and its encoded arguments;
+// the arguments and results must then be able to cross machines.
+pub annotation Cached(size: Int = 0, ttl: Duration? = null, store: String = "") on Function {
     comptime fun apply(target: FunctionDecl) = target.wrap { call ->
         lazy let cache: Cache<target.argsType, target.returnType> = Cache(size = size, ttl = ttl)
+        if store != "" {
+            let remote = storeNamed(store)
+            if remote != null {
+                let key = "${target.name}:".bytes() + binary.encode(call.args)
+                comptime if target.returnType.name == "Result" {
+                    return throughStoreOk(remote, key, ttl) { call.proceed() }
+                } else {
+                    return throughStore(remote, key, ttl) { call.proceed() }
+                }
+            }
+        }
         comptime if target.returnType.name == "Result" {
             return cache.getOrLoadIf(call.args, { r -> r.ok() != null }) { call.proceed() }
         }
