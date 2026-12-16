@@ -1,6 +1,6 @@
 # Replicating between databases
 
-> Status: specified on 2026-12-16, being built. This page describes the design; [Status](status.md) says which parts run.
+> Status: specified on 2026-12-16, being built: first `create replication` (the engine every other form runs on), then publications and subscriptions, then `@Replicated` and `@Published`. This page describes the design; [Status](status.md) says which parts run.
 
 A service that owns its database often needs data that another service owns: the billing service needs the customers of the accounts service, the search service needs the products of the catalogue service. With one database per service, the same table ends up copied into several databases, and each team writes its own copier: a job that polls for changes, a queue that loses an event when a consumer crashes, a nightly full copy. Dovy-DB does this once, inside the database: a **replication** keeps a table of another database equal to the result of a query over this one, continuously, without losing or repeating a change.
 
@@ -138,6 +138,20 @@ refresh replication name
 drop replication name [keep slot]
 
 select * from dovy_replications
+
+create publication name version n (key column, ...) as select ...
+alter publication name version n as select ...
+drop publication name version n
+grant subscribe on publication name to role
+select * from dovy_publications
+
+create subscription [if not exists] name from 'url' publication name version n
+  into target_table [(key column, ...)] [as select ... from publication ...]
+  [with (option = value, ...)]
+alter subscription name as select ... | set (...) | pause | resume
+refresh subscription name
+drop subscription name
+select * from dovy_subscriptions
 ```
 
 `to` names the target: a URL as PostgreSQL's drivers take it (`postgresql://user@host:port/database?sslmode=require`) for a Dovy-DB server or a PostgreSQL server, or `local name` for a Dovy-DB database the same program opened. Passwords are never stored in the catalog: the URL names a user, and the password comes from `password_from` (`env:NAME` or `file:PATH`, read by the program running the replication).
@@ -158,25 +172,60 @@ select * from dovy_replications
 
 What the query may hold: one or more tables of the source (row or column storage), each with a primary key; inner and left joins on equalities; any expression; a filter; `group by` with `count`, `sum`, `avg`, `min` and `max`; `distinct`. It may not use `order by`, `limit`, `offset`, locking clauses or table functions (a vector search's result is not a set of rows a change can be traced to). The key must be columns of the result, and the query must give each key once; a query that gives a key twice stops the replication at that commit.
 
+## Between services: publications and subscriptions
+
+A query over the source's tables needs someone who knows them. Between teams that is usually nobody: the billing service does not know the accounts service's schema, and must not depend on it, since the accounts team changes its tables when it likes. So between services, the data crosses through a **contract**: the owner publishes what it offers under a name and a version, and the consumer subscribes to that name, knowing nothing else of the other database.
+
+**The owner publishes.** A publication is a named, versioned, keyed result that the owning service promises to keep giving, whatever it does to its tables:
+
+```sql
+-- in the accounts database
+create publication customers version 1 (key id) as
+  select c.id, c.name, c.email, a.city, a.country, c.active
+  from customers c left join addresses a on a.id = c.address_id;
+
+grant subscribe on publication customers to billing_sync;
+```
+
+Its columns, their types and its key are the contract. The query behind it is the owner's business: when the accounts team splits `customers` into two tables, it changes the publication's query (`alter publication customers version 1 as select ...`), and as long as the columns and types stay the same, no subscriber notices; a changed query whose columns differ is refused for that version. A change of the contract is a new version (`create publication customers version 2 ...`), published beside the old one until no subscriber uses it (`dovy_publications` shows each version's subscribers). Only the publications a role was granted are visible to it: a subscriber never reads the owner's tables.
+
+**The consumer discovers and subscribes.** A subscriber needs only the source's address and the publication's name. The source lists what it offers to a role:
+
+```sql
+-- over a connection to the accounts database, as billing_sync
+select name, version, key, columns from dovy_publications;
+--  customers | 1 | {id} | id bigint, name text, email text, city text, country text, active boolean
+```
+
+and the consumer subscribes from its own database, taking the publication as it is or keeping only what it needs, with columns computed from it:
+
+```sql
+-- in the billing database
+create subscription billing_customers
+  from 'postgresql://billing_sync@accounts-db:5432/accounts'
+  publication customers version 1
+  into customers (key id)
+  as select id, name, lower(email) as email, city
+     from customers where active
+  with (password_from = 'env:ACCOUNTS_SYNC_PASSWORD');
+```
+
+The `select` names only the publication and its columns; several publications of the same source can be joined in it (`from customers c join contracts k on k.customer_id = c.id`). The consumer's database asks the source to run it: the source composes the subscription's query with the publications' queries into one query over its own tables, and runs it as a replication like those above, with its slot, its recomputation by key and its guarantees. The rows travel to the subscriber over the wire protocol in batches, each with its source commit token, and the subscriber writes each batch and the token in one transaction of its own database, so the token that says how far it got is kept by the side that owns the copy. After a crash of either side, the subscriber asks for the batches after its token. `dovy_subscriptions` on the consumer's side shows each subscription's state and lag, as `dovy_replications` does on the source's.
+
+`create replication` stays for what one team owns on both sides (a read model in another database of the same service, a copy into PostgreSQL for a reporting tool): it reads the source's tables directly. Publications and subscriptions are for everything that crosses between services.
+
 ## Declared in Dovy: `@Replicated`
 
-The service that needs the copy can declare it in its own code instead of in SQL: the row type it reads is the definition. Its fields are the columns copied, `@Id` is the key, and a field that is not a column of the source as it is says where it comes from with `@Computed`:
+The consuming service can declare its subscription in its own code instead of in SQL: the row type it reads is the definition. Its fields are the columns kept, `@Id` is the key, and a field computed from the publication's columns says how with `@Computed`:
 
 ```dovy
 @Table("customers")
-@Replicated(
-    from = "accounts",
-    table = "customers c",
-    joins = ["left join addresses a on a.id = c.address_id"],
-    where = "c.active",
-    maxLag = 5s,
-)
+@Replicated(from = "accounts", publication = "customers", version = 1, where = "active", maxLag = 5s)
 value BillingCustomer(
     @Id id: Int,
     name: String,
-    @Computed("lower(c.email)") email: String,
-    @Computed("a.city") city: String?,
-    @Computed("c.credit_limit * 100") creditCents: Int,
+    @Computed("lower(email)") email: String,
+    city: String?,
 )
 
 @Repository
@@ -185,15 +234,15 @@ trait BillingCustomers : sql.Crud<BillingCustomer, Int> {
 }
 ```
 
-`from` names a database of the program's configuration ([24.3](../../spec/24-conveniences.md), `db.accounts.url`), the source. The annotation stands for the query `select c.id as id, c.name as name, lower(c.email) as email, a.city as city, c.credit_limit * 100 as credit_cents from customers c left join addresses a on a.id = c.address_id where c.active`, into the table of `@Table`, keyed by the `@Id` fields. `query = "select ..."` may be given instead of `table`, `joins` and `where` for anything else the SQL takes, such as groups; the fields must then be the result's columns. The other options of `create replication` are parameters of the annotation too (`batchRows`, `onSchemaChange`, ...).
+`from` names a database of the program's configuration ([24.3](../../spec/24-conveniences.md), `db.accounts.url`). The compiler needs the publication's contract, not the source's schema, and gets it the way a typed API client gets an API's description: `dovy db contracts pull accounts` asks the source for the publications the program's role may subscribe to and writes them to `contracts/accounts.toml` in the project (names, versions, keys, columns and types), which is committed like a lock file. An owning service can also ship its contracts as a package of its own, so consumers depend on a version of it. `dovy db contracts check` tells whether the running source still offers every version the program uses.
 
-What the compiler checks, so a mistake is an error in the editor and not a failed replication in production:
+What the compiler checks, so a mistake is an error in the editor and not a failed subscription in production:
 
-- **The query against the source's schema.** The source's schema is read from its migrations (`db.accounts.schema = "../accounts/migrations"`) or from a schema file `dovy db schema accounts` writes from the running source. Every table and column the query names must exist, each table must have a primary key, and the query may not hold what a replication refuses (`order by`, `limit`, table functions).
-- **The fields against the result.** Each field must be a column of the result with a type that holds it (a nullable field for a column a left join can make null), and `@Id` must name the key: a key the query cannot give twice, such as the primary key of the first table, or the group columns.
-- **Read-only rows.** The rows of a `@Replicated` type are written by its replication only, so `insert`, `update`, `save` and `delete` of its repository, and SQL in `@Query` that writes its table, are compile errors. Reading, derived queries and relations work as for any table.
+- **The publication exists** in the contract, at that version, and every column named in `@Computed`, `where`, `query` or a field is one of its columns.
+- **The fields against the result.** Each field must be a column of the result with a type that holds it (a nullable field for a nullable column), and `@Id` must be the publication's key or columns that keep it unique.
+- **Read-only rows.** The rows of a `@Replicated` type are written by its subscription only, so `insert`, `update`, `save` and `delete` of its repository, and SQL in `@Query` that writes its table, are compile errors. Reading, derived queries and relations work as for any table.
 
-At startup, the program creates the replication on the source, or changes its query when the type changed (`create replication if not exists`, then `alter replication ... as select ...`, which resyncs the target), naming itself as the target through `db.<name>.url` of its own configuration. The replication runs where the source's data is, with every guarantee on this page, and the program's health check (24.7) reports it down while its lag passes `maxLag`. `replicationOf<BillingCustomer>()` gives its status as `dovy_replications` shows it.
+At startup, the program creates its subscription, or changes it when the type changed (`create subscription if not exists`, then `alter subscription ... as select ...`, which resyncs the copy). Its health check (24.7) reports it down while its lag passes `maxLag`, and `replicationOf<BillingCustomer>()` gives its status. The owner's side declares a publication the same way, on the type that describes it: `@Published("customers", version = 1)` on a value whose fields are the publication's columns, with its query, checked against the owner's own schema.
 
 ## In a program
 
@@ -234,7 +283,6 @@ fun main(): Result<Unit> {
 
 ## Later
 
-- Following a source over the network from the target's side (a replication created in the target database, reading another server's change feed and past snapshots over the wire protocol), so the consuming service owns the definition.
 - Replications over a cluster source: one token for the whole cluster comes with cluster-wide change feeds, as for live queries.
 - Targets other than tables: a Dovy-Stream topic (one record per changed key), a Dovy-Cache (keys kept equal to the result), a search index.
 - Sources other than Dovy-DB: PostgreSQL's logical replication and MySQL's binary log read through the drivers.
