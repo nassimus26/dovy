@@ -25,6 +25,21 @@ struct Field {
     /// How the field is read from a row: `address.city` for the column
     /// `addressCity` of an `@Embedded` value.
     path: String,
+    /// What the repository writes into it (24.6): `CreatedAt`, `UpdatedAt`,
+    /// `CreatedBy`, `UpdatedBy`, `DeletedAt`, `TenantId`, or "".
+    role: &'static str,
+}
+
+/// The annotations that give a field its role.
+const ROLES: [&str; 6] = ["CreatedAt", "UpdatedAt", "CreatedBy", "UpdatedBy", "DeletedAt", "TenantId"];
+
+/// A lifecycle hook of a row type: a method marked `@BeforeInsert`,
+/// `@BeforeUpdate` or `@BeforeWrite`, and whether it returns a `Result`.
+#[derive(Clone)]
+struct Hook {
+    kind: &'static str,
+    name: String,
+    result: bool,
 }
 
 /// A relation of a row type: `@HasMany`, `@HasOne` or `@BelongsTo`.
@@ -61,11 +76,28 @@ struct RowType {
     rels: Vec<Relation>,
     /// Every field's name, in order, for the constructor.
     order: Vec<String>,
+    /// `@SoftDelete` on the type.
+    soft: bool,
+    hooks: Vec<Hook>,
 }
 
 impl RowType {
     fn id(&self) -> Option<&Field> {
         self.fields.iter().find(|f| f.id)
+    }
+
+    /// The field with this role, if any.
+    fn role(&self, role: &str) -> Option<&Field> {
+        self.fields.iter().find(|f| f.role == role)
+    }
+
+    /// The row as the hooks of `kind` give it, from `x`.
+    fn hooked(&self, kind: &str) -> String {
+        let mut out = "x".to_string();
+        for h in self.hooks.iter().filter(|h| h.kind == kind || h.kind == "BeforeWrite") {
+            out = format!("{out}.{}(){}", h.name, if h.result { "?" } else { "" });
+        }
+        out
     }
 }
 
@@ -85,6 +117,11 @@ pub(crate) fn arg_named(a: &SyntaxNode, name: &str) -> Option<String> {
 }
 
 /// Every string given to an annotation, in order.
+/// Every string given to an annotation, in order.
+pub(crate) fn arg_strings_of(a: &SyntaxNode) -> Vec<String> {
+    arg_strings(a)
+}
+
 fn arg_strings(a: &SyntaxNode) -> Vec<String> {
     a.descendants()
         .filter(|n| n.kind() == STRING_LIT)
@@ -179,9 +216,25 @@ fn row_type_in(files: &[Parse], name: &str, prefix: &str, path: &str, depth: usi
                 let generated =
                     id.as_ref().is_some_and(|a| a.text().to_string().replace(' ', "").contains("generated=true"));
                 let version = annotation_named(&f, "Version").is_some();
-                fields.push(Field { name: column, ty, id: id.is_some(), generated, version, path: at });
+                let role = ROLES.into_iter().find(|r| annotation_named(&f, r).is_some()).unwrap_or("");
+                fields.push(Field { name: column, ty, id: id.is_some(), generated, version, path: at, role });
             }
-            return Some(RowType { table, fields, rels, order });
+            let soft = annotation_named(&decl, "SoftDelete").is_some();
+            let mut hooks = Vec::new();
+            let body = decl.children().find(|n| n.kind() == BODY);
+            for fun in body.iter().flat_map(|b| b.children()).filter(|n| n.kind() == FUN_DECL) {
+                let Some(kind) = ["BeforeInsert", "BeforeUpdate", "BeforeWrite"]
+                    .into_iter()
+                    .find(|k| annotation_named(&fun, k).is_some())
+                else {
+                    continue;
+                };
+                let Some(fname) = name_of(&fun) else { continue };
+                let ret = fun.children().find(|n| n.kind() == RET_TYPE).map(|r| r.text().to_string()).unwrap_or_default();
+                let result = ret.trim().trim_start_matches(':').trim().starts_with("Result");
+                hooks.push(Hook { kind, name: fname, result });
+            }
+            return Some(RowType { table, fields, rels, order, soft, hooks });
         }
     }
     None
@@ -412,6 +465,8 @@ fn derive(
     fields: &[Field],
     params: &[Param],
     columns: &str,
+    scope: &Scope,
+    soft: Option<&str>,
 ) -> Result<Derived, String> {
     let words: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
     let parsed = crate::names::parse(name, &words, || {
@@ -548,13 +603,30 @@ fn derive(
         .iter()
         .map(|(f, desc)| if *desc { format!("{} desc", fields[*f].name) } else { fields[*f].name.clone() })
         .collect();
-    let filter = if wheres.is_empty() { String::new() } else { format!(" where {wheres}") };
+    // The conditions of the type's scope (24.6) go after the name's.
+    let deleting = *verb == "delete";
+    let extra = scope.conds(!deleting || soft.is_some());
+    let mut conds: Vec<String> = Vec::new();
+    if !wheres.is_empty() {
+        conds.push(if !extra.is_empty() && wheres.contains(" or ") { format!("({wheres})") } else { wheres.clone() });
+    }
+    conds.extend(extra.iter().cloned());
+    if scope.tenant {
+        bound.push("db.currentTenant()?".to_string());
+    }
+    let filter = if conds.is_empty() { String::new() } else { format!(" where {}", conds.join(" and ")) };
     let order_sql = if orders.is_empty() { String::new() } else { format!(" order by {}", orders.join(", ")) };
     let limit_sql = limit.map(|n| format!(" limit {n}")).unwrap_or_default();
     let sql = match *verb {
         "count" => format!("select count(*) from {table}{filter}"),
         "exists" => format!("select {columns} from {table}{filter} limit 1"),
-        "delete" => format!("delete from {table}{filter}"),
+        "delete" => match soft {
+            Some(d) => {
+                bound.insert(0, "sql.toValue(db.now())".to_string());
+                format!("update {table} set {d} = ?{filter}")
+            }
+            None => format!("delete from {table}{filter}"),
+        },
         _ => format!(
             "select {}{columns} from {table}{filter}{order_sql}{limit_sql}",
             if distinct { "distinct " } else { "" }
@@ -599,9 +671,14 @@ fn named_params(sql: &str) -> (String, Vec<String>, usize) {
 
 /// The methods a repository trait gets from `Crud<T, K>`, as the text of
 /// a trait.
-fn crud_signatures(row: &str, key: &str) -> String {
+fn crud_signatures(row: &str, key: &str, soft: bool) -> String {
+    let soft = if soft {
+        format!("    fun restore(id: {key}): Result<Bool>\n    fun purge(id: {key}): Result<Bool>\n    fun allDeleted(): Result<List<{row}>>\n")
+    } else {
+        String::new()
+    };
     format!(
-        "trait Inherited {{\n    fun find(id: {key}): Result<{row}?>\n    fun get(id: {key}): Result<{row}>\n    fun all(): Result<List<{row}>>\n    fun insert(x: {row}): Result<{row}>\n    fun update(x: {row}): Result<Unit>\n    fun save(x: {row}): Result<{row}>\n    fun delete(id: {key}): Result<Bool>\n    fun count(): Result<Int>\n    fun exists(id: {key}): Result<Bool>\n    fun insertAll(xs: List<{row}>): Result<List<{row}>>\n    fun deleteAll(ids: List<{key}>): Result<Int>\n    fun load(x: {row}, path: String): Result<{row}>\n    fun query(): sql.Query<{row}>\n}}\n"
+        "trait Inherited {{\n    fun find(id: {key}): Result<{row}?>\n    fun get(id: {key}): Result<{row}>\n    fun all(): Result<List<{row}>>\n    fun insert(x: {row}): Result<{row}>\n    fun update(x: {row}): Result<Unit>\n    fun save(x: {row}): Result<{row}>\n    fun delete(id: {key}): Result<Bool>\n    fun remove(x: {row}): Result<Bool>\n{soft}    fun count(): Result<Int>\n    fun exists(id: {key}): Result<Bool>\n    fun insertAll(xs: List<{row}>): Result<List<{row}>>\n    fun deleteAll(ids: List<{key}>): Result<Int>\n    fun load(x: {row}, path: String): Result<{row}>\n    fun query(): sql.Query<{row}>\n}}\n"
     )
 }
 
@@ -666,7 +743,8 @@ pub(crate) fn repository_classes(parse: &Parse, files: &[Parse], errors: &mut Ve
         }
         match parent_of(&decl) {
             Some((true, row, key)) if row_type(files, &row).is_some() => {
-                let mut sigs = crud_signatures(&row, &key);
+                let soft = row_type(files, &row).is_some_and(|t| t.soft);
+                let mut sigs = crud_signatures(&row, &key, soft);
                 if is_paging(&decl) {
                     sigs = sigs.replacen("}\n", &format!("    fun page(page: sql.Page): Result<sql.PageOf<{row}>>\n    fun pageSorted(page: sql.Page, sort: sql.Sort): Result<sql.PageOf<{row}>>\n    fun allSorted(sort: sql.Sort): Result<List<{row}>>\n}}\n"), 1);
                 }
@@ -758,24 +836,27 @@ fn repository(
     let mut loaders = Loaders::default();
     if crud {
         let k = id.ok_or_else(|| format!("`Crud` needs the key of `{row}`: mark one field `@Id`"))?;
-        methods.push(crud_methods(&row, &key, &table, &rt.fields, k, !owned_of(&rt).is_empty()));
+        check_roles(&row, &rt)?;
+        methods.push(crud_methods(&row, &key, &table, &rt, k, !owned_of(&rt).is_empty()));
         let mut seen = Vec::new();
         owned_functions(&row, &rt, files, &mut methods, &mut seen)?;
+        let scope = Scope::of(&rt);
+        let (whr, list) = (scope.whr(true), scope.list());
         if is_paging(decl) {
             let idc = &rt.fields[k].name;
             methods.push(format!(
                 r#"    pub fun page(page: sql.Page): Result<sql.PageOf<{row}>> {{
-        return Ok(sql.pageOf<{row}>(db, "select {cols} from {table} order by {idc}", "select count(*) from {table}", [], page)?)
+        return Ok(sql.pageOf<{row}>(db, "select {cols} from {table}{whr} order by {idc}", "select count(*) from {table}{whr}", [{list}], page)?)
     }}
 
     pub fun pageSorted(page: sql.Page, sort: sql.Sort): Result<sql.PageOf<{row}>> {{
-        let text = sql.sorted<{row}>("select {cols} from {table} order by {idc}", sort)?
-        return Ok(sql.pageOf<{row}>(db, text, "select count(*) from {table}", [], page)?)
+        let text = sql.sorted<{row}>("select {cols} from {table}{whr} order by {idc}", sort)?
+        return Ok(sql.pageOf<{row}>(db, text, "select count(*) from {table}{whr}", [{list}], page)?)
     }}
 
     pub fun allSorted(sort: sql.Sort): Result<List<{row}>> {{
-        let text = sql.sorted<{row}>("select {cols} from {table} order by {idc}", sort)?
-        return Ok(sql.list<{row}>(db, text, [])?)
+        let text = sql.sorted<{row}>("select {cols} from {table}{whr} order by {idc}", sort)?
+        return Ok(sql.list<{row}>(db, text, [{list}])?)
     }}
 "#
             ));
@@ -802,7 +883,8 @@ fn repository(
             "    pub fun load(x: {row}, path: String): Result<{row}> {{\n{arms}        return Err(sql.DbError(sql.DbErrorKind.Mapping, \"`{row}` has no relation `$path`\"))\n    }}\n"
         ));
         methods.push(format!(
-            "    fun __loadAll(xs: List<{row}>, path: String): Result<List<{row}>> {{\n{all_arms}        return Err(sql.DbError(sql.DbErrorKind.Mapping, \"`{row}` has no relation `$path`\"))\n    }}\n\n    pub fun query(): sql.Query<{row}> = sql.Query(db, \"{table}\", \"{cols}\", {{ rows -> sql.decodeAll<{row}>(rows) }}, {{ xs, path -> __loadAll(xs, path) }})\n"
+            "    fun __loadAll(xs: List<{row}>, path: String): Result<List<{row}>> {{\n{all_arms}        return Err(sql.DbError(sql.DbErrorKind.Mapping, \"`{row}` has no relation `$path`\"))\n    }}\n\n    pub fun query(): sql.Query<{row}> = sql.Query(db, \"{table}\", \"{cols}\", {{ rows -> sql.decodeAll<{row}>(rows) }}, {{ xs, path -> __loadAll(xs, path) }}{})\n",
+            query_args(&rt)
         ));
     }
     let body = decl.children().find(|n| n.kind() == BODY);
@@ -908,7 +990,8 @@ fn repository(
             let mut qps = ps.clone();
             let sort = if qps.last().is_some_and(|p| typed(p, "Sort")) { qps.pop() } else { None };
             let page = if qps.last().is_some_and(|p| typed(p, "Page")) { qps.pop() } else { None };
-            match derive(&fname, &row, &table, &rt.fields, &qps, &proj) {
+            let soft = rt.role("DeletedAt").filter(|_| rt.soft).map(|f| f.name.as_str());
+            match derive(&fname, &row, &table, &rt.fields, &qps, &proj, &Scope::of(&rt), soft) {
                 Ok(d) => {
                     let fits = matches!(
                         (d.verb, &sh),
@@ -1012,103 +1095,354 @@ fn repository(
     ))
 }
 
-/// The bodies of inserting and updating one row `x` of `row` in `table`.
-fn write_bodies(row: &str, table: &str, fields: &[Field], k: usize) -> (String, String) {
+/// Check what `@Version`, the roles of fields (`@CreatedAt`...), `@SoftDelete`
+/// and the hooks of a row type ask of it (24.6).
+fn check_roles(row: &str, rt: &RowType) -> Result<(), String> {
+    let versions: Vec<&Field> = rt.fields.iter().filter(|f| f.version).collect();
+    if versions.len() > 1 {
+        return Err(format!(
+            "`{row}` has two `@Version` fields, `{}` and `{}`: a row has one version",
+            versions[0].path, versions[1].path
+        ));
+    }
+    if let Some(v) = versions.first() {
+        if v.path.contains('.') {
+            return Err(format!("the `@Version` field `{}` of `{row}` is inside an `@Embedded` value: put it on the row", v.path));
+        }
+        if v.id {
+            return Err(format!("the `@Version` field `{}` of `{row}` is its key: a version is a field of its own", v.path));
+        }
+        if v.ty.trim() != "Int" {
+            return Err(format!("the `@Version` field `{}` of `{row}` has the type `{}`: a version is an `Int`", v.path, v.ty.trim()));
+        }
+    }
+    for role in ROLES {
+        let with: Vec<&Field> = rt.fields.iter().filter(|f| f.role == role).collect();
+        if with.len() > 1 {
+            return Err(format!("`{row}` has two `@{role}` fields, `{}` and `{}`", with[0].path, with[1].path));
+        }
+        let Some(f) = with.first() else { continue };
+        if f.path.contains('.') {
+            return Err(format!("the `@{role}` field `{}` of `{row}` is inside an `@Embedded` value: put it on the row", f.path));
+        }
+        let ty = f.ty.trim();
+        let want = match role {
+            "CreatedAt" | "UpdatedAt" => (ty.trim_end_matches('?').trim() != "Instant").then_some("an `Instant`"),
+            "CreatedBy" | "UpdatedBy" => (ty.trim_end_matches('?').trim() != "String").then_some("a `String` or `String?`"),
+            "DeletedAt" => (ty != "Instant?").then_some("an `Instant?`, null until the row is deleted"),
+            _ => None,
+        };
+        if let Some(want) = want {
+            return Err(format!("the `@{role}` field `{}` of `{row}` has the type `{ty}`: it is {want}", f.path));
+        }
+        if f.id {
+            return Err(format!("the `@{role}` field `{}` of `{row}` is its key", f.path));
+        }
+    }
+    match (rt.soft, rt.role("DeletedAt")) {
+        (true, None) => {
+            return Err(format!(
+                "`{row}` is `@SoftDelete`, so a field says when a row was deleted: add `@DeletedAt deletedAt: Instant? = null`"
+            ));
+        }
+        (false, Some(f)) => {
+            return Err(format!("the `@DeletedAt` field `{}` of `{row}` is for a type marked `@SoftDelete`", f.path));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The conditions a repository adds to the SQL it writes for a row type
+/// (24.6): reads skip soft-deleted rows and keep to the tenant in
+/// context; writes keep to the tenant.
+struct Scope {
+    read: Vec<String>,
+    write: Vec<String>,
+    tenant: bool,
+}
+
+impl Scope {
+    fn of(rt: &RowType) -> Scope {
+        let mut read = Vec::new();
+        let mut write = Vec::new();
+        if let Some(d) = rt.role("DeletedAt").filter(|_| rt.soft) {
+            read.push(format!("{} is null", d.name));
+        }
+        let tenant = rt.role("TenantId");
+        if let Some(t) = tenant {
+            read.push(format!("{} = ?", t.name));
+            write.push(format!("{} = ?", t.name));
+        }
+        Scope { read, write, tenant: tenant.is_some() }
+    }
+
+    fn conds(&self, read: bool) -> &[String] {
+        if read { &self.read } else { &self.write }
+    }
+
+    /// ` and c1 and c2`, after a condition.
+    fn and(&self, read: bool) -> String {
+        self.conds(read).iter().map(|c| format!(" and {c}")).collect()
+    }
+
+    /// ` where c1 and c2`, or nothing.
+    fn whr(&self, read: bool) -> String {
+        let c = self.conds(read);
+        if c.is_empty() { String::new() } else { format!(" where {}", c.join(" and ")) }
+    }
+
+    /// `, db.currentTenant()?`, after a parameter.
+    fn params(&self) -> String {
+        if self.tenant { ", db.currentTenant()?".to_string() } else { String::new() }
+    }
+
+    /// The parameters alone: `db.currentTenant()?`, or nothing.
+    fn list(&self) -> String {
+        if self.tenant { "db.currentTenant()?".to_string() } else { String::new() }
+    }
+}
+
+/// The named arguments `query()` gives `sql.Query` for the columns of a
+/// row type's roles, after a comma, or nothing.
+fn query_args(rt: &RowType) -> String {
+    let mut out = String::new();
+    if let Some(v) = rt.fields.iter().find(|f| f.version) {
+        out.push_str(&format!(", version = \"{}\"", v.name));
+    }
+    if let Some(u) = rt.role("UpdatedAt") {
+        out.push_str(&format!(", stamped = \"{}\"", u.name));
+    }
+    if let Some(d) = rt.role("DeletedAt").filter(|_| rt.soft) {
+        out.push_str(&format!(", softDelete = \"{}\"", d.name));
+    }
+    if let Some(t) = rt.role("TenantId") {
+        out.push_str(&format!(", tenant = \"{}\"", t.name));
+    }
+    out
+}
+
+/// The bodies of inserting and updating one row `x` of `row` in `table`:
+/// the update gives the row as written.
+fn write_bodies(row: &str, table: &str, rt: &RowType, k: usize) -> (String, String) {
+    let fields = &rt.fields;
     let id = &fields[k].name;
     let cols: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
     let all = cols.join(", ");
     let marks = |n: usize| vec!["?"; n].join(", ");
-    let others: Vec<usize> = (0..fields.len()).filter(|i| *i != k).collect();
-    let other_cols: Vec<&str> = others.iter().map(|i| cols[*i]).collect();
-    let other_vals: Vec<String> = others.iter().map(|i| format!("v[{i}]")).collect();
-    let all_vals: Vec<String> = (0..fields.len()).map(|i| format!("v[{i}]")).collect();
-    let sets: Vec<String> = other_cols.iter().map(|c| format!("{c} = ?")).collect();
-    let by_id = format!("select {all} from {table} where {id} = ?");
-    let version = fields.iter().position(|f| f.version);
-    let update = match version {
-        // `@Version`: the update needs the version read, and bumps it.
-        Some(vk) => {
-            let vals: Vec<String> = others
-                .iter()
-                .map(|i| {
-                    if *i == vk {
-                        format!("sql.SqlValue.Integer(x.{} + 1)", fields[vk].path)
-                    } else {
-                        format!("v[{i}]")
-                    }
-                })
-                .collect();
-            format!(
-                "let v = sql.values(x)\n        let n = sql.changed(db, \"update {table} set {} where {id} = ? and {ver} = ?\", [{}, v[{k}], v[{vk}]])?\n        if n == 0 {{\n            if sql.exists(db, \"select {id} from {table} where {id} = ?\", [v[{k}]])? {{\n                return Err(sql.DbError(sql.DbErrorKind.Conflict, \"the row of `{table}` with the key ${{v[{k}].show()}} was changed since it was read\"))\n            }}\n            return Err(sql.DbError(sql.DbErrorKind.NotFound, \"no row of `{table}` has the key ${{v[{k}].show()}}\"))\n        }}\n        return Ok(())",
-                sets.join(", "),
-                vals.join(", "),
-                ver = fields[vk].name
-            )
+    let has = |role: &str| rt.role(role).is_some();
+    let scope = Scope::of(rt);
+    // What is read once, before the statement.
+    let mut head = Vec::new();
+    let stamps = |at: &[&str], by: &[&str], tenant: bool| {
+        let mut h = Vec::new();
+        if at.iter().any(|r| has(r)) {
+            h.push("let now = db.now()".to_string());
         }
-        None => format!(
-            "let v = sql.values(x)\n        let n = sql.changed(db, \"update {table} set {} where {id} = ?\", [{}v[{k}]])?\n        if n == 0 {{\n            return Err(sql.DbError(sql.DbErrorKind.NotFound, \"no row of `{table}` has the key ${{v[{k}].show()}}\"))\n        }}\n        return Ok(())",
-            sets.join(", "),
-            other_vals.iter().map(|v| format!("{v}, ")).collect::<String>()
-        ),
+        if by.iter().any(|r| has(r)) {
+            h.push("let who = db.currentAuditor()".to_string());
+        }
+        if tenant && scope.tenant {
+            h.push("let tenant = db.currentTenant()?".to_string());
+        }
+        h
     };
+    // The value written into column `i` on insert.
+    let inserted_value = |i: usize| match fields[i].role {
+        "CreatedAt" | "UpdatedAt" => "sql.toValue(now)".to_string(),
+        "CreatedBy" | "UpdatedBy" => "sql.toValue(who)".to_string(),
+        "TenantId" => "tenant".to_string(),
+        _ => format!("v[{i}]"),
+    };
+    // The row as written: `w` with what the repository wrote into it.
+    let written = |roles: &[&str], version: bool| {
+        let mut changes = Vec::new();
+        for f in fields {
+            if version && f.version {
+                changes.push(format!("{} = w.{} + 1", f.path, f.path));
+            }
+            if roles.contains(&f.role) {
+                let v = match f.role {
+                    "CreatedAt" | "UpdatedAt" => "now".to_string(),
+                    "CreatedBy" | "UpdatedBy" => "who".to_string(),
+                    _ => format!("sql.fromValue<{}>(tenant, \"{}\")?", f.ty.trim(), f.name),
+                };
+                changes.push(format!("{} = {v}", f.path));
+            }
+        }
+        if changes.is_empty() { "w".to_string() } else { format!("w.copy({})", changes.join(", ")) }
+    };
+    head.push(format!("let w = {}", rt.hooked("BeforeInsert")));
+    head.extend(stamps(&["CreatedAt", "UpdatedAt"], &["CreatedBy", "UpdatedBy"], true));
+    head.push("let v = sql.values(w)".to_string());
+    let insert_head = head.join("\n        ");
     let insert = if fields[k].generated {
+        let others: Vec<usize> = (0..fields.len()).filter(|i| *i != k).collect();
         format!(
-            "let v = sql.values(x)\n        let key = sql.inserted(db, \"insert into {table} ({}) values ({})\", [{}], \"{id}\")?\n        return Ok(sql.exactlyOne<{row}>(db, \"{by_id}\", [sql.SqlValue.Integer(key)])?)",
-            other_cols.join(", "),
+            "{insert_head}\n        let key = sql.inserted(db, \"insert into {table} ({}) values ({})\", [{}], \"{id}\")?\n        return Ok(sql.exactlyOne<{row}>(db, \"select {all} from {table} where {id} = ?\", [sql.SqlValue.Integer(key)])?)",
+            others.iter().map(|i| cols[*i]).collect::<Vec<_>>().join(", "),
             marks(others.len()),
-            other_vals.join(", ")
+            others.iter().map(|i| inserted_value(*i)).collect::<Vec<_>>().join(", ")
         )
     } else {
         format!(
-            "let v = sql.values(x)\n        sql.changed(db, \"insert into {table} ({all}) values ({})\", [{}])?\n        return Ok(x)",
+            "{insert_head}\n        sql.changed(db, \"insert into {table} ({all}) values ({})\", [{}])?\n        return Ok({})",
             marks(fields.len()),
-            all_vals.join(", ")
+            (0..fields.len()).map(inserted_value).collect::<Vec<_>>().join(", "),
+            written(&["CreatedAt", "UpdatedAt", "CreatedBy", "UpdatedBy", "TenantId"], false)
         )
     };
+    // The update writes every column but the key and what only an insert
+    // writes; the version goes up by one.
+    let mut head = vec![format!("let w = {}", rt.hooked("BeforeUpdate"))];
+    head.extend(stamps(&["UpdatedAt"], &["UpdatedBy"], true));
+    head.push("let v = sql.values(w)".to_string());
+    let kept: Vec<usize> = (0..fields.len())
+        .filter(|i| *i != k && !matches!(fields[*i].role, "CreatedAt" | "CreatedBy" | "TenantId"))
+        .collect();
+    let sets: Vec<String> = kept.iter().map(|i| format!("{} = ?", cols[*i])).collect();
+    let mut vals: Vec<String> = kept
+        .iter()
+        .map(|i| {
+            let f = &fields[*i];
+            if f.version {
+                format!("sql.SqlValue.Integer(w.{} + 1)", f.path)
+            } else if f.role == "UpdatedAt" {
+                "sql.toValue(now)".to_string()
+            } else if f.role == "UpdatedBy" {
+                "sql.toValue(who)".to_string()
+            } else {
+                format!("v[{i}]")
+            }
+        })
+        .collect();
+    vals.push(format!("v[{k}]"));
+    let version = fields.iter().position(|f| f.version);
+    let mut cond = format!("{id} = ?");
+    if let Some(vk) = version {
+        cond.push_str(&format!(" and {} = ?", fields[vk].name));
+        vals.push(format!("v[{vk}]"));
+    }
+    if scope.tenant {
+        vals.push("tenant".to_string());
+    }
+    cond.push_str(&scope.and(false));
+    let missing = format!(
+        "return Err(sql.DbError(sql.DbErrorKind.NotFound, \"no row of `{table}` has the key ${{v[{k}].show()}}\"))"
+    );
+    let on_none = match version {
+        Some(_) => format!(
+            "if sql.exists(db, \"select {id} from {table} where {id} = ?{}\", [v[{k}]{}])? {{\n                return Err(sql.DbError(sql.DbErrorKind.Conflict, \"the row of `{table}` with the key ${{v[{k}].show()}} was changed since it was read\"))\n            }}\n            {missing}",
+            scope.and(false),
+            if scope.tenant { ", tenant" } else { "" }
+        ),
+        None => missing,
+    };
+    let update = format!(
+        "{}\n        let n = sql.changed(db, \"update {table} set {} where {cond}\", [{}])?\n        if n == 0 {{\n            {on_none}\n        }}\n        return Ok({})",
+        head.join("\n        "),
+        sets.join(", "),
+        vals.join(", "),
+        written(&["UpdatedAt", "UpdatedBy"], version.is_some())
+    );
     (insert, update)
 }
 
-fn crud_methods(row: &str, key: &str, table: &str, fields: &[Field], k: usize, owned: bool) -> String {
+fn crud_methods(row: &str, key: &str, table: &str, rt: &RowType, k: usize, owned: bool) -> String {
+    let fields = &rt.fields;
     let id = &fields[k].name;
+    let idp = &fields[k].path;
     let cols: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
     let all = cols.join(", ");
-    let by_id = format!("select {all} from {table} where {id} = ?");
-    let (insert, update) = write_bodies(row, table, fields, k);
+    let scope = Scope::of(rt);
+    let (rand, wand, ps, list) = (scope.and(true), scope.and(false), scope.params(), scope.list());
+    let by_id = format!("select {all} from {table} where {id} = ?{rand}");
+    let (insert, _) = write_bodies(row, table, rt, k);
     let ty = upper_first(row);
+    let soft = rt.role("DeletedAt").filter(|_| rt.soft).map(|f| f.name.clone());
     // With owned relations, the rows of the aggregate are written after
-    // the row itself, and deleted before it.
-    let (insert, update, saved_update, drop_one, drop_all) = if owned {
+    // the row itself, and deleted before it (not when the row is only
+    // marked deleted: its owned rows stay with it).
+    let (insert, update, saved_update) = if owned {
         (
             format!("let saved = __insert{ty}(x)?\n        return Ok(__owned{ty}(x, saved)?)"),
-            format!("__update{ty}(x)?\n        __owned{ty}(x, x)?\n        return Ok(())"),
-            format!("__update{ty}(x)?\n            return Ok(__owned{ty}(x, x)?)"),
-            format!("__dropOwned{ty}([sql.toValue(id)])?\n        "),
-            format!(
-                "var keys: List<sql.SqlValue> = []\n        for i in ids {{\n            keys.add(sql.toValue(i))\n        }}\n        if keys.count > 0 {{\n            __dropOwned{ty}(keys)?\n        }}\n        "
-            ),
+            format!("let saved = __update{ty}(x)?\n        __owned{ty}(x, saved)?\n        return Ok(())"),
+            format!("let saved = __update{ty}(x)?\n            return Ok(__owned{ty}(x, saved)?)"),
         )
     } else {
-        (insert, update, "update(x)?\n            return Ok(x)".to_string(), String::new(), String::new())
+        (insert, format!("__update{ty}(x)?\n        return Ok(())"), format!("return Ok(__update{ty}(x)?)"))
     };
-    let row_fns = if owned {
-        let (i, u) = write_bodies(row, table, fields, k);
-        format!(
-            "\n    fun __insert{ty}(x: {row}): Result<{row}> {{\n        {i}\n    }}\n\n    fun __update{ty}(x: {row}): Result<Unit> {{\n        {u}\n    }}\n"
-        )
+    let drop_one = if owned { format!("__dropOwned{ty}([sql.toValue(id)])?\n        ") } else { String::new() };
+    let drop_all = if owned {
+        "var keys: List<sql.SqlValue> = []\n        for i in ids {\n            keys.add(sql.toValue(i))\n        }\n        if keys.count > 0 {\n            __dropOwned".to_string()
+            + &ty
+            + "(keys)?\n        }\n        "
     } else {
         String::new()
     };
+    let (delete_one, delete_all) = match &soft {
+        Some(d) => (
+            format!(
+                "return Ok(sql.changed(db, \"update {table} set {d} = ? where {id} = ? and {d} is null{wand}\", [sql.toValue(db.now()), sql.toValue(id){ps}])? > 0)"
+            ),
+            format!(
+                "return Ok(sql.changed(db, \"update {table} set {d} = ? where {id} in (?) and {d} is null{wand}\", [sql.toValue(db.now()), sql.toValue(ids){ps}])?)"
+            ),
+        ),
+        None => (
+            format!(
+                "{drop_one}return Ok(sql.changed(db, \"delete from {table} where {id} = ?{wand}\", [sql.toValue(id){ps}])? > 0)"
+            ),
+            format!(
+                "{drop_all}return Ok(sql.changed(db, \"delete from {table} where {id} in (?){wand}\", [sql.toValue(ids){ps}])?)"
+            ),
+        ),
+    };
+    // `remove(x)`: the row as read, refused when its version changed.
+    let checked = match fields.iter().position(|f| f.version) {
+        Some(vk) => format!(
+            "let v = sql.values(x)\n        if not sql.exists(db, \"select {id} from {table} where {id} = ? and {} = ?{wand}\", [v[{k}], v[{vk}]{ps}])? {{\n            if sql.exists(db, \"select {id} from {table} where {id} = ?{wand}\", [v[{k}]{ps}])? {{\n                return Err(sql.DbError(sql.DbErrorKind.Conflict, \"the row of `{table}` with the key ${{v[{k}].show()}} was changed since it was read\"))\n            }}\n            return Ok(false)\n        }}\n        ",
+            fields[vk].name
+        ),
+        None => String::new(),
+    };
+    let soft_fns = match &soft {
+        Some(d) => format!(
+            r#"
+    pub fun restore(id: {key}): Result<Bool> {{
+        return Ok(sql.changed(db, "update {table} set {d} = null where {id} = ?{wand}", [sql.toValue(id){ps}])? > 0)
+    }}
+
+    pub fun purge(id: {key}): Result<Bool> {{
+        {drop_one}return Ok(sql.changed(db, "delete from {table} where {id} = ?{wand}", [sql.toValue(id){ps}])? > 0)
+    }}
+
+    pub fun allDeleted(): Result<List<{row}>> {{
+        return Ok(sql.list<{row}>(db, "select {all} from {table} where {d} is not null{wand} order by {id}", [{list}])?)
+    }}
+"#
+        ),
+        None => String::new(),
+    };
+    let (i, u) = write_bodies(row, table, rt, k);
+    let row_fns = if owned {
+        format!(
+            "\n    fun __insert{ty}(x: {row}): Result<{row}> {{\n        {i}\n    }}\n\n    fun __update{ty}(x: {row}): Result<{row}> {{\n        {u}\n    }}\n"
+        )
+    } else {
+        format!("\n    fun __update{ty}(x: {row}): Result<{row}> {{\n        {u}\n    }}\n")
+    };
     format!(
         r#"    pub fun find(id: {key}): Result<{row}?> {{
-        return Ok(sql.one<{row}>(db, "{by_id}", [sql.toValue(id)])?)
+        return Ok(sql.one<{row}>(db, "{by_id}", [sql.toValue(id){ps}])?)
     }}
 
     pub fun get(id: {key}): Result<{row}> {{
-        return Ok(sql.exactlyOne<{row}>(db, "{by_id}", [sql.toValue(id)])?)
+        return Ok(sql.exactlyOne<{row}>(db, "{by_id}", [sql.toValue(id){ps}])?)
     }}
 
     pub fun all(): Result<List<{row}>> {{
-        return Ok(sql.list<{row}>(db, "select {all} from {table} order by {id}", [])?)
+        return Ok(sql.list<{row}>(db, "select {all} from {table}{} order by {id}", [{list}])?)
     }}
 
     pub fun insert(x: {row}): Result<{row}> {{
@@ -1116,27 +1450,31 @@ fn crud_methods(row: &str, key: &str, table: &str, fields: &[Field], k: usize, o
     }}
 
     pub fun update(x: {row}): Result<Unit> {{
-        {update}
+        {update_call}
     }}
 
     pub fun save(x: {row}): Result<{row}> {{
         let v = sql.values(x)
-        if sql.exists(db, "select {id} from {table} where {id} = ?", [v[{k}]])? {{
+        if sql.exists(db, "select {id} from {table} where {id} = ?{wand}", [v[{k}]{ps}])? {{
             {saved_update}
         }}
         return insert(x)
     }}
 
     pub fun delete(id: {key}): Result<Bool> {{
-        {drop_one}return Ok(sql.changed(db, "delete from {table} where {id} = ?", [sql.toValue(id)])? > 0)
+        {delete_one}
+    }}
+
+    pub fun remove(x: {row}): Result<Bool> {{
+        {checked}return delete(x.{idp})
     }}
 
     pub fun count(): Result<Int> {{
-        return Ok(sql.number(db, "select count(*) from {table}", [])?)
+        return Ok(sql.number(db, "select count(*) from {table}{}", [{list}])?)
     }}
 
     pub fun exists(id: {key}): Result<Bool> {{
-        return Ok(sql.exists(db, "select {id} from {table} where {id} = ?", [sql.toValue(id)])?)
+        return Ok(sql.exists(db, "select {id} from {table} where {id} = ?{rand}", [sql.toValue(id){ps}])?)
     }}
 
     pub fun insertAll(xs: List<{row}>): Result<List<{row}>> {{
@@ -1148,9 +1486,12 @@ fn crud_methods(row: &str, key: &str, table: &str, fields: &[Field], k: usize, o
     }}
 
     pub fun deleteAll(ids: List<{key}>): Result<Int> {{
-        {drop_all}return Ok(sql.changed(db, "delete from {table} where {id} in (?)", [sql.toValue(ids)])?)
+        {delete_all}
     }}
-{row_fns}"#,
+{soft_fns}{row_fns}"#,
+        scope.whr(true),
+        scope.whr(true),
+        update_call = update,
     )
 }
 
@@ -1224,10 +1565,10 @@ fn owned_functions(
         ));
         if !seen.iter().any(|s| *s == format!("save {target}")) {
             seen.push(format!("save {target}"));
-            let (ins, upd) = write_bodies(&target, &ctable, &ct.fields, ck);
+            let (ins, upd) = write_bodies(&target, &ctable, &ct, ck);
             let after = if deeper { format!("return Ok(__owned{cty}(x, saved)?)") } else { "return Ok(saved)".into() };
             out.push(format!(
-                "    fun __insert{cty}(x: {target}): Result<{target}> {{\n        {ins}\n    }}\n\n    fun __update{cty}(x: {target}): Result<Unit> {{\n        {upd}\n    }}\n\n    fun __saveOwned{cty}(x: {target}): Result<{target}> {{\n        var saved = x\n        if sql.exists(db, \"select {cid} from {ctable} where {cid} = ?\", [sql.toValue(x.{cpath})])? {{\n            __update{cty}(x)?\n        }} else {{\n            saved = __insert{cty}(x)?\n        }}\n        {after}\n    }}\n"
+                "    fun __insert{cty}(x: {target}): Result<{target}> {{\n        {ins}\n    }}\n\n    fun __update{cty}(x: {target}): Result<{target}> {{\n        {upd}\n    }}\n\n    fun __saveOwned{cty}(x: {target}): Result<{target}> {{\n        var saved = x\n        if sql.exists(db, \"select {cid} from {ctable} where {cid} = ?\", [sql.toValue(x.{cpath})])? {{\n            saved = __update{cty}(x)?\n        }} else {{\n            saved = __insert{cty}(x)?\n        }}\n        {after}\n    }}\n"
             ));
         }
         owned_functions(&target, &ct, files, out, seen)?;

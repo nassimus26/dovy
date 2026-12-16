@@ -1,0 +1,69 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Mappers (chapter 24.11), as in tests/conformance/run/mappers.dovy.
+
+value Customer(name: String, email: String)
+
+value Line(item: String, qty: Int)
+
+value Order(id: Int, customer: Customer, lines: List<Line>, note: String, coupon: Line?)
+
+value LineDto(item: String, qty: Int, label: String = "")
+
+value OrderDto(
+    id: Int,
+    customerName: String,
+    lines: List<LineDto>,
+    lineCount: Int,
+    coupon: LineDto?,
+    note: String = "none",
+)
+
+value Draft(id: Int, customerName: String, note: String = "")
+
+value Patch(note: String)
+
+value Stamp(by: String)
+
+value Audited(id: Int, note: String, by: String)
+
+@Mapper
+trait OrderMapper {
+    @Map("customerName = customer.name", "lineCount = countLines()")
+    @Ignore("note")
+    fun toDto(o: Order): OrderDto
+
+    @Map("label = describe()")
+    fun toLine(l: Line): LineDto
+
+    @InverseOf("toDto")
+    fun fromDto(d: OrderDto): Draft
+
+    fun applied(p: Patch, @Target o: Order): Order
+
+    @Map("by = s.by")
+    fun audited(o: Order, s: Stamp): Audited
+
+    fun countLines(o: Order): Int = o.lines.count
+
+    fun describe(l: Line): String = "${l.qty} x ${l.item}"
+}
+
+fun mappersMain() {
+    let m = OrderMapperImpl()
+    let o = Order(7, Customer("Ada", "ada@example.org"), [Line("pen", 2), Line("ink", 1)], "rush", null)
+    let d = m.toDto(o)
+    print("${d.id} ${d.customerName} ${d.lineCount} ${d.note} ${d.coupon}")
+    for l in d.lines {
+        print("  ${l.item} ${l.qty} ${l.label}")
+    }
+    let withCoupon = m.toDto(o.copy(coupon = Line("free", 1)))
+    print(withCoupon.coupon?.label)
+    let back = m.fromDto(d)
+    print("${back.id} ${back.customerName} '${back.note}'")
+    let p = m.applied(Patch("call first"), o)
+    print("${p.id} ${p.note} ${p.customer.name}")
+    let a = m.audited(o, Stamp("bob"))
+    print("${a.id} ${a.note} ${a.by}")
+}
