@@ -897,8 +897,16 @@ that compares their dumps.
    batch read the segment (cache `SegmentCache`); `tierNow()` for tests.
    Partition Raft logs are compacted with snapshots (`snapshot.dovy`,
    every `snapshotEvery` entries and right after each Tier), installed by
-   replicas behind them. Left, in order: simulated fault runs, Kafka
-   clients' own suites, benchmarks against Kafka (in the cloud).
+   replicas behind them. Simulated fault runs (`sim_test.dovy`, 16 Dec):
+   three brokers on `cluster.simulate` under `deterministic(seed)`, using
+   `StreamOptions(listen = false)` and `StreamServer.call(api, version,
+   body)` in place of sockets; a run replays across processes only with
+   the same `DOVY_HASH_SEED`. To sweep seeds, run the chaos function for one
+   seed per process (a test has a 60 s real-time limit). Topics now store
+   their replication factor (`Topic.replication`); `watchMembers` runs
+   `rebalanceReplicas` (with `trimSurplus`) and `syncVoters` every 5 s.
+   Left, in order: Kafka clients' own suites, benchmarks against Kafka (in
+   the cloud).
 
 9. **5.5 Dovy-UI** (cloud thread, 15 Dec; `ui/`). Before any code, an
    independent review and implementation design were written (project files
