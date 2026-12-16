@@ -15,4 +15,5 @@ dovydb = { path = "../core" }
 dovydb_sql = { path = "../sql" }
 dovydb_documents = { path = "../documents" }
 dovydb_server = { path = "../server" }
+dovydb_cluster = { path = "../cluster" }
 postgres = { path = "../../db-drivers/postgres" }

@@ -1037,3 +1037,38 @@ test "a range busy on one key gives that key a range of its own" {
         nodes[i].close()
     }
 }
+
+test "a vote answers only for the entry that cast it, not for another entry that took its index after a change of leader" {
+    let state = RangeState()
+    let mine = "prepare of txn 1".bytes()
+    let other = "prepare of txn 2".bytes()
+    state.reached(4, 17, true, other)
+    assert state.takeVote(4, 17, mine) == null
+    state.reached(4, 18, false, mine)
+    assert state.takeVote(4, 18, mine) == false
+    assert state.takeVote(4, 18, mine) == null
+}
+
+test "a restarted node names its transactions apart from those it ran before" {
+    let before = TxnIds()
+    let after = TxnIds()
+    assert before.boot != after.boot
+    assert before.take() == after.take()
+}
+
+test "a transaction on a node that closes under it fails instead of waiting for ever" {
+    let r = ring("closing")
+    let t = r.dbs[0].begin()
+    _ = t.get(ck("apple"))
+    t.put(ck("apple"), ck("1"))
+    t.put(ck("zebra"), ck("2"))
+    r.dbs[0].close()
+    r.nodes[0].close()
+    let ended = timeout(Duration(40000000000)) { t.commit() }
+    assert ended != null
+    assert ended?.ok() == null
+    for i in 1..2 {
+        r.dbs[i].close()
+        r.nodes[i].close()
+    }
+}
