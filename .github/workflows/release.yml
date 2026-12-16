@@ -145,6 +145,8 @@ jobs:
       # secret is kept. Open VSX (VSCodium, Cursor, Gitpod) takes a token,
       # OVSX_PAT, a secret of the repository for the namespace `nmoualek`.
       - name: Publish to the Visual Studio Marketplace
+        # A refused token exchange must not keep the extension from Open VSX.
+        continue-on-error: true
         working-directory: editors/vscode
         run: npx --no-install vsce publish --oidc --skip-duplicate --packagePath dovy.vsix
       - name: Publish to Open VSX

@@ -14,6 +14,9 @@ Install `dovy` the way that fits your system:
 | Fedora, RHEL (dnf) | `sudo curl -fsSLo /etc/yum.repos.d/dovy.repo https://nassimus26.github.io/dovy-packages/rpm/dovy.repo` then `sudo dnf install dovy` |
 | Windows (PowerShell) | `irm https://dovy.cc/install.ps1 \| iex` |
 | Windows (Scoop) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` |
+| Windows (winget) | `winget install NassimMoualek.Dovy` (once Microsoft has accepted the package) |
+| macOS, Linux (Nix) | `nix profile install github:nassimus26/dovy-packages` |
+| Docker | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run` |
 
 Then check that it runs:
 

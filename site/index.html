@@ -571,6 +571,10 @@ sudo apt install dovy</code></pre></div>
 sudo dnf install dovy</code></pre></div>
           <p class="how"><strong>Any distribution</strong><span>install script, or Homebrew</span></p>
           <div class="code-card small"><pre><code class="sh">curl -fsSL https://dovy.cc/install.sh | sh</code></pre></div>
+          <p class="how"><strong>Nix</strong><span>flake, Linux and macOS</span></p>
+          <div class="code-card small"><pre><code class="sh">nix profile install github:nassimus26/dovy-packages</code></pre></div>
+          <p class="how"><strong>Docker</strong><span>ghcr.io/nassimus26/dovy, amd64 and arm64</span></p>
+          <div class="code-card small"><pre><code class="sh">docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run</code></pre></div>
           <p class="how-note">x86-64 and Arm, glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10). <code>dovy</code> links programs with <code>gcc</code> or <code>clang</code>.</p>
         </div>
         <div class="install" id="install-windows" role="tabpanel" aria-labelledby="os-windows" hidden>
@@ -579,6 +583,8 @@ sudo dnf install dovy</code></pre></div>
           <p class="how"><strong>Scoop</strong><span>Windows 10+, x64 and Arm64</span></p>
           <div class="code-card small"><pre><code class="sh">scoop bucket add dovy https://github.com/nassimus26/dovy-packages
 scoop install dovy</code></pre></div>
+          <p class="how"><strong>winget</strong><span>once Microsoft has accepted the package</span></p>
+          <div class="code-card small"><pre><code class="sh">winget install NassimMoualek.Dovy</code></pre></div>
           <p class="how-note"><code>dovy</code> links programs with the Visual Studio Build Tools ("Desktop development with C++") or LLVM.</p>
         </div>
         <p class="how"><strong>Then</strong><span>on any system</span></p>

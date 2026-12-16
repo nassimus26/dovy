@@ -143,6 +143,8 @@
 <tr><td>PowerShell script</td><td>Windows 10+ (x64, Arm64)</td><td><code>irm https://dovy.cc/install.ps1 \| iex</code></td></tr>
 <tr><td>Scoop</td><td>Windows 10+ (x64, Arm64)</td><td><code>scoop bucket add dovy https://github.com/nassimus26/dovy-packages</code> then <code>scoop install dovy</code></td></tr>
 <tr><td>winget</td><td>Windows 10+ (x64, Arm64)</td><td><code>winget install NassimMoualek.Dovy</code>, once Microsoft has accepted the package</td></tr>
+<tr><td>Nix</td><td>Linux (x86-64, Arm), macOS (Apple silicon, Intel)</td><td><code>nix profile install github:nassimus26/dovy-packages</code></td></tr>
+<tr><td>Docker</td><td>any system with Docker (linux/amd64, linux/arm64 images)</td><td><code>docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run</code></td></tr>
 <tr><td>By hand</td><td>every system</td><td>the archives in the <a href="#downloads">table above</a></td></tr>
 </table></div>
 <p>The Linux packages and binaries need glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10 and later. Alpine and other musl systems build <code>dovy</code> from source (<a href="01-getting-started.html">Getting started</a>).</p>
@@ -153,7 +155,7 @@ brew upgrade dovy                    # later, to update</code></pre></div>
 <h3 id="install-script">Install script</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">curl -fsSL https://dovy.cc/install.sh | sh
 curl -fsSL https://dovy.cc/install.sh | sh -s -- --modify-path        # also add ~/.dovy/bin to the PATH in your shell profile
-curl -fsSL https://dovy.cc/install.sh | sh -s -- --version v0.1.1     # a given release</code></pre></div>
+curl -fsSL https://dovy.cc/install.sh | sh -s -- --version v0.2.0     # a given release</code></pre></div>
 <p>The script downloads the archive for your system and processor, checks it against the release's <code>SHA256SUMS</code>, and puts <code>dovy</code> in <code>~/.dovy/bin</code> (<code>--dir</code> or <code>DOVY_INSTALL_DIR</code> to choose another folder). It writes nothing else unless <code>--modify-path</code> is given. Run it again to update. Read it first at <a href="https://dovy.cc/install.sh">dovy.cc/install.sh</a> if you prefer.</p>
 <h3 id="debian-and-ubuntu-apt">Debian and Ubuntu (apt)</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">curl -fsSL https://dovy.cc/apt.sh | sudo sh
@@ -163,7 +165,7 @@ sudo apt install dovy</code></pre></div>
 curl -fsSL https://nassimus26.github.io/dovy-packages/dovy.gpg | sudo tee /etc/apt/keyrings/dovy.gpg &gt;/dev/null
 curl -fsSL https://nassimus26.github.io/dovy-packages/apt/dovy.sources | sudo tee /etc/apt/sources.list.d/dovy.sources &gt;/dev/null
 sudo apt update &amp;&amp; sudo apt install dovy</code></pre></div>
-<p><code>sudo apt upgrade</code> then picks up new releases. The repository is signed with the key <code>084C 8F6E 0AFD 84AE 9CBA  90A1 7DEF E47F 4191 7DD5</code>, which apt trusts for this repository only (<code>Signed-By</code>). The <code>.deb</code> files are also attached to each release: <code>sudo apt install ./dovy_0.1.1_amd64.deb</code>.</p>
+<p><code>sudo apt upgrade</code> then picks up new releases. The repository is signed with the key <code>084C 8F6E 0AFD 84AE 9CBA  90A1 7DEF E47F 4191 7DD5</code>, which apt trusts for this repository only (<code>Signed-By</code>). The <code>.deb</code> files are also attached to each release: <code>sudo apt install ./dovy_0.2.0_amd64.deb</code>.</p>
 <h3 id="fedora-and-rhel-dnf">Fedora and RHEL (dnf)</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">sudo curl -fsSL -o /etc/yum.repos.d/dovy.repo https://nassimus26.github.io/dovy-packages/rpm/dovy.repo
 sudo dnf install dovy</code></pre></div>
@@ -171,11 +173,19 @@ sudo dnf install dovy</code></pre></div>
 <h3 id="windows">Windows</h3>
 <p>In PowerShell:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">irm https://dovy.cc/install.ps1 | iex</code></pre></div>
-<p>The script downloads the archive for your processor (x64 or Arm64), checks it against the release's <code>SHA256SUMS</code>, puts <code>dovy.exe</code> in <code>%USERPROFILE%\.dovy\bin</code> and adds that folder to your user <code>Path</code>. Run it again to update. <code>DOVY_VERSION=v0.1.1</code> installs a given release, <code>DOVY_INSTALL_DIR</code> another folder, and <code>DOVY_NO_MODIFY_PATH=1</code> leaves the <code>Path</code> alone.</p>
+<p>The script downloads the archive for your processor (x64 or Arm64), checks it against the release's <code>SHA256SUMS</code>, puts <code>dovy.exe</code> in <code>%USERPROFILE%\.dovy\bin</code> and adds that folder to your user <code>Path</code>. Run it again to update. <code>DOVY_VERSION=v0.2.0</code> installs a given release, <code>DOVY_INSTALL_DIR</code> another folder, and <code>DOVY_NO_MODIFY_PATH=1</code> leaves the <code>Path</code> alone.</p>
 <p>With <a href="https://scoop.sh">Scoop</a>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">scoop bucket add dovy https://github.com/nassimus26/dovy-packages
 scoop install dovy</code></pre></div>
 <p><code>scoop update dovy</code> updates it. With winget, once Microsoft's <a href="https://github.com/microsoft/winget-pkgs">winget-pkgs</a> repository has accepted the package: <code>winget install NassimMoualek.Dovy</code>.</p>
+<h3 id="nix">Nix</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">nix profile install github:nassimus26/dovy-packages
+nix run github:nassimus26/dovy-packages -- --version     # without installing</code></pre></div>
+<p>The flake in <a href="https://github.com/nassimus26/dovy-packages">nassimus26/dovy-packages</a> installs the release's binary, checked against its SHA-256; on Linux it is patched for the Nix store and finds the C compiler it links programs with. <code>nix profile upgrade</code> picks up new releases. It needs flakes enabled (<code>experimental-features = nix-command flakes</code>).</p>
+<h3 id="docker">Docker</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy new hello
+cd hello &amp;&amp; docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run</code></pre></div>
+<p>The image <code>ghcr.io/nassimus26/dovy</code> (tags <code>latest</code> and each version, such as <code>0.2.0</code>, for linux/amd64 and linux/arm64) is Debian with <code>dovy</code> and the C toolchain it links with; <code>dovy</code> is its entry point and <code>/work</code> its working directory. Use it in CI or as the base of your own build image (<code>FROM ghcr.io/nassimus26/dovy:0.2.0</code>).</p>
 <h3 id="by-hand">By hand</h3>
 <p>Unpack the archive and put <code>dovy</code> on your <code>PATH</code>; <code>~/.dovy/bin</code> is a good place for it, and the IntelliJ plugin looks there even when it is not on the <code>PATH</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">mkdir -p ~/.dovy/bin
