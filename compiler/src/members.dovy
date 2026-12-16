@@ -4,8 +4,9 @@
 // Each member is given to another `dovyc` of the same command line, so a
 // member is built exactly as `dovyc build MEMBER` builds it and nothing
 // of one build reaches another. What a member prints is held until the
-// members before it have printed theirs: the output reads the same
-// whatever finished first, and the same as with `--jobs 1`.
+// members before it have ended, and passed on as it comes from then on:
+// the output reads the same whatever finished first, and the same as
+// with `--jobs 1`.
 
 import driver.{colored, removeTree}
 import fs
@@ -80,11 +81,57 @@ internal fun awaitTurn(): Bool {
     return true
 }
 
-// What one member said and how it ended, once one of the `slots` was
-// free for it. The members take their slots in their order (`mine` is
-// told when the member before has one, `next` when this one has), so
-// that the first member that has not ended is always at work, which
-// turns need.
+// What a member has said that was not passed on yet, and how it ended
+// once it has.
+shared class MemberSaid {
+    var out = Bytes.empty()
+    var err = Bytes.empty()
+    var ended = false
+    var success = false
+    var problem = ""
+
+    internal fun addOut(bytes: Bytes) {
+        out = out + bytes
+    }
+
+    internal fun addErr(bytes: Bytes) {
+        err = err + bytes
+    }
+
+    internal fun end(ok: Bool, why: String) {
+        ended = true
+        success = ok
+        problem = why
+    }
+
+    // What it said since the last time, with how it ended if it has.
+    internal fun taken(): MemberPart {
+        let part = MemberPart(out, err, ended, success, problem)
+        out = Bytes.empty()
+        err = Bytes.empty()
+        return part
+    }
+}
+
+value MemberPart(out: Bytes, err: Bytes, ended: Bool, success: Bool, problem: String)
+
+// Keep what `child` writes to its standard error, to its end.
+fun memberErrors(child: os.Process, said: MemberSaid) {
+    while true {
+        let chunk = child.stderr.readBytes().ok() ?? Bytes.empty()
+        if chunk.count == 0 {
+            return
+        }
+        said.addErr(chunk)
+    }
+}
+
+// One member, once one of the `slots` was free for it: what it says is
+// kept in `said` as it comes, so that it never waits to be read, and how
+// it ended. The members take their slots in their order (`mine` is told
+// when the member before has one, `next` when this one has), so that
+// the first member that has not ended is always at work, which turns
+// need.
 fun memberRun(
     exe: String,
     args: List<String>,
@@ -93,19 +140,47 @@ fun memberRun(
     mine: Channel<Bool>,
     next: Channel<Bool>,
     done: String,
-): Result<os.Output, String> {
+    said: MemberSaid,
+) {
     let _ = mine.receive()
     let slot = slots.receive() ?? 0
     next.send(true)
-    let ran = os.run(exe, args, env = env)
-    if done != "" {
-        let _ = fs.writeText(done, "")
+    match os.start(
+        exe,
+        args,
+        env = env,
+        stdin = os.Stdio.Null,
+        stdout = os.Stdio.Pipe,
+        stderr = os.Stdio.Pipe,
+    ) {
+        Ok(child) -> {
+            let errors = async { memberErrors(child, said) }
+            while true {
+                let chunk = child.stdout.readBytes().ok() ?? Bytes.empty()
+                if chunk.count == 0 {
+                    break
+                }
+                said.addOut(chunk)
+            }
+            await errors
+            let status = child.wait()
+            child.close()
+            if done != "" {
+                let _ = fs.writeText(done, "")
+            }
+            match status {
+                Ok(code) -> said.end(code == 0, "")
+                Err(e)   -> said.end(false, e.message)
+            }
+        }
+        Err(e)    -> {
+            if done != "" {
+                let _ = fs.writeText(done, "")
+            }
+            said.end(false, e.message)
+        }
     }
     slots.send(slot)
-    return match ran {
-        Ok(out) -> Ok(out)
-        Err(e)  -> Err(e.message)
-    }
 }
 
 // Run the command `args` once for each of `members`, `jobs` at a time,
@@ -135,7 +210,8 @@ internal fun membersEach(
         slots.send(slot)
         slot += 1
     }
-    var tasks: List<Task<Result<os.Output, String>>> = []
+    var tasks: List<Task<Unit>> = []
+    var all: List<MemberSaid> = []
     var mine = Channel<Bool>(1)
     mine.send(true)
     var at = 0
@@ -152,30 +228,42 @@ internal fun membersEach(
         let start = mine
         let next = Channel<Bool>(1)
         let done = if turns != "" then fs.join(turns, "$at") else ""
-        tasks.add(async { memberRun(exe, argv, its, slots, start, next, done) })
+        let said = MemberSaid()
+        all.add(said)
+        tasks.add(async { memberRun(exe, argv, its, slots, start, next, done, said) })
         mine = next
         at += 1
     }
+    // The member whose turn it is to be heard is heard as it speaks.
     var ok = true
     var i = 0
     while i < members.count {
-        let ran = await tasks[i]
         if header != "" {
             printError("$header ${members[i]}")
         }
-        match ran {
-            Ok(out) -> {
-                let _ = fs.stdout().write(out.stdout)
-                let _ = fs.stderr().write(out.stderr)
-                if not out.success {
+        let said = all[i]
+        while true {
+            let part = said.taken()
+            if part.out.count > 0 {
+                let _ = fs.stdout().writeBytes(part.out)
+            }
+            if part.err.count > 0 {
+                let _ = fs.stderr().writeBytes(part.err)
+            }
+            if part.ended {
+                if part.problem != "" {
+                    printError("error: ${members[i]}: cannot start `dovyc`: ${part.problem}")
+                }
+                if not part.success {
                     ok = false
                 }
+                break
             }
-            Err(e)  -> {
-                printError("error: ${members[i]}: cannot start `dovyc`: $e")
-                ok = false
+            if part.out.count == 0 and part.err.count == 0 {
+                sleep(5ms)
             }
         }
+        await tasks[i]
         i += 1
     }
     return Ok(ok)

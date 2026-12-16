@@ -169,13 +169,8 @@ fn once(args: &TestArgs, offline: bool) -> Result<ExitCode, Failure> {
         return run_in(args, offline, None);
     };
     // Several members are built at once and tested one after the other
-    // (12.6). `--jobs 1` asks for nothing at once, and a test tree is
-    // filled in as the tests end, which held output would not do.
-    let at_once = if args.jobs == Some(1) || args.format == Format::Teamcity {
-        1
-    } else {
-        crate::members::jobs(None, members.len())
-    };
+    // (12.6); `--jobs 1` asks for nothing at once.
+    let at_once = if args.jobs == Some(1) { 1 } else { crate::members::jobs(None, members.len()) };
     if at_once > 1 {
         let deps = project::DepOptions { offline, dev: true, ..Default::default() };
         project::settle_workspace(&members, &deps);
