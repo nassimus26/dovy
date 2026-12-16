@@ -25,6 +25,7 @@ const ARCHES: [&str; 3] = ["x64", "arm64", "wasm32"];
 const PROFILES: [&str; 2] = ["dev", "release"];
 
 /// What a build is for, as `@When` reads it.
+#[derive(Clone)]
 pub(crate) struct Build {
     pub os: String,
     pub arch: String,
@@ -62,6 +63,9 @@ pub(crate) fn without_excluded(files: &[Parse], build: &Build) -> (Option<Vec<Pa
             continue;
         }
         let mut cut: Vec<TextRange> = Vec::new();
+        // A dependency's features are its own.
+        let own = Build { features: crate::facts::features_in(file), ..build.clone() };
+        let build = &own;
         visit(&root, file, build, &mut cut, &mut errors);
         if cut.is_empty() {
             continue;
