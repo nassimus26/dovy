@@ -1053,6 +1053,12 @@ pub value Rel<T>(items: List<T> = []) {
 
 pub fun loaded<T>(value: T): Rel<T> = Rel([value])
 
+// A window of rows read by `Query.scroll`, and where the next one starts
+// (null after the last).
+pub value Window<T>(pub rows: List<T>, pub next: SqlValue?) {
+    pub get hasNext: Bool = next != null
+}
+
 // A version of a row kept by `@History` (24.6): the row as it was, from
 // when to when (null: it still is), and who wrote it.
 pub value Version<T>(pub row: T, pub validFrom: Instant, pub validTo: Instant?, pub changedBy: String?)
@@ -1413,6 +1419,38 @@ pub value Query<T>(
             return self.copy(conditions = joined(conditions, ["${o.dropLast(5)} < ${key.text}"]), values = joined(values, key.params))
         }
         return self.copy(conditions = joined(conditions, ["$o > ${key.text}"]), values = joined(values, key.params))
+    }
+
+    // A window of at most `size` rows after the position `after` (null:
+    // from the start) in the order of `orderBy`, which reads one unique
+    // column, and the position of the next window, null after the last:
+    // `scroll(100, w.next)` reads the next one. It costs the same however
+    // far it is, and rows added meanwhile are neither skipped nor repeated.
+    pub fun scroll(size: Int, after: SqlValue? = null): Result<Window<T>> {
+        if order.count != 1 or size < 1 {
+            return Err(DbError(DbErrorKind.Driver, "`scroll` needs a size of at least 1 and one `orderBy` of a unique column"))
+        }
+        let o = order[0]
+        let down = o.endsWith(" desc")
+        let column = if down { o.dropLast(5) } else { o }
+        var q = self.copy(most = size + 1)
+        if after != null {
+            q = q.copy(conditions = joined(conditions, ["$column ${if down { "<" } else { ">" }} ?"]), values = joined(values, [after]))
+        }
+        let s = q.scoped()?
+        let rows = db.query(s.text(), s.parameters())?
+        var items: List<T> = reader(rows)?
+        var next: SqlValue? = null
+        if items.count > size {
+            items = items.take(size)
+            let name = unqualified(column)
+            let at = rows.column(name.split(".").last ?? name) ?? return Err(DbError(DbErrorKind.Mapping, "`scroll` reads its position from the column `$name`, which the query does not select"))
+            next = rows.rows[size - 1][at]
+        }
+        for p in paths {
+            items = loader(items, p)?
+        }
+        return Ok(Window(items, next))
     }
 
     // `update` writes into the column of `c` what `to` gives it:

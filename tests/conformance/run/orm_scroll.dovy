@@ -1,0 +1,37 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Keyset windows (chapter 24.6): `scroll(size, after)` reads a window of a
+// typed query ordered by a unique column, with the position of the next
+// one; a row added before the position is not read twice or shifted in.
+
+import sql
+import sql.{Crud, Migration}
+
+@Table("items")
+value Item(@Id id: Int, name: String)
+
+@Repository
+trait ItemRepo : Crud<Item, Int> {}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table items (id integer primary key, name text)")])?
+    let items: any ItemRepo = ItemRepoImpl(db)
+    for i in 1..8 {
+        items.insert(Item(i, "item $i"))?
+    }
+    var w = items.query().orderBy { it.id }.scroll(3)?
+    print("${w.rows.map { it.id }} ${w.hasNext}")
+    items.insert(Item(0, "early"))?
+    while w.hasNext {
+        w = items.query().orderBy { it.id }.scroll(3, w.next)?
+        print("${w.rows.map { it.id }} ${w.hasNext}")
+    }
+    let down = items.query().filter { it.id > 2 }.orderByDescending { it.id }.scroll(4)?
+    print("${down.rows.map { it.id }} ${down.next}")
+    let rest = items.query().filter { it.id > 2 }.orderByDescending { it.id }.scroll(4, down.next)?
+    print("${rest.rows.map { it.id }} ${rest.hasNext}")
+    print(items.query().scroll(3).ok() == null)
+    return Ok(())
+}
