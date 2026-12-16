@@ -748,3 +748,33 @@ test "two sessions opened on one database without a shared schema keep each othe
     assert q(Session(db), "select body from notes order by body") == ["from a", "from b"]
     db.close()
 }
+
+test "a table rewritten by alter table set storage keeps a row a concurrent transaction inserted" {
+    let db = open("rewrite-race")
+    let a = Session(db)
+    ok(a, "create table t (id int primary key, note text)")
+    ok(a, "insert into t values (1, 'one')")
+    // A writer holds the table; the rewrite waits for it.
+    ok(a, "begin")
+    ok(a, "insert into t values (2, 'two')")
+    let rewrite = async {
+        let b = Session(db)
+        b.execute("alter table t set storage = columns")
+    }
+    sleep(100ms)
+    ok(a, "commit")
+    assert (await rewrite).ok() != null
+    assert q(Session(db), "select id from t order by id") == ["1", "2"]
+    // A repeatable read writer whose snapshot predates a rewrite fails
+    // with 40001 instead of writing into what the rewrite replaced.
+    ok(a, "create table other (id int primary key)")
+    let r = Session(db)
+    ok(r, "begin isolation level repeatable read")
+    assert q(r, "select count(*) from other") == ["0"]
+    ok(Session(db), "alter table t set storage = rows")
+    let late = r.execute("insert into t values (3, 'three')")
+    assert late.ok() == null
+    _ = r.execute("rollback")
+    assert q(Session(db), "select id from t order by id") == ["1", "2"]
+    db.close()
+}

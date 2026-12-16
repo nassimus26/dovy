@@ -825,7 +825,7 @@ fn lexical(path: &Path) -> Vec<std::path::Component<'_>> {
 /// `to` as a path from the directory `from`, with `/` between its parts
 /// (`../utils`), worked out without reading the disk; as it is when the
 /// two share no root.
-pub(crate) fn relative_path(from: &Path, to: &Path) -> String {
+pub fn relative_path(from: &Path, to: &Path) -> String {
     let (a, b) = (lexical(from), lexical(to));
     let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
     if common == 0 || from.is_absolute() != to.is_absolute() {

@@ -2,7 +2,7 @@
 
 Dovy programs do many things at once with **fibers**: light tasks that cost a few kilobytes, so a program can run hundreds of thousands of them. Fibers run on a pool of operating-system threads, one per core by default, so concurrent code is also parallel code. Blocking calls (reading a file, waiting on a socket, sleeping) park only the fiber, never the thread. There is no `async` colouring of functions: any function can wait, and a library never comes in a blocking and a non-blocking version.
 
-Dovy offers several concurrency models on top of fibers, and they mix freely in one program. This guide explains each of them, when to choose it, what the compiler checks, and how to test concurrent code. Two companion guides go further: [Producers and consumers](21-producer-consumer.md) (queues, backpressure, worker pools, Java's `BlockingQueue` in Dovy) and [Thread-safe collections](22-thread-safe-collections.md) (the `sync` package). The [concurrency](../tutorials/11-concurrency.md) and [multithreading](../tutorials/12-multithreading.md) tutorials introduce the ideas step by step. Every program on this page is part of the compiler's test suite and prints what is shown under it.
+Dovy offers several concurrency models on top of fibers, and they mix freely in one program. This guide explains each of them, when to choose it, what the compiler checks, and how to test concurrent code. To see how this compares with Go, Java, Kotlin, Rust, Python, C# and JavaScript, read [How Dovy tasks compare with other languages](#how-dovy-tasks-compare-with-other-languages). Two companion guides go further: [Producers and consumers](21-producer-consumer.md) (queues, backpressure, worker pools, Java's `BlockingQueue` in Dovy) and [Thread-safe collections](22-thread-safe-collections.md) (the `sync` package). The [concurrency](../tutorials/11-concurrency.md) and [multithreading](../tutorials/12-multithreading.md) tutorials introduce the ideas step by step. Every program on this page is part of the compiler's test suite and prints what is shown under it.
 
 ## Choosing a model
 
@@ -1027,6 +1027,65 @@ The same model reaches across a cluster: `on.run(node) { }` runs a task on anoth
 ## Coming next
 
 The specification also describes primitives that are not compiled yet: `Lock`, `Mutex<T>`, `RwLock<T>`, `Condition`, `Semaphore`, `Once`, `Latch`, `Barrier` and `Promise` in `sync`, platform threads (`Thread.start`), supervisors that restart failing tasks, `list.parallel()` for data-parallel pipelines, and `blocking { }` for calls that hold their thread. Until they land, a `shared class` with `waitUntil` covers locks, conditions, latches and semaphores, `parMap(limit = n)` covers bounded parallelism, and a `TaskScope` covers supervision by hand.
+
+## How Dovy tasks compare with other languages
+
+Every mainstream language now has lightweight tasks of some kind. What sets Dovy's apart is that they are **structured** (a task belongs to the call that started it), **uncoloured** (any function can wait, with no `async` in its type), and **checked by the compiler** (where a task can park, and which locks it holds). Here is how that plays out against each language you may come from. The [FAQ](../faq.html) compares the rest of the language the same way.
+
+### Dovy fibers vs Go goroutines
+
+Both are lightweight tasks that a runtime schedules onto a few OS threads, and neither colours functions. The big difference is that Dovy's are structured and Go's aren't:
+
+- **Ownership:** a Dovy task belongs to the call that started it, and that call can't return until its tasks finish. A goroutine runs on its own, so it can outlive its caller or leak.
+- **Failure:** in Dovy, the first task that fails cancels its siblings and passes the real error to the owner. In Go, you wire that up yourself with `errgroup` or channels, and a panic in a goroutine kills the whole program.
+- **Cancellation:** it's built into Dovy (`task.cancel()`, timeouts, cancelling a scope). Go uses `context.Context`, which you have to pass by hand and check yourself.
+- **Safety:** Dovy's compiler checks where a task can block (parking) and where locks are held. Go only finds data races and deadlocks at run time, with `-race`.
+- **Backpressure:** `TaskScope(limit = n)` caps how many tasks run at once. In Go, you build that with a semaphore.
+
+In short, Dovy works like Go with `errgroup` and `context` built in and checked by the compiler. Channels and `select` work as in Go ([Channels and select](#channels-and-select)).
+
+### Dovy tasks vs Java virtual threads
+
+Java's virtual threads (Java 21) are the closest runtime model: cheap threads parked by the JVM, with no function colouring. The differences are in structure and checking:
+
+- **Ownership:** a virtual thread started with `Thread.startVirtualThread` or an executor is not owned by anyone. Java's `StructuredTaskScope` adds structure, but you open a scope object and the rules are checked at run time (`StructureViolationException`). In Dovy every task is structured, with no scope to open, and the compiler rejects a task that would escape its call.
+- **Failure:** `StructuredTaskScope` cancels siblings on the first failure, like Dovy, but leaves unspecified which failure `join()` reports. Dovy raises the first and attaches the others to it.
+- **Cancellation:** `Thread.interrupt()` is only a flag that blocking calls and your own code must check. A Dovy task is cancelled at its next cancellation point (a `sleep`, an `await`, a channel operation), and its `use` blocks still close their resources.
+- **Safety:** Java finds races and deadlocks at run time, if ever. Dovy's `shared class` makes every method run under its lock, and the compiler proves there is no lock-order cycle ([What the compiler proves about locks](#what-the-compiler-proves-about-locks)).
+- **Memory:** no JVM, no garbage-collector pauses and no warm-up; a fiber costs about 8 KB while it waits.
+
+### Dovy tasks vs Kotlin coroutines
+
+Kotlin's `coroutineScope` is structured concurrency too, and Dovy's rules are close to it: a scope waits for its children, and a failing child cancels its siblings. The differences:
+
+- **Colouring:** a Kotlin function that waits must be `suspend`, and only `suspend` functions can call it. Dovy functions have no colour, so one library serves blocking and concurrent callers alike.
+- **Escape hatches:** `GlobalScope.launch` and a stored `CoroutineScope` start coroutines no one owns. Dovy has no unowned task outside an explicit `TaskScope`.
+- **Cancellation:** Kotlin cancels by throwing `CancellationException`, which a `catch (e: Exception)` can swallow by mistake. In Dovy errors are `Result` values, so code that handles an `Err` never sees a cancellation, and `use` blocks still close their resources.
+- **Threads:** you pick a `Dispatcher` for CPU or I/O work. Dovy fibers always run on every core, and known blocking calls move to an I/O thread on their own.
+- **Safety:** Kotlin leaves races on shared state and lock ordering to you. Dovy checks locks and shareability at compile time.
+
+### Dovy tasks vs Rust async
+
+Rust is the other language that rejects data races at compile time, with `Send` and `Sync`. Dovy derives the same guarantee without annotations. The differences are in ergonomics:
+
+- **Colouring:** Rust has `async fn` and `.await`, and a crate often ships blocking and async versions of the same API. Dovy has neither.
+- **Runtime:** Rust needs an executor such as Tokio, chosen by each program; libraries tied to different executors don't mix. Dovy's scheduler is part of the language.
+- **Ownership:** `tokio::spawn` needs a `'static` future and runs it detached; you keep structure by hand with `JoinSet`. Dovy tasks are structured by default and use their caller's values with no lifetime to write.
+- **Cancellation:** dropping a Rust future cancels it at any `.await`, and making that safe is your job. A Dovy task is cancelled at a known cancellation point, and its `use` blocks close their resources.
+- **What Rust keeps:** no runtime at all for `no_std` code, and full control of every allocation. Dovy trades that for not writing `Pin`, `Box<dyn Future>` or lifetimes.
+
+### Dovy tasks vs Python asyncio
+
+Python's `asyncio.TaskGroup` (3.11) gives the same structure as Dovy, with a scope that waits for its tasks and cancels them on failure. The differences are speed and colouring:
+
+- **Cores:** `asyncio` runs every task on one thread, so CPU work stalls all of them, and threads or processes are a separate model. Dovy fibers run on every core, so concurrent code is also parallel code.
+- **Colouring:** a coroutine is `async def`, every call to it needs `await`, and one forgotten blocking call (`time.sleep`, `requests.get`) freezes the event loop. Dovy has no colour, and a blocking call parks only its fiber.
+- **Errors:** a `TaskGroup` raises an `ExceptionGroup` that every handler has to unpack with `except*`. Dovy raises the first failure with the others attached.
+- **Typing:** type checkers are optional in Python. In Dovy a `Task<T>` and everything it shares are checked before the program runs.
+
+### Dovy tasks vs C# and JavaScript async/await
+
+C# `Task` and JavaScript promises made `async`/`await` popular, and both colour functions: an `async` function changes the type of everything that calls it. C# needs a `CancellationToken` passed by hand to every call, and a fire-and-forget `Task` runs on with no owner. JavaScript has one thread, so CPU work blocks every promise, and a rejected promise nobody awaits is only a warning. Dovy keeps `async` and `await` as words, but on uncoloured fibers that use every core, with an owner for every task and cancellation built in.
 
 ## Java and Go in Dovy
 

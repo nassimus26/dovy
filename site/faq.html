@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dovy FAQ: Dovy compared with Go, Rust, Java, Kotlin, Python, C and Swift</title>
+<meta name="description" content="How Dovy compares with the languages you know: structured fibers against Go goroutines, Rust's safety without lifetimes, Java and Kotlin productivity without a JVM, Python's readability at C speed, and Swift's reference counting made almost free.">
+<meta property="og:title" content="Dovy compared with Go, Rust, Java, Kotlin, Python, C and Swift">
+<meta property="og:description" content="What Dovy keeps from each language, what it changes, and why. Plus the questions people ask first.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:url" content="https://dovy.cc/faq.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<link rel="canonical" href="https://dovy.cc/faq.html">
+<link rel="icon" href="img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  // Dark by default; the reader's choice is remembered.
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="style.css?v=20261215ix">
+<link rel="stylesheet" href="ecosystem.css?v=20261215k">
+<link rel="stylesheet" href="interop.css?v=20261215e">
+<link rel="stylesheet" href="faq.css?v=20261216b">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@type": "FAQPage",
+ "mainEntity": [
+  {
+   "@type": "Question",
+   "name": "Does Dovy have a garbage collector?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "No tracing garbage collector and no pauses. Values are copied and stored inline; class instances are freed by reference counting the moment the last reference goes; the compiler removes most count updates; a per-fiber cycle collector frees the rare cycles. Read Memory without a garbage collector."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Why not a borrow checker like Rust?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Dovy's first goal is readable code, and it must take in code migrated from languages where every object is a shared reference. So the compiler applies ownership on its own (moves, inferred borrows, value types) and pays a small, optimized run-time cost where Rust would reject the program. You never write a lifetime."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Does Dovy have inheritance?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Yes, single inheritance: a class may extend one open class and implement any number of traits. Interfaces and abstract classes are one construct, trait; several classes are combined by delegation (Drivable by engine), never by multiple inheritance; and a closed set of cases is an enum. Read the type hierarchy above, or chapter 5 of the specification."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Do I have to write async everywhere?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "No. Any Dovy function can wait, and its type does not change. async { } and await exist only to run several things at once and combine their results. Read How Dovy tasks compare with other languages."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "How is Dovy's concurrency different from Go's?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Dovy tasks are structured: owned by the call that started them, cancelled together on the first failure, with cancellation and backpressure built in and lock order checked by the compiler. The full comparison covers Go, Java, Kotlin, Rust, Python, C# and JavaScript."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Can I use the libraries I already rely on?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Yes. C libraries are called from their headers and Python packages are imported with checked types today; Rust crates and Java libraries are planned. See Interoperability."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Can I move an existing project to Dovy?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "dovy migrate (planned) has the language model of your choice translate a whole Java, Python, PHP or Rust project, guided by a porting kit that ships with the compiler, then keeps only what passes the project's own tests."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Is Dovy fast?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Release builds go through LLVM, and every change is benchmarked against C, Rust, Go, Java, C#, JavaScript, PHP, Python and others, on the latest release of each. See the benchmarks."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Is Dovy ready for production?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Not yet: Dovy is before 1.0. The whole language compiles and runs natively, with a debugger, IDE plugins and a compiler written in Dovy itself, and the Ecosystem products are being built to prove it on real workloads. The roadmap shows what works today."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Which platforms does it run on?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "macOS, Linux and Windows on x64 and arm64 today. WebAssembly and microcontrollers are planned. See Cross-platform."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "What is the licence?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "The compiler, runtime and standard library are MIT or Apache 2.0, and programs you write in Dovy are yours. The specification and documentation are CC BY-NC-SA 4.0."
+   }
+  }
+ ]
+}
+</script>
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
+</head>
+<body class="ix">
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="docs/index.html">Documentation</a>
+      <a href="tutorials/index.html">Tutorials</a>
+      <a href="ecosystem.html">Ecosystem</a>
+      <a href="interop.html">Interop</a>
+      <a href="faq.html" aria-current="page">FAQ</a>
+      <a href="index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+
+<main id="top">
+  <section class="poc-hero ix-hero">
+    <div class="wrap">
+      <p class="eyebrow">FAQ</p>
+      <h1>Coming from another language?<br><span class="grad">Here is what changes.</span></h1>
+      <p class="lead">Dovy takes the best idea of each language you know and drops the price it came with. This page says, language by language, what Dovy keeps, what it does differently and why, then answers the questions people ask first.</p>
+      <p class="poc-chips">
+        <a class="poc-chip" href="#hierarchy">Type hierarchy</a>
+        <a class="poc-chip" href="#go">Go</a>
+        <a class="poc-chip" href="#rust">Rust</a>
+        <a class="poc-chip" href="#java">Java</a>
+        <a class="poc-chip" href="#kotlin">Kotlin</a>
+        <a class="poc-chip" href="#python">Python</a>
+        <a class="poc-chip" href="#cpp">C and C++</a>
+        <a class="poc-chip" href="#swift">Swift</a>
+        <a class="poc-chip" href="#questions">Questions</a>
+      </p>
+    </div>
+  </section>
+
+  <section class="poc-why" id="glance">
+    <div class="wrap">
+      <h2>Dovy against each language, in one line</h2>
+      <p class="section-lead">Where a feature is not compiled yet, it says so. Statuses come from the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>, which counts only what is on <code>main</code> with its tests passing.</p>
+      <div class="lang-grid">
+        <div class="lang">
+          <div class="lang-top"><strong>Go</strong></div>
+          <p>Goroutines with an owner.</p>
+          <a class="more" href="#go">Read the comparison →</a>
+        </div>
+        <div class="lang">
+          <div class="lang-top"><strong>Rust</strong></div>
+          <p>Rust's guarantees, without the lifetimes.</p>
+          <a class="more" href="#rust">Read the comparison →</a>
+        </div>
+        <div class="lang">
+          <div class="lang-top"><strong>Java</strong></div>
+          <p>Native, with no JVM and no warm-up.</p>
+          <a class="more" href="#java">Read the comparison →</a>
+        </div>
+        <div class="lang">
+          <div class="lang-top"><strong>Kotlin</strong></div>
+          <p>Kotlin's syntax, compiled to native code.</p>
+          <a class="more" href="#kotlin">Read the comparison →</a>
+        </div>
+        <div class="lang">
+          <div class="lang-top"><strong>Python</strong></div>
+          <p>As easy to read, as fast as C.</p>
+          <a class="more" href="#python">Read the comparison →</a>
+        </div>
+        <div class="lang">
+          <div class="lang-top"><strong>C and C++</strong></div>
+          <p>The speed of C, without the crashes.</p>
+          <a class="more" href="#cpp">Read the comparison →</a>
+        </div>
+        <div class="lang">
+          <div class="lang-top"><strong>Swift</strong></div>
+          <p>Reference counting, made almost free.</p>
+          <a class="more" href="#swift">Read the comparison →</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="ix-sec" id="hierarchy">
+    <div class="wrap">
+      <span class="kicker">Type hierarchy</span>
+      <h2>One tool for each job a hierarchy does</h2>
+      <p class="pitch">In most object-oriented languages, <code>extends</code> and <code>implements</code> do several jobs at once: sharing a contract, sharing code, sharing state and listing cases. Dovy gives each job its own tool, keeps one superclass per class, makes every clash between two parents a compile error until you choose, and keeps every member private until you open it.</p>
+      <div class="split">
+        <ul class="vs vs-tight">
+          <li><strong>A contract</strong><span><code>trait</code>, with required and default methods. It replaces both Java's <code>interface</code> and its <code>abstract class</code>.</span></li>
+          <li><strong>Shared fields</strong><span>A trait with state, <code>trait Entity(id: Int)</code>. One line of state per type.</span></li>
+          <li><strong>Specializing a class</strong><span><code>open class</code>, at most one per class. Classes and methods are final unless <code>open</code>, and overriding needs <code>override</code>.</span></li>
+          <li><strong>Reusing several classes</strong><span>Delegation: <code>Drivable by engine, Playable by radio</code>. Each part keeps its own state and <code>self</code>.</span></li>
+          <li><strong>A closed set of cases</strong><span><code>enum</code> with data, and <code>match</code> checks every case.</span></li>
+          <li><strong>Hiding</strong><span>Everything is private unless it says <code>pub</code>, <code>internal</code> or <code>protected</code>, and <code>pub(read) var</code> is read outside, changed only inside.</span></li>
+          <li><strong>Types you didn't write</strong><span><code>extend Int : Describe { }</code> adds a trait to an existing type.</span></li>
+        </ul>
+        <div class="code-card">
+          <div class="code-head"><span></span><span></span><span></span><em>shapes.dovy</em></div>
+<pre><code>trait Shape {
+    fun area(): f64                     // required
+    fun describe() = "area ${area()}"   // default
+}
+
+open class Account(id: Int, var balance: Int) {
+    open fun fee() = 0
+}
+class Premium(id: Int, balance: Int) : Account(id, balance) {
+    override fun fee() = 0
+}
+
+class Car(engine: Engine, radio: Radio)
+    : Drivable by engine, Playable by radio
+
+enum Payment {
+    Card(number: String)
+    Transfer(iban: String)
+}
+
+extend Int : Describe {
+    fun describe() = "the number $self"
+}</code></pre>
+        </div>
+      </div>
+      <div class="hx-wrap">
+        <table class="hx">
+          <thead><tr><th></th><th>Dovy</th><th>Go</th><th>Rust</th><th>Java</th><th>Kotlin</th><th>Python</th><th>C++</th><th>Swift</th></tr></thead>
+          <tbody>
+          <tr><th scope="row">Class inheritance</th><td class="y">One</td><td class="n">None</td><td class="n">None</td><td class="y">One</td><td class="y">One</td><td class="p">Many (MRO)</td><td class="p">Many</td><td class="y">One</td></tr>
+          <tr><th scope="row">Interfaces with default methods</th><td class="y"><code>trait</code></td><td class="p">No defaults</td><td class="y"><code>trait</code></td><td class="y"><code>interface</code></td><td class="y"><code>interface</code></td><td class="p">ABC</td><td class="p">Pure virtual</td><td class="y"><code>protocol</code></td></tr>
+          <tr><th scope="row">Abstract type with fields</th><td class="y">Stateful trait</td><td class="n">No</td><td class="n">No</td><td class="y">Abstract</td><td class="y">Abstract</td><td class="y">Base class</td><td class="y">Base class</td><td class="n">No</td></tr>
+          <tr><th scope="row">Delegation built in</th><td class="y"><code>Trait by part</code></td><td class="y">Embedding</td><td class="n">By hand</td><td class="n">By hand</td><td class="y"><code>by</code></td><td class="n">By hand</td><td class="n">By hand</td><td class="n">By hand</td></tr>
+          <tr><th scope="row">Add an interface to a type you didn't write</th><td class="y"><code>extend T : Trait</code></td><td class="y">Implicit</td><td class="y"><code>impl</code></td><td class="n">No</td><td class="n">No</td><td class="p">Duck typing</td><td class="n">No</td><td class="y">Extension</td></tr>
+          <tr><th scope="row">Closed set of cases, checked by match</th><td class="y"><code>enum</code> with data</td><td class="n">No</td><td class="y"><code>enum</code></td><td class="y">Sealed</td><td class="y">Sealed class</td><td class="p">Not checked</td><td class="p"><code>variant</code></td><td class="y"><code>enum</code></td></tr>
+          <tr><th scope="row">Final unless opened</th><td class="y">Yes</td><td class="n">No classes</td><td class="n">No classes</td><td class="n">No</td><td class="y">Yes</td><td class="n">No</td><td class="p">Methods only</td><td class="n">No</td></tr>
+          <tr><th scope="row">Members private by default</th><td class="y">Yes</td><td class="p">By case</td><td class="y">Yes</td><td class="p">Package</td><td class="n">Public</td><td class="n">Public</td><td class="p"><code>class</code> only</td><td class="p">Module</td></tr>
+          <tr><th scope="row">Read-only from outside, writable inside</th><td class="y"><code>pub(read) var</code></td><td class="n">Getter</td><td class="n">Getter</td><td class="n">Getter</td><td class="y"><code>private set</code></td><td class="p"><code>@property</code></td><td class="n">Getter</td><td class="y"><code>private(set)</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note"><strong>Why one superclass?</strong> Two superclasses that share an ancestor can reach a method along two paths, and need an ordering rule that changes when a base class adds a method far away. With one line of state, every field sits at a fixed offset and a call that nothing overrides is direct. Delegation gives the composition of many classes without either problem. <a href="https://github.com/nassimus26/dovy/blob/main/spec/05-traits-and-inheritance.md">Specification, chapter 5 →</a></p>
+    </div>
+  </section>
+
+  <section class="ix-sec" id="go">
+    <div class="wrap">
+      <span class="kicker">Dovy vs Go</span>
+      <h2>Goroutines with an owner</h2>
+      <p class="pitch">Go and Dovy share a lot: one native binary, fast builds, cheap tasks scheduled on a few OS threads, no function colouring, channels and <code>select</code>. Dovy keeps all of that and adds what Go leaves to you.</p>
+      <ul class="vs">
+        <li><strong>Type hierarchy</strong><span>Go has no inheritance: interfaces are satisfied implicitly and structs reuse code by embedding. Dovy keeps both ideas, explicit: <code>extend T : Trait</code> adds a trait to a type you did not write, and <code>Trait by field</code> forwards to an embedded part, with any clash a compile error instead of a silent shadow. It adds enums with data, which Go lacks, and one <code>open class</code> when a hierarchy is really wanted.</span></li>
+        <li><strong>Concurrency</strong><span>Dovy tasks are structured: a task belongs to the call that started it, the first failure cancels its siblings, and cancellation is built in. In Go you wire that with <code>errgroup</code> and <code>context.Context</code>, and a goroutine can outlive its caller or leak.</span></li>
+        <li><strong>Safety</strong><span>Dovy has no <code>nil</code> crash: <code>T?</code> must be checked before use. The compiler rules out data races and proves lock order. Go finds races only at run time with <code>-race</code>, and a nil pointer stops the program.</span></li>
+        <li><strong>Memory</strong><span>Go has a tracing garbage collector with short pauses and memory headroom. Dovy frees memory by reference counting the moment it is no longer used, and the compiler removes most count updates.</span></li>
+        <li><strong>Errors</strong><span>Both treat errors as values. Dovy's <code>Result&lt;T, E&gt;</code> and <code>?</code> replace <code>if err != nil { return err }</code>, and the compiler checks that every case is handled.</span></li>
+        <li><strong>Language</strong><span>Dovy has generics with traits, enums with data, pattern matching, operator overloading and compile-time code, written like Kotlin.</span></li>
+        <li><strong>Speed</strong><span>Release builds go through LLVM, with SIMD in the language, and are benchmarked against C on every change.</span></li>
+      </ul>
+      <p class="note"><strong>In short, Dovy works like Go with errgroup and context built in and checked by the compiler, and with a richer type system.</strong> <a href="docs/09-concurrency.html#dovy-fibers-vs-go-goroutines">Read more →</a></p>
+    </div>
+  </section>
+
+  <section class="ix-sec" id="rust">
+    <div class="wrap">
+      <span class="kicker">Dovy vs Rust</span>
+      <h2>Rust's guarantees, without the lifetimes</h2>
+      <p class="pitch">Rust proves memory and thread safety at compile time, and it is the language Dovy measures itself against for speed. Dovy keeps Rust's guarantees where the compiler can apply them on its own, and asks you for no lifetime, no `Pin` and no borrow-checker fight.</p>
+      <ul class="vs">
+        <li><strong>Type hierarchy</strong><span>Dovy traits work like Rust traits: <code>extend T : Trait</code> is <code>impl Trait for T</code>, a bound <code>T: Shape</code> is static dispatch and <code>any Shape</code> is <code>dyn Shape</code>. Dovy adds traits with fields, delegation of a trait to a part (<code>Repo by inner</code>), and one <code>open class</code> per class, so object-oriented code moves in without a redesign.</span></li>
+        <li><strong>Memory</strong><span>Rust tracks ownership with borrows and lifetimes you write. Dovy moves values on last use, infers borrows, and counts references where Rust would reject the program, at a small cost the optimizer removes from hot loops. A per-fiber cycle collector frees the rare cycles.</span></li>
+        <li><strong>Safety</strong><span>Both reject data races at compile time. Rust needs <code>Send</code> and <code>Sync</code>; Dovy derives shareability and adds <code>shared class</code> for state that many fibers change. Dovy also proves lock order, which Rust does not.</span></li>
+        <li><strong>Concurrency</strong><span>Rust has <code>async fn</code>, <code>.await</code> and an executor you choose, such as Tokio, and crates often come in a blocking and an async version. Dovy fibers have no colour and the scheduler is built in.</span></li>
+        <li><strong>Errors</strong><span>Both use <code>Result</code> and <code>?</code>. A Dovy bug (an index out of range) is a failure with a stack trace, like a Rust panic, and <code>catchFailure</code> catches it at a boundary such as a request handler.</span></li>
+        <li><strong>Reading</strong><span>Dovy reads like Kotlin or Python: inferred types, named and default arguments, string templates, and no lifetime or trait-object syntax to learn.</span></li>
+        <li><strong>Where Rust stays ahead</strong><span>Code with no runtime at all (<code>no_std</code>), and control of every allocation. Dovy calls Rust crates (planned) and exports to Rust, so the two work together.</span></li>
+      </ul>
+      <p class="note"><strong>In short, Dovy aims for Rust's speed and safety with the effort of Kotlin.</strong> <a href="docs/02-memory-model.html">Read more →</a></p>
+    </div>
+  </section>
+
+  <section class="ix-sec" id="java">
+    <div class="wrap">
+      <span class="kicker">Dovy vs Java</span>
+      <h2>Native, with no JVM and no warm-up</h2>
+      <p class="pitch">Java gave the world a safe, productive language with a huge ecosystem, and virtual threads close to Dovy's fibers. Dovy keeps the productivity and drops the virtual machine.</p>
+      <ul class="vs">
+        <li><strong>Type hierarchy</strong><span>Java's <code>interface</code> and <code>abstract class</code> are one Dovy <code>trait</code>, with or without fields. Classes are final unless <code>open</code>, a <code>sealed</code> hierarchy of records is an <code>enum</code> with data checked by <code>match</code>, and "extend a class to reuse its code" becomes delegation, <code>class CachedRepo(inner: any Repo) : Repo by inner</code>. One superclass, as in Java.</span></li>
+        <li><strong>Running</strong><span>A Dovy program is one native file that starts in milliseconds, with no JVM to install, no warm-up and no garbage-collector pauses. It needs a fraction of the memory headroom.</span></li>
+        <li><strong>Frameworks</strong><span>Dependency injection, configuration, validation, REST, gRPC, GraphQL and repositories in the style of Spring Boot and JPA are part of Dovy and resolved at compile time, so a mistake fails the build instead of the start-up.</span></li>
+        <li><strong>Concurrency</strong><span>Virtual threads are not owned by anyone unless you open a <code>StructuredTaskScope</code>, whose rules are checked at run time. Dovy tasks are always structured, the compiler checks it, and <code>shared class</code> replaces <code>synchronized</code> with locks proved free of deadlock.</span></li>
+        <li><strong>Safety</strong><span>No <code>NullPointerException</code>: <code>T?</code> is checked by the compiler. Errors are <code>Result</code> values instead of checked exceptions.</span></li>
+        <li><strong>Your code</strong><span><code>dovy migrate</code> will translate a Java project (Spring Boot and JPA first) and keep only what passes the project's own tests (planned, Phase 6). Java libraries will be callable from Dovy and Dovy libraries from Java (planned).</span></li>
+      </ul>
+      <p class="note"><strong>In short, Dovy is the productivity of modern Java with the start-up, memory and speed of a native program.</strong> <a href="interop/java.html">Read more →</a></p>
+    </div>
+  </section>
+
+  <section class="ix-sec" id="kotlin">
+    <div class="wrap">
+      <span class="kicker">Dovy vs Kotlin</span>
+      <h2>Kotlin's syntax, compiled to native code</h2>
+      <p class="pitch">Dovy's syntax is close to Kotlin's on purpose: `fun`, `val`-style `let`, `var`, null safety with `?.` and `??`, data classes as `value`, extension functions, trailing lambdas. A Kotlin developer reads Dovy on day one.</p>
+      <ul class="vs">
+        <li><strong>Type hierarchy</strong><span>Almost the same model: <code>open</code> and <code>override</code>, final by default, delegation with <code>by</code>, <code>sealed class</code> becomes <code>enum</code>. Dovy merges <code>interface</code> and <code>abstract class</code> into <code>trait</code>, lets <code>extend T : Trait</code> add a trait to a type you did not write (a Kotlin extension cannot implement an interface), and makes two parents that supply the same member a compile error until you choose.</span></li>
+        <li><strong>Running</strong><span>Kotlin runs on the JVM, or on Kotlin/Native with its own trade-offs. Dovy is native from the start, through Cranelift for fast builds and LLVM for release builds.</span></li>
+        <li><strong>Concurrency</strong><span>Kotlin coroutines are structured too, but every function that waits must be <code>suspend</code>, <code>GlobalScope</code> escapes the structure, and a <code>catch (e: Exception)</code> can swallow a cancellation. Dovy functions have no colour and every task has an owner.</span></li>
+        <li><strong>Memory</strong><span>Dovy values (<code>value</code>, enums, numbers, strings, collections) are copied and stored inline, never boxed, and class instances are freed by reference counting, with no garbage collector.</span></li>
+        <li><strong>Errors</strong><span>Kotlin uses unchecked exceptions. Dovy uses <code>Result&lt;T, E&gt;</code> and <code>?</code>, so the errors a function can return are part of its type.</span></li>
+        <li><strong>Android</strong><span>Dovy-UI (in progress) draws the same interface on Android, iOS, desktop and the web, and Dovy libraries can be called from Kotlin (planned).</span></li>
+      </ul>
+      <p class="note"><strong>In short, Dovy is Kotlin that compiles to a native binary, with fibers instead of coloured coroutines.</strong> <a href="docs/09-concurrency.html#dovy-tasks-vs-kotlin-coroutines">Read more →</a></p>
+    </div>
+  </section>
+
+  <section class="ix-sec" id="python">
+    <div class="wrap">
+      <span class="kicker">Dovy vs Python</span>
+      <h2>As easy to read, as fast as C</h2>
+      <p class="pitch">Python is the language Dovy most wants to be as pleasant as. Dovy keeps short, readable code and adds static types, native speed and real parallelism.</p>
+      <ul class="vs">
+        <li><strong>Type hierarchy</strong><span>Python allows many base classes and settles clashes with the method resolution order, at run time. Dovy gives a class one superclass, uses traits as mixins, and composes several stateful bases by delegation (<code>Drivable by engine, Playable by radio</code>). Every clash is a compile error that names both sources, and duck typing becomes a trait the compiler checks.</span></li>
+        <li><strong>Speed</strong><span>Dovy compiles to native code. Loops over numbers are auto-vectorized and tensors and GPU kernels are part of the language, so numeric code needs no C extension to be fast.</span></li>
+        <li><strong>Types</strong><span>Types are inferred, so code stays short, and they are always checked, before the program runs. No optional type checker, no stub files.</span></li>
+        <li><strong>Concurrency</strong><span>Dovy fibers run on every core with no <code>async def</code>, no event loop to block by mistake, and no interpreter lock.</span></li>
+        <li><strong>Your libraries</strong><span>Dovy imports Python packages today, with types the compiler checks, and Dovy code becomes a Python module. NumPy, pandas and the rest stay usable while native Dovy rewrites arrive.</span></li>
+        <li><strong>AI</strong><span>Dovy-AI (in progress) is a deep-learning stack written in Dovy, with native tensors and compiled autodiff, benchmarked against PyTorch.</span></li>
+        <li><strong>Shipping</strong><span>A Dovy program is one file to copy. No virtual environment, no interpreter to install on the server.</span></li>
+      </ul>
+      <p class="note"><strong>In short, Dovy aims to read like Python and run like C.</strong> <a href="docs/05-dovy-for-python-developers.html">Read more →</a></p>
+    </div>
+  </section>
+
+  <section class="ix-sec" id="cpp">
+    <div class="wrap">
+      <span class="kicker">Dovy vs C and C++</span>
+      <h2>The speed of C, without the crashes</h2>
+      <p class="pitch">C and C++ are the bar for speed, and Dovy is benchmarked against C on every change. Dovy aims for the same speed with memory safety and much less to learn.</p>
+      <ul class="vs">
+        <li><strong>Type hierarchy</strong><span>C++ has multiple and virtual inheritance, with diamond layouts and adjusted pointers. Dovy has one line of state per class, so every field sits at a fixed offset and a non-<code>open</code> call is direct. Traits as bounds are resolved at compile time like templates, and <code>any Trait</code> is the only place a method table is used, written in the type.</span></li>
+        <li><strong>Safety</strong><span>No use-after-free, no buffer overflow, no null dereference, no data race in safe code. <code>unsafe</code> exists, and is marked where it is used.</span></li>
+        <li><strong>Speed</strong><span>LLVM release builds, SIMD types and auto-vectorization, profile-guided optimization, and values stored inline with no hidden boxing.</span></li>
+        <li><strong>Building</strong><span>One tool, <code>dovy</code>, builds, tests, formats and manages packages, with a lock file. No CMake, no header files, and builds that are reproducible.</span></li>
+        <li><strong>Your libraries</strong><span>A C library is called straight from its header: <code>import c "sqlite3.h"</code>. C++ libraries are planned for 1.0. Dovy code also exports a C library with its header.</span></li>
+      </ul>
+      <p class="note"><strong>In short, Dovy gives C's speed to code that reads like Kotlin, and calls your C code as it is.</strong> <a href="interop/c.html">Read more →</a></p>
+    </div>
+  </section>
+
+  <section class="ix-sec" id="swift">
+    <div class="wrap">
+      <span class="kicker">Dovy vs Swift</span>
+      <h2>Reference counting, made almost free</h2>
+      <p class="pitch">Swift is Dovy's closest cousin on memory: both count references instead of running a garbage collector, and both have value types. Dovy goes further on the cost of counting and on concurrency.</p>
+      <ul class="vs">
+        <li><strong>Type hierarchy</strong><span>The closest model: a Dovy <code>trait</code> is a protocol, <code>extend T : Trait</code> is an extension that adds a conformance, and enums carry data. Dovy classes are closed unless <code>open</code> even inside one module, traits may carry fields, and delegation of a trait to a part (<code>by</code>) is built in.</span></li>
+        <li><strong>Memory</strong><span>Swift leaks a reference cycle unless you mark a <code>weak</code> or <code>unowned</code> link. Dovy has <code>weak var</code> too, and a per-fiber cycle collector frees the cycles you missed. The compiler removes most count updates, and counts are atomic only for shared objects.</span></li>
+        <li><strong>Concurrency</strong><span>Swift's <code>async let</code> and task groups are structured, but <code>async</code> colours every function that waits. Dovy functions have no colour, and <code>shared class</code> plays the part of Swift's actors with locks proved free of deadlock.</span></li>
+        <li><strong>Platforms</strong><span>Dovy builds for macOS, Linux and Windows today, with WebAssembly and microcontrollers planned, and Dovy-UI (in progress) targets iOS, Android, desktop and the web from one code base.</span></li>
+      </ul>
+      <p class="note"><strong>In short, Dovy is Swift's memory model with uncoloured fibers, on every platform.</strong> <a href="docs/02-memory-model.html">Read more →</a></p>
+    </div>
+  </section>
+
+  <section class="ix-sec" id="questions">
+    <div class="wrap">
+      <span class="kicker">Questions</span>
+      <h2>What people ask first</h2>
+      <div class="qas">
+        <details class="qa" id="q1">
+          <summary>Does Dovy have a garbage collector?</summary>
+          <p>No tracing garbage collector and no pauses. Values are copied and stored inline; class instances are freed by reference counting the moment the last reference goes; the compiler removes most count updates; a per-fiber cycle collector frees the rare cycles. Read <a href="docs/02-memory-model.html">Memory without a garbage collector</a>.</p>
+        </details>
+        <details class="qa" id="q2">
+          <summary>Why not a borrow checker like Rust?</summary>
+          <p>Dovy's first goal is readable code, and it must take in code migrated from languages where every object is a shared reference. So the compiler applies ownership on its own (moves, inferred borrows, value types) and pays a small, optimized run-time cost where Rust would reject the program. You never write a lifetime.</p>
+        </details>
+        <details class="qa" id="q3">
+          <summary>Does Dovy have inheritance?</summary>
+          <p>Yes, single inheritance: a class may extend one <code>open class</code> and implement any number of traits. Interfaces and abstract classes are one construct, <code>trait</code>; several classes are combined by delegation (<code>Drivable by engine</code>), never by multiple inheritance; and a closed set of cases is an <code>enum</code>. Read <a href="#hierarchy">the type hierarchy</a> above, or <a href="https://github.com/nassimus26/dovy/blob/main/spec/05-traits-and-inheritance.md">chapter 5 of the specification</a>.</p>
+        </details>
+        <details class="qa" id="q4">
+          <summary>Do I have to write async everywhere?</summary>
+          <p>No. Any Dovy function can wait, and its type does not change. <code>async { }</code> and <code>await</code> exist only to run several things at once and combine their results. Read <a href="docs/09-concurrency.html#how-dovy-tasks-compare-with-other-languages">How Dovy tasks compare with other languages</a>.</p>
+        </details>
+        <details class="qa" id="q5">
+          <summary>How is Dovy's concurrency different from Go's?</summary>
+          <p>Dovy tasks are structured: owned by the call that started them, cancelled together on the first failure, with cancellation and backpressure built in and lock order checked by the compiler. <a href="docs/09-concurrency.html#dovy-fibers-vs-go-goroutines">The full comparison</a> covers Go, Java, Kotlin, Rust, Python, C# and JavaScript.</p>
+        </details>
+        <details class="qa" id="q6">
+          <summary>Can I use the libraries I already rely on?</summary>
+          <p>Yes. C libraries are called from their headers and Python packages are imported with checked types today; Rust crates and Java libraries are planned. See <a href="interop.html">Interoperability</a>.</p>
+        </details>
+        <details class="qa" id="q7">
+          <summary>Can I move an existing project to Dovy?</summary>
+          <p><code>dovy migrate</code> (planned) has the language model of your choice translate a whole Java, Python, PHP or Rust project, guided by a porting kit that ships with the compiler, then keeps only what passes the project's own tests.</p>
+        </details>
+        <details class="qa" id="q8">
+          <summary>Is Dovy fast?</summary>
+          <p>Release builds go through LLVM, and every change is benchmarked against C, Rust, Go, Java, C#, JavaScript, PHP, Python and others, on the latest release of each. See the <a href="index.html#benchmarks">benchmarks</a>.</p>
+        </details>
+        <details class="qa" id="q9">
+          <summary>Is Dovy ready for production?</summary>
+          <p>Not yet: Dovy is before 1.0. The whole language compiles and runs natively, with a debugger, IDE plugins and a compiler written in Dovy itself, and the <a href="ecosystem.html">Ecosystem</a> products are being built to prove it on real workloads. The <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a> shows what works today.</p>
+        </details>
+        <details class="qa" id="q10">
+          <summary>Which platforms does it run on?</summary>
+          <p>macOS, Linux and Windows on x64 and arm64 today. WebAssembly and microcontrollers are planned. See <a href="docs/20-cross-platform.html">Cross-platform</a>.</p>
+        </details>
+        <details class="qa" id="q11">
+          <summary>What is the licence?</summary>
+          <p>The compiler, runtime and standard library are MIT or Apache 2.0, and programs you write in Dovy are yours. The specification and documentation are CC BY-NC-SA 4.0.</p>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <section class="foundation band">
+    <div class="wrap">
+      <h2>Read more</h2>
+      <p class="section-lead">The guides have complete programs, run by the compiler's test suite. The specification has every rule and the exact status.</p>
+      <div class="cta">
+        <a class="btn primary" href="docs/09-concurrency.html#how-dovy-tasks-compare-with-other-languages">Concurrency compared</a>
+        <a class="btn" href="docs/02-memory-model.html">Memory without a garbage collector</a>
+        <a class="btn" href="docs/05-dovy-for-python-developers.html">Dovy for Python developers</a>
+        <a class="btn ghost" href="interop.html">Interoperability</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <img class="foot-icon" src="img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="index.html">Home</a>
+      <a href="ecosystem.html">Ecosystem</a>
+      <a href="interop.html">Interoperability</a>
+      <a href="faq.html">FAQ</a>
+      <a href="index.html#newsletter">Newsletter</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+    </div>
+  </div>
+</footer>
+<script src="common.js?v=20261215poc" defer></script>
+</body>
+</html>
