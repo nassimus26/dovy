@@ -1075,9 +1075,17 @@ that compares their dumps.
    Cross-package pitfall: `extend Window { }` members are not visible
    from another package, so shell-facing API is class members of
    Window (`send`, `drawn`, `frameCount`, `elementAt`). Roadmap 5.5 =
-   22% (row 4 shells 10%, row 6 40%). Left, in order: typed handles
+   23% (row 4 shells 12%, row 6 40%). Also in: `Reach.Scroll`
+   (query.dovy `reaching`, lazy.dovy `reachByScroll`; test actions use
+   it by default), `window.clipboard` (trait `Clipboard`,
+   `MemoryClipboard`; Mod+X/C/V in text fields) and the X11 clipboard
+   (`ui/shell-linux/src/clipboard.dovy`, tested against `xclip`; apt
+   xclip). Typed handles need compiler work: a function and a type may
+   not share a name in a package today ("declared twice"), so each
+   `@View F` declaring a handle type `F` (spec 30.2) must be added to
+   name resolution in both compilers. Left, in order: typed handles
    (`byType<T>()`, `ref<T>()`, `expose`) and the compile-time checks of
-   30.11 (M2 rest), sizes per block and `Reach.Scroll` (M4), Wayland,
+   30.11 (M2 rest), Wayland,
    IME/clipboard/menus and AT-SPI for the Linux shell, text shaping,
    then GPU rendering (needs hardware the cloud lacks).
 
