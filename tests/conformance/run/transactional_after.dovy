@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Events after commit (chapter 24.6): `db.afterCommit { }` runs once the
+// outermost transaction commits, outside it, and not at all if it rolls
+// back; `db.afterRollback { }` the other way; with no transaction open,
+// `afterCommit` runs at once.
+
+import sql
+import sql.{Migration, DbError, DbErrorKind}
+
+class Orders(db: sql.Database) {
+    @Transactional
+    pub fun place(id: Int, fail: Bool): Result<Unit> {
+        db.execute("insert into orders (id) values (?)", [sql.toValue(id)])?
+        db.afterCommit { print("mail: order $id placed") }
+        db.afterRollback { print("log: order $id rolled back") }
+        inner(id)?
+        print("still inside: ${db.inTransaction}")
+        if fail {
+            return Err(DbError(DbErrorKind.Constraint, "refused"))
+        }
+        return Ok(())
+    }
+
+    // Joins the caller's transaction: its event waits for that one.
+    @Transactional
+    pub fun inner(id: Int): Result<Unit> {
+        db.afterCommit { print("stock: reserved for $id") }
+        return Ok(())
+    }
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table orders (id integer primary key)")])?
+    let orders = Orders(db)
+    orders.place(1, false)?
+    print(orders.place(2, true).ok() == null)
+    db.afterCommit { print("no transaction: at once") }
+    db.afterRollback { print("never") }
+    print(sql.number(db, "select count(*) from orders", [])?)
+    return Ok(())
+}

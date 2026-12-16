@@ -168,6 +168,12 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // Whether a write here named its writer to a database that keeps
     // versions: the next ones say who, or that no one is named.
     var namedWriter = false
+    // Writes still to fail with a conflict (`conflictNextWrites`), for tests.
+    var conflicting = 0
+    // What `afterCommit` and `afterRollback` registered in the open
+    // transaction.
+    var onCommit: List<() -> Unit> = []
+    var onRollback: List<() -> Unit> = []
     // Tables whose reads are cached (`@CachedRows`), and what is cached.
     var cacheRules: Map<String, CacheRule> = Map()
     var cached: Map<String, Map<String, CachedRead>> = Map()
@@ -205,6 +211,13 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     pub fun keepHistory(table: String, key: String): Bool {
         histories[table] = key
         return true
+    }
+
+    // Make the next `n` writes through this database fail with a conflict,
+    // as a concurrent update would make them (24.10's `test.conflict`), so
+    // the code that handles one, a `@Retry` included, is tested.
+    pub fun conflictNextWrites(n: Int = 1) {
+        conflicting = n
     }
 
     // Add `condition` to every read of `table` under `name` (`@Filter`): a
@@ -306,6 +319,10 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         let target = writeTarget(text)
         if target == null {
             return current().execute(text, params)
+        }
+        if conflicting > 0 {
+            conflicting -= 1
+            return Err(DbError(DbErrorKind.Conflict, "the row was changed by a concurrent update (made to conflict by a test) [40001]"))
         }
         wroteAt = now()
         evict(target.table)
@@ -570,6 +587,12 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
                 reading = false
                 _ = current().execute("rollback", [])
                 ended()
+                let hooks = onRollback
+                onCommit = []
+                onRollback = []
+                for h in hooks {
+                    h()
+                }
                 fail(failure.message)
             }
         }
@@ -578,8 +601,35 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             Err(_) -> current().execute("rollback", [])
         }
         ended()
+        let committed = out.ok() != null and closed.ok() != null
+        let hooks = if committed { onCommit } else { onRollback }
+        onCommit = []
+        onRollback = []
+        for h in hooks {
+            h()
+        }
         closed?
         return out
+    }
+
+    // Run `action` once the outermost transaction open commits, outside
+    // it, in the order registered; at once when none is open. Nothing runs
+    // if it rolls back: events, mails and messages about what it wrote are
+    // sent only once it is there (24.6).
+    pub fun afterCommit(action: () -> Unit) {
+        if depth == 0 {
+            action()
+            return
+        }
+        onCommit.add(action)
+    }
+
+    // Run `action` once the outermost transaction open rolls back; never
+    // when none is open.
+    pub fun afterRollback(action: () -> Unit) {
+        if depth > 0 {
+            onRollback.add(action)
+        }
     }
 
     // The transaction is over: back on the primary, and the cache of what
@@ -603,9 +653,6 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // Whether a transaction is open.
     pub get inTransaction: Bool = depth > 0
 
-    // Run `body` as `@Transactional` asks (24.6): joining the transaction
-    // open, in a savepoint of it, or in one of its own, as `propagation`
-    // says; with `readOnly`, a write inside it is an error.
     // `run`, as `@Retry` with `@Transactional` makes it: outside a
     // transaction, an error that `isTransient` (a conflict, a deadlock)
     // runs the whole transaction again, a new one each time, up to `times`
@@ -634,6 +681,9 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         return run(propagation, readOnly, body)
     }
 
+    // Run `body` as `@Transactional` asks (24.6): joining the transaction
+    // open, in a savepoint of it, or in one of its own, as `propagation`
+    // says; with `readOnly`, a write inside it is an error.
     pub fun run<R>(propagation: Propagation, readOnly: Bool, body: () -> Result<R>): Result<R> {
         match propagation {
             Propagation.Mandatory -> {
