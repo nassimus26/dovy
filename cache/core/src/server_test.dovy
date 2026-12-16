@@ -191,8 +191,11 @@ test "keyspace notifications: notify-keyspace-events, keyspace and keyevent chan
     assert c.call(["RPUSH", "l", "x"]) == "(integer) 1"
     assert showReply(sub.next()).contains("\"rpush\"")
     _ = sub.next()
+    // Popping the last element deletes the key: lpop, then del.
     assert c.call(["LPOP", "l"]) == "\"x\""
     assert showReply(sub.next()).contains("\"lpop\"")
+    _ = sub.next()
+    assert showReply(sub.next()) == "[\"pmessage\", \"__key*__:*\", \"__keyspace@0__:l\", \"del\"]"
     _ = sub.next()
     // A write that changes nothing tells nothing; an expired key tells.
     assert c.call(["DEL", "nothing"]) == "(integer) 0"
