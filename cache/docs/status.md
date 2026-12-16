@@ -39,7 +39,7 @@ The first benchmark, on 2026-12-16, ran Redis 8.12.2 (the latest release) and `d
 
 - One node, one command at a time: 73 to 82% of Redis's throughput, MSET 56%.
 - One node, 16 commands pipelined: 20 to 26% for single-key commands, LRANGE 44%, MSET 35%. Redis runs one event loop on one thread; each Dovy connection is a fiber, and waking and parking fibers costs more than the commands themselves. Consecutive pipelined commands already run under one lock hold; cheaper fiber wake-ups in the runtime come next.
-- Three nodes: reads at 50% of Redis, writes at 6%. Dovy commits every write to three replicas through Raft before it answers, so a write survives the loss of a node; the Redis masters measured had no replicas and answer before replicating. Batching more writes into each Raft round is next.
+- Three nodes: reads at 40% of Redis, writes at 8% (17,000 a second, up from 12,000 once every write proposed in one round shares one Raft append, sent to the followers without waiting for a reply). Dovy commits every write to three replicas through Raft before it answers, so a write survives the loss of a node; the Redis masters measured had no replicas and answer before replicating. Batching more writes into each Raft round is next.
 
 The chart is on the [ecosystem page](https://dovy.cc/ecosystem.html#cache); the figures, the raw output and the scripts are in `bench/cache` and `bench/results/2026-12-16-cache-vs-redis-linux-x64.json`.
 

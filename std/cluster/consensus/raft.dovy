@@ -348,6 +348,8 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
     var now = 0
     var electionElapsed = 0
     var heartbeatElapsed = 0
+    // Entries proposed since the last `ready`, not yet sent to followers.
+    var unsent = false
     var timeout = 0
     var rng = 1
     var votes = Map<Int, Bool>()
@@ -450,7 +452,9 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
         wake()
         let index = store.lastIndex() + 1
         appendLocal([Entry(term, index, kind, data)])
-        broadcastAppend()
+        // Sent by `ready`, so that every proposal made before it shares
+        // one append per follower.
+        unsent = true
         return Ok(index)
     }
 
@@ -1201,6 +1205,12 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
     // What to do next; see `Ready`. Entries listed as committed count as
     // applied once listed.
     pub fun ready(): Ready {
+        if unsent {
+            unsent = false
+            if role == Role.Leader {
+                broadcastAppend()
+            }
+        }
         var committed = List<Entry>()
         if commit > applied {
             committed = store.entries(applied + 1, commit + 1)
@@ -1216,7 +1226,7 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
         return r
     }
 
-    pub fun hasReady(): Bool = outbox.count > 0 or reads.count > 0 or commit > applied or pendingSnapshot != null or dirty
+    pub fun hasReady(): Bool = unsent or outbox.count > 0 or reads.count > 0 or commit > applied or pendingSnapshot != null or dirty
 }
 
 internal fun termOf(m: Message): Int = match m {

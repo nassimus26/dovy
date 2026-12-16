@@ -146,6 +146,8 @@ const REQUEST: Int = 0
 const REPLY: Int = 1
 const FAILED: Int = 2
 const LOST: Int = 3
+// A request whose caller waits for no reply (`post`).
+const POST: Int = 4
 
 // One message: kind, the call's id, the entry point and the payload.
 internal value Frame(kind: Int, id: Int, name: String, payload: Bytes)
@@ -785,6 +787,28 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         return Err(refusal(target, name, frame.payload.decodeUtf8() ?? ""))
     }
 
+    // Sends `payload` to the entry point `name` of `target` and waits for
+    // no reply: no reply crosses the network, and a refusal or failure there
+    // is not reported. Gives false when the message could not be handed to
+    // the connection. For messages a later one repairs if lost, such as
+    // Raft's; the handler runs as for `call`.
+    pub fun post(target: Node, name: String, payload: Bytes): Bool {
+        if target.id == node.id {
+            _ = local(node, name, payload)
+            return true
+        }
+        let known = members[target.id]
+        if known != null and known.state == MemberState.Lost {
+            return false
+        }
+        let peer = peerFor(target) ?? return false
+        if not peer.writer.send(Frame(POST, 0, name, payload)) {
+            forget(target)
+            return false
+        }
+        return true
+    }
+
     // Runs an entry point of this node; a failure in it fails the call,
     // not the node.
     fun local(from: Node, name: String, payload: Bytes): Result<Bytes, RemoteError> {
@@ -867,6 +891,12 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
                 continue
             }
             let caller = from
+            if f.kind == POST {
+                later {
+                    _ = local(caller, f.name, f.payload)
+                }
+                continue
+            }
             later {
                 let reply = match local(caller, f.name, f.payload) {
                     Ok(b) -> Frame(REPLY, f.id, "", b)
