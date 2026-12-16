@@ -184,6 +184,8 @@ pub shared class Simulation(pub net: SimNet, config: ClusterConfig, diskFaults: 
     // When each node index first started, on the true clock: where its
     // drifting clock starts from.
     let anchors: ConcurrentMap<Int, Int> = ConcurrentMap()
+    // Labels of one node index, besides the configuration's.
+    let own: ConcurrentMap<Int, List<String>> = ConcurrentMap()
 
     /// How fast the clock of the node at `index` runs, in parts per
     /// million off true time (slow below zero): the same for an index
@@ -284,10 +286,14 @@ pub shared class Simulation(pub net: SimNet, config: ClusterConfig, diskFaults: 
     }
 
     // Starts a new node in place of the crashed one at `index`, joined
-    // through a running node.
-    pub fun restart(index: Int): Result<Cluster, ClusterError> {
+    // through a running node; with `labels`, those are its own labels
+    // from now on.
+    pub fun restart(index: Int, labels: List<String>? = null): Result<Cluster, ClusterError> {
         if handles[index] != null {
             return Err(ClusterError("node $index is running"))
+        }
+        if labels != null {
+            own[index] = labels
         }
         let seeds = running().take(1).map { address(it.node) }
         let c = start(index, seeds)?
@@ -300,10 +306,14 @@ pub shared class Simulation(pub net: SimNet, config: ClusterConfig, diskFaults: 
         // node, with a new address.
         let port = counter.next(1000000000)
         let name = "n$index"
-        let node = Node("$name-$port", "sim", port, config.labels)
+        var labels = config.labels
+        for l in own[index] ?? [] {
+            labels.add(l)
+        }
+        let node = Node("$name-$port", "sim", port, labels)
         let at = address(node)
         net.listen(at)
-        let c = Cluster(node, ClusterConfig(name, "sim", port, seeds, config.labels, config.probeInterval, config.probeTimeout, config.suspectTimeout, config.callTimeout, config.taskTimeout, config.leaseTtl), Port(null, net, at))
+        let c = Cluster(node, ClusterConfig(name, "sim", port, seeds, labels, config.probeInterval, config.probeTimeout, config.suspectTimeout, config.callTimeout, config.taskTimeout, config.leaseTtl), Port(null, net, at))
         c.setDisk(diskOf(index))
         // The node's fibers start here, and so use its disk.
         let disk = diskOf(index)
@@ -324,6 +334,10 @@ pub shared class Simulation(pub net: SimNet, config: ClusterConfig, diskFaults: 
         handles[index] = c
     }
 
+    internal fun setLabels(index: Int, labels: List<String>) {
+        own[index] = labels
+    }
+
     // Stops every node, then the network.
     pub fun close() {
         for c in running() {
@@ -336,9 +350,13 @@ pub shared class Simulation(pub net: SimNet, config: ClusterConfig, diskFaults: 
 
 // Starts `nodes` nodes over a simulated network with `faults`, each
 // joined through the first and with a simulated disk that has the faults
-// of `disks`; `config` gives their labels and timing.
-pub fun simulate(nodes: Int, faults: Faults = Faults(), config: ClusterConfig = ClusterConfig(), disks: DiskFaults = DiskFaults()): Result<Simulation, ClusterError> {
+// of `disks`; `config` gives their labels and timing, and `labels[i]`,
+// when given, the labels of node `i` alone.
+pub fun simulate(nodes: Int, faults: Faults = Faults(), config: ClusterConfig = ClusterConfig(), disks: DiskFaults = DiskFaults(), labels: List<List<String>> = []): Result<Simulation, ClusterError> {
     let sim = Simulation(SimNet(faults), config, disks)
+    for i in 0..<labels.count {
+        sim.setLabels(i, labels[i])
+    }
     var seeds: List<String> = []
     for i in 0..<nodes {
         let c = match sim.start(i, seeds) {
