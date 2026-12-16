@@ -421,14 +421,50 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                             continue
                         }
                     }
-                    // A bug in a command answers that command with an
-                    // error and keeps the connection, as Redis would not
-                    // crash on a client's request.
-                    let r = match catchFailure({ handle(args) }) {
-                        Ok(x) -> x
-                        Err(f) -> err("internal error in '${text(args[0])}': ${f.message}")
+                    // In a cluster, pipelined writes to one group go into its
+                    // log as one entry: one Raft round for all of them.
+                    let l = link
+                    if l != null {
+                        let g = clusterGroup(l, args)
+                        if g != 0 {
+                            var batch = [args]
+                            while batch.count < 512 {
+                                match parseRequest(buf, at) {
+                                    Command(more, after) -> {
+                                        if more.count == 0 or clusterGroup(l, more) != g {
+                                            break
+                                        }
+                                        batch.add(more)
+                                        at = after
+                                    }
+                                    else -> break
+                                }
+                            }
+                            if batch.count > 1 {
+                                var answered = false
+                                match l.write(g, db, proto, batch, false) {
+                                    Array(items) -> {
+                                        if items.count == batch.count {
+                                            for x in items {
+                                                reply(x)
+                                            }
+                                            answered = true
+                                        }
+                                    }
+                                    else -> {}
+                                }
+                                // Refused as a whole (a slot moving, no
+                                // leader): each runs again on its own.
+                                if not answered {
+                                    for a in batch {
+                                        reply(guarded(a))
+                                    }
+                                }
+                                continue
+                            }
+                        }
                     }
-                    reply(r)
+                    reply(guarded(args))
                 }
                 Incomplete -> {
                     if not flush() {
@@ -461,6 +497,33 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
 
     // A command the store runs as it is, with nothing of the connection's
     // own to check: no transaction, subscription, cluster or blocking.
+    // A bug in a command answers that command with an error and keeps the
+    // connection, as Redis would not crash on a client's request.
+    fun guarded(a: List<Bytes>): Reply = match catchFailure({ handle(a) }) {
+        Ok(x) -> x
+        Err(f) -> err("internal error in '${text(a[0])}': ${f.message}")
+    }
+
+    // In a cluster, the group a plain write goes to when it may share an
+    // entry with the writes around it; 0 otherwise.
+    fun clusterGroup(l: CacheLink, a: List<Bytes>): Int {
+        if inMulti or subscriptions > 0 or not authenticated {
+            return 0
+        }
+        let spec = lookupCommand(a[0]) ?? return 0
+        if not spec.isWrite or spec.blocking or isConnectionCommand(spec.name) or not arityOk(spec, a.count) or spec.name == "flushall" or spec.name == "flushdb" {
+            return 0
+        }
+        let keys = keysOf(spec, a)
+        if keys.count == 0 {
+            return 0
+        }
+        return match route(l, keys) {
+            Ok(g) -> g
+            Err(_) -> 0
+        }
+    }
+
     // The spec of a command that may run in a batch, or null.
     fun batchable(a: List<Bytes>): CommandSpec? {
         if link != null or inMulti or subscriptions > 0 or not authenticated {

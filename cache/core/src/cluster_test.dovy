@@ -399,6 +399,31 @@ test "group logs are compacted into snapshots, which a restarted cluster and a j
     closeRing(r4)
 }
 
+test "pipelined writes to one group share one entry, and each gets its own answer" {
+    let r = ring("cache-pipe")
+    let f = Follower(r)
+    assert f.call(["SET", "{p}first", "1"]) == "OK"
+    // `f.at` is now the node that leads the slot of {p}.
+    let c = Client(TcpStream.connect("127.0.0.1", r.servers[f.at].port).ok() ?? fail("connect"))
+    var wire = Bytes.empty()
+    for i in 0..<20 {
+        wire = wire + request(["SET", "{p}k$i", "v$i"])
+    }
+    wire = wire + request(["INCR", "{p}n"]) + request(["INCR", "{p}n"]) + request(["LPUSH", "{p}first", "x"]) + request(["GET", "{p}k3"])
+    _ = c.tcp.write(wire)
+    for i in 0..<20 {
+        assert showReply(c.next()) == "OK"
+    }
+    assert showReply(c.next()) == "(integer) 1"
+    assert showReply(c.next()) == "(integer) 2"
+    assert showReply(c.next()).startsWith("(error) WRONGTYPE")
+    assert showReply(c.next()) == "\"v3\""
+    for i in 0..<20 {
+        assert f.call(["GET", "{p}k$i"]) == "\"v$i\""
+    }
+    closeRing(r)
+}
+
 internal fun removeTree(path: String) {
     for name in fs.list(path).ok() ?? [] {
         let p = "$path/$name"
