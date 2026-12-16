@@ -115,7 +115,7 @@
 <tr><td><code>--data DIR</code></td><td>The directory of the node's Dovy-DB database (required)</td></tr>
 <tr><td><code>--partitions N</code></td><td>1</td><td>Partitions of a topic made on first use</td></tr>
 <tr><td><code>--no-auto-create</code></td><td>Refuse topics no one created</td></tr>
-<tr><td><code>--no-sync</code></td><td>Acknowledge before the log is synced to disk</td></tr>
+<tr><td><code>--no-sync</code></td><td>Acknowledge before the log is synced to disk. In a cluster, each partition's Raft log is then synced only when its term changes (votes), not for every entry: an acknowledged record is in the memory of a majority of replicas, as with Kafka's default, so it survives the loss of any minority of nodes, but a power cut of the whole cluster may lose the last records acknowledged</td></tr>
 <tr><td><code>--tier-dir DIR</code>, <code>--tier-s3 s3://BUCKET/PREFIX</code></td><td>The store of <a href="retention-and-tiered-storage.html">tiered storage</a></td></tr>
 <tr><td><code>--node-id N</code>, <code>--cluster HOST:PORT</code>, <code>--seeds HOST:PORT,...</code>, <code>--nodes K</code></td><td>A cluster node: its id, where it talks to the others, the nodes to join through, how many nodes the cluster starts with</td></tr>
 <tr><td><code>--join</code></td><td>Join a running cluster as a new node, taking replicas from the busiest nodes</td></tr>

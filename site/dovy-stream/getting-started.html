@@ -118,7 +118,7 @@ dovy build stream/server --release -o dovy-stream
 <tr><td><code>--advertise HOST</code></td><td>The host clients are told to connect to, when it differs from the one it listens on</td></tr>
 <tr><td><code>--partitions N</code></td><td>Partitions of a topic made on first use (1)</td></tr>
 <tr><td><code>--no-auto-create</code></td><td>Refuse topics no one created, as <code>auto.create.topics.enable=false</code> does</td></tr>
-<tr><td><code>--no-sync</code></td><td>Acknowledge a produce before the log is synced</td></tr>
+<tr><td><code>--no-sync</code></td><td>Acknowledge a produce before the log is synced (in a cluster, durability then comes from the replicas, as with Kafka; see <a href="operations.html">Operations</a>)</td></tr>
 </table></div>
 <p>Kafka's own tools work against it:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">kafka-topics.sh --bootstrap-server localhost:9092 --create --topic orders --partitions 6
