@@ -7433,3 +7433,2538 @@ internal fun writeDescribeConfigsResponseDescribeConfigsSynonym(w: Writer, v: In
         w.uvarint(0)
     }
 }
+
+// CreatePartitionsRequest: versions 0-3, flexible 2+.
+
+internal value CreatePartitionsRequest(
+    topics: List<CreatePartitionsRequestCreatePartitionsTopic> = [],
+    timeoutMs: Int = 0,
+    validateOnly: Bool = false,
+)
+
+internal value CreatePartitionsRequestCreatePartitionsTopic(
+    name: String = "",
+    count: Int = 0,
+    assignments: List<CreatePartitionsRequestCreatePartitionsAssignment>? = [],
+)
+
+internal value CreatePartitionsRequestCreatePartitionsAssignment(
+    brokerIds: List<Int> = [],
+)
+
+internal fun readCreatePartitionsRequest(r: Reader, v: Int): CreatePartitionsRequest {
+    let flex = v >= 2
+    var m = CreatePartitionsRequest()
+    let nTopics = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsTopics = List<CreatePartitionsRequestCreatePartitionsTopic>()
+    for i in 0..<(if nTopics > r.left { 0 } else { nTopics }) {
+        itemsTopics.add(readCreatePartitionsRequestCreatePartitionsTopic(r, v, flex))
+    }
+    m.topics = itemsTopics
+    m.timeoutMs = r.int32()
+    m.validateOnly = r.bool()
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readCreatePartitionsRequestCreatePartitionsTopic(r: Reader, v: Int, flex: Bool): CreatePartitionsRequestCreatePartitionsTopic {
+    var m = CreatePartitionsRequestCreatePartitionsTopic()
+    m.name = r.flexString(flex)
+    m.count = r.int32()
+    let nAssignments = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsAssignments = List<CreatePartitionsRequestCreatePartitionsAssignment>()
+    for i in 0..<(if nAssignments > r.left { 0 } else { nAssignments }) {
+        itemsAssignments.add(readCreatePartitionsRequestCreatePartitionsAssignment(r, v, flex))
+    }
+    m.assignments = if nAssignments < 0 and (true) { null } else { itemsAssignments }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readCreatePartitionsRequestCreatePartitionsAssignment(r: Reader, v: Int, flex: Bool): CreatePartitionsRequestCreatePartitionsAssignment {
+    var m = CreatePartitionsRequestCreatePartitionsAssignment()
+    let nBrokerIds = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsBrokerIds = List<Int>()
+    for i in 0..<(if nBrokerIds > r.left { 0 } else { nBrokerIds }) {
+        itemsBrokerIds.add(r.int32())
+    }
+    m.brokerIds = itemsBrokerIds
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeCreatePartitionsRequest(w: Writer, v: Int, m: CreatePartitionsRequest) {
+    let flex = v >= 2
+    w.flexCount(m.topics.count, flex)
+    for item in m.topics {
+        writeCreatePartitionsRequestCreatePartitionsTopic(w, v, flex, item)
+    }
+    w.int32(m.timeoutMs)
+    w.bool(m.validateOnly)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeCreatePartitionsRequestCreatePartitionsTopic(w: Writer, v: Int, flex: Bool, m: CreatePartitionsRequestCreatePartitionsTopic) {
+    w.flexString(m.name, flex)
+    w.int32(m.count)
+    let listAssignments = m.assignments
+    if listAssignments == null {
+        w.flexCount(-1, flex)
+    } else {
+        w.flexCount(listAssignments.count, flex)
+        for item in listAssignments {
+            writeCreatePartitionsRequestCreatePartitionsAssignment(w, v, flex, item)
+        }
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeCreatePartitionsRequestCreatePartitionsAssignment(w: Writer, v: Int, flex: Bool, m: CreatePartitionsRequestCreatePartitionsAssignment) {
+    w.flexCount(m.brokerIds.count, flex)
+    for item in m.brokerIds {
+        w.int32(item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// CreatePartitionsResponse: versions 0-3, flexible 2+.
+
+internal value CreatePartitionsResponse(
+    throttleTimeMs: Int = 0,
+    results: List<CreatePartitionsResponseCreatePartitionsTopicResult> = [],
+)
+
+internal value CreatePartitionsResponseCreatePartitionsTopicResult(
+    name: String = "",
+    errorCode: Int = 0,
+    errorMessage: String? = null,
+)
+
+internal fun readCreatePartitionsResponse(r: Reader, v: Int): CreatePartitionsResponse {
+    let flex = v >= 2
+    var m = CreatePartitionsResponse()
+    m.throttleTimeMs = r.int32()
+    let nResults = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsResults = List<CreatePartitionsResponseCreatePartitionsTopicResult>()
+    for i in 0..<(if nResults > r.left { 0 } else { nResults }) {
+        itemsResults.add(readCreatePartitionsResponseCreatePartitionsTopicResult(r, v, flex))
+    }
+    m.results = itemsResults
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readCreatePartitionsResponseCreatePartitionsTopicResult(r: Reader, v: Int, flex: Bool): CreatePartitionsResponseCreatePartitionsTopicResult {
+    var m = CreatePartitionsResponseCreatePartitionsTopicResult()
+    m.name = r.flexString(flex)
+    m.errorCode = r.int16()
+    m.errorMessage = r.flexNullableString(flex)
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeCreatePartitionsResponse(w: Writer, v: Int, m: CreatePartitionsResponse) {
+    let flex = v >= 2
+    w.int32(m.throttleTimeMs)
+    w.flexCount(m.results.count, flex)
+    for item in m.results {
+        writeCreatePartitionsResponseCreatePartitionsTopicResult(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeCreatePartitionsResponseCreatePartitionsTopicResult(w: Writer, v: Int, flex: Bool, m: CreatePartitionsResponseCreatePartitionsTopicResult) {
+    w.flexString(m.name, flex)
+    w.int16(m.errorCode)
+    w.flexNullableString(m.errorMessage, flex)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// AlterConfigsRequest: versions 0-2, flexible 2+.
+
+internal value AlterConfigsRequest(
+    resources: List<AlterConfigsRequestAlterConfigsResource> = [],
+    validateOnly: Bool = false,
+)
+
+internal value AlterConfigsRequestAlterConfigsResource(
+    resourceType: Int = 0,
+    resourceName: String = "",
+    configs: List<AlterConfigsRequestAlterableConfig> = [],
+)
+
+internal value AlterConfigsRequestAlterableConfig(
+    name: String = "",
+    valueField: String? = "",
+)
+
+internal fun readAlterConfigsRequest(r: Reader, v: Int): AlterConfigsRequest {
+    let flex = v >= 2
+    var m = AlterConfigsRequest()
+    let nResources = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsResources = List<AlterConfigsRequestAlterConfigsResource>()
+    for i in 0..<(if nResources > r.left { 0 } else { nResources }) {
+        itemsResources.add(readAlterConfigsRequestAlterConfigsResource(r, v, flex))
+    }
+    m.resources = itemsResources
+    m.validateOnly = r.bool()
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readAlterConfigsRequestAlterConfigsResource(r: Reader, v: Int, flex: Bool): AlterConfigsRequestAlterConfigsResource {
+    var m = AlterConfigsRequestAlterConfigsResource()
+    m.resourceType = r.int8()
+    m.resourceName = r.flexString(flex)
+    let nConfigs = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsConfigs = List<AlterConfigsRequestAlterableConfig>()
+    for i in 0..<(if nConfigs > r.left { 0 } else { nConfigs }) {
+        itemsConfigs.add(readAlterConfigsRequestAlterableConfig(r, v, flex))
+    }
+    m.configs = itemsConfigs
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readAlterConfigsRequestAlterableConfig(r: Reader, v: Int, flex: Bool): AlterConfigsRequestAlterableConfig {
+    var m = AlterConfigsRequestAlterableConfig()
+    m.name = r.flexString(flex)
+    m.valueField = r.flexNullableString(flex)
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeAlterConfigsRequest(w: Writer, v: Int, m: AlterConfigsRequest) {
+    let flex = v >= 2
+    w.flexCount(m.resources.count, flex)
+    for item in m.resources {
+        writeAlterConfigsRequestAlterConfigsResource(w, v, flex, item)
+    }
+    w.bool(m.validateOnly)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeAlterConfigsRequestAlterConfigsResource(w: Writer, v: Int, flex: Bool, m: AlterConfigsRequestAlterConfigsResource) {
+    w.int8(m.resourceType)
+    w.flexString(m.resourceName, flex)
+    w.flexCount(m.configs.count, flex)
+    for item in m.configs {
+        writeAlterConfigsRequestAlterableConfig(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeAlterConfigsRequestAlterableConfig(w: Writer, v: Int, flex: Bool, m: AlterConfigsRequestAlterableConfig) {
+    w.flexString(m.name, flex)
+    w.flexNullableString(m.valueField, flex)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// AlterConfigsResponse: versions 0-2, flexible 2+.
+
+internal value AlterConfigsResponse(
+    throttleTimeMs: Int = 0,
+    responses: List<AlterConfigsResponseAlterConfigsResourceResponse> = [],
+)
+
+internal value AlterConfigsResponseAlterConfigsResourceResponse(
+    errorCode: Int = 0,
+    errorMessage: String? = "",
+    resourceType: Int = 0,
+    resourceName: String = "",
+)
+
+internal fun readAlterConfigsResponse(r: Reader, v: Int): AlterConfigsResponse {
+    let flex = v >= 2
+    var m = AlterConfigsResponse()
+    m.throttleTimeMs = r.int32()
+    let nResponses = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsResponses = List<AlterConfigsResponseAlterConfigsResourceResponse>()
+    for i in 0..<(if nResponses > r.left { 0 } else { nResponses }) {
+        itemsResponses.add(readAlterConfigsResponseAlterConfigsResourceResponse(r, v, flex))
+    }
+    m.responses = itemsResponses
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readAlterConfigsResponseAlterConfigsResourceResponse(r: Reader, v: Int, flex: Bool): AlterConfigsResponseAlterConfigsResourceResponse {
+    var m = AlterConfigsResponseAlterConfigsResourceResponse()
+    m.errorCode = r.int16()
+    m.errorMessage = r.flexNullableString(flex)
+    m.resourceType = r.int8()
+    m.resourceName = r.flexString(flex)
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeAlterConfigsResponse(w: Writer, v: Int, m: AlterConfigsResponse) {
+    let flex = v >= 2
+    w.int32(m.throttleTimeMs)
+    w.flexCount(m.responses.count, flex)
+    for item in m.responses {
+        writeAlterConfigsResponseAlterConfigsResourceResponse(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeAlterConfigsResponseAlterConfigsResourceResponse(w: Writer, v: Int, flex: Bool, m: AlterConfigsResponseAlterConfigsResourceResponse) {
+    w.int16(m.errorCode)
+    w.flexNullableString(m.errorMessage, flex)
+    w.int8(m.resourceType)
+    w.flexString(m.resourceName, flex)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// IncrementalAlterConfigsRequest: versions 0-1, flexible 1+.
+
+internal value IncrementalAlterConfigsRequest(
+    resources: List<IncrementalAlterConfigsRequestAlterConfigsResource> = [],
+    validateOnly: Bool = false,
+)
+
+internal value IncrementalAlterConfigsRequestAlterConfigsResource(
+    resourceType: Int = 0,
+    resourceName: String = "",
+    configs: List<IncrementalAlterConfigsRequestAlterableConfig> = [],
+)
+
+internal value IncrementalAlterConfigsRequestAlterableConfig(
+    name: String = "",
+    configOperation: Int = 0,
+    valueField: String? = "",
+)
+
+internal fun readIncrementalAlterConfigsRequest(r: Reader, v: Int): IncrementalAlterConfigsRequest {
+    let flex = v >= 1
+    var m = IncrementalAlterConfigsRequest()
+    let nResources = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsResources = List<IncrementalAlterConfigsRequestAlterConfigsResource>()
+    for i in 0..<(if nResources > r.left { 0 } else { nResources }) {
+        itemsResources.add(readIncrementalAlterConfigsRequestAlterConfigsResource(r, v, flex))
+    }
+    m.resources = itemsResources
+    m.validateOnly = r.bool()
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readIncrementalAlterConfigsRequestAlterConfigsResource(r: Reader, v: Int, flex: Bool): IncrementalAlterConfigsRequestAlterConfigsResource {
+    var m = IncrementalAlterConfigsRequestAlterConfigsResource()
+    m.resourceType = r.int8()
+    m.resourceName = r.flexString(flex)
+    let nConfigs = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsConfigs = List<IncrementalAlterConfigsRequestAlterableConfig>()
+    for i in 0..<(if nConfigs > r.left { 0 } else { nConfigs }) {
+        itemsConfigs.add(readIncrementalAlterConfigsRequestAlterableConfig(r, v, flex))
+    }
+    m.configs = itemsConfigs
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readIncrementalAlterConfigsRequestAlterableConfig(r: Reader, v: Int, flex: Bool): IncrementalAlterConfigsRequestAlterableConfig {
+    var m = IncrementalAlterConfigsRequestAlterableConfig()
+    m.name = r.flexString(flex)
+    m.configOperation = r.int8()
+    m.valueField = r.flexNullableString(flex)
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeIncrementalAlterConfigsRequest(w: Writer, v: Int, m: IncrementalAlterConfigsRequest) {
+    let flex = v >= 1
+    w.flexCount(m.resources.count, flex)
+    for item in m.resources {
+        writeIncrementalAlterConfigsRequestAlterConfigsResource(w, v, flex, item)
+    }
+    w.bool(m.validateOnly)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeIncrementalAlterConfigsRequestAlterConfigsResource(w: Writer, v: Int, flex: Bool, m: IncrementalAlterConfigsRequestAlterConfigsResource) {
+    w.int8(m.resourceType)
+    w.flexString(m.resourceName, flex)
+    w.flexCount(m.configs.count, flex)
+    for item in m.configs {
+        writeIncrementalAlterConfigsRequestAlterableConfig(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeIncrementalAlterConfigsRequestAlterableConfig(w: Writer, v: Int, flex: Bool, m: IncrementalAlterConfigsRequestAlterableConfig) {
+    w.flexString(m.name, flex)
+    w.int8(m.configOperation)
+    w.flexNullableString(m.valueField, flex)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// IncrementalAlterConfigsResponse: versions 0-1, flexible 1+.
+
+internal value IncrementalAlterConfigsResponse(
+    throttleTimeMs: Int = 0,
+    responses: List<IncrementalAlterConfigsResponseAlterConfigsResourceResponse> = [],
+)
+
+internal value IncrementalAlterConfigsResponseAlterConfigsResourceResponse(
+    errorCode: Int = 0,
+    errorMessage: String? = "",
+    resourceType: Int = 0,
+    resourceName: String = "",
+)
+
+internal fun readIncrementalAlterConfigsResponse(r: Reader, v: Int): IncrementalAlterConfigsResponse {
+    let flex = v >= 1
+    var m = IncrementalAlterConfigsResponse()
+    m.throttleTimeMs = r.int32()
+    let nResponses = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsResponses = List<IncrementalAlterConfigsResponseAlterConfigsResourceResponse>()
+    for i in 0..<(if nResponses > r.left { 0 } else { nResponses }) {
+        itemsResponses.add(readIncrementalAlterConfigsResponseAlterConfigsResourceResponse(r, v, flex))
+    }
+    m.responses = itemsResponses
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readIncrementalAlterConfigsResponseAlterConfigsResourceResponse(r: Reader, v: Int, flex: Bool): IncrementalAlterConfigsResponseAlterConfigsResourceResponse {
+    var m = IncrementalAlterConfigsResponseAlterConfigsResourceResponse()
+    m.errorCode = r.int16()
+    m.errorMessage = r.flexNullableString(flex)
+    m.resourceType = r.int8()
+    m.resourceName = r.flexString(flex)
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeIncrementalAlterConfigsResponse(w: Writer, v: Int, m: IncrementalAlterConfigsResponse) {
+    let flex = v >= 1
+    w.int32(m.throttleTimeMs)
+    w.flexCount(m.responses.count, flex)
+    for item in m.responses {
+        writeIncrementalAlterConfigsResponseAlterConfigsResourceResponse(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeIncrementalAlterConfigsResponseAlterConfigsResourceResponse(w: Writer, v: Int, flex: Bool, m: IncrementalAlterConfigsResponseAlterConfigsResourceResponse) {
+    w.int16(m.errorCode)
+    w.flexNullableString(m.errorMessage, flex)
+    w.int8(m.resourceType)
+    w.flexString(m.resourceName, flex)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// DeleteGroupsRequest: versions 0-3, flexible 2+.
+
+internal value DeleteGroupsRequest(
+    groupsNames: List<String> = [],
+)
+
+internal fun readDeleteGroupsRequest(r: Reader, v: Int): DeleteGroupsRequest {
+    let flex = v >= 2
+    var m = DeleteGroupsRequest()
+    let nGroupsNames = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsGroupsNames = List<String>()
+    for i in 0..<(if nGroupsNames > r.left { 0 } else { nGroupsNames }) {
+        itemsGroupsNames.add(r.flexString(flex))
+    }
+    m.groupsNames = itemsGroupsNames
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeDeleteGroupsRequest(w: Writer, v: Int, m: DeleteGroupsRequest) {
+    let flex = v >= 2
+    w.flexCount(m.groupsNames.count, flex)
+    for item in m.groupsNames {
+        w.flexString(item, flex)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// DeleteGroupsResponse: versions 0-3, flexible 2+.
+
+internal value DeleteGroupsResponse(
+    throttleTimeMs: Int = 0,
+    results: List<DeleteGroupsResponseDeletableGroupResult> = [],
+)
+
+internal value DeleteGroupsResponseDeletableGroupResult(
+    groupId: String = "",
+    errorCode: Int = 0,
+    errorMessage: String? = null,
+)
+
+internal fun readDeleteGroupsResponse(r: Reader, v: Int): DeleteGroupsResponse {
+    let flex = v >= 2
+    var m = DeleteGroupsResponse()
+    m.throttleTimeMs = r.int32()
+    let nResults = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsResults = List<DeleteGroupsResponseDeletableGroupResult>()
+    for i in 0..<(if nResults > r.left { 0 } else { nResults }) {
+        itemsResults.add(readDeleteGroupsResponseDeletableGroupResult(r, v, flex))
+    }
+    m.results = itemsResults
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readDeleteGroupsResponseDeletableGroupResult(r: Reader, v: Int, flex: Bool): DeleteGroupsResponseDeletableGroupResult {
+    var m = DeleteGroupsResponseDeletableGroupResult()
+    m.groupId = r.flexString(flex)
+    m.errorCode = r.int16()
+    if v >= 3 {
+        m.errorMessage = r.flexNullableString(flex)
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeDeleteGroupsResponse(w: Writer, v: Int, m: DeleteGroupsResponse) {
+    let flex = v >= 2
+    w.int32(m.throttleTimeMs)
+    w.flexCount(m.results.count, flex)
+    for item in m.results {
+        writeDeleteGroupsResponseDeletableGroupResult(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeDeleteGroupsResponseDeletableGroupResult(w: Writer, v: Int, flex: Bool, m: DeleteGroupsResponseDeletableGroupResult) {
+    w.flexString(m.groupId, flex)
+    w.int16(m.errorCode)
+    if v >= 3 {
+        w.flexNullableString(m.errorMessage, flex)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// OffsetDeleteRequest: versions 0, flexible none.
+
+internal value OffsetDeleteRequest(
+    groupId: String = "",
+    topics: List<OffsetDeleteRequestOffsetDeleteRequestTopic> = [],
+)
+
+internal value OffsetDeleteRequestOffsetDeleteRequestTopic(
+    name: String = "",
+    partitions: List<OffsetDeleteRequestOffsetDeleteRequestPartition> = [],
+)
+
+internal value OffsetDeleteRequestOffsetDeleteRequestPartition(
+    partitionIndex: Int = 0,
+)
+
+internal fun readOffsetDeleteRequest(r: Reader, v: Int): OffsetDeleteRequest {
+    let flex = false
+    var m = OffsetDeleteRequest()
+    m.groupId = r.flexString(flex)
+    let nTopics = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsTopics = List<OffsetDeleteRequestOffsetDeleteRequestTopic>()
+    for i in 0..<(if nTopics > r.left { 0 } else { nTopics }) {
+        itemsTopics.add(readOffsetDeleteRequestOffsetDeleteRequestTopic(r, v, flex))
+    }
+    m.topics = itemsTopics
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readOffsetDeleteRequestOffsetDeleteRequestTopic(r: Reader, v: Int, flex: Bool): OffsetDeleteRequestOffsetDeleteRequestTopic {
+    var m = OffsetDeleteRequestOffsetDeleteRequestTopic()
+    m.name = r.flexString(flex)
+    let nPartitions = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsPartitions = List<OffsetDeleteRequestOffsetDeleteRequestPartition>()
+    for i in 0..<(if nPartitions > r.left { 0 } else { nPartitions }) {
+        itemsPartitions.add(readOffsetDeleteRequestOffsetDeleteRequestPartition(r, v, flex))
+    }
+    m.partitions = itemsPartitions
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readOffsetDeleteRequestOffsetDeleteRequestPartition(r: Reader, v: Int, flex: Bool): OffsetDeleteRequestOffsetDeleteRequestPartition {
+    var m = OffsetDeleteRequestOffsetDeleteRequestPartition()
+    m.partitionIndex = r.int32()
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeOffsetDeleteRequest(w: Writer, v: Int, m: OffsetDeleteRequest) {
+    let flex = false
+    w.flexString(m.groupId, flex)
+    w.flexCount(m.topics.count, flex)
+    for item in m.topics {
+        writeOffsetDeleteRequestOffsetDeleteRequestTopic(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeOffsetDeleteRequestOffsetDeleteRequestTopic(w: Writer, v: Int, flex: Bool, m: OffsetDeleteRequestOffsetDeleteRequestTopic) {
+    w.flexString(m.name, flex)
+    w.flexCount(m.partitions.count, flex)
+    for item in m.partitions {
+        writeOffsetDeleteRequestOffsetDeleteRequestPartition(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeOffsetDeleteRequestOffsetDeleteRequestPartition(w: Writer, v: Int, flex: Bool, m: OffsetDeleteRequestOffsetDeleteRequestPartition) {
+    w.int32(m.partitionIndex)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// OffsetDeleteResponse: versions 0, flexible none.
+
+internal value OffsetDeleteResponse(
+    errorCode: Int = 0,
+    throttleTimeMs: Int = 0,
+    topics: List<OffsetDeleteResponseOffsetDeleteResponseTopic> = [],
+)
+
+internal value OffsetDeleteResponseOffsetDeleteResponseTopic(
+    name: String = "",
+    partitions: List<OffsetDeleteResponseOffsetDeleteResponsePartition> = [],
+)
+
+internal value OffsetDeleteResponseOffsetDeleteResponsePartition(
+    partitionIndex: Int = 0,
+    errorCode: Int = 0,
+)
+
+internal fun readOffsetDeleteResponse(r: Reader, v: Int): OffsetDeleteResponse {
+    let flex = false
+    var m = OffsetDeleteResponse()
+    m.errorCode = r.int16()
+    m.throttleTimeMs = r.int32()
+    let nTopics = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsTopics = List<OffsetDeleteResponseOffsetDeleteResponseTopic>()
+    for i in 0..<(if nTopics > r.left { 0 } else { nTopics }) {
+        itemsTopics.add(readOffsetDeleteResponseOffsetDeleteResponseTopic(r, v, flex))
+    }
+    m.topics = itemsTopics
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readOffsetDeleteResponseOffsetDeleteResponseTopic(r: Reader, v: Int, flex: Bool): OffsetDeleteResponseOffsetDeleteResponseTopic {
+    var m = OffsetDeleteResponseOffsetDeleteResponseTopic()
+    m.name = r.flexString(flex)
+    let nPartitions = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsPartitions = List<OffsetDeleteResponseOffsetDeleteResponsePartition>()
+    for i in 0..<(if nPartitions > r.left { 0 } else { nPartitions }) {
+        itemsPartitions.add(readOffsetDeleteResponseOffsetDeleteResponsePartition(r, v, flex))
+    }
+    m.partitions = itemsPartitions
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readOffsetDeleteResponseOffsetDeleteResponsePartition(r: Reader, v: Int, flex: Bool): OffsetDeleteResponseOffsetDeleteResponsePartition {
+    var m = OffsetDeleteResponseOffsetDeleteResponsePartition()
+    m.partitionIndex = r.int32()
+    m.errorCode = r.int16()
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeOffsetDeleteResponse(w: Writer, v: Int, m: OffsetDeleteResponse) {
+    let flex = false
+    w.int16(m.errorCode)
+    w.int32(m.throttleTimeMs)
+    w.flexCount(m.topics.count, flex)
+    for item in m.topics {
+        writeOffsetDeleteResponseOffsetDeleteResponseTopic(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeOffsetDeleteResponseOffsetDeleteResponseTopic(w: Writer, v: Int, flex: Bool, m: OffsetDeleteResponseOffsetDeleteResponseTopic) {
+    w.flexString(m.name, flex)
+    w.flexCount(m.partitions.count, flex)
+    for item in m.partitions {
+        writeOffsetDeleteResponseOffsetDeleteResponsePartition(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeOffsetDeleteResponseOffsetDeleteResponsePartition(w: Writer, v: Int, flex: Bool, m: OffsetDeleteResponseOffsetDeleteResponsePartition) {
+    w.int32(m.partitionIndex)
+    w.int16(m.errorCode)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// DescribeAclsRequest: versions 1-3, flexible 2+.
+
+internal value DescribeAclsRequest(
+    resourceTypeFilter: Int = 0,
+    resourceNameFilter: String? = "",
+    patternTypeFilter: Int = 3,
+    principalFilter: String? = "",
+    hostFilter: String? = "",
+    operation: Int = 0,
+    permissionType: Int = 0,
+)
+
+internal fun readDescribeAclsRequest(r: Reader, v: Int): DescribeAclsRequest {
+    let flex = v >= 2
+    var m = DescribeAclsRequest()
+    m.resourceTypeFilter = r.int8()
+    m.resourceNameFilter = r.flexNullableString(flex)
+    if v >= 1 {
+        m.patternTypeFilter = r.int8()
+    }
+    m.principalFilter = r.flexNullableString(flex)
+    m.hostFilter = r.flexNullableString(flex)
+    m.operation = r.int8()
+    m.permissionType = r.int8()
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeDescribeAclsRequest(w: Writer, v: Int, m: DescribeAclsRequest) {
+    let flex = v >= 2
+    w.int8(m.resourceTypeFilter)
+    w.flexNullableString(m.resourceNameFilter, flex)
+    if v >= 1 {
+        w.int8(m.patternTypeFilter)
+    }
+    w.flexNullableString(m.principalFilter, flex)
+    w.flexNullableString(m.hostFilter, flex)
+    w.int8(m.operation)
+    w.int8(m.permissionType)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// DescribeAclsResponse: versions 1-3, flexible 2+.
+
+internal value DescribeAclsResponse(
+    throttleTimeMs: Int = 0,
+    errorCode: Int = 0,
+    errorMessage: String? = "",
+    resources: List<DescribeAclsResponseDescribeAclsResource> = [],
+)
+
+internal value DescribeAclsResponseDescribeAclsResource(
+    resourceType: Int = 0,
+    resourceName: String = "",
+    patternType: Int = 3,
+    acls: List<DescribeAclsResponseAclDescription> = [],
+)
+
+internal value DescribeAclsResponseAclDescription(
+    principal: String = "",
+    host: String = "",
+    operation: Int = 0,
+    permissionType: Int = 0,
+)
+
+internal fun readDescribeAclsResponse(r: Reader, v: Int): DescribeAclsResponse {
+    let flex = v >= 2
+    var m = DescribeAclsResponse()
+    m.throttleTimeMs = r.int32()
+    m.errorCode = r.int16()
+    m.errorMessage = r.flexNullableString(flex)
+    let nResources = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsResources = List<DescribeAclsResponseDescribeAclsResource>()
+    for i in 0..<(if nResources > r.left { 0 } else { nResources }) {
+        itemsResources.add(readDescribeAclsResponseDescribeAclsResource(r, v, flex))
+    }
+    m.resources = itemsResources
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readDescribeAclsResponseDescribeAclsResource(r: Reader, v: Int, flex: Bool): DescribeAclsResponseDescribeAclsResource {
+    var m = DescribeAclsResponseDescribeAclsResource()
+    m.resourceType = r.int8()
+    m.resourceName = r.flexString(flex)
+    if v >= 1 {
+        m.patternType = r.int8()
+    }
+    let nAcls = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsAcls = List<DescribeAclsResponseAclDescription>()
+    for i in 0..<(if nAcls > r.left { 0 } else { nAcls }) {
+        itemsAcls.add(readDescribeAclsResponseAclDescription(r, v, flex))
+    }
+    m.acls = itemsAcls
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readDescribeAclsResponseAclDescription(r: Reader, v: Int, flex: Bool): DescribeAclsResponseAclDescription {
+    var m = DescribeAclsResponseAclDescription()
+    m.principal = r.flexString(flex)
+    m.host = r.flexString(flex)
+    m.operation = r.int8()
+    m.permissionType = r.int8()
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeDescribeAclsResponse(w: Writer, v: Int, m: DescribeAclsResponse) {
+    let flex = v >= 2
+    w.int32(m.throttleTimeMs)
+    w.int16(m.errorCode)
+    w.flexNullableString(m.errorMessage, flex)
+    w.flexCount(m.resources.count, flex)
+    for item in m.resources {
+        writeDescribeAclsResponseDescribeAclsResource(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeDescribeAclsResponseDescribeAclsResource(w: Writer, v: Int, flex: Bool, m: DescribeAclsResponseDescribeAclsResource) {
+    w.int8(m.resourceType)
+    w.flexString(m.resourceName, flex)
+    if v >= 1 {
+        w.int8(m.patternType)
+    }
+    w.flexCount(m.acls.count, flex)
+    for item in m.acls {
+        writeDescribeAclsResponseAclDescription(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeDescribeAclsResponseAclDescription(w: Writer, v: Int, flex: Bool, m: DescribeAclsResponseAclDescription) {
+    w.flexString(m.principal, flex)
+    w.flexString(m.host, flex)
+    w.int8(m.operation)
+    w.int8(m.permissionType)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// CreateAclsRequest: versions 1-3, flexible 2+.
+
+internal value CreateAclsRequest(
+    creations: List<CreateAclsRequestAclCreation> = [],
+)
+
+internal value CreateAclsRequestAclCreation(
+    resourceType: Int = 0,
+    resourceName: String = "",
+    resourcePatternType: Int = 3,
+    principal: String = "",
+    host: String = "",
+    operation: Int = 0,
+    permissionType: Int = 0,
+)
+
+internal fun readCreateAclsRequest(r: Reader, v: Int): CreateAclsRequest {
+    let flex = v >= 2
+    var m = CreateAclsRequest()
+    let nCreations = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsCreations = List<CreateAclsRequestAclCreation>()
+    for i in 0..<(if nCreations > r.left { 0 } else { nCreations }) {
+        itemsCreations.add(readCreateAclsRequestAclCreation(r, v, flex))
+    }
+    m.creations = itemsCreations
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readCreateAclsRequestAclCreation(r: Reader, v: Int, flex: Bool): CreateAclsRequestAclCreation {
+    var m = CreateAclsRequestAclCreation()
+    m.resourceType = r.int8()
+    m.resourceName = r.flexString(flex)
+    if v >= 1 {
+        m.resourcePatternType = r.int8()
+    }
+    m.principal = r.flexString(flex)
+    m.host = r.flexString(flex)
+    m.operation = r.int8()
+    m.permissionType = r.int8()
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeCreateAclsRequest(w: Writer, v: Int, m: CreateAclsRequest) {
+    let flex = v >= 2
+    w.flexCount(m.creations.count, flex)
+    for item in m.creations {
+        writeCreateAclsRequestAclCreation(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeCreateAclsRequestAclCreation(w: Writer, v: Int, flex: Bool, m: CreateAclsRequestAclCreation) {
+    w.int8(m.resourceType)
+    w.flexString(m.resourceName, flex)
+    if v >= 1 {
+        w.int8(m.resourcePatternType)
+    }
+    w.flexString(m.principal, flex)
+    w.flexString(m.host, flex)
+    w.int8(m.operation)
+    w.int8(m.permissionType)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// CreateAclsResponse: versions 1-3, flexible 2+.
+
+internal value CreateAclsResponse(
+    throttleTimeMs: Int = 0,
+    results: List<CreateAclsResponseAclCreationResult> = [],
+)
+
+internal value CreateAclsResponseAclCreationResult(
+    errorCode: Int = 0,
+    errorMessage: String? = "",
+)
+
+internal fun readCreateAclsResponse(r: Reader, v: Int): CreateAclsResponse {
+    let flex = v >= 2
+    var m = CreateAclsResponse()
+    m.throttleTimeMs = r.int32()
+    let nResults = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsResults = List<CreateAclsResponseAclCreationResult>()
+    for i in 0..<(if nResults > r.left { 0 } else { nResults }) {
+        itemsResults.add(readCreateAclsResponseAclCreationResult(r, v, flex))
+    }
+    m.results = itemsResults
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readCreateAclsResponseAclCreationResult(r: Reader, v: Int, flex: Bool): CreateAclsResponseAclCreationResult {
+    var m = CreateAclsResponseAclCreationResult()
+    m.errorCode = r.int16()
+    m.errorMessage = r.flexNullableString(flex)
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeCreateAclsResponse(w: Writer, v: Int, m: CreateAclsResponse) {
+    let flex = v >= 2
+    w.int32(m.throttleTimeMs)
+    w.flexCount(m.results.count, flex)
+    for item in m.results {
+        writeCreateAclsResponseAclCreationResult(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeCreateAclsResponseAclCreationResult(w: Writer, v: Int, flex: Bool, m: CreateAclsResponseAclCreationResult) {
+    w.int16(m.errorCode)
+    w.flexNullableString(m.errorMessage, flex)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// DeleteAclsRequest: versions 1-3, flexible 2+.
+
+internal value DeleteAclsRequest(
+    filters: List<DeleteAclsRequestDeleteAclsFilter> = [],
+)
+
+internal value DeleteAclsRequestDeleteAclsFilter(
+    resourceTypeFilter: Int = 0,
+    resourceNameFilter: String? = "",
+    patternTypeFilter: Int = 3,
+    principalFilter: String? = "",
+    hostFilter: String? = "",
+    operation: Int = 0,
+    permissionType: Int = 0,
+)
+
+internal fun readDeleteAclsRequest(r: Reader, v: Int): DeleteAclsRequest {
+    let flex = v >= 2
+    var m = DeleteAclsRequest()
+    let nFilters = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsFilters = List<DeleteAclsRequestDeleteAclsFilter>()
+    for i in 0..<(if nFilters > r.left { 0 } else { nFilters }) {
+        itemsFilters.add(readDeleteAclsRequestDeleteAclsFilter(r, v, flex))
+    }
+    m.filters = itemsFilters
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readDeleteAclsRequestDeleteAclsFilter(r: Reader, v: Int, flex: Bool): DeleteAclsRequestDeleteAclsFilter {
+    var m = DeleteAclsRequestDeleteAclsFilter()
+    m.resourceTypeFilter = r.int8()
+    m.resourceNameFilter = r.flexNullableString(flex)
+    if v >= 1 {
+        m.patternTypeFilter = r.int8()
+    }
+    m.principalFilter = r.flexNullableString(flex)
+    m.hostFilter = r.flexNullableString(flex)
+    m.operation = r.int8()
+    m.permissionType = r.int8()
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeDeleteAclsRequest(w: Writer, v: Int, m: DeleteAclsRequest) {
+    let flex = v >= 2
+    w.flexCount(m.filters.count, flex)
+    for item in m.filters {
+        writeDeleteAclsRequestDeleteAclsFilter(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeDeleteAclsRequestDeleteAclsFilter(w: Writer, v: Int, flex: Bool, m: DeleteAclsRequestDeleteAclsFilter) {
+    w.int8(m.resourceTypeFilter)
+    w.flexNullableString(m.resourceNameFilter, flex)
+    if v >= 1 {
+        w.int8(m.patternTypeFilter)
+    }
+    w.flexNullableString(m.principalFilter, flex)
+    w.flexNullableString(m.hostFilter, flex)
+    w.int8(m.operation)
+    w.int8(m.permissionType)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// DeleteAclsResponse: versions 1-3, flexible 2+.
+
+internal value DeleteAclsResponse(
+    throttleTimeMs: Int = 0,
+    filterResults: List<DeleteAclsResponseDeleteAclsFilterResult> = [],
+)
+
+internal value DeleteAclsResponseDeleteAclsFilterResult(
+    errorCode: Int = 0,
+    errorMessage: String? = "",
+    matchingAcls: List<DeleteAclsResponseDeleteAclsMatchingAcl> = [],
+)
+
+internal value DeleteAclsResponseDeleteAclsMatchingAcl(
+    errorCode: Int = 0,
+    errorMessage: String? = "",
+    resourceType: Int = 0,
+    resourceName: String = "",
+    patternType: Int = 3,
+    principal: String = "",
+    host: String = "",
+    operation: Int = 0,
+    permissionType: Int = 0,
+)
+
+internal fun readDeleteAclsResponse(r: Reader, v: Int): DeleteAclsResponse {
+    let flex = v >= 2
+    var m = DeleteAclsResponse()
+    m.throttleTimeMs = r.int32()
+    let nFilterResults = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsFilterResults = List<DeleteAclsResponseDeleteAclsFilterResult>()
+    for i in 0..<(if nFilterResults > r.left { 0 } else { nFilterResults }) {
+        itemsFilterResults.add(readDeleteAclsResponseDeleteAclsFilterResult(r, v, flex))
+    }
+    m.filterResults = itemsFilterResults
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readDeleteAclsResponseDeleteAclsFilterResult(r: Reader, v: Int, flex: Bool): DeleteAclsResponseDeleteAclsFilterResult {
+    var m = DeleteAclsResponseDeleteAclsFilterResult()
+    m.errorCode = r.int16()
+    m.errorMessage = r.flexNullableString(flex)
+    let nMatchingAcls = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsMatchingAcls = List<DeleteAclsResponseDeleteAclsMatchingAcl>()
+    for i in 0..<(if nMatchingAcls > r.left { 0 } else { nMatchingAcls }) {
+        itemsMatchingAcls.add(readDeleteAclsResponseDeleteAclsMatchingAcl(r, v, flex))
+    }
+    m.matchingAcls = itemsMatchingAcls
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readDeleteAclsResponseDeleteAclsMatchingAcl(r: Reader, v: Int, flex: Bool): DeleteAclsResponseDeleteAclsMatchingAcl {
+    var m = DeleteAclsResponseDeleteAclsMatchingAcl()
+    m.errorCode = r.int16()
+    m.errorMessage = r.flexNullableString(flex)
+    m.resourceType = r.int8()
+    m.resourceName = r.flexString(flex)
+    if v >= 1 {
+        m.patternType = r.int8()
+    }
+    m.principal = r.flexString(flex)
+    m.host = r.flexString(flex)
+    m.operation = r.int8()
+    m.permissionType = r.int8()
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeDeleteAclsResponse(w: Writer, v: Int, m: DeleteAclsResponse) {
+    let flex = v >= 2
+    w.int32(m.throttleTimeMs)
+    w.flexCount(m.filterResults.count, flex)
+    for item in m.filterResults {
+        writeDeleteAclsResponseDeleteAclsFilterResult(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeDeleteAclsResponseDeleteAclsFilterResult(w: Writer, v: Int, flex: Bool, m: DeleteAclsResponseDeleteAclsFilterResult) {
+    w.int16(m.errorCode)
+    w.flexNullableString(m.errorMessage, flex)
+    w.flexCount(m.matchingAcls.count, flex)
+    for item in m.matchingAcls {
+        writeDeleteAclsResponseDeleteAclsMatchingAcl(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeDeleteAclsResponseDeleteAclsMatchingAcl(w: Writer, v: Int, flex: Bool, m: DeleteAclsResponseDeleteAclsMatchingAcl) {
+    w.int16(m.errorCode)
+    w.flexNullableString(m.errorMessage, flex)
+    w.int8(m.resourceType)
+    w.flexString(m.resourceName, flex)
+    if v >= 1 {
+        w.int8(m.patternType)
+    }
+    w.flexString(m.principal, flex)
+    w.flexString(m.host, flex)
+    w.int8(m.operation)
+    w.int8(m.permissionType)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// ElectLeadersRequest: versions 0-2, flexible 2+.
+
+internal value ElectLeadersRequest(
+    electionType: Int = 0,
+    topicPartitions: List<ElectLeadersRequestTopicPartitions>? = [],
+    timeoutMs: Int = 60000,
+)
+
+internal value ElectLeadersRequestTopicPartitions(
+    topic: String = "",
+    partitions: List<Int> = [],
+)
+
+internal fun readElectLeadersRequest(r: Reader, v: Int): ElectLeadersRequest {
+    let flex = v >= 2
+    var m = ElectLeadersRequest()
+    if v >= 1 {
+        m.electionType = r.int8()
+    }
+    let nTopicPartitions = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsTopicPartitions = List<ElectLeadersRequestTopicPartitions>()
+    for i in 0..<(if nTopicPartitions > r.left { 0 } else { nTopicPartitions }) {
+        itemsTopicPartitions.add(readElectLeadersRequestTopicPartitions(r, v, flex))
+    }
+    m.topicPartitions = if nTopicPartitions < 0 and (true) { null } else { itemsTopicPartitions }
+    m.timeoutMs = r.int32()
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readElectLeadersRequestTopicPartitions(r: Reader, v: Int, flex: Bool): ElectLeadersRequestTopicPartitions {
+    var m = ElectLeadersRequestTopicPartitions()
+    m.topic = r.flexString(flex)
+    let nPartitions = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsPartitions = List<Int>()
+    for i in 0..<(if nPartitions > r.left { 0 } else { nPartitions }) {
+        itemsPartitions.add(r.int32())
+    }
+    m.partitions = itemsPartitions
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeElectLeadersRequest(w: Writer, v: Int, m: ElectLeadersRequest) {
+    let flex = v >= 2
+    if v >= 1 {
+        w.int8(m.electionType)
+    }
+    let listTopicPartitions = m.topicPartitions
+    if listTopicPartitions == null {
+        w.flexCount(-1, flex)
+    } else {
+        w.flexCount(listTopicPartitions.count, flex)
+        for item in listTopicPartitions {
+            writeElectLeadersRequestTopicPartitions(w, v, flex, item)
+        }
+    }
+    w.int32(m.timeoutMs)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeElectLeadersRequestTopicPartitions(w: Writer, v: Int, flex: Bool, m: ElectLeadersRequestTopicPartitions) {
+    w.flexString(m.topic, flex)
+    w.flexCount(m.partitions.count, flex)
+    for item in m.partitions {
+        w.int32(item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// ElectLeadersResponse: versions 0-2, flexible 2+.
+
+internal value ElectLeadersResponse(
+    throttleTimeMs: Int = 0,
+    errorCode: Int = 0,
+    replicaElectionResults: List<ElectLeadersResponseReplicaElectionResult> = [],
+)
+
+internal value ElectLeadersResponseReplicaElectionResult(
+    topic: String = "",
+    partitionResult: List<ElectLeadersResponsePartitionResult> = [],
+)
+
+internal value ElectLeadersResponsePartitionResult(
+    partitionId: Int = 0,
+    errorCode: Int = 0,
+    errorMessage: String? = "",
+)
+
+internal fun readElectLeadersResponse(r: Reader, v: Int): ElectLeadersResponse {
+    let flex = v >= 2
+    var m = ElectLeadersResponse()
+    m.throttleTimeMs = r.int32()
+    if v >= 1 {
+        m.errorCode = r.int16()
+    }
+    let nReplicaElectionResults = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsReplicaElectionResults = List<ElectLeadersResponseReplicaElectionResult>()
+    for i in 0..<(if nReplicaElectionResults > r.left { 0 } else { nReplicaElectionResults }) {
+        itemsReplicaElectionResults.add(readElectLeadersResponseReplicaElectionResult(r, v, flex))
+    }
+    m.replicaElectionResults = itemsReplicaElectionResults
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readElectLeadersResponseReplicaElectionResult(r: Reader, v: Int, flex: Bool): ElectLeadersResponseReplicaElectionResult {
+    var m = ElectLeadersResponseReplicaElectionResult()
+    m.topic = r.flexString(flex)
+    let nPartitionResult = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsPartitionResult = List<ElectLeadersResponsePartitionResult>()
+    for i in 0..<(if nPartitionResult > r.left { 0 } else { nPartitionResult }) {
+        itemsPartitionResult.add(readElectLeadersResponsePartitionResult(r, v, flex))
+    }
+    m.partitionResult = itemsPartitionResult
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readElectLeadersResponsePartitionResult(r: Reader, v: Int, flex: Bool): ElectLeadersResponsePartitionResult {
+    var m = ElectLeadersResponsePartitionResult()
+    m.partitionId = r.int32()
+    m.errorCode = r.int16()
+    m.errorMessage = r.flexNullableString(flex)
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeElectLeadersResponse(w: Writer, v: Int, m: ElectLeadersResponse) {
+    let flex = v >= 2
+    w.int32(m.throttleTimeMs)
+    if v >= 1 {
+        w.int16(m.errorCode)
+    }
+    w.flexCount(m.replicaElectionResults.count, flex)
+    for item in m.replicaElectionResults {
+        writeElectLeadersResponseReplicaElectionResult(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeElectLeadersResponseReplicaElectionResult(w: Writer, v: Int, flex: Bool, m: ElectLeadersResponseReplicaElectionResult) {
+    w.flexString(m.topic, flex)
+    w.flexCount(m.partitionResult.count, flex)
+    for item in m.partitionResult {
+        writeElectLeadersResponsePartitionResult(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeElectLeadersResponsePartitionResult(w: Writer, v: Int, flex: Bool, m: ElectLeadersResponsePartitionResult) {
+    w.int32(m.partitionId)
+    w.int16(m.errorCode)
+    w.flexNullableString(m.errorMessage, flex)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// DescribeUserScramCredentialsRequest: versions 0, flexible 0+.
+
+internal value DescribeUserScramCredentialsRequest(
+    users: List<DescribeUserScramCredentialsRequestUserName>? = [],
+)
+
+internal value DescribeUserScramCredentialsRequestUserName(
+    name: String = "",
+)
+
+internal fun readDescribeUserScramCredentialsRequest(r: Reader, v: Int): DescribeUserScramCredentialsRequest {
+    let flex = true
+    var m = DescribeUserScramCredentialsRequest()
+    let nUsers = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsUsers = List<DescribeUserScramCredentialsRequestUserName>()
+    for i in 0..<(if nUsers > r.left { 0 } else { nUsers }) {
+        itemsUsers.add(readDescribeUserScramCredentialsRequestUserName(r, v, flex))
+    }
+    m.users = if nUsers < 0 and (true) { null } else { itemsUsers }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readDescribeUserScramCredentialsRequestUserName(r: Reader, v: Int, flex: Bool): DescribeUserScramCredentialsRequestUserName {
+    var m = DescribeUserScramCredentialsRequestUserName()
+    m.name = r.flexString(flex)
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeDescribeUserScramCredentialsRequest(w: Writer, v: Int, m: DescribeUserScramCredentialsRequest) {
+    let flex = true
+    let listUsers = m.users
+    if listUsers == null {
+        w.flexCount(-1, flex)
+    } else {
+        w.flexCount(listUsers.count, flex)
+        for item in listUsers {
+            writeDescribeUserScramCredentialsRequestUserName(w, v, flex, item)
+        }
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeDescribeUserScramCredentialsRequestUserName(w: Writer, v: Int, flex: Bool, m: DescribeUserScramCredentialsRequestUserName) {
+    w.flexString(m.name, flex)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// DescribeUserScramCredentialsResponse: versions 0, flexible 0+.
+
+internal value DescribeUserScramCredentialsResponse(
+    throttleTimeMs: Int = 0,
+    errorCode: Int = 0,
+    errorMessage: String? = "",
+    results: List<DescribeUserScramCredentialsResponseDescribeUserScramCredentialsResult> = [],
+)
+
+internal value DescribeUserScramCredentialsResponseDescribeUserScramCredentialsResult(
+    user: String = "",
+    errorCode: Int = 0,
+    errorMessage: String? = "",
+    credentialInfos: List<DescribeUserScramCredentialsResponseCredentialInfo> = [],
+)
+
+internal value DescribeUserScramCredentialsResponseCredentialInfo(
+    mechanism: Int = 0,
+    iterations: Int = 0,
+)
+
+internal fun readDescribeUserScramCredentialsResponse(r: Reader, v: Int): DescribeUserScramCredentialsResponse {
+    let flex = true
+    var m = DescribeUserScramCredentialsResponse()
+    m.throttleTimeMs = r.int32()
+    m.errorCode = r.int16()
+    m.errorMessage = r.flexNullableString(flex)
+    let nResults = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsResults = List<DescribeUserScramCredentialsResponseDescribeUserScramCredentialsResult>()
+    for i in 0..<(if nResults > r.left { 0 } else { nResults }) {
+        itemsResults.add(readDescribeUserScramCredentialsResponseDescribeUserScramCredentialsResult(r, v, flex))
+    }
+    m.results = itemsResults
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readDescribeUserScramCredentialsResponseDescribeUserScramCredentialsResult(r: Reader, v: Int, flex: Bool): DescribeUserScramCredentialsResponseDescribeUserScramCredentialsResult {
+    var m = DescribeUserScramCredentialsResponseDescribeUserScramCredentialsResult()
+    m.user = r.flexString(flex)
+    m.errorCode = r.int16()
+    m.errorMessage = r.flexNullableString(flex)
+    let nCredentialInfos = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsCredentialInfos = List<DescribeUserScramCredentialsResponseCredentialInfo>()
+    for i in 0..<(if nCredentialInfos > r.left { 0 } else { nCredentialInfos }) {
+        itemsCredentialInfos.add(readDescribeUserScramCredentialsResponseCredentialInfo(r, v, flex))
+    }
+    m.credentialInfos = itemsCredentialInfos
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readDescribeUserScramCredentialsResponseCredentialInfo(r: Reader, v: Int, flex: Bool): DescribeUserScramCredentialsResponseCredentialInfo {
+    var m = DescribeUserScramCredentialsResponseCredentialInfo()
+    m.mechanism = r.int8()
+    m.iterations = r.int32()
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeDescribeUserScramCredentialsResponse(w: Writer, v: Int, m: DescribeUserScramCredentialsResponse) {
+    let flex = true
+    w.int32(m.throttleTimeMs)
+    w.int16(m.errorCode)
+    w.flexNullableString(m.errorMessage, flex)
+    w.flexCount(m.results.count, flex)
+    for item in m.results {
+        writeDescribeUserScramCredentialsResponseDescribeUserScramCredentialsResult(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeDescribeUserScramCredentialsResponseDescribeUserScramCredentialsResult(w: Writer, v: Int, flex: Bool, m: DescribeUserScramCredentialsResponseDescribeUserScramCredentialsResult) {
+    w.flexString(m.user, flex)
+    w.int16(m.errorCode)
+    w.flexNullableString(m.errorMessage, flex)
+    w.flexCount(m.credentialInfos.count, flex)
+    for item in m.credentialInfos {
+        writeDescribeUserScramCredentialsResponseCredentialInfo(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeDescribeUserScramCredentialsResponseCredentialInfo(w: Writer, v: Int, flex: Bool, m: DescribeUserScramCredentialsResponseCredentialInfo) {
+    w.int8(m.mechanism)
+    w.int32(m.iterations)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// AlterUserScramCredentialsRequest: versions 0, flexible 0+.
+
+internal value AlterUserScramCredentialsRequest(
+    deletions: List<AlterUserScramCredentialsRequestScramCredentialDeletion> = [],
+    upsertions: List<AlterUserScramCredentialsRequestScramCredentialUpsertion> = [],
+)
+
+internal value AlterUserScramCredentialsRequestScramCredentialDeletion(
+    name: String = "",
+    mechanism: Int = 0,
+)
+
+internal value AlterUserScramCredentialsRequestScramCredentialUpsertion(
+    name: String = "",
+    mechanism: Int = 0,
+    iterations: Int = 0,
+    salt: Bytes = Bytes.empty(),
+    saltedPassword: Bytes = Bytes.empty(),
+)
+
+internal fun readAlterUserScramCredentialsRequest(r: Reader, v: Int): AlterUserScramCredentialsRequest {
+    let flex = true
+    var m = AlterUserScramCredentialsRequest()
+    let nDeletions = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsDeletions = List<AlterUserScramCredentialsRequestScramCredentialDeletion>()
+    for i in 0..<(if nDeletions > r.left { 0 } else { nDeletions }) {
+        itemsDeletions.add(readAlterUserScramCredentialsRequestScramCredentialDeletion(r, v, flex))
+    }
+    m.deletions = itemsDeletions
+    let nUpsertions = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsUpsertions = List<AlterUserScramCredentialsRequestScramCredentialUpsertion>()
+    for i in 0..<(if nUpsertions > r.left { 0 } else { nUpsertions }) {
+        itemsUpsertions.add(readAlterUserScramCredentialsRequestScramCredentialUpsertion(r, v, flex))
+    }
+    m.upsertions = itemsUpsertions
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readAlterUserScramCredentialsRequestScramCredentialDeletion(r: Reader, v: Int, flex: Bool): AlterUserScramCredentialsRequestScramCredentialDeletion {
+    var m = AlterUserScramCredentialsRequestScramCredentialDeletion()
+    m.name = r.flexString(flex)
+    m.mechanism = r.int8()
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readAlterUserScramCredentialsRequestScramCredentialUpsertion(r: Reader, v: Int, flex: Bool): AlterUserScramCredentialsRequestScramCredentialUpsertion {
+    var m = AlterUserScramCredentialsRequestScramCredentialUpsertion()
+    m.name = r.flexString(flex)
+    m.mechanism = r.int8()
+    m.iterations = r.int32()
+    m.salt = r.flexBytes(flex)
+    m.saltedPassword = r.flexBytes(flex)
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeAlterUserScramCredentialsRequest(w: Writer, v: Int, m: AlterUserScramCredentialsRequest) {
+    let flex = true
+    w.flexCount(m.deletions.count, flex)
+    for item in m.deletions {
+        writeAlterUserScramCredentialsRequestScramCredentialDeletion(w, v, flex, item)
+    }
+    w.flexCount(m.upsertions.count, flex)
+    for item in m.upsertions {
+        writeAlterUserScramCredentialsRequestScramCredentialUpsertion(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeAlterUserScramCredentialsRequestScramCredentialDeletion(w: Writer, v: Int, flex: Bool, m: AlterUserScramCredentialsRequestScramCredentialDeletion) {
+    w.flexString(m.name, flex)
+    w.int8(m.mechanism)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeAlterUserScramCredentialsRequestScramCredentialUpsertion(w: Writer, v: Int, flex: Bool, m: AlterUserScramCredentialsRequestScramCredentialUpsertion) {
+    w.flexString(m.name, flex)
+    w.int8(m.mechanism)
+    w.int32(m.iterations)
+    w.flexBytes(m.salt, flex)
+    w.flexBytes(m.saltedPassword, flex)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// AlterUserScramCredentialsResponse: versions 0, flexible 0+.
+
+internal value AlterUserScramCredentialsResponse(
+    throttleTimeMs: Int = 0,
+    results: List<AlterUserScramCredentialsResponseAlterUserScramCredentialsResult> = [],
+)
+
+internal value AlterUserScramCredentialsResponseAlterUserScramCredentialsResult(
+    user: String = "",
+    errorCode: Int = 0,
+    errorMessage: String? = "",
+)
+
+internal fun readAlterUserScramCredentialsResponse(r: Reader, v: Int): AlterUserScramCredentialsResponse {
+    let flex = true
+    var m = AlterUserScramCredentialsResponse()
+    m.throttleTimeMs = r.int32()
+    let nResults = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsResults = List<AlterUserScramCredentialsResponseAlterUserScramCredentialsResult>()
+    for i in 0..<(if nResults > r.left { 0 } else { nResults }) {
+        itemsResults.add(readAlterUserScramCredentialsResponseAlterUserScramCredentialsResult(r, v, flex))
+    }
+    m.results = itemsResults
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readAlterUserScramCredentialsResponseAlterUserScramCredentialsResult(r: Reader, v: Int, flex: Bool): AlterUserScramCredentialsResponseAlterUserScramCredentialsResult {
+    var m = AlterUserScramCredentialsResponseAlterUserScramCredentialsResult()
+    m.user = r.flexString(flex)
+    m.errorCode = r.int16()
+    m.errorMessage = r.flexNullableString(flex)
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeAlterUserScramCredentialsResponse(w: Writer, v: Int, m: AlterUserScramCredentialsResponse) {
+    let flex = true
+    w.int32(m.throttleTimeMs)
+    w.flexCount(m.results.count, flex)
+    for item in m.results {
+        writeAlterUserScramCredentialsResponseAlterUserScramCredentialsResult(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeAlterUserScramCredentialsResponseAlterUserScramCredentialsResult(w: Writer, v: Int, flex: Bool, m: AlterUserScramCredentialsResponseAlterUserScramCredentialsResult) {
+    w.flexString(m.user, flex)
+    w.int16(m.errorCode)
+    w.flexNullableString(m.errorMessage, flex)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// DescribeLogDirsRequest: versions 1-5, flexible 2+.
+
+internal value DescribeLogDirsRequest(
+    topics: List<DescribeLogDirsRequestDescribableLogDirTopic>? = [],
+)
+
+internal value DescribeLogDirsRequestDescribableLogDirTopic(
+    topic: String = "",
+    partitions: List<Int> = [],
+)
+
+internal fun readDescribeLogDirsRequest(r: Reader, v: Int): DescribeLogDirsRequest {
+    let flex = v >= 2
+    var m = DescribeLogDirsRequest()
+    let nTopics = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsTopics = List<DescribeLogDirsRequestDescribableLogDirTopic>()
+    for i in 0..<(if nTopics > r.left { 0 } else { nTopics }) {
+        itemsTopics.add(readDescribeLogDirsRequestDescribableLogDirTopic(r, v, flex))
+    }
+    m.topics = if nTopics < 0 and (true) { null } else { itemsTopics }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readDescribeLogDirsRequestDescribableLogDirTopic(r: Reader, v: Int, flex: Bool): DescribeLogDirsRequestDescribableLogDirTopic {
+    var m = DescribeLogDirsRequestDescribableLogDirTopic()
+    m.topic = r.flexString(flex)
+    let nPartitions = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsPartitions = List<Int>()
+    for i in 0..<(if nPartitions > r.left { 0 } else { nPartitions }) {
+        itemsPartitions.add(r.int32())
+    }
+    m.partitions = itemsPartitions
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeDescribeLogDirsRequest(w: Writer, v: Int, m: DescribeLogDirsRequest) {
+    let flex = v >= 2
+    let listTopics = m.topics
+    if listTopics == null {
+        w.flexCount(-1, flex)
+    } else {
+        w.flexCount(listTopics.count, flex)
+        for item in listTopics {
+            writeDescribeLogDirsRequestDescribableLogDirTopic(w, v, flex, item)
+        }
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeDescribeLogDirsRequestDescribableLogDirTopic(w: Writer, v: Int, flex: Bool, m: DescribeLogDirsRequestDescribableLogDirTopic) {
+    w.flexString(m.topic, flex)
+    w.flexCount(m.partitions.count, flex)
+    for item in m.partitions {
+        w.int32(item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// DescribeLogDirsResponse: versions 1-5, flexible 2+.
+
+internal value DescribeLogDirsResponse(
+    throttleTimeMs: Int = 0,
+    errorCode: Int = 0,
+    results: List<DescribeLogDirsResponseDescribeLogDirsResult> = [],
+)
+
+internal value DescribeLogDirsResponseDescribeLogDirsResult(
+    errorCode: Int = 0,
+    logDir: String = "",
+    topics: List<DescribeLogDirsResponseDescribeLogDirsTopic> = [],
+    totalBytes: Int = -1,
+    usableBytes: Int = -1,
+    isCordoned: Bool = false,
+)
+
+internal value DescribeLogDirsResponseDescribeLogDirsTopic(
+    name: String = "",
+    partitions: List<DescribeLogDirsResponseDescribeLogDirsPartition> = [],
+)
+
+internal value DescribeLogDirsResponseDescribeLogDirsPartition(
+    partitionIndex: Int = 0,
+    partitionSize: Int = 0,
+    offsetLag: Int = 0,
+    isFutureKey: Bool = false,
+)
+
+internal fun readDescribeLogDirsResponse(r: Reader, v: Int): DescribeLogDirsResponse {
+    let flex = v >= 2
+    var m = DescribeLogDirsResponse()
+    m.throttleTimeMs = r.int32()
+    if v >= 3 {
+        m.errorCode = r.int16()
+    }
+    let nResults = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsResults = List<DescribeLogDirsResponseDescribeLogDirsResult>()
+    for i in 0..<(if nResults > r.left { 0 } else { nResults }) {
+        itemsResults.add(readDescribeLogDirsResponseDescribeLogDirsResult(r, v, flex))
+    }
+    m.results = itemsResults
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readDescribeLogDirsResponseDescribeLogDirsResult(r: Reader, v: Int, flex: Bool): DescribeLogDirsResponseDescribeLogDirsResult {
+    var m = DescribeLogDirsResponseDescribeLogDirsResult()
+    m.errorCode = r.int16()
+    m.logDir = r.flexString(flex)
+    let nTopics = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsTopics = List<DescribeLogDirsResponseDescribeLogDirsTopic>()
+    for i in 0..<(if nTopics > r.left { 0 } else { nTopics }) {
+        itemsTopics.add(readDescribeLogDirsResponseDescribeLogDirsTopic(r, v, flex))
+    }
+    m.topics = itemsTopics
+    if v >= 4 {
+        m.totalBytes = r.int64()
+    }
+    if v >= 4 {
+        m.usableBytes = r.int64()
+    }
+    if v >= 5 {
+        m.isCordoned = r.bool()
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readDescribeLogDirsResponseDescribeLogDirsTopic(r: Reader, v: Int, flex: Bool): DescribeLogDirsResponseDescribeLogDirsTopic {
+    var m = DescribeLogDirsResponseDescribeLogDirsTopic()
+    m.name = r.flexString(flex)
+    let nPartitions = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsPartitions = List<DescribeLogDirsResponseDescribeLogDirsPartition>()
+    for i in 0..<(if nPartitions > r.left { 0 } else { nPartitions }) {
+        itemsPartitions.add(readDescribeLogDirsResponseDescribeLogDirsPartition(r, v, flex))
+    }
+    m.partitions = itemsPartitions
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readDescribeLogDirsResponseDescribeLogDirsPartition(r: Reader, v: Int, flex: Bool): DescribeLogDirsResponseDescribeLogDirsPartition {
+    var m = DescribeLogDirsResponseDescribeLogDirsPartition()
+    m.partitionIndex = r.int32()
+    m.partitionSize = r.int64()
+    m.offsetLag = r.int64()
+    m.isFutureKey = r.bool()
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeDescribeLogDirsResponse(w: Writer, v: Int, m: DescribeLogDirsResponse) {
+    let flex = v >= 2
+    w.int32(m.throttleTimeMs)
+    if v >= 3 {
+        w.int16(m.errorCode)
+    }
+    w.flexCount(m.results.count, flex)
+    for item in m.results {
+        writeDescribeLogDirsResponseDescribeLogDirsResult(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeDescribeLogDirsResponseDescribeLogDirsResult(w: Writer, v: Int, flex: Bool, m: DescribeLogDirsResponseDescribeLogDirsResult) {
+    w.int16(m.errorCode)
+    w.flexString(m.logDir, flex)
+    w.flexCount(m.topics.count, flex)
+    for item in m.topics {
+        writeDescribeLogDirsResponseDescribeLogDirsTopic(w, v, flex, item)
+    }
+    if v >= 4 {
+        w.int64(m.totalBytes)
+    }
+    if v >= 4 {
+        w.int64(m.usableBytes)
+    }
+    if v >= 5 {
+        w.bool(m.isCordoned)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeDescribeLogDirsResponseDescribeLogDirsTopic(w: Writer, v: Int, flex: Bool, m: DescribeLogDirsResponseDescribeLogDirsTopic) {
+    w.flexString(m.name, flex)
+    w.flexCount(m.partitions.count, flex)
+    for item in m.partitions {
+        writeDescribeLogDirsResponseDescribeLogDirsPartition(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeDescribeLogDirsResponseDescribeLogDirsPartition(w: Writer, v: Int, flex: Bool, m: DescribeLogDirsResponseDescribeLogDirsPartition) {
+    w.int32(m.partitionIndex)
+    w.int64(m.partitionSize)
+    w.int64(m.offsetLag)
+    w.bool(m.isFutureKey)
+    if flex {
+        w.uvarint(0)
+    }
+}

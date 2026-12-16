@@ -56,6 +56,10 @@ internal value TxnState(
     internal offsets: List<PendingOffset>,
     // When the ongoing transaction began, in milliseconds since 1970.
     internal started: Int,
+    // How many of the producer's transactions have ended: the serial the
+    // markers of the current one carry, so a partition applies each
+    // transaction's marker once, never a late copy after the next one began.
+    internal ended: Int = 0,
 )
 
 internal enum TxnCommand {
@@ -64,8 +68,11 @@ internal enum TxnCommand {
     Offsets(id: String, producerId: Int, epoch: Int, group: String, entries: List<CommitEntry>)
     Prepare(id: String, producerId: Int, epoch: Int, commit: Bool)
     // Abort the ongoing transaction with a new epoch: its timeout passed,
-    // or a producer called InitProducerId again.
-    Fence(id: String)
+    // or a producer called InitProducerId again. `started` says which
+    // transaction the caller saw: FENCE_ANY (a new producer: whatever is
+    // there), FENCE_PREPARED (one left prepared: only if still prepared),
+    // or the start of the late one (only that one, not a newer one).
+    Fence(id: String, started: Int)
     Complete(id: String)
 }
 
@@ -77,6 +84,8 @@ internal value TxnAnswer(
     internal epoch: Int = -1,
     internal parts: List<TxnPart> = [],
     internal commit: Bool = false,
+    // The ending transaction's serial (`TxnState.ended`), for its markers.
+    internal serial: Int = -1,
 )
 
 internal fun txnKey(id: String): Bytes = "x$id".bytes()
@@ -112,7 +121,7 @@ internal shared class Transactions(internal db: Database) {
             var byGroup: Map<String, List<(String, Int, CommittedOffset)>> = Map()
             for o in before.offsets {
                 var l = byGroup[o.group] ?? []
-                l.add((o.entry.topic, o.entry.partition, CommittedOffset(o.entry.offset, o.entry.metadata)))
+                l.add((o.entry.topic, o.entry.partition, CommittedOffset(o.entry.offset, o.entry.metadata, o.entry.leaderEpoch)))
                 byGroup[o.group] = l
             }
             var first = true
@@ -170,7 +179,7 @@ internal fun decide(all: Map<String, TxnState>, cmd: TxnCommand, nextId: Int): (
                 pid = nextId
                 epoch = 0
             }
-            let next = TxnState(id, pid, epoch, timeoutMs, TXN_EMPTY, [], [], [], 0)
+            let next = TxnState(id, pid, epoch, timeoutMs, TXN_EMPTY, [], [], [], 0, s.ended)
             return (TxnAnswer(ERR_NONE, pid, epoch), next)
         }
         Add(id, producerId, epoch, parts, groups, now) -> {
@@ -222,36 +231,38 @@ internal fun decide(all: Map<String, TxnState>, cmd: TxnCommand, nextId: Int): (
             let preparing = if commit { TXN_PREPARE_COMMIT } else { TXN_PREPARE_ABORT }
             let completed = if commit { TXN_COMPLETE_COMMIT } else { TXN_COMPLETE_ABORT }
             if s.phase == TXN_ONGOING {
-                return (TxnAnswer(ERR_NONE, s.producerId, s.epoch, s.parts, commit), s.copy(phase = preparing))
+                return (TxnAnswer(ERR_NONE, s.producerId, s.epoch, s.parts, commit, s.ended), s.copy(phase = preparing))
             }
             if s.phase == preparing {
                 // Asked again: the markers are written again.
-                return (TxnAnswer(ERR_NONE, s.producerId, s.epoch, s.parts, commit), null)
+                return (TxnAnswer(ERR_NONE, s.producerId, s.epoch, s.parts, commit, s.ended), null)
             }
             if s.phase == completed {
                 return (TxnAnswer(ERR_NONE, s.producerId, s.epoch, [], commit), null)
             }
             return (TxnAnswer(ERR_INVALID_TXN_STATE), null)
         }
-        Fence(id) -> {
+        Fence(id, started) -> {
             let s = all[id] ?? return (TxnAnswer(ERR_INVALID_PRODUCER_ID_MAPPING), null)
             if s.phase == TXN_PREPARE_COMMIT or s.phase == TXN_PREPARE_ABORT {
                 // Already ending: finish it as it was decided.
-                return (TxnAnswer(ERR_NONE, s.producerId, s.epoch, s.parts, s.phase == TXN_PREPARE_COMMIT), null)
+                return (TxnAnswer(ERR_NONE, s.producerId, s.epoch, s.parts, s.phase == TXN_PREPARE_COMMIT, s.ended), null)
             }
-            if s.phase != TXN_ONGOING {
+            // The round saw a transaction that has ended since, perhaps
+            // with a newer one begun: that one is left alone.
+            if s.phase != TXN_ONGOING or started == FENCE_PREPARED or (started >= 0 and s.started != started) {
                 return (TxnAnswer(ERR_NONE, s.producerId, s.epoch), null)
             }
             let epoch = if s.epoch + 1 >= 32767 { s.epoch } else { s.epoch + 1 }
-            return (TxnAnswer(ERR_NONE, s.producerId, epoch, s.parts, false), s.copy(epoch = epoch, phase = TXN_PREPARE_ABORT))
+            return (TxnAnswer(ERR_NONE, s.producerId, epoch, s.parts, false, s.ended), s.copy(epoch = epoch, phase = TXN_PREPARE_ABORT))
         }
         Complete(id) -> {
             let s = all[id] ?? return (TxnAnswer(ERR_INVALID_PRODUCER_ID_MAPPING), null)
             if s.phase == TXN_PREPARE_COMMIT {
-                return (TxnAnswer(ERR_NONE, s.producerId, s.epoch), s.copy(phase = TXN_COMPLETE_COMMIT, parts = [], groups = [], offsets = []))
+                return (TxnAnswer(ERR_NONE, s.producerId, s.epoch), s.copy(phase = TXN_COMPLETE_COMMIT, parts = [], groups = [], offsets = [], ended = s.ended + 1))
             }
             if s.phase == TXN_PREPARE_ABORT {
-                return (TxnAnswer(ERR_NONE, s.producerId, s.epoch), s.copy(phase = TXN_COMPLETE_ABORT, parts = [], groups = [], offsets = []))
+                return (TxnAnswer(ERR_NONE, s.producerId, s.epoch), s.copy(phase = TXN_COMPLETE_ABORT, parts = [], groups = [], offsets = [], ended = s.ended + 1))
             }
             return (TxnAnswer(ERR_NONE, s.producerId, s.epoch), null)
         }
@@ -273,7 +284,10 @@ internal fun runTxn(b: Broker, cmd: TxnCommand): TxnAnswer {
     if link != null {
         let answer = match link.meta(MetaCommand.Txn(cmd)) {
             Ok(a) -> a
-            Err(_) -> return TxnAnswer(ERR_COORDINATOR_NOT_AVAILABLE)
+            Err(e) -> {
+                printError("transaction command not decided: $e")
+                return TxnAnswer(ERR_COORDINATOR_NOT_AVAILABLE)
+            }
         }
         return binary.decode<TxnAnswer>(answer).ok() ?? TxnAnswer(codeOf(answer))
     }
@@ -315,7 +329,7 @@ internal fun markerCommits(batch: Bytes): Bool? {
 
 // Write a marker to one partition, through its leader in a cluster,
 // trying again while the leader moves: an error code.
-internal fun writeMarker(b: Broker, p: TxnPart, producerId: Int, epoch: Int, commit: Bool): Int {
+internal fun writeMarker(b: Broker, p: TxnPart, producerId: Int, epoch: Int, commit: Bool, serial: Int): Int {
     let part = b.topics.get(p.topic)?.partitions?.getOrNull(p.partition) ?? return ERR_NONE
     let now = __clockWallNanos() / 1000000
     let batch = markerBatch(producerId, epoch, commit, now)
@@ -325,13 +339,15 @@ internal fun writeMarker(b: Broker, p: TxnPart, producerId: Int, epoch: Int, com
             Ok(h) -> h
             Err(_) -> return ERR_CORRUPT_MESSAGE
         }
-        let done = part.append([(h, batch)], now, b.options.syncWrites)
+        let done = part.append([(h, batch)], now, b.options.syncWrites, serial = serial)
         return done[0].error
     }
     let started = monotonicMs()
     var last = ERR_REQUEST_TIMED_OUT
     while monotonicMs() - started < 30000 {
-        match link.submit(part.group, binary.encode(PartCommand.Append([batch], now))) {
+        // A retry may apply a copy of the marker after the first one: the
+        // serial makes the partition skip it.
+        match link.submit(part.group, binary.encode(PartCommand.Marker(batch, now, serial))) {
             Ok(answer) -> {
                 let done = decodeAppended(answer) ?? [Appended(ERR_UNKNOWN_SERVER_ERROR)]
                 last = if done.isEmpty { ERR_UNKNOWN_SERVER_ERROR } else { done[0].error }
@@ -351,7 +367,7 @@ internal fun writeMarker(b: Broker, p: TxnPart, producerId: Int, epoch: Int, com
 // coordinator's next round finishes it.
 internal fun finishTxn(b: Broker, id: String, prepared: TxnAnswer): Int {
     for p in prepared.parts {
-        let e = writeMarker(b, p, prepared.producerId, prepared.epoch, prepared.commit)
+        let e = writeMarker(b, p, prepared.producerId, prepared.epoch, prepared.commit, prepared.serial)
         if e != ERR_NONE {
             return e
         }
@@ -361,16 +377,29 @@ internal fun finishTxn(b: Broker, id: String, prepared: TxnAnswer): Int {
 
 // The coordinator's round: abort the transactions past their timeout,
 // and finish those a coordinator prepared and did not complete.
-internal fun expireTransactions(b: Broker) {
+// A transaction counts as left prepared once two rounds in a row saw it
+// prepared at the same epoch: an EndTxn still writing its markers is not
+// raced. `before` holds what the last round saw; the answer, this one's.
+internal fun expireTransactions(b: Broker, before: Set<String>): Set<String> {
     let now = __clockWallNanos() / 1000000
+    var prepared = Set<String>()
     for s in b.txns.list() {
         let late = s.phase == TXN_ONGOING and now - s.started > s.timeoutMs
-        let stuck = s.phase == TXN_PREPARE_COMMIT or s.phase == TXN_PREPARE_ABORT
+        var stuck = false
+        if s.phase == TXN_PREPARE_COMMIT or s.phase == TXN_PREPARE_ABORT {
+            let seen = "${s.producerId}:${s.epoch}:${s.id}"
+            prepared.add(seen)
+            stuck = before.contains(seen)
+        }
         if late or stuck {
-            let answer = runTxn(b, TxnCommand.Fence(s.id))
+            let answer = runTxn(b, TxnCommand.Fence(s.id, if late { s.started } else { FENCE_PREPARED }))
             if answer.error == ERR_NONE {
                 _ = finishTxn(b, s.id, answer)
             }
         }
     }
+    return prepared
 }
+
+internal const FENCE_ANY: Int = -2
+internal const FENCE_PREPARED: Int = -1

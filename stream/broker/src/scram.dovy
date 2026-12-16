@@ -1,0 +1,255 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// SCRAM user credentials, as Kafka keeps them for SASL/SCRAM: per user
+// and mechanism (SCRAM-SHA-256 or SCRAM-SHA-512), the iterations, the salt
+// and the salted password the admin client computed. Clients connect
+// without authentication for now, so the credentials are only kept, listed
+// and changed (DescribeUserScramCredentials 50, AlterUserScramCredentials
+// 51); they are stored in Dovy-DB and in a cluster changed through the
+// metadata group, ready for SASL/SCRAM.
+
+import encoding.binary
+import dovydb.{Database, Change, DbError}
+
+internal const SCRAM_SHA_256: Int = 1
+internal const SCRAM_SHA_512: Int = 2
+internal const SCRAM_MIN_ITERATIONS: Int = 4096
+internal const SCRAM_MAX_ITERATIONS: Int = 16384
+
+internal const ERR_UNSUPPORTED_SASL_MECHANISM: Int = 33
+internal const ERR_RESOURCE_NOT_FOUND: Int = 91
+internal const ERR_DUPLICATE_RESOURCE: Int = 92
+internal const ERR_UNACCEPTABLE_CREDENTIAL: Int = 93
+
+internal value ScramCredential(
+    internal user: String,
+    internal mechanism: Int,
+    internal iterations: Int,
+    internal salt: Bytes,
+    internal saltedPassword: Bytes,
+)
+
+internal value ScramDeletion(internal user: String, internal mechanism: Int)
+
+internal value ScramList(internal items: List<ScramCredential>)
+
+internal fun scramKey(): Bytes = "mscram".bytes()
+
+internal shared class ScramStore(internal db: Database) {
+    var items: List<ScramCredential> = []
+
+    internal fun all(): List<ScramCredential> = items
+
+    internal fun restore(list: List<ScramCredential>) {
+        items = list
+    }
+
+    internal fun has(user: String, mechanism: Int): Bool = items.any({ it.user == user and it.mechanism == mechanism })
+
+    internal fun ofUser(user: String): List<ScramCredential> = items.filter({ it.user == user })
+}
+
+internal fun loadScram(db: Database, into: ScramStore): Result<Unit, DbError> {
+    let stored = readKey(db, scramKey())?
+    if stored != null {
+        let list = binary.decode<ScramList>(stored).ok()
+        if list != null {
+            into.restore(list.items)
+        }
+    }
+    return Ok(())
+}
+
+// Put in `upserted` (replacing the same user and mechanism) and take out
+// `deleted`, stored in one write.
+internal fun changeScram(store: ScramStore, upserted: List<ScramCredential>, deleted: List<ScramDeletion>, extra: List<Change> = []): Result<Unit, DbError> {
+    var next = List<ScramCredential>()
+    for c in store.all() {
+        let gone = deleted.any({ d -> d.user == c.user and d.mechanism == c.mechanism })
+        let replaced = upserted.any({ u -> u.user == c.user and u.mechanism == c.mechanism })
+        if not gone and not replaced {
+            next.add(c)
+        }
+    }
+    next.addAll(upserted)
+    var writes = extra
+    writes.add(Change(scramKey(), binary.encode(ScramList(next))))
+    store.db.applyWrites(writes)?
+    store.restore(next)
+    return Ok(())
+}
+
+// Change the credentials here alone, or through the metadata group. An
+// error code.
+internal fun updateScram(b: Broker, upserted: List<ScramCredential>, deleted: List<ScramDeletion>): Int {
+    let link = b.link()
+    if link != null {
+        return match link.meta(MetaCommand.ChangeScram(upserted, deleted)) {
+            Ok(a) -> codeOf(a)
+            Err(_) -> ERR_REQUEST_TIMED_OUT
+        }
+    }
+    return match changeScram(b.scram, upserted, deleted) {
+        Ok(_) -> ERR_NONE
+        Err(_) -> ERR_KAFKA_STORAGE_ERROR
+    }
+}
+
+// --- DescribeUserScramCredentials (50) ---
+
+internal fun describeUserScramCredentials(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readDescribeUserScramCredentialsRequest(r, v)
+    var results = List<DescribeUserScramCredentialsResponseDescribeUserScramCredentialsResult>()
+    if not permits(b, h, RES_CLUSTER, "kafka-cluster", OP_DESCRIBE) {
+        let w = Writer()
+        writeDescribeUserScramCredentialsResponse(w, v, DescribeUserScramCredentialsResponse(errorCode = ERR_CLUSTER_AUTHORIZATION_FAILED, errorMessage = null))
+        return w.toBytes()
+    }
+    // No names, or an empty list, describe every user.
+    var names = List<String>()
+    let asked = req.users ?? []
+    if asked.isEmpty {
+        for c in b.scram.all() {
+            if not names.contains(c.user) {
+                names.add(c.user)
+            }
+        }
+    } else {
+        for u in asked {
+            names.add(u.name)
+        }
+    }
+    var seen = List<String>()
+    var reported = List<String>()
+    for name in names {
+        if seen.contains(name) {
+            if not reported.contains(name) {
+                reported.add(name)
+                results.add(DescribeUserScramCredentialsResponseDescribeUserScramCredentialsResult(user = name, errorCode = ERR_DUPLICATE_RESOURCE, errorMessage = "Cannot describe SCRAM credentials for the same user twice in a single request"))
+            }
+            continue
+        }
+        seen.add(name)
+    }
+    for name in seen {
+        if reported.contains(name) {
+            continue
+        }
+        let creds = b.scram.ofUser(name)
+        if creds.isEmpty {
+            results.add(DescribeUserScramCredentialsResponseDescribeUserScramCredentialsResult(user = name, errorCode = ERR_RESOURCE_NOT_FOUND, errorMessage = "Attempt to describe nonexistent user"))
+        } else {
+            results.add(DescribeUserScramCredentialsResponseDescribeUserScramCredentialsResult(
+                user = name,
+                errorMessage = null,
+                credentialInfos = creds.map { DescribeUserScramCredentialsResponseCredentialInfo(it.mechanism, it.iterations) },
+            ))
+        }
+    }
+    let w = Writer()
+    writeDescribeUserScramCredentialsResponse(w, v, DescribeUserScramCredentialsResponse(errorMessage = null, results = results))
+    return w.toBytes()
+}
+
+// --- AlterUserScramCredentials (51) ---
+
+// Why one change cannot be made, as Kafka words it, or null.
+internal fun scramProblem(b: Broker, user: String, mechanism: Int, iterations: Int?, salt: Bytes?, salted: Bytes?): (Int, String)? {
+    if user.isEmpty {
+        return (ERR_UNACCEPTABLE_CREDENTIAL, "Username must not be empty")
+    }
+    if mechanism != SCRAM_SHA_256 and mechanism != SCRAM_SHA_512 {
+        return (ERR_UNSUPPORTED_SASL_MECHANISM, "Unknown SCRAM mechanism")
+    }
+    let n = iterations ?? return if b.scram.has(user, mechanism) { null } else { (ERR_RESOURCE_NOT_FOUND, "Attempt to delete a user credential that does not exist") }
+    if n < SCRAM_MIN_ITERATIONS {
+        return (ERR_UNACCEPTABLE_CREDENTIAL, "Too few iterations")
+    }
+    if n > SCRAM_MAX_ITERATIONS {
+        return (ERR_UNACCEPTABLE_CREDENTIAL, "Too many iterations")
+    }
+    if (salt?.isEmpty ?? true) or (salted?.isEmpty ?? true) {
+        return (ERR_UNACCEPTABLE_CREDENTIAL, "Credential must have a salt and a salted password")
+    }
+    return null
+}
+
+internal fun alterUserScramCredentials(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readAlterUserScramCredentialsRequest(r, v)
+    var users = List<String>()
+    for d in req.deletions {
+        users.add(d.name)
+    }
+    for u in req.upsertions {
+        users.add(u.name)
+    }
+    var order = List<String>()
+    var twice = List<String>()
+    for name in users {
+        if order.contains(name) {
+            if not twice.contains(name) {
+                twice.add(name)
+            }
+        } else {
+            order.add(name)
+        }
+    }
+    let allowed = permits(b, h, RES_CLUSTER, "kafka-cluster", OP_ALTER)
+    var errors: Map<String, (Int, String)> = Map()
+    var upserted = List<ScramCredential>()
+    var deleted = List<ScramDeletion>()
+    for d in req.deletions {
+        if not allowed {
+            errors[d.name] = (ERR_CLUSTER_AUTHORIZATION_FAILED, "")
+        } else if twice.contains(d.name) {
+            errors[d.name] = (ERR_DUPLICATE_RESOURCE, "A user credential cannot be altered twice in the same request")
+        } else {
+            let problem = scramProblem(b, d.name, d.mechanism, null, null, null)
+            if problem != null {
+                errors[d.name] = problem
+            } else {
+                deleted.add(ScramDeletion(d.name, d.mechanism))
+            }
+        }
+    }
+    for u in req.upsertions {
+        if not allowed {
+            errors[u.name] = (ERR_CLUSTER_AUTHORIZATION_FAILED, "")
+        } else if twice.contains(u.name) {
+            errors[u.name] = (ERR_DUPLICATE_RESOURCE, "A user credential cannot be altered twice in the same request")
+        } else {
+            let problem = scramProblem(b, u.name, u.mechanism, u.iterations, u.salt, u.saltedPassword)
+            if problem != null {
+                errors[u.name] = problem
+            } else {
+                upserted.add(ScramCredential(u.name, u.mechanism, u.iterations, u.salt, u.saltedPassword))
+            }
+        }
+    }
+    if not upserted.isEmpty or not deleted.isEmpty {
+        let code = updateScram(b, upserted, deleted)
+        if code != ERR_NONE {
+            for c in upserted {
+                errors[c.user] = (code, "")
+            }
+            for d in deleted {
+                errors[d.user] = (code, "")
+            }
+        }
+    }
+    var results = List<AlterUserScramCredentialsResponseAlterUserScramCredentialsResult>()
+    for name in order {
+        let e = errors[name]
+        if e == null {
+            results.add(AlterUserScramCredentialsResponseAlterUserScramCredentialsResult(user = name, errorMessage = null))
+        } else {
+            results.add(AlterUserScramCredentialsResponseAlterUserScramCredentialsResult(user = name, errorCode = e.0, errorMessage = if e.1.isEmpty { null } else { e.1 }))
+        }
+    }
+    let w = Writer()
+    writeAlterUserScramCredentialsResponse(w, v, AlterUserScramCredentialsResponse(results = results))
+    return w.toBytes()
+}

@@ -18,7 +18,7 @@ fun cleanerServer(name: String): (Database, StreamServer) {
     let dir = ".dovy-build/stream-compact-$name-${__wallNanos()}"
     _ = fs.createDir(dir, parents = true)
     let db = Database.open(dir).ok() ?? fail("db")
-    let server = match StreamServer.start(db, StreamOptions(retentionCheck = 1h)) {
+    let server = match StreamServer.start(db, StreamOptions(retentionCheck = 1h, cleanerBackoff = 1h)) {
         Ok(s) -> s
         Err(e) -> fail(e.detail)
     }

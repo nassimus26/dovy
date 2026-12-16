@@ -20,6 +20,7 @@ internal value Topic(internal name: String, internal partitions: List<Partition>
     }
     internal get retentionMs: Int = (configs["retention.ms"]?.toInt()) ?? DEFAULT_RETENTION_MS
     internal get retentionBytes: Int = (configs["retention.bytes"]?.toInt()) ?? -1
+    internal get maxMessageBytes: Int = (configs["max.message.bytes"]?.toInt()) ?? DEFAULT_MAX_MESSAGE_BYTES
     internal get compacted: Bool = (configs["cleanup.policy"] ?? "delete").contains("compact")
     // Whether retention deletes old batches: "delete", alone or with
     // "compact".
@@ -147,6 +148,17 @@ internal shared class Topics(internal db: Database) {
             }
         }
         return true
+    }
+
+    // Put `t` in place of the topic of the same name (more partitions,
+    // new settings).
+    internal fun replace(t: Topic) {
+        all[t.name] = t
+        for p in t.partitions {
+            if p.group != 0 {
+                byGroup[p.group] = p
+            }
+        }
     }
 
     internal fun remove(name: String): Topic? {

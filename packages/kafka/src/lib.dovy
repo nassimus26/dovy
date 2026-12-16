@@ -833,7 +833,8 @@ pub class Admin(internal handle: Ptr<Unit>?, internal queue: Ptr<Unit>?) : Close
         return results(EVENT_DELETE_TOPICS, timeout)
     }
 
-    // The topics of the cluster, by name.
+    // The topics of the cluster, by name, Kafka's internal topics left out
+    // as Kafka's admin client leaves them out by default.
     pub fun topics(timeout: Duration = 10s): Result<List<TopicInfo>, KafkaError> {
         var out: List<TopicInfo> = []
         unsafe {
@@ -855,7 +856,9 @@ pub class Admin(internal handle: Ptr<Unit>?, internal queue: Ptr<Unit>?) : Close
                         let text = t.cast<Ptr<u8>?>().read()
                         let name = if text != null { String.fromC(text) } else { "" }
                         let partitions = Int(t.offset(8).cast<i32>().read())
-                        out.add(TopicInfo(name, partitions))
+                        if name != "__consumer_offsets" and name != "__transaction_state" {
+                            out.add(TopicInfo(name, partitions))
+                        }
                     }
                 }
                 rd_kafka_metadata_destroy(md)

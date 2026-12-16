@@ -274,6 +274,42 @@ test "a flush leaves out deletions with nothing under them" {
     db.close()
 }
 
+test "compaction merges the newest tables and leaves a big old one alone" {
+    let db = Db.open(fresh("tiers"), Options(memtableBytes = 1 << 30, maxTables = 3)).must()
+    // One big table, then small ones on top of it.
+    for i in 0..<400 {
+        write(db, "k$i", "old $i")
+    }
+    _ = db.flush().must()
+    let big = db.tables[0].id
+    for round in 0..<3 {
+        write(db, "k${round}", "new $round")
+        _ = db.flush().must()
+    }
+    // Four tables: the three small ones merged, the big one untouched.
+    assert db.tableCount == 2
+    assert db.tables[1].id == big
+    // A deletion merged above the big table stays: the big table holds
+    // the key.
+    let d = db.begin()
+    d.delete(b("k10"))
+    _ = d.commit().must()
+    _ = db.flush().must()
+    write(db, "k11", "newer")
+    _ = db.flush().must()
+    assert db.tables[db.tableCount - 1].id == big
+    assert read(db, "k10") == "-"
+    assert read(db, "k11") == "newer"
+    assert read(db, "k1") == "new 1"
+    assert read(db, "k399") == "old 399"
+    // A full compaction drops the deletion and the old version together.
+    _ = db.compact().must()
+    assert db.tableCount == 1
+    assert read(db, "k10") == "-"
+    assert read(db, "k12") == "old 12"
+    db.close()
+}
+
 // A small generator, so a failing run can be replayed from its seed.
 class Rng(var state: Int) {
     fun next(bound: Int): Int {
