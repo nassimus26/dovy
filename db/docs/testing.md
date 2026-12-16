@@ -79,15 +79,22 @@ Every scenario, and which of the five properties it checks (✓). A scenario che
 | Cluster: isolation checker on every node while it churns | ✓ | ✓ |  | ✓ |  | `chaos --appenders N` |
 | Cluster: crashes during range splits and replica moves |  | ✓ | ✓ | ✓ |  | `chaos --mid-op-crashes` |
 | Cluster: power cut of every node at once |  | ✓ | ✓ |  |  | `chaos --power-cut` |
+| Cluster: node clocks up to seconds apart, with the isolation checker | ✓ | ✓ | ✓ | ✓ |  | `chaos --clock-skew-ms 4000` |
+| Cluster: a hot pair of rows on two ranges written in opposite orders from every node | ✓ | ✓ |  | ✓ | ✓ | `db/cluster` tests |
+| A failing disk: random `EIO` on reads and writes, a full disk (`ENOSPC`), torn unsynced writes at each power loss |  | ✓ | ✓ | ✓ |  | `disk` |
+| A slow disk (every call delayed) under the same faults |  | ✓ | ✓ | ✓ |  | `disk --latency-us 2000` |
+| A database written by an earlier build opened, read whole and written by this one |  | ✓ | ✓ |  |  | `db/stress` upgrade test |
+| ORM service layer: `@Transactional` transfers, rollbacks half way, `Nested` savepoints, `@Version` conflicts, vanishing clients | ✓ | ✓ | ✓ | ✓ | ✓ | `orm` |
+| ORM service layer through kill -9 of the server |  | ✓ | ✓ |  |  | `orm-crash` |
+| ORM service clients on a churning cluster | ✓ | ✓ | ✓ | ✓ |  | `chaos --orm-clients N` |
+| ORM features: `@Version` save, bulk update, stale remove, soft delete, tenants, audit stamps | ✓ | ✓ | ✓ | ✓ | ✓ | `orm-features` |
+| ORM `@History` chains and `asOf`, `@CachedRows` read-your-writes, `@Encrypted` fields never stored as text | ✓ | ✓ | ✓ | ✓ |  | `orm-history` |
 | Crash at every byte of the log, torn and damaged files, flipped bits |  | ✓ | ✓ |  |  | `db/core` tests |
 | Lost, delayed, duplicated and reordered messages, torn disk writes, replayed from a seed | ✓ | ✓ | ✓ |  |  | `db/replica`, `db/cluster` simulations |
 
 Not covered yet, and planned:
 
-- A full disk and failing writes (`ENOSPC`, `EIO`) under load: the engine must refuse commits and lose nothing it acknowledged.
-- Clock skew between nodes of a cluster, and a slow disk on one node.
-- SQL over the wire on a cluster while it churns, and deadlocks between transactions on different nodes.
-- Rolling upgrades, with nodes of two versions in one cluster.
+- Rolling upgrades with nodes of two versions in one cluster. This needs two releases; until then every build must open a database written by an earlier one (the upgrade test).
 - Soak runs of a day or more, watching memory and file counts as well as the checks above.
 
 ## Results
@@ -99,6 +106,10 @@ Measured in a 4-core cloud container, release build, on 2026-12-16. Every run be
 ![Over the PostgreSQL wire protocol: pgbench 93 to 618 transactions a second, SQL bank 355 to 477](../../site/img/dovy-db/stress-wire.svg)
 
 ![Faults survived with nothing acknowledged lost: 170 crashes and restarts, 151 partitions, 65 joins, 43 nodes lost, 50 crashes during a split, 25 during a move, 23 power cuts of every node, 25 kill -9](../../site/img/dovy-db/stress-chaos.svg)
+
+The hardest run is 40 rounds of chaos with 32 writers, 16 isolation-checked appenders, crashes in the middle of splits and replica moves, and a power cut of every node. Before the fixes listed below, 6 of these 10 seeds lost data or stranded a range; now all 10 pass, each checking 18,000 to 41,000 transactions.
+
+![40-round cluster chaos: all 10 seeds pass, checking 18k to 41k transactions each; seeds 61, 64, 69, 72, 74 and 75 failed before the fixes](../../site/img/dovy-db/stress-sweep.svg)
 
 The 28 chaos runs above checked 110,278 acknowledged transfers on every live node, and the isolation checker read a history of 149,836 cluster transactions (77,820 committed appends) with no anomaly; crashes during a split or a move are also counted among the crashes.
 
@@ -126,6 +137,14 @@ Each was fixed with a regression test in the package where it lived:
 - Two transactions updating one row of a column-stored table at read committed: the second, once the first committed, failed with a duplicate key, or wrote over the first with the row as it was before the wait. An update moves a row of a column table to a new id; the old id now points at the new one, and a writer that waited follows it, as PostgreSQL follows a row's update chain. `insert ... on conflict do update` on a column table changed nothing for the same reason.
 - A replica move cut short by a crash, after adding the new replica and before taking the old one out, left the range with one replica too many for ever, and when the extra one was later lost there was no free node to move it to. A move now marks the replica it takes out in the same log entry that adds the new one, the repair loop finishes such moves, and a lost replica that no live node can replace just leaves.
 - A range that moved away from a node and later came back to it reopened the node's old Raft log, with the members the range had back then, so the node could ask old members for votes before the leader reached it. A node a range leaves now erases its log of that range, and comes back from an empty one.
+- Copying a range to a node (a new replica, or one behind a compacted log) also took the bounds of every range whose id starts with the same digits: the scan for range 1's bounds ran up to `Q/g/1\xff`, which holds `Q/g/1009350453`. The receiver dropped or overwrote those ranges' bounds, so a range could lose the writes of a whole span of keys, or keep a leader that could serve nothing. It showed in the 40-round chaos runs as accounts next to each other all short, and as ranges with no reachable leader. A range now takes exactly its own keys. A copy also keeps the rows of the other ranges the node holds.
+- A node's view of the ranges, merged from what other nodes told it, could lack a range for a moment after a split. A scan then skipped that range's rows without an error, and a key lookup in it stopped the client. Scans now refresh the view until the ranges meet, else they fail with 40001, and a lookup goes to the nearest range, which answers that the key moved.
+- A repair copying a range to a node that had not yet heard of the range (a split moments before) could retry for minutes and hold up every other repair. The node is told the layout first, and a copy gives up after 30 s until the next repair.
+- A replica that could not reach its leader when told to copy past a compacted log went on applying later entries to its old state. It now stops serving the range and holds the entries until the copy arrives.
+- `LIKE` ignored escape characters and rejected `ESCAPE`. Every ORM query derived from `StartingWith` or `Containing` failed on Dovy-DB. `LIKE` now takes PostgreSQL's default backslash escape and an `ESCAPE` clause.
+- A failure inside an ORM `@Transactional` method left its transaction open, so the next call committed the failed call's writes.
+- With `@History`, a save refused for a stale `@Version` still wrote a version of the row. Histories then held doubles and could end with no open version.
+- A full disk was reported as a generic I/O error. It is now PostgreSQL's `53100` (no space left on device), and commits go through again as soon as there is room.
 - After every node of a cluster lost power at once, none could come back, as each waited for a seed that was also down: `ClusterConfig(startAlone = true)` starts a node anyway and keeps asking its seeds.
 
 ## Running the tests
@@ -140,6 +159,9 @@ $B locks --clients 256 --seconds 60
 $B sql --level rc --clients 128 --seconds 60
 $B crash --rounds 25
 $B chaos --rounds 20 --writers 32 --appenders 8 --mid-op-crashes --power-cut --seed 41
+$B chaos --rounds 40 --writers 32 --appenders 16 --mid-op-crashes --power-cut --orm-clients 8 --clock-skew-ms 4000 --seed 75
+$B disk --rounds 12 --write-errors-per-mille 50 --read-errors-per-mille 20 --full-every 2
+$B orm --clients 64 --seconds 60; $B orm-crash --rounds 10; $B orm-features; $B orm-history
 ```
 
 Every command prints one line per workload, `PASS` or `FAIL`, with its counters and latencies, and `--json FILE` appends it as JSON. Chaos runs depend on timing: a failing seed is run again several times, and a release is checked on a sweep of seeds.

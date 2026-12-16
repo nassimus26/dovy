@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import fs
+
+// Each fixture was written by an earlier build (`dovydb_stress
+// make-fixture`) and is never rewritten: a change of the storage format
+// must keep reading it, or come with a migration that does.
+test "databases written by earlier builds open with every row, index and column chunk, and take writes" {
+    let fixtures = fs.list("fixtures").ok() ?? []
+    assert not fixtures.isEmpty
+    for f in fixtures {
+        let dir = freshDir("t-upgrade-$f")
+        assert copyTree("fixtures/$f", dir).ok() != null
+        let problems = checkFixture(dir)
+        for p in problems {
+            print("$f: $p")
+        }
+        assert problems.isEmpty
+    }
+}
