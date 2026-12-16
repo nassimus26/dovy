@@ -1,0 +1,255 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Tiered storage through librdkafka: batches copied to a tier store,
+// dropped from local disk, and read back from the store, also after a
+// restart; retention removing the store's segments.
+
+import dovydb.{Database}
+import fs
+import kafka.{Producer, Consumer, Outgoing, Record, KafkaError}
+import http.{Server, Router, Request, Response, percentDecode}
+import objectstore.{StoreAt, Credentials}
+
+fun Result<T, KafkaError>.held<T>(): T = match self {
+    Ok(v) -> v
+    Err(e) -> fail("${e.name}: ${e.detail}")
+}
+
+fun tierPlace(name: String): String {
+    let dir = ".dovy-build/stream-tier-$name-${__wallNanos()}"
+    _ = fs.createDir("$dir/db", parents = true)
+    _ = fs.createDir("$dir/store", parents = true)
+    return dir
+}
+
+fun tierServer(dir: String): (Database, StreamServer) {
+    let db = Database.open("$dir/db").ok() ?? fail("db")
+    let server = match StreamServer.start(db, StreamOptions(retentionCheck = 1h, tier = TierStore.directory("$dir/store"))) {
+        Ok(s) -> s
+        Err(e) -> fail(e.detail)
+    }
+    return (db, server)
+}
+
+fun tierSettings(s: StreamServer): Map<String, String> {
+    var m: Map<String, String> = Map()
+    m["bootstrap.servers"] = s.bootstrap
+    m["broker.address.family"] = "v4"
+    return m
+}
+
+fun tierRead(s: StreamServer, topic: String, group: String, want: Int): List<Record> {
+    var m = tierSettings(s)
+    m["group.id"] = group
+    m["auto.offset.reset"] = "earliest"
+    m["fetch.wait.max.ms"] = "50"
+    let c = Consumer.open(m).held()
+    c.subscribe([topic]).held()
+    var out = List<Record>()
+    while out.count < want {
+        let r = c.poll(3s).held() ?? break
+        out.add(r)
+    }
+    c.close()
+    return out
+}
+
+fun tierWrite(s: StreamServer, topic: String, from: Int, count: Int) {
+    var m = tierSettings(s)
+    m["linger.ms"] = "0"
+    m["batch.num.messages"] = "20"
+    let p = Producer.open(m).held()
+    var out = List<Outgoing>()
+    for i in from..<(from + count) {
+        out.add(Outgoing(topic, "record $i".bytes()))
+    }
+    assert p.sendAll(out).held().count == count
+    p.close()
+}
+
+fun segmentFiles(dir: String): List<String> {
+    var out = List<String>()
+    for (path, isDir) in walkStore("$dir/store") {
+        if not isDir and path.endsWith(".seg") {
+            out.add(path)
+        }
+    }
+    return out
+}
+
+fun walkStore(path: String): List<(String, Bool)> {
+    var out = List<(String, Bool)>()
+    for n in fs.list(path).ok() ?? [] {
+        let full = "$path/$n"
+        let d = fs.isDirectory(full)
+        out.add((full, d))
+        if d {
+            for x in walkStore(full) {
+                out.add(x)
+            }
+        }
+    }
+    return out
+}
+
+fun tieredTopic(): Map<String, String> {
+    var configs: Map<String, String> = Map()
+    configs["remote.storage.enable"] = "true"
+    configs["segment.bytes"] = "2048"
+    return configs
+}
+
+test "old batches move to the tier store and are read back from it, also after a restart" {
+    let dir = tierPlace("read")
+    let (db, server) = tierServer(dir)
+    match server.createTopic("events", 1, tieredTopic()) {
+        Ok(_) -> {}
+        Err(e) -> fail(e.detail)
+    }
+    tierWrite(server, "events", 0, 400)
+    let t = server.tierNow()
+    assert t.uploaded > 0
+    assert t.dropped > 0
+    assert not segmentFiles(dir).isEmpty
+    // Every record, the tiered ones from the store, in order.
+    let all = tierRead(server, "events", "readers", 400)
+    assert all.count == 400
+    assert all.map({ it.offset }) == (0..<400).toList()
+    assert all[0].text == "record 0"
+    // New records go on after the tiered ones.
+    tierWrite(server, "events", 400, 10)
+    server.close()
+    db.close()
+    let (db2, again) = tierServer(dir)
+    let back = tierRead(again, "events", "after-restart", 410)
+    assert back.count == 410
+    assert back[409].text == "record 409"
+    again.close()
+    db2.close()
+}
+
+test "retention removes segments from the tier store" {
+    let dir = tierPlace("retention")
+    let (db, server) = tierServer(dir)
+    var configs = tieredTopic()
+    configs["retention.ms"] = "50"
+    match server.createTopic("short", 1, configs) {
+        Ok(_) -> {}
+        Err(e) -> fail(e.detail)
+    }
+    tierWrite(server, "short", 0, 200)
+    assert server.tierNow().uploaded > 0
+    let before = segmentFiles(dir).count
+    assert before > 0
+    sleep(100ms)
+    server.enforceRetention()
+    assert server.tierNow().deleted == before
+    assert segmentFiles(dir).isEmpty
+    server.close()
+    db.close()
+}
+
+test "a topic asks for tiered storage only where the broker has a store" {
+    let dir = ".dovy-build/stream-tier-none-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let db = Database.open(dir).ok() ?? fail("db")
+    let server = match StreamServer.start(db, StreamOptions(retentionCheck = 1h)) {
+        Ok(s) -> s
+        Err(e) -> fail(e.detail)
+    }
+    assert server.createTopic("wants-tier", 1, tieredTopic()).ok() == null
+    server.close()
+    db.close()
+}
+
+// An S3 bucket in memory, as the tier store sees it through `objectstore`.
+internal shared class TierBucket() {
+    var objects = Map<String, Bytes>()
+    var unsigned = 0
+
+    internal fun put(key: String, data: Bytes) {
+        objects[key] = data
+    }
+
+    internal fun get(key: String): Bytes? = objects.get(key)
+
+    internal fun remove(key: String) {
+        _ = objects.remove(key)
+    }
+
+    internal fun keys(prefix: String): List<String> = objects.keys.filter { it.startsWith(prefix) }
+
+    internal fun refuse() {
+        unsigned += 1
+    }
+
+    internal fun refused(): Int = unsigned
+}
+
+fun serveBucket(bucket: TierBucket, req: Request): Response {
+    if (req.header("Authorization") ?? "").startsWith("AWS4-HMAC-SHA256") == false {
+        bucket.refuse()
+        return Response.text("<Error><Code>AccessDenied</Code><Message>unsigned</Message></Error>", 403)
+    }
+    if req.path == "/tier" {
+        let prefix = req.queryParam("prefix") ?? ""
+        let keys = bucket.keys(prefix).map { "<Contents><Key>$it</Key></Contents>" }.join("")
+        return Response.text("<ListBucketResult>$keys<IsTruncated>false</IsTruncated></ListBucketResult>")
+    }
+    let key = percentDecode(req.path.drop("/tier/".charCount()))
+    if req.method == "PUT" {
+        bucket.put(key, req.body)
+        return Response.text("")
+    }
+    if req.method == "DELETE" {
+        bucket.remove(key)
+        return Response.empty()
+    }
+    let data = bucket.get(key) ?? return Response.text("<Error><Code>NoSuchKey</Code><Message>none</Message></Error>", 404)
+    return Response.bytes(data)
+}
+
+test "segments go to an S3 bucket, signed, and come back from it" {
+    let bucket = TierBucket()
+    let router = Router()
+        .get("/tier") { req -> serveBucket(bucket, req) }
+        .get("/tier/{key...}") { req -> serveBucket(bucket, req) }
+        .put("/tier/{key...}") { req -> serveBucket(bucket, req) }
+        .delete("/tier/{key...}") { req -> serveBucket(bucket, req) }
+    let listening = match Server(host = "127.0.0.1", port = 0, workers = 2).bind() {
+        Ok(l) -> l
+        Err(e) -> fail(e.message)
+    }
+    let port = listening.port
+    _ = async { listening.serve(router) }
+    let dir = tierPlace("s3")
+    let db = Database.open("$dir/db").ok() ?? fail("db")
+    let store = TierStore.s3(StoreAt("http://127.0.0.1:$port", "tier", "us-east-1", Credentials("TIERKEY", "tier/secret")), prefix = "east/")
+    let server = match StreamServer.start(db, StreamOptions(retentionCheck = 1h, tier = store)) {
+        Ok(s) -> s
+        Err(e) -> fail(e.detail)
+    }
+    var configs = tieredTopic()
+    configs["retention.ms"] = "300"
+    match server.createTopic("clicks", 1, configs) {
+        Ok(_) -> {}
+        Err(e) -> fail(e.detail)
+    }
+    tierWrite(server, "clicks", 0, 300)
+    let t = server.tierNow()
+    assert t.uploaded > 0
+    assert bucket.keys("east/clicks/0/").count == t.uploaded
+    assert bucket.refused() == 0
+    let all = tierRead(server, "clicks", "readers", 300)
+    assert all.count == 300
+    assert all[0].text == "record 0"
+    // Retention takes the segments out of the bucket.
+    sleep(400ms)
+    server.enforceRetention()
+    assert server.tierNow().deleted == t.uploaded
+    assert bucket.keys("east/").isEmpty
+    server.close()
+    db.close()
+    listening.close()
+}

@@ -45,6 +45,7 @@ internal enum ServiceCommand {
     Open(group: Int, voters: List<Int>)
     Drop(group: Int)
     Compact(group: Int, index: Int, data: Bytes)
+    Transfer(group: Int, to: Int)
     Stop
 }
 
@@ -153,6 +154,12 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                         let raft = host.group(group)
                         if raft != null {
                             _ = raft.compact(index, data)
+                        }
+                    }
+                    ServiceCommand.Transfer(group, to) -> {
+                        let raft = host.group(group)
+                        if raft != null {
+                            _ = raft.transferLeadership(to)
                         }
                     }
                     ServiceCommand.Open(group, voters) -> {
@@ -401,6 +408,12 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
     // applied; a replica that needs those entries later gets a snapshot.
     pub fun compact(group: Int, index: Int, data: Bytes = Bytes.empty()) {
         _ = post(inbox, ServiceCommand.Compact(group, index, data))
+    }
+
+    // Hand the leadership of `group`, which this node leads, to the voter
+    // `to` (spreading leaders over the nodes); nothing happens elsewhere.
+    pub fun transferLeader(group: Int, to: Int) {
+        _ = post(inbox, ServiceCommand.Transfer(group, to))
     }
 
     pub fun setPeers(peers: List<RaftPeer>) {
