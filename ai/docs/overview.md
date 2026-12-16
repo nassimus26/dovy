@@ -2,7 +2,7 @@
 
 Dovy-AI is a deep-learning stack written in Dovy and compiled ahead of time. Tensors, kernels, automatic differentiation, layers and optimizers are Dovy code, so a model is an ordinary program: type-checked, optimized with the rest of the code, and shipped as one native binary with no Python runtime behind it. It is not a wrapper around PyTorch.
 
-> **Status.** About 35% done (step 5.4 of the [roadmap](../../spec/roadmap.md)). Training on the CPU works and is tested; GPU kernels and MLIR fusion are next. See [Status](status.md).
+> **Status.** About 43% done (step 5.4 of the [roadmap](../../spec/roadmap.md)). Training on the CPU works and is tested; GPU kernels and MLIR fusion are next. See [Status](status.md).
 
 ## The parts
 

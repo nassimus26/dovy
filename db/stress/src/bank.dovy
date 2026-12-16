@@ -237,7 +237,9 @@ pub fun bank(dir: String, c: BankConfig, options: Options = Options()): Report {
             }
         }
     }
-    scope.join()
+    let watch = watchdog(stats, 30s, scope, { serving.locks.describe() })
+    watch.join(scope)
+    watch.close()
     let report = reportOf("bank", settings, stats, start)
     // Every account holds its opening balance plus what the acknowledged
     // transfers moved, before and after a reopen.

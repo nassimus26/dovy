@@ -563,14 +563,21 @@ that compares their dumps.
    which now keeps the errors of its last check (`Session.errors`).
    Test `dovyc_explains_effects_and_watches_as_dovy_does`
    (selfhost_unit). Every command and option of `dovy` is now in
-   `dovyc`. Known difference, open: the Dovy session reuses fewer
-   bodies than the Rust one, because `bodyKey` of
-   compiler/src/check/incremental.dovy keys five kinds of bodies and
-   `key` of incremental.rs all of them (lazy globals and their getters,
-   generated members, field getters, parent initializers, setters):
-   after an edit of one body `dovy check --watch` checks 1 body and
-   `dovyc check --watch` about 134, all of the prelude and small. The
-   results are the same.
+   `dovyc`. The Dovy session reuses the bodies the Rust one reuses
+   (16 Dec): `bodyKey` of compiler/src/check/incremental.dovy also
+   keys the code written for a type (with where the type is, as `key`
+   of incremental.rs), `lazy let`s, setters, lazy fields and the
+   function a subclass runs for its parent; before, about 130 small
+   bodies of the prelude were checked again after every edit. Not
+   keyed yet: a property that reads a field for a trait, and the
+   `main` of a script. tests/incremental has `classes_*` versions.
+   Specified in 18.1 and 18.7 and in neither compiler yet: `dovy run
+   --watch` (rebuild and restart on change), `dovy task NAME`
+   (`[tasks]` of dovy.toml), and the standard library has no way to
+   hear that the system asks the program to end (SIGTERM, Ctrl-C), so
+   a server cannot shut down in order. All three CLAIMED 16 Dec by the
+   thread on branch `claude/project-thread-sv90ll`, for both
+   compilers.
    Idea beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
@@ -937,7 +944,12 @@ that compares their dumps.
    cell or declared label), the display list and CPU reference
    rasterizer with PNG golden images (`toMatchGolden`, `dovy test
    --update-goldens`, images in `ui/core/goldens/`), themes, `provide`/
-   `ambient`, `ErrorBoundary`. M2 step 2 (call sites for the program's
+   `ambient`, `ErrorBoundary`; the router (routes as values, covered
+   routes dehydrated with state and focus kept by identity), forms bound
+   to a value with the 24.1 validation annotations (`form { }`,
+   `FormField`, `submit`), the accessibility audit (labels, tap targets,
+   contrast, Tab vs reading order), `animate()` on the window's clock
+   (`screen.advance`, reduced motion). M2 step 2 (call sites for the program's
    own `@View` functions) needs the wrap to add a hidden `@CallSite`
    parameter in both compilers, with signatures and ids kept identical:
    deferred, the next compiler task of this lane.

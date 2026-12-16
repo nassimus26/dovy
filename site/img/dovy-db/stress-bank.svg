@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 418" width="760" height="418" role="img" aria-label="Bank transfers on one node, every invariant checked">
+<style>.t{font:600 16px system-ui,sans-serif;fill:#191919}.s{font:13px system-ui,sans-serif;fill:#666}.l{font:13px system-ui,sans-serif;fill:#191919}.v{font:12px system-ui,sans-serif;fill:#191919}.g{stroke:#e0e0e0;stroke-width:1}.b{fill:#257de0}.n{font:11px system-ui,sans-serif;fill:#666}@media (prefers-color-scheme: dark){.t,.l,.v{fill:#efefef}.s,.n{fill:#9c9c9c}.g{stroke:#3a3a3a}.b{fill:#338ced}}</style>
+<title>Bank transfers on one node, every invariant checked</title>
+<text class="t" x="0" y="20">Bank transfers on one node, every invariant checked</text>
+<text class="s" x="0" y="42">Transactions a second over 60 s, by isolation level and clients; 4 auditors sum every account meanwhile</text>
+<line class="g" x1="250.0" y1="58" x2="250.0" y2="394"/>
+<text class="n" x="250.0" y="410" text-anchor="middle">0</text>
+<line class="g" x1="350.0" y1="58" x2="350.0" y2="394"/>
+<text class="n" x="350.0" y="410" text-anchor="middle">211</text>
+<line class="g" x1="450.0" y1="58" x2="450.0" y2="394"/>
+<text class="n" x="450.0" y="410" text-anchor="middle">422</text>
+<line class="g" x1="550.0" y1="58" x2="550.0" y2="394"/>
+<text class="n" x="550.0" y="410" text-anchor="middle">633</text>
+<line class="g" x1="650.0" y1="58" x2="650.0" y2="394"/>
+<text class="n" x="650.0" y="410" text-anchor="middle">844</text>
+<text class="l" x="240" y="82.0" text-anchor="end">Serializable, 16 clients</text>
+<path class="b" d="M250,64 h157.6 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-157.6 z"/>
+<text class="v" x="417.6" y="82.0">341 tx/s</text>
+<text class="l" x="240" y="118.0" text-anchor="end">Serializable, 64 clients</text>
+<path class="b" d="M250,100 h276.6 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-276.6 z"/>
+<text class="v" x="536.6" y="118.0">592 tx/s</text>
+<text class="l" x="240" y="154.0" text-anchor="end">Serializable, 256 clients</text>
+<path class="b" d="M250,136 h396.0 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-396.0 z"/>
+<text class="v" x="656.0" y="154.0">844 tx/s</text>
+<text class="l" x="240" y="190.0" text-anchor="end">Repeatable read, 16 clients</text>
+<path class="b" d="M250,172 h175.1 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-175.1 z"/>
+<text class="v" x="435.1" y="190.0">378 tx/s</text>
+<text class="l" x="240" y="226.0" text-anchor="end">Repeatable read, 64 clients</text>
+<path class="b" d="M250,208 h300.7 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-300.7 z"/>
+<text class="v" x="560.7" y="226.0">643 tx/s</text>
+<text class="l" x="240" y="262.0" text-anchor="end">Repeatable read, 256 clients</text>
+<path class="b" d="M250,244 h395.5 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-395.5 z"/>
+<text class="v" x="655.5" y="262.0">843 tx/s</text>
+<text class="l" x="240" y="298.0" text-anchor="end">Read committed, 16 clients</text>
+<path class="b" d="M250,280 h184.6 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-184.6 z"/>
+<text class="v" x="444.6" y="298.0">398 tx/s</text>
+<text class="l" x="240" y="334.0" text-anchor="end">Read committed, 64 clients</text>
+<path class="b" d="M250,316 h342.4 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-342.4 z"/>
+<text class="v" x="602.4" y="334.0">731 tx/s</text>
+<text class="l" x="240" y="370.0" text-anchor="end">Read committed, 256 clients</text>
+<path class="b" d="M250,352 h297.9 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-297.9 z"/>
+<text class="v" x="557.9" y="370.0">637 tx/s</text>
+</svg>

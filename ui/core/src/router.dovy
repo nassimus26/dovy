@@ -1,0 +1,118 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The router (30.11, Navigation): routes are the program's own values (an
+// `enum`, or values with typed parameters), and the back stack is state. A
+// covered route is dehydrated: its elements are freed, and the state its
+// program changed is kept by identity and found again on return, with the
+// focus it had. A route left by Back is gone, with its state.
+
+/// A back stack of routes of type `R`.
+pub class Router<R: Hash>(internal var window: Window, start: R) {
+    internal let stack: State<List<R>> = State<List<R>>([start], window.tracker, { a, b -> false })
+
+    /// The route shown.
+    pub get current: R {
+        let s = stack.value
+        return s[s.count - 1]
+    }
+
+    /// How many routes are on the stack.
+    pub get depth: Int = stack.value.count
+
+    /// Shows `route` over the current one, which keeps its state.
+    pub fun go(route: R) {
+        let s = stack.peek()
+        window.routeFocus[routeKey(s[s.count - 1], s.count - 1)] = window.focusedIdentity
+        var next = s
+        next.add(route)
+        stack.value = next
+    }
+
+    /// Goes back to the route below, which gets its state and its focus
+    /// back; false at the first route.
+    pub fun back(): Bool {
+        let s = stack.peek()
+        if s.count < 2 {
+            return false
+        }
+        window.forgetRoute(routeKey(s[s.count - 1], s.count - 1))
+        var next = s
+        next.removeLast()
+        stack.value = next
+        let below = routeKey(next[next.count - 1], next.count - 1)
+        window.restoreTo = window.routeFocus[below] ?? 1
+        window.routeFocus.remove(below)
+        return true
+    }
+}
+
+// A route's place in the tree: the route with its depth, so the same route
+// twice on the stack is two places.
+internal fun routeKey<R: Hash>(r: R, depth: Int): u64 = mix(bitsOf(r.hash()), u64(depth + 1))
+
+/// A router kept at this place in the tree, starting at `start`.
+pub fun router<R: Hash>(start: R): Router<R> {
+    comptime if R.name == "" {
+        fail("a type without a name")
+    }
+    let w = currentWindow.get() ?? fail("`router` is called outside a component")
+    let held = state<Router<R>?>(null)
+    let r = held.peek()
+    if r != null {
+        return r
+    }
+    let made = Router<R>(w, start)
+    held.provideValue(made)
+    return made
+}
+
+/// Shows the router's current route, built by `content`. Covered routes
+/// keep their state; the system's Back and Escape-less back keys call
+/// `router.back()`.
+pub fun Routes<R: Hash>(
+    router: Router<R>,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    content: (R) -> Unit,
+) {
+    let w = win()
+    let s = router.stack.value
+    let route = s[s.count - 1]
+    let k = routeKey(route, s.count - 1)
+    w.pushKey(k)
+    let savedRoute = w.currentRoute
+    w.currentRoute = k
+    if w.routeSlots[k] == null {
+        w.routeSlots[k] = []
+    }
+    w.lazyDepth += 1
+    let e = w.emit(K_BOX, modifier, site)
+    if w.lines.find(w.arena.props[Int(e)]) == null {
+        w.arena.props[Int(e)] = w.lines.put(LineProps(0, Align.Start, 0))
+    }
+    w.open(e)
+    content(route)
+    w.close(e)
+    w.lazyDepth -= 1
+    w.currentRoute = savedRoute
+    w.popKey()
+}
+
+extend Window {
+    // A route left by Back: its kept state goes.
+    internal fun forgetRoute(k: u64) {
+        let slots = routeSlots[k] ?? return
+        for s in slots {
+            retainable.remove(s)
+        }
+        routeSlots.remove(k)
+        routeFocus.remove(k)
+        for i in 0..<scopes.count {
+            let sc = scopes[i]
+            if sc != null and sc.alive and sc.route == k {
+                disposeScope(u32(i))
+            }
+        }
+    }
+}
