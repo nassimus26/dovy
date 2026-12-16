@@ -26,7 +26,12 @@ pub value IoError(pub kind: IoErrorKind, pub path: String, pub code: Int = 0) : 
             IoErrorKind.DirectoryNotEmpty -> "directory not empty"
             IoErrorKind.InvalidData       -> "not valid UTF-8 text"
             IoErrorKind.Unsupported       -> "not supported on this system"
-            IoErrorKind.Other             -> "error $code"
+            IoErrorKind.Other             -> match code {
+                5 -> "input/output error"
+                28 -> "no space left on device"
+                122 -> "disk quota exceeded"
+                _ -> "error $code"
+            }
             IoErrorKind.Closed            -> "already closed"
             IoErrorKind.Misaligned        -> "direct I/O needs offsets and counts in multiples of $DIRECT_ALIGNMENT bytes"
             IoErrorKind.LinkLoop          -> "a link leads back to a directory being walked"

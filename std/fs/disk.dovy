@@ -116,11 +116,20 @@ pub shared class SimDisk(pub faults: DiskFaults = DiskFaults()) {
         state.crash()
     }
 
+    // From now on the disk does wrong as `f` says: a full disk freed, a
+    // failing one replaced, or faults that start in the middle of a run.
+    // The random source goes on as it was.
+    pub fun setFaults(f: DiskFaults) {
+        state.setFaults(f)
+    }
+
     internal fun apply(op: Int, a: String, b: String): FsReply = state.apply(op, a, b)
 }
 
 // The files of a simulated disk.
-internal shared class DiskState(faults: DiskFaults) {
+internal shared class DiskState(first: DiskFaults) {
+    // What the disk does wrong now (`SimDisk.setFaults` changes it).
+    var faults = first
     // Path to file number, as the directories are now and as they last
     // reached stable storage.
     var names: Map<String, Int> = [:]
@@ -137,6 +146,10 @@ internal shared class DiskState(faults: DiskFaults) {
     var lastFd = 2
     var random: u64 = u64(0x9e3779b97f4a7c15) ^ u64(faults.seed & 0x7fffffffffffffff)
     var crashes = 0
+
+    internal fun setFaults(f: DiskFaults) {
+        faults = f
+    }
 
     internal fun used(): Int {
         var total = 0

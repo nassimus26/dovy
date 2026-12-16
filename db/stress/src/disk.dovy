@@ -1,0 +1,329 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A failing disk under load (docs/testing.md): the database runs on a
+// simulated disk (`fs.SimDisk`) that fails reads and writes at random
+// (`EIO`), fills up (`ENOSPC`), and loses or tears every write not synced
+// when it crashes. Each round, clients move money between accounts in SQL
+// transactions while the disk misbehaves; then the power goes, the disk
+// keeps only what was synced, and the database opens again on a healthy
+// disk.
+//
+// What must hold after each crash: every acknowledged transfer is there
+// (its row, and the money it moved); a transfer whose commit failed is
+// either wholly there or wholly absent; the accounts add up; the
+// integrity pass finds nothing; and no client waits forever on an error.
+// The engine may refuse commits, and may stop on an error it cannot get
+// past (as PostgreSQL does on a failed fsync), but never acknowledge what
+// it then loses.
+
+import fs.{SimDisk, DiskFaults}
+import dovydb.*
+import dovydb_sql.{Session, SqlError}
+
+pub value DiskConfig(
+    pub rounds: Int = 12,
+    pub clients: Int = 6,
+    pub accounts: Int = 16,
+    pub roundTime: Duration = 1s,
+    // The chance that one write, or one read, fails.
+    pub writeError: f64 = 0.01,
+    pub readError: f64 = 0.002,
+    // In one round of `fullEvery` the disk fills up: it gets `room` bytes
+    // more than it holds (0: never).
+    pub fullEvery: Int = 3,
+    pub room: Int = 64 * 1024,
+    pub torn: Bool = true,
+    pub seed: Int = 1,
+)
+
+// What the clients were told, by transfer id.
+internal shared class DiskLedger() {
+    var acked: Map<Int, (Int, Int, Int)> = Map()
+    var unknown: Map<Int, (Int, Int, Int)> = Map()
+    var next = 0
+
+    internal fun take(): Int {
+        next += 1
+        return next
+    }
+
+    internal fun ack(id: Int, t: (Int, Int, Int)) {
+        acked[id] = t
+    }
+
+    internal fun maybe(id: Int, t: (Int, Int, Int)) {
+        unknown[id] = t
+    }
+
+    internal fun ackedAll(): Map<Int, (Int, Int, Int)> = acked
+    internal fun unknownAll(): Map<Int, (Int, Int, Int)> = unknown
+}
+
+pub fun diskFaults(c: DiskConfig): Report {
+    let stats = Stats()
+    let settings = "${c.rounds} power losses, ${c.clients} clients, ${c.accounts} accounts, write errors ${c.writeError}, read errors ${c.readError}, a full disk every ${c.fullEvery} rounds, torn writes ${c.torn}, seed ${c.seed}"
+    let start = now()
+    let disk = SimDisk(DiskFaults(tornWrites = c.torn, seed = c.seed))
+    let ledger = DiskLedger()
+    let opening = 1000
+    let rng = Rng.seeded(c.seed)
+    let dir = "disk-faults"
+    disk.run<Unit> {
+        for round in 0..<(c.rounds + 1) {
+            // A healthy disk for the recovery and the checks.
+            disk.setFaults(DiskFaults(tornWrites = c.torn, seed = c.seed))
+            let opened = catchFailure { Database.open(dir) }
+            let db = match opened {
+                Ok(Ok(d)) -> d
+                Ok(Err(e)) -> {
+                    stats.failure("round $round: the database does not open after the crash: ${e.message}")
+                    return
+                }
+                Err(f) -> {
+                    stats.failure("round $round: opening the database after the crash failed: ${f.message}")
+                    return
+                }
+            }
+            let admin = Session(db)
+            if round == 0 {
+                var made = admin.execute("create table acct (id int primary key, balance int not null)").ok() != null
+                made = made and admin.execute("create table xfer (id int primary key, src int not null, dst int not null, amount int not null)").ok() != null
+                for i in 0..<c.accounts {
+                    made = made and admin.execute("insert into acct values ($i, $opening)").ok() != null
+                }
+                if not made {
+                    stats.failure("the bank could not be set up on a healthy disk")
+                    return
+                }
+                // Made durable before the first fault.
+                _ = admin.execute("checkpoint")
+            } else {
+                checkDiskBank(admin, c, opening, ledger, stats, "after power loss $round")
+                integrityOf(db, stats, "after power loss $round")
+                stats.count("recoveries")
+            }
+            if round == c.rounds {
+                db.close()
+                return
+            }
+            // Faults for this round.
+            let full = c.fullEvery > 0 and round % c.fullEvery == c.fullEvery - 1
+            disk.setFaults(DiskFaults(readError = c.readError, writeError = c.writeError, capacity = if full { disk.used() + c.room } else { 0 }, tornWrites = c.torn, seed = c.seed * 131 + round))
+            if full {
+                stats.count("rounds on a full disk")
+            }
+            let deadline = now() + c.roundTime.nanos
+            let load = TaskScope()
+            for w in 0..<c.clients {
+                let seed = c.seed * 7717 + round * 101 + w
+                load.spawn {
+                    let crng = Rng.seeded(seed)
+                    let s = Session(db)
+                    var going = true
+                    while going and now() < deadline {
+                        going = diskTransfer(s, c, crng, ledger, stats)
+                    }
+                }
+            }
+            let watch = watchdog(stats, 60s, load, { db.locks.describe() })
+            watch.join(load)
+            watch.close()
+            if full {
+                // Space comes back: commits must go through again, with no
+                // restart.
+                disk.setFaults(DiskFaults(tornWrites = c.torn, seed = c.seed))
+                let before = stats.get("transfers")
+                let s = Session(db)
+                var tries = 0
+                while stats.get("transfers") == before and tries < 20 {
+                    tries += 1
+                    if not diskTransfer(s, c, rng, ledger, stats) {
+                        break
+                    }
+                }
+                if stats.get("transfers") == before {
+                    stats.failure("round $round: once the full disk had room again, no commit went through")
+                } else {
+                    stats.count("commits again once space came back")
+                }
+            }
+            // The power goes: what was not synced is lost or torn.
+            disk.crash()
+            stats.count("power losses")
+            _ = catchFailure { db.close() }
+            _ = rng.next(2)
+        }
+    }
+    return reportOf("failing disk", settings, stats, start)
+}
+
+// One transfer in SQL; false once the engine stopped (no more transfers
+// this round).
+internal fun diskTransfer(s: Session, c: DiskConfig, rng: Rng, ledger: DiskLedger, stats: Stats): Bool {
+    let a = rng.next(c.accounts)
+    var b = rng.next(c.accounts - 1)
+    if b >= a {
+        b += 1
+    }
+    let amount = 1 + rng.next(40)
+    let id = ledger.take()
+    let began = now()
+    let ran = catchFailure<Result<Bool, SqlError>> {
+        var r = s.execute("begin")
+        if r.ok() != null {
+            r = s.execute("update acct set balance = balance - $amount where id = $a and balance >= $amount")
+        }
+        let moved = match r {
+            Ok(rs) -> rs.tag == "UPDATE 1"
+            Err(_) -> false
+        }
+        if r.ok() != null and not moved {
+            _ = s.execute("rollback")
+            return Ok(false)
+        }
+        if r.ok() != null {
+            r = s.execute("update acct set balance = balance + $amount where id = $b")
+        }
+        if r.ok() != null {
+            r = s.execute("insert into xfer values ($id, $a, $b, $amount)")
+        }
+        if r.ok() == null {
+            // Failed before the commit: nothing of it may stay.
+            _ = s.execute("rollback")
+            return match r {
+                Ok(_) -> Ok(false)
+                Err(e) -> Err(e)
+            }
+        }
+        let committed = s.execute("commit")
+        if committed.ok() == null {
+            // The commit's outcome is not known (its log write failed).
+            ledger.maybe(id, (a, b, amount))
+            _ = s.execute("rollback")
+            return match committed {
+                Ok(_) -> Ok(false)
+                Err(e) -> Err(e)
+            }
+        }
+        ledger.ack(id, (a, b, amount))
+        Ok(true)
+    }
+    match ran {
+        Ok(Ok(true)) -> {
+            stats.latency(now() - began)
+            stats.count("transfers")
+            return true
+        }
+        Ok(Ok(false)) -> {
+            stats.count("refused (funds)")
+            return true
+        }
+        Ok(Err(e)) -> {
+            let kind = diskErrorKind(e.detail)
+            stats.count(kind)
+            if stats.get(kind) == 1 {
+                printError("first $kind: ${e.detail} [${e.code}]")
+            }
+            return true
+        }
+        Err(f) -> {
+            // The engine stopped on an error it could not get past.
+            ledger.maybe(id, (a, b, amount))
+            stats.count("engine stopped on a disk error")
+            if stats.get("engine stopped on a disk error") == 1 {
+                printError("the engine stopped on a disk error: ${f.message}")
+            }
+            return false
+        }
+    }
+}
+
+internal fun diskErrorKind(detail: String): String {
+    let d = detail.lower()
+    if d.contains("space") {
+        return "refused: disk full"
+    }
+    if d.contains("i/o") or d.contains("input/output") or d.contains("eio") or d.contains("io error") {
+        return "refused: i/o error"
+    }
+    if d.contains("serializ") or d.contains("deadlock") or d.contains("lock") or d.contains("conflict") {
+        return "refused: conflict"
+    }
+    return "refused: other (${d.take(60)})"
+}
+
+internal fun checkDiskBank(admin: Session, c: DiskConfig, opening: Int, ledger: DiskLedger, stats: Stats, what: String) {
+    let accounts = match admin.execute("select id, balance from acct order by id") {
+        Ok(rs) -> rs.rows
+        Err(e) -> {
+            stats.failure("$what: reading the accounts: ${e.detail}")
+            return
+        }
+    }
+    let moves = match admin.execute("select id, src, dst, amount from xfer") {
+        Ok(rs) -> rs.rows
+        Err(e) -> {
+            stats.failure("$what: reading the transfers: ${e.detail}")
+            return
+        }
+    }
+    if accounts.count != c.accounts {
+        stats.failure("$what: ${accounts.count} accounts, not ${c.accounts}")
+        return
+    }
+    var expect = (0..<c.accounts).toList().map { _ -> opening }
+    var stored = Set<Int>()
+    let acked = ledger.ackedAll()
+    let unknown = ledger.unknownAll()
+    for row in moves {
+        let id = dIntOf(row[0])
+        let (src, dst, amount) = (dIntOf(row[1]), dIntOf(row[2]), dIntOf(row[3]))
+        stored.add(id)
+        expect[src] -= amount
+        expect[dst] += amount
+        let sent = acked[id] ?? unknown[id]
+        if sent == null {
+            stats.failure("$what: transfer $id is in the table, but no client committed it")
+        } else if sent != (src, dst, amount) {
+            stats.failure("$what: transfer $id reads $src to $dst, $amount; it was ${sent}")
+        }
+    }
+    var total = 0
+    for row in accounts {
+        let i = dIntOf(row[0])
+        let bal = dIntOf(row[1])
+        total += bal
+        if bal != expect[i] {
+            stats.failure("$what: account $i holds $bal, its transfers say ${expect[i]} (a transfer half there)")
+        }
+        if bal < 0 {
+            stats.failure("$what: account $i is overdrawn: $bal")
+        }
+    }
+    if total != c.accounts * opening {
+        stats.failure("$what: the accounts sum to $total, not ${c.accounts * opening}")
+    }
+    var lost = 0
+    for (id, _) in acked {
+        if not stored.contains(id) {
+            lost += 1
+            if lost <= 5 {
+                stats.failure("$what: acknowledged transfer $id is gone")
+            }
+        }
+    }
+    var kept = 0
+    for (id, _) in unknown {
+        if stored.contains(id) {
+            kept += 1
+        }
+    }
+    stats.count("acknowledged transfers checked", acked.count)
+    stats.count("failed commits found there", kept)
+}
+
+internal fun dIntOf(d: Datum): Int = match d {
+    Datum.I(v) -> v
+    else -> -1
+}
