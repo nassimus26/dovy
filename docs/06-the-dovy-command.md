@@ -27,7 +27,7 @@ Useful build options:
 | `--explain` | Writes what the optimizer did, line by line, and why it did not |
 | `--size-report` | Lists what the binary contains and why each part is there |
 | `--timings` | Says how long each phase of the build took |
-| `--features a,b` / `--no-default-features` | Chooses the project's features |
+| `--features a,b` / `--no-default-features` | Chooses the project's features (those of a dependency are chosen in `dovy.toml`) |
 | `--offline` | Uses only the cache and `vendor/`, never the network |
 
 ### Working on a service: `run --watch` and tasks
@@ -197,6 +197,19 @@ dev = "run --watch"
 | `[java-dependencies]` | Maven packages |
 
 Code reads the features of the build at compile time, with `Feature.enabled(name)`, and the target with `Target.os()` and `Target.arch()`: in a constant, in `@Component(when = ...)`, or in the condition of a `comptime if`, which compiles only the branch the build takes. `dovy build --features search` turns a feature on; `--no-default-features` leaves out the `default` list.
+
+A package's features are its own, and a dependency gets its features from the packages that use it:
+
+```toml
+[dependencies]
+postgres = { version = "0.9", features = ["tls"] }         # its defaults, and `tls`
+json     = { version = "1.4", default-features = false }   # only what is asked for
+
+[features]
+fast = ["json/simd"]     # `--features fast` also enables `simd` of `json`
+```
+
+A dependency is compiled once, with every feature any of its users asks for, so a feature should only add to a package. Asking for a feature the dependency does not declare is an error that lists the ones it has. `dovy add postgres --features tls` writes the entry for you.
 
 ```dovy
 const SEARCH: Bool = Feature.enabled("search")

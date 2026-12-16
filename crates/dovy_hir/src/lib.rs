@@ -40,8 +40,8 @@ pub mod manifest;
 mod names;
 mod packages;
 mod reflect;
-mod repo;
 mod replicated;
+mod repo;
 pub mod schema;
 pub mod testing;
 mod tx;
@@ -1701,6 +1701,10 @@ pub struct ProjectScope {
     /// its `@Export` functions and values are exported to Python, and only
     /// the generated glue's `__py` functions to C.
     pub python_module: bool,
+    /// The features enabled in a dependency (12.7): those its dependents
+    /// ask for. The first project's are those of the build
+    /// ([`facts::features`]).
+    pub features: Vec<String>,
 }
 
 /// Check a project with its dependencies: `packages` gives each file's

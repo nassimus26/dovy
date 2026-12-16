@@ -880,8 +880,7 @@ extend Collector {
                 if n.isBool {
                     return condError("`Feature.enabled` takes the feature's name")
                 }
-                // No feature is enabled here.
-                return condBool(false)
+                return condBool(self.layout.featuresIn(file).contains(n.text))
             }
             if callee == "Target.os" and args.count == 0 {
                 return condStr(self.layout.targetOs)

@@ -455,7 +455,11 @@ pub fun addDependency(start: String, a: AddRequest, offline: Bool): Result<Strin
     let repo = a.repo
     var entry = ("", "")
     if path != null {
-        entry = (a.name ?? defaultKey(path), inlineTable([("path", tomlString(path))]))
+        var members = [("path", tomlString(path))]
+        if a.features.count > 0 {
+            members.add(("features", stringArray(a.features)))
+        }
+        entry = (a.name ?? defaultKey(path), inlineTable(members))
     } else if repo != null and not repo.contains("/") and not repo.contains(":") {
         entry = registryEntry(root, a, repo, offline)?
     } else {
