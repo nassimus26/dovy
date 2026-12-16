@@ -93,6 +93,10 @@ tracing = ["metrics/tracing"]
 [profile.release]
 lto = true
 debug = false
+
+[tasks]                                                        # `dovy task dev`; 18.1
+dev = "run --watch"
+seed = ["run", "tools/seed.dovy", "--", "the first shop"]
 ```
 
 `dovy` names the versions of the toolchain the project builds with, as a requirement written like a dependency's (`"0.1"`, `">=0.1.1, <0.3"`). A `dovy` outside it stops with the version the project asks for, and the editor plugins download a release that satisfies it ([18.5](18-tooling.md#185-editor-support)). Without it, any version builds the project.

@@ -85,6 +85,10 @@ pub struct TestArgs {
     /// of comparing (chapter 30.12).
     #[arg(long)]
     pub update_goldens: bool,
+    /// Run the tests, then again whenever a file of the project changes
+    /// (chapter 19.12).
+    #[arg(long, conflicts_with = "no_run")]
+    pub watch: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -101,6 +105,58 @@ pub fn run(args: &TestArgs, offline: bool) -> Result<ExitCode, Failure> {
         let (triple, _) = crate::targets::resolve(name)?;
         crate::select_target(&triple)?;
     }
+    if args.watch {
+        return watched(args, offline);
+    }
+    once(args, offline)
+}
+
+/// How often `--watch` reads the files again.
+const EVERY: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// `dovy test --watch` (19.12): the tests run, and run again whenever a
+/// file of what they are built from changes. It ends when it is stopped.
+///
+/// - What is watched is what `dovy run --watch` watches, with the test
+///   code and the development dependencies: every source file, the
+///   manifest, and the files under `config/` and `migrations/`, of the
+///   project or of each member of the workspace the run covers.
+/// - A change made while the tests run is seen when they end: what is
+///   compared is what was on disk before the run started.
+fn watched(args: &TestArgs, offline: bool) -> Result<ExitCode, Failure> {
+    let deps = project::DepOptions { offline, dev: true, ..Default::default() };
+    let seen = || -> Vec<crate::watchrun::Seen> {
+        match crate::workspace_members(None, args.group.as_deref(), args.package.as_deref()) {
+            Ok(None) => vec![crate::watchrun::seen(None, &deps)],
+            Ok(Some(members)) => members.iter().map(|m| crate::watchrun::seen(Some(m), &deps)).collect(),
+            Err(message) => vec![Err(message)],
+        }
+    };
+    let mut last = None;
+    loop {
+        let now = seen();
+        if last.as_ref() != Some(&now) {
+            if last.is_some() {
+                eprintln!("[tests] change seen, running");
+            }
+            let passed = match once(args, offline) {
+                Ok(code) => code == ExitCode::SUCCESS,
+                Err(Failure::Reported) => false,
+                Err(Failure::Message(message)) => {
+                    eprintln!("error: {message}");
+                    false
+                }
+            };
+            eprintln!("[tests] {}; waiting for a change", if passed { "passed" } else { "failed" });
+            last = Some(now);
+        }
+        std::thread::sleep(EVERY);
+    }
+}
+
+/// One run of the tests: the project around the working directory, or
+/// each member of the workspace that is selected.
+fn once(args: &TestArgs, offline: bool) -> Result<ExitCode, Failure> {
     let Some(members) = crate::workspace_members(None, args.group.as_deref(), args.package.as_deref())? else {
         return run_in(args, offline, None);
     };

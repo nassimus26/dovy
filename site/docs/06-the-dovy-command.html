@@ -121,6 +121,8 @@
 <tr><th>Command</th><th>What it does</th></tr>
 <tr><td><code>dovy new &lt;name&gt;</code></td><td>Creates a project in a new directory</td></tr>
 <tr><td><code>dovy run [file] [-- args]</code></td><td>Builds and runs; arguments after <code>--</code> go to the program</td></tr>
+<tr><td><code>dovy run --watch</code></td><td>Builds and starts the program again at every change; a build that fails leaves the last one running</td></tr>
+<tr><td><code>dovy task [name]</code></td><td>Runs a command the project named under <code>[tasks]</code>; without a name, lists them</td></tr>
 <tr><td><code>dovy build [file]</code></td><td>Builds an executable: <code>target/dev/&lt;name&gt;</code>, or <code>target/release/&lt;name&gt;</code> with <code>--release</code></td></tr>
 <tr><td><code>dovy check [file]</code></td><td>Checks for errors without generating code: the fastest feedback (<code>--json</code> for tools)</td></tr>
 <tr><td><code>dovy fix [file]</code></td><td>Applies the fixes that keep what the program does, and lists the others</td></tr>
@@ -140,12 +142,45 @@
 <tr><td><code>--features a,b</code> / <code>--no-default-features</code></td><td>Chooses the project's features</td></tr>
 <tr><td><code>--offline</code></td><td>Uses only the cache and <code>vendor/</code>, never the network</td></tr>
 </table></div>
+<h3 id="working-on-a-service-run-watch-and-tasks">Working on a service: <code>run --watch</code> and tasks</h3>
+<p><code>dovy run --watch</code> is the loop of working on a program that keeps running. It builds and starts the program, then watches its sources, <code>dovy.toml</code>, <code>config/</code> and <code>migrations/</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy run --watch
+[shop] started
+listening on 8080
+[shop] change seen, building
+[shop] restarted
+listening on 8080
+[shop] change seen, building
+error: cannot find `ordr`
+ --&gt; src/orders.dovy:41:12
+[shop] not restarted: the build failed; the last build keeps running</code></pre></div>
+<ul>
+<li>The change is built while the program keeps running. Only a build that succeeds replaces it, so a line half typed never takes the service down.</li>
+<li>The old program is asked to end as a deploy would ask it (<code>SIGTERM</code>), and has five seconds. A server that uses <code>serveUntilShutdown</code> answers the requests it has first (<a href="10-web-services.html#stopping-in-order">web services</a>).</li>
+<li>What follows <code>--</code> goes to the program at each start: <code>dovy run --watch -- --port 9000</code>.</li>
+<li>Ctrl-C ends both.</li>
+</ul>
+<p>Name the commands a project runs often under <code>[tasks]</code>, so that nobody has to remember them:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[tasks]
+dev = "run --watch"
+seed = ["run", "tools/seed.dovy", "--", "the first shop"]   # a list when a word holds a blank
+ci = "task checks"                                           # a task may run another
+checks = "test --release"</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy task
+checks  dovy test --release
+ci      dovy task checks
+dev     dovy run --watch
+seed    dovy run tools/seed.dovy -- the first shop
+$ dovy task dev
+[shop] started</code></pre></div>
+<p>A task is a <code>dovy</code> command, not a shell line, so it does the same on Windows, macOS and Linux; a step that needs another program is a Dovy script the task runs. It runs in the directory of the <code>dovy.toml</code> that declares it, from anywhere in the project, and a member of a workspace has the workspace's tasks too.</p>
 <p>A build whose inputs did not change is skipped: <code>dovy build</code> and <code>dovy run</code> keep a fingerprint of every source file, embedded file, C header and library, option and <code>DOVY_*</code> variable, and of the <code>dovy</code> executable itself, and reuse the executable when they all match.</p>
 <h2 id="test-format-and-document">Test, format and document</h2>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
 <tr><td><code>dovy test</code></td><td>Runs <code>test</code> blocks, <code>*_test.dovy</code> files and <code>tests/</code>, in parallel</td></tr>
 <tr><td><code>dovy test --release</code></td><td>The same tests against the optimized build</td></tr>
+<tr><td><code>dovy test --watch</code></td><td>Runs the tests again at every change, until stopped</td></tr>
 <tr><td><code>dovy test --changed</code></td><td>Only the tests that uncommitted changes can affect</td></tr>
 <tr><td><code>dovy test --doc</code></td><td>Only the examples in <code>///</code> comments, which every <code>dovy test</code> also runs</td></tr>
 <tr><td><code>dovy test --coverage</code></td><td>Also writes <code>target/test/lcov.info</code>; <code>--coverage-min 80</code> fails below 80%</td></tr>
@@ -207,7 +242,10 @@ default = ["json"]
 json = []
 
 [profile.release]
-lto = true</code></pre></div>
+lto = true
+
+[tasks]                                                      # `dovy task dev`
+dev = "run --watch"</code></pre></div>
 <div class="table"><table>
 <tr><th>Section</th><th>What it holds</th></tr>
 <tr><td><code>[package]</code></td><td>Name, version, edition, description, licence</td></tr>

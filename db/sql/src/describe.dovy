@@ -38,6 +38,18 @@ internal class Typer(internal scope: Scope, internal types: List<ColumnType>) {
                 if op == "neg" {
                     return typeOf(args[0])
                 }
+                if op == "case" {
+                    // `when`, `then` pairs, then the `else`: the first branch with a type.
+                    var i = 1
+                    while i < args.count {
+                        let t = typeOf(args[i])
+                        if t != null {
+                            return t
+                        }
+                        i += 2
+                    }
+                    return typeOf(args[args.count - 1])
+                }
                 if op == "+" or op == "-" or op == "*" or op == "/" or op == "%" {
                     let a = typeOf(args[0])
                     let b = typeOf(args[1])

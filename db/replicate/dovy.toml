@@ -1,0 +1,18 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Replications between databases (db/docs/cross-database-replication.md):
+# a table of another database (Dovy-DB in the same program, a Dovy-DB or
+# PostgreSQL server) kept equal to the result of a query over this one,
+# exactly once and in commit order.
+[package]
+name = "dovydb_replicate"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+dovydb = { path = "../core" }
+dovydb_sql = { path = "../sql" }
+postgres = { path = "../../db-drivers/postgres" }
+dovydb_server = { path = "../server" }
+

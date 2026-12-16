@@ -251,6 +251,9 @@ fun main(given: List<String>): Int {
     if args.count >= 1 and args[0] == "dap" {
         return dapCommand(args)
     }
+    if args.count >= 1 and args[0] == "task" {
+        return taskCommand(args)
+    }
     if args.count >= 1 and args[0] == "migrate" {
         return migrateCommand(args)
     }
@@ -628,7 +631,7 @@ fun main(given: List<String>): Int {
     print("       dovyc fetch [--target T]... [--offline]")
     print("       dovyc fmt [--check] [PATH...]")
     print("       dovyc lsp [--stdio] [--std DIR] [--prelude DIR]")
-    print("       dovyc test [FILTER] [--jobs N] [--fail-fast] [--tag T] [--skip-tag T] [--coverage] [--coverage-min P] [--format human|teamcity] [--race [N]] [--schedule SEED] [--release] [--changed] [--doc]")
+    print("       dovyc test [FILTER] [--jobs N] [--fail-fast] [--tag T] [--skip-tag T] [--coverage] [--coverage-min P] [--format human|teamcity] [--race [N]] [--schedule SEED] [--release] [--changed] [--doc] [--watch]")
     print("       dovyc parse FILE")
     print("       dovyc declarations PRELUDE_DIR FILE...")
     print("       dovyc signatures PRELUDE_DIR FILE...")

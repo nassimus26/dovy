@@ -33,6 +33,50 @@ let server = Server(host = "0.0.0.0", port = 8080, workers = 4).bind()?
 server.serve(router)
 ```
 
+### Stopping in order
+
+A deploy, `docker stop`, Kubernetes and Ctrl-C all ask a program to end before they force it (`SIGTERM`, `SIGINT`). A server that ignores the request is cut off in the middle of its answers. `serveUntilShutdown` hears it: the server stops accepting connections, answers the requests it has, and the call returns what asked.
+
+```kotlin dovy no-run
+import http.{HttpError, Router, Server}
+import os.{Shutdown}
+
+fun main(): Result<Unit, HttpError> {
+    let by = Server(port = 8080).serveUntilShutdown(router)?
+    print(if by == Shutdown.Interrupt then "stopped by the user" else "stopped by the system")
+    return Ok(Unit)
+}
+```
+
+When more than the server has to end (a scheduler, a consumer, a pool of connections), wait for the request yourself and close each piece:
+
+```kotlin dovy no-run
+let listening = Server(port = 8080).bind()?
+let stop = async {
+    os.awaitShutdown()      // parks this fiber until Ctrl-C or SIGTERM
+    listening.close()       // requests being answered are answered
+}
+listening.serve(router)?
+jobs.close()
+db.close()
+```
+
+A second Ctrl-C or `SIGTERM` ends the program at once, so a shutdown that hangs can still be stopped. A program that never calls `os.awaitShutdown` or `os.shutdownAsked` ends on the first request, as before.
+
+A service is also told things while it keeps running. `os.signals(Signal.Hangup)` gives the arrivals of `SIGHUP`, which `kill -HUP` and `systemctl reload` send to say "read the configuration again":
+
+```dovy no-run
+let reloads = os.signals(Signal.Hangup)      // from here SIGHUP no longer ends the program
+let reloading = async {
+    while true {
+        reloads.next()                       // parks until the signal comes
+        applySettings(readSettings())
+    }
+}
+```
+
+`Signal.User1` and `Signal.User2` are free for the program's own use, such as reopening its log files after a rotation. An arrival while the last one is being handled is not lost: the next `next()` returns at once. Windows has none of these signals, so there no arrival ever comes.
+
 ## Middleware and JSON bodies
 
 `.use` wraps every request; the last one added is the outermost. A handler decodes its body with `req.json<T>()` and answers with `Response.json(value)`.

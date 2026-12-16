@@ -1,0 +1,332 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// PostgreSQL's logical replication protocol on the server's connections
+// (db/docs/cross-database-replication.md, "On the wire"): a connection
+// opened with `replication=database` may send `IDENTIFY_SYSTEM`,
+// `CREATE_REPLICATION_SLOT`, `DROP_REPLICATION_SLOT` and
+// `START_REPLICATION`, after which the server streams `XLogData` messages
+// and the client answers with standby status updates. What is streamed
+// (the `pgoutput` messages of a publication) comes from a
+// `ReplicationService` the program plugs in (the `dovydb_replicate`
+// package's publisher); without one, these commands are refused.
+
+import dovydb.*
+import dovydb_sql.*
+import net.{TcpStream}
+
+// What serves logical replication.
+pub trait ReplicationService {
+    // Create the slot `slot`: the commit token it starts at.
+    fun createSlot(db: any Store, slot: String): Result<Int, SqlError>
+
+    fun dropSlot(db: any Store, slot: String): Result<Unit, SqlError>
+
+    // Stream the changes `options` ask for (`publication_names`,
+    // `proto_version`...) after `start` (0: from the slot) to `link`, as
+    // `user`, until the client stops.
+    fun streamChanges(db: any Store, user: String, slot: String, start: Int, options: Map<String, String>, link: ReplicationLink): Result<Unit, SqlError>
+}
+
+// What the client said while the server streams: the token it has
+// flushed, and whether it stopped.
+pub shared class LinkState() {
+    var flushedLsn = 0
+    var stopped = false
+
+    internal fun flushed(lsn: Int) {
+        if lsn > flushedLsn {
+            flushedLsn = lsn
+        }
+    }
+
+    pub fun stop() {
+        stopped = true
+    }
+
+    pub get flushedToken: Int = flushedLsn
+
+    pub get isStopped: Bool = stopped
+}
+
+// The stream to one replication client.
+pub class ReplicationLink(internal tcp: TcpStream, pub state: LinkState) {
+    internal fun frame(body: Bytes): Bool {
+        let b = ByteBuffer()
+        b.add(u8(100))
+        b.addU32(body.count + 4, true)
+        b.addBytes(body)
+        if tcp.write(b.toBytes()).ok() == null {
+            state.stop()
+            return false
+        }
+        return true
+    }
+
+    // One `XLogData` message: `payload` (one `pgoutput` message) at
+    // `walStart`, the server's position being `walEnd`. False once the
+    // client has gone.
+    pub fun send(payload: Bytes, walStart: Int, walEnd: Int): Bool {
+        let b = ByteBuffer()
+        b.add(u8(119))
+        b.addI64(walStart, true)
+        b.addI64(walEnd, true)
+        b.addI64(pgNow(), true)
+        b.addBytes(payload)
+        return frame(b.toBytes())
+    }
+
+    // A keepalive at `walEnd`, asking for a reply when `reply`.
+    pub fun keepalive(walEnd: Int, reply: Bool = false): Bool {
+        let b = ByteBuffer()
+        b.add(u8(107))
+        b.addI64(walEnd, true)
+        b.addI64(pgNow(), true)
+        b.add(u8(if reply { 1 } else { 0 }))
+        return frame(b.toBytes())
+    }
+}
+
+// Microseconds since 2000-01-01, PostgreSQL's timestamps.
+pub fun pgNow(): Int = __wallNanos() / 1000 - 946684800000000
+
+// `X/Y` (hexadecimal halves) as a 64-bit position.
+pub fun parseLsn(text: String): Int? {
+    let parts = text.trim().split("/")
+    if parts.count != 2 {
+        return null
+    }
+    let hi = hexValue(parts[0]) ?? return null
+    let lo = hexValue(parts[1]) ?? return null
+    return hi * 4294967296 + lo
+}
+
+pub fun lsnText(lsn: Int): String = "${hexOf(lsn / 4294967296)}/${hexOf(lsn % 4294967296)}"
+
+internal fun hexValue(text: String): Int? {
+    if text == "" {
+        return null
+    }
+    var n = 0
+    for c in text.upper().chars() {
+        let d = if c >= '0' and c <= '9' { Int(u32(c)) - 48 } else if c >= 'A' and c <= 'F' { Int(u32(c)) - 55 } else { return null }
+        n = n * 16 + d
+    }
+    return n
+}
+
+internal fun hexOf(n: Int): String {
+    if n == 0 {
+        return "0"
+    }
+    let digits = "0123456789ABCDEF"
+    var out = ""
+    var v = n
+    while v > 0 {
+        let d = v % 16
+        out = "${digits.__slice(d, d + 1)}$out"
+        v = v / 16
+    }
+    return out
+}
+
+// The words of a replication command, quoted names unquoted, and its
+// options in parentheses as name/value pairs.
+internal fun commandWords(text: String): (List<String>, Map<String, String>) {
+    var words = List<String>()
+    var options = Map<String, String>()
+    var rest = text.trim()
+    if rest.endsWith(";") {
+        rest = rest.__slice(0, rest.byteCount - 1)
+    }
+    let open = rest.indexOf("(")
+    if open != null {
+        let inner = rest.__slice(open.byte + 1, rest.byteCount).trim()
+        let body = if inner.endsWith(")") { inner.__slice(0, inner.byteCount - 1) } else { inner }
+        for part in splitOutsideQuotes(body) {
+            let p = part.trim()
+            if p == "" {
+                continue
+            }
+            let space = p.indexOf(" ")
+            if space == null {
+                options[unquote(p).lower()] = ""
+            } else {
+                options[unquote(p.__slice(0, space.byte)).lower()] = unquote(p.__slice(space.byte + 1, p.byteCount).trim())
+            }
+        }
+        rest = rest.__slice(0, open.byte)
+    }
+    for w in rest.split(" ") {
+        if w != "" {
+            words.add(unquote(w))
+        }
+    }
+    return (words, options)
+}
+
+internal fun splitOutsideQuotes(text: String): List<String> {
+    var out = List<String>()
+    var current = ""
+    var quote: Char? = null
+    for c in text.chars() {
+        let q = quote
+        if q != null {
+            current += "$c"
+            if c == q {
+                quote = null
+            }
+        } else if c == '\'' or c == '"' {
+            quote = c
+            current += "$c"
+        } else if c == ',' {
+            out.add(current)
+            current = ""
+        } else {
+            current += "$c"
+        }
+    }
+    out.add(current)
+    return out
+}
+
+internal fun unquote(text: String): String {
+    if text.byteCount >= 2 and ((text.startsWith("'") and text.endsWith("'")) or (text.startsWith("\"") and text.endsWith("\""))) {
+        return text.__slice(1, text.byteCount - 1).replace("''", "'").replace("\"\"", "\"")
+    }
+    return text
+}
+
+// Whether `text` is a replication command.
+internal fun isReplicationCommand(text: String): Bool {
+    let t = text.trim().upper()
+    return t.startsWith("IDENTIFY_SYSTEM") or t.startsWith("CREATE_REPLICATION_SLOT") or t.startsWith("DROP_REPLICATION_SLOT") or t.startsWith("START_REPLICATION")
+}
+
+// Answer one replication command. True to go on serving the connection,
+// false when it ends (after a stream).
+internal fun replicationCommand(wire: Wire, tcp: TcpStream, db: any Store, user: String, service: (any ReplicationService)?, text: String): Bool {
+    let (words, options) = commandWords(text)
+    let verb = if words.isEmpty { "" } else { words[0].upper() }
+    let svc = service
+    if svc == null and verb != "IDENTIFY_SYSTEM" {
+        wire.send(69, errorBody(SqlError("this server does not serve logical replication", "0A000")))
+        return true
+    }
+    if verb == "IDENTIFY_SYSTEM" {
+        let one = db.oneDatabase()
+        var point = 0
+        var history = "dovy"
+        if one != null {
+            point = (one.slots().ok()?.1) ?? 0
+            history = one.history().ok() ?? "dovy"
+        }
+        wire.send(84, rowDescription(["systemid", "timeline", "xlogpos", "dbname"], [ColumnType.Text, ColumnType.Integer, ColumnType.Text, ColumnType.Text], []))
+        wire.send(68, dataRow([Datum.S(history), Datum.I(1), Datum.S(lsnText(point)), Datum.S("dovy")], [ColumnType.Text, ColumnType.Integer, ColumnType.Text, ColumnType.Text], []))
+        commandComplete(wire, "IDENTIFY_SYSTEM")
+        return true
+    }
+    let s = svc ?? return true
+    if verb == "CREATE_REPLICATION_SLOT" and words.count >= 2 {
+        match s.createSlot(db, words[1]) {
+            Ok(token) -> {
+                let plugin = if words.count >= 4 { words[words.count - 1] } else { "pgoutput" }
+                wire.send(84, rowDescription(["slot_name", "consistent_point", "snapshot_name", "output_plugin"], [ColumnType.Text, ColumnType.Text, ColumnType.Text, ColumnType.Text], []))
+                wire.send(68, dataRow([Datum.S(words[1]), Datum.S(lsnText(token)), Datum.Null, Datum.S(plugin)], [ColumnType.Text, ColumnType.Text, ColumnType.Text, ColumnType.Text], []))
+                commandComplete(wire, "CREATE_REPLICATION_SLOT")
+            }
+            Err(e) -> wire.send(69, errorBody(e))
+        }
+        return true
+    }
+    if verb == "DROP_REPLICATION_SLOT" and words.count >= 2 {
+        match s.dropSlot(db, words[1]) {
+            Ok(_) -> commandComplete(wire, "DROP_REPLICATION_SLOT")
+            Err(e) -> wire.send(69, errorBody(e))
+        }
+        return true
+    }
+    if verb == "START_REPLICATION" {
+        // START_REPLICATION SLOT name LOGICAL X/Y (options)
+        var slot = ""
+        var start = 0
+        for (i, w) in words.indexed() {
+            if w.upper() == "SLOT" and i + 1 < words.count {
+                slot = words[i + 1]
+            }
+            if w.upper() == "LOGICAL" and i + 1 < words.count {
+                start = parseLsn(words[i + 1]) ?? 0
+            }
+        }
+        // CopyBothResponse: text, no columns.
+        wire.send(87, ByteBuffer().add(u8(0)).addU16(0, true).toBytes())
+        if not wire.flush() {
+            return false
+        }
+        let state = LinkState()
+        let link = ReplicationLink(tcp, state)
+        let scope = TaskScope()
+        scope.spawn {
+            readStatus(tcp, state)
+        }
+        let r = s.streamChanges(db, user, slot, start, options, link)
+        match r {
+            Ok(_) -> {}
+            Err(e) -> {
+                let b = ByteBuffer()
+                b.add(u8(69))
+                let body = errorBody(e)
+                b.addU32(body.count + 4, true)
+                b.addBytes(body)
+                _ = tcp.write(b.toBytes())
+            }
+        }
+        state.stop()
+        tcp.close()
+        scope.close()
+        return false
+    }
+    wire.send(69, errorBody(SqlError("unknown replication command: $verb", "42601")))
+    return true
+}
+
+internal fun commandComplete(wire: Wire, tag: String) {
+    let b = ByteBuffer()
+    cstr(b, tag)
+    wire.send(67, b.toBytes())
+}
+
+// Read the client's messages during a stream: standby status updates
+// move `flushed`; CopyDone, Terminate or a closed socket stop it.
+internal fun readStatus(tcp: TcpStream, state: LinkState) {
+    var buffer = Bytes.empty()
+    while not state.isStopped {
+        let got = match tcp.read(65536) {
+            Ok(b) -> b
+            Err(_) -> {
+                state.stop()
+                return
+            }
+        }
+        if got.count == 0 {
+            state.stop()
+            return
+        }
+        buffer = buffer.add(got)
+        while buffer.count >= 5 {
+            let kind = buffer.readU8(0)
+            let length = buffer.readU32(1, true)
+            if buffer.count < 1 + length {
+                break
+            }
+            let body = buffer.slice(5, 1 + length)
+            buffer = buffer.drop(1 + length)
+            if kind == 100 and body.count >= 25 and body.readU8(0) == 114 {
+                state.flushed(body.readI64(9, true))
+            } else if kind == 99 or kind == 88 {
+                state.stop()
+                return
+            }
+        }
+    }
+}

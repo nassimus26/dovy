@@ -1,6 +1,6 @@
 # Status
 
-Dovy-DB is about 98% done (step 5.1 of the [roadmap](../../spec/roadmap.md), checked on 2026-12-15). Everything marked done below is on `main` with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.
+Dovy-DB is about 97% done (step 5.1 of the [roadmap](../../spec/roadmap.md), checked on 2026-12-16). Everything marked done below is on `main` with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.
 
 ## Done
 
@@ -16,13 +16,13 @@ Dovy-DB is about 98% done (step 5.1 of the [roadmap](../../spec/roadmap.md), che
 | Backups | Hot, incremental and scheduled backups, point-in-time recovery, one object restored, backups in S3, cluster backups consistent at one point | [Backup and restore](backup-and-restore.md) |
 | Encryption at rest | Per database, per table or collection, per column or field; key rotation, blind indexes, crypto-erase | [Security](security.md) |
 | Reactive | Key, row, graph and vector watches; live SQL, live documents, live aggregates, live geo regions and time-series windows; `LISTEN`/`NOTIFY` and `SUBSCRIBE` over the wire protocol | [Reactive API](reactive.md) |
-| Fault tests | Crash and disk-fault tests on one node; partitions, leader loss and restarts on replicated databases and clusters; deterministic simulations replayable from a seed | [Replication](replication.md) |
+| Fault and stress tests | Crash and disk-fault tests on one node; partitions, leader loss and restarts on replicated databases and clusters; deterministic simulations replayable from a seed; the `db/stress` campaign: bank invariants, an isolation checker, lock storms, SQL and pgbench over the wire, a kill -9 loop, cluster chaos with node joins, crashes, losses, partitions, a power cut of every node and crashes during splits and moves, with an integrity pass and a progress watchdog on every run | [Testing](testing.md) |
 
 ## Left
 
 | Item | Status |
 |---|---|
-| Replicating between databases: tables, columns, computed columns, joins and groups kept equal in another database, exactly once ([page](cross-database-replication.md)) | Specified on 2026-12-16, being built |
+| Replicating between databases: tables, columns, computed columns, joins and groups kept equal in another database, exactly once ([page](cross-database-replication.md)) | `create replication` runs, to Dovy-DB and PostgreSQL targets, through crashes and restores of either side; publications and subscriptions run between Dovy-DB databases over `pgoutput`; PostgreSQL's own subscribers, `@Replicated` and the Dovy-Stream target are being built |
 | Live top-n queries and live queries over a cluster | Planned, the last part of the reactive API |
 | The remaining long simulated fault runs and the full published benchmark set | In progress |
 | A prebuilt server binary that chooses its data models with `--features` | Planned ([Building](building.md)) |

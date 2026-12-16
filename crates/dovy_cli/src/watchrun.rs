@@ -1,0 +1,239 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! `dovy run --watch` (chapter 18.7): the program is built and started,
+//! and built and started again whenever a file of it changes.
+//!
+//! - What is watched: every source file of the unit (the project's, its
+//!   dependencies' and the standard library's), `dovy.toml`, and the
+//!   files under `config/` and `migrations/`, read again four times a
+//!   second.
+//! - A change is built first. Only when the build succeeds is the running
+//!   program asked to end (`SIGTERM`, which `os.awaitShutdown` hears,
+//!   17.12), ended by force if it has not left after `GRACE`, and the new
+//!   one started. When the build fails its errors are shown and the last
+//!   build keeps running.
+//! - A program that ends by itself is reported with its status, and
+//!   started again at the next change.
+//! - The program runs from a copy of its own beside the build's output,
+//!   so that a build never writes the file a running program is (Windows
+//!   refuses that).
+//! - Ctrl-C reaches the program and `dovy` alike, through the terminal.
+//!   A `SIGTERM` or `SIGINT` sent to `dovy` alone ends the program first.
+
+use crate::{BuildArgs, Failure, build, deps_options, project, run_dir, targets, workspace_members};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ExitCode};
+use std::time::{Duration, Instant};
+
+/// How often the files are read again.
+const EVERY: Duration = Duration::from_millis(250);
+
+/// How long a program asked to end has before it is ended by force.
+const GRACE: Duration = Duration::from_secs(5);
+
+/// What a change is told by: the unit's name, then each watched file with
+/// its contents.
+pub(crate) type Seen = Result<(String, Vec<(PathBuf, Vec<u8>)>), String>;
+
+pub fn run(args: &BuildArgs, program_args: &[String]) -> Result<ExitCode, Failure> {
+    // The member `-p` chooses is the unit that is watched.
+    let mut one = args.clone();
+    if one.package.is_some()
+        && let Some(members) = workspace_members(one.path.as_deref(), None, one.package.as_deref())?
+    {
+        one.path = members.into_iter().next();
+        one.package = None;
+    }
+    asked::listen();
+    let mut last: Option<Seen> = None;
+    let mut name = String::from("dovy");
+    let mut running: Option<(Child, PathBuf)> = None;
+    let mut ended = true;
+    let mut round = 0usize;
+    loop {
+        if let Some(signal) = asked::heard() {
+            if let Some((child, live)) = &mut running {
+                stop(child);
+                let _ = std::fs::remove_file(live);
+            }
+            let _ = std::fs::remove_dir_all(run_dir());
+            return Ok(ExitCode::from(128 + signal as u8));
+        }
+        let now = seen(one.path.as_deref(), &deps_options());
+        if last.as_ref() != Some(&now) {
+            if let Ok((n, _)) = &now {
+                name.clone_from(n);
+            }
+            if last.is_some() {
+                eprintln!("[{name}] change seen, building");
+            }
+            let built = match &now {
+                Ok(_) => build(&one, true),
+                Err(message) => Err(Failure::Message(message.clone())),
+            };
+            match built {
+                Ok(outputs) => {
+                    if let Some((child, live)) = &mut running {
+                        stop(child);
+                        let _ = std::fs::remove_file(live);
+                    }
+                    round += 1;
+                    match start(&outputs[0], round, program_args) {
+                        Ok(started) => {
+                            eprintln!("[{name}] {}", if last.is_some() { "restarted" } else { "started" });
+                            running = Some(started);
+                            ended = false;
+                        }
+                        Err(message) => {
+                            eprintln!("error: {message}");
+                            running = None;
+                            ended = true;
+                        }
+                    }
+                }
+                Err(failure) => {
+                    if let Failure::Message(message) = failure {
+                        eprintln!("error: {message}");
+                    }
+                    if ended {
+                        eprintln!("[{name}] not started: the build failed; waiting for a change");
+                    } else {
+                        eprintln!("[{name}] not restarted: the build failed; the last build keeps running");
+                    }
+                }
+            }
+            last = Some(now);
+        }
+        if !ended
+            && let Some((child, _)) = &mut running
+            && let Ok(Some(status)) = child.try_wait()
+        {
+            let how = match status.code() {
+                Some(code) => format!("status {code}"),
+                None => "a signal".to_string(),
+            };
+            eprintln!("[{name}] ended with {how}; waiting for a change");
+            ended = true;
+        }
+        std::thread::sleep(EVERY);
+    }
+}
+
+/// The unit's name and what it is made of, as it is on disk now.
+pub(crate) fn seen(path: Option<&Path>, deps: &project::DepOptions) -> Seen {
+    let unit = project::load(path, targets::host_triple(), &std::env::temp_dir(), deps)?;
+    let mut files: Vec<(PathBuf, Vec<u8>)> =
+        unit.files.iter().map(|f| (f.path.clone(), f.text.clone().into_bytes())).collect();
+    if let Some(root) = &unit.root {
+        if let Ok(manifest) = std::fs::read(root.join("dovy.toml")) {
+            files.push((root.join("dovy.toml"), manifest));
+        }
+        for dir in ["config", "migrations"] {
+            read_under(&root.join(dir), &mut files);
+        }
+    }
+    Ok((unit.name, files))
+}
+
+/// Every file under `dir`, in order, with its contents.
+fn read_under(dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            read_under(&path, out);
+        } else if let Ok(bytes) = std::fs::read(&path) {
+            out.push((path, bytes));
+        }
+    }
+}
+
+/// Start the program built at `exe` from a copy of its own, so that the
+/// next build does not write the file that runs.
+fn start(exe: &Path, round: usize, args: &[String]) -> Result<(Child, PathBuf), String> {
+    let mut name = exe.file_stem().unwrap_or_default().to_os_string();
+    name.push(format!(".run{round}"));
+    let mut live = exe.with_file_name(name);
+    if let Some(ext) = exe.extension() {
+        live.set_extension(ext);
+    }
+    std::fs::rename(exe, &live)
+        .or_else(|_| std::fs::copy(exe, &live).map(|_| ()))
+        .map_err(|e| format!("cannot write {}: {e}", live.display()))?;
+    let mut command = std::process::Command::new(&live);
+    // `dovy run` runs in the `dev` profile unless one is chosen (24.3).
+    if std::env::var_os("DOVY_PROFILE").is_none() {
+        command.env("DOVY_PROFILE", "dev");
+    }
+    let child = command.args(args).spawn().map_err(|e| format!("cannot run {}: {e}", live.display()))?;
+    Ok((child, live))
+}
+
+/// Ask the program to end, and end it by force when it has not left
+/// after `GRACE`. Windows has no such request: the program is ended.
+fn stop(child: &mut Child) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    if cfg!(unix) {
+        let asked = std::process::Command::new("kill")
+            .arg("-TERM")
+            .arg(child.id().to_string())
+            .status()
+            .is_ok_and(|s| s.success());
+        let until = Instant::now() + GRACE;
+        while asked && Instant::now() < until {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Whether `dovy` itself was asked to end.
+#[cfg(unix)]
+mod asked {
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    static SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+    unsafe extern "C" {
+        fn signal(signal: i32, handler: usize) -> usize;
+    }
+
+    extern "C" fn on(signal: i32) {
+        SIGNAL.store(signal, Ordering::SeqCst);
+    }
+
+    /// Hear `SIGINT` and `SIGTERM` instead of ending on them.
+    pub fn listen() {
+        // SAFETY: `on` is a signal handler, and only stores an integer.
+        unsafe {
+            signal(2, on as *const () as usize);
+            signal(15, on as *const () as usize);
+        }
+    }
+
+    pub fn heard() -> Option<i32> {
+        match SIGNAL.load(Ordering::SeqCst) {
+            0 => None,
+            n => Some(n),
+        }
+    }
+}
+
+/// On Windows Ctrl-C ends every program of the console, `dovy` and the
+/// program it runs.
+#[cfg(not(unix))]
+mod asked {
+    pub fn listen() {}
+
+    pub fn heard() -> Option<i32> {
+        None
+    }
+}

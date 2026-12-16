@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The tasks a directory can run (chapter 18.1), as `declared` of
+// crates/dovy_cli/src/task.rs finds them: those of every `dovy.toml`
+// from the directory up, the nearest first, so a member of a workspace
+// has its own tasks and the workspace's.
+
+import fs
+
+// A manifest's directory and its tasks.
+pub class TaskSet(pub dir: String, pub tasks: List<(String, List<String>)>)
+
+// The manifests from `from` up that declare tasks, the nearest first.
+pub fun declaredTasks(from: String): Result<List<TaskSet>, String> {
+    var found: List<TaskSet> = []
+    var any = false
+    var at = absolute(from)
+    while true {
+        let manifest = joinPath(at, "dovy.toml")
+        let text = fs.readText(manifest).ok()
+        if text != null {
+            any = true
+            let tasks = match manifestTasks(text) {
+                Ok(t)  -> t
+                Err(e) -> return Err("$manifest: $e")
+            }
+            if not tasks.isEmpty {
+                found.add(TaskSet(at, tasks))
+            }
+        }
+        at = parentOf(at) ?? break
+    }
+    if not any {
+        return Err("no dovy.toml in $from or above it; tasks are declared under `[tasks]` in a project's dovy.toml")
+    }
+    return Ok(found)
+}

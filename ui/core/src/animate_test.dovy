@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Animation on the window's clock (30.5, 30.12).
+
+@View
+fun Drawer(open: State<Bool>, motion: Motion) {
+    let width = animate(if open.value then f32(200) else f32(0), motion)
+    Box(modifier = Modifier.width(Dp(width)) + Modifier.height(10.dp) + Modifier.id("drawer")) {}
+}
+
+test "a tween moves frame by frame on the test's clock" {
+    var cell: State<Bool>? = null
+    let screen = render {
+        let open = state(false)
+        cell = open
+        Drawer(open, Motion.Tween(100ms, Easing.Linear))
+    }
+    let drawer = screen.find(byId("drawer"))
+    expect(drawer).toHaveBounds(0, 0, 0, 10)
+    (cell ?? fail("no state")).value = true
+    screen.advance(48ms)
+    let mid = drawer.first()?.bounds ?? fail("gone")
+    assert(mid.w == 96)
+    screen.advance(100ms)
+    assert((drawer.first()?.bounds ?? fail("gone")).w == 200)
+}
+
+test "reduced motion jumps to the end" {
+    var cell: State<Bool>? = null
+    let screen = render {
+        let open = state(false)
+        cell = open
+        Drawer(open, Motion.Tween(100ms, Easing.EaseInOut))
+    }
+    screen.window.reducedMotion = true
+    (cell ?? fail("no state")).value = true
+    screen.idle()
+    assert((screen.find(byId("drawer")).first()?.bounds ?? fail("gone")).w == 200)
+}
+
+test "a spring settles at its target and stops asking for frames" {
+    var cell: State<Bool>? = null
+    let screen = render {
+        let open = state(false)
+        cell = open
+        Drawer(open, Motion.Spring(300ms))
+    }
+    (cell ?? fail("no state")).value = true
+    screen.advance(100ms)
+    let w = (screen.find(byId("drawer")).first()?.bounds ?? fail("gone")).w
+    assert(w > 100 and w < 200)
+    screen.advance(1s)
+    assert((screen.find(byId("drawer")).first()?.bounds ?? fail("gone")).w == 200)
+    assert(screen.window.animating.isEmpty)
+}

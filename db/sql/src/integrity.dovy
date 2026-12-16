@@ -1,0 +1,105 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An integrity pass over every table, for tests that must show no data was
+// corrupted: each row read back whole (which checks the stored blocks'
+// checksums), each index entry and unique key pointing at its row and no
+// other, no row breaking a not-null, check or foreign key constraint.
+
+import dovydb.*
+
+// The problems found, at most `limit`; empty when every table is sound.
+// Runs in a transaction of its own, at repeatable read, so it sees one
+// consistent state while other sessions go on.
+pub fun Session.checkIntegrity(limit: Int = 20): Result<List<String>, SqlError> {
+    let t = db.beginTxn(Isolation.RepeatableRead)
+    let r = integrityIn(self, t, limit)
+    t.txnRollback()
+    return r
+}
+
+internal fun integrityIn(s: Session, t: any StoreTxn, limit: Int): Result<List<String>, SqlError> {
+    var problems = List<String>()
+    fun note(p: String) {
+        if problems.count < limit {
+            problems.add(p)
+        }
+    }
+    for e in lift(s.catalog.list(t))? {
+        if e.model != "table" {
+            continue
+        }
+        let name = e.name
+        let tbl = s.tableNamed(t, name)?
+        let (rows, _) = lift(tbl.scan(t))?
+        var ids = Set<Int>()
+        for r in rows {
+            if ids.contains(r.id) {
+                note("$name: row id ${r.id} appears twice")
+            }
+            ids.add(r.id)
+            if r.values.count != tbl.columns.count {
+                note("$name: row ${r.id} has ${r.values.count} values for ${tbl.columns.count} columns")
+            }
+        }
+        // Every index holds one entry per row, under the row's value.
+        for ix in s.indexesOf(t, name)? {
+            let prefix = "I/${ix.name}/".bytes()
+            var entries = 0
+            lift(t.kvScanEach(prefix, after(prefix), { _, _ ->
+                entries += 1
+                true
+            }))?
+            if entries != rows.count {
+                note("$name: index ${ix.name} holds $entries entries for ${rows.count} rows")
+            }
+            for r in rows {
+                if r.values.count <= ix.column {
+                    continue
+                }
+                if lift(t.kvGet(s.indexKey(ix, r.values[ix.column], r.id)))? == null {
+                    note("$name: index ${ix.name} has no entry for row ${r.id}")
+                }
+            }
+        }
+        let checked = s.checkedFor(t, name, tbl)? ?? continue
+        let scope = s.scopeOf(tbl, name)
+        for r in rows {
+            for c in checked.notNull {
+                if c < r.values.count and r.values[c].isNull {
+                    note("$name: row ${r.id} holds null in not-null column ${tbl.columns[c].name}")
+                }
+            }
+            for (cname, expr) in checked.checks {
+                let v = eval(expr, r.values, scope, []).ok()
+                if v != null and not v.isNull and not truth(v) {
+                    note("$name: row ${r.id} breaks check constraint $cname")
+                }
+            }
+        }
+        // Every unique key names its one row, and no key is left over.
+        for (k, cols) in checked.keys {
+            var expected = 0
+            for r in rows {
+                let key = checked.keyOf(k.name, pick(r.values, cols)) ?? continue
+                expected += 1
+                let at = lift(t.kvGet(key))?
+                if at == null {
+                    note("$name: unique key ${k.name} has no entry for row ${r.id}")
+                } else if at.count < 8 or rowIdOf(at) != r.id {
+                    note("$name: unique key ${k.name} of row ${r.id} names another row")
+                }
+            }
+            let prefix = "U/${constraintsName(name)}/${k.name}/".bytes()
+            var entries = 0
+            lift(t.kvScanEach(prefix, after(prefix), { _, _ ->
+                entries += 1
+                true
+            }))?
+            if entries != expected {
+                note("$name: unique key ${k.name} holds $entries entries for $expected rows")
+            }
+        }
+    }
+    return Ok(problems)
+}

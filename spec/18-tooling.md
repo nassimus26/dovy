@@ -10,7 +10,7 @@ One tool for everything is **Locked**. The details are **Locked** as well.
 |---|---|
 | `dovy new <name>` | Create a project. `--template` picks a starting point: `app` (the default), `lib`, `web`, `cli`, `wasm-web`, `python`, `c` |
 | `dovy init` | Turn the current directory into a project |
-| `dovy task <name>` | Run a task declared under `[tasks]` in `dovy.toml`, such as `dev = "run --watch"` or `seed = "run --bin seed"` |
+| `dovy task <name>` | Run a task declared under `[tasks]` in `dovy.toml`, such as `dev = "run --watch"` or `seed = "run tools/seed.dovy"`; `dovy task` lists them (below) |
 | `dovy db new` / `migrate` / `status` | Manage database migrations; [chapter 24](24-conveniences.md#246-databases) |
 | `dovy upgrade` | Update the `dovy` tool itself |
 | `dovy run` | Build and run. `dovy run script.dovy` runs a single file |
@@ -42,6 +42,25 @@ One tool for everything is **Locked**. The details are **Locked** as well.
 | `dovy lsp` / `dovy dap` | Language server and debug adapter, started by editors |
 | `dovy clean` | Remove build output |
 | `dovy explain E0412` | Explain an error code with an example |
+
+**Tasks.** A project names the commands it runs often under `[tasks]` in `dovy.toml` ([12.3](12-modules-and-packages.md#123-the-manifest)), and everyone who works on it runs them the same way.
+
+```toml
+[tasks]
+dev = "run --watch"
+seed = ["run", "tools/seed.dovy", "--", "the first shop"]
+ci = "task checks"
+checks = "test --release"
+```
+
+- A task is a `dovy` command, written without `dovy`: a string split at its blanks, or the list of its words when one holds a blank. `dovy task dev` runs `dovy run --watch`. It is not a shell line: there are no pipes, variables or `&&`, so a task does the same on every system. A step that needs another program is a Dovy script the task runs (`dovy run tools/release.dovy`, [18.7](#187-repl-and-scripts)), which starts it with `os.run`.
+- `dovy task` without a name lists the tasks with their commands. An unknown name is an error that lists them.
+- `dovy task NAME -- WORDS` adds `WORDS` after the task's own: `dovy task dev -- --release` runs `dovy run --watch --release`.
+- A task runs in the directory of the manifest that declares it, wherever in the project `dovy task` was typed, with the exit status of its command.
+- In a workspace ([12.6](12-modules-and-packages.md#126-workspaces)) a member has its own tasks and the workspace's: the manifests from the working directory up are read, and the nearest that declares the name wins.
+- A task may run another (`ci` above). One that comes back to itself is refused: ``the task `a` runs itself: a → b → a``.
+- A name is made of letters, digits, `-`, `_`, `.` and `:`. A task that is not a string or a list of strings stops every command that reads the manifest.
+- Status: implemented in both compilers, tested by the `selfhost_unit` test `dovyc_runs_tasks_and_watches_runs_as_dovy_does`.
 
 The tool is one static binary with no dependencies. It contains the compiler, the Cranelift and LLVM backends, the formatter, the test runner, the language server and the package manager. The MLIR backend for tensors and GPU kernels is a toolchain component, fetched and checked against its signature the first time a project imports `tensor` or `gpu`, and pinned to the compiler's version ([21.8](21-implementation.md#what-is-given-up)).
 
@@ -167,7 +186,14 @@ Status: implemented in `dovy test` (`crates/dovy_cli/src/docexamples.rs`) and in
   - A script is compiled and cached like a dev build, so the second run starts at once.
   - Status: implemented for `dovy run`, `build` and `check` on a single file, with the `#!` line read as a comment. Not yet: the dependency block, `dovy fmt` on a script, and reuse of the previous build.
 - **Notebooks.** `dovy jupyter install` registers a Jupyter kernel. Each cell is compiled with Cranelift together with the cells before it: imports gathered once, declarations kept by name (a later one replaces an earlier one), each cell's statements inside the scope of the one before so a name may be bound again, and the value of a cell's last expression shown through `jupyter.show` (a type implementing `jupyter.Rich` shows itself as HTML, SVG or an image). A cell that fails is not kept. Status: implemented, with the cells before the new one run again with their output hidden; not yet: one process kept between cells through the REPL's JIT, so each cell runs once.
-- `dovy run --watch` rebuilds and restarts on change. Where possible it replaces changed functions in the running process without restarting.
+- **`dovy run --watch`** builds and starts the program, and builds and starts it again whenever a file of it changes: the loop of working on a service.
+  - What is watched: every source file of the program (the project's, its dependencies' and the standard library's), `dovy.toml`, and the files under `config/` and `migrations/`. They are read again four times a second, so no editor or file system has to say that it wrote.
+  - A change is built first, and the program keeps running meanwhile. When the build fails, its errors are shown and the last build keeps running (`[shop] not restarted: the build failed; the last build keeps running`): a mistake half typed does not take the service down.
+  - When the build succeeds, the running program is asked to end as a deploy would ask it (`SIGTERM`, which `os.awaitShutdown` hears, [17.12](17-standard-library.md#ending-in-order)), ended by force if it has not left after five seconds, and the new build is started (`[shop] restarted`). On Windows, which has no such request, it is ended.
+  - A program that ends by itself is reported with its status (`[shop] ended with status 0; waiting for a change`) and started again at the next change.
+  - What follows `--` goes to the program at each start. The program reads the terminal and writes to it as under `dovy run`; the lines of `dovy` itself go to the standard error.
+  - Ctrl-C ends the program and `dovy`, both hearing it from the terminal. A `SIGTERM` or `SIGINT` sent to `dovy` alone ends the program first, in order, then `dovy`, with the status a program ended by that signal has.
+  - Status: implemented in both compilers, tested by the `selfhost_unit` test `dovyc_runs_tasks_and_watches_runs_as_dovy_does` (a change, a build that fails, a program that leaves, a configuration file, the request to end). Not yet: replacing changed functions in the running process without restarting it, which waits for the JIT of [21.8](21-implementation.md#218-three-backends-one-behaviour). `dovy test --watch` is the same loop for the tests ([19.12](19-testing.md#1912-running-tests)).
 
 ## 18.8 Code from schemas
 

@@ -31,6 +31,12 @@ pub class Screen(pub window: Window) : Expectable {
         return TabOrder(window.tabStops().map { window.handle(it) })
     }
 
+    /// Moves the clock by `d`, a frame every 16 ms (30.12).
+    pub fun advance(d: Duration) {
+        idle()
+        window.advance(d)
+    }
+
     pub fun pressTab() {
         key(Key.Tab, false)
     }
@@ -234,6 +240,33 @@ pub class QueryExpectation(internal var q: Query, internal var whole: Bool = fal
 }
 
 extend QueryExpectation {
+    /// The screen passes the accessibility audit (30.12): every guideline,
+    /// or the ones given.
+    pub fun toMeet(guidelines: List<Guideline>) {
+        let w = self.q.window
+        w.settle()
+        let found = w.audit(guidelines)
+        if not found.isEmpty {
+            fail("the audit found:\n  ${found.join("\n  ")}")
+        }
+    }
+
+    /// Every guideline of the audit.
+    pub fun toPassAudit() {
+        toMeet([Guideline.Labels, Guideline.TapTargets, Guideline.Contrast, Guideline.FocusOrder])
+    }
+
+    /// The Tab order runs with the reading order of the layout, within
+    /// `tolerance` dp (30.9).
+    pub fun toHaveFocusOrderMatchingLayout(tolerance: f32 = 8) {
+        let w = self.q.window
+        w.settle()
+        let found = w.focusOrderProblems(tolerance)
+        if not found.isEmpty {
+            fail(found.join("\n"))
+        }
+    }
+
     /// The pixels of the screen, or of the one element found, match the
     /// golden image `name` under `goldens/`, drawn by the CPU reference
     /// rasterizer, identical on every machine (30.12). Elements that

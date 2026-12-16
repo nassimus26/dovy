@@ -556,9 +556,53 @@ that compares their dumps.
    Fixed on the way in hir/packages.dovy (`item`): a function of a
    test file that named a private type of its project in its signature
    was refused by `dovyc` alone (19.2).
-   Every command of `dovy` is now in `dovyc`. Still only in `dovy`:
-   `check --watch` and `check --effects NAME` (both CLAIMED 16 Dec by
-   the thread on branch `claude/project-thread-sv90ll`).
+   `dovyc check --effects NAME` and `dovyc check --watch` are done
+   (16 Dec): `effectsReport` in compiler/src/check/effects.dovy
+   (`report` of effects.rs; asked through `Layout.effectsOf`) and
+   `watched` in compiler/src/build.dovy over the incremental `Session`,
+   which now keeps the errors of its last check (`Session.errors`).
+   Test `dovyc_explains_effects_and_watches_as_dovy_does`
+   (selfhost_unit). Every command and option of `dovy` is now in
+   `dovyc`. The Dovy session reuses the bodies the Rust one reuses
+   (16 Dec): `bodyKey` of compiler/src/check/incremental.dovy also
+   keys the code written for a type (with where the type is, as `key`
+   of incremental.rs), `lazy let`s, setters, lazy fields and the
+   function a subclass runs for its parent; before, about 130 small
+   bodies of the prelude were checked again after every edit. Not
+   keyed yet: a property that reads a field for a trait, and the
+   `main` of a script. tests/incremental has `classes_*` versions.
+   Done 16 Dec, in both compilers (they were specified and in neither):
+   `dovy run --watch` (crates/dovy_cli/src/watchrun.rs;
+   `watchedRun` in compiler/src/run.dovy: the change is built first,
+   a build that fails leaves the last one running, the old program
+   gets `SIGTERM` and five seconds, the program runs from a renamed
+   copy `NAME.runN` so no build writes a running file) and `dovy task
+   [NAME] [-- WORDS]` (task.rs, `manifest::tasks` of dovy_pkg;
+   compiler/src/taskcmd.dovy, driver/tasks.dovy: `[tasks]` of every
+   dovy.toml from the working directory up, run in the declaring
+   manifest's directory, `DOVY_TASK_CHAIN` refuses a task that runs
+   itself). Test `dovyc_runs_tasks_and_watches_runs_as_dovy_does`.
+   With them the standard library hears the request to end (17.12,
+   "Ending in order"): `os.awaitShutdown()`, `os.shutdownAsked()`,
+   `http.Server.serveUntilShutdown(app)` (std/os/shutdown.dovy; the
+   runtime's operation 54, answered before the network's numbers;
+   `shutdown_asked` of sys.rs for Unix and Windows; a second request
+   ends the program at once). Test `programs_end_in_order_when_asked`.
+   Left there: the Windows side is compiled and not run (Wine has no
+   console to close), a Windows service's stop is not an event yet,
+   and replacing functions in the running program (18.7).
+   `SIGHUP`, `SIGUSR1` and `SIGUSR2` are events since 16 Dec
+   (`os.signals(Signal.Hangup).next()`, std/os/signals.dovy;
+   `signal_count` of sys.rs, operation 54 with `signal KIND [SEEN]`;
+   the count a `SignalEvents` told of is in a small shared class so
+   that no fiber waits with a lock held).
+   A fiber in `awaitShutdown` is woken by the request since 16 Dec
+   (`sleep_until_asked` and `wake_asked` of fiber.rs: a sleep the
+   request ends early; `ask_watcher` of sys.rs reads the pipe the
+   handler writes to).
+   `dovy test --watch` (19.12) is in both since 16 Dec (`watched` of
+   test.rs, `watchedTests` of compiler/src/test.dovy, over what
+   `run --watch` reads, with the test code; same test).
    Idea beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
@@ -925,7 +969,12 @@ that compares their dumps.
    cell or declared label), the display list and CPU reference
    rasterizer with PNG golden images (`toMatchGolden`, `dovy test
    --update-goldens`, images in `ui/core/goldens/`), themes, `provide`/
-   `ambient`, `ErrorBoundary`. M2 step 2 (call sites for the program's
+   `ambient`, `ErrorBoundary`; the router (routes as values, covered
+   routes dehydrated with state and focus kept by identity), forms bound
+   to a value with the 24.1 validation annotations (`form { }`,
+   `FormField`, `submit`), the accessibility audit (labels, tap targets,
+   contrast, Tab vs reading order), `animate()` on the window's clock
+   (`screen.advance`, reduced motion). M2 step 2 (call sites for the program's
    own `@View` functions) needs the wrap to add a hidden `@CallSite`
    parameter in both compilers, with signatures and ids kept identical:
    deferred, the next compiler task of this lane.
@@ -995,9 +1044,22 @@ that compares their dumps.
    test file as unused and the Rust compiler does not (selfhost warnings).
    Left, in order: compacting group logs into snapshots, follower reads,
    `cache.invalidate(f)`, keyspace
-   notifications and CLIENT TRACKING, redis-py's own suite, benchmarks
-   against the latest Redis (in the cloud), simulated fault runs from a
-   seed.
+   notifications and CLIENT TRACKING, redis-py's own suite, simulated
+   fault runs from a seed, then faster pipelined and replicated writes.
+   Benchmark (16 Dec): `bench/cache/run.sh` against Redis 8.12.2 built
+   from source in /tmp (a Redis cluster needs
+   `--cluster-bus-port-protected-mode no`); `bench/cache/chart.py` draws
+   the inline SVG of site/ecosystem.html from the results JSON. Losses:
+   one node 73-82% of Redis one command at a time, 20-44% pipelined
+   (fiber wake/park cost); cluster reads 40%, writes 8% (CPU per write,
+   mostly small TCP sends between nodes). The std under `std/` is built
+   into the `dovy` binary: after editing it, `cargo build -p dovy_cli`
+   before `dovy build`, or the old std is compiled. Raft proposals now
+   share one append per `ready` (`Raft.unsent`) and RaftService sends
+   batches with the one-way `Cluster.post`. Tried and dropped: sending
+   leader and follower messages in one batch per node when nothing syncs
+   (the nodes then kept messaging each other at rest, about 100% CPU each:
+   a loop worth finding).
 
 11. **5.4 Dovy-AI** (cloud thread, 15-16 Dec; `std/tensor`, `std/ml`,
    `std/learn`, `bench/ai`, `ai/docs`). Done this lane: the AI suite

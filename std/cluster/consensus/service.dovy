@@ -352,6 +352,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
     // Sends the leaders' appends (`early`) or every other message of
     // `batches` to their nodes.
     internal fun sendBatches(on: Cluster, batches: List<Batch>, peers: List<RaftPeer>, cut: List<Int>, early: Bool) {
+        let nodes = on.nodes()
         for b in batches {
             if cut.contains(b.to) {
                 continue
@@ -362,8 +363,8 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
             }
             let peer = peers.find { it.id == b.to } ?? continue
             let bytes = encodeBatch(Batch(b.from, b.to, part))
-            let target = current(on, peer.node)
-            scope.spawn { _ = on.call(target, entry, bytes, Duration(1000000000)) }
+            let target = current(nodes, peer.node)
+            scope.spawn { _ = on.post(target, entry, bytes) }
         }
     }
 
@@ -477,8 +478,8 @@ internal fun post(inbox: Channel<ServiceCommand>, command: ServiceCommand): Bool
 
 // The member at `node`'s address now: a node that restarted joins the
 // cluster as a new member at the same address, and keeps its Raft id.
-internal fun current(on: Cluster, node: Node): Node {
-    for n in on.nodes() {
+internal fun current(nodes: List<Node>, node: Node): Node {
+    for n in nodes {
         if n.host == node.host and n.port == node.port {
             return n
         }

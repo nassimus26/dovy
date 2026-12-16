@@ -6,6 +6,7 @@
 
 import net.{TcpStream, TcpListener, NetError}
 import net.tls.{TlsStream, TlsConfig, TlsServerConfig, TlsError}
+import os.{Shutdown, awaitShutdown}
 
 internal fun tlsFailure(e: TlsError): HttpError = HttpError(HttpErrorKind.Network, e.message)
 
@@ -594,6 +595,29 @@ pub value Server(
         let router = routesOf(app)
         let listening = bind()?
         return listening.serve(router)
+    }
+
+    // Listen and serve `app` until the system asks the program to end
+    // (`os.awaitShutdown`, 17.12: Ctrl-C, `SIGTERM`), then stop in order
+    // as `Listening.close` does: no connection is accepted any more and
+    // the requests being answered are answered. What asked, for the
+    // program to end with.
+    pub fun serveUntilShutdown<A>(app: A): Result<Shutdown, HttpError> {
+        let router = routesOf(app)
+        let listening = bind()?
+        let asked = async {
+            let by = awaitShutdown()
+            listening.close()
+            by
+        }
+        match listening.serve(router) {
+            Ok(_) -> {}
+            Err(e) -> {
+                asked.cancel()
+                return Err(e)
+            }
+        }
+        return Ok(await asked)
     }
 }
 

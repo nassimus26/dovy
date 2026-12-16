@@ -1,0 +1,175 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Forms (30.11, Forms): a form is a value of the program's own type, built
+// from state, and checked by the constraints written on its fields
+// (`@Range`, `@Length`, `@NotBlank`, `@Pattern`, `@Email`, `@Url` of 24.1).
+// Each `FormField` shows the error of its field under it, once the field
+// was changed or a submission was tried; `submit` runs its action only on
+// a valid value, and otherwise moves focus to the first field in error.
+// No `GlobalKey`, no `FormState` to wire: the value is the form.
+
+import validation
+import validation.{Violation}
+
+/// A form over values of type `T`, made by `build` from the program's
+/// state each time it is read.
+pub class FormModel<T>(
+    internal var window: Window,
+    internal var build: () -> T,
+    internal var initial: T,
+    // The constraint check and the field comparison, made where `T` is known.
+    internal var check: (T) -> List<Violation>,
+    internal var differs: (T, T, String) -> Bool,
+) {
+    internal let attempted: State<Bool> = State<Bool>(false, window.tracker, { a, b -> a == b })
+    // The field paths shown by a `FormField`, with the identity of its element.
+    internal var places: Map<String, u64> = [:]
+
+    /// The value the form holds now.
+    pub get value: T = build()
+
+    /// Every constraint broken by the value now, shown or not.
+    pub get errors: List<Violation> {
+        let c = check
+        return c(build())
+    }
+
+    /// Whether the value meets every constraint.
+    pub get valid: Bool = errors.isEmpty
+
+    /// Whether a submission was tried.
+    pub get submitted: Bool = attempted.value
+
+    /// The error shown under the field `path` (`"email"`, `"tags[2]"`):
+    /// its first broken constraint, once the field was changed or a
+    /// submission was tried; null otherwise.
+    pub fun error(path: String): String? {
+        let now = build()
+        let c = check
+        let d = differs
+        for v in c(now) {
+            if v.path == path or v.path.startsWith("$path.") or v.path.startsWith("$path[") {
+                if attempted.value or d(now, initial, topOf(path)) {
+                    return v.message
+                }
+                return null
+            }
+        }
+        return null
+    }
+
+    /// Runs `action` with the value when it meets every constraint, and
+    /// returns true. Otherwise shows every error, moves focus to the
+    /// first field in error and returns false.
+    pub fun submit(action: (T) -> Unit): Bool {
+        attempted.value = true
+        let now = build()
+        let c = check
+        let found = c(now)
+        if found.isEmpty {
+            action(now)
+            return true
+        }
+        for v in found {
+            let id = places[topOf(v.path)] ?? places[v.path]
+            if id != null {
+                window.focusFirstInside(id)
+                return false
+            }
+        }
+        return false
+    }
+
+    /// Forgets the submission tried and takes the value now as the
+    /// starting one, so no error shows until a field changes again.
+    pub fun reset() {
+        attempted.value = false
+        initial = build()
+    }
+}
+
+// The first segment of a path: `addresses` of `addresses[0].city`.
+internal fun topOf(path: String): String {
+    var out = ""
+    for c in path.chars() {
+        if c == '.' or c == '[' {
+            return out
+        }
+        out = "$out$c"
+    }
+    return out
+}
+
+// Whether the field `top` of `a` and of `b` differ.
+internal fun changed<T>(a: T, b: T, top: String): Bool = fieldText(a, top) != fieldText(b, top)
+
+// The text of the field `top` of `x`.
+internal fun fieldText<T>(x: T, top: String): String {
+    comptime if T.kind == Value or T.kind == Class {
+        comptime for f in T.fields {
+            if f.name == top {
+                return "${x.get(f)}"
+            }
+        }
+    } else {
+    }
+    return ""
+}
+
+/// A form kept at this place in the tree, its value made by `build`.
+pub fun form<T>(build: () -> T): FormModel<T> {
+    comptime if T.name == "" {
+        fail("a type without a name")
+    }
+    let w = currentWindow.get() ?? fail("`form` is called outside a component")
+    let held = state<FormModel<T>?>(null)
+    let f = held.peek()
+    if f != null {
+        f.build = build
+        return f
+    }
+    let check: (T) -> List<Violation> = { validation.violations(it) }
+    let differs: (T, T, String) -> Bool = { a, b, top -> changed(a, b, top) }
+    let made = FormModel<T>(w, build, build(), check, differs)
+    held.provideValue(made)
+    return made
+}
+
+/// One field of `form`: its input, built by `content`, and under it the
+/// error of the field `path` when there is one to show, announced to
+/// assistive technology as an alert.
+pub fun FormField<T>(
+    form: FormModel<T>,
+    path: String,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    content: () -> Unit,
+) {
+    let w = win()
+    let e = w.emit(K_COLUMN, modifier, site)
+    let p = w.lines.find(w.arena.props[Int(e)])
+    if p == null {
+        w.arena.props[Int(e)] = w.lines.put(LineProps(4, Align.Start, 4))
+    }
+    form.places[path] = w.arena.identity[Int(e)]
+    w.open(e)
+    content()
+    let message = form.error(path)
+    if message != null {
+        Text(message, Type.Caption, Modifier.role(Role.Alert), site)
+    }
+    w.close(e)
+}
+
+extend Window {
+    // Focus on the first Tab stop inside the element of identity `id`.
+    internal fun focusFirstInside(id: u64) {
+        for s in tabStops() {
+            if insideIdentity(s, id) {
+                focusElement(s, true)
+                return
+            }
+        }
+    }
+}
