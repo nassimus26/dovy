@@ -9,7 +9,7 @@
 // A command: `arity` counts the name, negative for "at least"; the keys
 // are the arguments from `first` to `last` (negative from the end) by
 // `step`, or found by `keysOf` when the flags say `movablekeys`.
-pub value CommandSpec(pub name: String, pub arity: Int, pub flags: String, pub first: Int, pub last: Int, pub step: Int, pub flagList: List<String> = [], pub writes: Bool = false) {
+pub value CommandSpec(pub name: String, pub arity: Int, pub flags: String, pub first: Int, pub last: Int, pub step: Int, pub flagList: List<String> = [], pub writes: Bool = false, pub blocking: Bool = false, pub denyoom: Bool = false, pub movable: Bool = false) {
     pub fun has(flag: String): Bool = if flagList.isEmpty { flags.split(",").contains(flag) } else { flagList.contains(flag) }
 
     pub get isWrite: Bool = if flagList.isEmpty { has("write") } else { writes }
@@ -233,9 +233,27 @@ fun indexCommands(): Map<String, CommandSpec> {
     var m: Map<String, CommandSpec> = Map()
     for c in commandTable() {
         let list = c.flags.split(",")
-        m[c.name] = c.copy(flagList = list, writes = list.contains("write"))
+        m[c.name] = c.copy(flagList = list, writes = list.contains("write"), blocking = list.contains("blocking"), denyoom = list.contains("denyoom"), movable = list.contains("movablekeys"))
     }
     return m
+}
+
+// The same specs by their names in upper case, as clients send them.
+lazy let commandIndexUpper: Map<String, CommandSpec> = upperIndex()
+
+fun upperIndex(): Map<String, CommandSpec> {
+    var m: Map<String, CommandSpec> = Map()
+    for (name, c) in commandIndex {
+        m[name.upper()] = c
+    }
+    return m
+}
+
+// The spec of the command a request names, in any case: its upper- or
+// lower-case spelling is found without making a new string.
+pub fun lookupCommand(word: Bytes): CommandSpec? {
+    let t = text(word)
+    return commandIndexUpper[t] ?? commandIndex[t] ?? commandIndex[t.lower()]
 }
 
 // The spec of a command by its name in lower case.
@@ -244,7 +262,7 @@ pub fun commandSpec(name: String): CommandSpec? = commandIndex[name]
 // The keys a command names. `args` holds the name first.
 pub fun keysOf(spec: CommandSpec, args: List<Bytes>): List<Bytes> {
     let n = args.count
-    if spec.has("movablekeys") {
+    if spec.movable {
         return movableKeys(spec.name, args)
     }
     if spec.first == 0 {

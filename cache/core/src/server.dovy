@@ -35,6 +35,9 @@ pub value CacheOptions(
     // In a cluster: how long a node may be missing before its replicas
     // move to the live nodes.
     pub lostAfter: Duration = 10s,
+    // In a cluster: entries a group applies between two snapshots of its
+    // keys, each of which replaces its log up to there; 0 never.
+    pub snapshotEvery: Int = 100000,
 )
 
 // Where the cluster's state is, once the node has joined it.
@@ -99,7 +102,7 @@ pub shared class CacheServer(internal listener: TcpListener, pub store: Store, i
         store.addScripts(options.scripts)
         let server = CacheServer(listener, store, Hub(), options.host, options.password)
         let groups = if options.groups > 0 { options.groups } else { peers.count }
-        let link = match startLink(store, server.scope, on, id, peers, groups, options.replicas, config, options.logs, options.join, options.lostAfter) {
+        let link = match startLink(store, server.scope, on, id, peers, groups, options.replicas, config, options.logs, options.join, options.lostAfter, options.snapshotEvery) {
             Ok(l) -> l
             Err(e) -> {
                 listener.close()
@@ -393,35 +396,75 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                     }
                     // Plain commands that arrived together run under one
                     // hold of the store's lock.
-                    if batchable(args) {
+                    let firstSpec = batchable(args)
+                    if firstSpec != null {
                         var batch = [args]
+                        var specs = [firstSpec]
                         while batch.count < 512 {
                             match parseRequest(buf, at) {
                                 Command(more, after) -> {
-                                    if more.count == 0 or not batchable(more) {
+                                    if more.count == 0 {
                                         break
                                     }
+                                    let spec = batchable(more) ?? break
                                     batch.add(more)
+                                    specs.add(spec)
                                     at = after
                                 }
                                 else -> break
                             }
                         }
                         if batch.count > 1 {
-                            for r in store.runBatch(db, batch, proto) {
+                            for r in store.runBatch(db, batch, proto, specs) {
                                 reply(r)
                             }
                             continue
                         }
                     }
-                    // A bug in a command answers that command with an
-                    // error and keeps the connection, as Redis would not
-                    // crash on a client's request.
-                    let r = match catchFailure({ handle(args) }) {
-                        Ok(x) -> x
-                        Err(f) -> err("internal error in '${text(args[0])}': ${f.message}")
+                    // In a cluster, pipelined writes to one group go into its
+                    // log as one entry: one Raft round for all of them.
+                    let l = link
+                    if l != null {
+                        let g = clusterGroup(l, args)
+                        if g != 0 {
+                            var batch = [args]
+                            while batch.count < 512 {
+                                match parseRequest(buf, at) {
+                                    Command(more, after) -> {
+                                        if more.count == 0 or clusterGroup(l, more) != g {
+                                            break
+                                        }
+                                        batch.add(more)
+                                        at = after
+                                    }
+                                    else -> break
+                                }
+                            }
+                            if batch.count > 1 {
+                                var answered = false
+                                match l.write(g, db, proto, batch, false) {
+                                    Array(items) -> {
+                                        if items.count == batch.count {
+                                            for x in items {
+                                                reply(x)
+                                            }
+                                            answered = true
+                                        }
+                                    }
+                                    else -> {}
+                                }
+                                // Refused as a whole (a slot moving, no
+                                // leader): each runs again on its own.
+                                if not answered {
+                                    for a in batch {
+                                        reply(guarded(a))
+                                    }
+                                }
+                                continue
+                            }
+                        }
                     }
-                    reply(r)
+                    reply(guarded(args))
                 }
                 Incomplete -> {
                     if not flush() {
@@ -454,16 +497,43 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
 
     // A command the store runs as it is, with nothing of the connection's
     // own to check: no transaction, subscription, cluster or blocking.
-    fun batchable(a: List<Bytes>): Bool {
+    // A bug in a command answers that command with an error and keeps the
+    // connection, as Redis would not crash on a client's request.
+    fun guarded(a: List<Bytes>): Reply = match catchFailure({ handle(a) }) {
+        Ok(x) -> x
+        Err(f) -> err("internal error in '${text(a[0])}': ${f.message}")
+    }
+
+    // In a cluster, the group a plain write goes to when it may share an
+    // entry with the writes around it; 0 otherwise.
+    fun clusterGroup(l: CacheLink, a: List<Bytes>): Int {
+        if inMulti or subscriptions > 0 or not authenticated {
+            return 0
+        }
+        let spec = lookupCommand(a[0]) ?? return 0
+        if not spec.isWrite or spec.blocking or isConnectionCommand(spec.name) or not arityOk(spec, a.count) or spec.name == "flushall" or spec.name == "flushdb" {
+            return 0
+        }
+        let keys = keysOf(spec, a)
+        if keys.count == 0 {
+            return 0
+        }
+        return match route(l, keys) {
+            Ok(g) -> g
+            Err(_) -> 0
+        }
+    }
+
+    // The spec of a command that may run in a batch, or null.
+    fun batchable(a: List<Bytes>): CommandSpec? {
         if link != null or inMulti or subscriptions > 0 or not authenticated {
-            return false
+            return null
         }
-        let cmd = text(a[0]).lower()
-        if isConnectionCommand(cmd) {
-            return false
+        let spec = lookupCommand(a[0]) ?? return null
+        if isConnectionCommand(spec.name) or not arityOk(spec, a.count) or spec.blocking {
+            return null
         }
-        let spec = commandSpec(cmd) ?? return false
-        return arityOk(spec, a.count) and not spec.has("blocking")
+        return spec
     }
 
     fun reply(r: Reply) {

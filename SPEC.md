@@ -43,6 +43,7 @@ The compiler on `main` implements most of the language; the [implementation stat
 | 14 | [Numerics, mathematics and AI](spec/14-numerics-and-ai.md) | Operator overloading, slicing, numeric types, SIMD, NumPy and PyTorch, tensors, GPU kernels, automatic differentiation |
 | 29 | [Distributed execution](spec/29-distributed-execution.md) | One program over many machines: nodes and clusters, remote tasks, objects and channels, what may cross machines, failure as `Result`, supervision, rolling upgrades, consensus, distributed pipelines and training, simulated clusters in tests |
 | 30 | [User interfaces: Dovy-UI](spec/30-user-interfaces.md) | The `ui` package: one declarative toolkit drawing the same interface on macOS, Windows, Linux, iOS, Android and the web; reactive state, responsive layouts by size class and container, focus that follows the source order, direct handles to components, its own GPU renderer, accessibility everywhere, WebAssembly with a semantic DOM layer on the web, live reload, previews and UI tests |
+| 31 | [Scripts in a running program](spec/31-scripting.md) | Dovy source loaded by a running program without a rebuild: the host API (`@ScriptApi`), loading and calling with typed signatures, a sandbox of capabilities and limits (time, memory, tasks, depth), hot reload, tools for script writers, scripts built ahead of time as WebAssembly components |
 
 ### The ecosystem
 

@@ -217,6 +217,17 @@ pub shared class Db(pub id: Int) {
         resize(p)
     }
 
+    // `refresh`, giving the value the key still holds.
+    pub fun refreshed(k: Bytes): Obj? {
+        let p = places[k] ?? return null
+        if objEmpty(values[p]) {
+            removeAt(p)
+            return null
+        }
+        resize(p)
+        return values[p]
+    }
+
     fun resize(p: Int) {
         let s = names[p].count + KEY_OVERHEAD + objMemory(values[p])
         used += s - sizes[p]
