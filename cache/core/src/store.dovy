@@ -1806,6 +1806,36 @@ pub fun commandInfo(c: CommandSpec): Reply {
         Reply.SetReply(aclCategoriesOf(c.name).map { Reply.Simple(it) }),
         Reply.SetReply([]),
         Reply.Array((keySpecIndex[c.name] ?? []).map { keySpecReply(it) }),
+        Reply.Array((aclCatalog.subs[c.name] ?? []).map { subcommandInfo(c, it) }),
+    ])
+}
+
+// A subcommand as COMMAND lists it inside its container, with the key
+// positions its key specs give.
+fun subcommandInfo(c: CommandSpec, sub: String): Reply {
+    let full = if sub.contains("|") { sub } else { "${c.name}|$sub" }
+    let specs = keySpecIndex[full] ?? []
+    var first = 0
+    var last = 0
+    var step = 0
+    if specs.count == 1 {
+        let k = specs[0]
+        if k.keyword.isEmpty and k.kind == 0 {
+            first = k.start
+            last = if k.a >= 0 { k.start + k.a } else { k.a }
+            step = k.step
+        }
+    }
+    return Reply.Array([
+        bulkText(full),
+        Reply.Integer(-2),
+        Reply.SetReply(c.flags.split(",").filter { not it.isEmpty }.map { Reply.Simple(it) }),
+        Reply.Integer(first),
+        Reply.Integer(last),
+        Reply.Integer(step),
+        Reply.SetReply(aclCategoriesOf(full).map { Reply.Simple(it) }),
+        Reply.SetReply([]),
+        Reply.Array(specs.map { keySpecReply(it) }),
         Reply.Array([]),
     ])
 }
