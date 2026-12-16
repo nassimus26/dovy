@@ -1305,6 +1305,21 @@ pub shared class Store(databases: Int = 16) {
             })
             "DOCS" -> return Reply.MapReply([])
             "LIST" -> return bulks(commandTable().map { it.name.bytes() })
+            "GETKEYSANDFLAGS" -> {
+                if a.count < 3 {
+                    return wrongArity("command|getkeysandflags")
+                }
+                let words = a.drop(2)
+                let spec = commandSpec(text(words[0]).lower()) ?? return err("Invalid command specified")
+                if not arityOk(spec, words.count) {
+                    return err("Invalid number of arguments specified for command")
+                }
+                let found = keysAndFlags(spec.name, words) ?? keysOf(spec, words).map { (it, ["RW"]) }
+                if found.count == 0 {
+                    return err("The command has no key arguments")
+                }
+                return Reply.Array(found.map { (k, f) -> Reply.Array([Reply.Bulk(k), Reply.SetReply(f.map { Reply.Simple(it) })]) })
+            }
             "GETKEYS" -> {
                 if a.count < 3 {
                     return wrongArity("command|getkeys")
@@ -1751,11 +1766,133 @@ pub fun commandInfo(c: CommandSpec): Reply {
         Reply.Integer(c.first),
         Reply.Integer(c.last),
         Reply.Integer(c.step),
+        Reply.SetReply(aclCategoriesOf(c.name).map { Reply.Simple(it) }),
         Reply.SetReply([]),
-        Reply.SetReply([]),
-        Reply.Array([]),
+        Reply.Array((keySpecIndex[c.name] ?? []).map { keySpecReply(it) }),
         Reply.Array([]),
     ])
+}
+
+fun aclCategoriesOf(name: String): List<String> {
+    let c = aclCatalog.byName[name] ?? return []
+    var out: List<String> = []
+    for (i, n) in aclCategoryNames().indexed() {
+        if c.categories & (1 << i) != 0 {
+            out.add("@$n")
+        }
+    }
+    return out
+}
+
+lazy let keySpecIndex: Map<String, List<KeySpec>> = indexKeySpecs()
+
+fun indexKeySpecs(): Map<String, List<KeySpec>> {
+    var m: Map<String, List<KeySpec>> = [:]
+    for k in keySpecTable {
+        var l = m[k.command] ?? []
+        l.add(k)
+        m[k.command] = l
+    }
+    return m
+}
+
+// A key spec's flags as Redis writes them: the access kind in capitals.
+fun keySpecFlags(k: KeySpec): List<String> = k.flags.split(",").filter { not it.isEmpty }.map { f -> if ["RW", "RO", "OW", "RM"].contains(f) { f } else { f.lower() } }
+
+fun keySpecReply(k: KeySpec): Reply {
+    let begin = if k.keyword == "?" {
+        Reply.MapReply([(bulkText("type"), bulkText("unknown")), (bulkText("spec"), Reply.MapReply([]))])
+    } else if k.keyword.isEmpty {
+        Reply.MapReply([(bulkText("type"), bulkText("index")), (bulkText("spec"), Reply.MapReply([(bulkText("index"), Reply.Integer(k.start))]))])
+    } else {
+        Reply.MapReply([(bulkText("type"), bulkText("keyword")), (bulkText("spec"), Reply.MapReply([(bulkText("keyword"), bulkText(k.keyword)), (bulkText("startfrom"), Reply.Integer(k.start))]))])
+    }
+    let find = match k.kind {
+        0 -> Reply.MapReply([(bulkText("type"), bulkText("range")), (bulkText("spec"), Reply.MapReply([(bulkText("lastkey"), Reply.Integer(k.a)), (bulkText("keystep"), Reply.Integer(k.step)), (bulkText("limit"), Reply.Integer(k.b))]))])
+        1 -> Reply.MapReply([(bulkText("type"), bulkText("keynum")), (bulkText("spec"), Reply.MapReply([(bulkText("keynumidx"), Reply.Integer(k.a)), (bulkText("firstkey"), Reply.Integer(k.b)), (bulkText("keystep"), Reply.Integer(k.step))]))])
+        else -> Reply.MapReply([(bulkText("type"), bulkText("unknown")), (bulkText("spec"), Reply.MapReply([]))])
+    }
+    return Reply.MapReply([
+        (bulkText("flags"), Reply.SetReply(keySpecFlags(k).map { Reply.Simple(it) })),
+        (bulkText("begin_search"), begin),
+        (bulkText("find_keys"), find),
+    ])
+}
+
+// The keys of a command found by its key specs, each with the spec's
+// flags (COMMAND GETKEYSANDFLAGS); null when a spec cannot be followed.
+fun keysAndFlags(name: String, a: List<Bytes>): List<(Bytes, List<String>)>? {
+    let specs = keySpecIndex[name] ?? return []
+    var out: List<(Bytes, List<String>)> = []
+    let argc = a.count
+    for k in specs {
+        if k.flags.contains("NOT_KEY") or k.kind == 2 {
+            if k.kind == 2 {
+                return null
+            }
+            continue
+        }
+        var first = k.start
+        if k.keyword == "?" {
+            return null
+        }
+        if not k.keyword.isEmpty {
+            // Search for the keyword from `start`, backwards when negative.
+            var found = -1
+            if k.start >= 0 {
+                var i = k.start
+                while i < argc {
+                    if word(a[i]) == k.keyword {
+                        found = i
+                        break
+                    }
+                    i += 1
+                }
+            } else {
+                var i = argc + k.start
+                while i > 0 {
+                    if word(a[i]) == k.keyword {
+                        found = i
+                        break
+                    }
+                    i -= 1
+                }
+            }
+            if found < 0 {
+                continue
+            }
+            first = found + 1
+        }
+        var last = 0
+        if k.kind == 0 {
+            if k.a >= 0 {
+                last = first + k.a
+            } else if k.b == 0 {
+                last = argc + k.a
+            } else {
+                last = first + (argc - first) / k.b + k.a
+            }
+        } else {
+            if first + k.a >= argc {
+                return null
+            }
+            let n = parseInt(a[first + k.a]) ?? return null
+            first += k.b
+            last = first + (n - 1) * k.step
+        }
+        if last < first {
+            continue
+        }
+        if last >= argc {
+            return null
+        }
+        var i = first
+        while i <= last {
+            out.add((a[i], keySpecFlags(k)))
+            i += k.step
+        }
+    }
+    return out
 }
 
 fun title(name: String): String = match name {
