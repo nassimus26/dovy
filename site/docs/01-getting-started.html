@@ -118,7 +118,7 @@
 <p class="hero-lead">This guide shows how to install the <code>dovy</code> tool, or build it from source, create a project, and build, run, test and debug a program. It describes what the compiler on <code>main</code> does <strong>today</strong>; the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md#implementation-status">implementation status</a> tracks the rest of the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. To learn the language itself, follow the <a href="../tutorials/index.html">tutorials</a>.</p>
 </header>
 <h2 id="1-install-the-tool">1. Install the tool</h2>
-<p><strong>From a package manager</strong> (pre-1.0 releases, built from a tag of this repository):</p>
+<p><strong>From a package manager.</strong> The current release is <a href="https://github.com/nassimus26/dovy/releases/latest">0.2.0</a>, the first whose compiler is written in Dovy; releases are pre-1.0 and built from a tag of this repository:</p>
 <div class="table"><table>
 <tr><th>System</th><th>Command</th></tr>
 <tr><td>macOS (Homebrew)</td><td><code>brew install nassimus26/dovy/dovy</code></td></tr>
@@ -127,8 +127,10 @@
 <tr><td>Fedora, RHEL (dnf)</td><td><code>sudo curl -fsSLo /etc/yum.repos.d/dovy.repo https://nassimus26.github.io/dovy-packages/rpm/dovy.repo</code> then <code>sudo dnf install dovy</code></td></tr>
 <tr><td>Windows (PowerShell)</td><td><code>irm https://dovy.cc/install.ps1 \| iex</code></td></tr>
 <tr><td>Windows (Scoop)</td><td><code>scoop bucket add dovy https://github.com/nassimus26/dovy-packages</code> then <code>scoop install dovy</code></td></tr>
+<tr><td>Windows (winget)</td><td><code>winget install NassimMoualek.Dovy</code>, once Microsoft has accepted the package</td></tr>
+<tr><td>Docker</td><td><code>docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run</code></td></tr>
 </table></div>
-<p>Homebrew also works on Linux. What each way supports, and direct downloads, are on the <a href="24-tools-and-plugins.html#install-the-dovy-command">download page</a>. <code>dovy</code> carries the standard library and the runtime; it needs the platform's linker, below, to produce executables. A release lags <code>main</code>; to follow <code>main</code>, build from source.</p>
+<p>Homebrew also works on Linux. The Docker image runs <code>dovy</code> in the current folder, linker included. Check the install with <code>dovy --version</code>. What each way supports, and direct downloads, are on the <a href="24-tools-and-plugins.html#install-the-dovy-command">download page</a>. <code>dovy</code> carries the standard library and the runtime; it needs the platform's linker, below, to produce executables. A release lags <code>main</code>; to follow <code>main</code>, build from source.</p>
 <p><strong>From source:</strong></p>
 <p><strong>You need:</strong></p>
 <ul>

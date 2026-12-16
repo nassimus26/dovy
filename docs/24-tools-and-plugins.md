@@ -32,6 +32,7 @@ Releases are pre-1.0 (0.x) and every channel below serves the same binaries, tho
 | PowerShell script | Windows 10+ (x64, Arm64) | `irm https://dovy.cc/install.ps1 \| iex` |
 | Scoop | Windows 10+ (x64, Arm64) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` |
 | winget | Windows 10+ (x64, Arm64) | `winget install NassimMoualek.Dovy`, once Microsoft has accepted the package |
+| Docker | any system with Docker (x86-64, Arm) | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run` |
 | By hand | every system | the archives in the [table above](#downloads) |
 
 The Linux packages and binaries need glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10 and later. Alpine and other musl systems build `dovy` from source ([Getting started](01-getting-started.md)).
@@ -50,7 +51,7 @@ The formula lives in the tap [nassimus26/homebrew-dovy](https://github.com/nassi
 ```sh
 curl -fsSL https://dovy.cc/install.sh | sh
 curl -fsSL https://dovy.cc/install.sh | sh -s -- --modify-path        # also add ~/.dovy/bin to the PATH in your shell profile
-curl -fsSL https://dovy.cc/install.sh | sh -s -- --version v0.1.1     # a given release
+curl -fsSL https://dovy.cc/install.sh | sh -s -- --version v0.2.0     # a given release
 ```
 
 The script downloads the archive for your system and processor, checks it against the release's `SHA256SUMS`, and puts `dovy` in `~/.dovy/bin` (`--dir` or `DOVY_INSTALL_DIR` to choose another folder). It writes nothing else unless `--modify-path` is given. Run it again to update. Read it first at [dovy.cc/install.sh](https://dovy.cc/install.sh) if you prefer.
@@ -90,7 +91,7 @@ In PowerShell:
 irm https://dovy.cc/install.ps1 | iex
 ```
 
-The script downloads the archive for your processor (x64 or Arm64), checks it against the release's `SHA256SUMS`, puts `dovy.exe` in `%USERPROFILE%\.dovy\bin` and adds that folder to your user `Path`. Run it again to update. `DOVY_VERSION=v0.1.1` installs a given release, `DOVY_INSTALL_DIR` another folder, and `DOVY_NO_MODIFY_PATH=1` leaves the `Path` alone.
+The script downloads the archive for your processor (x64 or Arm64), checks it against the release's `SHA256SUMS`, puts `dovy.exe` in `%USERPROFILE%\.dovy\bin` and adds that folder to your user `Path`. Run it again to update. `DOVY_VERSION=v0.2.0` installs a given release, `DOVY_INSTALL_DIR` another folder, and `DOVY_NO_MODIFY_PATH=1` leaves the `Path` alone.
 
 With [Scoop](https://scoop.sh):
 
@@ -100,6 +101,15 @@ scoop install dovy
 ```
 
 `scoop update dovy` updates it. With winget, once Microsoft's [winget-pkgs](https://github.com/microsoft/winget-pkgs) repository has accepted the package: `winget install NassimMoualek.Dovy`.
+
+### Docker
+
+```sh
+docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run          # build and run the project in this folder
+docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy:0.2.0 test   # a given release
+```
+
+The image `ghcr.io/nassimus26/dovy` holds the release's Linux `dovy` on Debian with the C toolchain it links with, for x86-64 and Arm. Its entry point is `dovy` and its working folder `/work`; `:latest` follows the latest release. The programs it builds are Linux executables.
 
 ### By hand
 

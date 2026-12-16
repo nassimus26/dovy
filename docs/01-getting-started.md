@@ -4,7 +4,7 @@ This guide shows how to install the `dovy` tool, or build it from source, create
 
 ## 1. Install the tool
 
-**From a package manager** (pre-1.0 releases, built from a tag of this repository):
+**From a package manager.** The current release is [0.2.0](https://github.com/nassimus26/dovy/releases/latest), the first whose compiler is written in Dovy; releases are pre-1.0 and built from a tag of this repository:
 
 | System | Command |
 |---|---|
@@ -14,8 +14,10 @@ This guide shows how to install the `dovy` tool, or build it from source, create
 | Fedora, RHEL (dnf) | `sudo curl -fsSLo /etc/yum.repos.d/dovy.repo https://nassimus26.github.io/dovy-packages/rpm/dovy.repo` then `sudo dnf install dovy` |
 | Windows (PowerShell) | `irm https://dovy.cc/install.ps1 \| iex` |
 | Windows (Scoop) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` |
+| Windows (winget) | `winget install NassimMoualek.Dovy`, once Microsoft has accepted the package |
+| Docker | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run` |
 
-Homebrew also works on Linux. What each way supports, and direct downloads, are on the [download page](24-tools-and-plugins.md#install-the-dovy-command). `dovy` carries the standard library and the runtime; it needs the platform's linker, below, to produce executables. A release lags `main`; to follow `main`, build from source.
+Homebrew also works on Linux. The Docker image runs `dovy` in the current folder, linker included. Check the install with `dovy --version`. What each way supports, and direct downloads, are on the [download page](24-tools-and-plugins.md#install-the-dovy-command). `dovy` carries the standard library and the runtime; it needs the platform's linker, below, to produce executables. A release lags `main`; to follow `main`, build from source.
 
 **From source:**
 
