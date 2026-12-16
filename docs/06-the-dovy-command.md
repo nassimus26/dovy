@@ -76,6 +76,31 @@ A task is a `dovy` command, not a shell line, so it does the same on Windows, ma
 
 A build whose inputs did not change is skipped: `dovy build` and `dovy run` keep a fingerprint of every source file, embedded file, C header and library, option and `DOVY_*` variable, and of the `dovy` executable itself, and reuse the executable when they all match.
 
+### Scripts
+
+A `.dovy` file outside any project runs by itself, and without a `main` its statements run from top to bottom, with `args` in scope:
+
+```dovy no-run
+#!/usr/bin/env dovy run
+// Greets whoever is named.
+//! dep: greet = { path = "../libs/greet" }
+
+import greet.words.{greeting}
+
+let who = args.first ?? "you"
+print(greeting(who))
+```
+
+```text
+$ dovy run tools/hi.dovy -- Dana
+hello, Dana
+```
+
+- A `//! dep:` line among the comments at the top declares a dependency, written as in `[dependencies]` of `dovy.toml`: a version (`//! dep: http = "2.1"`), a path, a Git repository. The exact versions are locked in `hi.dovy.lock` beside the script: commit it.
+- The first run builds the script; the next ones start the build that was kept, in a few milliseconds, until the script, a dependency or an option changes. `dovy cache clean` removes the kept builds.
+- With `#!/usr/bin/env dovy run` as its first line and the executable bit, the file runs as `./hi.dovy Dana`.
+- `dovy fmt`, `dovy check` and `dovy build` take a script like any file, and a task runs one: `seed = "run tools/seed.dovy"`.
+
 ## Test, format and document
 
 | Command | What it does |

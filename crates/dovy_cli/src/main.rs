@@ -34,6 +34,7 @@ mod publish;
 mod pystubs;
 mod python;
 mod sbom;
+mod scripts;
 mod sign;
 mod size;
 mod stdlib;
@@ -480,6 +481,7 @@ fn command(cli: Cli) -> ExitCode {
         }),
         Command::Run { build: args, watch: true, args: program_args } => watchrun::run(&args, &program_args),
         Command::Run { build: args, args: program_args, .. } => {
+            KEEPS_SCRIPTS.store(true, std::sync::atomic::Ordering::Relaxed);
             let code = build(&args, true).and_then(|outputs| run(&outputs[0], &program_args));
             let _ = std::fs::remove_dir_all(run_dir());
             code
@@ -1363,6 +1365,11 @@ fn build_recorded(args: &BuildArgs) -> Result<Vec<PathBuf>, Failure> {
     Ok(outputs)
 }
 
+/// Whether the build of a single file is kept for the next run (18.7):
+/// for `dovy run`, not for what watches or debugs, which builds where
+/// it can rename and inspect what it built.
+static KEEPS_SCRIPTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Build the program, or the C library, and say what was written: the
 /// executable, or the library's files.
 fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
@@ -1433,6 +1440,15 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     {
         return Ok(vec![planned]);
     }
+    // A single file `dovy run` runs is built where this process builds,
+    // and its build is kept for the next run (18.7).
+    let keeps = for_run && KEEPS_SCRIPTS.load(std::sync::atomic::Ordering::Relaxed);
+    let kept = if keeps { scripts::kept(args, &unit) } else { None };
+    if let Some(kept) = &kept
+        && kept.fresh()
+    {
+        return Ok(vec![kept.exe.clone()]);
+    }
     let program = check_and_lower(&unit, None)?;
     if args.cpu.as_deref() == Some("native") && targets::cross() {
         return Err("`--cpu native` is this machine's processor; name one for another target".to_string().into());
@@ -1489,6 +1505,11 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
         && !WARNED.with(|w| w.get())
     {
         stamp.write(&exe);
+    }
+    if let Some(kept) = &kept
+        && !WARNED.with(|w| w.get())
+    {
+        kept.keep(&exe);
     }
     eprint!("{}", timings::report(&unit.name));
     if let Some(path) = &extra.explain {

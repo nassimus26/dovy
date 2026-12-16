@@ -6,7 +6,7 @@ Dovy is a statically typed, compiled language with a Kotlin-like look and its ow
 
 - Install the `dovy` command with `brew install nassimus26/dovy/dovy` (macOS, Linux), `curl -fsSL https://dovy.cc/install.sh | sh` (macOS, Linux), `curl -fsSL https://dovy.cc/apt.sh | sudo sh` then `sudo apt install dovy` (Debian, Ubuntu) or `irm https://dovy.cc/install.ps1 | iex` (Windows); dnf and Scoop are on https://dovy.cc/docs/24-tools-and-plugins.html.
 - `dovy run --watch` rebuilds and restarts the program at every change (a failed build leaves the last one running); `dovy task NAME` runs a `dovy` command named under `[tasks]` in `dovy.toml`, such as `dev = "run --watch"`.
-- Source files end in `.dovy`. `dovy run app.dovy` runs one file; `dovy new NAME` makes a project (a `dovy.toml` and `src/main.dovy`), in which `dovy run`, `dovy check`, `dovy test` and `dovy fmt` work on the whole project.
+- Source files end in `.dovy`. `dovy run app.dovy` runs one file (a script: top-level statements with `args` in scope when it has no `main`, dependencies as `//! dep: http = "2.1"` comment lines at its top, locked in `app.dovy.lock`); `dovy new NAME` makes a project (a `dovy.toml` and `src/main.dovy`), in which `dovy run`, `dovy check`, `dovy test` and `dovy fmt` work on the whole project.
 - A program starts at `fun main()`, which may return `Result<Unit>`: an `Err` prints `error: ` and the message, and exits with status 1.
 - No semicolons, no `new`, no exceptions, no `null` without a `?` type, no garbage collector pauses and no borrow checker.
 - Code blocks in Dovy's own documentation are fenced as `kotlin dovy`, so Kotlin highlighting applies; write `dovy` when that is not needed.

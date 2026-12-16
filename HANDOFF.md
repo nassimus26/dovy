@@ -603,6 +603,14 @@ that compares their dumps.
    `dovy test --watch` (19.12) is in both since 16 Dec (`watched` of
    test.rs, `watchedTests` of compiler/src/test.dovy, over what
    `run --watch` reads, with the test code; same test).
+   Scripts (18.7) are whole in both since 16 Dec: `//! dep:` lines
+   (`script_dependencies` and `script_manifest` of dovy_pkg,
+   `add_script_dependencies` and `graph_of` of project.rs;
+   `scriptDependencies`, `scriptManifest`, `addScriptDependencies`,
+   `graphOf` in compiler/src/driver), the build `dovy run FILE` keeps
+   in `~/.dovy/cache/scripts` (scripts.rs; `KeptScript` in
+   compiler/src/run.dovy, with its own key), and `fmt` on a script.
+   Test `dovyc_runs_scripts_with_dependencies_as_dovy_does`.
    Idea beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against

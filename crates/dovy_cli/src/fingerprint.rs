@@ -38,6 +38,12 @@ impl Stamp {
         std::fs::read_to_string(&self.path).is_ok_and(|text| text == format!("{}\n{meta}\n", self.digest))
     }
 
+    /// The same fingerprint, recorded in the file at `path`.
+    pub fn recorded_at(mut self, path: PathBuf) -> Stamp {
+        self.path = path;
+        self
+    }
+
     /// Record that `exe` was just built from this fingerprint.
     pub fn write(&self, exe: &Path) {
         let Some(meta) = describe(exe) else { return };

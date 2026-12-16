@@ -32,7 +32,7 @@ internal class Graph(
 )
 
 // `~/.dovy`, or `DOVY_HOME`.
-internal fun dovyHome(): String {
+pub fun dovyHome(): String {
     let home = os.env("DOVY_HOME")
     if home != null {
         return home
@@ -904,7 +904,14 @@ internal fun resolveGraph(root: String, dev: Bool, how: Fetching = Fetching()): 
             return Err("the dependency `${d.key}` has the name of the package src/${d.key}; rename the key in dovy.toml or the directory")
         }
     }
-    let lockPath = joinPath(root, "dovy.lock")
+    return graphOf(root, manifest, joinPath(root, "dovy.lock"), "dovy.lock", dev, how)
+}
+
+// The graph of `manifest`, whose paths start at `root`, resolved and
+// locked in the file at `lockPath`, shown as `lockName`: a project's
+// `dovy.lock`, or the lock file beside a script that declares
+// dependencies (18.7).
+internal fun graphOf(root: String, manifest: Manifest, lockPath: String, lockName: String, dev: Bool, how: Fetching): Result<Graph, String> {
     let old = fs.readText(lockPath).ok()
     let locked = if old != null then parseLock(old)? else []
     let foreign = if old != null then foreignPart(old) else ""
@@ -952,7 +959,7 @@ internal fun resolveGraph(root: String, dev: Bool, how: Fetching = Fetching()): 
     let wanted = if dev then lock.count > 0 else manifest.dependencies.count > 0 or old != null
     if wanted and (old ?? "\u{0}") != new {
         match fs.writeText(lockPath, new) {
-            Err(e) -> return Err("cannot write dovy.lock: ${e.message}")
+            Err(e) -> return Err("cannot write $lockName: ${e.message}")
             else   -> {}
         }
     }

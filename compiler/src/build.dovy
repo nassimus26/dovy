@@ -94,6 +94,8 @@ internal class BuildRequest(pub var path: String) {
     pub var std: String = ""
     pub var prelude: String = ""
     pub var runtime: String = ""
+    // Set by a build of a program: whether it gave warnings.
+    pub var warned = false
 }
 
 // The request of `dovyc build ARGS`, or why it is wrong.
@@ -678,6 +680,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         return Err("")
     }
     let warnings = warned.build()
+    request.warned = warnings != ""
     let checker = checked.checker
     if request.clusterManifest and checker != null {
         request.manifest = clusterManifest(checker)
