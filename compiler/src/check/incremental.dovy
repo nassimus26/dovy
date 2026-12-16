@@ -23,7 +23,7 @@
 
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, TypeTable, ERROR}
-import hir.{Collected, Layout, Problem, FieldDef, collectedWith, isDifferentiable, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_TEST, FuncKind}
+import hir.{Collected, Layout, Problem, FieldDef, collectedWith, isDifferentiable, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_TEST, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, FuncKind}
 
 // What checking one function produced, and what it read to produce it.
 internal class Cached(internal key: String, internal start: Int, internal body: Body) {
@@ -656,6 +656,25 @@ internal fun bodyKey(cx: Collected, f: Int): String? {
     if src.node < 0 {
         return null
     }
+    if src.kind == SOURCE_GENERATED {
+        // Code the compiler wrote for a type: its text is its own tree's,
+        // and what it reports is where the type is (`key` of
+        // crates/dovy_hir/src/incremental.rs holds that place too).
+        let owner = cx.program.funcs[f].owner
+        let at = if owner < 0 then cx.wrapAt(f) else cx.adtStart(owner)
+        if at < 0 {
+            return null
+        }
+        return "${src.kind}|${src.file}|${src.tree.textOf(src.node)}|$at"
+    }
+    if src.kind == SOURCE_LAZY or src.kind == SOURCE_LAZY_GETTER {
+        // `lazy let`: its initializer and its getter, when written in
+        // the file.
+        if cx.generatedAt(f, false) >= 0 {
+            return null
+        }
+        return "${src.kind}|${src.file}|${src.tree.textOf(src.node)}"
+    }
     if src.kind != SOURCE_FUN and src.kind != SOURCE_CONST and src.kind != SOURCE_DEFAULT and src.kind != SOURCE_CTOR and src.kind != SOURCE_TEST {
         return null
     }
@@ -683,6 +702,11 @@ internal fun selfContained(cx: Collected, f: Int, body: Body, errors: List<BodyE
         if p.start < start or p.end > end {
             return false
         }
+    }
+    if src.kind == SOURCE_GENERATED {
+        // Its positions are those of the text the compiler wrote, which
+        // is in the key with the place its errors are reported at.
+        return errors.count == 0
     }
     for d in errors {
         if d.file != src.file or d.start < start or d.start > end {
