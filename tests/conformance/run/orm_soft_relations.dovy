@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Relations and `@SoftDelete` (chapter 24.6): loading a relation to many
+// or to one child skips the children that are soft-deleted, as reads of
+// their own repository do, while a parent named by `@BelongsTo` is loaded
+// even once deleted, since the row still names it.
+
+import sql
+import sql.{Crud, Migration, Rel}
+import time.{Instant}
+
+@Table("authors")
+@SoftDelete
+value Author(
+    @Id id: Int,
+    name: String,
+    @HasMany(by = "authorId") posts: Rel<List<Post>> = Rel(),
+    @DeletedAt deletedAt: Instant? = null,
+)
+
+@Table("posts")
+@SoftDelete
+value Post(
+    @Id id: Int,
+    authorId: Int,
+    title: String,
+    @BelongsTo(by = "authorId") author: Rel<Author> = Rel(),
+    @DeletedAt deletedAt: Instant? = null,
+)
+
+@Repository
+trait AuthorRepo : Crud<Author, Int> {
+    @Load("posts")
+    fun getWithPostsById(id: Int): Result<Author>
+}
+
+@Repository
+trait PostRepo : Crud<Post, Int> {
+    @Load("author")
+    fun findWithAuthorById(id: Int): Result<Post?>
+}
+
+fun byline(@Loaded("author") p: Post): String = "${p.title} by ${p.author.name}"
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table authors (id integer primary key, name text, deletedAt integer); create table posts (id integer primary key, authorId integer, title text, deletedAt integer)")])?
+    let authors: any AuthorRepo = AuthorRepoImpl(db)
+    let posts: any PostRepo = PostRepoImpl(db)
+    authors.insert(Author(1, "Ada"))?
+    posts.insert(Post(1, 1, "engines"))?
+    posts.insert(Post(2, 1, "notes"))?
+    posts.insert(Post(3, 1, "drafts"))?
+    posts.delete(3)?
+    let ada = authors.getWithPostsById(1)?
+    print(ada.posts.map { it.title })
+    authors.delete(1)?
+    let p = posts.findWithAuthorById(1)? ?? return Ok(())
+    print(byline(p))
+    print(authors.find(1)? == null)
+    return Ok(())
+}
