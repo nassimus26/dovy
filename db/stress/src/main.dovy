@@ -150,7 +150,7 @@ fun main(args: List<String>): Result<Unit> {
         ok = emit(pgSubscriber(freshDir("pgsub"), c), json) and ok
     }
     if what == "chaos" or what == "all" {
-        let c = ChaosConfig(nodes = a.int("nodes", 3), maxNodes = a.int("max-nodes", 6), writers = a.int("writers", 8), accounts = a.int("accounts", 26), rounds = a.int("rounds", 12), seed = seed, appenders = a.int("appenders", 0), powerCut = a.has("power-cut"), midOperationCrashes = a.has("mid-op-crashes"))
+        let c = ChaosConfig(nodes = a.int("nodes", 3), maxNodes = a.int("max-nodes", 6), writers = a.int("writers", 8), accounts = a.int("accounts", 26), rounds = a.int("rounds", 12), seed = seed, appenders = a.int("appenders", 0), powerCut = a.has("power-cut"), midOperationCrashes = a.has("mid-op-crashes"), ormClients = a.int("orm-clients", 0))
         ok = emit(clusterChaos(c), json) and ok
     }
     if what == "locks" or what == "all" {
@@ -160,6 +160,9 @@ fun main(args: List<String>): Result<Unit> {
     let edge = EdgeConfig(clients = a.int("clients", 32), accounts = a.int("accounts", 100), duration = Duration(seconds * 1000000000), level = a.level(Isolation.ReadCommitted), seed = seed)
     if what == "orm" or what == "edges" or what == "all" {
         ok = emit(orm(freshDir("orm"), OrmConfig(clients = edge.clients, accounts = max(10, edge.accounts / 2), duration = edge.duration, seed = edge.seed)), json) and ok
+    }
+    if what == "orm-crash" or what == "all" {
+        ok = emit(ormCrash(freshDir("orm-crash"), OrmConfig(clients = a.int("clients", 16), accounts = a.int("accounts", 20), seed = seed), a.int("rounds", 10)), json) and ok
     }
     if what == "drops" or what == "edges" or what == "all" {
         ok = emit(drops(freshDir("drops"), edge), json) and ok
