@@ -3315,3 +3315,4121 @@ internal fun writeDescribeProducersResponseProducerState(w: Writer, v: Int, flex
         w.uvarint(0)
     }
 }
+
+// OffsetCommitRequest: versions 2-10, flexible 8+.
+
+internal value OffsetCommitRequest(
+    groupId: String = "",
+    generationIdOrMemberEpoch: Int = -1,
+    memberId: String = "",
+    groupInstanceId: String? = null,
+    retentionTimeMs: Int = -1,
+    topics: List<OffsetCommitRequestOffsetCommitRequestTopic> = [],
+)
+
+internal value OffsetCommitRequestOffsetCommitRequestTopic(
+    name: String = "",
+    topicId: Bytes = Bytes.zeros(16),
+    partitions: List<OffsetCommitRequestOffsetCommitRequestPartition> = [],
+)
+
+internal value OffsetCommitRequestOffsetCommitRequestPartition(
+    partitionIndex: Int = 0,
+    committedOffset: Int = 0,
+    committedLeaderEpoch: Int = -1,
+    committedMetadata: String? = "",
+)
+
+internal fun readOffsetCommitRequest(r: Reader, v: Int): OffsetCommitRequest {
+    let flex = v >= 8
+    var m = OffsetCommitRequest()
+    m.groupId = r.flexString(flex)
+    if v >= 1 {
+        m.generationIdOrMemberEpoch = r.int32()
+    }
+    if v >= 1 {
+        m.memberId = r.flexString(flex)
+    }
+    if v >= 7 {
+        m.groupInstanceId = r.flexNullableString(flex)
+    }
+    if v >= 2 and v <= 4 {
+        m.retentionTimeMs = r.int64()
+    }
+    let nTopics = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsTopics = List<OffsetCommitRequestOffsetCommitRequestTopic>()
+    for i in 0..<(if nTopics > r.left { 0 } else { nTopics }) {
+        itemsTopics.add(readOffsetCommitRequestOffsetCommitRequestTopic(r, v, flex))
+    }
+    m.topics = itemsTopics
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readOffsetCommitRequestOffsetCommitRequestTopic(r: Reader, v: Int, flex: Bool): OffsetCommitRequestOffsetCommitRequestTopic {
+    var m = OffsetCommitRequestOffsetCommitRequestTopic()
+    if v <= 9 {
+        m.name = r.flexString(flex)
+    }
+    if v >= 10 {
+        m.topicId = r.uuid()
+    }
+    let nPartitions = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsPartitions = List<OffsetCommitRequestOffsetCommitRequestPartition>()
+    for i in 0..<(if nPartitions > r.left { 0 } else { nPartitions }) {
+        itemsPartitions.add(readOffsetCommitRequestOffsetCommitRequestPartition(r, v, flex))
+    }
+    m.partitions = itemsPartitions
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readOffsetCommitRequestOffsetCommitRequestPartition(r: Reader, v: Int, flex: Bool): OffsetCommitRequestOffsetCommitRequestPartition {
+    var m = OffsetCommitRequestOffsetCommitRequestPartition()
+    m.partitionIndex = r.int32()
+    m.committedOffset = r.int64()
+    if v >= 6 {
+        m.committedLeaderEpoch = r.int32()
+    }
+    m.committedMetadata = r.flexNullableString(flex)
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeOffsetCommitRequest(w: Writer, v: Int, m: OffsetCommitRequest) {
+    let flex = v >= 8
+    w.flexString(m.groupId, flex)
+    if v >= 1 {
+        w.int32(m.generationIdOrMemberEpoch)
+    }
+    if v >= 1 {
+        w.flexString(m.memberId, flex)
+    }
+    if v >= 7 {
+        w.flexNullableString(m.groupInstanceId, flex)
+    }
+    if v >= 2 and v <= 4 {
+        w.int64(m.retentionTimeMs)
+    }
+    w.flexCount(m.topics.count, flex)
+    for item in m.topics {
+        writeOffsetCommitRequestOffsetCommitRequestTopic(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeOffsetCommitRequestOffsetCommitRequestTopic(w: Writer, v: Int, flex: Bool, m: OffsetCommitRequestOffsetCommitRequestTopic) {
+    if v <= 9 {
+        w.flexString(m.name, flex)
+    }
+    if v >= 10 {
+        w.uuid(m.topicId)
+    }
+    w.flexCount(m.partitions.count, flex)
+    for item in m.partitions {
+        writeOffsetCommitRequestOffsetCommitRequestPartition(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeOffsetCommitRequestOffsetCommitRequestPartition(w: Writer, v: Int, flex: Bool, m: OffsetCommitRequestOffsetCommitRequestPartition) {
+    w.int32(m.partitionIndex)
+    w.int64(m.committedOffset)
+    if v >= 6 {
+        w.int32(m.committedLeaderEpoch)
+    }
+    w.flexNullableString(m.committedMetadata, flex)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// OffsetCommitResponse: versions 2-10, flexible 8+.
+
+internal value OffsetCommitResponse(
+    throttleTimeMs: Int = 0,
+    topics: List<OffsetCommitResponseOffsetCommitResponseTopic> = [],
+)
+
+internal value OffsetCommitResponseOffsetCommitResponseTopic(
+    name: String = "",
+    topicId: Bytes = Bytes.zeros(16),
+    partitions: List<OffsetCommitResponseOffsetCommitResponsePartition> = [],
+)
+
+internal value OffsetCommitResponseOffsetCommitResponsePartition(
+    partitionIndex: Int = 0,
+    errorCode: Int = 0,
+)
+
+internal fun readOffsetCommitResponse(r: Reader, v: Int): OffsetCommitResponse {
+    let flex = v >= 8
+    var m = OffsetCommitResponse()
+    if v >= 3 {
+        m.throttleTimeMs = r.int32()
+    }
+    let nTopics = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsTopics = List<OffsetCommitResponseOffsetCommitResponseTopic>()
+    for i in 0..<(if nTopics > r.left { 0 } else { nTopics }) {
+        itemsTopics.add(readOffsetCommitResponseOffsetCommitResponseTopic(r, v, flex))
+    }
+    m.topics = itemsTopics
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readOffsetCommitResponseOffsetCommitResponseTopic(r: Reader, v: Int, flex: Bool): OffsetCommitResponseOffsetCommitResponseTopic {
+    var m = OffsetCommitResponseOffsetCommitResponseTopic()
+    if v <= 9 {
+        m.name = r.flexString(flex)
+    }
+    if v >= 10 {
+        m.topicId = r.uuid()
+    }
+    let nPartitions = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsPartitions = List<OffsetCommitResponseOffsetCommitResponsePartition>()
+    for i in 0..<(if nPartitions > r.left { 0 } else { nPartitions }) {
+        itemsPartitions.add(readOffsetCommitResponseOffsetCommitResponsePartition(r, v, flex))
+    }
+    m.partitions = itemsPartitions
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readOffsetCommitResponseOffsetCommitResponsePartition(r: Reader, v: Int, flex: Bool): OffsetCommitResponseOffsetCommitResponsePartition {
+    var m = OffsetCommitResponseOffsetCommitResponsePartition()
+    m.partitionIndex = r.int32()
+    m.errorCode = r.int16()
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeOffsetCommitResponse(w: Writer, v: Int, m: OffsetCommitResponse) {
+    let flex = v >= 8
+    if v >= 3 {
+        w.int32(m.throttleTimeMs)
+    }
+    w.flexCount(m.topics.count, flex)
+    for item in m.topics {
+        writeOffsetCommitResponseOffsetCommitResponseTopic(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeOffsetCommitResponseOffsetCommitResponseTopic(w: Writer, v: Int, flex: Bool, m: OffsetCommitResponseOffsetCommitResponseTopic) {
+    if v <= 9 {
+        w.flexString(m.name, flex)
+    }
+    if v >= 10 {
+        w.uuid(m.topicId)
+    }
+    w.flexCount(m.partitions.count, flex)
+    for item in m.partitions {
+        writeOffsetCommitResponseOffsetCommitResponsePartition(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeOffsetCommitResponseOffsetCommitResponsePartition(w: Writer, v: Int, flex: Bool, m: OffsetCommitResponseOffsetCommitResponsePartition) {
+    w.int32(m.partitionIndex)
+    w.int16(m.errorCode)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// OffsetFetchRequest: versions 1-10, flexible 6+.
+
+internal value OffsetFetchRequest(
+    groupId: String = "",
+    topics: List<OffsetFetchRequestOffsetFetchRequestTopic>? = [],
+    groups: List<OffsetFetchRequestOffsetFetchRequestGroup> = [],
+    requireStable: Bool = false,
+)
+
+internal value OffsetFetchRequestOffsetFetchRequestTopic(
+    name: String = "",
+    partitionIndexes: List<Int> = [],
+)
+
+internal value OffsetFetchRequestOffsetFetchRequestGroup(
+    groupId: String = "",
+    memberId: String? = null,
+    memberEpoch: Int = -1,
+    topics: List<OffsetFetchRequestOffsetFetchRequestTopics>? = [],
+)
+
+internal value OffsetFetchRequestOffsetFetchRequestTopics(
+    name: String = "",
+    topicId: Bytes = Bytes.zeros(16),
+    partitionIndexes: List<Int> = [],
+)
+
+internal fun readOffsetFetchRequest(r: Reader, v: Int): OffsetFetchRequest {
+    let flex = v >= 6
+    var m = OffsetFetchRequest()
+    if v <= 7 {
+        m.groupId = r.flexString(flex)
+    }
+    if v <= 7 {
+        let nTopics = if flex { r.uvarint() - 1 } else { r.int32() }
+        var itemsTopics = List<OffsetFetchRequestOffsetFetchRequestTopic>()
+        for i in 0..<(if nTopics > r.left { 0 } else { nTopics }) {
+            itemsTopics.add(readOffsetFetchRequestOffsetFetchRequestTopic(r, v, flex))
+        }
+        m.topics = if nTopics < 0 and (v >= 2 and v <= 7) { null } else { itemsTopics }
+    }
+    if v >= 8 {
+        let nGroups = if flex { r.uvarint() - 1 } else { r.int32() }
+        var itemsGroups = List<OffsetFetchRequestOffsetFetchRequestGroup>()
+        for i in 0..<(if nGroups > r.left { 0 } else { nGroups }) {
+            itemsGroups.add(readOffsetFetchRequestOffsetFetchRequestGroup(r, v, flex))
+        }
+        m.groups = itemsGroups
+    }
+    if v >= 7 {
+        m.requireStable = r.bool()
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readOffsetFetchRequestOffsetFetchRequestTopic(r: Reader, v: Int, flex: Bool): OffsetFetchRequestOffsetFetchRequestTopic {
+    var m = OffsetFetchRequestOffsetFetchRequestTopic()
+    if v <= 7 {
+        m.name = r.flexString(flex)
+    }
+    if v <= 7 {
+        let nPartitionIndexes = if flex { r.uvarint() - 1 } else { r.int32() }
+        var itemsPartitionIndexes = List<Int>()
+        for i in 0..<(if nPartitionIndexes > r.left { 0 } else { nPartitionIndexes }) {
+            itemsPartitionIndexes.add(r.int32())
+        }
+        m.partitionIndexes = itemsPartitionIndexes
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readOffsetFetchRequestOffsetFetchRequestGroup(r: Reader, v: Int, flex: Bool): OffsetFetchRequestOffsetFetchRequestGroup {
+    var m = OffsetFetchRequestOffsetFetchRequestGroup()
+    if v >= 8 {
+        m.groupId = r.flexString(flex)
+    }
+    if v >= 9 {
+        m.memberId = r.flexNullableString(flex)
+    }
+    if v >= 9 {
+        m.memberEpoch = r.int32()
+    }
+    if v >= 8 {
+        let nTopics = if flex { r.uvarint() - 1 } else { r.int32() }
+        var itemsTopics = List<OffsetFetchRequestOffsetFetchRequestTopics>()
+        for i in 0..<(if nTopics > r.left { 0 } else { nTopics }) {
+            itemsTopics.add(readOffsetFetchRequestOffsetFetchRequestTopics(r, v, flex))
+        }
+        m.topics = if nTopics < 0 and (v >= 8) { null } else { itemsTopics }
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readOffsetFetchRequestOffsetFetchRequestTopics(r: Reader, v: Int, flex: Bool): OffsetFetchRequestOffsetFetchRequestTopics {
+    var m = OffsetFetchRequestOffsetFetchRequestTopics()
+    if v >= 8 and v <= 9 {
+        m.name = r.flexString(flex)
+    }
+    if v >= 10 {
+        m.topicId = r.uuid()
+    }
+    if v >= 8 {
+        let nPartitionIndexes = if flex { r.uvarint() - 1 } else { r.int32() }
+        var itemsPartitionIndexes = List<Int>()
+        for i in 0..<(if nPartitionIndexes > r.left { 0 } else { nPartitionIndexes }) {
+            itemsPartitionIndexes.add(r.int32())
+        }
+        m.partitionIndexes = itemsPartitionIndexes
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeOffsetFetchRequest(w: Writer, v: Int, m: OffsetFetchRequest) {
+    let flex = v >= 6
+    if v <= 7 {
+        w.flexString(m.groupId, flex)
+    }
+    if v <= 7 {
+        let listTopics = m.topics
+        if listTopics == null {
+            w.flexCount(-1, flex)
+        } else {
+            w.flexCount(listTopics.count, flex)
+            for item in listTopics {
+                writeOffsetFetchRequestOffsetFetchRequestTopic(w, v, flex, item)
+            }
+        }
+    }
+    if v >= 8 {
+        w.flexCount(m.groups.count, flex)
+        for item in m.groups {
+            writeOffsetFetchRequestOffsetFetchRequestGroup(w, v, flex, item)
+        }
+    }
+    if v >= 7 {
+        w.bool(m.requireStable)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeOffsetFetchRequestOffsetFetchRequestTopic(w: Writer, v: Int, flex: Bool, m: OffsetFetchRequestOffsetFetchRequestTopic) {
+    if v <= 7 {
+        w.flexString(m.name, flex)
+    }
+    if v <= 7 {
+        w.flexCount(m.partitionIndexes.count, flex)
+        for item in m.partitionIndexes {
+            w.int32(item)
+        }
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeOffsetFetchRequestOffsetFetchRequestGroup(w: Writer, v: Int, flex: Bool, m: OffsetFetchRequestOffsetFetchRequestGroup) {
+    if v >= 8 {
+        w.flexString(m.groupId, flex)
+    }
+    if v >= 9 {
+        w.flexNullableString(m.memberId, flex)
+    }
+    if v >= 9 {
+        w.int32(m.memberEpoch)
+    }
+    if v >= 8 {
+        let listTopics = m.topics
+        if listTopics == null {
+            w.flexCount(-1, flex)
+        } else {
+            w.flexCount(listTopics.count, flex)
+            for item in listTopics {
+                writeOffsetFetchRequestOffsetFetchRequestTopics(w, v, flex, item)
+            }
+        }
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeOffsetFetchRequestOffsetFetchRequestTopics(w: Writer, v: Int, flex: Bool, m: OffsetFetchRequestOffsetFetchRequestTopics) {
+    if v >= 8 and v <= 9 {
+        w.flexString(m.name, flex)
+    }
+    if v >= 10 {
+        w.uuid(m.topicId)
+    }
+    if v >= 8 {
+        w.flexCount(m.partitionIndexes.count, flex)
+        for item in m.partitionIndexes {
+            w.int32(item)
+        }
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// OffsetFetchResponse: versions 1-10, flexible 6+.
+
+internal value OffsetFetchResponse(
+    throttleTimeMs: Int = 0,
+    topics: List<OffsetFetchResponseOffsetFetchResponseTopic> = [],
+    errorCode: Int = 0,
+    groups: List<OffsetFetchResponseOffsetFetchResponseGroup> = [],
+)
+
+internal value OffsetFetchResponseOffsetFetchResponseTopic(
+    name: String = "",
+    partitions: List<OffsetFetchResponseOffsetFetchResponsePartition> = [],
+)
+
+internal value OffsetFetchResponseOffsetFetchResponsePartition(
+    partitionIndex: Int = 0,
+    committedOffset: Int = 0,
+    committedLeaderEpoch: Int = -1,
+    metadata: String? = "",
+    errorCode: Int = 0,
+)
+
+internal value OffsetFetchResponseOffsetFetchResponseGroup(
+    groupId: String = "",
+    topics: List<OffsetFetchResponseOffsetFetchResponseTopics> = [],
+    errorCode: Int = 0,
+)
+
+internal value OffsetFetchResponseOffsetFetchResponseTopics(
+    name: String = "",
+    topicId: Bytes = Bytes.zeros(16),
+    partitions: List<OffsetFetchResponseOffsetFetchResponsePartitions> = [],
+)
+
+internal value OffsetFetchResponseOffsetFetchResponsePartitions(
+    partitionIndex: Int = 0,
+    committedOffset: Int = 0,
+    committedLeaderEpoch: Int = -1,
+    metadata: String? = "",
+    errorCode: Int = 0,
+)
+
+internal fun readOffsetFetchResponse(r: Reader, v: Int): OffsetFetchResponse {
+    let flex = v >= 6
+    var m = OffsetFetchResponse()
+    if v >= 3 {
+        m.throttleTimeMs = r.int32()
+    }
+    if v <= 7 {
+        let nTopics = if flex { r.uvarint() - 1 } else { r.int32() }
+        var itemsTopics = List<OffsetFetchResponseOffsetFetchResponseTopic>()
+        for i in 0..<(if nTopics > r.left { 0 } else { nTopics }) {
+            itemsTopics.add(readOffsetFetchResponseOffsetFetchResponseTopic(r, v, flex))
+        }
+        m.topics = itemsTopics
+    }
+    if v >= 2 and v <= 7 {
+        m.errorCode = r.int16()
+    }
+    if v >= 8 {
+        let nGroups = if flex { r.uvarint() - 1 } else { r.int32() }
+        var itemsGroups = List<OffsetFetchResponseOffsetFetchResponseGroup>()
+        for i in 0..<(if nGroups > r.left { 0 } else { nGroups }) {
+            itemsGroups.add(readOffsetFetchResponseOffsetFetchResponseGroup(r, v, flex))
+        }
+        m.groups = itemsGroups
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readOffsetFetchResponseOffsetFetchResponseTopic(r: Reader, v: Int, flex: Bool): OffsetFetchResponseOffsetFetchResponseTopic {
+    var m = OffsetFetchResponseOffsetFetchResponseTopic()
+    if v <= 7 {
+        m.name = r.flexString(flex)
+    }
+    if v <= 7 {
+        let nPartitions = if flex { r.uvarint() - 1 } else { r.int32() }
+        var itemsPartitions = List<OffsetFetchResponseOffsetFetchResponsePartition>()
+        for i in 0..<(if nPartitions > r.left { 0 } else { nPartitions }) {
+            itemsPartitions.add(readOffsetFetchResponseOffsetFetchResponsePartition(r, v, flex))
+        }
+        m.partitions = itemsPartitions
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readOffsetFetchResponseOffsetFetchResponsePartition(r: Reader, v: Int, flex: Bool): OffsetFetchResponseOffsetFetchResponsePartition {
+    var m = OffsetFetchResponseOffsetFetchResponsePartition()
+    if v <= 7 {
+        m.partitionIndex = r.int32()
+    }
+    if v <= 7 {
+        m.committedOffset = r.int64()
+    }
+    if v >= 5 and v <= 7 {
+        m.committedLeaderEpoch = r.int32()
+    }
+    if v <= 7 {
+        m.metadata = r.flexNullableString(flex)
+    }
+    if v <= 7 {
+        m.errorCode = r.int16()
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readOffsetFetchResponseOffsetFetchResponseGroup(r: Reader, v: Int, flex: Bool): OffsetFetchResponseOffsetFetchResponseGroup {
+    var m = OffsetFetchResponseOffsetFetchResponseGroup()
+    if v >= 8 {
+        m.groupId = r.flexString(flex)
+    }
+    if v >= 8 {
+        let nTopics = if flex { r.uvarint() - 1 } else { r.int32() }
+        var itemsTopics = List<OffsetFetchResponseOffsetFetchResponseTopics>()
+        for i in 0..<(if nTopics > r.left { 0 } else { nTopics }) {
+            itemsTopics.add(readOffsetFetchResponseOffsetFetchResponseTopics(r, v, flex))
+        }
+        m.topics = itemsTopics
+    }
+    if v >= 8 {
+        m.errorCode = r.int16()
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readOffsetFetchResponseOffsetFetchResponseTopics(r: Reader, v: Int, flex: Bool): OffsetFetchResponseOffsetFetchResponseTopics {
+    var m = OffsetFetchResponseOffsetFetchResponseTopics()
+    if v >= 8 and v <= 9 {
+        m.name = r.flexString(flex)
+    }
+    if v >= 10 {
+        m.topicId = r.uuid()
+    }
+    if v >= 8 {
+        let nPartitions = if flex { r.uvarint() - 1 } else { r.int32() }
+        var itemsPartitions = List<OffsetFetchResponseOffsetFetchResponsePartitions>()
+        for i in 0..<(if nPartitions > r.left { 0 } else { nPartitions }) {
+            itemsPartitions.add(readOffsetFetchResponseOffsetFetchResponsePartitions(r, v, flex))
+        }
+        m.partitions = itemsPartitions
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readOffsetFetchResponseOffsetFetchResponsePartitions(r: Reader, v: Int, flex: Bool): OffsetFetchResponseOffsetFetchResponsePartitions {
+    var m = OffsetFetchResponseOffsetFetchResponsePartitions()
+    if v >= 8 {
+        m.partitionIndex = r.int32()
+    }
+    if v >= 8 {
+        m.committedOffset = r.int64()
+    }
+    if v >= 8 {
+        m.committedLeaderEpoch = r.int32()
+    }
+    if v >= 8 {
+        m.metadata = r.flexNullableString(flex)
+    }
+    if v >= 8 {
+        m.errorCode = r.int16()
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeOffsetFetchResponse(w: Writer, v: Int, m: OffsetFetchResponse) {
+    let flex = v >= 6
+    if v >= 3 {
+        w.int32(m.throttleTimeMs)
+    }
+    if v <= 7 {
+        w.flexCount(m.topics.count, flex)
+        for item in m.topics {
+            writeOffsetFetchResponseOffsetFetchResponseTopic(w, v, flex, item)
+        }
+    }
+    if v >= 2 and v <= 7 {
+        w.int16(m.errorCode)
+    }
+    if v >= 8 {
+        w.flexCount(m.groups.count, flex)
+        for item in m.groups {
+            writeOffsetFetchResponseOffsetFetchResponseGroup(w, v, flex, item)
+        }
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeOffsetFetchResponseOffsetFetchResponseTopic(w: Writer, v: Int, flex: Bool, m: OffsetFetchResponseOffsetFetchResponseTopic) {
+    if v <= 7 {
+        w.flexString(m.name, flex)
+    }
+    if v <= 7 {
+        w.flexCount(m.partitions.count, flex)
+        for item in m.partitions {
+            writeOffsetFetchResponseOffsetFetchResponsePartition(w, v, flex, item)
+        }
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeOffsetFetchResponseOffsetFetchResponsePartition(w: Writer, v: Int, flex: Bool, m: OffsetFetchResponseOffsetFetchResponsePartition) {
+    if v <= 7 {
+        w.int32(m.partitionIndex)
+    }
+    if v <= 7 {
+        w.int64(m.committedOffset)
+    }
+    if v >= 5 and v <= 7 {
+        w.int32(m.committedLeaderEpoch)
+    }
+    if v <= 7 {
+        w.flexNullableString(m.metadata, flex)
+    }
+    if v <= 7 {
+        w.int16(m.errorCode)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeOffsetFetchResponseOffsetFetchResponseGroup(w: Writer, v: Int, flex: Bool, m: OffsetFetchResponseOffsetFetchResponseGroup) {
+    if v >= 8 {
+        w.flexString(m.groupId, flex)
+    }
+    if v >= 8 {
+        w.flexCount(m.topics.count, flex)
+        for item in m.topics {
+            writeOffsetFetchResponseOffsetFetchResponseTopics(w, v, flex, item)
+        }
+    }
+    if v >= 8 {
+        w.int16(m.errorCode)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeOffsetFetchResponseOffsetFetchResponseTopics(w: Writer, v: Int, flex: Bool, m: OffsetFetchResponseOffsetFetchResponseTopics) {
+    if v >= 8 and v <= 9 {
+        w.flexString(m.name, flex)
+    }
+    if v >= 10 {
+        w.uuid(m.topicId)
+    }
+    if v >= 8 {
+        w.flexCount(m.partitions.count, flex)
+        for item in m.partitions {
+            writeOffsetFetchResponseOffsetFetchResponsePartitions(w, v, flex, item)
+        }
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeOffsetFetchResponseOffsetFetchResponsePartitions(w: Writer, v: Int, flex: Bool, m: OffsetFetchResponseOffsetFetchResponsePartitions) {
+    if v >= 8 {
+        w.int32(m.partitionIndex)
+    }
+    if v >= 8 {
+        w.int64(m.committedOffset)
+    }
+    if v >= 8 {
+        w.int32(m.committedLeaderEpoch)
+    }
+    if v >= 8 {
+        w.flexNullableString(m.metadata, flex)
+    }
+    if v >= 8 {
+        w.int16(m.errorCode)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// JoinGroupRequest: versions 0-9, flexible 6+.
+
+internal value JoinGroupRequest(
+    groupId: String = "",
+    sessionTimeoutMs: Int = 0,
+    rebalanceTimeoutMs: Int = -1,
+    memberId: String = "",
+    groupInstanceId: String? = null,
+    protocolType: String = "",
+    protocols: List<JoinGroupRequestJoinGroupRequestProtocol> = [],
+    reason: String? = null,
+)
+
+internal value JoinGroupRequestJoinGroupRequestProtocol(
+    name: String = "",
+    metadata: Bytes = Bytes.empty(),
+)
+
+internal fun readJoinGroupRequest(r: Reader, v: Int): JoinGroupRequest {
+    let flex = v >= 6
+    var m = JoinGroupRequest()
+    m.groupId = r.flexString(flex)
+    m.sessionTimeoutMs = r.int32()
+    if v >= 1 {
+        m.rebalanceTimeoutMs = r.int32()
+    }
+    m.memberId = r.flexString(flex)
+    if v >= 5 {
+        m.groupInstanceId = r.flexNullableString(flex)
+    }
+    m.protocolType = r.flexString(flex)
+    let nProtocols = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsProtocols = List<JoinGroupRequestJoinGroupRequestProtocol>()
+    for i in 0..<(if nProtocols > r.left { 0 } else { nProtocols }) {
+        itemsProtocols.add(readJoinGroupRequestJoinGroupRequestProtocol(r, v, flex))
+    }
+    m.protocols = itemsProtocols
+    if v >= 8 {
+        m.reason = r.flexNullableString(flex)
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readJoinGroupRequestJoinGroupRequestProtocol(r: Reader, v: Int, flex: Bool): JoinGroupRequestJoinGroupRequestProtocol {
+    var m = JoinGroupRequestJoinGroupRequestProtocol()
+    m.name = r.flexString(flex)
+    m.metadata = r.flexBytes(flex)
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeJoinGroupRequest(w: Writer, v: Int, m: JoinGroupRequest) {
+    let flex = v >= 6
+    w.flexString(m.groupId, flex)
+    w.int32(m.sessionTimeoutMs)
+    if v >= 1 {
+        w.int32(m.rebalanceTimeoutMs)
+    }
+    w.flexString(m.memberId, flex)
+    if v >= 5 {
+        w.flexNullableString(m.groupInstanceId, flex)
+    }
+    w.flexString(m.protocolType, flex)
+    w.flexCount(m.protocols.count, flex)
+    for item in m.protocols {
+        writeJoinGroupRequestJoinGroupRequestProtocol(w, v, flex, item)
+    }
+    if v >= 8 {
+        w.flexNullableString(m.reason, flex)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeJoinGroupRequestJoinGroupRequestProtocol(w: Writer, v: Int, flex: Bool, m: JoinGroupRequestJoinGroupRequestProtocol) {
+    w.flexString(m.name, flex)
+    w.flexBytes(m.metadata, flex)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// JoinGroupResponse: versions 0-9, flexible 6+.
+
+internal value JoinGroupResponse(
+    throttleTimeMs: Int = 0,
+    errorCode: Int = 0,
+    generationId: Int = -1,
+    protocolType: String? = null,
+    protocolName: String? = "",
+    leader: String = "",
+    skipAssignment: Bool = false,
+    memberId: String = "",
+    members: List<JoinGroupResponseJoinGroupResponseMember> = [],
+)
+
+internal value JoinGroupResponseJoinGroupResponseMember(
+    memberId: String = "",
+    groupInstanceId: String? = null,
+    metadata: Bytes = Bytes.empty(),
+)
+
+internal fun readJoinGroupResponse(r: Reader, v: Int): JoinGroupResponse {
+    let flex = v >= 6
+    var m = JoinGroupResponse()
+    if v >= 2 {
+        m.throttleTimeMs = r.int32()
+    }
+    m.errorCode = r.int16()
+    m.generationId = r.int32()
+    if v >= 7 {
+        m.protocolType = r.flexNullableString(flex)
+    }
+    m.protocolName = r.flexNullableString(flex)
+    m.leader = r.flexString(flex)
+    if v >= 9 {
+        m.skipAssignment = r.bool()
+    }
+    m.memberId = r.flexString(flex)
+    let nMembers = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsMembers = List<JoinGroupResponseJoinGroupResponseMember>()
+    for i in 0..<(if nMembers > r.left { 0 } else { nMembers }) {
+        itemsMembers.add(readJoinGroupResponseJoinGroupResponseMember(r, v, flex))
+    }
+    m.members = itemsMembers
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readJoinGroupResponseJoinGroupResponseMember(r: Reader, v: Int, flex: Bool): JoinGroupResponseJoinGroupResponseMember {
+    var m = JoinGroupResponseJoinGroupResponseMember()
+    m.memberId = r.flexString(flex)
+    if v >= 5 {
+        m.groupInstanceId = r.flexNullableString(flex)
+    }
+    m.metadata = r.flexBytes(flex)
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeJoinGroupResponse(w: Writer, v: Int, m: JoinGroupResponse) {
+    let flex = v >= 6
+    if v >= 2 {
+        w.int32(m.throttleTimeMs)
+    }
+    w.int16(m.errorCode)
+    w.int32(m.generationId)
+    if v >= 7 {
+        w.flexNullableString(m.protocolType, flex)
+    }
+    w.flexNullableString(m.protocolName, flex)
+    w.flexString(m.leader, flex)
+    if v >= 9 {
+        w.bool(m.skipAssignment)
+    }
+    w.flexString(m.memberId, flex)
+    w.flexCount(m.members.count, flex)
+    for item in m.members {
+        writeJoinGroupResponseJoinGroupResponseMember(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeJoinGroupResponseJoinGroupResponseMember(w: Writer, v: Int, flex: Bool, m: JoinGroupResponseJoinGroupResponseMember) {
+    w.flexString(m.memberId, flex)
+    if v >= 5 {
+        w.flexNullableString(m.groupInstanceId, flex)
+    }
+    w.flexBytes(m.metadata, flex)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// SyncGroupRequest: versions 0-5, flexible 4+.
+
+internal value SyncGroupRequest(
+    groupId: String = "",
+    generationId: Int = 0,
+    memberId: String = "",
+    groupInstanceId: String? = null,
+    protocolType: String? = null,
+    protocolName: String? = null,
+    assignments: List<SyncGroupRequestSyncGroupRequestAssignment> = [],
+)
+
+internal value SyncGroupRequestSyncGroupRequestAssignment(
+    memberId: String = "",
+    assignment: Bytes = Bytes.empty(),
+)
+
+internal fun readSyncGroupRequest(r: Reader, v: Int): SyncGroupRequest {
+    let flex = v >= 4
+    var m = SyncGroupRequest()
+    m.groupId = r.flexString(flex)
+    m.generationId = r.int32()
+    m.memberId = r.flexString(flex)
+    if v >= 3 {
+        m.groupInstanceId = r.flexNullableString(flex)
+    }
+    if v >= 5 {
+        m.protocolType = r.flexNullableString(flex)
+    }
+    if v >= 5 {
+        m.protocolName = r.flexNullableString(flex)
+    }
+    let nAssignments = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsAssignments = List<SyncGroupRequestSyncGroupRequestAssignment>()
+    for i in 0..<(if nAssignments > r.left { 0 } else { nAssignments }) {
+        itemsAssignments.add(readSyncGroupRequestSyncGroupRequestAssignment(r, v, flex))
+    }
+    m.assignments = itemsAssignments
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readSyncGroupRequestSyncGroupRequestAssignment(r: Reader, v: Int, flex: Bool): SyncGroupRequestSyncGroupRequestAssignment {
+    var m = SyncGroupRequestSyncGroupRequestAssignment()
+    m.memberId = r.flexString(flex)
+    m.assignment = r.flexBytes(flex)
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeSyncGroupRequest(w: Writer, v: Int, m: SyncGroupRequest) {
+    let flex = v >= 4
+    w.flexString(m.groupId, flex)
+    w.int32(m.generationId)
+    w.flexString(m.memberId, flex)
+    if v >= 3 {
+        w.flexNullableString(m.groupInstanceId, flex)
+    }
+    if v >= 5 {
+        w.flexNullableString(m.protocolType, flex)
+    }
+    if v >= 5 {
+        w.flexNullableString(m.protocolName, flex)
+    }
+    w.flexCount(m.assignments.count, flex)
+    for item in m.assignments {
+        writeSyncGroupRequestSyncGroupRequestAssignment(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeSyncGroupRequestSyncGroupRequestAssignment(w: Writer, v: Int, flex: Bool, m: SyncGroupRequestSyncGroupRequestAssignment) {
+    w.flexString(m.memberId, flex)
+    w.flexBytes(m.assignment, flex)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// SyncGroupResponse: versions 0-5, flexible 4+.
+
+internal value SyncGroupResponse(
+    throttleTimeMs: Int = 0,
+    errorCode: Int = 0,
+    protocolType: String? = null,
+    protocolName: String? = null,
+    assignment: Bytes = Bytes.empty(),
+)
+
+internal fun readSyncGroupResponse(r: Reader, v: Int): SyncGroupResponse {
+    let flex = v >= 4
+    var m = SyncGroupResponse()
+    if v >= 1 {
+        m.throttleTimeMs = r.int32()
+    }
+    m.errorCode = r.int16()
+    if v >= 5 {
+        m.protocolType = r.flexNullableString(flex)
+    }
+    if v >= 5 {
+        m.protocolName = r.flexNullableString(flex)
+    }
+    m.assignment = r.flexBytes(flex)
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeSyncGroupResponse(w: Writer, v: Int, m: SyncGroupResponse) {
+    let flex = v >= 4
+    if v >= 1 {
+        w.int32(m.throttleTimeMs)
+    }
+    w.int16(m.errorCode)
+    if v >= 5 {
+        w.flexNullableString(m.protocolType, flex)
+    }
+    if v >= 5 {
+        w.flexNullableString(m.protocolName, flex)
+    }
+    w.flexBytes(m.assignment, flex)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// HeartbeatRequest: versions 0-4, flexible 4+.
+
+internal value HeartbeatRequest(
+    groupId: String = "",
+    generationId: Int = 0,
+    memberId: String = "",
+    groupInstanceId: String? = null,
+)
+
+internal fun readHeartbeatRequest(r: Reader, v: Int): HeartbeatRequest {
+    let flex = v >= 4
+    var m = HeartbeatRequest()
+    m.groupId = r.flexString(flex)
+    m.generationId = r.int32()
+    m.memberId = r.flexString(flex)
+    if v >= 3 {
+        m.groupInstanceId = r.flexNullableString(flex)
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeHeartbeatRequest(w: Writer, v: Int, m: HeartbeatRequest) {
+    let flex = v >= 4
+    w.flexString(m.groupId, flex)
+    w.int32(m.generationId)
+    w.flexString(m.memberId, flex)
+    if v >= 3 {
+        w.flexNullableString(m.groupInstanceId, flex)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// HeartbeatResponse: versions 0-4, flexible 4+.
+
+internal value HeartbeatResponse(
+    throttleTimeMs: Int = 0,
+    errorCode: Int = 0,
+)
+
+internal fun readHeartbeatResponse(r: Reader, v: Int): HeartbeatResponse {
+    let flex = v >= 4
+    var m = HeartbeatResponse()
+    if v >= 1 {
+        m.throttleTimeMs = r.int32()
+    }
+    m.errorCode = r.int16()
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeHeartbeatResponse(w: Writer, v: Int, m: HeartbeatResponse) {
+    let flex = v >= 4
+    if v >= 1 {
+        w.int32(m.throttleTimeMs)
+    }
+    w.int16(m.errorCode)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// LeaveGroupRequest: versions 0-5, flexible 4+.
+
+internal value LeaveGroupRequest(
+    groupId: String = "",
+    memberId: String = "",
+    members: List<LeaveGroupRequestMemberIdentity> = [],
+)
+
+internal value LeaveGroupRequestMemberIdentity(
+    memberId: String = "",
+    groupInstanceId: String? = null,
+    reason: String? = null,
+)
+
+internal fun readLeaveGroupRequest(r: Reader, v: Int): LeaveGroupRequest {
+    let flex = v >= 4
+    var m = LeaveGroupRequest()
+    m.groupId = r.flexString(flex)
+    if v <= 2 {
+        m.memberId = r.flexString(flex)
+    }
+    if v >= 3 {
+        let nMembers = if flex { r.uvarint() - 1 } else { r.int32() }
+        var itemsMembers = List<LeaveGroupRequestMemberIdentity>()
+        for i in 0..<(if nMembers > r.left { 0 } else { nMembers }) {
+            itemsMembers.add(readLeaveGroupRequestMemberIdentity(r, v, flex))
+        }
+        m.members = itemsMembers
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readLeaveGroupRequestMemberIdentity(r: Reader, v: Int, flex: Bool): LeaveGroupRequestMemberIdentity {
+    var m = LeaveGroupRequestMemberIdentity()
+    if v >= 3 {
+        m.memberId = r.flexString(flex)
+    }
+    if v >= 3 {
+        m.groupInstanceId = r.flexNullableString(flex)
+    }
+    if v >= 5 {
+        m.reason = r.flexNullableString(flex)
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeLeaveGroupRequest(w: Writer, v: Int, m: LeaveGroupRequest) {
+    let flex = v >= 4
+    w.flexString(m.groupId, flex)
+    if v <= 2 {
+        w.flexString(m.memberId, flex)
+    }
+    if v >= 3 {
+        w.flexCount(m.members.count, flex)
+        for item in m.members {
+            writeLeaveGroupRequestMemberIdentity(w, v, flex, item)
+        }
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeLeaveGroupRequestMemberIdentity(w: Writer, v: Int, flex: Bool, m: LeaveGroupRequestMemberIdentity) {
+    if v >= 3 {
+        w.flexString(m.memberId, flex)
+    }
+    if v >= 3 {
+        w.flexNullableString(m.groupInstanceId, flex)
+    }
+    if v >= 5 {
+        w.flexNullableString(m.reason, flex)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// LeaveGroupResponse: versions 0-5, flexible 4+.
+
+internal value LeaveGroupResponse(
+    throttleTimeMs: Int = 0,
+    errorCode: Int = 0,
+    members: List<LeaveGroupResponseMemberResponse> = [],
+)
+
+internal value LeaveGroupResponseMemberResponse(
+    memberId: String = "",
+    groupInstanceId: String? = "",
+    errorCode: Int = 0,
+)
+
+internal fun readLeaveGroupResponse(r: Reader, v: Int): LeaveGroupResponse {
+    let flex = v >= 4
+    var m = LeaveGroupResponse()
+    if v >= 1 {
+        m.throttleTimeMs = r.int32()
+    }
+    m.errorCode = r.int16()
+    if v >= 3 {
+        let nMembers = if flex { r.uvarint() - 1 } else { r.int32() }
+        var itemsMembers = List<LeaveGroupResponseMemberResponse>()
+        for i in 0..<(if nMembers > r.left { 0 } else { nMembers }) {
+            itemsMembers.add(readLeaveGroupResponseMemberResponse(r, v, flex))
+        }
+        m.members = itemsMembers
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readLeaveGroupResponseMemberResponse(r: Reader, v: Int, flex: Bool): LeaveGroupResponseMemberResponse {
+    var m = LeaveGroupResponseMemberResponse()
+    if v >= 3 {
+        m.memberId = r.flexString(flex)
+    }
+    if v >= 3 {
+        m.groupInstanceId = r.flexNullableString(flex)
+    }
+    if v >= 3 {
+        m.errorCode = r.int16()
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeLeaveGroupResponse(w: Writer, v: Int, m: LeaveGroupResponse) {
+    let flex = v >= 4
+    if v >= 1 {
+        w.int32(m.throttleTimeMs)
+    }
+    w.int16(m.errorCode)
+    if v >= 3 {
+        w.flexCount(m.members.count, flex)
+        for item in m.members {
+            writeLeaveGroupResponseMemberResponse(w, v, flex, item)
+        }
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeLeaveGroupResponseMemberResponse(w: Writer, v: Int, flex: Bool, m: LeaveGroupResponseMemberResponse) {
+    if v >= 3 {
+        w.flexString(m.memberId, flex)
+    }
+    if v >= 3 {
+        w.flexNullableString(m.groupInstanceId, flex)
+    }
+    if v >= 3 {
+        w.int16(m.errorCode)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// DescribeGroupsRequest: versions 0-6, flexible 5+.
+
+internal value DescribeGroupsRequest(
+    groups: List<String> = [],
+    includeAuthorizedOperations: Bool = false,
+)
+
+internal fun readDescribeGroupsRequest(r: Reader, v: Int): DescribeGroupsRequest {
+    let flex = v >= 5
+    var m = DescribeGroupsRequest()
+    let nGroups = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsGroups = List<String>()
+    for i in 0..<(if nGroups > r.left { 0 } else { nGroups }) {
+        itemsGroups.add(r.flexString(flex))
+    }
+    m.groups = itemsGroups
+    if v >= 3 {
+        m.includeAuthorizedOperations = r.bool()
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeDescribeGroupsRequest(w: Writer, v: Int, m: DescribeGroupsRequest) {
+    let flex = v >= 5
+    w.flexCount(m.groups.count, flex)
+    for item in m.groups {
+        w.flexString(item, flex)
+    }
+    if v >= 3 {
+        w.bool(m.includeAuthorizedOperations)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// DescribeGroupsResponse: versions 0-6, flexible 5+.
+
+internal value DescribeGroupsResponse(
+    throttleTimeMs: Int = 0,
+    groups: List<DescribeGroupsResponseDescribedGroup> = [],
+)
+
+internal value DescribeGroupsResponseDescribedGroup(
+    errorCode: Int = 0,
+    errorMessage: String? = null,
+    groupId: String = "",
+    groupState: String = "",
+    protocolType: String = "",
+    protocolData: String = "",
+    members: List<DescribeGroupsResponseDescribedGroupMember> = [],
+    authorizedOperations: Int = -2147483648,
+)
+
+internal value DescribeGroupsResponseDescribedGroupMember(
+    memberId: String = "",
+    groupInstanceId: String? = null,
+    clientId: String = "",
+    clientHost: String = "",
+    memberMetadata: Bytes = Bytes.empty(),
+    memberAssignment: Bytes = Bytes.empty(),
+)
+
+internal fun readDescribeGroupsResponse(r: Reader, v: Int): DescribeGroupsResponse {
+    let flex = v >= 5
+    var m = DescribeGroupsResponse()
+    if v >= 1 {
+        m.throttleTimeMs = r.int32()
+    }
+    let nGroups = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsGroups = List<DescribeGroupsResponseDescribedGroup>()
+    for i in 0..<(if nGroups > r.left { 0 } else { nGroups }) {
+        itemsGroups.add(readDescribeGroupsResponseDescribedGroup(r, v, flex))
+    }
+    m.groups = itemsGroups
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readDescribeGroupsResponseDescribedGroup(r: Reader, v: Int, flex: Bool): DescribeGroupsResponseDescribedGroup {
+    var m = DescribeGroupsResponseDescribedGroup()
+    m.errorCode = r.int16()
+    if v >= 6 {
+        m.errorMessage = r.flexNullableString(flex)
+    }
+    m.groupId = r.flexString(flex)
+    m.groupState = r.flexString(flex)
+    m.protocolType = r.flexString(flex)
+    m.protocolData = r.flexString(flex)
+    let nMembers = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsMembers = List<DescribeGroupsResponseDescribedGroupMember>()
+    for i in 0..<(if nMembers > r.left { 0 } else { nMembers }) {
+        itemsMembers.add(readDescribeGroupsResponseDescribedGroupMember(r, v, flex))
+    }
+    m.members = itemsMembers
+    if v >= 3 {
+        m.authorizedOperations = r.int32()
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readDescribeGroupsResponseDescribedGroupMember(r: Reader, v: Int, flex: Bool): DescribeGroupsResponseDescribedGroupMember {
+    var m = DescribeGroupsResponseDescribedGroupMember()
+    m.memberId = r.flexString(flex)
+    if v >= 4 {
+        m.groupInstanceId = r.flexNullableString(flex)
+    }
+    m.clientId = r.flexString(flex)
+    m.clientHost = r.flexString(flex)
+    m.memberMetadata = r.flexBytes(flex)
+    m.memberAssignment = r.flexBytes(flex)
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeDescribeGroupsResponse(w: Writer, v: Int, m: DescribeGroupsResponse) {
+    let flex = v >= 5
+    if v >= 1 {
+        w.int32(m.throttleTimeMs)
+    }
+    w.flexCount(m.groups.count, flex)
+    for item in m.groups {
+        writeDescribeGroupsResponseDescribedGroup(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeDescribeGroupsResponseDescribedGroup(w: Writer, v: Int, flex: Bool, m: DescribeGroupsResponseDescribedGroup) {
+    w.int16(m.errorCode)
+    if v >= 6 {
+        w.flexNullableString(m.errorMessage, flex)
+    }
+    w.flexString(m.groupId, flex)
+    w.flexString(m.groupState, flex)
+    w.flexString(m.protocolType, flex)
+    w.flexString(m.protocolData, flex)
+    w.flexCount(m.members.count, flex)
+    for item in m.members {
+        writeDescribeGroupsResponseDescribedGroupMember(w, v, flex, item)
+    }
+    if v >= 3 {
+        w.int32(m.authorizedOperations)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeDescribeGroupsResponseDescribedGroupMember(w: Writer, v: Int, flex: Bool, m: DescribeGroupsResponseDescribedGroupMember) {
+    w.flexString(m.memberId, flex)
+    if v >= 4 {
+        w.flexNullableString(m.groupInstanceId, flex)
+    }
+    w.flexString(m.clientId, flex)
+    w.flexString(m.clientHost, flex)
+    w.flexBytes(m.memberMetadata, flex)
+    w.flexBytes(m.memberAssignment, flex)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// ListGroupsRequest: versions 0-5, flexible 3+.
+
+internal value ListGroupsRequest(
+    statesFilter: List<String> = [],
+    typesFilter: List<String> = [],
+)
+
+internal fun readListGroupsRequest(r: Reader, v: Int): ListGroupsRequest {
+    let flex = v >= 3
+    var m = ListGroupsRequest()
+    if v >= 4 {
+        let nStatesFilter = if flex { r.uvarint() - 1 } else { r.int32() }
+        var itemsStatesFilter = List<String>()
+        for i in 0..<(if nStatesFilter > r.left { 0 } else { nStatesFilter }) {
+            itemsStatesFilter.add(r.flexString(flex))
+        }
+        m.statesFilter = itemsStatesFilter
+    }
+    if v >= 5 {
+        let nTypesFilter = if flex { r.uvarint() - 1 } else { r.int32() }
+        var itemsTypesFilter = List<String>()
+        for i in 0..<(if nTypesFilter > r.left { 0 } else { nTypesFilter }) {
+            itemsTypesFilter.add(r.flexString(flex))
+        }
+        m.typesFilter = itemsTypesFilter
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeListGroupsRequest(w: Writer, v: Int, m: ListGroupsRequest) {
+    let flex = v >= 3
+    if v >= 4 {
+        w.flexCount(m.statesFilter.count, flex)
+        for item in m.statesFilter {
+            w.flexString(item, flex)
+        }
+    }
+    if v >= 5 {
+        w.flexCount(m.typesFilter.count, flex)
+        for item in m.typesFilter {
+            w.flexString(item, flex)
+        }
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// ListGroupsResponse: versions 0-5, flexible 3+.
+
+internal value ListGroupsResponse(
+    throttleTimeMs: Int = 0,
+    errorCode: Int = 0,
+    groups: List<ListGroupsResponseListedGroup> = [],
+)
+
+internal value ListGroupsResponseListedGroup(
+    groupId: String = "",
+    protocolType: String = "",
+    groupState: String = "",
+    groupType: String = "",
+)
+
+internal fun readListGroupsResponse(r: Reader, v: Int): ListGroupsResponse {
+    let flex = v >= 3
+    var m = ListGroupsResponse()
+    if v >= 1 {
+        m.throttleTimeMs = r.int32()
+    }
+    m.errorCode = r.int16()
+    let nGroups = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsGroups = List<ListGroupsResponseListedGroup>()
+    for i in 0..<(if nGroups > r.left { 0 } else { nGroups }) {
+        itemsGroups.add(readListGroupsResponseListedGroup(r, v, flex))
+    }
+    m.groups = itemsGroups
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readListGroupsResponseListedGroup(r: Reader, v: Int, flex: Bool): ListGroupsResponseListedGroup {
+    var m = ListGroupsResponseListedGroup()
+    m.groupId = r.flexString(flex)
+    m.protocolType = r.flexString(flex)
+    if v >= 4 {
+        m.groupState = r.flexString(flex)
+    }
+    if v >= 5 {
+        m.groupType = r.flexString(flex)
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeListGroupsResponse(w: Writer, v: Int, m: ListGroupsResponse) {
+    let flex = v >= 3
+    if v >= 1 {
+        w.int32(m.throttleTimeMs)
+    }
+    w.int16(m.errorCode)
+    w.flexCount(m.groups.count, flex)
+    for item in m.groups {
+        writeListGroupsResponseListedGroup(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeListGroupsResponseListedGroup(w: Writer, v: Int, flex: Bool, m: ListGroupsResponseListedGroup) {
+    w.flexString(m.groupId, flex)
+    w.flexString(m.protocolType, flex)
+    if v >= 4 {
+        w.flexString(m.groupState, flex)
+    }
+    if v >= 5 {
+        w.flexString(m.groupType, flex)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// CreateTopicsRequest: versions 2-7, flexible 5+.
+
+internal value CreateTopicsRequest(
+    topics: List<CreateTopicsRequestCreatableTopic> = [],
+    timeoutMs: Int = 60000,
+    validateOnly: Bool = false,
+)
+
+internal value CreateTopicsRequestCreatableTopic(
+    name: String = "",
+    numPartitions: Int = 0,
+    replicationFactor: Int = 0,
+    assignments: List<CreateTopicsRequestCreatableReplicaAssignment> = [],
+    configs: List<CreateTopicsRequestCreatableTopicConfig> = [],
+)
+
+internal value CreateTopicsRequestCreatableReplicaAssignment(
+    partitionIndex: Int = 0,
+    brokerIds: List<Int> = [],
+)
+
+internal value CreateTopicsRequestCreatableTopicConfig(
+    name: String = "",
+    valueField: String? = "",
+)
+
+internal fun readCreateTopicsRequest(r: Reader, v: Int): CreateTopicsRequest {
+    let flex = v >= 5
+    var m = CreateTopicsRequest()
+    let nTopics = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsTopics = List<CreateTopicsRequestCreatableTopic>()
+    for i in 0..<(if nTopics > r.left { 0 } else { nTopics }) {
+        itemsTopics.add(readCreateTopicsRequestCreatableTopic(r, v, flex))
+    }
+    m.topics = itemsTopics
+    m.timeoutMs = r.int32()
+    if v >= 1 {
+        m.validateOnly = r.bool()
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readCreateTopicsRequestCreatableTopic(r: Reader, v: Int, flex: Bool): CreateTopicsRequestCreatableTopic {
+    var m = CreateTopicsRequestCreatableTopic()
+    m.name = r.flexString(flex)
+    m.numPartitions = r.int32()
+    m.replicationFactor = r.int16()
+    let nAssignments = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsAssignments = List<CreateTopicsRequestCreatableReplicaAssignment>()
+    for i in 0..<(if nAssignments > r.left { 0 } else { nAssignments }) {
+        itemsAssignments.add(readCreateTopicsRequestCreatableReplicaAssignment(r, v, flex))
+    }
+    m.assignments = itemsAssignments
+    let nConfigs = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsConfigs = List<CreateTopicsRequestCreatableTopicConfig>()
+    for i in 0..<(if nConfigs > r.left { 0 } else { nConfigs }) {
+        itemsConfigs.add(readCreateTopicsRequestCreatableTopicConfig(r, v, flex))
+    }
+    m.configs = itemsConfigs
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readCreateTopicsRequestCreatableReplicaAssignment(r: Reader, v: Int, flex: Bool): CreateTopicsRequestCreatableReplicaAssignment {
+    var m = CreateTopicsRequestCreatableReplicaAssignment()
+    m.partitionIndex = r.int32()
+    let nBrokerIds = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsBrokerIds = List<Int>()
+    for i in 0..<(if nBrokerIds > r.left { 0 } else { nBrokerIds }) {
+        itemsBrokerIds.add(r.int32())
+    }
+    m.brokerIds = itemsBrokerIds
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readCreateTopicsRequestCreatableTopicConfig(r: Reader, v: Int, flex: Bool): CreateTopicsRequestCreatableTopicConfig {
+    var m = CreateTopicsRequestCreatableTopicConfig()
+    m.name = r.flexString(flex)
+    m.valueField = r.flexNullableString(flex)
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeCreateTopicsRequest(w: Writer, v: Int, m: CreateTopicsRequest) {
+    let flex = v >= 5
+    w.flexCount(m.topics.count, flex)
+    for item in m.topics {
+        writeCreateTopicsRequestCreatableTopic(w, v, flex, item)
+    }
+    w.int32(m.timeoutMs)
+    if v >= 1 {
+        w.bool(m.validateOnly)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeCreateTopicsRequestCreatableTopic(w: Writer, v: Int, flex: Bool, m: CreateTopicsRequestCreatableTopic) {
+    w.flexString(m.name, flex)
+    w.int32(m.numPartitions)
+    w.int16(m.replicationFactor)
+    w.flexCount(m.assignments.count, flex)
+    for item in m.assignments {
+        writeCreateTopicsRequestCreatableReplicaAssignment(w, v, flex, item)
+    }
+    w.flexCount(m.configs.count, flex)
+    for item in m.configs {
+        writeCreateTopicsRequestCreatableTopicConfig(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeCreateTopicsRequestCreatableReplicaAssignment(w: Writer, v: Int, flex: Bool, m: CreateTopicsRequestCreatableReplicaAssignment) {
+    w.int32(m.partitionIndex)
+    w.flexCount(m.brokerIds.count, flex)
+    for item in m.brokerIds {
+        w.int32(item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeCreateTopicsRequestCreatableTopicConfig(w: Writer, v: Int, flex: Bool, m: CreateTopicsRequestCreatableTopicConfig) {
+    w.flexString(m.name, flex)
+    w.flexNullableString(m.valueField, flex)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// CreateTopicsResponse: versions 2-7, flexible 5+.
+
+internal value CreateTopicsResponse(
+    throttleTimeMs: Int = 0,
+    topics: List<CreateTopicsResponseCreatableTopicResult> = [],
+)
+
+internal value CreateTopicsResponseCreatableTopicResult(
+    name: String = "",
+    topicId: Bytes = Bytes.zeros(16),
+    errorCode: Int = 0,
+    errorMessage: String? = "",
+    topicConfigErrorCode: Int = 0,
+    numPartitions: Int = -1,
+    replicationFactor: Int = -1,
+    configs: List<CreateTopicsResponseCreatableTopicConfigs>? = [],
+)
+
+internal value CreateTopicsResponseCreatableTopicConfigs(
+    name: String = "",
+    valueField: String? = "",
+    readOnly: Bool = false,
+    configSource: Int = -1,
+    isSensitive: Bool = false,
+)
+
+internal fun readCreateTopicsResponse(r: Reader, v: Int): CreateTopicsResponse {
+    let flex = v >= 5
+    var m = CreateTopicsResponse()
+    if v >= 2 {
+        m.throttleTimeMs = r.int32()
+    }
+    let nTopics = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsTopics = List<CreateTopicsResponseCreatableTopicResult>()
+    for i in 0..<(if nTopics > r.left { 0 } else { nTopics }) {
+        itemsTopics.add(readCreateTopicsResponseCreatableTopicResult(r, v, flex))
+    }
+    m.topics = itemsTopics
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readCreateTopicsResponseCreatableTopicResult(r: Reader, v: Int, flex: Bool): CreateTopicsResponseCreatableTopicResult {
+    var m = CreateTopicsResponseCreatableTopicResult()
+    m.name = r.flexString(flex)
+    if v >= 7 {
+        m.topicId = r.uuid()
+    }
+    m.errorCode = r.int16()
+    if v >= 1 {
+        m.errorMessage = r.flexNullableString(flex)
+    }
+    if v >= 5 {
+        m.numPartitions = r.int32()
+    }
+    if v >= 5 {
+        m.replicationFactor = r.int16()
+    }
+    if v >= 5 {
+        let nConfigs = if flex { r.uvarint() - 1 } else { r.int32() }
+        var itemsConfigs = List<CreateTopicsResponseCreatableTopicConfigs>()
+        for i in 0..<(if nConfigs > r.left { 0 } else { nConfigs }) {
+            itemsConfigs.add(readCreateTopicsResponseCreatableTopicConfigs(r, v, flex))
+        }
+        m.configs = if nConfigs < 0 and (v >= 5) { null } else { itemsConfigs }
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            match tag {
+                0 -> {
+                    if v >= 5 {
+                        m.topicConfigErrorCode = r.int16()
+                    }
+                }
+                else -> {}
+            }
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readCreateTopicsResponseCreatableTopicConfigs(r: Reader, v: Int, flex: Bool): CreateTopicsResponseCreatableTopicConfigs {
+    var m = CreateTopicsResponseCreatableTopicConfigs()
+    if v >= 5 {
+        m.name = r.flexString(flex)
+    }
+    if v >= 5 {
+        m.valueField = r.flexNullableString(flex)
+    }
+    if v >= 5 {
+        m.readOnly = r.bool()
+    }
+    if v >= 5 {
+        m.configSource = r.int8()
+    }
+    if v >= 5 {
+        m.isSensitive = r.bool()
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeCreateTopicsResponse(w: Writer, v: Int, m: CreateTopicsResponse) {
+    let flex = v >= 5
+    if v >= 2 {
+        w.int32(m.throttleTimeMs)
+    }
+    w.flexCount(m.topics.count, flex)
+    for item in m.topics {
+        writeCreateTopicsResponseCreatableTopicResult(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeCreateTopicsResponseCreatableTopicResult(w: Writer, v: Int, flex: Bool, m: CreateTopicsResponseCreatableTopicResult) {
+    w.flexString(m.name, flex)
+    if v >= 7 {
+        w.uuid(m.topicId)
+    }
+    w.int16(m.errorCode)
+    if v >= 1 {
+        w.flexNullableString(m.errorMessage, flex)
+    }
+    if v >= 5 {
+        w.int32(m.numPartitions)
+    }
+    if v >= 5 {
+        w.int16(m.replicationFactor)
+    }
+    if v >= 5 {
+        let listConfigs = m.configs
+        if listConfigs == null {
+            w.flexCount(-1, flex)
+        } else {
+            w.flexCount(listConfigs.count, flex)
+            for item in listConfigs {
+                writeCreateTopicsResponseCreatableTopicConfigs(w, v, flex, item)
+            }
+        }
+    }
+    if flex {
+        var tags = List<(Int, Bytes)>()
+        if (v >= 5) and m.topicConfigErrorCode != CreateTopicsResponseCreatableTopicResult().topicConfigErrorCode {
+            let t = Writer()
+            t.int16(m.topicConfigErrorCode)
+            tags.add((0, t.toBytes()))
+        }
+        w.uvarint(tags.count)
+        for (tag, bytes) in tags {
+            w.uvarint(tag)
+            w.uvarint(bytes.count)
+            w.raw(bytes)
+        }
+    }
+}
+
+internal fun writeCreateTopicsResponseCreatableTopicConfigs(w: Writer, v: Int, flex: Bool, m: CreateTopicsResponseCreatableTopicConfigs) {
+    if v >= 5 {
+        w.flexString(m.name, flex)
+    }
+    if v >= 5 {
+        w.flexNullableString(m.valueField, flex)
+    }
+    if v >= 5 {
+        w.bool(m.readOnly)
+    }
+    if v >= 5 {
+        w.int8(m.configSource)
+    }
+    if v >= 5 {
+        w.bool(m.isSensitive)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// DeleteTopicsRequest: versions 1-6, flexible 4+.
+
+internal value DeleteTopicsRequest(
+    topics: List<DeleteTopicsRequestDeleteTopicState> = [],
+    topicNames: List<String> = [],
+    timeoutMs: Int = 0,
+)
+
+internal value DeleteTopicsRequestDeleteTopicState(
+    name: String? = null,
+    topicId: Bytes = Bytes.zeros(16),
+)
+
+internal fun readDeleteTopicsRequest(r: Reader, v: Int): DeleteTopicsRequest {
+    let flex = v >= 4
+    var m = DeleteTopicsRequest()
+    if v >= 6 {
+        let nTopics = if flex { r.uvarint() - 1 } else { r.int32() }
+        var itemsTopics = List<DeleteTopicsRequestDeleteTopicState>()
+        for i in 0..<(if nTopics > r.left { 0 } else { nTopics }) {
+            itemsTopics.add(readDeleteTopicsRequestDeleteTopicState(r, v, flex))
+        }
+        m.topics = itemsTopics
+    }
+    if v <= 5 {
+        let nTopicNames = if flex { r.uvarint() - 1 } else { r.int32() }
+        var itemsTopicNames = List<String>()
+        for i in 0..<(if nTopicNames > r.left { 0 } else { nTopicNames }) {
+            itemsTopicNames.add(r.flexString(flex))
+        }
+        m.topicNames = itemsTopicNames
+    }
+    m.timeoutMs = r.int32()
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readDeleteTopicsRequestDeleteTopicState(r: Reader, v: Int, flex: Bool): DeleteTopicsRequestDeleteTopicState {
+    var m = DeleteTopicsRequestDeleteTopicState()
+    if v >= 6 {
+        m.name = r.flexNullableString(flex)
+    }
+    if v >= 6 {
+        m.topicId = r.uuid()
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeDeleteTopicsRequest(w: Writer, v: Int, m: DeleteTopicsRequest) {
+    let flex = v >= 4
+    if v >= 6 {
+        w.flexCount(m.topics.count, flex)
+        for item in m.topics {
+            writeDeleteTopicsRequestDeleteTopicState(w, v, flex, item)
+        }
+    }
+    if v <= 5 {
+        w.flexCount(m.topicNames.count, flex)
+        for item in m.topicNames {
+            w.flexString(item, flex)
+        }
+    }
+    w.int32(m.timeoutMs)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeDeleteTopicsRequestDeleteTopicState(w: Writer, v: Int, flex: Bool, m: DeleteTopicsRequestDeleteTopicState) {
+    if v >= 6 {
+        w.flexNullableString(m.name, flex)
+    }
+    if v >= 6 {
+        w.uuid(m.topicId)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// DeleteTopicsResponse: versions 1-6, flexible 4+.
+
+internal value DeleteTopicsResponse(
+    throttleTimeMs: Int = 0,
+    responses: List<DeleteTopicsResponseDeletableTopicResult> = [],
+)
+
+internal value DeleteTopicsResponseDeletableTopicResult(
+    name: String? = "",
+    topicId: Bytes = Bytes.zeros(16),
+    errorCode: Int = 0,
+    errorMessage: String? = null,
+)
+
+internal fun readDeleteTopicsResponse(r: Reader, v: Int): DeleteTopicsResponse {
+    let flex = v >= 4
+    var m = DeleteTopicsResponse()
+    if v >= 1 {
+        m.throttleTimeMs = r.int32()
+    }
+    let nResponses = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsResponses = List<DeleteTopicsResponseDeletableTopicResult>()
+    for i in 0..<(if nResponses > r.left { 0 } else { nResponses }) {
+        itemsResponses.add(readDeleteTopicsResponseDeletableTopicResult(r, v, flex))
+    }
+    m.responses = itemsResponses
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readDeleteTopicsResponseDeletableTopicResult(r: Reader, v: Int, flex: Bool): DeleteTopicsResponseDeletableTopicResult {
+    var m = DeleteTopicsResponseDeletableTopicResult()
+    m.name = r.flexNullableString(flex)
+    if v >= 6 {
+        m.topicId = r.uuid()
+    }
+    m.errorCode = r.int16()
+    if v >= 5 {
+        m.errorMessage = r.flexNullableString(flex)
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeDeleteTopicsResponse(w: Writer, v: Int, m: DeleteTopicsResponse) {
+    let flex = v >= 4
+    if v >= 1 {
+        w.int32(m.throttleTimeMs)
+    }
+    w.flexCount(m.responses.count, flex)
+    for item in m.responses {
+        writeDeleteTopicsResponseDeletableTopicResult(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeDeleteTopicsResponseDeletableTopicResult(w: Writer, v: Int, flex: Bool, m: DeleteTopicsResponseDeletableTopicResult) {
+    w.flexNullableString(m.name, flex)
+    if v >= 6 {
+        w.uuid(m.topicId)
+    }
+    w.int16(m.errorCode)
+    if v >= 5 {
+        w.flexNullableString(m.errorMessage, flex)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// DeleteRecordsRequest: versions 0-2, flexible 2+.
+
+internal value DeleteRecordsRequest(
+    topics: List<DeleteRecordsRequestDeleteRecordsTopic> = [],
+    timeoutMs: Int = 0,
+)
+
+internal value DeleteRecordsRequestDeleteRecordsTopic(
+    name: String = "",
+    partitions: List<DeleteRecordsRequestDeleteRecordsPartition> = [],
+)
+
+internal value DeleteRecordsRequestDeleteRecordsPartition(
+    partitionIndex: Int = 0,
+    offset: Int = 0,
+)
+
+internal fun readDeleteRecordsRequest(r: Reader, v: Int): DeleteRecordsRequest {
+    let flex = v >= 2
+    var m = DeleteRecordsRequest()
+    let nTopics = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsTopics = List<DeleteRecordsRequestDeleteRecordsTopic>()
+    for i in 0..<(if nTopics > r.left { 0 } else { nTopics }) {
+        itemsTopics.add(readDeleteRecordsRequestDeleteRecordsTopic(r, v, flex))
+    }
+    m.topics = itemsTopics
+    m.timeoutMs = r.int32()
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readDeleteRecordsRequestDeleteRecordsTopic(r: Reader, v: Int, flex: Bool): DeleteRecordsRequestDeleteRecordsTopic {
+    var m = DeleteRecordsRequestDeleteRecordsTopic()
+    m.name = r.flexString(flex)
+    let nPartitions = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsPartitions = List<DeleteRecordsRequestDeleteRecordsPartition>()
+    for i in 0..<(if nPartitions > r.left { 0 } else { nPartitions }) {
+        itemsPartitions.add(readDeleteRecordsRequestDeleteRecordsPartition(r, v, flex))
+    }
+    m.partitions = itemsPartitions
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readDeleteRecordsRequestDeleteRecordsPartition(r: Reader, v: Int, flex: Bool): DeleteRecordsRequestDeleteRecordsPartition {
+    var m = DeleteRecordsRequestDeleteRecordsPartition()
+    m.partitionIndex = r.int32()
+    m.offset = r.int64()
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeDeleteRecordsRequest(w: Writer, v: Int, m: DeleteRecordsRequest) {
+    let flex = v >= 2
+    w.flexCount(m.topics.count, flex)
+    for item in m.topics {
+        writeDeleteRecordsRequestDeleteRecordsTopic(w, v, flex, item)
+    }
+    w.int32(m.timeoutMs)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeDeleteRecordsRequestDeleteRecordsTopic(w: Writer, v: Int, flex: Bool, m: DeleteRecordsRequestDeleteRecordsTopic) {
+    w.flexString(m.name, flex)
+    w.flexCount(m.partitions.count, flex)
+    for item in m.partitions {
+        writeDeleteRecordsRequestDeleteRecordsPartition(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeDeleteRecordsRequestDeleteRecordsPartition(w: Writer, v: Int, flex: Bool, m: DeleteRecordsRequestDeleteRecordsPartition) {
+    w.int32(m.partitionIndex)
+    w.int64(m.offset)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// DeleteRecordsResponse: versions 0-2, flexible 2+.
+
+internal value DeleteRecordsResponse(
+    throttleTimeMs: Int = 0,
+    topics: List<DeleteRecordsResponseDeleteRecordsTopicResult> = [],
+)
+
+internal value DeleteRecordsResponseDeleteRecordsTopicResult(
+    name: String = "",
+    partitions: List<DeleteRecordsResponseDeleteRecordsPartitionResult> = [],
+)
+
+internal value DeleteRecordsResponseDeleteRecordsPartitionResult(
+    partitionIndex: Int = 0,
+    lowWatermark: Int = 0,
+    errorCode: Int = 0,
+)
+
+internal fun readDeleteRecordsResponse(r: Reader, v: Int): DeleteRecordsResponse {
+    let flex = v >= 2
+    var m = DeleteRecordsResponse()
+    m.throttleTimeMs = r.int32()
+    let nTopics = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsTopics = List<DeleteRecordsResponseDeleteRecordsTopicResult>()
+    for i in 0..<(if nTopics > r.left { 0 } else { nTopics }) {
+        itemsTopics.add(readDeleteRecordsResponseDeleteRecordsTopicResult(r, v, flex))
+    }
+    m.topics = itemsTopics
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readDeleteRecordsResponseDeleteRecordsTopicResult(r: Reader, v: Int, flex: Bool): DeleteRecordsResponseDeleteRecordsTopicResult {
+    var m = DeleteRecordsResponseDeleteRecordsTopicResult()
+    m.name = r.flexString(flex)
+    let nPartitions = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsPartitions = List<DeleteRecordsResponseDeleteRecordsPartitionResult>()
+    for i in 0..<(if nPartitions > r.left { 0 } else { nPartitions }) {
+        itemsPartitions.add(readDeleteRecordsResponseDeleteRecordsPartitionResult(r, v, flex))
+    }
+    m.partitions = itemsPartitions
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readDeleteRecordsResponseDeleteRecordsPartitionResult(r: Reader, v: Int, flex: Bool): DeleteRecordsResponseDeleteRecordsPartitionResult {
+    var m = DeleteRecordsResponseDeleteRecordsPartitionResult()
+    m.partitionIndex = r.int32()
+    m.lowWatermark = r.int64()
+    m.errorCode = r.int16()
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeDeleteRecordsResponse(w: Writer, v: Int, m: DeleteRecordsResponse) {
+    let flex = v >= 2
+    w.int32(m.throttleTimeMs)
+    w.flexCount(m.topics.count, flex)
+    for item in m.topics {
+        writeDeleteRecordsResponseDeleteRecordsTopicResult(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeDeleteRecordsResponseDeleteRecordsTopicResult(w: Writer, v: Int, flex: Bool, m: DeleteRecordsResponseDeleteRecordsTopicResult) {
+    w.flexString(m.name, flex)
+    w.flexCount(m.partitions.count, flex)
+    for item in m.partitions {
+        writeDeleteRecordsResponseDeleteRecordsPartitionResult(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeDeleteRecordsResponseDeleteRecordsPartitionResult(w: Writer, v: Int, flex: Bool, m: DeleteRecordsResponseDeleteRecordsPartitionResult) {
+    w.int32(m.partitionIndex)
+    w.int64(m.lowWatermark)
+    w.int16(m.errorCode)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// InitProducerIdRequest: versions 0-6, flexible 2+.
+
+internal value InitProducerIdRequest(
+    transactionalId: String? = "",
+    transactionTimeoutMs: Int = 0,
+    producerId: Int = -1,
+    producerEpoch: Int = -1,
+    enable2Pc: Bool = false,
+    keepPreparedTxn: Bool = false,
+)
+
+internal fun readInitProducerIdRequest(r: Reader, v: Int): InitProducerIdRequest {
+    let flex = v >= 2
+    var m = InitProducerIdRequest()
+    m.transactionalId = r.flexNullableString(flex)
+    m.transactionTimeoutMs = r.int32()
+    if v >= 3 {
+        m.producerId = r.int64()
+    }
+    if v >= 3 {
+        m.producerEpoch = r.int16()
+    }
+    if v >= 6 {
+        m.enable2Pc = r.bool()
+    }
+    if v >= 6 {
+        m.keepPreparedTxn = r.bool()
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeInitProducerIdRequest(w: Writer, v: Int, m: InitProducerIdRequest) {
+    let flex = v >= 2
+    w.flexNullableString(m.transactionalId, flex)
+    w.int32(m.transactionTimeoutMs)
+    if v >= 3 {
+        w.int64(m.producerId)
+    }
+    if v >= 3 {
+        w.int16(m.producerEpoch)
+    }
+    if v >= 6 {
+        w.bool(m.enable2Pc)
+    }
+    if v >= 6 {
+        w.bool(m.keepPreparedTxn)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// InitProducerIdResponse: versions 0-6, flexible 2+.
+
+internal value InitProducerIdResponse(
+    throttleTimeMs: Int = 0,
+    errorCode: Int = 0,
+    producerId: Int = -1,
+    producerEpoch: Int = 0,
+    ongoingTxnProducerId: Int = -1,
+    ongoingTxnProducerEpoch: Int = -1,
+)
+
+internal fun readInitProducerIdResponse(r: Reader, v: Int): InitProducerIdResponse {
+    let flex = v >= 2
+    var m = InitProducerIdResponse()
+    m.throttleTimeMs = r.int32()
+    m.errorCode = r.int16()
+    m.producerId = r.int64()
+    m.producerEpoch = r.int16()
+    if v >= 6 {
+        m.ongoingTxnProducerId = r.int64()
+    }
+    if v >= 6 {
+        m.ongoingTxnProducerEpoch = r.int16()
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeInitProducerIdResponse(w: Writer, v: Int, m: InitProducerIdResponse) {
+    let flex = v >= 2
+    w.int32(m.throttleTimeMs)
+    w.int16(m.errorCode)
+    w.int64(m.producerId)
+    w.int16(m.producerEpoch)
+    if v >= 6 {
+        w.int64(m.ongoingTxnProducerId)
+    }
+    if v >= 6 {
+        w.int16(m.ongoingTxnProducerEpoch)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// AddPartitionsToTxnRequest: versions 0-5, flexible 3+.
+
+internal value AddPartitionsToTxnRequest(
+    transactions: List<AddPartitionsToTxnRequestAddPartitionsToTxnTransaction> = [],
+    v3AndBelowTransactionalId: String = "",
+    v3AndBelowProducerId: Int = 0,
+    v3AndBelowProducerEpoch: Int = 0,
+    v3AndBelowTopics: List<AddPartitionsToTxnRequestAddPartitionsToTxnTopic> = [],
+)
+
+internal value AddPartitionsToTxnRequestAddPartitionsToTxnTransaction(
+    transactionalId: String = "",
+    producerId: Int = 0,
+    producerEpoch: Int = 0,
+    verifyOnly: Bool = false,
+    topics: List<AddPartitionsToTxnRequestAddPartitionsToTxnTopic> = [],
+)
+
+internal value AddPartitionsToTxnRequestAddPartitionsToTxnTopic(
+    name: String = "",
+    partitions: List<Int> = [],
+)
+
+internal fun readAddPartitionsToTxnRequest(r: Reader, v: Int): AddPartitionsToTxnRequest {
+    let flex = v >= 3
+    var m = AddPartitionsToTxnRequest()
+    if v >= 4 {
+        let nTransactions = if flex { r.uvarint() - 1 } else { r.int32() }
+        var itemsTransactions = List<AddPartitionsToTxnRequestAddPartitionsToTxnTransaction>()
+        for i in 0..<(if nTransactions > r.left { 0 } else { nTransactions }) {
+            itemsTransactions.add(readAddPartitionsToTxnRequestAddPartitionsToTxnTransaction(r, v, flex))
+        }
+        m.transactions = itemsTransactions
+    }
+    if v <= 3 {
+        m.v3AndBelowTransactionalId = r.flexString(flex)
+    }
+    if v <= 3 {
+        m.v3AndBelowProducerId = r.int64()
+    }
+    if v <= 3 {
+        m.v3AndBelowProducerEpoch = r.int16()
+    }
+    if v <= 3 {
+        let nV3AndBelowTopics = if flex { r.uvarint() - 1 } else { r.int32() }
+        var itemsV3AndBelowTopics = List<AddPartitionsToTxnRequestAddPartitionsToTxnTopic>()
+        for i in 0..<(if nV3AndBelowTopics > r.left { 0 } else { nV3AndBelowTopics }) {
+            itemsV3AndBelowTopics.add(readAddPartitionsToTxnRequestAddPartitionsToTxnTopic(r, v, flex))
+        }
+        m.v3AndBelowTopics = itemsV3AndBelowTopics
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readAddPartitionsToTxnRequestAddPartitionsToTxnTransaction(r: Reader, v: Int, flex: Bool): AddPartitionsToTxnRequestAddPartitionsToTxnTransaction {
+    var m = AddPartitionsToTxnRequestAddPartitionsToTxnTransaction()
+    if v >= 4 {
+        m.transactionalId = r.flexString(flex)
+    }
+    if v >= 4 {
+        m.producerId = r.int64()
+    }
+    if v >= 4 {
+        m.producerEpoch = r.int16()
+    }
+    if v >= 4 {
+        m.verifyOnly = r.bool()
+    }
+    if v >= 4 {
+        let nTopics = if flex { r.uvarint() - 1 } else { r.int32() }
+        var itemsTopics = List<AddPartitionsToTxnRequestAddPartitionsToTxnTopic>()
+        for i in 0..<(if nTopics > r.left { 0 } else { nTopics }) {
+            itemsTopics.add(readAddPartitionsToTxnRequestAddPartitionsToTxnTopic(r, v, flex))
+        }
+        m.topics = itemsTopics
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readAddPartitionsToTxnRequestAddPartitionsToTxnTopic(r: Reader, v: Int, flex: Bool): AddPartitionsToTxnRequestAddPartitionsToTxnTopic {
+    var m = AddPartitionsToTxnRequestAddPartitionsToTxnTopic()
+    m.name = r.flexString(flex)
+    let nPartitions = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsPartitions = List<Int>()
+    for i in 0..<(if nPartitions > r.left { 0 } else { nPartitions }) {
+        itemsPartitions.add(r.int32())
+    }
+    m.partitions = itemsPartitions
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeAddPartitionsToTxnRequest(w: Writer, v: Int, m: AddPartitionsToTxnRequest) {
+    let flex = v >= 3
+    if v >= 4 {
+        w.flexCount(m.transactions.count, flex)
+        for item in m.transactions {
+            writeAddPartitionsToTxnRequestAddPartitionsToTxnTransaction(w, v, flex, item)
+        }
+    }
+    if v <= 3 {
+        w.flexString(m.v3AndBelowTransactionalId, flex)
+    }
+    if v <= 3 {
+        w.int64(m.v3AndBelowProducerId)
+    }
+    if v <= 3 {
+        w.int16(m.v3AndBelowProducerEpoch)
+    }
+    if v <= 3 {
+        w.flexCount(m.v3AndBelowTopics.count, flex)
+        for item in m.v3AndBelowTopics {
+            writeAddPartitionsToTxnRequestAddPartitionsToTxnTopic(w, v, flex, item)
+        }
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeAddPartitionsToTxnRequestAddPartitionsToTxnTransaction(w: Writer, v: Int, flex: Bool, m: AddPartitionsToTxnRequestAddPartitionsToTxnTransaction) {
+    if v >= 4 {
+        w.flexString(m.transactionalId, flex)
+    }
+    if v >= 4 {
+        w.int64(m.producerId)
+    }
+    if v >= 4 {
+        w.int16(m.producerEpoch)
+    }
+    if v >= 4 {
+        w.bool(m.verifyOnly)
+    }
+    if v >= 4 {
+        w.flexCount(m.topics.count, flex)
+        for item in m.topics {
+            writeAddPartitionsToTxnRequestAddPartitionsToTxnTopic(w, v, flex, item)
+        }
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeAddPartitionsToTxnRequestAddPartitionsToTxnTopic(w: Writer, v: Int, flex: Bool, m: AddPartitionsToTxnRequestAddPartitionsToTxnTopic) {
+    w.flexString(m.name, flex)
+    w.flexCount(m.partitions.count, flex)
+    for item in m.partitions {
+        w.int32(item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// AddPartitionsToTxnResponse: versions 0-5, flexible 3+.
+
+internal value AddPartitionsToTxnResponse(
+    throttleTimeMs: Int = 0,
+    errorCode: Int = 0,
+    resultsByTransaction: List<AddPartitionsToTxnResponseAddPartitionsToTxnResult> = [],
+    resultsByTopicV3AndBelow: List<AddPartitionsToTxnResponseAddPartitionsToTxnTopicResult> = [],
+)
+
+internal value AddPartitionsToTxnResponseAddPartitionsToTxnResult(
+    transactionalId: String = "",
+    topicResults: List<AddPartitionsToTxnResponseAddPartitionsToTxnTopicResult> = [],
+)
+
+internal value AddPartitionsToTxnResponseAddPartitionsToTxnTopicResult(
+    name: String = "",
+    resultsByPartition: List<AddPartitionsToTxnResponseAddPartitionsToTxnPartitionResult> = [],
+)
+
+internal value AddPartitionsToTxnResponseAddPartitionsToTxnPartitionResult(
+    partitionIndex: Int = 0,
+    partitionErrorCode: Int = 0,
+)
+
+internal fun readAddPartitionsToTxnResponse(r: Reader, v: Int): AddPartitionsToTxnResponse {
+    let flex = v >= 3
+    var m = AddPartitionsToTxnResponse()
+    m.throttleTimeMs = r.int32()
+    if v >= 4 {
+        m.errorCode = r.int16()
+    }
+    if v >= 4 {
+        let nResultsByTransaction = if flex { r.uvarint() - 1 } else { r.int32() }
+        var itemsResultsByTransaction = List<AddPartitionsToTxnResponseAddPartitionsToTxnResult>()
+        for i in 0..<(if nResultsByTransaction > r.left { 0 } else { nResultsByTransaction }) {
+            itemsResultsByTransaction.add(readAddPartitionsToTxnResponseAddPartitionsToTxnResult(r, v, flex))
+        }
+        m.resultsByTransaction = itemsResultsByTransaction
+    }
+    if v <= 3 {
+        let nResultsByTopicV3AndBelow = if flex { r.uvarint() - 1 } else { r.int32() }
+        var itemsResultsByTopicV3AndBelow = List<AddPartitionsToTxnResponseAddPartitionsToTxnTopicResult>()
+        for i in 0..<(if nResultsByTopicV3AndBelow > r.left { 0 } else { nResultsByTopicV3AndBelow }) {
+            itemsResultsByTopicV3AndBelow.add(readAddPartitionsToTxnResponseAddPartitionsToTxnTopicResult(r, v, flex))
+        }
+        m.resultsByTopicV3AndBelow = itemsResultsByTopicV3AndBelow
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readAddPartitionsToTxnResponseAddPartitionsToTxnResult(r: Reader, v: Int, flex: Bool): AddPartitionsToTxnResponseAddPartitionsToTxnResult {
+    var m = AddPartitionsToTxnResponseAddPartitionsToTxnResult()
+    if v >= 4 {
+        m.transactionalId = r.flexString(flex)
+    }
+    if v >= 4 {
+        let nTopicResults = if flex { r.uvarint() - 1 } else { r.int32() }
+        var itemsTopicResults = List<AddPartitionsToTxnResponseAddPartitionsToTxnTopicResult>()
+        for i in 0..<(if nTopicResults > r.left { 0 } else { nTopicResults }) {
+            itemsTopicResults.add(readAddPartitionsToTxnResponseAddPartitionsToTxnTopicResult(r, v, flex))
+        }
+        m.topicResults = itemsTopicResults
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readAddPartitionsToTxnResponseAddPartitionsToTxnTopicResult(r: Reader, v: Int, flex: Bool): AddPartitionsToTxnResponseAddPartitionsToTxnTopicResult {
+    var m = AddPartitionsToTxnResponseAddPartitionsToTxnTopicResult()
+    m.name = r.flexString(flex)
+    let nResultsByPartition = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsResultsByPartition = List<AddPartitionsToTxnResponseAddPartitionsToTxnPartitionResult>()
+    for i in 0..<(if nResultsByPartition > r.left { 0 } else { nResultsByPartition }) {
+        itemsResultsByPartition.add(readAddPartitionsToTxnResponseAddPartitionsToTxnPartitionResult(r, v, flex))
+    }
+    m.resultsByPartition = itemsResultsByPartition
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readAddPartitionsToTxnResponseAddPartitionsToTxnPartitionResult(r: Reader, v: Int, flex: Bool): AddPartitionsToTxnResponseAddPartitionsToTxnPartitionResult {
+    var m = AddPartitionsToTxnResponseAddPartitionsToTxnPartitionResult()
+    m.partitionIndex = r.int32()
+    m.partitionErrorCode = r.int16()
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeAddPartitionsToTxnResponse(w: Writer, v: Int, m: AddPartitionsToTxnResponse) {
+    let flex = v >= 3
+    w.int32(m.throttleTimeMs)
+    if v >= 4 {
+        w.int16(m.errorCode)
+    }
+    if v >= 4 {
+        w.flexCount(m.resultsByTransaction.count, flex)
+        for item in m.resultsByTransaction {
+            writeAddPartitionsToTxnResponseAddPartitionsToTxnResult(w, v, flex, item)
+        }
+    }
+    if v <= 3 {
+        w.flexCount(m.resultsByTopicV3AndBelow.count, flex)
+        for item in m.resultsByTopicV3AndBelow {
+            writeAddPartitionsToTxnResponseAddPartitionsToTxnTopicResult(w, v, flex, item)
+        }
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeAddPartitionsToTxnResponseAddPartitionsToTxnResult(w: Writer, v: Int, flex: Bool, m: AddPartitionsToTxnResponseAddPartitionsToTxnResult) {
+    if v >= 4 {
+        w.flexString(m.transactionalId, flex)
+    }
+    if v >= 4 {
+        w.flexCount(m.topicResults.count, flex)
+        for item in m.topicResults {
+            writeAddPartitionsToTxnResponseAddPartitionsToTxnTopicResult(w, v, flex, item)
+        }
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeAddPartitionsToTxnResponseAddPartitionsToTxnTopicResult(w: Writer, v: Int, flex: Bool, m: AddPartitionsToTxnResponseAddPartitionsToTxnTopicResult) {
+    w.flexString(m.name, flex)
+    w.flexCount(m.resultsByPartition.count, flex)
+    for item in m.resultsByPartition {
+        writeAddPartitionsToTxnResponseAddPartitionsToTxnPartitionResult(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeAddPartitionsToTxnResponseAddPartitionsToTxnPartitionResult(w: Writer, v: Int, flex: Bool, m: AddPartitionsToTxnResponseAddPartitionsToTxnPartitionResult) {
+    w.int32(m.partitionIndex)
+    w.int16(m.partitionErrorCode)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// AddOffsetsToTxnRequest: versions 0-4, flexible 3+.
+
+internal value AddOffsetsToTxnRequest(
+    transactionalId: String = "",
+    producerId: Int = 0,
+    producerEpoch: Int = 0,
+    groupId: String = "",
+)
+
+internal fun readAddOffsetsToTxnRequest(r: Reader, v: Int): AddOffsetsToTxnRequest {
+    let flex = v >= 3
+    var m = AddOffsetsToTxnRequest()
+    m.transactionalId = r.flexString(flex)
+    m.producerId = r.int64()
+    m.producerEpoch = r.int16()
+    m.groupId = r.flexString(flex)
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeAddOffsetsToTxnRequest(w: Writer, v: Int, m: AddOffsetsToTxnRequest) {
+    let flex = v >= 3
+    w.flexString(m.transactionalId, flex)
+    w.int64(m.producerId)
+    w.int16(m.producerEpoch)
+    w.flexString(m.groupId, flex)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// AddOffsetsToTxnResponse: versions 0-4, flexible 3+.
+
+internal value AddOffsetsToTxnResponse(
+    throttleTimeMs: Int = 0,
+    errorCode: Int = 0,
+)
+
+internal fun readAddOffsetsToTxnResponse(r: Reader, v: Int): AddOffsetsToTxnResponse {
+    let flex = v >= 3
+    var m = AddOffsetsToTxnResponse()
+    m.throttleTimeMs = r.int32()
+    m.errorCode = r.int16()
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeAddOffsetsToTxnResponse(w: Writer, v: Int, m: AddOffsetsToTxnResponse) {
+    let flex = v >= 3
+    w.int32(m.throttleTimeMs)
+    w.int16(m.errorCode)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// EndTxnRequest: versions 0-5, flexible 3+.
+
+internal value EndTxnRequest(
+    transactionalId: String = "",
+    producerId: Int = 0,
+    producerEpoch: Int = 0,
+    committed: Bool = false,
+)
+
+internal fun readEndTxnRequest(r: Reader, v: Int): EndTxnRequest {
+    let flex = v >= 3
+    var m = EndTxnRequest()
+    m.transactionalId = r.flexString(flex)
+    m.producerId = r.int64()
+    m.producerEpoch = r.int16()
+    m.committed = r.bool()
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeEndTxnRequest(w: Writer, v: Int, m: EndTxnRequest) {
+    let flex = v >= 3
+    w.flexString(m.transactionalId, flex)
+    w.int64(m.producerId)
+    w.int16(m.producerEpoch)
+    w.bool(m.committed)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// EndTxnResponse: versions 0-5, flexible 3+.
+
+internal value EndTxnResponse(
+    throttleTimeMs: Int = 0,
+    errorCode: Int = 0,
+    producerId: Int = -1,
+    producerEpoch: Int = -1,
+)
+
+internal fun readEndTxnResponse(r: Reader, v: Int): EndTxnResponse {
+    let flex = v >= 3
+    var m = EndTxnResponse()
+    m.throttleTimeMs = r.int32()
+    m.errorCode = r.int16()
+    if v >= 5 {
+        m.producerId = r.int64()
+    }
+    if v >= 5 {
+        m.producerEpoch = r.int16()
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeEndTxnResponse(w: Writer, v: Int, m: EndTxnResponse) {
+    let flex = v >= 3
+    w.int32(m.throttleTimeMs)
+    w.int16(m.errorCode)
+    if v >= 5 {
+        w.int64(m.producerId)
+    }
+    if v >= 5 {
+        w.int16(m.producerEpoch)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// TxnOffsetCommitRequest: versions 0-6, flexible 3+.
+
+internal value TxnOffsetCommitRequest(
+    transactionalId: String = "",
+    groupId: String = "",
+    producerId: Int = 0,
+    producerEpoch: Int = 0,
+    generationIdOrMemberEpoch: Int = -1,
+    memberId: String = "",
+    groupInstanceId: String? = null,
+    topics: List<TxnOffsetCommitRequestTxnOffsetCommitRequestTopic> = [],
+)
+
+internal value TxnOffsetCommitRequestTxnOffsetCommitRequestTopic(
+    name: String = "",
+    topicId: Bytes = Bytes.zeros(16),
+    partitions: List<TxnOffsetCommitRequestTxnOffsetCommitRequestPartition> = [],
+)
+
+internal value TxnOffsetCommitRequestTxnOffsetCommitRequestPartition(
+    partitionIndex: Int = 0,
+    committedOffset: Int = 0,
+    committedLeaderEpoch: Int = -1,
+    committedMetadata: String? = "",
+)
+
+internal fun readTxnOffsetCommitRequest(r: Reader, v: Int): TxnOffsetCommitRequest {
+    let flex = v >= 3
+    var m = TxnOffsetCommitRequest()
+    m.transactionalId = r.flexString(flex)
+    m.groupId = r.flexString(flex)
+    m.producerId = r.int64()
+    m.producerEpoch = r.int16()
+    if v >= 3 {
+        m.generationIdOrMemberEpoch = r.int32()
+    }
+    if v >= 3 {
+        m.memberId = r.flexString(flex)
+    }
+    if v >= 3 {
+        m.groupInstanceId = r.flexNullableString(flex)
+    }
+    let nTopics = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsTopics = List<TxnOffsetCommitRequestTxnOffsetCommitRequestTopic>()
+    for i in 0..<(if nTopics > r.left { 0 } else { nTopics }) {
+        itemsTopics.add(readTxnOffsetCommitRequestTxnOffsetCommitRequestTopic(r, v, flex))
+    }
+    m.topics = itemsTopics
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readTxnOffsetCommitRequestTxnOffsetCommitRequestTopic(r: Reader, v: Int, flex: Bool): TxnOffsetCommitRequestTxnOffsetCommitRequestTopic {
+    var m = TxnOffsetCommitRequestTxnOffsetCommitRequestTopic()
+    if v <= 5 {
+        m.name = r.flexString(flex)
+    }
+    if v >= 6 {
+        m.topicId = r.uuid()
+    }
+    let nPartitions = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsPartitions = List<TxnOffsetCommitRequestTxnOffsetCommitRequestPartition>()
+    for i in 0..<(if nPartitions > r.left { 0 } else { nPartitions }) {
+        itemsPartitions.add(readTxnOffsetCommitRequestTxnOffsetCommitRequestPartition(r, v, flex))
+    }
+    m.partitions = itemsPartitions
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readTxnOffsetCommitRequestTxnOffsetCommitRequestPartition(r: Reader, v: Int, flex: Bool): TxnOffsetCommitRequestTxnOffsetCommitRequestPartition {
+    var m = TxnOffsetCommitRequestTxnOffsetCommitRequestPartition()
+    m.partitionIndex = r.int32()
+    m.committedOffset = r.int64()
+    if v >= 2 {
+        m.committedLeaderEpoch = r.int32()
+    }
+    m.committedMetadata = r.flexNullableString(flex)
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeTxnOffsetCommitRequest(w: Writer, v: Int, m: TxnOffsetCommitRequest) {
+    let flex = v >= 3
+    w.flexString(m.transactionalId, flex)
+    w.flexString(m.groupId, flex)
+    w.int64(m.producerId)
+    w.int16(m.producerEpoch)
+    if v >= 3 {
+        w.int32(m.generationIdOrMemberEpoch)
+    }
+    if v >= 3 {
+        w.flexString(m.memberId, flex)
+    }
+    if v >= 3 {
+        w.flexNullableString(m.groupInstanceId, flex)
+    }
+    w.flexCount(m.topics.count, flex)
+    for item in m.topics {
+        writeTxnOffsetCommitRequestTxnOffsetCommitRequestTopic(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeTxnOffsetCommitRequestTxnOffsetCommitRequestTopic(w: Writer, v: Int, flex: Bool, m: TxnOffsetCommitRequestTxnOffsetCommitRequestTopic) {
+    if v <= 5 {
+        w.flexString(m.name, flex)
+    }
+    if v >= 6 {
+        w.uuid(m.topicId)
+    }
+    w.flexCount(m.partitions.count, flex)
+    for item in m.partitions {
+        writeTxnOffsetCommitRequestTxnOffsetCommitRequestPartition(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeTxnOffsetCommitRequestTxnOffsetCommitRequestPartition(w: Writer, v: Int, flex: Bool, m: TxnOffsetCommitRequestTxnOffsetCommitRequestPartition) {
+    w.int32(m.partitionIndex)
+    w.int64(m.committedOffset)
+    if v >= 2 {
+        w.int32(m.committedLeaderEpoch)
+    }
+    w.flexNullableString(m.committedMetadata, flex)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// TxnOffsetCommitResponse: versions 0-6, flexible 3+.
+
+internal value TxnOffsetCommitResponse(
+    throttleTimeMs: Int = 0,
+    topics: List<TxnOffsetCommitResponseTxnOffsetCommitResponseTopic> = [],
+)
+
+internal value TxnOffsetCommitResponseTxnOffsetCommitResponseTopic(
+    name: String = "",
+    topicId: Bytes = Bytes.zeros(16),
+    partitions: List<TxnOffsetCommitResponseTxnOffsetCommitResponsePartition> = [],
+)
+
+internal value TxnOffsetCommitResponseTxnOffsetCommitResponsePartition(
+    partitionIndex: Int = 0,
+    errorCode: Int = 0,
+)
+
+internal fun readTxnOffsetCommitResponse(r: Reader, v: Int): TxnOffsetCommitResponse {
+    let flex = v >= 3
+    var m = TxnOffsetCommitResponse()
+    m.throttleTimeMs = r.int32()
+    let nTopics = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsTopics = List<TxnOffsetCommitResponseTxnOffsetCommitResponseTopic>()
+    for i in 0..<(if nTopics > r.left { 0 } else { nTopics }) {
+        itemsTopics.add(readTxnOffsetCommitResponseTxnOffsetCommitResponseTopic(r, v, flex))
+    }
+    m.topics = itemsTopics
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readTxnOffsetCommitResponseTxnOffsetCommitResponseTopic(r: Reader, v: Int, flex: Bool): TxnOffsetCommitResponseTxnOffsetCommitResponseTopic {
+    var m = TxnOffsetCommitResponseTxnOffsetCommitResponseTopic()
+    if v <= 5 {
+        m.name = r.flexString(flex)
+    }
+    if v >= 6 {
+        m.topicId = r.uuid()
+    }
+    let nPartitions = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsPartitions = List<TxnOffsetCommitResponseTxnOffsetCommitResponsePartition>()
+    for i in 0..<(if nPartitions > r.left { 0 } else { nPartitions }) {
+        itemsPartitions.add(readTxnOffsetCommitResponseTxnOffsetCommitResponsePartition(r, v, flex))
+    }
+    m.partitions = itemsPartitions
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readTxnOffsetCommitResponseTxnOffsetCommitResponsePartition(r: Reader, v: Int, flex: Bool): TxnOffsetCommitResponseTxnOffsetCommitResponsePartition {
+    var m = TxnOffsetCommitResponseTxnOffsetCommitResponsePartition()
+    m.partitionIndex = r.int32()
+    m.errorCode = r.int16()
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeTxnOffsetCommitResponse(w: Writer, v: Int, m: TxnOffsetCommitResponse) {
+    let flex = v >= 3
+    w.int32(m.throttleTimeMs)
+    w.flexCount(m.topics.count, flex)
+    for item in m.topics {
+        writeTxnOffsetCommitResponseTxnOffsetCommitResponseTopic(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeTxnOffsetCommitResponseTxnOffsetCommitResponseTopic(w: Writer, v: Int, flex: Bool, m: TxnOffsetCommitResponseTxnOffsetCommitResponseTopic) {
+    if v <= 5 {
+        w.flexString(m.name, flex)
+    }
+    if v >= 6 {
+        w.uuid(m.topicId)
+    }
+    w.flexCount(m.partitions.count, flex)
+    for item in m.partitions {
+        writeTxnOffsetCommitResponseTxnOffsetCommitResponsePartition(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeTxnOffsetCommitResponseTxnOffsetCommitResponsePartition(w: Writer, v: Int, flex: Bool, m: TxnOffsetCommitResponseTxnOffsetCommitResponsePartition) {
+    w.int32(m.partitionIndex)
+    w.int16(m.errorCode)
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// DescribeConfigsRequest: versions 1-4, flexible 4+.
+
+internal value DescribeConfigsRequest(
+    resources: List<DescribeConfigsRequestDescribeConfigsResource> = [],
+    includeSynonyms: Bool = false,
+    includeDocumentation: Bool = false,
+)
+
+internal value DescribeConfigsRequestDescribeConfigsResource(
+    resourceType: Int = 0,
+    resourceName: String = "",
+    configurationKeys: List<String>? = [],
+)
+
+internal fun readDescribeConfigsRequest(r: Reader, v: Int): DescribeConfigsRequest {
+    let flex = v >= 4
+    var m = DescribeConfigsRequest()
+    let nResources = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsResources = List<DescribeConfigsRequestDescribeConfigsResource>()
+    for i in 0..<(if nResources > r.left { 0 } else { nResources }) {
+        itemsResources.add(readDescribeConfigsRequestDescribeConfigsResource(r, v, flex))
+    }
+    m.resources = itemsResources
+    if v >= 1 {
+        m.includeSynonyms = r.bool()
+    }
+    if v >= 3 {
+        m.includeDocumentation = r.bool()
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readDescribeConfigsRequestDescribeConfigsResource(r: Reader, v: Int, flex: Bool): DescribeConfigsRequestDescribeConfigsResource {
+    var m = DescribeConfigsRequestDescribeConfigsResource()
+    m.resourceType = r.int8()
+    m.resourceName = r.flexString(flex)
+    let nConfigurationKeys = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsConfigurationKeys = List<String>()
+    for i in 0..<(if nConfigurationKeys > r.left { 0 } else { nConfigurationKeys }) {
+        itemsConfigurationKeys.add(r.flexString(flex))
+    }
+    m.configurationKeys = if nConfigurationKeys < 0 and (true) { null } else { itemsConfigurationKeys }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeDescribeConfigsRequest(w: Writer, v: Int, m: DescribeConfigsRequest) {
+    let flex = v >= 4
+    w.flexCount(m.resources.count, flex)
+    for item in m.resources {
+        writeDescribeConfigsRequestDescribeConfigsResource(w, v, flex, item)
+    }
+    if v >= 1 {
+        w.bool(m.includeSynonyms)
+    }
+    if v >= 3 {
+        w.bool(m.includeDocumentation)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeDescribeConfigsRequestDescribeConfigsResource(w: Writer, v: Int, flex: Bool, m: DescribeConfigsRequestDescribeConfigsResource) {
+    w.int8(m.resourceType)
+    w.flexString(m.resourceName, flex)
+    let listConfigurationKeys = m.configurationKeys
+    if listConfigurationKeys == null {
+        w.flexCount(-1, flex)
+    } else {
+        w.flexCount(listConfigurationKeys.count, flex)
+        for item in listConfigurationKeys {
+            w.flexString(item, flex)
+        }
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+// DescribeConfigsResponse: versions 1-4, flexible 4+.
+
+internal value DescribeConfigsResponse(
+    throttleTimeMs: Int = 0,
+    results: List<DescribeConfigsResponseDescribeConfigsResult> = [],
+)
+
+internal value DescribeConfigsResponseDescribeConfigsResult(
+    errorCode: Int = 0,
+    errorMessage: String? = "",
+    resourceType: Int = 0,
+    resourceName: String = "",
+    configs: List<DescribeConfigsResponseDescribeConfigsResourceResult> = [],
+)
+
+internal value DescribeConfigsResponseDescribeConfigsResourceResult(
+    name: String = "",
+    valueField: String? = "",
+    readOnly: Bool = false,
+    configSource: Int = -1,
+    isSensitive: Bool = false,
+    synonyms: List<DescribeConfigsResponseDescribeConfigsSynonym> = [],
+    configType: Int = 0,
+    documentation: String? = "",
+)
+
+internal value DescribeConfigsResponseDescribeConfigsSynonym(
+    name: String = "",
+    valueField: String? = "",
+    source: Int = 0,
+)
+
+internal fun readDescribeConfigsResponse(r: Reader, v: Int): DescribeConfigsResponse {
+    let flex = v >= 4
+    var m = DescribeConfigsResponse()
+    m.throttleTimeMs = r.int32()
+    let nResults = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsResults = List<DescribeConfigsResponseDescribeConfigsResult>()
+    for i in 0..<(if nResults > r.left { 0 } else { nResults }) {
+        itemsResults.add(readDescribeConfigsResponseDescribeConfigsResult(r, v, flex))
+    }
+    m.results = itemsResults
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readDescribeConfigsResponseDescribeConfigsResult(r: Reader, v: Int, flex: Bool): DescribeConfigsResponseDescribeConfigsResult {
+    var m = DescribeConfigsResponseDescribeConfigsResult()
+    m.errorCode = r.int16()
+    m.errorMessage = r.flexNullableString(flex)
+    m.resourceType = r.int8()
+    m.resourceName = r.flexString(flex)
+    let nConfigs = if flex { r.uvarint() - 1 } else { r.int32() }
+    var itemsConfigs = List<DescribeConfigsResponseDescribeConfigsResourceResult>()
+    for i in 0..<(if nConfigs > r.left { 0 } else { nConfigs }) {
+        itemsConfigs.add(readDescribeConfigsResponseDescribeConfigsResourceResult(r, v, flex))
+    }
+    m.configs = itemsConfigs
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readDescribeConfigsResponseDescribeConfigsResourceResult(r: Reader, v: Int, flex: Bool): DescribeConfigsResponseDescribeConfigsResourceResult {
+    var m = DescribeConfigsResponseDescribeConfigsResourceResult()
+    m.name = r.flexString(flex)
+    m.valueField = r.flexNullableString(flex)
+    m.readOnly = r.bool()
+    if v >= 1 {
+        m.configSource = r.int8()
+    }
+    m.isSensitive = r.bool()
+    if v >= 1 {
+        let nSynonyms = if flex { r.uvarint() - 1 } else { r.int32() }
+        var itemsSynonyms = List<DescribeConfigsResponseDescribeConfigsSynonym>()
+        for i in 0..<(if nSynonyms > r.left { 0 } else { nSynonyms }) {
+            itemsSynonyms.add(readDescribeConfigsResponseDescribeConfigsSynonym(r, v, flex))
+        }
+        m.synonyms = itemsSynonyms
+    }
+    if v >= 3 {
+        m.configType = r.int8()
+    }
+    if v >= 3 {
+        m.documentation = r.flexNullableString(flex)
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun readDescribeConfigsResponseDescribeConfigsSynonym(r: Reader, v: Int, flex: Bool): DescribeConfigsResponseDescribeConfigsSynonym {
+    var m = DescribeConfigsResponseDescribeConfigsSynonym()
+    if v >= 1 {
+        m.name = r.flexString(flex)
+    }
+    if v >= 1 {
+        m.valueField = r.flexNullableString(flex)
+    }
+    if v >= 1 {
+        m.source = r.int8()
+    }
+    if flex {
+        let count = r.uvarint()
+        for i in 0..<count {
+            let tag = r.uvarint()
+            let size = r.uvarint()
+            let end = r.at + size
+            r.at = end
+            if r.at > r.body.count {
+                r.bad = true
+                r.at = r.body.count
+            }
+        }
+    }
+    return m
+}
+
+internal fun writeDescribeConfigsResponse(w: Writer, v: Int, m: DescribeConfigsResponse) {
+    let flex = v >= 4
+    w.int32(m.throttleTimeMs)
+    w.flexCount(m.results.count, flex)
+    for item in m.results {
+        writeDescribeConfigsResponseDescribeConfigsResult(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeDescribeConfigsResponseDescribeConfigsResult(w: Writer, v: Int, flex: Bool, m: DescribeConfigsResponseDescribeConfigsResult) {
+    w.int16(m.errorCode)
+    w.flexNullableString(m.errorMessage, flex)
+    w.int8(m.resourceType)
+    w.flexString(m.resourceName, flex)
+    w.flexCount(m.configs.count, flex)
+    for item in m.configs {
+        writeDescribeConfigsResponseDescribeConfigsResourceResult(w, v, flex, item)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeDescribeConfigsResponseDescribeConfigsResourceResult(w: Writer, v: Int, flex: Bool, m: DescribeConfigsResponseDescribeConfigsResourceResult) {
+    w.flexString(m.name, flex)
+    w.flexNullableString(m.valueField, flex)
+    w.bool(m.readOnly)
+    if v >= 1 {
+        w.int8(m.configSource)
+    }
+    w.bool(m.isSensitive)
+    if v >= 1 {
+        w.flexCount(m.synonyms.count, flex)
+        for item in m.synonyms {
+            writeDescribeConfigsResponseDescribeConfigsSynonym(w, v, flex, item)
+        }
+    }
+    if v >= 3 {
+        w.int8(m.configType)
+    }
+    if v >= 3 {
+        w.flexNullableString(m.documentation, flex)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}
+
+internal fun writeDescribeConfigsResponseDescribeConfigsSynonym(w: Writer, v: Int, flex: Bool, m: DescribeConfigsResponseDescribeConfigsSynonym) {
+    if v >= 1 {
+        w.flexString(m.name, flex)
+    }
+    if v >= 1 {
+        w.flexNullableString(m.valueField, flex)
+    }
+    if v >= 1 {
+        w.int8(m.source)
+    }
+    if flex {
+        w.uvarint(0)
+    }
+}

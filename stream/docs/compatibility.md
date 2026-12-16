@@ -12,20 +12,20 @@ The broker answers these APIs, in the versions listed (`ApiVersions` tells clien
 | `Fetch` | 4 to 12 | Waits up to `max_wait_ms` for `min_bytes`, woken by the next produce; always returns at least one whole batch; `read_committed` stops at the last stable offset and lists the aborted transactions; incremental fetch sessions (KIP-227): a consumer names only the partitions that changed, and the answer carries only the partitions with news (up to 1,000 sessions per node, the least recently used evicted first) |
 | `ListOffsets` | 1 to 10 | Earliest, latest (the last stable offset for `read_committed`), the newest timestamp, the first offset at or after a time, and the earliest local and latest tiered offsets (the same as the log's start while nothing is tiered) |
 | `Metadata` | 0 to 12 | Topics made on first use unless turned off; topic IDs are not given out yet (all zero), so APIs that name topics by ID (`Fetch` 13 and later, `Produce` 12 and later) are not offered |
-| `OffsetCommit`, `OffsetFetch` | 2 to 7, 1 to 5 | Offsets kept in Dovy-DB |
+| `OffsetCommit`, `OffsetFetch` | 2 to 9, 1 to 9 | Offsets kept in Dovy-DB; several groups in one `OffsetFetch` from version 8 |
 | `FindCoordinator` | 0 to 6 | Groups and transactions, which have the same coordinator; several keys in one request from version 4 |
-| `JoinGroup`, `SyncGroup`, `Heartbeat`, `LeaveGroup` | 0 to 5, 0 to 3, 0 to 3, 0 to 3 | The classic group protocol, with rebalancing and session timeouts |
-| `DescribeGroups`, `ListGroups` | 0 to 4, 0 to 2 | |
+| `JoinGroup`, `SyncGroup`, `Heartbeat`, `LeaveGroup` | 0 to 9, 0 to 5, 0 to 4, 0 to 5 | The classic group protocol, with rebalancing and session timeouts |
+| `DescribeGroups`, `ListGroups` | 0 to 5, 0 to 5 | `ListGroups` filters by state and by type (every group here is a classic one) |
 | `ApiVersions` | 0 to 4 | |
-| `CreateTopics`, `DeleteTopics`, `DeleteRecords` | 0 to 4, 0 to 3, 0 to 1 | One replica per partition for now |
-| `InitProducerId` | 0 to 1 | Idempotent and transactional producers; a transactional id gets a new epoch, which fences the producer before it |
-| `AddPartitionsToTxn`, `AddOffsetsToTxn`, `EndTxn`, `TxnOffsetCommit` | 0 to 2 each | Transactions, with commit and abort markers written to every partition before `EndTxn` answers ([Delivery guarantees](delivery-guarantees.md)) |
-| `DescribeConfigs` | 0 to 3 | A topic's settings and Kafka's defaults for the rest; a broker's main settings |
+| `CreateTopics`, `DeleteTopics`, `DeleteRecords` | 2 to 7, 1 to 6, 0 to 2 | The replication factor asked for, up to the number of nodes; `CreateTopics` answers with the topic's partitions, replication factor and settings |
+| `InitProducerId` | 0 to 4 | Idempotent and transactional producers; a transactional id gets a new epoch, which fences the producer before it; a producer recovering from an error (version 3) is fenced if another took its id |
+| `AddPartitionsToTxn`, `AddOffsetsToTxn`, `EndTxn`, `TxnOffsetCommit` | 0 to 3 each | Transactions, with commit and abort markers written to every partition before `EndTxn` answers ([Delivery guarantees](delivery-guarantees.md)) |
+| `DescribeConfigs` | 1 to 4 | A topic's settings and Kafka's defaults for the rest; a broker's main settings |
 | `DescribeCluster` | 0 to 1 | The brokers, the cluster id and the controller (the metadata group's leader) |
 | `ListTransactions`, `DescribeTransactions` | 0 to 2, 0 | What `kafka-transactions.sh list` and `describe` show: filters by state, producer id, duration and transactional id pattern; only the coordinator lists, so each transaction is listed once |
 | `DescribeProducers` | 0 | The producers that wrote to a partition, their epoch, last sequence and open transaction's first offset (`kafka-transactions.sh describe-producers`, `find-hanging`) |
 
-The flexible versions of KIP-482 (compact encodings and tagged fields) are read and written for `ApiVersions`, `Metadata`, `Produce`, `Fetch`, `ListOffsets`, `FindCoordinator` and the admin APIs above; their codecs are generated from Kafka 4.4's own message schemas (`stream/tools/kafka_messages.py` writes `stream/broker/src/messages.dovy`), every field and tagged field included. The group, offset, topic and transaction-writing APIs still stop at their last version before flexible versions, which every current client accepts. In a cluster, a produce, fetch or list-offsets sent to a node that does not lead the partition gets `NOT_LEADER_OR_FOLLOWER`, and a group request sent to a node that does not coordinate gets `NOT_COORDINATOR`, so clients find the right node as they do with Kafka. The flexible versions of the remaining APIs and the consumer protocol of KIP-848 are next.
+Every API is read and written in its flexible versions of KIP-482 (compact encodings and tagged fields) as well as the older ones, with codecs generated from Kafka 4.4's own message schemas (`stream/tools/kafka_messages.py` writes `stream/broker/src/messages.dovy`), every field and tagged field included. The versions that belong to Kafka's second transaction protocol (KIP-890: `InitProducerId` 5, `EndTxn` 4 and later) and to topic IDs are not offered yet; clients use the versions before them. In a cluster, a produce, fetch or list-offsets sent to a node that does not lead the partition gets `NOT_LEADER_OR_FOLLOWER`, and a group request sent to a node that does not coordinate gets `NOT_COORDINATOR`, so clients find the right node as they do with Kafka. The consumer protocol of KIP-848 (`ConsumerGroupHeartbeat`) is next; clients use the classic protocol meanwhile, as they do by default.
 
 ## Clients checked
 

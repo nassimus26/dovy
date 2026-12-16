@@ -824,54 +824,24 @@ internal fun listOffsets(b: Broker, h: Header, r: Reader): Bytes {
     return w.toBytes()
 }
 
-internal value NewTopic(internal name: String, internal partitions: Int, internal replication: Int, internal configs: Map<String, String>)
 
 // CreateTopics (19).
 internal fun createTopics(b: Broker, h: Header, r: Reader): Bytes {
     let v = h.version
-    var asked = List<NewTopic>()
-    let n = r.arrayCount()
-    for i in 0..<n {
-        let name = r.string()
-        let partitions = r.int32()
-        let replication = r.int16()
-        let assignments = r.arrayCount()
-        var assigned = 0
-        for j in 0..<assignments {
-            _ = r.int32()
-            let brokers = r.arrayCount()
-            for k in 0..<brokers {
-                _ = r.int32()
-            }
-            assigned += 1
-        }
+    let req = readCreateTopicsRequest(r, v)
+    var results = List<CreateTopicsResponseCreatableTopicResult>()
+    for ct in req.topics {
+        let name = ct.name
+        let replication = ct.replicationFactor
         var configs: Map<String, String> = Map()
-        let cn = r.arrayCount()
-        for j in 0..<cn {
-            let k = r.string()
-            let value = r.nullableString()
+        for c in ct.configs {
+            let value = c.valueField
             if value != null {
-                configs[k] = value
+                configs[c.name] = value
             }
         }
-        let count = if partitions == -1 { if assigned > 0 { assigned } else { b.options.defaultPartitions } } else { partitions }
-        asked.add(NewTopic(name, count, replication, configs))
-    }
-    _ = r.int32()
-    var validateOnly = false
-    if v >= 1 {
-        validateOnly = r.bool()
-    }
-    let w = Writer()
-    if v >= 2 {
-        w.int32(0)
-    }
-    w.int32(asked.count)
-    for nt in asked {
-        let name = nt.name
-        let count = nt.partitions
-        let replication = nt.replication
-        let configs = nt.configs
+        let assigned = ct.assignments.count
+        let count = if ct.numPartitions == -1 { if assigned > 0 { assigned } else { b.options.defaultPartitions } } else { ct.numPartitions }
         var error = ERR_NONE
         var detail: String? = null
         let nodeCount = b.link()?.nodeIds()?.count ?? 1
@@ -885,118 +855,105 @@ internal fun createTopics(b: Broker, h: Header, r: Reader): Bytes {
         } else if b.topics.get(name) != null {
             error = ERR_TOPIC_ALREADY_EXISTS
             detail = "Topic '$name' already exists."
-        } else if not validateOnly {
+        } else if not req.validateOnly {
             error = createTopic(b, name, count, configs, replication)
         }
-        w.string(name)
-        w.int16(error)
-        if v >= 1 {
-            w.nullableString(detail)
-        }
+        let factor = if replication == -1 { min(b.options.defaultReplicas, nodeCount) } else { replication }
+        results.add(CreateTopicsResponseCreatableTopicResult(
+            name = name,
+            errorCode = error,
+            errorMessage = detail,
+            numPartitions = if error == ERR_NONE { count } else { -1 },
+            replicationFactor = if error == ERR_NONE { if b.link() == null { 1 } else { factor } } else { -1 },
+            configs = if error == ERR_NONE { configs.keys.map { CreateTopicsResponseCreatableTopicConfigs(it, configs[it], configSource = 1) } } else { null },
+        ))
     }
+    let w = Writer()
+    writeCreateTopicsResponse(w, v, CreateTopicsResponse(topics = results))
     return w.toBytes()
 }
 
 // DeleteTopics (20).
 internal fun deleteTopics(b: Broker, h: Header, r: Reader): Bytes {
     let v = h.version
-    var names = List<String>()
-    let n = r.arrayCount()
-    for i in 0..<n {
-        names.add(r.string())
-    }
-    _ = r.int32()
-    let w = Writer()
-    if v >= 1 {
-        w.int32(0)
-    }
-    w.int32(names.count)
+    let req = readDeleteTopicsRequest(r, v)
+    // From version 6 topics are named by name or ID; topic IDs are not
+    // given out yet, so only names are found.
+    let names = if v >= 6 { req.topics.map { it.name ?? "" } } else { req.topicNames }
+    var results = List<DeleteTopicsResponseDeletableTopicResult>()
     for name in names {
-        var error = ERR_NONE
-        let link = b.link()
-        if link != null {
-            error = match link.meta(MetaCommand.DeleteTopic(name)) {
-                Ok(a) -> codeOf(a)
-                Err(_) -> ERR_REQUEST_TIMED_OUT
-            }
-            var waited = 0
-            while error == ERR_NONE and b.topics.get(name) != null and waited < 200 {
-                sleep(10ms)
-                waited += 1
-            }
-            w.string(name)
-            w.int16(error)
-            continue
-        }
-        let t = b.topics.remove(name)
-        if t == null {
-            error = ERR_UNKNOWN_TOPIC_OR_PARTITION
-        } else {
-            for p in t.partitions {
-                p.closeAll()
-            }
-            b.offsets.forgetTopic(name)
-            if dropTopic(b.db, name).ok() == null {
-                error = ERR_KAFKA_STORAGE_ERROR
-            }
-        }
-        w.string(name)
-        w.int16(error)
+        results.add(DeleteTopicsResponseDeletableTopicResult(name = name, errorCode = deleteTopic(b, name)))
     }
+    let w = Writer()
+    writeDeleteTopicsResponse(w, v, DeleteTopicsResponse(responses = results))
     return w.toBytes()
+}
+
+internal fun deleteTopic(b: Broker, name: String): Int {
+    let link = b.link()
+    if link != null {
+        let error = match link.meta(MetaCommand.DeleteTopic(name)) {
+            Ok(a) -> codeOf(a)
+            Err(_) -> ERR_REQUEST_TIMED_OUT
+        }
+        var waited = 0
+        while error == ERR_NONE and b.topics.get(name) != null and waited < 200 {
+            sleep(10ms)
+            waited += 1
+        }
+        return error
+    }
+    let t = b.topics.remove(name) ?? return ERR_UNKNOWN_TOPIC_OR_PARTITION
+    for p in t.partitions {
+        p.closeAll()
+    }
+    b.offsets.forgetTopic(name)
+    if dropTopic(b.db, name).ok() == null {
+        return ERR_KAFKA_STORAGE_ERROR
+    }
+    return ERR_NONE
 }
 
 // DeleteRecords (21): move a partition's start offset forward.
 internal fun deleteRecords(b: Broker, h: Header, r: Reader): Bytes {
-    let w = Writer()
-    w.int32(0)
-    let topicCount = r.arrayCount()
-    w.int32(max(topicCount, 0))
+    let v = h.version
+    let req = readDeleteRecordsRequest(r, v)
     let now = __clockWallNanos() / 1000000
-    for ti in 0..<topicCount {
-        let name = r.string()
-        let topic = b.topics.get(name)
-        w.string(name)
-        let partCount = r.arrayCount()
-        w.int32(max(partCount, 0))
-        for pi in 0..<partCount {
-            let index = r.int32()
-            let offset = r.int64()
-            w.int32(index)
-            let part = topic?.partitions?.getOrNull(index)
-            if part == null {
-                w.int64(-1)
-                w.int16(ERR_UNKNOWN_TOPIC_OR_PARTITION)
-                continue
-            }
-            let target = if offset == -1 { part.logEnd } else { offset }
-            if target > part.logEnd or target < 0 {
-                w.int64(part.logStart)
-                w.int16(ERR_OFFSET_OUT_OF_RANGE)
-                continue
-            }
-            let link = b.link()
-            if link != null {
-                if not link.leads(part.group) {
-                    w.int64(-1)
-                    w.int16(ERR_NOT_LEADER_OR_FOLLOWER)
-                    continue
-                }
-                let ok = link.proposeHere(part.group, binary.encode(PartCommand.Trim(target)), 10s).ok() != null
-                w.int64(part.logStart)
-                w.int16(if ok { ERR_NONE } else { ERR_REQUEST_TIMED_OUT })
-                continue
-            }
-            let writes = part.trim(-1, -1, target, now)
-            if not writes.isEmpty {
-                _ = b.db.applyWrites(writes)
-            }
-            w.int64(part.logStart)
-            w.int16(ERR_NONE)
+    var topics = List<DeleteRecordsResponseDeleteRecordsTopicResult>()
+    for dt in req.topics {
+        let topic = b.topics.get(dt.name)
+        var parts = List<DeleteRecordsResponseDeleteRecordsPartitionResult>()
+        for dp in dt.partitions {
+            parts.add(deleteRecordsIn(b, topic?.partitions?.getOrNull(dp.partitionIndex), dp.partitionIndex, dp.offset, now))
         }
+        topics.add(DeleteRecordsResponseDeleteRecordsTopicResult(dt.name, parts))
     }
-    _ = r.int32()
+    let w = Writer()
+    writeDeleteRecordsResponse(w, v, DeleteRecordsResponse(topics = topics))
     return w.toBytes()
+}
+
+internal fun deleteRecordsIn(b: Broker, part: Partition?, index: Int, offset: Int, now: Int): DeleteRecordsResponseDeleteRecordsPartitionResult {
+    if part == null {
+        return DeleteRecordsResponseDeleteRecordsPartitionResult(index, -1, ERR_UNKNOWN_TOPIC_OR_PARTITION)
+    }
+    let target = if offset == -1 { part.logEnd } else { offset }
+    if target > part.logEnd or target < 0 {
+        return DeleteRecordsResponseDeleteRecordsPartitionResult(index, part.logStart, ERR_OFFSET_OUT_OF_RANGE)
+    }
+    let link = b.link()
+    if link != null {
+        if not link.leads(part.group) {
+            return DeleteRecordsResponseDeleteRecordsPartitionResult(index, -1, ERR_NOT_LEADER_OR_FOLLOWER)
+        }
+        let ok = link.proposeHere(part.group, binary.encode(PartCommand.Trim(target)), 10s).ok() != null
+        return DeleteRecordsResponseDeleteRecordsPartitionResult(index, part.logStart, if ok { ERR_NONE } else { ERR_REQUEST_TIMED_OUT })
+    }
+    let writes = part.trim(-1, -1, target, now)
+    if not writes.isEmpty {
+        _ = b.db.applyWrites(writes)
+    }
+    return DeleteRecordsResponseDeleteRecordsPartitionResult(index, part.logStart, ERR_NONE)
 }
 
 // FindCoordinator (10): this broker coordinates every group.
@@ -1040,20 +997,11 @@ internal fun findCoordinator(b: Broker, h: Header, r: Reader): Bytes {
 // JoinGroup (11): wait for the group's rebalance to complete.
 internal fun joinGroup(b: Broker, h: Header, r: Reader, peer: String): Bytes {
     let v = h.version
-    let group = r.string()
-    let sessionMs = r.int32()
-    let rebalanceMs = if v >= 1 { r.int32() } else { sessionMs }
-    let memberId = r.string()
-    if v >= 5 {
-        _ = r.nullableString()
-    }
-    let type = r.string()
-    var protocols = List<(String, Bytes)>()
-    let n = r.arrayCount()
-    for i in 0..<n {
-        let name = r.string()
-        protocols.add((name, r.bytes()))
-    }
+    let req = readJoinGroupRequest(r, v)
+    let group = req.groupId
+    let sessionMs = req.sessionTimeoutMs
+    let rebalanceMs = if v >= 1 { req.rebalanceTimeoutMs } else { sessionMs }
+    let protocols = req.protocols.map { (it.name, it.metadata) }
     var answer = JoinAnswer(ERR_INVALID_GROUP_ID)
     if not b.coordinates() {
         answer = JoinAnswer(ERR_NOT_COORDINATOR)
@@ -1061,7 +1009,7 @@ internal fun joinGroup(b: Broker, h: Header, r: Reader, peer: String): Bytes {
         if sessionMs < 1000 or sessionMs > 1800000 {
             answer = JoinAnswer(ERR_INVALID_SESSION_TIMEOUT)
         } else {
-            let reply = b.groups.get(group).join(memberId, h.clientId, "/$peer", sessionMs, rebalanceMs, type, protocols, monotonicMs())
+            let reply = b.groups.get(group).join(req.memberId, h.clientId, "/$peer", sessionMs, rebalanceMs, req.protocolType, protocols, monotonicMs())
             answer = select {
                 a from reply -> a
                 after Duration(nanos = (rebalanceMs + 5000) * 1000000) -> JoinAnswer(ERR_REBALANCE_IN_PROGRESS)
@@ -1069,109 +1017,70 @@ internal fun joinGroup(b: Broker, h: Header, r: Reader, peer: String): Bytes {
         }
     }
     let w = Writer()
-    if v >= 2 {
-        w.int32(0)
-    }
-    w.int16(answer.error)
-    w.int32(answer.generation)
-    w.string(answer.protocol)
-    w.string(answer.leader)
-    w.string(answer.memberId)
-    w.int32(answer.members.count)
-    for (id, meta) in answer.members {
-        w.string(id)
-        if v >= 5 {
-            w.nullableString(null)
-        }
-        w.bytes(meta)
-    }
+    writeJoinGroupResponse(w, v, JoinGroupResponse(
+        errorCode = answer.error,
+        generationId = answer.generation,
+        protocolType = if answer.error == ERR_NONE { req.protocolType } else { null },
+        protocolName = answer.protocol,
+        leader = answer.leader,
+        memberId = answer.memberId,
+        members = answer.members.map { JoinGroupResponseJoinGroupResponseMember(memberId = it.0, metadata = it.1) },
+    ))
     return w.toBytes()
 }
 
 // SyncGroup (14): the leader's assignment, handed to each member.
 internal fun syncGroup(b: Broker, h: Header, r: Reader): Bytes {
     let v = h.version
-    let group = r.string()
-    let generation = r.int32()
-    let memberId = r.string()
-    if v >= 3 {
-        _ = r.nullableString()
-    }
-    var assignments = List<(String, Bytes)>()
-    let n = r.arrayCount()
-    for i in 0..<n {
-        let id = r.string()
-        assignments.add((id, r.bytes()))
-    }
+    let req = readSyncGroupRequest(r, v)
+    let assignments = req.assignments.map { (it.memberId, it.assignment) }
     var answer = SyncAnswer(if b.coordinates() { ERR_UNKNOWN_MEMBER_ID } else { ERR_NOT_COORDINATOR })
-    let g = if b.coordinates() { b.groups.find(group) } else { null }
+    let g = if b.coordinates() { b.groups.find(req.groupId) } else { null }
+    var protocolType: String? = null
+    var protocol: String? = null
     if g != null {
-        let reply = g.sync(memberId, generation, assignments, monotonicMs())
+        let reply = g.sync(req.memberId, req.generationId, assignments, monotonicMs())
         answer = select {
             a from reply -> a
             after 300s -> SyncAnswer(ERR_REBALANCE_IN_PROGRESS)
         }
+        if answer.error == ERR_NONE {
+            let view = g.view()
+            protocolType = view.protocolType
+            protocol = view.protocol
+        }
     }
     let w = Writer()
-    if v >= 1 {
-        w.int32(0)
-    }
-    w.int16(answer.error)
-    w.bytes(answer.assignment)
+    writeSyncGroupResponse(w, v, SyncGroupResponse(errorCode = answer.error, protocolType = protocolType, protocolName = protocol, assignment = answer.assignment))
     return w.toBytes()
 }
 
 // Heartbeat (12).
 internal fun heartbeat(b: Broker, h: Header, r: Reader): Bytes {
-    let group = r.string()
-    let generation = r.int32()
-    let memberId = r.string()
-    if h.version >= 3 {
-        _ = r.nullableString()
-    }
-    let g = b.groups.find(group)
-    let error = if not b.coordinates() { ERR_NOT_COORDINATOR } else if g == null { ERR_UNKNOWN_MEMBER_ID } else { g.heartbeat(memberId, generation, monotonicMs()) }
+    let req = readHeartbeatRequest(r, h.version)
+    let g = b.groups.find(req.groupId)
+    let error = if not b.coordinates() { ERR_NOT_COORDINATOR } else if g == null { ERR_UNKNOWN_MEMBER_ID } else { g.heartbeat(req.memberId, req.generationId, monotonicMs()) }
     let w = Writer()
-    if h.version >= 1 {
-        w.int32(0)
-    }
-    w.int16(error)
+    writeHeartbeatResponse(w, h.version, HeartbeatResponse(errorCode = error))
     return w.toBytes()
 }
 
 // LeaveGroup (13).
 internal fun leaveGroup(b: Broker, h: Header, r: Reader): Bytes {
     let v = h.version
-    let group = r.string()
-    var ids = List<String>()
-    if v >= 3 {
-        let n = r.arrayCount()
-        for i in 0..<n {
-            ids.add(r.string())
-            _ = r.nullableString()
-        }
-    } else {
-        ids.add(r.string())
-    }
-    let g = b.groups.find(group)
-    var errors = List<Int>()
+    let req = readLeaveGroupRequest(r, v)
+    let ids = if v >= 3 { req.members.map { it.memberId } } else { [req.memberId] }
+    let g = b.groups.find(req.groupId)
+    var members = List<LeaveGroupResponseMemberResponse>()
     for id in ids {
-        errors.add(if not b.coordinates() { ERR_NOT_COORDINATOR } else if g == null { ERR_UNKNOWN_MEMBER_ID } else { g.leave(id, monotonicMs()) })
+        let error = if not b.coordinates() { ERR_NOT_COORDINATOR } else if g == null { ERR_UNKNOWN_MEMBER_ID } else { g.leave(id, monotonicMs()) }
+        members.add(LeaveGroupResponseMemberResponse(memberId = id, groupInstanceId = null, errorCode = error))
     }
     let w = Writer()
-    if v >= 1 {
-        w.int32(0)
-    }
     if v >= 3 {
-        w.int16(ERR_NONE)
-        w.int32(ids.count)
-        for i in 0..<ids.count {
-            w.string(ids[i])
-            w.nullableString(null)
-            w.int16(errors[i])
-        }
+        writeLeaveGroupResponse(w, v, LeaveGroupResponse(members = members))
     } else {
-        w.int16(errors.first ?? ERR_NONE)
+        writeLeaveGroupResponse(w, v, LeaveGroupResponse(errorCode = members.first?.errorCode ?? ERR_NONE))
     }
     return w.toBytes()
 }
@@ -1179,31 +1088,9 @@ internal fun leaveGroup(b: Broker, h: Header, r: Reader): Bytes {
 // OffsetCommit (8).
 internal fun offsetCommit(b: Broker, h: Header, r: Reader): Bytes {
     let v = h.version
-    let group = r.string()
-    let generation = r.int32()
-    let memberId = r.string()
-    if v >= 7 {
-        _ = r.nullableString()
-    }
-    if v >= 2 and v <= 4 {
-        _ = r.int64()
-    }
-    var asked = List<(String, List<(Int, Int, String?)>)>()
-    let n = r.arrayCount()
-    for i in 0..<n {
-        let name = r.string()
-        var parts = List<(Int, Int, String?)>()
-        let pn = r.arrayCount()
-        for j in 0..<pn {
-            let index = r.int32()
-            let offset = r.int64()
-            if v >= 6 {
-                _ = r.int32()
-            }
-            parts.add((index, offset, r.nullableString()))
-        }
-        asked.add((name, parts))
-    }
+    let req = readOffsetCommitRequest(r, v)
+    let group = req.groupId
+    let generation = req.generationIdOrMemberEpoch
     var error = ERR_NONE
     if group.isEmpty {
         error = ERR_INVALID_GROUP_ID
@@ -1212,24 +1099,25 @@ internal fun offsetCommit(b: Broker, h: Header, r: Reader): Bytes {
     } else {
         let g = b.groups.find(group)
         if g != null {
-            error = g.commitAllowed(memberId, generation, monotonicMs())
+            error = g.commitAllowed(req.memberId, generation, monotonicMs())
         } else if generation >= 0 {
             error = ERR_ILLEGAL_GENERATION
         }
     }
     var commits = List<(String, Int, CommittedOffset)>()
     var codes: Map<String, Int> = Map()
-    for (name, parts) in asked {
-        let topic = b.topics.get(name)
-        for (index, offset, meta) in parts {
-            let key = "$name/$index"
+    for t in req.topics {
+        let topic = b.topics.get(t.name)
+        for p in t.partitions {
+            let index = p.partitionIndex
+            let key = "${t.name}/$index"
             if error != ERR_NONE {
                 codes[key] = error
             } else if topic == null or index < 0 or index >= topic.partitions.count {
                 codes[key] = ERR_UNKNOWN_TOPIC_OR_PARTITION
             } else {
                 codes[key] = ERR_NONE
-                commits.add((name, index, CommittedOffset(offset, meta)))
+                commits.add((t.name, index, CommittedOffset(p.committedOffset, p.committedMetadata)))
             }
         }
     }
@@ -1255,37 +1143,57 @@ internal fun offsetCommit(b: Broker, h: Header, r: Reader): Bytes {
         }
     }
     let w = Writer()
-    if v >= 3 {
-        w.int32(0)
-    }
-    w.int32(asked.count)
-    for (name, parts) in asked {
-        w.string(name)
-        w.int32(parts.count)
-        for (index, _, _) in parts {
-            w.int32(index)
-            w.int16(codes["$name/$index"] ?? ERR_NONE)
-        }
-    }
+    writeOffsetCommitResponse(w, v, OffsetCommitResponse(topics = req.topics.map { t ->
+        OffsetCommitResponseOffsetCommitResponseTopic(name = t.name, partitions = t.partitions.map { p ->
+            OffsetCommitResponseOffsetCommitResponsePartition(p.partitionIndex, codes["${t.name}/${p.partitionIndex}"] ?? ERR_NONE)
+        })
+    }))
     return w.toBytes()
 }
 
-// OffsetFetch (9).
+// OffsetFetch (9): from version 8, several groups in one request.
 internal fun offsetFetch(b: Broker, h: Header, r: Reader): Bytes {
     let v = h.version
-    let group = r.string()
-    let n = r.arrayCount()
-    var asked = List<(String, List<Int>)>()
-    if n >= 0 {
-        for i in 0..<n {
-            let name = r.string()
-            var parts = List<Int>()
-            let pn = r.arrayCount()
-            for j in 0..<pn {
-                parts.add(r.int32())
+    let req = readOffsetFetchRequest(r, v)
+    let w = Writer()
+    if v >= 8 {
+        var groups = List<OffsetFetchResponseOffsetFetchResponseGroup>()
+        for g in req.groups {
+            let asked = g.topics?.map { (it.name, it.partitionIndexes) }
+            if not b.coordinates() {
+                groups.add(OffsetFetchResponseOffsetFetchResponseGroup(groupId = g.groupId, errorCode = ERR_NOT_COORDINATOR))
+                continue
             }
-            asked.add((name, parts))
+            let topics = fetchedOffsets(b, g.groupId, asked).map { t ->
+                OffsetFetchResponseOffsetFetchResponseTopics(name = t.0, partitions = t.1.map { p ->
+                    OffsetFetchResponseOffsetFetchResponsePartitions(partitionIndex = p.0, committedOffset = p.1, metadata = p.2)
+                })
+            }
+            groups.add(OffsetFetchResponseOffsetFetchResponseGroup(groupId = g.groupId, topics = topics))
         }
+        writeOffsetFetchResponse(w, v, OffsetFetchResponse(groups = groups))
+        return w.toBytes()
+    }
+    if not b.coordinates() {
+        writeOffsetFetchResponse(w, v, OffsetFetchResponse(errorCode = ERR_NOT_COORDINATOR))
+        return w.toBytes()
+    }
+    let asked = req.topics?.map { (it.name, it.partitionIndexes) }
+    let topics = fetchedOffsets(b, req.groupId, asked).map { t ->
+        OffsetFetchResponseOffsetFetchResponseTopic(name = t.0, partitions = t.1.map { p ->
+            OffsetFetchResponseOffsetFetchResponsePartition(partitionIndex = p.0, committedOffset = p.1, metadata = p.2)
+        })
+    }
+    writeOffsetFetchResponse(w, v, OffsetFetchResponse(topics = topics))
+    return w.toBytes()
+}
+
+// A group's committed offsets for the partitions asked for (all it has
+// when `asked` is null): per topic, the partition, offset and metadata.
+internal fun fetchedOffsets(b: Broker, group: String, asked: List<(String, List<Int>)>?): List<(String, List<(Int, Int, String?)>)> {
+    var wanted = List<(String, List<Int>)>()
+    if asked != null {
+        wanted = asked
     } else {
         var byTopic: Map<String, List<Int>> = Map()
         for (t, p, _) in b.offsets.ofGroup(group) {
@@ -1294,146 +1202,123 @@ internal fun offsetFetch(b: Broker, h: Header, r: Reader): Bytes {
             byTopic[t] = l
         }
         for (t, l) in byTopic {
-            asked.add((t, l))
+            wanted.add((t, l))
         }
     }
-    let w = Writer()
-    if v >= 3 {
-        w.int32(0)
-    }
-    if not b.coordinates() {
-        w.int32(0)
-        if v >= 2 {
-            w.int16(ERR_NOT_COORDINATOR)
-        }
-        return w.toBytes()
-    }
-    w.int32(asked.count)
-    for (name, parts) in asked {
-        w.string(name)
-        w.int32(parts.count)
+    var out = List<(String, List<(Int, Int, String?)>)>()
+    for (name, parts) in wanted {
+        var found = List<(Int, Int, String?)>()
         for index in parts {
             let c = b.offsets.get(group, name, index)
-            w.int32(index)
-            w.int64(c?.offset ?? -1)
-            if v >= 5 {
-                w.int32(-1)
-            }
-            w.nullableString(c?.metadata ?? "")
-            w.int16(ERR_NONE)
+            found.add((index, c?.offset ?? -1, c?.metadata ?? ""))
         }
+        out.add((name, found))
     }
-    if v >= 2 {
-        w.int16(ERR_NONE)
-    }
-    return w.toBytes()
+    return out
 }
 
 // DescribeGroups (15).
 internal fun describeGroups(b: Broker, h: Header, r: Reader): Bytes {
     let v = h.version
-    var names = List<String>()
-    let n = r.arrayCount()
-    for i in 0..<n {
-        names.add(r.string())
-    }
-    if v >= 3 {
-        _ = r.bool()
-    }
-    let w = Writer()
-    if v >= 1 {
-        w.int32(0)
-    }
-    w.int32(names.count)
-    for name in names {
+    let req = readDescribeGroupsRequest(r, v)
+    var groups = List<DescribeGroupsResponseDescribedGroup>()
+    for name in req.groups {
         let g = b.groups.find(name)
         let view = g?.view() ?? GroupView(name, "Dead", "", "", [])
-        w.int16(ERR_NONE)
-        w.string(name)
-        w.string(view.state)
-        w.string(view.protocolType)
-        w.string(view.protocol)
-        w.int32(view.members.count)
-        for m in view.members {
-            w.string(m.id)
-            if v >= 4 {
-                w.nullableString(null)
-            }
-            w.string(m.clientId)
-            w.string(m.clientHost)
-            w.bytes(m.metadata)
-            w.bytes(m.assignment)
-        }
-        if v >= 3 {
-            w.int32(-2147483648)
-        }
+        groups.add(DescribeGroupsResponseDescribedGroup(
+            groupId = name,
+            groupState = view.state,
+            protocolType = view.protocolType,
+            protocolData = view.protocol,
+            members = view.members.map { m ->
+                DescribeGroupsResponseDescribedGroupMember(memberId = m.id, clientId = m.clientId, clientHost = m.clientHost, memberMetadata = m.metadata, memberAssignment = m.assignment)
+            },
+        ))
     }
+    let w = Writer()
+    writeDescribeGroupsResponse(w, v, DescribeGroupsResponse(groups = groups))
     return w.toBytes()
 }
 
-// ListGroups (16): the groups with members, and those with offsets.
+// ListGroups (16): the groups with members, and those with offsets;
+// filtered by state (v4) and type (v5; every group here is "classic").
 internal fun listGroups(b: Broker, h: Header, r: Reader): Bytes {
-    var seen: Map<String, String> = Map()
+    let v = h.version
+    let req = readListGroupsRequest(r, v)
+    var seen: Map<String, (String, String)> = Map()
     for g in b.groups.list() {
         let view = g.view()
         if not view.members.isEmpty {
-            seen[view.name] = view.protocolType
+            seen[view.name] = (view.protocolType, view.state)
         }
     }
     for name in b.offsets.groupNames() {
         if seen[name] == null {
-            seen[name] = "consumer"
+            seen[name] = ("consumer", "Empty")
         }
     }
+    let states = req.statesFilter.map { it.lower() }
+    let types = req.typesFilter.map { it.lower() }
+    var groups = List<ListGroupsResponseListedGroup>()
+    for (name, (type, state)) in seen {
+        if not states.isEmpty and not states.contains(state.lower()) {
+            continue
+        }
+        if not types.isEmpty and not types.contains("classic") {
+            continue
+        }
+        groups.add(ListGroupsResponseListedGroup(groupId = name, protocolType = type, groupState = state, groupType = "classic"))
+    }
     let w = Writer()
-    if h.version >= 1 {
-        w.int32(0)
-    }
-    w.int16(ERR_NONE)
-    w.int32(seen.count)
-    for (name, type) in seen {
-        w.string(name)
-        w.string(type)
-    }
+    writeListGroupsResponse(w, v, ListGroupsResponse(groups = groups))
     return w.toBytes()
 }
 
-// InitProducerId (22): an id for an idempotent producer.
+// InitProducerId (22): an id for an idempotent or transactional
+// producer.
 internal fun initProducerId(b: Broker, h: Header, r: Reader): Bytes {
-    let transactionalId = r.nullableString()
-    let timeoutMs = r.int32()
+    let v = h.version
+    let req = readInitProducerIdRequest(r, v)
     let w = Writer()
-    w.int32(0)
+    let transactionalId = req.transactionalId
     if transactionalId != null {
-        let answer = initTransactional(b, transactionalId, timeoutMs)
-        w.int16(answer.error)
-        w.int64(if answer.error == ERR_NONE { answer.producerId } else { -1 })
-        w.int16(if answer.error == ERR_NONE { answer.epoch } else { -1 })
+        // From version 3 a producer recovering from an error names the id
+        // and epoch it had; another producer has taken them since if they
+        // are not the current ones.
+        let s = b.txns.get(transactionalId)
+        if req.producerId != -1 and (s == null or s.producerId != req.producerId or s.epoch != req.producerEpoch) {
+            writeInitProducerIdResponse(w, v, InitProducerIdResponse(errorCode = if v >= 4 { ERR_PRODUCER_FENCED } else { ERR_INVALID_PRODUCER_EPOCH }, producerEpoch = -1))
+            return w.toBytes()
+        }
+        let answer = initTransactional(b, transactionalId, req.transactionTimeoutMs)
+        let ok = answer.error == ERR_NONE
+        writeInitProducerIdResponse(w, v, InitProducerIdResponse(errorCode = answer.error, producerId = if ok { answer.producerId } else { -1 }, producerEpoch = if ok { answer.epoch } else { -1 }))
         return w.toBytes()
     }
+    // An idempotent producer gets a new id, also when it asks for its
+    // epoch to be bumped (version 3): its sequences start again either way.
+    var id = -1
+    var error = ERR_NONE
     let link = b.link()
     if link != null {
-        let id = match link.meta(MetaCommand.ProducerId) {
+        id = match link.meta(MetaCommand.ProducerId) {
             Ok(a) -> bytesInt(a)
             Err(_) -> -1
         }
-        w.int16(if id < 0 { ERR_COORDINATOR_NOT_AVAILABLE } else { ERR_NONE })
-        w.int64(id)
-        w.int16(if id < 0 { -1 } else { 0 })
-        return w.toBytes()
-    }
-    match b.producerIds.take() {
-        Ok(id) -> {
-            w.int16(ERR_NONE)
-            w.int64(id)
-            w.int16(0)
+        if id < 0 {
+            error = ERR_COORDINATOR_NOT_AVAILABLE
         }
-        Err(_) -> {
-            w.int16(ERR_KAFKA_STORAGE_ERROR)
-            w.int64(-1)
-            w.int16(-1)
+    } else {
+        match b.producerIds.take() {
+            Ok(n) -> {
+                id = n
+            }
+            Err(_) -> {
+                error = ERR_KAFKA_STORAGE_ERROR
+            }
         }
     }
+    writeInitProducerIdResponse(w, v, InitProducerIdResponse(errorCode = error, producerId = id, producerEpoch = if error == ERR_NONE { 0 } else { -1 }))
     return w.toBytes()
 }
 
@@ -1454,32 +1339,11 @@ internal fun topicDefaults(): List<(String, String)> = [
 // DescribeConfigs (32): a topic's settings, or a broker's.
 internal fun describeConfigs(b: Broker, h: Header, r: Reader): Bytes {
     let v = h.version
-    var asked = List<(Int, String, List<String>?)>()
-    let n = r.arrayCount()
-    for i in 0..<n {
-        let type = r.int8()
-        let name = r.string()
-        let kn = r.arrayCount()
-        var keys: List<String>? = null
-        if kn >= 0 {
-            var ks = List<String>()
-            for j in 0..<kn {
-                ks.add(r.string())
-            }
-            keys = ks
-        }
-        asked.add((type, name, keys))
-    }
-    if v >= 1 {
-        _ = r.bool()
-    }
-    if v >= 3 {
-        _ = r.bool()
-    }
-    let w = Writer()
-    w.int32(0)
-    w.int32(asked.count)
-    for (type, name, keys) in asked {
+    let req = readDescribeConfigsRequest(r, v)
+    var results = List<DescribeConfigsResponseDescribeConfigsResult>()
+    for res in req.resources {
+        let type = res.resourceType
+        let name = res.resourceName
         var error = ERR_NONE
         var entries = List<(String, String, Bool)>()
         if type == 2 {
@@ -1504,35 +1368,29 @@ internal fun describeConfigs(b: Broker, h: Header, r: Reader): Bytes {
         } else {
             error = ERR_INVALID_REQUEST
         }
-        let wanted = keys
+        let wanted = res.configurationKeys
         if wanted != null {
             entries = entries.filter { wanted.contains(it.0) }
         }
-        w.int16(error)
-        w.nullableString(null)
-        w.int8(type)
-        w.string(name)
-        w.int32(entries.count)
-        for (k, value, isDefault) in entries {
-            w.string(k)
-            w.nullableString(value)
-            w.bool(false)
-            if v == 0 {
-                w.bool(isDefault)
-            } else {
-                // DYNAMIC_TOPIC_CONFIG (1), DEFAULT_CONFIG (5), STATIC_BROKER_CONFIG (4)
-                w.int8(if isDefault { if type == 4 { 4 } else { 5 } } else { 1 })
-            }
-            w.bool(false)
-            if v >= 1 {
-                w.int32(0)
-            }
-            if v >= 3 {
-                w.int8(0)
-                w.nullableString(null)
-            }
-        }
+        results.add(DescribeConfigsResponseDescribeConfigsResult(
+            errorCode = error,
+            errorMessage = null,
+            resourceType = type,
+            resourceName = name,
+            configs = entries.map { e ->
+                // DYNAMIC_TOPIC_CONFIG (1), DEFAULT_CONFIG (5),
+                // STATIC_BROKER_CONFIG (4); version 0 had a flag instead.
+                DescribeConfigsResponseDescribeConfigsResourceResult(
+                    name = e.0,
+                    valueField = e.1,
+                    configSource = if e.2 { if type == 4 { 4 } else { 5 } } else { 1 },
+                    documentation = null,
+                )
+            },
+        ))
     }
+    let w = Writer()
+    writeDescribeConfigsResponse(w, v, DescribeConfigsResponse(results = results))
     return w.toBytes()
 }
 
@@ -1565,20 +1423,9 @@ internal fun initTransactional(b: Broker, id: String, timeoutMs: Int): TxnAnswer
 
 // AddPartitionsToTxn (24).
 internal fun addPartitionsToTxn(b: Broker, h: Header, r: Reader): Bytes {
-    let id = r.string()
-    let producerId = r.int64()
-    let epoch = r.int16()
-    var asked = List<(String, List<Int>)>()
-    let n = r.arrayCount()
-    for i in 0..<n {
-        let name = r.string()
-        var ps = List<Int>()
-        let pn = r.arrayCount()
-        for j in 0..<pn {
-            ps.add(r.int32())
-        }
-        asked.add((name, ps))
-    }
+    let v = h.version
+    let req = readAddPartitionsToTxnRequest(r, v)
+    let asked = req.v3AndBelowTopics.map { (it.name, it.partitions) }
     // Every partition must exist, or none is added.
     var missing = false
     var parts = List<TxnPart>()
@@ -1596,63 +1443,52 @@ internal fun addPartitionsToTxn(b: Broker, h: Header, r: Reader): Bytes {
     if not b.coordinates() {
         error = ERR_NOT_COORDINATOR
     } else if not missing {
-        error = runTxn(b, TxnCommand.Add(id, producerId, epoch, parts, [], __clockWallNanos() / 1000000)).error
+        error = runTxn(b, TxnCommand.Add(req.v3AndBelowTransactionalId, req.v3AndBelowProducerId, req.v3AndBelowProducerEpoch, parts, [], __clockWallNanos() / 1000000)).error
     }
-    let w = Writer()
-    w.int32(0)
-    w.int32(asked.count)
+    var results = List<AddPartitionsToTxnResponseAddPartitionsToTxnTopicResult>()
     for (name, ps) in asked {
         let t = b.topics.get(name)
-        w.string(name)
-        w.int32(ps.count)
-        for p in ps {
-            w.int32(p)
-            if missing {
-                let exists = t != null and p >= 0 and p < t.partitions.count
-                w.int16(if exists { ERR_OPERATION_NOT_ATTEMPTED } else { ERR_UNKNOWN_TOPIC_OR_PARTITION })
-            } else {
-                w.int16(error)
-            }
-        }
+        results.add(AddPartitionsToTxnResponseAddPartitionsToTxnTopicResult(name, ps.map { p ->
+            let exists = t != null and p >= 0 and p < t.partitions.count
+            let code = if not missing { error } else if exists { ERR_OPERATION_NOT_ATTEMPTED } else { ERR_UNKNOWN_TOPIC_OR_PARTITION }
+            AddPartitionsToTxnResponseAddPartitionsToTxnPartitionResult(p, code)
+        }))
     }
+    let w = Writer()
+    writeAddPartitionsToTxnResponse(w, v, AddPartitionsToTxnResponse(resultsByTopicV3AndBelow = results))
     return w.toBytes()
 }
 
 // AddOffsetsToTxn (25).
 internal fun addOffsetsToTxn(b: Broker, h: Header, r: Reader): Bytes {
-    let id = r.string()
-    let producerId = r.int64()
-    let epoch = r.int16()
-    let group = r.string()
+    let v = h.version
+    let req = readAddOffsetsToTxnRequest(r, v)
     var error = ERR_NONE
     if not b.coordinates() {
         error = ERR_NOT_COORDINATOR
-    } else if group.isEmpty {
+    } else if req.groupId.isEmpty {
         error = ERR_INVALID_GROUP_ID
     } else {
-        error = runTxn(b, TxnCommand.Add(id, producerId, epoch, [], [group], __clockWallNanos() / 1000000)).error
+        error = runTxn(b, TxnCommand.Add(req.transactionalId, req.producerId, req.producerEpoch, [], [req.groupId], __clockWallNanos() / 1000000)).error
     }
     let w = Writer()
-    w.int32(0)
-    w.int16(error)
+    writeAddOffsetsToTxnResponse(w, v, AddOffsetsToTxnResponse(errorCode = error))
     return w.toBytes()
 }
 
 // EndTxn (26): the transaction is prepared, its markers written, and it
 // is completed before the answer.
 internal fun endTxn(b: Broker, h: Header, r: Reader): Bytes {
-    let id = r.string()
-    let producerId = r.int64()
-    let epoch = r.int16()
-    let commit = r.bool()
+    let v = h.version
+    let req = readEndTxnRequest(r, v)
     var error = ERR_NONE
     if not b.coordinates() {
         error = ERR_NOT_COORDINATOR
     } else {
-        let prepared = runTxn(b, TxnCommand.Prepare(id, producerId, epoch, commit))
+        let prepared = runTxn(b, TxnCommand.Prepare(req.transactionalId, req.producerId, req.producerEpoch, req.committed))
         error = prepared.error
         if error == ERR_NONE {
-            error = finishTxn(b, id, prepared)
+            error = finishTxn(b, req.transactionalId, prepared)
             if error != ERR_NONE and error != ERR_NOT_COORDINATOR {
                 // The coordinator's round finishes it; the producer asks
                 // again and is told it is done.
@@ -1661,43 +1497,25 @@ internal fun endTxn(b: Broker, h: Header, r: Reader): Bytes {
         }
     }
     let w = Writer()
-    w.int32(0)
-    w.int16(error)
+    writeEndTxnResponse(w, v, EndTxnResponse(errorCode = error))
     return w.toBytes()
 }
 
 // TxnOffsetCommit (28): offsets stored when the transaction commits.
 internal fun txnOffsetCommit(b: Broker, h: Header, r: Reader): Bytes {
     let v = h.version
-    let id = r.string()
-    let group = r.string()
-    let producerId = r.int64()
-    let epoch = r.int16()
-    var asked = List<(String, List<(Int, Int, String?)>)>()
-    let n = r.arrayCount()
-    for i in 0..<n {
-        let name = r.string()
-        var parts = List<(Int, Int, String?)>()
-        let pn = r.arrayCount()
-        for j in 0..<pn {
-            let index = r.int32()
-            let offset = r.int64()
-            if v >= 2 {
-                _ = r.int32()
-            }
-            parts.add((index, offset, r.nullableString()))
-        }
-        asked.add((name, parts))
-    }
+    let req = readTxnOffsetCommitRequest(r, v)
+    let group = req.groupId
     var entries = List<CommitEntry>()
     var unknown = Set<String>()
-    for (name, parts) in asked {
-        let t = b.topics.get(name)
-        for (index, offset, meta) in parts {
-            if t == null or index < 0 or index >= t.partitions.count {
-                unknown.add("$name/$index")
+    for t in req.topics {
+        let topic = b.topics.get(t.name)
+        for p in t.partitions {
+            let index = p.partitionIndex
+            if topic == null or index < 0 or index >= topic.partitions.count {
+                unknown.add("${t.name}/$index")
             } else {
-                entries.add(CommitEntry(name, index, offset, meta))
+                entries.add(CommitEntry(t.name, index, p.committedOffset, p.committedMetadata))
             }
         }
     }
@@ -1706,20 +1524,24 @@ internal fun txnOffsetCommit(b: Broker, h: Header, r: Reader): Bytes {
         error = ERR_NOT_COORDINATOR
     } else if group.isEmpty {
         error = ERR_INVALID_GROUP_ID
-    } else if not entries.isEmpty {
-        error = runTxn(b, TxnCommand.Offsets(id, producerId, epoch, group, entries)).error
-    }
-    let w = Writer()
-    w.int32(0)
-    w.int32(asked.count)
-    for (name, parts) in asked {
-        w.string(name)
-        w.int32(parts.count)
-        for (index, _, _) in parts {
-            w.int32(index)
-            w.int16(if unknown.contains("$name/$index") { ERR_UNKNOWN_TOPIC_OR_PARTITION } else { error })
+    } else {
+        // From version 3 the producer says which group member it reads
+        // as (KIP-447): a member of an older generation is fenced.
+        let g = b.groups.find(group)
+        if v >= 3 and not req.memberId.isEmpty and g != null {
+            error = g.commitAllowed(req.memberId, req.generationIdOrMemberEpoch, monotonicMs())
+        }
+        if error == ERR_NONE and not entries.isEmpty {
+            error = runTxn(b, TxnCommand.Offsets(req.transactionalId, req.producerId, req.producerEpoch, group, entries)).error
         }
     }
+    let w = Writer()
+    writeTxnOffsetCommitResponse(w, v, TxnOffsetCommitResponse(topics = req.topics.map { t ->
+        TxnOffsetCommitResponseTxnOffsetCommitResponseTopic(name = t.name, partitions = t.partitions.map { p ->
+            let key = "${t.name}/${p.partitionIndex}"
+            TxnOffsetCommitResponseTxnOffsetCommitResponsePartition(p.partitionIndex, if unknown.contains(key) { ERR_UNKNOWN_TOPIC_OR_PARTITION } else { error })
+        })
+    }))
     return w.toBytes()
 }
 
