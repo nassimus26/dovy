@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Clusters · Dovy-Cache documentation</title>
-<meta name="description" content="A Dovy-Cache cluster spreads its keys over its nodes by hash slot, keeps each slot range on several nodes with Raft, and moves slots by itself when a node joins or is lost. Clients written for Redis Cluster connect unchanged.">
+<meta name="description" content="A Dovy-Cache cluster spreads its keys over its nodes by hash slot, keeps each slot range on several nodes with Raft, and moves slots by itself when a node joins or is lost. Clients written for Redis Cluster connect unchanged: redis-cli -c and redis-py's RedisCluster were run against one while a n…">
 <link rel="canonical" href="https://dovy.cc/dovy-cache/clusters.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-cache/clusters.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Clusters · Dovy-Cache documentation">
-<meta property="og:description" content="A Dovy-Cache cluster spreads its keys over its nodes by hash slot, keeps each slot range on several nodes with Raft, and moves slots by itself when a node joins or is lost. Clients written for Redis Cluster connect unchanged.">
+<meta property="og:description" content="A Dovy-Cache cluster spreads its keys over its nodes by hash slot, keeps each slot range on several nodes with Raft, and moves slots by itself when a node joins or is lost. Clients written for Redis Cluster connect unchanged: redis-cli -c and redis-py's RedisCluster were run against one while a n…">
 <meta property="og:url" content="https://dovy.cc/dovy-cache/clusters.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta name="twitter:card" content="summary">
@@ -22,7 +22,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Clusters",
-  "description": "A Dovy-Cache cluster spreads its keys over its nodes by hash slot, keeps each slot range on several nodes with Raft, and moves slots by itself when a node joins or is lost. Clients written for Redis Cluster connect unchanged.",
+  "description": "A Dovy-Cache cluster spreads its keys over its nodes by hash slot, keeps each slot range on several nodes with Raft, and moves slots by itself when a node joins or is lost. Clients written for Redis Cluster connect unchanged: redis-cli -c and redis-py's RedisCluster were run against one while a n…",
   "url": "https://dovy.cc/dovy-cache/clusters.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -103,25 +103,52 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Cache documentation</a></p>
 <h1>Clusters</h1>
-<p class="hero-lead">A Dovy-Cache cluster spreads its keys over its nodes by hash slot, keeps each slot range on several nodes with Raft, and moves slots by itself when a node joins or is lost. Clients written for Redis Cluster connect unchanged.</p>
+<p class="hero-lead">A Dovy-Cache cluster spreads its keys over its nodes by hash slot, keeps each slot range on several nodes with Raft, and moves slots by itself when a node joins or is lost. Clients written for Redis Cluster connect unchanged: <code>redis-cli -c</code> and redis-py's <code>RedisCluster</code> were run against one while a node joined and another was killed, and kept every key.</p>
 </header>
-<div class="note"><strong>Planned.</strong> The cluster is specified and not built yet. What it runs on, the cluster runtime, Raft consensus and <code>cluster.rebalancing</code>, is built and already carries Dovy-DB's clusters.</div>
-<h2 id="slots">Slots</h2>
-<p>The key space is cut into 16,384 hash slots, as in Redis Cluster: a key's slot is the CRC16 of the key (or of its hash tag, the part between <code>{</code> and <code>}</code>) modulo 16,384. Slots are grouped into ranges, and each range is owned by one Raft group.</p>
-<h2 id="replication-with-raft">Replication with Raft</h2>
-<p>Each slot range has a leader and followers, as many as the replication factor asks (three by default). A write is acknowledged once a majority of the range's replicas has it, so it survives the loss of any minority. Reads go to the leader under its lease, so they are never stale; <code>READONLY</code> lets a client read from followers when it accepts slightly stale data, as in Redis Cluster.</p>
-<p>When a leader's node is lost, the range's followers elect a new leader within an election timeout, and clients that asked the old one are redirected. There is no separate sentinel process.</p>
+<h2 id="starting-a-cluster">Starting a cluster</h2>
+<p>Each node gets an id, a port for clients and a port where it talks to the other nodes. The first nodes wait until <code>--nodes</code> of them are up, then agree on a layout:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-cache --port 7301 --node-id 1 --cluster 127.0.0.1:7401 --seeds 127.0.0.1:7401 --nodes 3
+dovy-cache --port 7302 --node-id 2 --cluster 127.0.0.1:7402 --seeds 127.0.0.1:7401 --nodes 3
+dovy-cache --port 7303 --node-id 3 --cluster 127.0.0.1:7403 --seeds 127.0.0.1:7401 --nodes 3
+redis-cli -c -p 7301 set user:{42}:name ada</code></pre></div>
+<p>A node added later says so with <code>--join</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-cache --port 7304 --node-id 4 --cluster 127.0.0.1:7404 --seeds 127.0.0.1:7401 --join</code></pre></div>
+<p>Other options: <code>--replicas R</code>, on how many nodes each group is kept (3); <code>--groups G</code>, how many groups the slots start in (one per node); <code>--lost-after SECS</code>, how long a node may be missing before its replicas move (10).</p>
+<p>In a program, <code>CacheServer.startCluster(on, id, peers, CacheOptions(...))</code> starts a node on a <code>cluster.join(...)</code> of the standard library; the nodes carry the labels <code>cacheLabels(id)</code>.</p>
+<h2 id="slots-and-groups">Slots and groups</h2>
+<p>The key space is cut into 16,384 hash slots, as in Redis Cluster: a key's slot is the CRC16 of the key (or of its hash tag, the part between <code>{</code> and <code>}</code>) modulo 16,384. The slots are split among groups, and each group is a Raft group of <code>cluster.consensus</code> kept on <code>--replicas</code> nodes. A metadata group, kept on every node, records the layout: which group owns each slot, which nodes keep each group, and where each node takes clients.</p>
+<p>A write goes to the leader of its slot's group, is agreed by a majority of the group's replicas, and is then applied on each of them at the same time and with the same random draws, so every replica ends in the same state. On a node, each group's keys live in a keyspace of their own, so a group's log only ever touches its own keys.</p>
+<p>A node that is not the slot's leader answers <code>MOVED slot host:port</code>, and a command whose keys lie in several slots answers <code>CROSSSLOT</code>, as Redis Cluster does. <code>SELECT</code> other than 0 is refused.</p>
+<p><strong>How many replicas.</strong> Raft needs a majority of a group's replicas to agree, so a group survives the loss of a minority: keep three replicas (the default) to survive the loss of one node, five for two. A group of two replicas stops when one is lost.</p>
+<h2 id="failover">Failover</h2>
+<p>When a leader's node is lost, the group's other replicas elect a new leader within an election timeout, with every acknowledged write. Until then, clients get <code>TRYAGAIN</code> or <code>MOVED</code> to the old leader, and retry. There is no separate sentinel process.</p>
+<h2 id="moving-slots">Moving slots</h2>
+<p>Slots move between groups online, while clients keep using them:</p>
+<p>1. The keys of the slots leave through the old group's log, as one entry: from that point the old group writes those slots no more. 2. They enter the new group through its log. 3. The metadata hands the slots to the new group; clients now get <code>MOVED</code> to its leader. 4. The old group drops its copy through its log.</p>
+<p>A write that meets a slot during its move waits until the move ends, then goes to the slot's new leader. Every step can run again, so a new metadata leader finishes a move its predecessor started, and nothing is lost or written twice. A whole slot moves at once, so <code>ASK</code> is not needed.</p>
+<div class="table"><table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td><code>CLUSTER MOVESLOTS group slot [slot ...]</code></td><td>Moves the slots to the group (a number from <code>CLUSTER GROUPS</code>, or the shard's 40-digit name)</td></tr>
+<tr><td><code>CLUSTER MOVESLOTSRANGE group start end [start end ...]</code></td><td>The same, by ranges</td></tr>
+<tr><td><code>CLUSTER REBALANCE</code></td><td>Spreads the slots evenly over the groups</td></tr>
+<tr><td><code>CLUSTER GROUPS</code></td><td>Each group, how many slots it owns, and its leader</td></tr>
+</table></div>
+<p><code>CLUSTER INFO</code> shows <code>cluster_slots_migrating</code> while a move is under way.</p>
 <h2 id="rebalancing">Rebalancing</h2>
-<p>The cluster watches its members with <code>cluster.rebalancing</code> of the standard library, the same watch Dovy-DB uses:</p>
+<p>The metadata group's leader watches the nodes that carry the cache's label and keeps the cluster in shape by itself:</p>
 <ul>
-<li><strong>A node joins.</strong> The coordinating node moves slot ranges onto it until every node holds about the same share.</li>
-<li><strong>A node is lost</strong> for longer than a grace period. Each range it held is re-replicated on the live nodes, so the replication factor comes back. A restart or a short cut moves nothing.</li>
-<li><strong>A slot moves</strong> key by key while the cluster serves. A client asking the old owner for a key that already moved gets <code>ASK</code> and asks the new owner once; once the whole slot has moved, clients get <code>MOVED</code> and update their slot map. Nothing is lost and nothing is served twice.</li>
+<li><strong>A node joins.</strong> It becomes a voter of the metadata, a new group is made with it as a replica, the slots spread evenly over the groups, and replicas move onto it until every node keeps about the same number.</li>
+<li><strong>A node is lost</strong> for longer than <code>--lost-after</code>. Each group it kept gets a replica on a live node and lets the lost one go, so the replication factor comes back. A restart or a short cut moves nothing.</li>
+<li><strong>Leaders spread.</strong> A node leading more than its share of the groups hands one to a replica, so writes spread over the nodes.</li>
 </ul>
 <h2 id="clients">Clients</h2>
-<p><code>CLUSTER SLOTS</code>, <code>CLUSTER SHARDS</code>, <code>CLUSTER NODES</code>, <code>MOVED</code>, <code>ASK</code>, <code>ASKING</code> and <code>READONLY</code> behave as in Redis Cluster, so cluster-aware clients route by slot as they do with Redis.</p>
-<h2 id="tested-like-the-database">Tested like the database</h2>
-<p>The cluster's tests run in deterministic simulations replayable from a seed: lost and delayed messages, partitions, crashes, restarts and disk faults, with a node lost and a node added under load. Existing Redis clients' cluster test suites run against a three-node cluster that loses a node and keeps serving.</p>
+<p><code>CLUSTER SLOTS</code>, <code>CLUSTER SHARDS</code>, <code>CLUSTER NODES</code>, <code>CLUSTER INFO</code>, <code>CLUSTER KEYSLOT</code>, <code>CLUSTER COUNTKEYSINSLOT</code>, <code>CLUSTER GETKEYSINSLOT</code>, <code>CLUSTER MYID</code>, <code>MOVED</code>, <code>CROSSSLOT</code>, <code>TRYAGAIN</code>, <code>CLUSTERDOWN</code>, <code>ASKING</code>, <code>READONLY</code> and <code>READWRITE</code> behave as in Redis Cluster, so cluster-aware clients route by slot as they do with Redis. <code>DBSIZE</code>, <code>KEYS</code>, <code>SCAN</code> and <code>RANDOMKEY</code> see the keys of every group a node keeps.</p>
+<h2 id="not-yet">Not yet</h2>
+<ul>
+<li>Reads from followers: <code>READONLY</code> is accepted, but reads still go to the leader.</li>
+<li>Persistence: the Raft logs can be kept on disk (<code>CacheOptions(logs = dir)</code>), but a group's log is not compacted into snapshots yet, so a node that joins replays each group's log from the start.</li>
+<li>Deterministic simulations of the cluster replayable from a seed, and Redis clients' own cluster test suites.</li>
+</ul>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -130,11 +157,13 @@
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
 <ul>
-<li><a href="#slots">Slots</a></li>
-<li><a href="#replication-with-raft">Replication with Raft</a></li>
+<li><a href="#starting-a-cluster">Starting a cluster</a></li>
+<li><a href="#slots-and-groups">Slots and groups</a></li>
+<li><a href="#failover">Failover</a></li>
+<li><a href="#moving-slots">Moving slots</a></li>
 <li><a href="#rebalancing">Rebalancing</a></li>
 <li><a href="#clients">Clients</a></li>
-<li><a href="#tested-like-the-database">Tested like the database</a></li>
+<li><a href="#not-yet">Not yet</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
 </nav>

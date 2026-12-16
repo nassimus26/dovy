@@ -35,8 +35,12 @@
 // then takes the old one out (the leader removes the voter, the metadata
 // records it, the old node drops the group and deletes its copy).
 //
-// Not yet: snapshots for replicas that fall behind a compacted log (logs
-// are not compacted yet), reads from followers.
+// A partition's Raft log is replaced by a snapshot now and then
+// (`maybeSnapshot`): its bounds, producers, aborted transactions, tiered
+// segments and the local batches not tiered. A replica behind the
+// snapshot, such as a new one, installs it (`installSnapshot`) and reads
+// the tiered part from the tier store, so a move copies only the recent
+// batches. Not yet: reads from followers.
 
 import fs
 import cluster
@@ -79,6 +83,8 @@ internal fun streamNodeId(n: Node): Int? {
 internal enum PartCommand {
     Append(batches: List<Bytes>, now: Int)
     Trim(start: Int)
+    // A segment the leader copied to tiered storage.
+    Tier(segment: Segment)
 }
 
 // A broker's address, as clients reach it.
@@ -428,12 +434,24 @@ internal fun startReplication(b: Broker, scope: TaskScope, on: Cluster, id: Int,
     scope.spawn {
         while true {
             let c = feed.receive() ?? break
-            if c.snapshot or c.index <= state.appliedOf(c.group) {
+            if c.index <= state.appliedOf(c.group) {
+                continue
+            }
+            if c.snapshot {
+                // The metadata's log is never compacted, so only a
+                // partition's snapshot comes here.
+                if c.group != META_GROUP {
+                    installSnapshot(b, c)
+                    state.reached(c.group, c.index)
+                }
                 continue
             }
             let result = if c.group == META_GROUP { applyMeta(b, link, c) } else { applyPart(b, link, c) }
             state.reached(c.group, c.index)
             link.outcomes.put(c.group, c.index, result)
+            if c.group != META_GROUP {
+                maybeSnapshot(b, link, c)
+            }
         }
     }
     return Ok(link)
@@ -496,6 +514,7 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
             b.offsets.forgetTopic(name)
             _ = dropTopic(b.db, name)
             _ = b.db.applyWrites([applied])
+            dropTiered(b, name)
             return code(ERR_NONE)
         }
         Commit(group, offsets) -> {
@@ -629,6 +648,10 @@ internal fun applyPart(b: Broker, link: Replication, c: Committed): Bytes {
             var writes = part.trimTo(start)
             writes.add(applied)
             _ = b.db.applyWrites(writes)
+            return encodeAppended([Appended(ERR_NONE, -1, part.logStart)])
+        }
+        Tier(segment) -> {
+            _ = part.recordTiered(segment, [applied])
             return encodeAppended([Appended(ERR_NONE, -1, part.logStart)])
         }
     }

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dovy-Cache documentation · Dovy-Cache documentation</title>
-<meta name="description" content="Dovy-Cache is an in-memory data store written in Dovy that speaks Redis's protocol, shards itself across a cluster and moves its slots online when nodes join or fail. The server runs as one node today and passes most of Redis's own test suite; the cluster is next. The cache inside one program, cache.Cache and @Cached, works too. Each page says which is which.">
+<meta name="description" content="Dovy-Cache is an in-memory data store written in Dovy that speaks Redis's protocol, shards itself across a cluster and moves its slots online when nodes join or fail. One node passes most of Redis's own test suite, and the cluster moves slots online, fails over and grows by itself. The cache inside one program, cache.Cache and @Cached, works too. Each page says which is which.">
 <link rel="canonical" href="https://dovy.cc/dovy-cache/index.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/llms.txt">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Dovy-Cache documentation · Dovy-Cache documentation">
-<meta property="og:description" content="Dovy-Cache is an in-memory data store written in Dovy that speaks Redis's protocol, shards itself across a cluster and moves its slots online when nodes join or fail. The server runs as one node today and passes most of Redis's own test suite; the cluster is next. The cache inside one program, cache.Cache and @Cached, works too. Each page says which is which.">
+<meta property="og:description" content="Dovy-Cache is an in-memory data store written in Dovy that speaks Redis's protocol, shards itself across a cluster and moves its slots online when nodes join or fail. One node passes most of Redis's own test suite, and the cluster moves slots online, fails over and grows by itself. The cache inside one program, cache.Cache and @Cached, works too. Each page says which is which.">
 <meta property="og:url" content="https://dovy.cc/dovy-cache/index.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta name="twitter:card" content="summary">
@@ -22,7 +22,7 @@
   "@graph": [{
   "@type": "CollectionPage",
   "headline": "Dovy-Cache documentation",
-  "description": "Dovy-Cache is an in-memory data store written in Dovy that speaks Redis's protocol, shards itself across a cluster and moves its slots online when nodes join or fail. The server runs as one node today and passes most of Redis's own test suite; the cluster is next. The cache inside one program, cache.Cache and @Cached, works too. Each page says which is which.",
+  "description": "Dovy-Cache is an in-memory data store written in Dovy that speaks Redis's protocol, shards itself across a cluster and moves its slots online when nodes join or fail. One node passes most of Redis's own test suite, and the cluster moves slots online, fails over and grows by itself. The cache inside one program, cache.Cache and @Cached, works too. Each page says which is which.",
   "url": "https://dovy.cc/dovy-cache/index.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -103,7 +103,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Cache documentation</a></p>
 <h1>Dovy-Cache documentation</h1>
-<p class="hero-lead">Dovy-Cache is an in-memory data store written in Dovy that speaks Redis's protocol, shards itself across a cluster and moves its slots online when nodes join or fail. The server runs as one node today and passes most of Redis's own test suite; the cluster is next. The cache inside one program, <code>cache.Cache</code> and <code>@Cached</code>, works too. Each page says which is which.</p>
+<p class="hero-lead">Dovy-Cache is an in-memory data store written in Dovy that speaks Redis's protocol, shards itself across a cluster and moves its slots online when nodes join or fail. One node passes most of Redis's own test suite, and the cluster moves slots online, fails over and grows by itself. The cache inside one program, <code>cache.Cache</code> and <code>@Cached</code>, works too. Each page says which is which.</p>
 </header>
 <h2 id="start-here">Start here</h2>
 <div class="cards">
@@ -126,7 +126,7 @@
 <div class="cards">
 <a class="card" href="commands.html"><strong>Commands</strong><span>The Redis commands Dovy-Cache answers, by group.</span></a>
 <a class="card" href="api-reference.html"><strong>API reference</strong><span>The cache package of the standard library, which works today.</span></a>
-<a class="card" href="status.html"><strong>Status</strong><span>Dovy-Cache, step 5.2 of the roadmap, is about 40% done (checked on 2026-12-16): the server runs as one node and passes most of Redis 7.4's own test suite.</span></a>
+<a class="card" href="status.html"><strong>Status</strong><span>Dovy-Cache, step 5.2 of the roadmap, is about 67% done (checked on 2026-12-16): one node passes most of Redis 7.4's own test suite, and the cluster spreads slots over Raft groups, moves them online, f</span></a>
 </div>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>

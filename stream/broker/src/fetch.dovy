@@ -249,7 +249,7 @@ internal fun readParts(b: Broker, wanted: List<FetchPart>, maxBytes: Int, wake: 
         if plan.error != ERR_NONE {
             errors = true
         }
-        let data = readPlan(b.db, plan)
+        let data = if plan.remote != null { readRemote(b, f.topic, f.index, plan) } else { readPlan(b.db, plan) }
         total += data.count
         out.add((f, plan, data))
     }
