@@ -79,6 +79,30 @@ impl File {
     }
 }
 
+impl Unit {
+    /// The text of file `i` as the scans for imports read it: without
+    /// what `@When` leaves out of every build with the features of the
+    /// file's package (12.7).
+    pub fn scan_text(&self, i: usize) -> std::borrow::Cow<'_, str> {
+        let text = &self.files[i].text;
+        // The first project's are the build's, a single file's too.
+        let features = match self.file_scope.get(i).filter(|s| **s > 0).and_then(|s| self.scopes.get(*s)) {
+            Some(scope) => scope.features.clone(),
+            None => dovy_hir::facts::features(),
+        };
+        match dovy_hir::when::settled(text, &features) {
+            Some(left) => std::borrow::Cow::Owned(left),
+            None => std::borrow::Cow::Borrowed(text),
+        }
+    }
+
+    /// File `i` parsed from [`Unit::scan_text`].
+    pub fn scan_parse(&self, i: usize) -> dovy_syntax::Parse {
+        let text = self.scan_text(i);
+        if self.files[i].script { dovy_syntax::parse_snippet(&text) } else { dovy_syntax::parse(&text) }
+    }
+}
+
 /// How dependencies are resolved for this command.
 #[derive(Debug, Clone, Default)]
 pub struct DepOptions {

@@ -4089,6 +4089,14 @@ fn dovyc_gives_dependencies_their_features_as_dovy_does() {
     write(&hello, "plain.dovy", "fun main() {\n    print(1)\n}\n");
     let built = Command::new(&rust).args(["build", "plain.dovy"]).current_dir(&hello).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    // The runtime with `crypto`, which `net.tls` needs when its feature is on.
+    write(
+        &hello,
+        "sealed.dovy",
+        "import crypto\n\nfun main() {\n    print(crypto.sha256(Bytes.of([u8(1)])).count)\n}\n",
+    );
+    let built = Command::new(&rust).args(["build", "sealed.dovy"]).current_dir(&hello).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     let app_manifest = |features: &str, lib: &str| {
         format!(
             "[package]\nname = \"app\"\n\n[features]\n{features}\n\n[dependencies]\nlib = {{ path = \"../lib\"{lib} }}\n\
@@ -4262,6 +4270,25 @@ fn dovyc_gives_dependencies_their_features_as_dovy_does() {
     }
     set(&usual);
     assert!(refused("app", &["build"]).contains("the package `lib` has no feature `quick`"));
+
+    // An import left out by `@When` brings nothing: a header for another
+    // system is not read, and `net.tls` comes only with its feature.
+    let elsewhere = if cfg!(target_os = "linux") { "windows" } else { "linux" };
+    let guarded = format!(
+        "@When(os = \"{elsewhere}\")\nimport c \"not_on_this_system.h\" as other\n\n@When(feature = \"web\")\n\
+         import net.tls.{{TlsConfig}}\n\nconst WEB: Bool = Feature.enabled(\"web\")\n\nfun main() {{\n    print(\"web=$WEB\")\n}}\n"
+    );
+    for who in ["rust", "dovyc"] {
+        write(
+            &base.join(format!("by-{who}")),
+            "guarded/dovy.toml",
+            "[package]\nname = \"guarded\"\n\n[features]\nweb = []\n",
+        );
+        write(&base.join(format!("by-{who}")), "guarded/src/main.dovy", &guarded);
+    }
+    assert_eq!(said("guarded", &["run"]), "web=false\n");
+    let (status, out, _) = same("guarded", &["run", "--features", "web"]);
+    assert_eq!((status, out.as_str()), (Some(0), "web=true\n"));
 
     // An optional dependency is a feature by its key: left out, with what
     // only it brings, until something enables it, and locked either way.

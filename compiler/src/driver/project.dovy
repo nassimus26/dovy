@@ -8,6 +8,7 @@
 
 import fs
 import os
+import hir.{settledText}
 
 // A source file of the unit.
 pub class SourceFile(pub path: String, pub text: String, pub package: String) {
@@ -236,6 +237,22 @@ internal fun sourcesIn(src: String, prefix: String, tests: Bool): Result<List<So
         files.add(SourceFile(f.path, text, f.package))
     }
     return Ok(files)
+}
+
+// The text of file `i` of `unit` as the scans for imports read it:
+// without what `@When` leaves out of every build with the features of the
+// file's package (12.7; `Unit::scan_text`).
+internal fun scanText(unit: BuildUnit, i: Int): String {
+    let text = unit.files[i].text
+    if not text.contains("@When") {
+        return text
+    }
+    // The first project's are the build's, a single file's too.
+    var features = unit.features
+    if i < unit.fileScope.count and unit.fileScope[i] > 0 and unit.fileScope[i] < unit.scopes.count {
+        features = unit.scopes[unit.fileScope[i]].features
+    }
+    return settledText(text, features, targetOs(unit.target), targetArch(unit.target))
 }
 
 // The foreign language an `import LANG "..."` line of `text` names
@@ -478,7 +495,7 @@ fun addScriptDependencies(unit: BuildUnit, file: SourceFile, how: Fetching): Res
 fun foreignBindings(unit: BuildUnit): Result<Unit, String> {
     var i = 0
     while i < unit.files.count {
-        let lang = foreignImport(unit.files[i].text)
+        let lang = foreignImport(scanText(unit, i))
         if lang != null and lang != "proto" and lang != "openapi" and lang != "c" and lang != "py" {
             return Err("${unit.files[i].path}: `import $lang` bindings are not written by this compiler yet; build the project with the compiler written in Rust")
         }

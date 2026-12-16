@@ -10,6 +10,7 @@
 // the `std/` directory given to `dovyc`.
 
 import fs
+import hir.{settledText}
 
 // A file of the standard library: its package under `std`, and its path
 // under `std/`.
@@ -297,7 +298,7 @@ internal fun addStd(unit: BuildUnit, std: String): Result<Unit, String> {
     var f = 0
     while f < unit.files.count {
         let hides = hidden[unit.fileScope[f]]
-        for p in importedPaths(unit.files[f].text) {
+        for p in importedPaths(scanText(unit, f)) {
             let first = firstPart(p)
             if all.containsKey(first) and not hides.containsKey(first) {
                 let package = stdPackageOf(p)
@@ -326,7 +327,7 @@ internal fun addStd(unit: BuildUnit, std: String): Result<Unit, String> {
                 Err(e) -> return Err("cannot read the standard library's $at: ${e.message}")
             }
             texts[file.path] = text
-            for i in importedPaths(text) {
+            for i in importedPaths(settledText(text, [], targetOs(unit.target), targetArch(unit.target))) {
                 if all.containsKey(firstPart(i)) {
                     let package = stdPackageOf(i)
                     if package != null {
