@@ -2268,6 +2268,27 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 }
                 return Reply.Array(out)
             }
+            // The links to every other node: one each way, as Redis lists
+            // its cluster bus connections.
+            "LINKS" -> {
+                var out: List<Reply> = []
+                for n in l.slots.nodes() {
+                    if n == l.id {
+                        continue
+                    }
+                    for dir in ["to", "from"] {
+                        out.add(Reply.MapReply([
+                            (bulkText("direction"), bulkText(dir)),
+                            (bulkText("node"), bulkText(nodeName(n))),
+                            (bulkText("create-time"), Reply.Integer(0)),
+                            (bulkText("events"), bulkText(if dir == "to" { "rw" } else { "r" })),
+                            (bulkText("send-buffer-allocated"), Reply.Integer(0)),
+                            (bulkText("send-buffer-used"), Reply.Integer(0)),
+                        ]))
+                    }
+                }
+                return Reply.Array(out)
+            }
             "NODES" -> {
                 let text = StringBuilder()
                 for n in l.slots.nodes() {
