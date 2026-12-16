@@ -333,6 +333,10 @@ Start with [SPEC.md](SPEC.md). It links to:
 - [First projects](docs/first-projects/README.md): designs for a sharded multi-model database and the genta AI rewrite, the Dovy features each needs, and the gaps they found in the specification
 - [The roadmap](spec/roadmap.md) and [the decision log](spec/decisions.md)
 
+## Built with Dovy
+
+[Dovy CRM](https://github.com/nassimus26/dovy-crm) is the first real project written in Dovy: a sales CRM for several products, in one native executable, with its data in an embedded [Dovy-DB](db/) and email sent through Amazon SES (AWS request signing written in Dovy, MIME from the standard library). It is open source under MIT or Apache-2.0.
+
 ## Migration service
 
 Besides running `dovy migrate` locally, projects can be migrated through a hosted website, or through the same service installed inside a company's own network. Both run the same open-source tool. Details are in [chapter 16](spec/16-migration.md#1611-the-migration-service).
