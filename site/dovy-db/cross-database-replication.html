@@ -276,6 +276,15 @@ create subscription billing_customers
   with (password_from = 'env:ACCOUNTS_SYNC_PASSWORD');</code></pre></div>
 <p>The <code>select</code> names only the publication and its columns; several publications of the same source can be joined in it (<code>from customers c join contracts k on k.customer_id = c.id</code>). The consumer's database asks the source to run it: the source composes the subscription's query with the publications' queries into one query over its own tables, and runs it as a replication like those above, with its slot, its recomputation by key and its guarantees. The rows travel to the subscriber over the wire protocol in batches, each with its source commit token, and the subscriber writes each batch and the token in one transaction of its own database, so the token that says how far it got is kept by the side that owns the copy. After a crash of either side, the subscriber asks for the batches after its token. <code>dovy_subscriptions</code> on the consumer's side shows each subscription's state and lag, as <code>dovy_replications</code> does on the source's.</p>
 <p><code>create replication</code> stays for what one team owns on both sides (a read model in another database of the same service, a copy into PostgreSQL for a reporting tool): it reads the source's tables directly. Publications and subscriptions are for everything that crosses between services.</p>
+<h2 id="on-the-wire">On the wire</h2>
+<p>Subscriptions travel over <strong>PostgreSQL's logical replication protocol</strong>, on the PostgreSQL wire protocol Dovy-DB already serves: a connection opened with <code>replication=database</code>, <code>START_REPLICATION SLOT name LOGICAL token (proto_version '4', publication_names 'customers_v1')</code>, and the <code>pgoutput</code> messages in CopyData (<code>Begin</code>, <code>Relation</code>, <code>Insert</code>, <code>Update</code>, <code>Delete</code>, <code>Commit</code>), with the subscriber's standby status updates telling the source which token it has flushed. One protocol, already spoken by many tools, so:</p>
+<ul>
+<li><strong>A PostgreSQL database subscribes to a Dovy-DB publication with its own <code>CREATE SUBSCRIPTION ... PUBLICATION customers_v1</code></strong>, and keeps its copy with PostgreSQL's own apply workers and replication origins (which store the token in the same transaction as the rows, as Dovy-DB's subscriber does).</li>
+<li><strong>Debezium, and every tool built on PostgreSQL's logical decoding</strong>, reads a Dovy-DB publication as it reads PostgreSQL's, and so reaches Kafka, search indexes and data warehouses without code of ours.</li>
+<li><strong>A Dovy-DB subscriber</strong> uses the same protocol, with one option more, <code>dovy_query</code>, which carries its own <code>select</code> over the publication so the source sends only the rows and columns it keeps.</li>
+</ul>
+<p>How Dovy-DB's model maps onto it: a publication version is a PostgreSQL publication named <code>&lt;name&gt;_v&lt;version&gt;</code>, its key the replica identity; a commit token is the LSN (the token itself, as a 64-bit position, so it only grows); a batch is one <code>Begin</code> ... <code>Commit</code>, holding the rows the recomputation found, sent as <code>Insert</code> for a new key, <code>Update</code> for a changed row and <code>Delete</code> for a key that left; a slot is a PostgreSQL logical replication slot (<code>pg_create_logical_replication_slot</code>, <code>pg_replication_slots</code> list them). A Dovy-DB source sends results, so a subscriber never sees a source table's own rows, only the publication's.</p>
+<p>For one source and many consumers, or consumers that want to read again from the start, a replication's target can also be <strong>a Dovy-Stream topic</strong> (Kafka's protocol): <code>to 'dovy-stream://broker:9092' into topic customers_v1</code>. Each changed key is one record keyed by it (a deleted key a tombstone), written with Kafka's transactions together with the token, so each batch appears once; the topic is compacted, so it always holds the whole current result, and any Kafka consumer can rebuild a copy from it.</p>
 <h2 id="declared-in-dovy-replicated">Declared in Dovy: <code>@Replicated</code></h2>
 <p>The consuming service can declare its subscription in its own code instead of in SQL: the row type it reads is the definition. Its fields are the columns kept, <code>@Id</code> is the key, and a field computed from the publication's columns says how with <code>@Computed</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Table("customers")
@@ -333,7 +342,7 @@ fun main(): Result&lt;Unit&gt; {
 <h2 id="later">Later</h2>
 <ul>
 <li>Replications over a cluster source: one token for the whole cluster comes with cluster-wide change feeds, as for live queries.</li>
-<li>Targets other than tables: a Dovy-Stream topic (one record per changed key), a Dovy-Cache (keys kept equal to the result), a search index.</li>
+<li>Targets other than tables and topics: a Dovy-Cache (keys kept equal to the result), a search index.</li>
 <li>Sources other than Dovy-DB: PostgreSQL's logical replication and MySQL's binary log read through the drivers.</li>
 </ul>
 <aside class="licence" aria-label="Licence">
@@ -351,6 +360,7 @@ fun main(): Result&lt;Unit&gt; {
 <li><a href="#watching-lag">Watching lag</a></li>
 <li><a href="#sql">SQL</a></li>
 <li><a href="#between-services-publications-and-subscriptions">Between services: publications and subscriptions</a></li>
+<li><a href="#on-the-wire">On the wire</a></li>
 <li><a href="#declared-in-dovy-replicated">Declared in Dovy: <code>@Replicated</code></a></li>
 <li><a href="#in-a-program">In a program</a></li>
 <li><a href="#what-it-is-not">What it is not</a></li>
