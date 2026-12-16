@@ -149,6 +149,11 @@ pub shared class Store(databases: Int = 16) {
     var connections = 0
     var connected = 0
     var blockedClients = 0
+    var inCluster = false
+
+    pub fun clusterMode() {
+        inCluster = true
+    }
     var limits = EncodingLimits()
 
     pub get databaseCount: Int = dbs.count
@@ -388,13 +393,13 @@ pub shared class Store(databases: Int = 16) {
 
     // Per command: calls, microseconds, rejected and failed calls; per
     // error prefix: how many replies; for INFO commandstats/errorstats.
-    var commandStats: Map<String, (Int, Int, Int, Int)> = [:]
+    var commandStats: Map<String, CommandStat> = [:]
     var errorStats: Map<String, Int> = [:]
     var errorReplies = 0
 
     fun countCommand(name: String, call: Int, usec: Int, rejected: Int, failed: Int) {
-        let (c0, u0, r0, f0) = commandStats[name] ?? (0, 0, 0, 0)
-        commandStats[name] = (c0 + call, u0 + usec, r0 + rejected, f0 + failed)
+        let st = commandStats[name] ?? CommandStat(0, 0, 0, 0)
+        commandStats[name] = CommandStat(st.calls + call, st.usec + usec, st.rejected + rejected, st.failed + failed)
     }
 
     fun countError(r: Reply) {
@@ -595,7 +600,7 @@ pub shared class Store(databases: Int = 16) {
         }
     }
 
-    fun stillWatched(list: List<Watched>, now: Int): Bool {
+    pub fun stillWatched(list: List<Watched>, now: Int): Bool {
         for item in list {
             let v = versions[item.key] ?? 0
             let e = dbs[item.key.db].expiryOf(item.key.key, now)
@@ -634,6 +639,54 @@ pub shared class Store(databases: Int = 16) {
             out.add(runOne(current, a, proto, now))
         }
         return (Reply.Array(out), current)
+    }
+
+    // Runs an entry of a replicated group: the same commands at the same
+    // time `now`, with random draws started from `seed`, so every replica
+    // ends in the same state.
+    pub fun applyEntry(db: Int, now: Int, proto: Int, seed: Int, commands: List<List<Bytes>>, multi: Bool): Reply {
+        for d in dbs {
+            d.reseed(seed)
+        }
+        if not multi {
+            return runOne(db, commands[0], proto, now)
+        }
+        var out: List<Reply> = []
+        for a in commands {
+            out.add(runOne(db, a, proto, now))
+        }
+        return Reply.Array(out)
+    }
+
+    // Deletes the keys of database `db` whose slot is marked in `owned`
+    // (FLUSHALL in a cluster, for one group); how many went.
+    pub fun flushSlots(db: Int, owned: List<Bool>): Int {
+        let now = nowMillis()
+        var gone: List<Bytes> = []
+        for k in dbs[db].keys(now) {
+            if owned[keySlot(k)] {
+                gone.add(k)
+            }
+        }
+        for k in gone {
+            _ = dbs[db].delete(k, now)
+        }
+        touchAll(db)
+        return gone.count
+    }
+
+    // The keys of `slot` in database `db`, at most `count` (0 for all).
+    pub fun keysInSlot(db: Int, slot: Int, count: Int): List<Bytes> {
+        var out: List<Bytes> = []
+        for k in dbs[db].keys(nowMillis()) {
+            if keySlot(k) == slot {
+                out.add(k)
+                if count > 0 and out.count >= count {
+                    break
+                }
+            }
+        }
+        return out
     }
 
     // The commands that are not on the keys of one database.
@@ -1015,7 +1068,7 @@ pub shared class Store(databases: Int = 16) {
         section("stats", "total_connections_received:$connections\r\ntotal_commands_processed:$commands\r\nexpired_keys:$expired\r\nevicted_keys:$evicted\r\nkeyspace_hits:$hits\r\nkeyspace_misses:$misses\r\ntotal_error_replies:$errorReplies\r\n")
         section("replication", "role:master\r\nconnected_slaves:0\r\n")
         section("cpu", "used_cpu_sys:0.0\r\nused_cpu_user:0.0\r\n")
-        section("cluster", "cluster_enabled:0\r\n")
+        section("cluster", "cluster_enabled:${if inCluster { 1 } else { 0 }}\r\n")
         let ks = StringBuilder()
         for d in dbs {
             if d.count > 0 {
@@ -1028,7 +1081,10 @@ pub shared class Store(databases: Int = 16) {
         if more or wanted.contains("commandstats") {
             let cs = StringBuilder()
             for (name, st) in commandStats {
-                let (calls, usec, rejected, failed) = st
+                let calls = st.calls
+                let usec = st.usec
+                let rejected = st.rejected
+                let failed = st.failed
                 let per = if calls == 0 { "0.00" } else { "${usec / calls}.00" }
                 cs.append("cmdstat_$name:calls=$calls,usec=$usec,usec_per_call=$per,rejected_calls=$rejected,failed_calls=$failed\r\n")
             }
@@ -1129,3 +1185,5 @@ internal fun isWrongTypeReply(r: Reply): Bool = match r {
 }
 
 internal value Waiter(ticket: Int, signal: Channel<Bool>)
+
+internal value CommandStat(calls: Int, usec: Int, rejected: Int, failed: Int)
