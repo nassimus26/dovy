@@ -24,13 +24,15 @@
 //                          replicas move to the others (10)
 //   --dir DIR              keep the node's Raft logs in DIR, so the
 //                          cluster restarts with its data
+//   --snapshot-every N     entries a group applies between two snapshots
+//                          of its keys, each replacing its log (100000)
 
 import dovycache.*
 import cluster
 import cluster.{ClusterConfig}
 import cluster.consensus.{RaftPeer}
 
-fun usage(): String = "usage: dovy-cache [--bind HOST] [--port N] [--databases N] [--maxmemory SIZE] [--maxmemory-policy POLICY] [--requirepass PASSWORD] [--node-id N --cluster HOST:PORT [--seeds HOST:PORT,...] [--nodes K] [--replicas R] [--groups G] [--join] [--lost-after SECS] [--dir DIR]]"
+fun usage(): String = "usage: dovy-cache [--bind HOST] [--port N] [--databases N] [--maxmemory SIZE] [--maxmemory-policy POLICY] [--requirepass PASSWORD] [--node-id N --cluster HOST:PORT [--seeds HOST:PORT,...] [--nodes K] [--replicas R] [--groups G] [--join] [--lost-after SECS] [--dir DIR] [--snapshot-every N]]"
 
 fun main(args: List<String>): Result<Unit> {
     var options = CacheOptions()
@@ -103,6 +105,9 @@ fun main(args: List<String>): Result<Unit> {
             }
             "--dir" -> {
                 options = options.copy(logs = value)
+            }
+            "--snapshot-every" -> {
+                options = options.copy(snapshotEvery = value.toInt() ?? return Err(BadOption(opt)))
             }
             "--lost-after" -> {
                 let secs = value.toInt() ?? return Err(BadOption(opt))

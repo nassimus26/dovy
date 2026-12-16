@@ -724,6 +724,16 @@ pub shared class Store(databases: Int = 16) {
         return out
     }
 
+    // Every key of database `db` alive at `now`, as DUMP payloads.
+    pub fun exportAll(db: Int, now: Int): List<SlotKey> {
+        var out: List<SlotKey> = []
+        for k in dbs[db].keys(now) {
+            let (o, at) = dbs[db].entry(k, now) ?? continue
+            out.add(SlotKey(0, k, serialize(o), at))
+        }
+        return out
+    }
+
     // Puts keys exported from another group, replacing what is there; keys
     // whose time ran out on the way are left out.
     pub fun importKeys(db: Int, keys: List<SlotKey>, now: Int): Int {

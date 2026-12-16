@@ -72,7 +72,6 @@ The metadata group's leader watches the nodes that carry the cache's label and k
 ## Not yet
 
 - Reads from followers: `READONLY` is accepted, but reads still go to the leader.
-- Snapshots: the Raft logs are kept on disk with `--dir` ([Persistence](persistence.md)), but a group's log is not compacted into snapshots yet, so a node that joins or restarts replays each group's log from the start.
 - Deterministic simulations of the cluster replayable from a seed, and Redis clients' own cluster test suites.
 
 ---
