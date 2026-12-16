@@ -149,7 +149,55 @@ pub fn graph(root: &Path, opts: &DepOptions) -> Result<dovy_pkg::resolve::Graph,
             ));
         }
     }
-    graph_of(root, &manifest, &root.join("dovy.lock"), opts)
+    match crate::lockfile::workspace_of(root) {
+        Some((ws, _)) => workspace_graph(root, &manifest, &ws, opts, false),
+        None => graph_of(root, &manifest, &root.join("dovy.lock"), opts),
+    }
+}
+
+/// The graph of `manifest`, whose paths start at `root`, resolved against
+/// the pins `locked`, and the pins of the whole graph.
+///
+/// The lock pins the whole graph, for builds and for tests (12.4). A
+/// build leaves the dev-dependencies out of what it compiles, and locks
+/// them all the same: the graph is resolved with them for the lock, and
+/// where that cannot be done (offline, say) their entries are kept as
+/// they are. `dovy test` keeps the lock's other entries when `keep` says
+/// so: a project's own lock file, not a workspace's, where they are the
+/// other members'.
+fn pinned_graph(
+    root: &Path,
+    manifest: &dovy_pkg::manifest::Manifest,
+    locked: &[dovy_pkg::lock::Locked],
+    opts: &DepOptions,
+    keep: bool,
+) -> Result<(dovy_pkg::resolve::Graph, Vec<dovy_pkg::lock::Locked>), String> {
+    let ropts = dovy_pkg::resolve::Options {
+        cache: dovy_pkg::resolve::dovy_home().join("cache"),
+        offline: opts.offline,
+        update: opts.update.clone(),
+        dev: opts.dev,
+    };
+    let g = dovy_pkg::resolve::resolve(root, manifest, locked, &ropts)?;
+    let mut lock = g.lock.clone();
+    let whole = if !opts.dev && !manifest.dev_dependencies.is_empty() {
+        let with_dev = dovy_pkg::resolve::Options { dev: true, ..ropts.clone() };
+        dovy_pkg::resolve::resolve(root, manifest, locked, &with_dev).ok()
+    } else {
+        None
+    };
+    match whole {
+        Some(w) => lock = w.lock,
+        None if (opts.dev && keep) || (!opts.dev && !manifest.dev_dependencies.is_empty()) => {
+            for l in locked {
+                if !lock.iter().any(|x| x.source == l.source && x.version == l.version) {
+                    lock.push(l.clone());
+                }
+            }
+        }
+        None => {}
+    }
+    Ok((g, lock))
 }
 
 /// The graph of `manifest`, whose paths start at `root`, resolved and
@@ -177,43 +225,214 @@ fn graph_of(
         Some(t) => dovy_pkg::lock::parse_foreign(t)?,
         None => Vec::new(),
     };
-    let ropts = dovy_pkg::resolve::Options {
-        cache: dovy_pkg::resolve::dovy_home().join("cache"),
-        offline: opts.offline,
-        update: opts.update.clone(),
-        dev: opts.dev,
-    };
-    let g = dovy_pkg::resolve::resolve(root, manifest, &locked, &ropts)?;
+    let (g, lock) = pinned_graph(root, manifest, &locked, opts, true)?;
     for w in &g.warnings {
         eprintln!("warning: {w}");
-    }
-    // The lock pins the whole graph, for builds and for tests (12.4). A
-    // build leaves the dev-dependencies out of what it compiles, and
-    // locks them all the same: the graph is resolved with them for the
-    // lock, and where that cannot be done (offline, say) their entries
-    // are kept as they are. `dovy test` keeps the lock's other entries.
-    let mut lock = g.lock.clone();
-    let whole = if !opts.dev && !manifest.dev_dependencies.is_empty() {
-        let with_dev = dovy_pkg::resolve::Options { dev: true, ..ropts.clone() };
-        dovy_pkg::resolve::resolve(root, manifest, &locked, &with_dev).ok()
-    } else {
-        None
-    };
-    match whole {
-        Some(w) => lock = w.lock,
-        None if opts.dev || !manifest.dev_dependencies.is_empty() => {
-            for l in &locked {
-                if !lock.iter().any(|x| x.source == l.source && x.version == l.version) {
-                    lock.push(l.clone());
-                }
-            }
-        }
-        None => {}
     }
     let new = dovy_pkg::lock::write_all(&lock, &foreign);
     let wanted = if opts.dev { !lock.is_empty() } else { !manifest.dependencies.is_empty() || old.is_some() };
     if wanted && old.as_deref() != Some(new.as_str()) {
         std::fs::write(lock_path, new).map_err(|e| format!("cannot write {lock_name}: {e}"))?;
+    }
+    Ok(g)
+}
+
+/// Before several members of a workspace are worked on at once: write
+/// the workspace's lock file if it has none yet, so that this is done,
+/// and said, once and before what the members print. A member that
+/// cannot be resolved reports it when its turn comes.
+pub fn settle_workspace(members: &[PathBuf], opts: &DepOptions) {
+    let Some(first) = members.first() else { return };
+    let Some((ws, _)) = crate::lockfile::workspace_of(first) else { return };
+    if ws.join("dovy.lock").exists() {
+        return;
+    }
+    let manifest = std::fs::read_to_string(first.join("dovy.toml"))
+        .map_err(|e| e.to_string())
+        .and_then(|text| dovy_pkg::manifest::parse(&text, first));
+    if let Ok(manifest) = manifest {
+        let _ = workspace_graph(first, &manifest, &ws, opts, true);
+    }
+}
+
+/// `pins` of the project at `root`, with local paths written from `ws`.
+fn from_workspace(pins: Vec<dovy_pkg::lock::Locked>, root: &Path, ws: &Path) -> Vec<dovy_pkg::lock::Locked> {
+    let rebase = |mut l: dovy_pkg::lock::Locked| {
+        if let Some(rel) = l.source.strip_prefix("path+") {
+            l.source = format!("path+{}", dovy_pkg::resolve::relative_path(ws, &root.join(rel)));
+        }
+        l
+    };
+    pins.into_iter().map(rebase).collect()
+}
+
+/// The projects of the workspace at `ws`: its members, and its own
+/// package when it has one.
+fn workspace_projects(ws: &Path) -> Vec<PathBuf> {
+    let mut all = dovy_pkg::workspace::find(ws).ok().flatten().and_then(|w| w.members().ok()).unwrap_or_default();
+    if !dovy_pkg::workspace::is_virtual(ws) && !all.iter().any(|m| m == ws) {
+        all.insert(0, ws.to_path_buf());
+    }
+    all
+}
+
+/// The graph of a member of the workspace at `ws`, locked in the
+/// workspace's one `dovy.lock` (12.6).
+///
+/// The file holds the pins of every member's graph, so the members agree
+/// on the version of what they share. A member is resolved against it;
+/// when that changes nothing and no manifest of the workspace is newer
+/// than the file, the file is current. Otherwise every member is resolved
+/// and the file rewritten with what they need and nothing else. A member
+/// that cannot be resolved now (offline, say) keeps the entries there.
+fn workspace_graph(
+    root: &Path,
+    manifest: &dovy_pkg::manifest::Manifest,
+    ws: &Path,
+    opts: &DepOptions,
+    quiet: bool,
+) -> Result<dovy_pkg::resolve::Graph, String> {
+    use dovy_pkg::lock::Locked;
+    check_toolchain(manifest)?;
+    let lock_path = ws.join("dovy.lock");
+    let projects = workspace_projects(ws);
+    // Whether a manifest of the workspace is newer than the lock file.
+    let edited = || {
+        let written = std::fs::metadata(&lock_path).and_then(|m| m.modified()).ok();
+        projects.iter().chain([&ws.to_path_buf()]).any(|p| {
+            let at = std::fs::metadata(p.join("dovy.toml")).and_then(|m| m.modified()).ok();
+            written.is_none_or(|w| at.is_some_and(|at| at > w))
+        })
+    };
+    // Members built at once read and write the same file, and resolving
+    // may download into the cache every project shares. A member without
+    // dependencies, in a workspace whose lock file is current, shares
+    // nothing and waits for no one.
+    let alone = manifest.dependencies.is_empty() && manifest.dev_dependencies.is_empty();
+    let _cache = (!alone || edited()).then(crate::cachelock::hold);
+    let old = std::fs::read_to_string(&lock_path).ok();
+    let (locked, foreign) = match &old {
+        Some(t) => (dovy_pkg::lock::parse(t)?, dovy_pkg::lock::parse_foreign(t)?),
+        None => (Vec::new(), Vec::new()),
+    };
+    // Local paths are records: the resolver reads the pins of what is
+    // fetched. Before the workspace has a lock file, a member's own
+    // `dovy.lock` of earlier versions of `dovy` gives its pins.
+    let fetched =
+        |pins: &[Locked]| -> Vec<Locked> { pins.iter().filter(|l| !l.source.starts_with("path+")).cloned().collect() };
+    let own = |project: &Path| -> Vec<Locked> {
+        if old.is_some() || project == ws {
+            return Vec::new();
+        }
+        let text = std::fs::read_to_string(project.join("dovy.lock")).unwrap_or_default();
+        fetched(&dovy_pkg::lock::parse(&text).unwrap_or_default())
+    };
+    // What was pinned before, by the file or by any member's own: a
+    // member is resolved against all of it, so that the result is the
+    // same whichever member is built first.
+    let mut pinned = fetched(&locked);
+    for project in &projects {
+        pinned.extend(own(project));
+    }
+    let (g, mine) = pinned_graph(root, manifest, &pinned, opts, false)?;
+    for w in g.warnings.iter().filter(|_| !quiet) {
+        eprintln!("warning: {w}");
+    }
+    let mine = from_workspace(mine, root, ws);
+    if !edited() && opts.update.is_none() && mine.iter().all(|m| locked.contains(m)) {
+        return Ok(g);
+    }
+    // Every other member, resolved against the pins `first` before the
+    // file's, so that what the members share moves together: their pins,
+    // and whether every one could be resolved.
+    let others = |first: &[Locked]| -> (Vec<Locked>, bool) {
+        let mut pins = Vec::new();
+        let mut whole = true;
+        for project in projects.iter().filter(|p| p.as_path() != root) {
+            let theirs = std::fs::read_to_string(project.join("dovy.toml"))
+                .map_err(|e| e.to_string())
+                .and_then(|text| dovy_pkg::manifest::parse(&text, project))
+                .and_then(|m| {
+                    let mut preferred = first.to_vec();
+                    preferred.extend(pinned.iter().cloned());
+                    let how = DepOptions { update: None, dev: true, offline: opts.offline };
+                    pinned_graph(project, &m, &preferred, &how, false)
+                });
+            match theirs {
+                Ok((_, theirs)) => pins.extend(from_workspace(theirs, project, ws)),
+                Err(_) => whole = false,
+            }
+        }
+        (pins, whole)
+    };
+    let (theirs, whole) = others(&fetched(&mine));
+    let mut g = g;
+    let mut all = mine;
+    all.extend(theirs);
+    // Where members came to different versions of one package, as when
+    // they are first resolved each alone, one version that every one of
+    // them accepts is taken by all: a version pinned before rather than a
+    // new one, and the newest of those. Requirements that no single
+    // version meets keep a version each.
+    let versions = |pins: &[Locked], id: &str| -> Vec<Locked> {
+        let mut found: Vec<Locked> = pins.iter().filter(|l| l.id().is_some_and(|(i, _)| i == id)).cloned().collect();
+        found.sort_by(|a, b| {
+            let parsed = |l: &Locked| l.version.as_deref().and_then(dovy_pkg::version::Version::parse);
+            let before = |l: &Locked| {
+                pinned.iter().any(|p| (&p.source, &p.version, &p.commit) == (&l.source, &l.version, &l.commit))
+            };
+            before(b).cmp(&before(a)).then_with(|| parsed(b).cmp(&parsed(a))).then_with(|| b.commit.cmp(&a.commit))
+        });
+        found.dedup_by(|a, b| (&a.version, &a.commit) == (&b.version, &b.commit));
+        found
+    };
+    let mut ids: Vec<String> = all.iter().filter_map(|l| l.id().map(|(i, _)| i)).collect();
+    ids.sort();
+    ids.dedup();
+    for id in &ids {
+        let found = versions(&all, id);
+        if found.len() < 2 {
+            continue;
+        }
+        for candidate in found.into_iter().take(4) {
+            let mut first = vec![candidate];
+            first.extend(fetched(&all).into_iter().filter(|l| l.id().is_none_or(|(i, _)| &i != id)));
+            let how = DepOptions { update: None, ..opts.clone() };
+            let Ok((again, mine)) = pinned_graph(root, manifest, &first, &how, false) else { continue };
+            let (theirs, every) = others(&first);
+            let mut tried = from_workspace(mine, root, ws);
+            tried.extend(theirs);
+            if every && versions(&tried, id).len() == 1 {
+                (g, all) = (again, tried);
+                break;
+            }
+        }
+    }
+    if !whole {
+        all.extend(locked.iter().cloned());
+    }
+    all.sort_by(|a, b| (&a.name, &a.source, &a.version).cmp(&(&b.name, &b.source, &b.version)));
+    all.dedup();
+    let new = dovy_pkg::lock::write_all(&all, &foreign);
+    if old.as_deref() == Some(new.as_str()) {
+        // Current after all: newer than the manifests from now on.
+        if let Ok(f) = std::fs::File::options().append(true).open(&lock_path) {
+            let _ = f.set_modified(std::time::SystemTime::now());
+        }
+    } else if !all.is_empty() || old.is_some() {
+        crate::lockfile::replace(&lock_path, &new)?;
+        let left: Vec<String> = projects
+            .iter()
+            .filter(|p| old.is_none() && p.as_path() != ws && p.join("dovy.lock").is_file())
+            .map(|p| dovy_pkg::resolve::relative_path(ws, &p.join("dovy.lock")))
+            .collect();
+        if !left.is_empty() {
+            eprintln!(
+                "note: the workspace now keeps one lock file, {}; its members' own are no longer read and can be removed: {}",
+                lock_path.display(),
+                left.join(", ")
+            );
+        }
     }
     Ok(g)
 }
@@ -477,7 +696,7 @@ fn add_script_dependencies(unit: &mut Unit, path: &Path, triple: &str, deps: &De
             python_module: false,
         });
     }
-    unit.c_libs = c_libraries_locked(&lock_path, &graph, triple, &opts)?;
+    unit.c_libs = c_libraries_locked(&Pins::File(&lock_path), &graph, triple, &opts)?;
     unit.packages = graph
         .packages
         .iter()
@@ -537,12 +756,36 @@ pub fn c_libraries(
     triple: &str,
     deps: &DepOptions,
 ) -> Result<crate::cimport::CLibs, String> {
-    c_libraries_locked(&root.join("dovy.lock"), graph, triple, deps)
+    c_libraries_locked(&Pins::Project(root), graph, triple, deps)
+}
+
+/// Where the foreign artifacts of a build are pinned.
+enum Pins<'a> {
+    /// In the lock file of the project at this root.
+    Project(&'a Path),
+    /// In this file: the lock file beside a script.
+    File(&'a Path),
+}
+
+impl Pins<'_> {
+    fn read(&self) -> String {
+        match self {
+            Pins::Project(root) => crate::lockfile::read(root).unwrap_or_default(),
+            Pins::File(path) => std::fs::read_to_string(path).unwrap_or_default(),
+        }
+    }
+
+    fn write(&self, text: &str) -> Result<(), String> {
+        match self {
+            Pins::Project(root) => crate::lockfile::write(root, text),
+            Pins::File(path) => std::fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display())),
+        }
+    }
 }
 
 /// `c_libraries`, with the lock file named: a script's is beside it.
 fn c_libraries_locked(
-    lock_path: &Path,
+    pins: &Pins<'_>,
     graph: &dovy_pkg::resolve::Graph,
     triple: &str,
     deps: &DepOptions,
@@ -552,7 +795,7 @@ fn c_libraries_locked(
     if c_deps.iter().all(|d| matches!(d.source, dovy_pkg::manifest::CSource::System(_))) {
         return Ok(c_libs);
     }
-    let old = std::fs::read_to_string(lock_path).unwrap_or_default();
+    let old = pins.read();
     let built = crate::cbuild::build(
         &c_deps,
         &dovy_pkg::lock::parse_foreign(&old)?,
@@ -567,7 +810,7 @@ fn c_libraries_locked(
     foreign.extend(dovy_pkg::lock::parse_foreign(&old)?.into_iter().filter(|f| f.kind != "c"));
     let new = dovy_pkg::lock::write_all(&dovy_pkg::lock::parse(&old)?, &foreign);
     if new != old {
-        std::fs::write(lock_path, new).map_err(|e| format!("cannot write {}: {e}", lock_path.display()))?;
+        pins.write(&new)?;
     }
     Ok(c_libs)
 }

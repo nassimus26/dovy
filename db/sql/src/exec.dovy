@@ -1235,6 +1235,44 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         return Ok(schema.adopt(opened, entry.definition))
     }
 
+    // PostgreSQL's lock on table `name` in `mode`, taken before the table
+    // is looked up, then the table as it is now. Writers hold RowExclusive
+    // and schema changes AccessExclusive (Share for create index) until
+    // their transaction ends, so a rewrite of a table (set storage), its
+    // indexes or its constraints never runs beside a writer of it: a
+    // writer that waited finds the table as the change left it. A writer
+    // whose snapshot is older than such a change (repeatable read,
+    // serializable) would write into what the change replaced: it fails
+    // with 40001 instead.
+    internal fun tableFor(t: any StoreTxn, name: String, mode: TableLock): Result<Table, SqlError> {
+        _ = lift(t.txnLockTable(name, mode, LockWait.Block, null))?
+        let tbl = tableNamed(t, name)?
+        let current = if txn != null { level } else { isolation }
+        if current != Isolation.ReadCommitted and mode != TableLock.AccessShare {
+            if schemaNow(name)? != schemaIn(t, name)? {
+                return Err(SqlError("the definition of \"$name\" changed after this transaction's snapshot", "40001"))
+            }
+        }
+        return Ok(tbl)
+    }
+
+    // What a writer of table `name` depends on, as `t` sees it: the table's
+    // entry, its indexes and its constraints.
+    internal fun schemaIn(t: any StoreTxn, name: String): Result<String, SqlError> {
+        let e = lift(catalog.find(t, name))?
+        let k = lift(catalog.find(t, constraintsName(name)))?
+        let ix = indexesOf(t, name)?
+        return Ok("${e?.physical ?? ""}|${e?.definition?.hex() ?? ""}|${k?.definition?.hex() ?? ""}|${ix.map({ it.name }).join(",")}")
+    }
+
+    // The same, as committed now.
+    internal fun schemaNow(name: String): Result<String, SqlError> {
+        let fresh = db.beginTxn(Isolation.ReadCommitted)
+        let r = schemaIn(fresh, name)
+        fresh.txnRollback()
+        return r
+    }
+
     internal fun indexesOf(t: any StoreTxn, table: String): Result<List<IndexDef>, SqlError> {
         var out = List<IndexDef>()
         let tbl = tableNamed(t, table)?
@@ -1341,6 +1379,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             }
             Statement.AlterReplicas(_, _) -> return Err(SqlError("alter table ... set replicas cannot run inside a transaction block", "25001"))
             Statement.AlterStorage(name, storage) -> {
+                _ = tableFor(t, name, TableLock.AccessExclusive)?
                 if storage == Storage.Columns and not (indexesOf(t, name)?).isEmpty {
                     return Err(SqlError("indexes are kept on row tables only: drop the indexes of \"$name\" first", "0A000"))
                 }
@@ -1350,7 +1389,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 return Ok(ResultSet([], [], [], "ALTER TABLE"))
             }
             Statement.CreateIndex(name, table, column) -> {
-                let tbl = tableNamed(t, table)?
+                let tbl = tableFor(t, table, TableLock.Share)?
                 if tbl.storage != Storage.Rows {
                     return Err(SqlError("indexes are kept on row tables only; column tables skip chunks by their statistics", "0A000"))
                 }
@@ -1392,12 +1431,17 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                         return alterConstraints(t, table, TableMeta(), [name])
                     }
                 }
+                let entry = lift(catalog.find(t, name))?
+                if entry != null and entry.model == "index" {
+                    let table = (entry.definition.decodeUtf8() ?? "").split("\n")[0]
+                    _ = tableFor(t, table, TableLock.AccessExclusive)?
+                }
                 lift(catalog.drop(t, name))?
                 return Ok(ResultSet([], [], [], "DROP INDEX"))
             }
             Statement.LockTable(name, mode, wait) -> {
-                let tbl = tableNamed(t, name)?
-                _ = lift(t.txnLockTable(tbl.name, mode, wait, null))?
+                _ = lift(t.txnLockTable(name, mode, wait, null))?
+                _ = tableNamed(t, name)?
                 return Ok(ResultSet([], [], [], "LOCK TABLE"))
             }
             Statement.Insert(name, columns, rows, conflict, ret) -> return insert(t, name, columns, rows, params, conflict, ret)
@@ -1459,7 +1503,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             return insertDocuments(t, coll, name, columns, rows, params)
         }
         writable(t, name)?
-        let tbl = tableNamed(t, name)?
+        let tbl = tableFor(t, name, TableLock.RowExclusive)?
         let indexes = indexesOf(t, name)?
         let checked = checkedFor(t, name, tbl)?
         var positions = List<Int>()
@@ -1682,7 +1726,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
 
     internal fun update(t: any StoreTxn, name: String, sets: List<(String, Expr)>, filter: Expr?, params: List<Datum>, returning: List<SelectItem> = []): Result<ResultSet, SqlError> {
         writable(t, name)?
-        let tbl = tableNamed(t, name)?
+        let tbl = tableFor(t, name, TableLock.RowExclusive)?
         let indexes = indexesOf(t, name)?
         let checked = checkedFor(t, name, tbl)?
         let scope = scopeOf(tbl, name)
@@ -1720,7 +1764,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
 
     internal fun delete(t: any StoreTxn, name: String, filter: Expr?, params: List<Datum>, returning: List<SelectItem> = []): Result<ResultSet, SqlError> {
         writable(t, name)?
-        let tbl = tableNamed(t, name)?
+        let tbl = tableFor(t, name, TableLock.RowExclusive)?
         let indexes = indexesOf(t, name)?
         let checked = checkedFor(t, name, tbl)?
         let refs = if checked == null { List<(String, ForeignKey)>() } else { referencing(t, name)? }
@@ -1785,7 +1829,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         if not grouped or (collectionNamed(t, from)?) != null or (viewQuery(t, from)?) != null {
             return Ok(null)
         }
-        let tbl = tableNamed(t, from)?
+        let tbl = tableFor(t, from, TableLock.AccessShare)?
         var groupBy = List<Int>()
         for g in s.groupBy {
             groupBy.add(columnOf(g, tbl, s.alias) ?? return Ok(null))
@@ -1871,7 +1915,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 ids.add(0)
             }
         } else {
-            let tbl = tableNamed(t, from)?
+            let tbl = tableFor(t, from, if s.lock != null { TableLock.RowShare } else { TableLock.AccessShare })?
             base = tbl
             for c in tbl.columns {
                 names.add((s.alias, c.name))
@@ -1918,7 +1962,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 rightColumns = cols
                 rightRows = vrows
             } else {
-                let right = tableNamed(t, j.table)?
+                let right = tableFor(t, j.table, TableLock.AccessShare)?
                 // On `left = right` columns, only right rows whose value is
                 // one of the left rows' are asked for: a cluster filters
                 // them on the ranges' leaders.
@@ -2648,7 +2692,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     // constraints rebuilt, in the statement's transaction.
     internal fun alterConstraints(t: any StoreTxn, name: String, add: TableMeta, drop: List<String>): Result<ResultSet, SqlError> {
         writable(t, name)?
-        let tbl = tableNamed(t, name)?
+        let tbl = tableFor(t, name, TableLock.AccessExclusive)?
         _ = lift(t.txnLockTable(tbl.name, TableLock.AccessExclusive, LockWait.Block, null))?
         let old = checkedFor(t, name, tbl)?
         let current = if old == null { TableMeta() } else { old.meta }
@@ -2778,7 +2822,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     // `drop table`: refused while a foreign key of another table or a view
     // depends on it; its constraints and owned sequences go with it.
     internal fun dropTable(t: any StoreTxn, name: String): Result<ResultSet, SqlError> {
-        let tbl = tableNamed(t, name)?
+        let tbl = tableFor(t, name, TableLock.AccessExclusive)?
         if lift(catalog.find(t, matviewName(name)))? != null {
             return Err(SqlError("\"$name\" is a materialized view: use DROP MATERIALIZED VIEW", "42809"))
         }
@@ -3040,7 +3084,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         if j.args != null or (viewQuery(t, j.table)?) != null or (collectionNamed(t, j.table)?) != null {
             return Ok(null)
         }
-        let right = tableNamed(t, j.table)?
+        let right = tableFor(t, j.table, TableLock.AccessShare)?
         let (lc, rc) = joinKeys(j.on, Scope(names), j.alias, right.columns) ?? return Ok(null)
         if left.columns[lc].type != right.columns[rc].type {
             return Ok(null)

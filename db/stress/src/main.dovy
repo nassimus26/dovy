@@ -8,10 +8,11 @@
 //     dovydb_stress append  [--clients N] [--keys N] [--steps N] [--seconds S] [--level ...] [--seed N]
 //     dovydb_stress locks   [--clients N] [--rows N] [--seconds S] [--seed N]
 //     dovydb_stress sql     [--clients N] [--accounts N] [--seconds S] [--level ...] [--seed N]
-//     dovydb_stress crash   [--rounds N] [--clients N] [--accounts N] [--seed N]
+//     dovydb_stress crash   [--rounds N] [--clients N] [--accounts N] [--seed N] [--small]
 //     dovydb_stress chaos   [--rounds N] [--nodes N] [--max-nodes N] [--writers N] [--accounts N] [--seed N]
 //                           [--appenders N] [--power-cut] [--mid-op-crashes]
 //     dovydb_stress replicate [--rounds N] [--seed N]
+//     dovydb_stress drops | ddl | hotkey | longread | backup | edges  [--clients N] [--accounts N] [--seconds S] [--level ...] [--seed N]
 //     dovydb_stress all     [--seconds S] [--clients N] [--seed N]
 //     dovydb_stress serve DIR PORT
 //     dovydb_stress replica-source DIR PORT SEED [verify]
@@ -21,7 +22,7 @@
 // status is 1 when any workload failed.
 
 import fs
-import dovydb.{Database, Isolation}
+import dovydb.{Database, Isolation, Options}
 import dovydb_server.{PgServer}
 
 internal class Args(internal list: List<String>) {
@@ -77,13 +78,15 @@ internal value Failed(internal what: String) : Error {
 
 fun main(args: List<String>): Result<Unit> {
     if args.isEmpty {
-        return Err(Failed("usage: dovydb_stress bank | append | locks | sql | crash | replicate | chaos | all | serve DIR PORT [options]"))
+        return Err(Failed("usage: dovydb_stress bank | append | locks | sql | crash | replicate | chaos | drops | ddl | hotkey | longread | backup | edges | all | serve DIR PORT [options]"))
     }
     let a = Args(args)
     let what = args[0]
     if what == "serve" and args.count >= 3 {
         _ = fs.createDir(args[1], parents = true)
-        let db = match Database.open(args[1]) {
+        // --small: a tiny memtable, so flushes and compactions never stop.
+        let options = if args.contains("--small") { Options(memtableBytes = 16384, maxTables = 2) } else { Options() }
+        let db = match Database.open(args[1], options) {
             Ok(d) -> d
             Err(e) -> fail(e.message)
         }
@@ -129,7 +132,7 @@ fun main(args: List<String>): Result<Unit> {
         }
     }
     if what == "crash" or what == "all" {
-        let c = CrashConfig(rounds = a.int("rounds", 10), accounts = a.int("accounts", 50), clients = a.int("clients", 32), level = a.level(Isolation.ReadCommitted), seed = seed)
+        let c = CrashConfig(rounds = a.int("rounds", 10), accounts = a.int("accounts", 50), clients = a.int("clients", 32), level = a.level(Isolation.ReadCommitted), seed = seed, small = a.has("small"))
         ok = emit(crashLoop(freshDir("crash"), c), json) and ok
     }
     if what == "replicate" or what == "all" {
@@ -143,6 +146,25 @@ fun main(args: List<String>): Result<Unit> {
     if what == "locks" or what == "all" {
         let c = LockConfig(clients = a.int("clients", 64) * (if what == "all" { 4 } else { 1 }), rows = a.int("rows", 32), tables = a.int("tables", 4), advisory = a.int("advisory", 8), maxLocks = a.int("locks", 5), duration = Duration(seconds * 1000000000), seed = seed)
         ok = emit(lockStorm(c), json) and ok
+    }
+    let edge = EdgeConfig(clients = a.int("clients", 32), accounts = a.int("accounts", 100), duration = Duration(seconds * 1000000000), level = a.level(Isolation.ReadCommitted), seed = seed)
+    if what == "drops" or what == "edges" or what == "all" {
+        ok = emit(drops(freshDir("drops"), edge), json) and ok
+    }
+    if what == "ddl" or what == "edges" or what == "all" {
+        ok = emit(ddl(freshDir("ddl"), edge), json) and ok
+    }
+    if what == "hotkey" or what == "edges" or what == "all" {
+        let levels = if what == "hotkey" { [a.level(Isolation.ReadCommitted)] } else { [Isolation.Serializable, Isolation.RepeatableRead, Isolation.ReadCommitted] }
+        for level in levels {
+            ok = emit(hotKey(freshDir("hotkey"), edge.copy(level = level)), json) and ok
+        }
+    }
+    if what == "longread" or what == "edges" or what == "all" {
+        ok = emit(longReader(freshDir("longread"), edge), json) and ok
+    }
+    if what == "backup" or what == "edges" or what == "all" {
+        ok = emit(backups(freshDir("backup"), edge), json) and ok
     }
     if not ok {
         return Err(Failed("a workload broke its guarantees"))
