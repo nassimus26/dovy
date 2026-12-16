@@ -1,0 +1,178 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The few Xlib and XTest calls the shell makes. Xlib's structures are read
+// at their offsets on 64-bit Linux, the platform this shell runs on, so no
+// header is needed: an `XEvent` is 192 bytes whose first `int` is its type.
+
+@Foreign
+internal unsafe fun malloc(size: c.Size): Ptr<u8>?
+
+@Foreign
+internal unsafe fun calloc(count: c.Size, size: c.Size): Ptr<u8>?
+
+@Foreign
+internal unsafe fun free(p: Ptr<u8>?)
+
+@Foreign
+internal unsafe fun memcpy(to: Ptr<u8>?, from: Ptr<u8>?, n: c.Size): Ptr<u8>?
+
+@Foreign
+internal unsafe fun XOpenDisplay(name: c.Str?): Ptr<Unit>?
+
+@Foreign
+internal unsafe fun XCloseDisplay(d: Ptr<Unit>?): c.Int
+
+@Foreign
+internal unsafe fun XDefaultScreen(d: Ptr<Unit>?): c.Int
+
+@Foreign
+internal unsafe fun XRootWindow(d: Ptr<Unit>?, screen: c.Int): u64
+
+@Foreign
+internal unsafe fun XDefaultVisual(d: Ptr<Unit>?, screen: c.Int): Ptr<Unit>?
+
+@Foreign
+internal unsafe fun XDefaultDepth(d: Ptr<Unit>?, screen: c.Int): c.Int
+
+@Foreign
+internal unsafe fun XDefaultGC(d: Ptr<Unit>?, screen: c.Int): Ptr<Unit>?
+
+@Foreign
+internal unsafe fun XCreateSimpleWindow(
+    d: Ptr<Unit>?,
+    parent: u64,
+    x: c.Int,
+    y: c.Int,
+    w: u32,
+    h: u32,
+    border: u32,
+    borderPixel: u64,
+    background: u64,
+): u64
+
+@Foreign
+internal unsafe fun XDestroyWindow(d: Ptr<Unit>?, w: u64): c.Int
+
+@Foreign
+internal unsafe fun XSelectInput(d: Ptr<Unit>?, w: u64, mask: i64): c.Int
+
+@Foreign
+internal unsafe fun XMapWindow(d: Ptr<Unit>?, w: u64): c.Int
+
+@Foreign
+internal unsafe fun XStoreName(d: Ptr<Unit>?, w: u64, name: c.Str): c.Int
+
+@Foreign
+internal unsafe fun XInternAtom(d: Ptr<Unit>?, name: c.Str, onlyIfExists: c.Int): u64
+
+@Foreign
+internal unsafe fun XSetWMProtocols(d: Ptr<Unit>?, w: u64, atoms: Ptr<u8>?, count: c.Int): c.Int
+
+@Foreign
+internal unsafe fun XPending(d: Ptr<Unit>?): c.Int
+
+@Foreign
+internal unsafe fun XNextEvent(d: Ptr<Unit>?, event: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun XLookupString(
+    event: Ptr<u8>?,
+    buffer: Ptr<u8>?,
+    size: c.Int,
+    keysym: Ptr<u8>?,
+    status: Ptr<u8>?,
+): c.Int
+
+@Foreign
+internal unsafe fun XCreateImage(
+    d: Ptr<Unit>?,
+    visual: Ptr<Unit>?,
+    depth: u32,
+    format: c.Int,
+    offset: c.Int,
+    data: Ptr<u8>?,
+    w: u32,
+    h: u32,
+    pad: c.Int,
+    bytesPerLine: c.Int,
+): Ptr<u8>?
+
+@Foreign
+internal unsafe fun XPutImage(
+    d: Ptr<Unit>?,
+    drawable: u64,
+    gc: Ptr<Unit>?,
+    image: Ptr<u8>?,
+    sx: c.Int,
+    sy: c.Int,
+    dx: c.Int,
+    dy: c.Int,
+    w: u32,
+    h: u32,
+): c.Int
+
+@Foreign
+internal unsafe fun XGetImage(
+    d: Ptr<Unit>?,
+    drawable: u64,
+    x: c.Int,
+    y: c.Int,
+    w: u32,
+    h: u32,
+    planes: u64,
+    format: c.Int,
+): Ptr<u8>?
+
+@Foreign
+internal unsafe fun XFree(p: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun XFlush(d: Ptr<Unit>?): c.Int
+
+@Foreign
+internal unsafe fun XSync(d: Ptr<Unit>?, discard: c.Int): c.Int
+
+@Foreign
+internal unsafe fun XKeysymToKeycode(d: Ptr<Unit>?, keysym: u64): u8
+
+@Foreign
+internal unsafe fun XTestFakeMotionEvent(
+    d: Ptr<Unit>?,
+    screen: c.Int,
+    x: c.Int,
+    y: c.Int,
+    delay: u64,
+): c.Int
+
+@Foreign
+internal unsafe fun XTestFakeButtonEvent(
+    d: Ptr<Unit>?,
+    button: u32,
+    press: c.Int,
+    delay: u64,
+): c.Int
+
+@Foreign
+internal unsafe fun XTestFakeKeyEvent(d: Ptr<Unit>?, keycode: u32, press: c.Int, delay: u64): c.Int
+
+// Event types and masks of X.h.
+internal const KEY_PRESS: Int = 2
+internal const BUTTON_PRESS: Int = 4
+internal const BUTTON_RELEASE: Int = 5
+internal const MOTION_NOTIFY: Int = 6
+internal const EXPOSE: Int = 12
+internal const CONFIGURE_NOTIFY: Int = 22
+internal const CLIENT_MESSAGE: Int = 33
+
+internal const EVENT_MASK: i64 = 1 | 4 | 8 | 64 | 32768 | 131072
+internal const Z_PIXMAP: c.Int = 2
+
+// A 32-bit signed integer at `offset` bytes into `p`.
+internal fun intAt(p: Ptr<u8>, offset: Int): Int =
+    unsafe { Int(p.offset(offset).cast<i32>().read()) }
+
+internal fun u32At(p: Ptr<u8>, offset: Int): Int =
+    unsafe { Int(p.offset(offset).cast<u32>().read()) }
+
+internal fun u64At(p: Ptr<u8>, offset: Int): u64 = unsafe { p.offset(offset).cast<u64>().read() }

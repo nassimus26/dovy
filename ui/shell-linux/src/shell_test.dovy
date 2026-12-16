@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Application tests (30.12): the real window on an X server (Xvfb in the
+// cloud: `Xvfb :99 & DISPLAY=:99 dovy test`), driven through the X server.
+// Without a display they say so and pass.
+
+import ui.{Screen, Column, Button, TextField, Switch, byText, byLabel, state, View}
+
+class Clicks(pub var n: Int = 0) {}
+
+@View
+fun Counter(shown: Clicks) {
+    let n = state(0)
+    let name = state("")
+    let on = state(false)
+    Column {
+        Button("Clicked ${n.value}") {
+            n.value += 1
+            shown.n = n.value
+        }
+        TextField(name, label = "Name")
+        Switch(on, label = "Lights")
+    }
+}
+
+// Pumps the window until `done` holds, at most two seconds.
+fun until(app: AppWindow, done: () -> Bool): Bool {
+    for _ in 0..<200 {
+        app.pump()
+        if done() {
+            return true
+        }
+        sleep(10ms)
+    }
+    return false
+}
+
+@Serial
+test "a click through the X server reaches the button, and typing reaches the field" {
+    let shown = Clicks()
+    let app = openWindow("counter", 400, 300) { Counter(shown) }.ok()
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    let d = driver() ?? fail("no driver")
+    let screen = Screen(app.window)
+    let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
+    d.click(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+    assert(until(app) { shown.n == 1 })
+    assert(screen.find(byText("Clicked 1")).all().count == 1)
+    let f = screen.find(byLabel("Name")).first()?.bounds ?? fail("no field")
+    d.click(Int((f.x + 10).floor()), Int((f.y + 10).floor()))
+    d.type("ada")
+    assert(until(app) { screen.find(byLabel("Name")).first()?.text == "ada" })
+    d.close()
+    app.close()
+}
+
+@Serial
+test "what the person sees is what the reference renderer drew" {
+    let shown = Clicks()
+    let app = openWindow("pixels", 400, 300) { Counter(shown) }.ok()
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    app.pump()
+    let seen = app.screenshot()
+    let drawn = app.window.drawn().rgba()
+    assert(seen.count == drawn.count)
+    var differ = 0
+    var i = 0
+    while i < seen.count {
+        if seen[i] != drawn[i] and i % 4 != 3 {
+            differ += 1
+        }
+        i += 1
+    }
+    assert(differ == 0)
+    app.close()
+}

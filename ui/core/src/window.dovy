@@ -759,6 +759,25 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     /// The problems found so far: layout loops, duplicate ids, writes
     /// during rebuild.
     pub fun diagnostics(): List<String> = problems
+
+    // ---- for shells ----
+
+    /// Hands one event of input to the window (`dispatch`), for a shell.
+    pub fun send(event: InputEvent) {
+        self.dispatch(event)
+    }
+
+    /// The frame as the reference rasterizer draws it, for a shell.
+    pub fun drawn(): Image = self.rasterize()
+
+    /// How many frames the window has run.
+    pub get frameCount: Int = frames
+
+    /// The element a pointer at (x, y) would act on, if any.
+    pub fun elementAt(x: f32, y: f32): Handle? {
+        let e = self.targetAt(x, y)
+        return if e == 0 then null else self.handle(e)
+    }
 }
 
 /// What a window's tree takes in memory.

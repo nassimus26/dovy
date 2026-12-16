@@ -239,3 +239,15 @@ fun hex2(c: Int): String {
     let digits = "0123456789abcdef"
     return digits.drop(c / 16).take(1) + digits.drop(c % 16).take(1)
 }
+
+// The script running now, seen by the other connections without the
+// store's lock: when it started (0: none), whether it wrote, and the
+// switch SCRIPT KILL and FUNCTION KILL turn on.
+pub shared class ScriptWatch() {
+    pub let started: Atomic<Int> = Atomic(0)
+    pub let wrote: Atomic<Int> = Atomic(0)
+    pub let function: Atomic<Int> = Atomic(0)
+    pub let kill: Atomic<Int> = Atomic(0)
+    // `busy-reply-threshold`: after how long others get BUSY, in ms.
+    pub let threshold: Atomic<Int> = Atomic(5000)
+}

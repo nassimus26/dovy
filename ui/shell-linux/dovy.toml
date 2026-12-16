@@ -1,0 +1,18 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-UI's Linux shell (roadmap 5.5, chapter 30.6): a window of the X
+# Window System showing what `ui/core` draws, and the person's pointer and
+# keys handed to it as `InputEvent`s. Its application tests drive the real
+# window through the X server, as a person's input arrives (30.12).
+[package]
+name = "uishell"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+ui = { path = "../core" }
+
+[c-dependencies]
+x11 = { system = "x11", install = { apt = "libx11-dev", dnf = "libX11-devel" } }
+xtst = { system = "xtst", install = { apt = "libxtst-dev", dnf = "libXtst-devel" } }

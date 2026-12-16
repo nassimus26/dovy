@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The Linux driver of application tests (30.12, design 12): input made by
+// the X server itself through XTest, so it reaches the application the way
+// a person's mouse and keyboard do, through the X server, the shell and
+// `dispatch`, with no shortcut into the window.
+
+/// A second connection to the X server that moves the pointer and presses
+/// buttons and keys.
+pub class Driver(internal var display: Ptr<Unit>?) {
+    /// Moves the pointer to (x, y) of the screen.
+    pub fun moveTo(x: Int, y: Int) {
+        unsafe {
+            XTestFakeMotionEvent(display, -1, i32(x), i32(y), 0)
+            XSync(display, 0)
+        }
+    }
+
+    /// Presses and releases the first button at (x, y) of the screen.
+    pub fun click(x: Int, y: Int) {
+        self.moveTo(x, y)
+        unsafe {
+            XTestFakeButtonEvent(display, 1, 1, 0)
+            XTestFakeButtonEvent(display, 1, 0, 0)
+            XSync(display, 0)
+        }
+    }
+
+    /// Presses and releases the key of `keysym` (X's keysym numbers:
+    /// 0xff09 is Tab, 0x61 is `a`).
+    pub fun key(keysym: Int) {
+        unsafe {
+            let code = u32(XKeysymToKeycode(display, u64(keysym)))
+            XTestFakeKeyEvent(display, code, 1, 0)
+            XTestFakeKeyEvent(display, code, 0, 0)
+            XSync(display, 0)
+        }
+    }
+
+    /// Types `text`, one key per letter or digit.
+    pub fun type(text: String) {
+        for ch in text.chars() {
+            self.key(Int(ch))
+        }
+    }
+
+    pub fun close() {
+        unsafe {
+            XCloseDisplay(display)
+        }
+    }
+}
+
+/// A driver on the display named by `DISPLAY`, or null without one.
+pub fun driver(): Driver? {
+    let d = unsafe { XOpenDisplay(null) } ?? return null
+    return Driver(d)
+}

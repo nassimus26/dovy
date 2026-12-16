@@ -13,6 +13,7 @@ pub const REDIS_SCRIPT_VERSION: String = "7.4.0"
 
 // What a running script works on; the `redis.*` functions read it.
 internal class ScriptContext() {
+    internal var watch: ScriptWatch? = null
     internal var monitoring = false
     internal var calls: List<(Int, List<Bytes>)> = []
     internal var dbs: List<Db> = []
@@ -320,6 +321,9 @@ fun redisCall(ip: Interp, cx: ScriptContext, a: List<LuaValue>, raise: Bool): Re
         cx.calls.add((cx.db, words))
     }
     let r = scriptCommand(cx, words)
+    if cx.written.count > 0 {
+        cx.watch?.wrote?.store(1)
+    }
     match r {
         Error(t) -> {
             if raise {
@@ -574,6 +578,8 @@ pub class LuaEngine() {
     // the last script, with their databases.
     internal var monitoring = false
     internal var calls: List<(Int, List<Bytes>)> = []
+    // SCRIPT KILL's view of the script running.
+    internal var watch: ScriptWatch? = null
 
     internal fun compile(sha: String, body: Bytes): Result<CachedScript, Reply> {
         let known = compiled[sha]
@@ -641,7 +647,20 @@ pub class LuaEngine() {
         cx.written = []
         cx.monitoring = monitoring
         cx.calls = []
+        let w = watch
+        cx.watch = w
+        if w != null {
+            ip.interrupt = w.kill
+            ip.interruptMessage = if source == "@user_function" { "Script killed by user with FUNCTION KILL..." } else { "Script killed by user with SCRIPT KILL..." }
+            w.kill.store(0)
+            w.wrote.store(0)
+            w.function.store(if source == "@user_function" { 1 } else { 0 })
+            w.started.store(nowMillis())
+        }
         let r = ip.call(f, args)
+        if w != null {
+            w.started.store(0)
+        }
         cx.running = false
         written = cx.written
         cx.written = []

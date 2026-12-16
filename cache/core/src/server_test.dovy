@@ -239,6 +239,32 @@ test "CLIENT KILL by address and by filters" {
     s.close()
 }
 
+test "SCRIPT KILL stops a script that runs too long, unless it wrote" {
+    let s = started()
+    let b = connect(s)
+    assert b.call(["CONFIG", "SET", "busy-reply-threshold", "100"]) == "OK"
+    assert b.call(["SCRIPT", "KILL"]).startsWith("(error) NOTBUSY")
+    let port = s.port
+    let t = async {
+        let a = Client(TcpStream.connect("127.0.0.1", port).ok() ?? fail("connect"))
+        a.call(["EVAL", "while true do end", "0"])
+    }
+    sleep(300ms)
+    assert b.call(["GET", "x"]).startsWith("(error) BUSY")
+    assert b.call(["FUNCTION", "KILL"]).startsWith("(error) NOTBUSY")
+    assert b.call(["SCRIPT", "KILL"]) == "OK"
+    assert (await t).contains("Script killed by user with SCRIPT KILL")
+    assert b.call(["PING"]) == "PONG"
+    let u = async {
+        let a = Client(TcpStream.connect("127.0.0.1", port).ok() ?? fail("connect"))
+        a.call(["EVAL", "redis.call('SET', 'w', 1) local i = 0 while i < 3000000 do i = i + 1 end return i", "0"])
+    }
+    sleep(300ms)
+    assert b.call(["SCRIPT", "KILL"]).startsWith("(error) UNKILLABLE")
+    assert await u == "(integer) 3000000"
+    s.close()
+}
+
 test "eviction under a memory budget" {
     let s = started(CacheOptions(maxMemory = 20000, policy = "allkeys-lru"))
     let c = connect(s)

@@ -1063,11 +1063,24 @@ that compares their dumps.
    `target.wrap` annotation and the composer travels in a `ContextKey`;
    identity comes from `@CallSite` (built-ins) and `call.site` (own
    components). Before pushing ui code, run the selfhost tests: they
-   compare the compiler in Dovy on `ui/core`. Left, in order: typed
-   handles (`byType<T>()`, `ref<T>()`, `expose`) and the compile-time
-   checks of 30.11 (M2 rest), sizes per block and `Reach.Scroll` (M4),
-   full component set, Linux shell and application tests (M7), then GPU
-   rendering (needs hardware the cloud lacks).
+   compare the compiler in Dovy on `ui/core`. 16 Dec evening: standard
+   controls (`controls.dovy`: Switch, Slider, RadioGroup, ProgressBar,
+   Tabs, Link; one element kind K_CONTROL with a style byte), one input
+   path (`input.dovy`: `InputEvent`, `Window.dispatch`, hit testing that
+   stops at modals, `screen.tap`), and the Linux X11 shell
+   `ui/shell-linux` (package `uishell`: Xlib + XTest via @Foreign,
+   `openWindow`/`run`, `AppWindow.pump/screenshot`, a XTest `Driver`).
+   Its application tests are `@Serial` and need a display: in the cloud
+   `sudo apt-get install -y xvfb libx11-dev libxtst-dev`, `Xvfb :99 &`,
+   `DISPLAY=:99 dovy test` in ui/shell-linux (they skip without one).
+   Cross-package pitfall: `extend Window { }` members are not visible
+   from another package, so shell-facing API is class members of
+   Window (`send`, `drawn`, `frameCount`, `elementAt`). Roadmap 5.5 =
+   22% (row 4 shells 10%, row 6 40%). Left, in order: typed handles
+   (`byType<T>()`, `ref<T>()`, `expose`) and the compile-time checks of
+   30.11 (M2 rest), sizes per block and `Reach.Scroll` (M4), Wayland,
+   IME/clipboard/menus and AT-SPI for the Linux shell, text shaping,
+   then GPU rendering (needs hardware the cloud lacks).
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package
@@ -1167,9 +1180,10 @@ that compares their dumps.
    keyUsage, or Python 3.13 refuses it), pip cryptography+requests: 958
    pass on three nodes, 956 on one. Keyspace notifications (notify.dovy),
    MONITOR and CLIENT KILL filters/CLIENT LIST TYPE|ID done since; their
-   redis-py tests pass. Left, in order: `cache.invalidate(f)`, SCRIPT KILL
-   (scripts run under the store lock, so it needs BUSY replies and a stop
-   flag the interpreter's step() checks), another client's suite,
+   redis-py tests pass. SCRIPT KILL too (ScriptWatch atomics read
+   without the store lock; Interp.step sleeps 0 ms every 65536 steps so
+   other fibers run, since the runtime does not preempt). Left, in
+   order: `cache.invalidate(f)`, another client's suite,
    a sync-once-a-second mode for `--dir`, faster writes (runtime
    wake-ups dominate; the Stream lane works on fiber switching).
    Benchmark (16 Dec): `bench/cache/run.sh` against Redis 8.12.2 built

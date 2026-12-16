@@ -78,6 +78,31 @@ const SCALAR_BRANCHES: String = "a tensor in an `if` of a @Differentiable functi
 // The first node directly under `node`, or -1.
 fun firstKid(tree: Tree, node: Int): Int = tree.firstNode(node)
 
+// `if cond { break }` or `if cond { continue }`, with no `else`: its
+// word, or "" for any other statement.
+fun guardWord(tree: Tree, st: Int): String {
+    if tree.kinds[st] != Kind.EXPR_STMT {
+        return ""
+    }
+    let e = firstKid(tree, st)
+    if e < 0 or tree.kinds[e] != Kind.IF_EXPR or tree.child(e, Kind.ELSE_BRANCH) >= 0 {
+        return ""
+    }
+    let kids = tree.nodes(e)
+    if kids.count != 2 {
+        return ""
+    }
+    let inner = tree.nodes(kids[1])
+    if inner.count != 1 or tree.kinds[inner[0]] != Kind.EXPR_STMT {
+        return ""
+    }
+    let jump = firstKid(tree, inner[0])
+    if jump < 0 or not tree.nodes(jump).isEmpty {
+        return ""
+    }
+    return if tree.kinds[jump] == Kind.BREAK_EXPR then "break" else if tree.kinds[jump] == Kind.CONTINUE_EXPR then "continue" else ""
+}
+
 // The last node directly under `node`, or -1.
 internal fun lastKid(tree: Tree, node: Int): Int {
     var out = -1
@@ -717,11 +742,45 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             inits.add(init)
             n += 1
         }
-        for s in tree.nodes(body) {
-            statement(tree, s)
+        // `if cond { break }` and `if cond { continue }` at the top of
+        // the body: checked before the iteration records anything, so the
+        // pullback's loop walks the iterations that ran, and only them.
+        let stmts = tree.nodes(body)
+        var guards: List<String> = []
+        var first = 0
+        while first < stmts.count and guardWord(tree, stmts[first]) != "" {
+            let word = guardWord(tree, stmts[first])
+            let ifAt = firstKid(tree, stmts[first])
+            let saved = locals
+            var n = 0
+            while n < carried.count {
+                let o = locals[carried[n]] ?? NO_OP
+                locals[carried[n]] = varLike("__v${k}_$n", o)
+                n += 1
+            }
+            let text = condition(tree, tree.nodes(ifAt)[0])
+            locals = saved
             if failed != "" {
                 return
             }
+            guards.add("if $text {\n$word\n}")
+            first += 1
+        }
+        var lines: List<String> = []
+        lines.addAll(guards)
+        lines.addAll(forward)
+        forward = lines
+        var s = first
+        while s < stmts.count {
+            if not selfAndBelow(tree, stmts[s], Kind.BREAK_EXPR).isEmpty or not selfAndBelow(tree, stmts[s], Kind.CONTINUE_EXPR).isEmpty {
+                failOn(tree, stmts[s], "`break` and `continue` in a @Differentiable loop go in `if cond { break }` at the top of its body yet")
+                return
+            }
+            statement(tree, stmts[s])
+            if failed != "" {
+                return
+            }
+            s += 1
         }
         var finals: List<DOp> = []
         n = 0
