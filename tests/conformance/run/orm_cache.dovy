@@ -4,10 +4,15 @@
 // `@CachedRows` and read replicas (chapter 24.6): reads by key are cached
 // until a write through the database or the time to live drops them; a
 // routed database reads from a replica, but from the primary just after a
-// write, and runs read-only transactions on a replica.
+// write, and runs read-only transactions on a replica. With a `store`,
+// the rows are kept in a shared `cache.CacheStore`, as two programs over
+// one Dovy-Cache cluster would: a write through either drops them for
+// both.
 
 import sql
 import sql.{Crud, Migration, MemoryDriver}
+import cache
+import cache.{CacheStore}
 
 @Table("rates")
 @CachedRows(ttl = 10min)
@@ -30,7 +35,51 @@ fun fx(r: any FxRepo): Result<Int> {
     return Ok(x.value)
 }
 
+@Table("fees")
+@CachedRows(ttl = 10min, store = "shared")
+value Fee(@Id id: Int, cents: Int)
+
+@Repository
+trait FeeRepo : Crud<Fee, Int> {
+}
+
+shared class MapStore() {
+    var m: Map<Bytes, Bytes> = Map()
+    pub fun get(key: Bytes): Bytes? = m[key]
+    pub fun put(key: Bytes, value: Bytes, ttl: Duration?) {
+        m[key] = value
+    }
+    pub fun remove(key: Bytes): Bool = m.remove(key) != null
+    pub fun size(): Int = m.count
+}
+
+fun fee(r: any FeeRepo): Result<Int> {
+    let x = r.get(1)?
+    return Ok(x.cents)
+}
+
+fun sharedStore(): Result<Unit> {
+    let s = MapStore()
+    cache.useStore("shared", CacheStore({ k -> s.get(k) }, { k, v, t -> s.put(k, v, t) }, { k -> s.remove(k) }))
+    let driver = MemoryDriver()
+    let one = sql.Database(driver)
+    let two = sql.Database(driver)
+    one.apply([Migration("0001.sql", "create table fees (id integer primary key, cents integer)")])?
+    let first: any FeeRepo = FeeRepoImpl(one)
+    let second: any FeeRepo = FeeRepoImpl(two)
+    first.insert(Fee(1, 50))?
+    print("${fee(first)?} ${fee(second)?} ${s.size() > 0}")
+    // Behind both programs' backs: both read the kept row.
+    sql.Database(driver).execute("update fees set cents = 1")?
+    print("${fee(first)?} ${fee(second)?}")
+    // A write through one drops it for the other too.
+    second.save(Fee(1, 70))?
+    print("${fee(first)?} ${fee(second)?}")
+    return Ok(())
+}
+
 fun main(): Result<Unit> {
+    sharedStore()?
     let clock = TestClock()
     return clock.run<Result<Unit>> { run(clock) }
 }
