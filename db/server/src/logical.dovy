@@ -27,25 +27,39 @@ pub trait ReplicationService {
     // `user`, until the client stops.
     fun streamChanges(db: any Store, user: String, slot: String, start: Int, options: Map<String, String>, link: ReplicationLink): Result<Unit, SqlError>
 
-    // The answer to a query of PostgreSQL's catalog that a subscriber
-    // sends on a replication connection (`pg_publication`, `pg_class`,
-    // `COPY ... TO STDOUT` of a published relation...), read at the token
-    // `snapshot` (0 when no slot gave one), or null when it is not one.
-    fun catalogQuery(db: any Store, user: String, sql: String, snapshot: Int): Result<CatalogAnswer?, SqlError>
+    // The answer to a query of PostgreSQL's catalog that a subscriber or
+    // a change data capture tool sends (`pg_publication`, `pg_class`,
+    // `pg_replication_slots`, `COPY ... TO STDOUT` of a published
+    // relation...), read at the connection's snapshot, or null when it is
+    // not one (the query then runs as any other).
+    fun catalogQuery(db: any Store, user: String, sql: String, conn: CatalogSession): Result<CatalogAnswer?, SqlError>
 }
 
-// Rows for a catalog query; with `copy`, sent as `COPY ... TO STDOUT`.
-pub value CatalogAnswer(pub columns: List<String>, pub types: List<ColumnType>, pub rows: List<List<Datum>>, pub copy: Bool = false)
+// Rows for a catalog query; with `copy`, sent as `COPY ... TO STDOUT`;
+// with a `tag` and no columns, a command that returns no rows.
+pub value CatalogAnswer(pub columns: List<String>, pub types: List<ColumnType>, pub rows: List<List<Datum>>, pub copy: Bool = false, pub tag: String = "")
 
-// What a replication connection keeps between commands: the token of the
-// snapshot a slot made with `SNAPSHOT 'use'` gave it.
-internal class ReplicationConnection() {
-    internal var snapshot = 0
+// What a connection keeps between catalog queries: the token of the
+// snapshot its transaction reads at (from a slot made with `SNAPSHOT
+// 'use'`, or `SET TRANSACTION SNAPSHOT` of one a slot exported), 0 for
+// none; and the database name the client asked for.
+pub class CatalogSession(pub database: String = "") {
+    pub var snapshot = 0
+}
+
+// The snapshot name a slot exports for its token, and back.
+pub fun snapshotName(token: Int): String = "dovy-$token"
+
+pub fun snapshotToken(name: String): Int? {
+    if not name.startsWith("dovy-") {
+        return null
+    }
+    return name.__slice(5, name.byteCount).toInt()
 }
 
 // Answer `text` from the service's catalog when it is a catalog query; true
 // when it was one.
-internal fun catalogCommand(wire: Wire, db: any Store, user: String, service: (any ReplicationService)?, text: String, conn: ReplicationConnection): Bool {
+internal fun catalogCommand(wire: Wire, db: any Store, user: String, service: (any ReplicationService)?, text: String, conn: CatalogSession): Bool {
     let svc = service ?? return false
     // The table copy runs in a read-only transaction at the slot's
     // snapshot: the transaction itself is the snapshot kept here.
@@ -56,7 +70,7 @@ internal fun catalogCommand(wire: Wire, db: any Store, user: String, service: (a
             return true
         }
     }
-    let answer = match svc.catalogQuery(db, user, text, conn.snapshot) {
+    let answer = match svc.catalogQuery(db, user, text, conn) {
         Ok(v) -> v ?? return false
         Err(e) -> {
             wire.send(69, errorBody(e))
@@ -76,6 +90,10 @@ internal fun catalogCommand(wire: Wire, db: any Store, user: String, service: (a
         }
         wire.send(99, Bytes.empty())
         commandComplete(wire, "COPY ${answer.rows.count}")
+        return true
+    }
+    if answer.columns.isEmpty and answer.tag != "" {
+        commandComplete(wire, answer.tag)
         return true
     }
     wire.send(84, rowDescription(answer.columns, answer.types, []))
@@ -272,7 +290,7 @@ internal fun isReplicationCommand(text: String): Bool {
 
 // Answer one replication command. True to go on serving the connection,
 // false when it ends (after a stream).
-internal fun replicationCommand(wire: Wire, tcp: TcpStream, db: any Store, user: String, service: (any ReplicationService)?, text: String, conn: ReplicationConnection): Bool {
+internal fun replicationCommand(wire: Wire, tcp: TcpStream, db: any Store, user: String, service: (any ReplicationService)?, text: String, conn: CatalogSession): Bool {
     let (words, options) = commandWords(text)
     let verb = if words.isEmpty { "" } else { words[0].upper() }
     let svc = service
@@ -299,9 +317,17 @@ internal fun replicationCommand(wire: Wire, tcp: TcpStream, db: any Store, user:
             Ok(token) -> {
                 // `(SNAPSHOT 'use')` or `USE_SNAPSHOT`: this connection's
                 // transaction reads at the slot's token.
+                // `NOEXPORT_SNAPSHOT` or `(SNAPSHOT 'nothing')`: none;
+                // otherwise the slot exports one, read again by `SET
+                // TRANSACTION SNAPSHOT` on another connection.
                 let upper = text.upper()
-                if upper.contains("USE_SNAPSHOT") or upper.replace(" ", "").contains("SNAPSHOT'USE'") {
+                let squeezed = upper.replace(" ", "")
+                var exported: Datum = Datum.S(snapshotName(token))
+                if upper.contains("USE_SNAPSHOT") or squeezed.contains("SNAPSHOT'USE'") {
                     conn.snapshot = token
+                    exported = Datum.Null
+                } else if upper.contains("NOEXPORT_SNAPSHOT") or squeezed.contains("SNAPSHOT'NOTHING'") {
+                    exported = Datum.Null
                 }
                 var plugin = "pgoutput"
                 for (i, w) in words.indexed() {
@@ -310,7 +336,7 @@ internal fun replicationCommand(wire: Wire, tcp: TcpStream, db: any Store, user:
                     }
                 }
                 wire.send(84, rowDescription(["slot_name", "consistent_point", "snapshot_name", "output_plugin"], [ColumnType.Text, ColumnType.Text, ColumnType.Text, ColumnType.Text], []))
-                wire.send(68, dataRow([Datum.S(words[1]), Datum.S(lsnText(token)), Datum.Null, Datum.S(plugin)], [ColumnType.Text, ColumnType.Text, ColumnType.Text, ColumnType.Text], []))
+                wire.send(68, dataRow([Datum.S(words[1]), Datum.S(lsnText(token)), exported, Datum.S(plugin)], [ColumnType.Text, ColumnType.Text, ColumnType.Text, ColumnType.Text], []))
                 commandComplete(wire, "CREATE_REPLICATION_SLOT")
             }
             Err(e) -> wire.send(69, errorBody(e))

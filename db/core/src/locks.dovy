@@ -96,6 +96,10 @@ pub shared class Locks() {
     var order: List<Grant> = []
     var counts: Map<Int, Int> = Map()
     var waiting: Map<Int, Request> = Map()
+    // The transactions waiting for each resource, first come first: a
+    // request waits behind earlier waiters it conflicts with, as in
+    // PostgreSQL, so a steady stream of newcomers never starves a waiter.
+    var queues: Map<String, List<Int>> = Map()
     var victims: Set<Int> = Set()
     var deadlocks = 0
 
@@ -148,6 +152,7 @@ pub shared class Locks() {
             return Ok(false)
         }
         waiting[txn] = Request(resource, kind, mode)
+        enqueue(txn, resource)
         // The wait may close several cycles at once (through different
         // holders of the resource): each is broken in turn, until none
         // passes through this transaction. A victim's waits lead nowhere,
@@ -166,6 +171,7 @@ pub shared class Locks() {
             if victim == txn {
                 deadlocks += 1
                 waiting.remove(txn)
+                dequeue(txn, resource)
                 return Err(LockError(LockErrorKind.Deadlock, "transaction $txn waits for $resource in a cycle of ${cycle.count}"))
             }
             victims.add(victim)
@@ -177,6 +183,7 @@ pub shared class Locks() {
         let r = waiting[txn] ?? return Ok(true)
         waitUntil { victims.contains(txn) or free(txn, r.resource, r.kind, r.mode) }
         waiting.remove(txn)
+        dequeue(txn, r.resource)
         if victims.contains(txn) {
             victims.remove(txn)
             // Counted when the victim fails: one whose lock timeout ends
@@ -207,17 +214,60 @@ pub shared class Locks() {
     internal fun grantsOn(resource: String): List<Grant> = byResource[resource] ?? []
 
     internal fun abandon(txn: Int) {
+        let r = waiting[txn]
+        if r != null {
+            dequeue(txn, r.resource)
+        }
         waiting.remove(txn)
         victims.remove(txn)
     }
 
+    internal fun enqueue(txn: Int, resource: String) {
+        var q = queues[resource] ?? []
+        q.add(txn)
+        queues[resource] = q
+    }
+
+    internal fun dequeue(txn: Int, resource: String) {
+        let q = queues[resource] ?? return
+        let rest = q.filter { it != txn }
+        if rest.isEmpty {
+            queues.remove(resource)
+        } else {
+            queues[resource] = rest
+        }
+    }
+
+    // The waiters ahead of `txn` on `resource` whose requests conflict
+    // with `mode`: all the conflicting waiters when `txn` is not queued.
+    internal fun aheadOf(txn: Int, resource: String, kind: Int, mode: Int): List<Int> {
+        var out = List<Int>()
+        for w in queues[resource] ?? [] {
+            if w == txn {
+                break
+            }
+            let r = waiting[w] ?? continue
+            if r.kind == kind and conflicts(kind, r.mode, mode) and not victims.contains(w) {
+                out.add(w)
+            }
+        }
+        return out
+    }
+
+    // Whether `txn` may take `resource` in `mode` now: no other holder
+    // conflicts, and no earlier waiter does, unless `txn` already holds
+    // the resource (strengthening a lock goes first, as in PostgreSQL,
+    // since waiting behind a waiter that waits for it would deadlock).
     internal fun free(txn: Int, resource: String, kind: Int, mode: Int): Bool {
+        var holds = false
         for g in grantsOn(resource) {
-            if g.txn != txn and conflicts(kind, g.mode, mode) {
+            if g.txn == txn {
+                holds = true
+            } else if conflicts(kind, g.mode, mode) {
                 return false
             }
         }
-        return true
+        return holds or aheadOf(txn, resource, kind, mode).isEmpty
     }
 
     // The transactions `txn` waits for.
@@ -228,9 +278,20 @@ pub shared class Locks() {
             return out
         }
         let r = waiting[txn] ?? return out
+        var holds = false
         for g in grantsOn(r.resource) {
-            if g.txn != txn and conflicts(r.kind, g.mode, r.mode) and not out.contains(g.txn) {
+            if g.txn == txn {
+                holds = true
+            } else if conflicts(r.kind, g.mode, r.mode) and not out.contains(g.txn) {
                 out.add(g.txn)
+            }
+        }
+        // The earlier waiters it queues behind are waited for too.
+        if not holds {
+            for w in aheadOf(txn, r.resource, r.kind, r.mode) {
+                if not out.contains(w) {
+                    out.add(w)
+                }
             }
         }
         return out
@@ -305,7 +366,7 @@ pub shared class Locks() {
     // Release every lock of `txn`: commit or rollback.
     pub fun releaseAll(txn: Int) {
         releaseSince(txn, 0)
-        victims.remove(txn)
+        abandon(txn)
     }
 
     // The locks `txn` holds, as `kind:resource:mode` text, for tests and

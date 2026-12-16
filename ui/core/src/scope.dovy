@@ -93,14 +93,15 @@ internal fun sameArgs<A>(sc: Scope, args: A): Bool {
 /// tree with an identity; its state lives there across runs, and a call
 /// whose arguments equal those of its last run is skipped.
 ///
-/// This is the bootstrap form, by wrapping: identity is the function's
-/// name and its count among the same calls of the enclosing component.
-/// The compiler pass of milestone M2 replaces it with call sites.
+/// Each call has its own site (`call.site`, 13.2), given by the compiler,
+/// so a call keeps its state when a sibling call before it comes or goes;
+/// calls from one site in a loop are told apart by their count, or by
+/// `key`.
 pub annotation View on Function {
     comptime fun apply(target: FunctionDecl) = target.wrap { call ->
         let w =
             currentWindow.get() ?? fail("`${target.name}` is a component, called outside a window")
-        let sc = w.enterView(target.qualifiedName)
+        let sc = w.enterView(target.qualifiedName, call.site)
         let same = sameArgs(w.scopeAt(sc), call.args)
         if same and w.canSkip(sc) {
             w.skipView(sc)

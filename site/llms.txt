@@ -102,7 +102,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Operations](https://dovy.cc/dovy-stream/operations.md): What there is to set, watch and plan for when Dovy-Stream runs.
 - [Compatibility](https://dovy.cc/dovy-stream/compatibility.md): The Kafka protocol APIs the broker answers.
 - [API reference](https://dovy.cc/dovy-stream/api-reference.md): The kafka package, which works today.
-- [Status](https://dovy.cc/dovy-stream/status.md): Dovy-Stream, step 5.3 of the roadmap, is about 95% built (checked on 2026-12-16).
+- [Status](https://dovy.cc/dovy-stream/status.md): Dovy-Stream, step 5.3 of the roadmap, is about 96% built (checked on 2026-12-16).
 
 ## Dovy-AI documentation
 
@@ -156,6 +156,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Numerics, mathematics and AI](https://dovy.cc/spec/14-numerics-and-ai.md): Operator overloading, slicing, numeric types, SIMD, NumPy and PyTorch, tensors, GPU kernels, automatic differentiation
 - [Distributed execution](https://dovy.cc/spec/29-distributed-execution.md): One program over many machines: nodes and clusters, remote tasks, objects and channels, what may cross machines, failure as Result, supervision, rolling upgrades, consensus, distributed pipelines and training, simulated clusters in tests
 - [User interfaces: Dovy-UI](https://dovy.cc/spec/30-user-interfaces.md): The ui package: one declarative toolkit drawing the same interface on macOS, Windows, Linux, iOS, Android and the web; reactive state, responsive layouts by size class and container, focus that follows the source order, direct handles to components, its own GPU renderer, accessibility everywhere,…
+- [Scripts in a running program](https://dovy.cc/spec/31-scripting.md): Dovy source loaded by a running program without a rebuild: the host API (@ScriptApi), loading and calling with typed signatures, a sandbox of capabilities and limits (time, memory, tasks, depth), hot reload, tools for script writers, scripts built ahead of time as WebAssembly components
 - [Interoperability](https://dovy.cc/spec/15-interop.md): C, Python, Rust, Java, C++, WebAssembly; one-step dependencies; native Dovy libraries first
 - [Migration](https://dovy.cc/spec/16-migration.md): dovy migrate: model translation and its verification, analyses, compatibility libraries, mappings, porting kit, report
 - [Standard library](https://dovy.cc/spec/17-standard-library.md): Modules, collections, strings, web, SQL, time, logging

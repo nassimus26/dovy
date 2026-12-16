@@ -51,7 +51,7 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
 
 - `spec/roadmap.md`, "Implementation status": the source of truth. It has
   one row per step, with a percentage and what is left. Overall on
-  2026-12-16: about 52% (64.3 of 124.4 units). Phase 4 is done (100%); its quiet-machine gate run is in Phase 7's "Performance in depth" row.
+  2026-12-16: about 62% (77.0 of 125.1 units; Phase 7 grew to 14.4 units with scripts in a running program, chapter 31). Phase 4 is done (100%); its quiet-machine gate run is in Phase 7's "Performance in depth" row.
   Since 2026-12-15, Phase 5 "Ecosystem" (named "Proofs of concept"
   until the rename that day) holds every product as a step (5.1 Dovy-DB, 5.2 Dovy-Cache, 5.3 Dovy-Stream,
   5.4 Dovy-AI, 5.5 Dovy-UI); the migration demo is Phase 6, Usable 0.x
@@ -259,7 +259,7 @@ that compares their dumps.
    Dovy-DB's projects. It runs as `dovyc test` in a project with
    `DOVY_STD`, `DOVY_PRELUDE` and `DOVY_RUNTIME_DIR` set (or `--std`,
    `--prelude`, `--runtime`). Workspaces too (`--group`, `-p`, a virtual
-   root testing its members; `check` over the members as well; `build` and `check` run the members in parallel as children named with the hidden `--member`, `compiler/src/members.dovy` = `members.rs`; the shared `~/.dovy` is locked by `driver/cachelock.dovy` = `cachelock.rs`; members keep one build cache at the workspace root (`cache_dir` in main.rs, `cacheDir` in build.dovy) and one `dovy.lock` there (`lockfile.rs` + `workspace_graph` in project.rs = `driver/lockfile.dovy` + `workspaceGraph` in resolve.dovy; every reader and writer of a lock file goes through `lockfile::read|write|path`, `readLockOf|writeLockOf|lockPathOf`, which give a member its own view; test `dovyc_keeps_one_lock_file_for_a_workspace_as_dovy_does`); `compiler/src/driver/workspace.dovy`, a port
+   root testing its members; `check` over the members as well; `build` and `check` run the members in parallel as children named with the hidden `--member`, `test` too, with the members' test runs in turn (`give_turns`/`await_turn` = `giveTurns`/`awaitTurn`: a directory of markers named by `DOVY_MEMBER_TURNS`), `compiler/src/members.dovy` = `members.rs`; the shared `~/.dovy` is locked by `driver/cachelock.dovy` = `cachelock.rs`; (a `dovy` built before 12-16 evening still writes `dovy.lock` beside a member: rebuild `dovy` and do not commit those files, the test `committed_lock_files_name_local_packages_by_relative_paths` refuses them) members keep one build cache at the workspace root (`cache_dir` in main.rs, `cacheDir` in build.dovy) and one `dovy.lock` there (`lockfile.rs` + `workspace_graph` in project.rs = `driver/lockfile.dovy` + `workspaceGraph` in resolve.dovy; every reader and writer of a lock file goes through `lockfile::read|write|path`, `readLockOf|writeLockOf|lockPathOf`, which give a member its own view; test `dovyc_keeps_one_lock_file_for_a_workspace_as_dovy_does`); `compiler/src/driver/workspace.dovy`, a port
    of `dovy_pkg::workspace`). Its gap: TeamCity results are printed when the run ends, because `os.run`
    gives a program's output only once it has finished (std has no
    streaming process API yet). Hidden helpers for comparing: `dovy unit
@@ -996,9 +996,20 @@ that compares their dumps.
    leader's CPU). Rerun: one node producers 33 to 79% of Kafka; three
    nodes 23 to 47%; consumers 74% (one node) and 108% (three); the third
    three-node run still slows during big inline merges. Now ~45% of a
-   leader's CPU is fiber parking and context switches (runtime). Left (5.3 at 95%): merge tables off the write
-   path (a background fiber reopening tables by path; Sst objects can't be
-   shared), the per-record cost on a cluster, finish the docs.
+   leader's CPU is fiber parking and context switches (runtime). Then (16 Dec afternoon): Dovy-DB
+   `Options(backgroundMerges = true)` merges tables in a fiber
+   (`Db.startMerge`/`pollMerge`/`finishMerge`, `mergeFiles` reopens tables
+   by path; the new table is installed at the next flush or call; writes
+   wait only at 3 x maxTables), on in `dovy-stream`. And
+   `settleLogs` (snapshot.dovy, every second): past `raftLogBudget`, the
+   partitions holding the most Raft log get a `PartCommand.Settle`, so idle
+   partitions stop keeping a node over budget (which made every busy
+   partition snapshot after each entry: third 3-node run 3x slower).
+   Rerun: one node producers 44 to 81%, consumers 80%; three nodes
+   producers 20 to 39%, consumers 97%; 3-node runs vary ~25% (merges share
+   the 4 cores and disk). Left (5.3 at 96%): fiber switch cost in the
+   runtime (park_locked + context switches ~25% of a leader's CPU), finish
+   the docs.
 
 9. **5.5 Dovy-UI** (cloud thread, 15 Dec; `ui/`). Before any code, an
    independent review and implementation design were written (project files
@@ -1022,20 +1033,23 @@ that compares their dumps.
    to a value with the 24.1 validation annotations (`form { }`,
    `FormField`, `submit`), the accessibility audit (labels, tap targets,
    contrast, Tab vs reading order), `animate()` on the window's clock
-   (`screen.advance`, reduced motion). M2 step 2 (call sites for the program's
-   own `@View` functions) needs the wrap to add a hidden `@CallSite`
-   parameter in both compilers, with signatures and ids kept identical:
-   deferred, the next compiler task of this lane.
+   (`screen.advance`, reduced motion). M2 step 2 done: a wrap block that
+   reads `call.site` makes both compilers add a hidden last parameter
+   `__dovy_site` to the wrapped function (wrap.rs / hir/wrap.dovy
+   SITE_PARAM), filled at each call with FNV(caller name, callee name,
+   k), k = count of earlier calls to the same callee text in the
+   caller's declaration with if/match arms counted from the same number
+   (check.rs site_walk / checker.dovy siteWalk), so `Mail`'s
+   `MessageList` is one place in every `Adaptive` arm (spec 30.2).
    Tests: `cd ui/core && dovy test`. Bootstrap state: `@View` is a
    `target.wrap` annotation and the composer travels in a `ContextKey`;
-   built-in components get their identity from `@CallSite` parameters
-   (both compilers, 13.2); a program's own `@View` functions still use
-   name + ordinal until the wrap passes a site too (M2 step 2). Before pushing ui code, run the selfhost tests: they
-   compare the compiler in Dovy on `ui/core`. Left, in order: sizes per
-   block and `Reach.Scroll` (M4), the
-   `@View` compiler pass in both compilers (M2), theme and full component
-   set, Linux shell and application tests, then GPU rendering (needs
-   hardware the cloud lacks).
+   identity comes from `@CallSite` (built-ins) and `call.site` (own
+   components). Before pushing ui code, run the selfhost tests: they
+   compare the compiler in Dovy on `ui/core`. Left, in order: typed
+   handles (`byType<T>()`, `ref<T>()`, `expose`) and the compile-time
+   checks of 30.11 (M2 rest), sizes per block and `Reach.Scroll` (M4),
+   full component set, Linux shell and application tests (M7), then GPU
+   rendering (needs hardware the cloud lacks).
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package
@@ -1130,7 +1144,12 @@ that compares their dumps.
    in the 4-core container. `Conv2d` unfolds into `[c*k*k, positions]`
    rows (`unfoldRows`/`foldRows`, runs copied in lanes) and multiplies
    `weight @ columns`; trees keep each node's rows in order of every
-   feature (`presorts`) or sort with `sortPairs`. Left, in order: fewer
+   feature (`presorts`) or sort with `sortPairs`. Matrix products read
+   strided operands in place (`gemmStrided`, `Strides`; full row-major A
+   slivers go straight to `microRows`), and attention uses
+   `scaledSoftmax`/`softmaxBackward`. The shared VM's speed swings up to
+   2x during a session: compare an old and a new build side by side
+   (alternating runs), never against numbers from earlier. Left, in order: fewer
    allocations per step (every op allocates its result), the typed
    `python.sklearn` binding, MLIR and fusion, the `gpu` package with
    CUDA and Metal, genta.
@@ -1248,6 +1267,8 @@ project, under 90 forks, 90 watchers or 225 stars. Revisit then.
   `dovy`, compile each program once with `dovy build -o`, and run the binaries
   in parallel.
 - The std is embedded in the `dovy` binary: rebuild `dovy` after changing `std/`.
+- The repository is a workspace with ONE `dovy.lock`, at its root (spec 12.6, since 16 Dec): rebuild `dovy` after pulling, and never commit a `dovy.lock` beside a member (`db/*`, `stream/*`, `cache/*`, `packages/*`, ...); a `dovy` built before that still writes them, and `committed_lock_files_name_local_packages_by_relative_paths` (build.rs) refuses them. After changing a member's dependencies, commit the root `dovy.lock` that the next build rewrites.
+- The `db` group needs librdkafka to build and test (`apt-get install -y librdkafka-dev`), since `db/replicate-stream`. A module's new dependency on another module is declared in `MODULE_DEPENDENCIES` / `MODULE_TEST_DEPENDENCIES` (build.rs) and in docs/03-building-by-module.md, in the same commit.
 - Background jobs in the container can be killed when it restarts. Check that
   each log ends with a result.
 - Windows-only failures: probe on the runner (`ci.yml` input `probe`) rather

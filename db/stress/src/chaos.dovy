@@ -415,7 +415,9 @@ pub fun clusterChaos(c: ChaosConfig): Report {
             var turn = a
             while running.get("stop") == 0 {
                 let member = members.pick(turn) ?? break
+                inflight.set(c.writers + a, "appender $a on node ${member.id}${if member.isStopped() { " (stopped)" } else { "" }} since ${(now() - start) / 1000000} ms")
                 clusterAppend(member, c.appendKeys, rng, rec, stats)
+                inflight.set(c.writers + a, "")
                 turn += 1
             }
         }
@@ -547,7 +549,7 @@ pub fun clusterChaos(c: ChaosConfig): Report {
     let watchdog = TaskScope()
     watchdog.spawn {
         sleep(60s)
-        printError("writers still busy 60 s after the stop: ${inflight.busy()}")
+        printError("writers or appenders still busy 60 s after the stop: ${inflight.busy()}")
         for m in members.all() {
             printError("  node ${m.id}: ${m.db.describeGroups()}")
         }
