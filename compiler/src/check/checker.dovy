@@ -1486,7 +1486,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return
         }
         // A reflective function is checked in each of its expansions only.
+        // The names its body reads still use their imports, expanded or
+        // not (a library may never call it itself).
         if ck.reflective[func] != null {
+            var i = fb + 1
+            while i < tree.afters[fb] {
+                if tree.kinds[i] == Kind.NAME_REF {
+                    ck.cx.markImportNamed(file, tree.textOf(i))
+                }
+                i += 1
+            }
             return
         }
         let blk = tree.child(fb, Kind.BLOCK)
