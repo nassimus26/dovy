@@ -1,0 +1,323 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The ORM's history, cache and sealed fields under load (docs/testing.md,
+// chapter 24.6 of the spec), over the PostgreSQL wire protocol to a
+// Dovy-DB server:
+//
+// - `@History`: many clients save changed copies of a few `@Version`
+//   rows, and bulk updates touch them too. Each write must leave exactly
+//   one version in `<table>_history`, in the same transaction: a save
+//   refused for a stale version leaves none. At the end each row's
+//   versions run 0, 1, 2, ... with no gap or double, each closes when the
+//   next opens, the open one is the row as it is, and `asOf(t)` gives the
+//   version valid at `t`.
+// - `@CachedRows`: each client reads its rows through its own database,
+//   which caches them; a write through that database drops the cache, so
+//   a client always reads back what it just wrote.
+// - `@Encrypted`: a sealed field is never stored as its text, reads back
+//   whole, and a deterministically sealed one is found by equality while
+//   other clients write.
+
+import sql
+import sql.{Crud, Migration}
+import time.{Instant}
+import dovydb.*
+import dovydb_server.{PgServer}
+
+@Table("oh_items")
+@History
+@CachedRows(ttl = 10min)
+value Item(
+    @Id pub id: Int,
+    pub qty: Int,
+    @Encrypted(deterministic = true) pub code: String,
+    @Encrypted pub note: String?,
+    @Version pub version: Int = 0,
+)
+
+@Repository
+trait ItemRepo : Crud<Item, Int> {
+    fun findByCode(code: String): Result<Item?>
+}
+
+internal fun codeOf(id: Int): String = "item-code-$id"
+
+// What the clients were told: per item, the writes acknowledged.
+internal shared class HistoryLedger() {
+    var writes: Map<Int, Int> = Map()
+    var bulks: List<Int> = []
+
+    internal fun wrote(id: Int) {
+        writes[id] = (writes[id] ?? 0) + 1
+    }
+
+    internal fun bulk(below: Int) {
+        bulks.add(below)
+    }
+
+    internal fun writesOf(id: Int): Int = writes[id] ?? 0
+    internal fun bulkList(): List<Int> = bulks
+}
+
+pub fun ormHistory(dir: String, c: OrmConfig): Report {
+    let stats = Stats()
+    let items = max(2, min(c.accounts, 8))
+    let settings = "${c.clients} clients, $items @History rows, @CachedRows, @Encrypted fields, seed ${c.seed}"
+    match sql.encryptWith(Bytes.zeros(32)) {
+        Ok(_) -> {}
+        Err(e) -> stats.failure("encryption key: ${e.message}")
+    }
+    let db = match Database.open(dir) {
+        Ok(d) -> d
+        Err(e) -> {
+            stats.failure("open: ${e.message}")
+            return reportOf("ORM history, cache and sealed fields", settings, stats, now())
+        }
+    }
+    let server = match PgServer.start(db) {
+        Ok(s) -> s
+        Err(e) -> {
+            stats.failure("server: ${e.detail}")
+            return reportOf("ORM history, cache and sealed fields", settings, stats, now())
+        }
+    }
+    let admin = connectTo(server.port).ok() ?? fail("connect")
+    let made = admin.apply([Migration("0001_history.sql", "create table oh_items (id int primary key, qty int not null, code text, note text, version int not null); create table oh_items_history (id int, qty int, code text, note text, version int, validFrom bigint, validTo bigint, changedBy text)")])
+    if made.ok() == null {
+        stats.failure("migration: $made")
+    }
+    let setup = ItemRepoImpl(admin)
+    for i in 0..<items {
+        let put = admin.asAuditor("setup") { setup.insert(Item(i, 0, codeOf(i), "first note of $i")) }
+        if put.ok() == null {
+            stats.failure("item $i: $put")
+        }
+    }
+    let ledger = HistoryLedger()
+    let start = now()
+    let deadline = start + c.duration.nanos
+    let load = TaskScope()
+    for w in 0..<c.clients {
+        let seed = c.seed * 3571 + w
+        load.spawn {
+            let rng = Rng.seeded(seed)
+            let conn = connectTo(server.port).ok() ?? fail("connect")
+            let repo = ItemRepoImpl(conn)
+            while now() < deadline {
+                let roll = rng.next(10)
+                if roll < 6 {
+                    historySave(conn, repo, w, rng, items, ledger, stats)
+                } else if roll == 6 {
+                    historyBulk(repo, rng, items, ledger, stats)
+                } else {
+                    // A sealed field found by equality while others write.
+                    let id = rng.next(items)
+                    match repo.findByCode(codeOf(id)) {
+                        Ok(found) -> {
+                            if found?.id != id {
+                                stats.failure("findByCode(${codeOf(id)}) found ${found?.id}")
+                            }
+                            stats.count("sealed lookups")
+                        }
+                        Err(e) -> {
+                            if not transient(e) {
+                                stats.failure("findByCode: ${e.message}")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let watch = watchdog(stats, 60s, load, { db.locks.describe() })
+    watch.join(load)
+    watch.close()
+    let report = reportOf("ORM history, cache and sealed fields", settings, stats, start)
+    checkHistory(admin, items, ledger, stats)
+    integrityOf(db, stats, "at the end")
+    server.close()
+    db.close()
+    return Report(report.workload, report.settings, report.seconds, report.operations, report.p50, report.p99, report.p999, report.maxMicros, stats.counters(), stats.failureList())
+}
+
+// A save of a changed copy under the client's name; a stale copy is tried
+// again. The client then reads the row back through its own (caching)
+// database and must see its write or a later one.
+internal fun historySave(conn: sql.Database, repo: ItemRepoImpl, w: Int, rng: Rng, items: Int, ledger: HistoryLedger, stats: Stats) {
+    let id = rng.next(items)
+    let began = now()
+    for _ in 0..<50 {
+        let read = match repo.get(id) {
+            Ok(x) -> x
+            Err(e) -> {
+                if not transient(e) {
+                    stats.failure("item $id: ${e.message}")
+                    return
+                }
+                continue
+            }
+        }
+        let saved = conn.asAuditor("client-$w") { repo.save(read.copy(qty = read.qty + 1, note = "note by client $w")) }
+        match saved {
+            Ok(row) -> {
+                ledger.wrote(id)
+                stats.latency(now() - began)
+                stats.count("history saves")
+                match repo.get(id) {
+                    Ok(back) -> {
+                        if back.version < row.version {
+                            stats.failure("client $w read item $id back at version ${back.version} after writing version ${row.version} (a stale cached row)")
+                        }
+                        if back.code != codeOf(id) {
+                            stats.failure("item $id read back with code ${back.code}")
+                        }
+                    }
+                    Err(e) -> {
+                        if not transient(e) {
+                            stats.failure("reading item $id back: ${e.message}")
+                        }
+                    }
+                }
+                return
+            }
+            Err(e) -> {
+                if transient(e) {
+                    stats.count("stale saves refused and retried")
+                    continue
+                }
+                stats.failure("save of item $id: ${e.message}")
+                return
+            }
+        }
+    }
+    stats.count("saves given up after 50 conflicts")
+}
+
+internal fun historyBulk(repo: ItemRepoImpl, rng: Rng, items: Int, ledger: HistoryLedger, stats: Stats) {
+    let below = 1 + rng.next(items)
+    for _ in 0..<50 {
+        let done = repo.db.asAuditor("bulk") { repo.query().filter { it.id < below }.set { it.qty }.to { it.qty + 1 }.update() }
+        match done {
+            Ok(n) -> {
+                if n != below {
+                    stats.failure("a bulk update below $below touched $n rows")
+                }
+                ledger.bulk(below)
+                stats.count("history bulk updates")
+                return
+            }
+            Err(e) -> {
+                if transient(e) {
+                    continue
+                }
+                stats.failure("bulk update below $below: ${e.message}")
+                return
+            }
+        }
+    }
+}
+
+internal fun checkHistory(admin: sql.Database, items: Int, ledger: HistoryLedger, stats: Stats) {
+    let repo = ItemRepoImpl(admin)
+    let bulks = ledger.bulkList()
+    for id in 0..<items {
+        let row = match repo.get(id) {
+            Ok(x) -> x
+            Err(e) -> {
+                stats.failure("item $id at the end: ${e.message}")
+                continue
+            }
+        }
+        var bulkHits = 0
+        for b in bulks {
+            if id < b {
+                bulkHits += 1
+            }
+        }
+        let writes = ledger.writesOf(id) + bulkHits
+        if row.qty != writes {
+            stats.failure("item $id has qty ${row.qty} after $writes acknowledged writes")
+        }
+        if row.version != writes {
+            stats.failure("item $id is at version ${row.version} after $writes acknowledged writes")
+        }
+        let versions = match repo.history(id) {
+            Ok(v) -> v
+            Err(e) -> {
+                stats.failure("history of item $id: ${e.message}")
+                continue
+            }
+        }
+        if versions.count != writes + 1 {
+            stats.failure("item $id has ${versions.count} versions in its history after its insert and $writes writes")
+        }
+        var open = 0
+        for i in 0..<versions.count {
+            let v = versions[i]
+            if v.row.version != i {
+                stats.failure("version $i of item $id in its history is numbered ${v.row.version}")
+                break
+            }
+            if v.validTo == null {
+                open += 1
+                if v.row != row {
+                    stats.failure("the open version of item $id is not the row: ${v.row} vs $row")
+                }
+            } else if i + 1 < versions.count and v.validTo != versions[i + 1].validFrom {
+                stats.failure("version $i of item $id closes at ${v.validTo}, the next opens at ${versions[i + 1].validFrom}")
+            }
+            if v.changedBy == null {
+                stats.failure("version $i of item $id names no writer")
+            }
+        }
+        if open != 1 {
+            stats.failure("item $id has $open open versions")
+        }
+        // As of a moment inside each closed version, that version is read.
+        var probes = 0
+        for i in 0..<versions.count {
+            let v = versions[i]
+            let to = v.validTo ?? continue
+            if to.nanos <= v.validFrom.nanos or probes >= 6 or i % max(1, versions.count / 6) != 0 {
+                continue
+            }
+            probes += 1
+            let at = Instant(v.validFrom.nanos + (to.nanos - v.validFrom.nanos) / 2)
+            let seen = repo.asOf(at).filter { it.id == id }.list()
+            match seen {
+                Ok(rows) -> {
+                    if rows.count != 1 or rows[0].version != v.row.version {
+                        stats.failure("item $id as of the middle of version $i reads ${rows.map({ r -> r.version })}")
+                    }
+                }
+                Err(e) -> stats.failure("item $id as of a time: ${e.message}")
+            }
+            stats.count("asOf reads checked")
+        }
+        stats.count("history versions checked", versions.count)
+    }
+    // Sealed fields are never stored as their text.
+    match admin.query("select code, note from oh_items") {
+        Ok(raw) -> {
+            for r in raw.rows {
+                let text = "${r[0].show()} ${r[1].show()}"
+                if text.contains("item-code") or text.contains("note") {
+                    stats.failure("a sealed field is stored as its text: $text")
+                }
+            }
+        }
+        Err(e) -> stats.failure("reading the stored fields: ${e.message}")
+    }
+    match admin.query("select code, note from oh_items_history") {
+        Ok(raw) -> {
+            for r in raw.rows {
+                let text = "${r[0].show()} ${r[1].show()}"
+                if text.contains("item-code") or text.contains("note") {
+                    stats.failure("a sealed field is stored in the history as its text: $text")
+                }
+            }
+        }
+        Err(e) -> stats.failure("reading the stored history: ${e.message}")
+    }
+}

@@ -294,6 +294,17 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             }
         }
         let done = d.execute(text, params)?
+        // A write that changed nothing (a stale `@Version`, or a row another
+        // transaction changed first) keeps no version. One that changed
+        // other rows than those found just before it (another transaction
+        // wrote between the two) cannot tell which versions to keep: it is
+        // refused as a serialization failure, to be run again.
+        if done.rows == 0 {
+            return Ok(done)
+        }
+        if done.rows != keys.count {
+            return Err(DbError(DbErrorKind.Conflict, "the rows of `${target.table}` changed while their versions were kept [40001]"))
+        }
         archive(target.table, key, keys, target.kind == "delete")?
         return Ok(done)
     }
