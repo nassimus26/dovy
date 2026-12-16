@@ -877,6 +877,38 @@ that compares their dumps.
    Left, in order: tiered storage, simulated fault runs, Kafka clients' own suites, benchmarks
    against Kafka (in the cloud).
 
+9. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
+   node (`cache/server` is the `dovy-cache` command, on package
+   `dovycache` in `cache/core`). `Store` is one `shared class` (its lock
+   is Redis's atomicity) holding a `Db` per SELECT index; each container
+   (hash, list, set, zset, stream) is a `shared class` mutated in place,
+   because `Map.update` copies values. `commands.dovy` holds 209 commands
+   with Redis's arity, flags and key positions (generated once by a
+   script; edit by hand now). Blocking commands: `Connection.waitFor`
+   asks `Store.runOrWait`, which adds the client to a queue in ticket
+   order under the store's lock; a write moves the queue to `woken`,
+   served one client at a time (each signals the next), so clients are
+   served in the order they blocked. A blocking command that found
+   nothing touches no key (else two blocked clients wake each other
+   forever). A watcher task reads the socket while a client waits, so a
+   client that hangs up ends its wait. Scripts are Dovy functions given
+   in `CacheOptions.scripts`, called with `FCALL`, undone on `Err`; `EVAL`
+   is refused. Tests: `cd cache/core && dovy test` (with a path argument
+   `dovy test` runs the default group instead). Redis 7.4.0's own suite
+   in the cloud: clone redis at 7.4.0, `apt install tcl redis-tools`,
+   start `dovy-cache --port 7379`, then `./runtest --host 127.0.0.1
+   --port 7379 --single unit/type/list --tags "-needs:debug -needs:repl
+   -needs:pfdebug -needs:save -needs:latency -needs:local-process"
+   --no-latency --clients 1`. Strings, incr, zset and stream pass fully;
+   list 246/248, set 113/115, hash 73/75; `unit/sort` needs `EVAL`;
+   keyspace and stream-cgroups have a few gaps (entries-read shown as nil,
+   COPY of a stream's node count, consumer active-time). Left, in order:
+   the cluster (hash slots, a Raft group per slot range on
+   `cluster.consensus`, MOVED/ASK, online resharding), persistence on
+   Dovy-DB's log, the `cache` backend for `@Cached`, keyspace
+   notifications and CLIENT TRACKING, redis-py's suite, benchmarks against
+   Redis (in the cloud), simulated fault runs.
+
 ## Deploying dovy.cc
 
 - Pushing to main runs the `deploy-site` workflow, which uploads `site/`,

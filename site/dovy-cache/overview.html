@@ -105,12 +105,12 @@
 <h1>Overview</h1>
 <p class="hero-lead">Dovy-Cache is an in-memory data store written in Dovy. It speaks Redis's protocol, so Redis clients and tools connect to it unchanged; it shards itself across a cluster and moves its slots online when a node joins or fails; and it can keep its data on Dovy-DB's write-ahead log when a cache must survive a restart.</p>
 </header>
-<div class="note"><strong>Status.</strong> The server is planned (step 5.2 of the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>, 0% today), after the compiler written in Dovy. The cache inside one program, <code>cache.Cache</code> and <code>@Cached</code>, works today and is tested. See <a href="status.html">Status</a>.</div>
+<div class="note"><strong>Status.</strong> The server runs as one node and passes most of Redis 7.4's own test suite (step 5.2 of the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>, about 40%); the cluster is next. The cache inside one program, <code>cache.Cache</code> and <code>@Cached</code>, works and is tested. See <a href="status.html">Status</a>.</div>
 <h2 id="two-forms-one-cache">Two forms, one cache</h2>
 <div class="table"><table>
 <tr><th>Form</th><th>What it is</th><th>Status</th></tr>
 <tr><td><strong>In a program</strong></td><td><code>cache.Cache&lt;K, V&gt;</code>: a map safe from every fiber, with a size bound, a time to live, statistics and loads that run once per key; <code>@Cached</code> and <code>memoize</code> on top of it</td><td>Works today</td></tr>
-<tr><td><strong>As a server</strong></td><td>A cluster of nodes that answer Redis's protocol, RESP2 and RESP3, with the Redis data types, pub/sub, transactions and scripts</td><td>Planned</td></tr>
+<tr><td><strong>As a server</strong></td><td>A cluster of nodes that answer Redis's protocol, RESP2 and RESP3, with the Redis data types, pub/sub, transactions and scripts</td><td>One node works; the cluster is planned</td></tr>
 </table></div>
 <p>The two meet in services: <code>@Cached</code> keeps its entries in the program by default, and will take the server as its store when a service asks for a cache shared between its instances (<a href="caching-in-services.html">Caching in services</a>).</p>
 <h2 id="why-a-cache-written-in-dovy">Why a cache written in Dovy</h2>

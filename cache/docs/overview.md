@@ -2,14 +2,14 @@
 
 Dovy-Cache is an in-memory data store written in Dovy. It speaks Redis's protocol, so Redis clients and tools connect to it unchanged; it shards itself across a cluster and moves its slots online when a node joins or fails; and it can keep its data on Dovy-DB's write-ahead log when a cache must survive a restart.
 
-> **Status.** The server is planned (step 5.2 of the [roadmap](../../spec/roadmap.md), 0% today), after the compiler written in Dovy. The cache inside one program, `cache.Cache` and `@Cached`, works today and is tested. See [Status](status.md).
+> **Status.** The server runs as one node and passes most of Redis 7.4's own test suite (step 5.2 of the [roadmap](../../spec/roadmap.md), about 40%); the cluster is next. The cache inside one program, `cache.Cache` and `@Cached`, works and is tested. See [Status](status.md).
 
 ## Two forms, one cache
 
 | Form | What it is | Status |
 |---|---|---|
 | **In a program** | `cache.Cache<K, V>`: a map safe from every fiber, with a size bound, a time to live, statistics and loads that run once per key; `@Cached` and `memoize` on top of it | Works today |
-| **As a server** | A cluster of nodes that answer Redis's protocol, RESP2 and RESP3, with the Redis data types, pub/sub, transactions and scripts | Planned |
+| **As a server** | A cluster of nodes that answer Redis's protocol, RESP2 and RESP3, with the Redis data types, pub/sub, transactions and scripts | One node works; the cluster is planned |
 
 The two meet in services: `@Cached` keeps its entries in the program by default, and will take the server as its store when a service asks for a cache shared between its instances ([Caching in services](caching-in-services.md)).
 
