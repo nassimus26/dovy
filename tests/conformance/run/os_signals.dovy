@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `os.signals` (chapter 17.12, "Signals as events"): a program that
+// listens for a signal that does not come learns that none arrived, each
+// time and from every fiber, and ends by itself. (Arrivals are tested by
+// sending signals to built programs: `programs_end_in_order_when_asked`.)
+import os
+import os.{Signal}
+
+fun main() {
+    let reloads = os.signals(Signal.Hangup)
+    print(reloads.arrived())
+    let logs = os.signals(Signal.User1)
+    let other = async { logs.arrived() or reloads.arrived() }
+    print(await other)
+    print(os.signals(Signal.User2).arrived())
+    print(os.shutdownAsked() == null)
+}

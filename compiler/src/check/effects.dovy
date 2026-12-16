@@ -700,6 +700,45 @@ internal class LockPass(internal ck: Checker) {
         return out.join(" → ")
     }
 
+    // What each function called `name` (`f`, `Type.f` or the end of a
+    // qualified name) may do, with the call path of each effect (chapter
+    // 18.2): park, take the locks of other classes, hold its own object's
+    // lock.
+    fun effectsReport(name: String): String {
+        var out = StringBuilder()
+        var any = false
+        var f = 0
+        while f < program.funcs.count {
+            let full = program.funcs[f].name
+            if (full == name or full.endsWith(".$name")) and ck.bodies[f] != null {
+                any = true
+                out.append("$full\n")
+                if marked(f, "NoSuspend") {
+                    out.append("  @NoSuspend\n")
+                }
+                let own = lockOf(f)
+                if own >= 0 {
+                    out.append("  holds the lock of `${className(own)}`\n")
+                }
+                if anyPark[f] != null {
+                    out.append("  may park: ${parkPath(f, false)}\n")
+                } else {
+                    out.append("  never parks\n")
+                }
+                let taken = takes[f]
+                if taken != null {
+                    for adt in taken.keys.sorted() {
+                        if adt != own {
+                            out.append("  takes the lock of `${className(adt)}`: ${takePath(f, adt)}\n")
+                        }
+                    }
+                }
+            }
+            f += 1
+        }
+        return if any then out.build() else "no function with a body is called `$name`\n"
+    }
+
     // `fetch → Connection.read → \`sleep\``: how `n` comes to park.
     fun parkPath(n: Int, isStrict: Bool): String {
         var out: List<String> = [nodeName(n)]
@@ -1269,6 +1308,9 @@ internal class LockPass(internal ck: Checker) {
                 errors.add(BodyError(fileOf(f), nameStart(f), "`${program.funcs[f].name}` holds no lock, so `@ParksLocked` says nothing", help = "only a method of a `shared class` with a `var` field holds its object's lock"))
             }
             f += 1
+        }
+        if cx.effectsOf != "" {
+            ck.effectsReport = effectsReport(cx.effectsOf)
         }
         // `@NoSuspend` (chapter 11.6): the function never parks, through
         // any call it may make.

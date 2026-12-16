@@ -690,10 +690,61 @@ test "two sessions that open a table at the same time share one sequence of row 
     let shared = Schema()
     let cat = Catalog([Tables()])
     let t = db.begin()
-    let a = shared.adopt(cat.table(t, "pairs").ok() ?? fail("first open"))
-    let b = shared.adopt(cat.table(t, "pairs").ok() ?? fail("second open"))
+    let definition = (cat.find(t, "pairs").ok() ?? null)?.definition ?? fail("no entry")
+    let a = shared.adopt(cat.table(t, "pairs").ok() ?? fail("first open"), definition)
+    let b = shared.adopt(cat.table(t, "pairs").ok() ?? fail("second open"), definition)
     let x = a.insert(t, [Datum.I(1)]).ok() ?? -1
     let y = b.insert(t, [Datum.I(2)]).ok() ?? -1
     assert x > 0 and y > 0 and x != y
     t.rollback()
+}
+
+test "the integrity pass finds nothing in sound tables, and finds a lost index entry and a stray unique key" {
+    let db = open("integrity")
+    let s = Session(db)
+    ok(s, "create table people (id int primary key, email text unique, age int not null, check (age >= 0))")
+    ok(s, "create index people_age on people (age)")
+    ok(s, "insert into people values (1, 'a@x', 30), (2, 'b@x', 40), (3, null, 50)")
+    ok(s, "update people set age = 31 where id = 1")
+    ok(s, "delete from people where id = 2")
+    assert (s.checkIntegrity().ok() ?? ["failed"]) == []
+    // Damage the index and the unique keys behind SQL's back.
+    let t = db.begin()
+    let entries = t.kvScan("I/".bytes(), "I0".bytes()).ok() ?? []
+    assert entries.count == 2
+    _ = t.kvDelete(entries[0].0)
+    _ = t.kvPut("U/stray".bytes(), Bytes.empty())
+    let uniques = t.kvScan("U/".bytes(), "U0".bytes()).ok() ?? []
+    var extra = uniques[0].0
+    extra = extra.add("zz".bytes())
+    _ = t.kvPut(extra, uniques[0].1)
+    _ = t.commit()
+    let problems = s.checkIntegrity().ok() ?? []
+    assert problems.any({ it.contains("index") and it.contains("1 entries for 2 rows") })
+    assert problems.any({ it.contains("no entry for row") })
+    assert problems.any({ it.contains("unique key") and it.contains("entries for") })
+    db.close()
+}
+
+test "a table dropped and created again with other columns is seen with its new columns" {
+    let db = open("recreate")
+    let s = Session(db)
+    ok(s, "create table t (id int primary key, name text)")
+    ok(s, "insert into t values (1, 'a')")
+    ok(s, "drop table t")
+    ok(s, "create table t (id int primary key, name text, price float)")
+    ok(s, "insert into t (id, name, price) values (1, 'b', 2.5)")
+    assert q(s, "select id, name, price from t") == ["1|b|2.5"]
+    db.close()
+}
+
+test "two sessions opened on one database without a shared schema keep each other's rows" {
+    let db = open("two-sessions")
+    let a = Session(db)
+    ok(a, "create table notes (body text)")
+    let b = Session(db)
+    ok(a, "insert into notes values ('from a')")
+    ok(b, "insert into notes values ('from b')")
+    assert q(Session(db), "select body from notes order by body") == ["from a", "from b"]
+    db.close()
 }

@@ -36,7 +36,7 @@
 import codegen.{buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, cpuFeatures, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
 import driver.{BillOptions, msvcLinker, loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, BuildUnit, Fetching}
 import fs
-import check.clusterManifest
+import check.{clusterManifest, Session}
 import lower.{checkUnitProgram, Checked}
 import configfiles.{checkProject, projectFiles, Severity}
 import driver.{render, renderWarning, colored, importForExamples, Diagnostic}
@@ -1142,7 +1142,7 @@ fun printErrorText(text: String) {
 
 // Check `unit` without lowering it, printing what checking found, as
 // `dovy test` checks the program without its tests first.
-internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = false): Result<Unit, String> {
+internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = false, effectsOf: String = ""): Result<Unit, String> {
     var texts: List<String> = []
     for f in unit.files {
         texts.add(f.text)
@@ -1150,7 +1150,13 @@ internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = 
     let saved = savedUnit(request.prelude, unitLayout(unit), texts, unit.migrationTexts)
     // `@When(profile = "release")` (chapter 12.7).
     saved.layout.release = request.release
+    saved.layout.effectsOf = effectsOf
     let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name, lower)
+    // `--effects NAME`: what the lock proofs found, when they ran.
+    let effects = checked.checker?.effectsReport
+    if effects != null {
+        let _ = fs.stdout().write(effects)
+    }
     // The warnings shown are kept with the cache's record of the build,
     // to be shown again when it is linked again unchanged.
     var warned = StringBuilder()
@@ -1166,17 +1172,33 @@ internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = 
 
 // `dovyc check [PATH]`, as `dovy check`: the program is loaded, checked
 // and lowered, what that finds is printed, and nothing is built. The exit
-// status. (`--json` is `checkJsonCommand`; `--watch` and `--effects` are
-// only in `dovy` so far.)
+// status. (`--json` is `checkJsonCommand`.)
 internal fun checkCommand(args: List<String>): Int {
     var build = ["build"]
     var named = false
+    var effectsOf = ""
+    var watching = false
     var i = 1
     while i < args.count {
         let a = args[i]
-        if a == "--watch" or a == "--effects" {
-            printError("error: `dovyc check` has no `$a` yet; `dovy check $a` has")
-            return 2
+        if a == "--watch" {
+            watching = true
+            i += 1
+            continue
+        }
+        if a == "--effects" or a.startsWith("--effects=") {
+            if a != "--effects" {
+                effectsOf = a.__slice(10, a.byteCount)
+            } else if i + 1 < args.count {
+                i += 1
+                effectsOf = args[i]
+            }
+            if effectsOf == "" {
+                printError("error: usage: dovyc check [PATH] [--effects NAME]")
+                return 2
+            }
+            i += 1
+            continue
         }
         build.add(a)
         if ["--std", "--prelude", "--runtime", "--target"].contains(a) and i + 1 < args.count {
@@ -1197,7 +1219,16 @@ internal fun checkCommand(args: List<String>): Int {
             return 2
         }
     }
-    match checkedAlone(request) {
+    if watching {
+        match watched(request) {
+            Ok(_)  -> return 0
+            Err(e) -> {
+                printError("error: $e")
+                return 1
+            }
+        }
+    }
+    match checkedAlone(request, effectsOf) {
         Ok(_)  -> return 0
         Err(e) -> {
             // "" for errors already reported.
@@ -1209,7 +1240,16 @@ internal fun checkCommand(args: List<String>): Int {
     }
 }
 
-fun checkedAlone(request: BuildRequest): Result<Unit, String> {
+// The unit `request` names as it is on disk now, for what watches it
+// (`run --watch`, and `test --watch` with the test code and the
+// development dependencies).
+internal fun watchedUnit(request: BuildRequest, tests: Bool): Result<BuildUnit, String> {
+    let how = fetching(request.offline, request.target)
+    how.singleOut = os.tempDir()
+    return loadUnit(request.path, request.std, tests, how)
+}
+
+fun checkedAlone(request: BuildRequest, effectsOf: String): Result<Unit, String> {
     if not fs.exists(fs.join(request.prelude, "prelude.dovy")) {
         return Err("no prelude.dovy in ${request.prelude}: give its directory with --prelude DIR or DOVY_PRELUDE")
     }
@@ -1221,7 +1261,56 @@ fun checkedAlone(request: BuildRequest): Result<Unit, String> {
     // temporary directory, as `dovy check` puts it.
     how.singleOut = os.tempDir()
     let unit = loadUnit(request.path, request.std, false, how)?
-    return checkProgram(request, unit, true)
+    return checkProgram(request, unit, true, effectsOf)
+}
+
+// `dovyc check --watch`, as `watch` of crates/dovy_cli/src/main.rs: check,
+// then check again after each change, with one incremental session
+// (chapter 21.3), until interrupted or the project no longer loads.
+fun watched(request: BuildRequest): Result<Unit, String> {
+    if not fs.exists(fs.join(request.prelude, "prelude.dovy")) {
+        return Err("no prelude.dovy in ${request.prelude}: give its directory with --prelude DIR or DOVY_PRELUDE")
+    }
+    if not fs.exists(request.std) {
+        return Err("no standard library in ${request.std}: give its directory with --std DIR or DOVY_STD")
+    }
+    let how = fetching(request.offline, request.target)
+    how.singleOut = os.tempDir()
+    let session = Session()
+    var last: List<String>? = null
+    let color = colored()
+    while true {
+        let unit = loadUnit(request.path, request.std, false, how)?
+        var texts: List<String> = []
+        for f in unit.files {
+            texts.add(f.text)
+        }
+        if last == null or last != texts {
+            let start = __monotonicNanos()
+            let saved = savedUnit(request.prelude, unitLayout(unit), texts, unit.migrationTexts)
+            saved.layout.release = request.release
+            let _ = session.unitBodies(saved.files, saved.layout)
+            let took = __monotonicNanos() - start
+            let errors = session.errors
+            var i = 0
+            while i < errors.count and i < SHOWN_ERRORS {
+                let p = errors[i]
+                let path = if p.file < saved.displays.count then saved.displays[p.file] else PRELUDE_NAME
+                let tree = saved.files[if p.file < saved.files.count then p.file else saved.files.count - 1]
+                let end = if p.end >= 0 then p.end else spanEnd(tree, p.start)
+                printRendered(render(Diagnostic(path, tree.text, p.start, end, p.message, p.help), color))
+                i += 1
+            }
+            let verdict = if errors.count == 0 then "no errors" else if errors.count == 1 then "1 error" else "${errors.count} errors"
+            let st = session.stats
+            let bodies = if st.checked == 1 then "1 body" else "${st.checked} bodies"
+            let ms = f64(took) / 1000000.0
+            printError("[${unit.name}] $verdict; $bodies checked, ${st.reused} reused, in ${ms:.1} ms")
+            last = texts
+        }
+        sleep(250ms)
+    }
+    return Ok(Unit)
 }
 
 // How many errors are shown; the others are counted.

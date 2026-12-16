@@ -2204,7 +2204,16 @@ impl<'a> BodyCk<'a> {
         self.loaded_params(decl);
         let Some(body) = child(decl, FUN_BODY) else { return };
         // A reflective function is checked in each of its expansions only.
+        // The names its body reads still use their imports, expanded or
+        // not (a library may never call it itself).
         if self.cx.reflect.is_template(self.func) {
+            let names: Vec<String> =
+                body.descendants().filter(|n| n.kind() == NAME_REF).map(|n| n.text().to_string()).collect();
+            for (i, imp) in self.cx.pkgs.imports[self.file].iter().enumerate() {
+                if names.contains(&imp.bind) {
+                    self.cx.pkgs.used.borrow_mut().insert((self.file, i));
+                }
+            }
             return;
         }
         // `= { ... }` is an expression body: its type is inferred.

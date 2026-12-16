@@ -9,7 +9,7 @@
 // after it, as `dovy evaluated` does.
 
 import syntax.Tree
-import hir.{Collected, collected, collectedProject, Layout, SOURCE_CONST}
+import hir.{Collected, collected, collectedProject, Layout, Problem, SOURCE_CONST}
 
 // The dump of the bodies of the first of `files` once evaluated, the
 // prelude being the last.
@@ -50,6 +50,23 @@ internal fun dumpChecked(cx: Collected, packages: List<String>, project: Bool, i
     // As `after_bodies`: a single file is a library, with no `main`.
     let needsMain = project and not cx.library
     let found = afterBodies(ck, cx.program.problems.count + ck.errors.count, needsMain)
+    if incr != null {
+        // Every error with where it ends and its help, for a caller that
+        // shows them (`check --watch`): the first pass's, the bodies',
+        // then those of the checks that need every body, by file and
+        // start.
+        var all: List<Problem> = []
+        for p in cx.program.problems {
+            all.add(p)
+        }
+        for e in ck.errors {
+            all.add(Problem(e.file, e.start, e.end, e.message, e.help))
+        }
+        for e in found {
+            all.add(Problem(e.file, e.start, e.end, e.message, e.help))
+        }
+        incr.errors = problemsInOrder(all)
+    }
     let dumper = Dumper(cx.program, ck.names)
     var out = StringBuilder()
     f = 0
@@ -104,6 +121,19 @@ internal fun dumpChecked(cx: Collected, packages: List<String>, project: Bool, i
         }
     }
     return out.build()
+}
+
+// `errors` sorted by file, then by start, keeping the order of equal ones.
+fun problemsInOrder(errors: List<Problem>): List<Problem> {
+    var out: List<Problem> = []
+    for p in errors {
+        var at = out.count
+        while at > 0 and (out[at - 1].file > p.file or (out[at - 1].file == p.file and out[at - 1].start > p.start)) {
+            at -= 1
+        }
+        out.insert(at, p)
+    }
+    return out
 }
 
 // A key that sorts errors by file first, in a project.

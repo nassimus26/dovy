@@ -19,12 +19,18 @@ internal fun runCommand(args: List<String>): Int {
     var build = ["build"]
     var program: List<String> = []
     var named = false
+    var watching = false
     var i = 1
     while i < args.count {
         let a = args[i]
         if a == "--" {
             program = args.drop(i + 1)
             break
+        }
+        if a == "--watch" {
+            watching = true
+            i += 1
+            continue
         }
         build.add(a)
         if VALUED.contains(a) and i + 1 < args.count {
@@ -75,6 +81,11 @@ internal fun runCommand(args: List<String>): Int {
     // A single file builds in a directory of this run, so that runs side
     // by side never write each other's objects; it is removed at the end.
     let scratch = fs.join(fs.join(os.tempDir(), "dovy-run"), "${__monotonicNanos()}")
+    if watching {
+        let status = watchedRun(request, scratch, program)
+        removeAll(scratch)
+        return status
+    }
     let status = built(request, scratch, program)
     removeAll(scratch)
     return status
@@ -106,6 +117,187 @@ fun built(request: BuildRequest, scratch: String, program: List<String>): Int {
     let status = started.wait().ok() ?? -1
     // A program a signal ended has no exit status.
     return if status < 0 then 1 else status
+}
+
+// How long a program asked to end has before it is ended by force.
+const WATCH_GRACE: Duration = 5s
+
+// `dovyc run --watch` (chapter 18.7), as crates/dovy_cli/src/watchrun.rs:
+// the program is built and started, and built and started again whenever
+// a file of it changes.
+//
+// - Watched: every source file of the unit, `dovy.toml`, and the files
+//   under `config/` and `migrations/`, read again four times a second.
+// - A change is built first. Only when the build succeeds is the running
+//   program asked to end (`SIGTERM`, which `os.awaitShutdown` hears),
+//   ended by force after `WATCH_GRACE`, and the new one started. When the
+//   build fails the last build keeps running.
+// - The program runs from a copy of its own beside the build's output, so
+//   that a build never writes the file a running program is.
+// - Asked to end itself, the compiler ends the program first.
+fun watchedRun(request: BuildRequest, scratch: String, program: List<String>): Int {
+    var last: List<String>? = null
+    var name = "dovyc"
+    var running: os.Process? = null
+    var live = ""
+    var ended = true
+    var round = 0
+    while true {
+        let by = os.shutdownAsked()
+        if by != null {
+            let child = running
+            if child != null {
+                watchStop(child)
+                let _ = fs.remove(live)
+            }
+            return if by == os.Shutdown.Interrupt then 130 else 143
+        }
+        let now = watchSeen(request, false)
+        if last == null or last != now.files {
+            if now.name != "" {
+                name = now.name
+            }
+            if last != null {
+                printError("[$name] change seen, building")
+            }
+            var exe = ""
+            if now.failure != "" {
+                printError("error: ${now.failure}")
+            } else {
+                match buildProgram(request, scratch) {
+                    Ok(path) -> {
+                        exe = path
+                    }
+                    Err(e)   -> {
+                        // "" for errors already reported.
+                        if e != "" {
+                            printError("error: $e")
+                        }
+                    }
+                }
+            }
+            if exe != "" {
+                let child = running
+                if child != null {
+                    watchStop(child)
+                    let _ = fs.remove(live)
+                }
+                round += 1
+                live = "$exe.run$round"
+                match watchStart(exe, live, program) {
+                    Ok(p)  -> {
+                        printError("[$name] ${if last != null then "restarted" else "started"}")
+                        running = p
+                        ended = false
+                    }
+                    Err(e) -> {
+                        printError("error: $e")
+                        running = null
+                        ended = true
+                    }
+                }
+            } else if ended {
+                printError("[$name] not started: the build failed; waiting for a change")
+            } else {
+                printError("[$name] not restarted: the build failed; the last build keeps running")
+            }
+            last = now.files
+        }
+        let child = running
+        if not ended and child != null {
+            let status = child.status().ok() ?? null
+            if status != null {
+                let how = if status < 0 then "a signal" else "status $status"
+                printError("[$name] ended with $how; waiting for a change")
+                ended = true
+            }
+        }
+        __sleepFor(250ms)
+    }
+    return 0
+}
+
+// What a change is told by: the unit's name and each watched file's path
+// and contents, or why the unit cannot be read.
+internal class WatchSeen {
+    internal var name = ""
+    internal var files: List<String> = []
+    internal var failure = ""
+}
+
+internal fun watchSeen(request: BuildRequest, tests: Bool): WatchSeen {
+    let seen = WatchSeen()
+    let unit = match watchedUnit(request, tests) {
+        Ok(u)  -> u
+        Err(e) -> {
+            seen.failure = e
+            seen.files = ["", e]
+            return seen
+        }
+    }
+    seen.name = unit.name
+    for f in unit.files {
+        seen.files.add(f.path)
+        seen.files.add(f.text)
+    }
+    if unit.root != "" {
+        let manifest = fs.join(unit.root, "dovy.toml")
+        seen.files.add(manifest)
+        seen.files.add(fs.readText(manifest).ok() ?? "")
+        var beside: List<String> = []
+        for dir in ["config", "migrations"] {
+            watchUnder(fs.join(unit.root, dir), &beside)
+        }
+        for b in beside {
+            seen.files.add(b)
+        }
+    }
+    return seen
+}
+
+// Every file under `dir`, in order, with its contents.
+fun watchUnder(dir: String, out: inout List<String>) {
+    let names = fs.list(dir).ok() ?? return
+    for n in names.sorted() {
+        let path = fs.join(dir, n)
+        if fs.isDirectory(path) {
+            watchUnder(path, &out)
+        } else {
+            out.add(path)
+            out.add(match fs.readBytes(path) {
+                Ok(bytes) -> bytes.base64()
+                Err(_)    -> ""
+            })
+        }
+    }
+}
+
+// Start the program built at `exe` from `live`, a copy of its own.
+fun watchStart(exe: String, live: String, program: List<String>): Result<os.Process, String> {
+    if fs.rename(exe, live).ok() == null {
+        return Err("cannot write $live")
+    }
+    // `dovy run` runs in the `dev` profile unless one is chosen (24.3).
+    var env: Map<String, String?> = [:]
+    if os.env("DOVY_PROFILE") == null {
+        env["DOVY_PROFILE"] = "dev"
+    }
+    return match os.start(live, program, env = env, stdin = os.Stdio.Inherit, stdout = os.Stdio.Inherit, stderr = os.Stdio.Inherit) {
+        Ok(p)  -> Ok(p)
+        Err(e) -> Err("cannot run $live: ${e.message}")
+    }
+}
+
+// Ask the program to end, end it by force when it has not left after
+// `WATCH_GRACE`, and give it up. Windows has no such request.
+fun watchStop(child: os.Process) {
+    if (child.status().ok() ?? null) == null {
+        if child.signal(15).ok() != null {
+            let _ = child.waitFor(WATCH_GRACE)
+        }
+        let _ = child.kill()
+    }
+    child.close()
 }
 
 // `dovyc new NAME`: the exit status.

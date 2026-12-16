@@ -8,6 +8,8 @@ One command does everything: it builds, runs, tests, formats and documents progr
 |---|---|
 | `dovy new <name>` | Creates a project in a new directory |
 | `dovy run [file] [-- args]` | Builds and runs; arguments after `--` go to the program |
+| `dovy run --watch` | Builds and starts the program again at every change; a build that fails leaves the last one running |
+| `dovy task [name]` | Runs a command the project named under `[tasks]`; without a name, lists them |
 | `dovy build [file]` | Builds an executable: `target/dev/<name>`, or `target/release/<name>` with `--release` |
 | `dovy check [file]` | Checks for errors without generating code: the fastest feedback (`--json` for tools) |
 | `dovy fix [file]` | Applies the fixes that keep what the program does, and lists the others |
@@ -28,6 +30,50 @@ Useful build options:
 | `--features a,b` / `--no-default-features` | Chooses the project's features |
 | `--offline` | Uses only the cache and `vendor/`, never the network |
 
+### Working on a service: `run --watch` and tasks
+
+`dovy run --watch` is the loop of working on a program that keeps running. It builds and starts the program, then watches its sources, `dovy.toml`, `config/` and `migrations/`:
+
+```text
+$ dovy run --watch
+[shop] started
+listening on 8080
+[shop] change seen, building
+[shop] restarted
+listening on 8080
+[shop] change seen, building
+error: cannot find `ordr`
+ --> src/orders.dovy:41:12
+[shop] not restarted: the build failed; the last build keeps running
+```
+
+- The change is built while the program keeps running. Only a build that succeeds replaces it, so a line half typed never takes the service down.
+- The old program is asked to end as a deploy would ask it (`SIGTERM`), and has five seconds. A server that uses `serveUntilShutdown` answers the requests it has first ([web services](10-web-services.md#stopping-in-order)).
+- What follows `--` goes to the program at each start: `dovy run --watch -- --port 9000`.
+- Ctrl-C ends both.
+
+Name the commands a project runs often under `[tasks]`, so that nobody has to remember them:
+
+```toml
+[tasks]
+dev = "run --watch"
+seed = ["run", "tools/seed.dovy", "--", "the first shop"]   # a list when a word holds a blank
+ci = "task checks"                                           # a task may run another
+checks = "test --release"
+```
+
+```text
+$ dovy task
+checks  dovy test --release
+ci      dovy task checks
+dev     dovy run --watch
+seed    dovy run tools/seed.dovy -- the first shop
+$ dovy task dev
+[shop] started
+```
+
+A task is a `dovy` command, not a shell line, so it does the same on Windows, macOS and Linux; a step that needs another program is a Dovy script the task runs. It runs in the directory of the `dovy.toml` that declares it, from anywhere in the project, and a member of a workspace has the workspace's tasks too.
+
 A build whose inputs did not change is skipped: `dovy build` and `dovy run` keep a fingerprint of every source file, embedded file, C header and library, option and `DOVY_*` variable, and of the `dovy` executable itself, and reuse the executable when they all match.
 
 ## Test, format and document
@@ -36,6 +82,7 @@ A build whose inputs did not change is skipped: `dovy build` and `dovy run` keep
 |---|---|
 | `dovy test` | Runs `test` blocks, `*_test.dovy` files and `tests/`, in parallel |
 | `dovy test --release` | The same tests against the optimized build |
+| `dovy test --watch` | Runs the tests again at every change, until stopped |
 | `dovy test --changed` | Only the tests that uncommitted changes can affect |
 | `dovy test --doc` | Only the examples in `///` comments, which every `dovy test` also runs |
 | `dovy test --coverage` | Also writes `target/test/lcov.info`; `--coverage-min 80` fails below 80% |
@@ -106,6 +153,9 @@ json = []
 
 [profile.release]
 lto = true
+
+[tasks]                                                      # `dovy task dev`
+dev = "run --watch"
 ```
 
 | Section | What it holds |

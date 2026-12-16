@@ -2995,6 +2995,715 @@ fn dovyc_migrates_python_as_dovy_does() {
     assert_eq!(same(&[], &["--from", "python", "shop.py", "--out", "@/none"]).0, Some(1));
 }
 
+const LEDGER: &str = r#"shared class Ledger {
+    var total = 0
+
+    pub fun sum(): Int = total
+
+    pub fun add(n: Int) {
+        total += n
+    }
+
+    @ParksLocked
+    pub fun settle(n: Int) {
+        sleep(1ms)
+        total += n
+    }
+}
+
+shared class Audit(let ledger: Ledger) {
+    var seen = 0
+
+    pub fun record(n: Int) {
+        seen += 1
+        ledger.add(n)
+    }
+}
+
+fun pause() {
+    sleep(1ms)
+}
+
+fun slowly(l: Ledger) {
+    pause()
+    l.add(1)
+}
+
+@NoSuspend
+fun plain(a: Int): Int = a + 1
+
+fun main() {
+    let l = Ledger()
+    let a = Audit(l)
+    a.record(2)
+    l.settle(3)
+    slowly(l)
+    print(plain(l.sum()))
+}
+"#;
+
+/// `dovyc check` with `--effects NAME` and `--watch` says what `dovy
+/// check` says: what each function may do while it runs (chapter 9.9),
+/// and, watching, the errors and the verdict after each change, the
+/// second check reusing the bodies the change left alone (chapter 21.3).
+#[test]
+fn dovyc_explains_effects_and_watches_as_dovy_does() {
+    if cfg!(windows) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    let rust = PathBuf::from(env!("CARGO_BIN_EXE_dovy"));
+    let hello = base.join("runtime");
+    write(&hello, "plain.dovy", "fun main() {\n    print(1)\n}\n");
+    let built = Command::new(&rust).args(["build", "plain.dovy"]).current_dir(&hello).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let command = |who: &str| -> Command {
+        let work = base.join(format!("by-{who}"));
+        let mut cmd = if who == "rust" {
+            Command::new(&rust)
+        } else {
+            let mut c = Command::new(&exe);
+            c.env("DOVY_STD", root().join("std"))
+                .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+                .env("DOVY_RUNTIME_DIR", hello.join(".dovy-build"));
+            c
+        };
+        cmd.arg("check").current_dir(&work).env("NO_COLOR", "1");
+        cmd
+    };
+    for who in ["rust", "dovyc"] {
+        write(&base.join(format!("by-{who}")), "dovy.toml", "[package]\nname = \"ledger\"\nversion = \"0.1.0\"\n");
+        write(&base.join(format!("by-{who}")), "src/main.dovy", LEDGER);
+    }
+    let run = |who: &str, args: &[&str]| -> (Option<i32>, String, String) {
+        let out = command(who).args(args).output().unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let same = |args: &[&str]| -> (Option<i32>, String, String) {
+        let a = run("rust", args);
+        let b = run("dovyc", args);
+        assert_eq!(a, b, "`check {}` of dovy, then of dovyc", args.join(" "));
+        b
+    };
+    assert_eq!(same(&[]), (Some(0), String::new(), String::new()));
+    for name in ["sum", "add", "settle", "pause", "slowly", "plain", "main", "nope"] {
+        let (status, out, _) = same(&["--effects", name]);
+        assert_eq!(status, Some(0), "{name}");
+        assert!(!out.is_empty(), "{name}");
+    }
+    let record = same(&["--effects=record"]).1;
+    assert!(record.contains("  takes the lock of `Ledger`: Audit.record → Ledger.add\n"), "{record}");
+    let settle = same(&["--effects", "settle"]).1;
+    assert!(
+        settle.contains("Ledger.settle\n  holds the lock of `Ledger`\n  may park: Ledger.settle → `sleep`\n"),
+        "{settle}"
+    );
+    assert!(same(&["--effects", "plain"]).1.contains("plain\n  @NoSuspend\n  never parks\n"));
+    assert_eq!(same(&["--effects", "nope"]).1, "no function with a body is called `nope`\n");
+    // Each says in its own words how the command is used.
+    assert_eq!(run("rust", &["--effects"]).0, Some(2));
+    assert_eq!(run("dovyc", &["--effects"]).0, Some(2));
+
+    // Watching: the first check, one after an edit that leaves two
+    // errors, one after an edit that mends them.
+    let broken = LEDGER.replace("a.record(2)", "a.record(\"two\")\n    print(nope)");
+    let mended = LEDGER.replace("a.record(2)", "a.record(4)");
+    let watched = |who: &str| -> String {
+        let log = base.join(format!("{who}.log"));
+        let mut child = command(who)
+            .arg("--watch")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        let verdicts = |n: usize| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(180);
+            loop {
+                let text = std::fs::read_to_string(&log).unwrap_or_default();
+                if text.lines().filter(|l| l.starts_with("[ledger] ")).count() >= n && text.ends_with('\n') {
+                    return;
+                }
+                if std::time::Instant::now() > until {
+                    panic!("{who} gave no verdict {n}:\n{text}");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        };
+        verdicts(1);
+        std::fs::write(base.join(format!("by-{who}")).join("src/main.dovy"), &broken).unwrap();
+        verdicts(2);
+        std::fs::write(base.join(format!("by-{who}")).join("src/main.dovy"), &mended).unwrap();
+        verdicts(3);
+        child.kill().unwrap();
+        let _ = child.wait();
+        std::fs::write(base.join(format!("by-{who}")).join("src/main.dovy"), LEDGER).unwrap();
+        std::fs::read_to_string(&log).unwrap()
+    };
+    // Without the time: both check and reuse the same bodies.
+    let verdicts_only = |text: &str| -> String {
+        text.lines()
+            .map(|l| if l.starts_with("[ledger] ") { l.split(", in ").next().unwrap_or(l) } else { l })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let a = watched("rust");
+    let b = watched("dovyc");
+    assert_eq!(verdicts_only(&a), verdicts_only(&b), "dovy:\n{a}\ndovyc:\n{b}");
+    let lines: Vec<&str> = b.lines().filter(|l| l.starts_with("[ledger] ")).collect();
+    assert_eq!(lines.len(), 3, "{b}");
+    assert!(lines[0].starts_with("[ledger] no errors; "), "{b}");
+    assert!(lines[1].starts_with("[ledger] 2 errors; "), "{b}");
+    assert!(lines[2].starts_with("[ledger] no errors; "), "{b}");
+    assert!(b.contains("error: cannot find `nope`\n"), "{b}");
+    // "N bodies checked, M reused, in T ms".
+    for (text, who) in [(&a, "dovy"), (&b, "dovyc")] {
+        for (i, line) in text.lines().filter(|l| l.starts_with("[ledger] ")).enumerate() {
+            let words: Vec<&str> = line.split(';').nth(1).unwrap_or("").split_whitespace().collect();
+            let checked: usize = words[0].parse().unwrap_or_else(|_| panic!("{line}"));
+            let reused: usize = words[3].parse().unwrap_or_else(|_| panic!("{line}"));
+            assert!(words[5] == "in" && words[7] == "ms", "{line}");
+            if i == 0 {
+                assert_eq!(reused, 0, "{who}: {line}");
+            } else {
+                assert!(reused > 4 * checked, "{who} reuses what the change left alone: {line}");
+            }
+        }
+    }
+}
+
+const ENDING: &str = r#"import os
+import os.{Shutdown}
+
+fun main(args: List<String>) {
+    if args.contains("deaf") {
+        print("ready")
+        sleep(30s)
+        return
+    }
+    print(os.shutdownAsked() == null)
+    // A time limit ends the wait, and a fiber cancelled while it waits
+    // leaves it.
+    print(timeout(50ms) { os.awaitShutdown() } == null)
+    let given = async { os.awaitShutdown() }
+    sleep(20ms)
+    given.cancel()
+    // Every fiber that waits is woken by the one request.
+    let others = [async { os.awaitShutdown() }, async { os.awaitShutdown() }]
+    print("ready")
+    let by = os.awaitShutdown()
+    print(if by == Shutdown.Interrupt then "the user asked" else "the system asked")
+    print(os.shutdownAsked() == by)
+    for other in others {
+        print((await other) == by)
+    }
+    if args.contains("hang") {
+        print("hanging")
+        sleep(30s)
+    }
+    print("ended in order")
+}
+"#;
+
+const SERVING: &str = r#"import http.{HttpError, Response, Router, Server}
+import os.{Shutdown}
+
+fun main(args: List<String>): Result<Unit, HttpError> {
+    let router = Router().get("/slow") { _ ->
+        sleep(700ms)
+        Response.text("answered")
+    }
+    print("serving")
+    let by = Server(host = "127.0.0.1", port = args[args.count - 1].toInt() ?? 0).serveUntilShutdown(router)?
+    print(if by == Shutdown.Interrupt then "stopped by the user" else "stopped by the system")
+    return Ok(Unit)
+}
+"#;
+
+const RELOADING: &str = r#"import os
+import os.{Signal}
+
+fun main() {
+    let reloads = os.signals(Signal.Hangup)
+    let logs = os.signals(Signal.User1)
+    let again = os.signals(Signal.Hangup)
+    print(reloads.arrived())
+    // A time limit ends the wait.
+    print(timeout(50ms) { logs.next() } == null)
+    let reloading = async {
+        var n = 0
+        while true {
+            reloads.next()
+            n += 1
+            print("reload $n")
+            if n == 2 {
+                // An arrival while the program is busy is told next.
+                print("busy")
+                sleep(400ms)
+            }
+        }
+    }
+    let reopening = async {
+        while true {
+            logs.next()
+            print("logs reopened")
+        }
+    }
+    print("ready")
+    let by = os.awaitShutdown()
+    reloading.cancel()
+    reopening.cancel()
+    print(again.arrived())
+    print(again.arrived())
+    print("ended in order")
+}
+"#;
+
+/// Ending in order (chapter 17.12): a program built by either compiler
+/// hears `SIGTERM` and `SIGINT` once it listens and ends by itself, a
+/// second request ends one that hangs, a program that does not listen
+/// ends at the first, a program takes `SIGHUP` and `SIGUSR1` as events
+/// (`os.signals`), and an HTTP server asked to end answers the
+/// request it has.
+#[test]
+fn programs_end_in_order_when_asked() {
+    if !cfg!(unix) {
+        return;
+    }
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Stdio;
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    let rust = PathBuf::from(env!("CARGO_BIN_EXE_dovy"));
+    let work = base.join("ending");
+    write(&work, "ending.dovy", ENDING);
+    write(&work, "serving.dovy", SERVING);
+    write(&work, "reloading.dovy", RELOADING);
+    // The runtime `dovyc` links, with the component a server needs.
+    let built =
+        Command::new(&rust).args(["build", "serving.dovy", "-o", "serving-rust"]).current_dir(&work).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let build = |who: &str, name: &str| -> PathBuf {
+        let out = work.join(format!("{name}-{who}"));
+        let mut cmd = if who == "rust" {
+            Command::new(&rust)
+        } else {
+            let mut c = Command::new(&exe);
+            c.env("DOVY_STD", root().join("std"))
+                .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+                .env("DOVY_RUNTIME_DIR", work.join(".dovy-build"));
+            c
+        };
+        let built =
+            cmd.arg("build").arg(format!("{name}.dovy")).arg("-o").arg(&out).current_dir(&work).output().unwrap();
+        assert!(built.status.success(), "{who} builds {name}:\n{}", String::from_utf8_lossy(&built.stderr));
+        out
+    };
+    let send = |signal: &str, id: u32| {
+        let sent = Command::new("kill").arg(format!("-{signal}")).arg(id.to_string()).status().unwrap();
+        assert!(sent.success(), "kill -{signal} {id}");
+    };
+    // The program started with `args`, once it has printed `until`: the
+    // child and the lines read so far.
+    let started = |program: &Path, args: &[&str], until: &str| {
+        // Every caller waits for the child it is given.
+        #[allow(clippy::zombie_processes)]
+        let mut child = Command::new(program).args(args).stdout(Stdio::piped()).spawn().unwrap();
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        let mut seen = String::new();
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap() == 0 {
+                let status = child.wait();
+                panic!("{} ended before `{until}` ({status:?}):\n{seen}", program.display());
+            }
+            seen.push_str(&line);
+            if line.trim_end() == until {
+                return (child, reader, seen);
+            }
+        }
+    };
+    for who in ["rust", "dovyc"] {
+        let ending = build(who, "ending");
+        for (signal, by) in [("TERM", "the system asked"), ("INT", "the user asked")] {
+            let (mut child, mut reader, mut seen) = started(&ending, &[], "ready");
+            // A program that waits to be asked is woken by the request:
+            // it does not look again and again, so none of its threads
+            // runs meanwhile.
+            if cfg!(target_os = "linux") {
+                let switches = |id: u32| -> u64 {
+                    let mut all = 0;
+                    for task in std::fs::read_dir(format!("/proc/{id}/task")).unwrap().flatten() {
+                        let status = std::fs::read_to_string(task.path().join("status")).unwrap_or_default();
+                        for line in status.lines().filter(|l| l.contains("ctxt_switches")) {
+                            all += line.split_whitespace().last().unwrap().parse::<u64>().unwrap();
+                        }
+                    }
+                    all
+                };
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                let before = switches(child.id());
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                let ran = switches(child.id()) - before;
+                assert!(ran < 6, "{who}: a waiting program ran {ran} times in 600 ms");
+            }
+            send(signal, child.id());
+            reader.read_to_string(&mut seen).unwrap();
+            let status = child.wait().unwrap();
+            assert_eq!(status.code(), Some(0), "{who} {signal}: {seen}");
+            assert_eq!(seen, format!("true\ntrue\nready\n{by}\ntrue\ntrue\ntrue\nended in order\n"), "{who} {signal}");
+        }
+        // Asked twice while it hangs: ended by the second, as a program
+        // that never listened.
+        let (mut child, mut reader, mut seen) = started(&ending, &["hang"], "ready");
+        send("TERM", child.id());
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).unwrap() > 0, "{who} ended before it hangs:\n{seen}");
+            seen.push_str(&line);
+            if line.trim_end() == "hanging" {
+                break;
+            }
+        }
+        send("TERM", child.id());
+        reader.read_to_string(&mut seen).unwrap();
+        let status = child.wait().unwrap();
+        assert_eq!(status.signal(), Some(15), "{who} asked twice: {seen}");
+        assert_eq!(seen, "true\ntrue\nready\nthe system asked\ntrue\ntrue\ntrue\nhanging\n", "{who}");
+        // A program that does not listen ends at the first request.
+        let (mut child, mut reader, mut seen) = started(&ending, &["deaf"], "ready");
+        send("TERM", child.id());
+        reader.read_to_string(&mut seen).unwrap();
+        assert_eq!(child.wait().unwrap().signal(), Some(15), "{who} deaf");
+        assert_eq!(seen, "ready\n", "{who}");
+
+        // Signals as events: each arrival is told to the fiber that
+        // waits for that signal, one that comes while the program is
+        // busy is told next, an object that did not ask yet still has
+        // its arrival, and the program does not end until it is asked.
+        let reloading = build(who, "reloading");
+        let (mut child, mut reader, mut seen) = started(&reloading, &[], "ready");
+        let mut until = |what: &str, seen: &mut String| {
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0, "{who} ended before `{what}`:\n{seen}");
+                seen.push_str(&line);
+                if line.trim_end() == what {
+                    return;
+                }
+            }
+        };
+        send("HUP", child.id());
+        until("reload 1", &mut seen);
+        send("USR1", child.id());
+        until("logs reopened", &mut seen);
+        send("HUP", child.id());
+        until("busy", &mut seen);
+        send("HUP", child.id());
+        until("reload 3", &mut seen);
+        send("TERM", child.id());
+        until("ended in order", &mut seen);
+        assert_eq!(child.wait().unwrap().code(), Some(0), "{who}: {seen}");
+        assert_eq!(
+            seen,
+            "false\ntrue\nready\nreload 1\nlogs reopened\nreload 2\nbusy\nreload 3\ntrue\nfalse\nended in order\n",
+            "{who}"
+        );
+
+        // A server asked to end while it answers: the answer arrives,
+        // then the server ends by itself.
+        let serving = build(who, "serving");
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let (mut child, mut reader, mut seen) = started(&serving, &[&port.to_string()], "serving");
+        let mut conn = None;
+        for _ in 0..200 {
+            match std::net::TcpStream::connect(("127.0.0.1", port)) {
+                Ok(c) => {
+                    conn = Some(c);
+                    break;
+                }
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            }
+        }
+        let mut conn = conn.unwrap_or_else(|| panic!("{who}: the server does not listen on {port}"));
+        conn.set_read_timeout(Some(std::time::Duration::from_secs(30))).unwrap();
+        conn.write_all(b"GET /slow HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        send("TERM", child.id());
+        let mut answer = String::new();
+        let _ = conn.read_to_string(&mut answer);
+        assert!(answer.starts_with("HTTP/1.1 200") && answer.ends_with("answered"), "{who}: {answer:?}");
+        reader.read_to_string(&mut seen).unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(0), "{who}: {seen}");
+        assert_eq!(seen, "serving\nstopped by the system\n", "{who}");
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "{who}: still listening");
+    }
+}
+
+/// `dovyc task`, `dovyc run --watch` and `dovyc test --watch` do what
+/// those of `dovy` do (chapters 18.1, 18.7 and 19.12): the tasks of a
+/// project and of the workspace around it, listed and run; a program
+/// built and started again at each change, asked to end first, kept
+/// running when the build fails, and ended with the compiler; the tests
+/// run again at each change.
+#[test]
+fn dovyc_runs_tasks_and_watches_runs_as_dovy_does() {
+    if !cfg!(unix) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    let rust = PathBuf::from(env!("CARGO_BIN_EXE_dovy"));
+    let hello = base.join("runtime");
+    write(&hello, "plain.dovy", "fun main() {\n    print(1)\n}\n");
+    let built = Command::new(&rust).args(["build", "plain.dovy"]).current_dir(&hello).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let command = |who: &str, sub: &str| -> Command {
+        let mut cmd = if who == "rust" {
+            Command::new(&rust)
+        } else {
+            let mut c = Command::new(&exe);
+            c.env("DOVY_STD", root().join("std"))
+                .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+                .env("DOVY_RUNTIME_DIR", hello.join(".dovy-build"));
+            c
+        };
+        cmd.current_dir(base.join(format!("by-{who}")).join(sub)).env("NO_COLOR", "1").env_remove("DOVY_TASK_CHAIN");
+        cmd
+    };
+    let version = |n: usize| {
+        format!(
+            "import os\n\nfun main(args: List<String>) {{\n    print(\"version {n} $args\")\n    \
+             os.awaitShutdown()\n    print(\"version {n} ends in order\")\n}}\n"
+        )
+    };
+    for who in ["rust", "dovyc"] {
+        let work = base.join(format!("by-{who}"));
+        write(
+            &work,
+            "dovy.toml",
+            "[workspace]\nmembers = [\"app\"]\n\n[tasks]\nall = \"task greet\"\ngreet = [\"run\", \"app/tools/greet.dovy\", \"--\", \"two words\"]\n",
+        );
+        write(
+            &work,
+            "app/dovy.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[tasks]\ndev = \"run --watch\"\n\
+             greet = \"run tools/greet.dovy -- near\"\nround = \"task again\"\nagain = \"task round\"\n",
+        );
+        write(&work, "app/src/main.dovy", &version(1));
+        write(&work, "app/tools/greet.dovy", "fun main(args: List<String>) {\n    print(\"greetings $args\")\n}\n");
+    }
+    let run = |who: &str, sub: &str, args: &[&str]| -> (Option<i32>, String, String) {
+        let out = command(who, sub).arg("task").args(args).output().unwrap();
+        let home = base.join(format!("by-{who}")).display().to_string();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).replace(&home, "WORK"),
+            String::from_utf8_lossy(&out.stderr).replace(&home, "WORK"),
+        )
+    };
+    let same = |sub: &str, args: &[&str]| -> (Option<i32>, String, String) {
+        let a = run("rust", sub, args);
+        let b = run("dovyc", sub, args);
+        assert_eq!(a, b, "`task {}` in {sub:?} of dovy, then of dovyc", args.join(" "));
+        b
+    };
+    // In the member: its tasks, and those of the workspace it does not
+    // name itself.
+    assert_eq!(
+        same("app", &[]).1,
+        "again  dovy task round\nall    dovy task greet\ndev    dovy run --watch\n\
+         greet  dovy run tools/greet.dovy -- near\nround  dovy task again\n"
+    );
+    assert_eq!(same("app", &["greet"]), (Some(0), "greetings [near]\n".to_string(), String::new()));
+    assert_eq!(same("app/src", &["greet", "--", "more"]).1, "greetings [near, more]\n");
+    // The workspace's own task runs in the workspace, where `greet` is
+    // the workspace's.
+    assert_eq!(same("app", &["all"]).1, "greetings [two words]\n");
+    assert_eq!(same("", &[]).1, "all    dovy task greet\ngreet  dovy run app/tools/greet.dovy -- two words\n");
+    assert_eq!(
+        same("app", &["nope"]),
+        (Some(1), String::new(), "error: no task `nope`; the tasks are: again, all, dev, greet, round\n".to_string())
+    );
+    assert_eq!(same("app", &["round"]).2, "error: the task `round` runs itself: round → again → round\n");
+    write(&base, "bare/readme.txt", "");
+    for who in ["rust", "dovyc"] {
+        let out = command(who, "..").current_dir(base.join("bare")).arg("task").output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{who}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("or above it; tasks are declared under `[tasks]`"));
+        write(&base.join(format!("by-{who}")), "odd/dovy.toml", "[package]\nname = \"odd\"\n\n[tasks]\ndev = 3\n");
+    }
+    let (status, _, err) = same("odd", &["dev"]);
+    assert_eq!(status, Some(1));
+    assert!(err.contains("[tasks] dev is a `dovy` command: a string such as \"run --watch\""), "{err}");
+
+    // `run --watch`, started as the task `dev` with an argument for the
+    // program.
+    let watched = |who: &str| -> (String, String) {
+        let app = base.join(format!("by-{who}")).join("app");
+        let (out, err) = (base.join(format!("{who}.out")), base.join(format!("{who}.err")));
+        let mut child = command(who, "app")
+            .args(["task", "dev", "--", "--", "given"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::fs::File::create(&out).unwrap())
+            .stderr(std::fs::File::create(&err).unwrap())
+            .spawn()
+            .unwrap();
+        // Until `file` holds `text` `times` times.
+        let until = |file: &Path, text: &str, times: usize| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(240);
+            loop {
+                let now = std::fs::read_to_string(file).unwrap_or_default();
+                if now.matches(text).count() >= times {
+                    return;
+                }
+                if std::time::Instant::now() > end {
+                    let (o, e) = (std::fs::read_to_string(&out), std::fs::read_to_string(&err));
+                    panic!("{who}: no `{text}` ({times}) in {}:\n{o:?}\n{e:?}", file.display());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        };
+        // A whole file at once, as editors write them.
+        let edit = |rel: &str, text: &str| {
+            let fresh = app.join("fresh.tmp");
+            std::fs::create_dir_all(app.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(&fresh, text).unwrap();
+            std::fs::rename(&fresh, app.join(rel)).unwrap();
+        };
+        until(&out, "version 1 [given]\n", 1);
+        until(&err, "[app] started\n", 1);
+        edit("src/main.dovy", &version(2));
+        until(&out, "version 2 [given]\n", 1);
+        until(&err, "[app] restarted\n", 1);
+        edit("src/main.dovy", &version(2).replace("print(\"version 2 $args\")", "print(nope)"));
+        until(&err, "[app] not restarted: the build failed; the last build keeps running\n", 1);
+        edit("src/main.dovy", "fun main() {\n    print(\"version 3 leaves\")\n}\n");
+        until(&err, "[app] ended with status 0; waiting for a change\n", 1);
+        edit("config/application.toml", "greeting = \"hello\"\n");
+        until(&err, "[app] ended with status 0; waiting for a change\n", 2);
+        edit("src/main.dovy", &version(4));
+        until(&out, "version 4 [given]\n", 1);
+        until(&err, "[app] restarted\n", 4);
+        // The compiler that watches is the one asked to end: the task's
+        // process waits for it, and the program ends in order first.
+        let watcher = Command::new("pgrep").args(["-P", &child.id().to_string()]).output().unwrap();
+        let watcher = String::from_utf8_lossy(&watcher.stdout).trim().to_string();
+        assert!(!watcher.is_empty() && !watcher.contains('\n'), "{who}: the task runs one compiler: {watcher:?}");
+        assert!(Command::new("kill").args(["-TERM", &watcher]).status().unwrap().success());
+        let status = child.wait().unwrap();
+        assert_eq!(status.code(), Some(143), "{who}");
+        (std::fs::read_to_string(&out).unwrap(), std::fs::read_to_string(&err).unwrap())
+    };
+    let a = watched("rust");
+    let b = watched("dovyc");
+    assert_eq!(a, b, "dovy, then dovyc");
+    assert_eq!(
+        b.0,
+        "version 1 [given]\nversion 1 ends in order\nversion 2 [given]\nversion 2 ends in order\n\
+         version 3 leaves\nversion 3 leaves\nversion 4 [given]\nversion 4 ends in order\n"
+    );
+    assert!(b.1.contains("error: cannot find `nope`\n"), "{}", b.1);
+
+    // `test --watch` from the workspace: the tests of its member run
+    // again at each change of the program or of the tests, and a program
+    // that does not compile is a run that failed.
+    let tested = |who: &str| -> String {
+        let work = base.join(format!("by-{who}"));
+        let app = work.join("app");
+        let twice = |by: &str| format!("fun twice(n: Int): Int = n * {by}\n");
+        write(&app, "src/twice.dovy", &twice("2"));
+        write(&app, "src/twice_test.dovy", "test \"twice doubles\" {\n    assert twice(2) == 4\n}\n");
+        let seen = base.join(format!("{who}.tests"));
+        let both = std::fs::File::create(&seen).unwrap();
+        let mut child = command(who, "")
+            .args(["test", "--watch"])
+            .stdin(std::process::Stdio::null())
+            .stdout(both.try_clone().unwrap())
+            .stderr(both)
+            .spawn()
+            .unwrap();
+        let until = |times: usize| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(240);
+            while std::fs::read_to_string(&seen).unwrap_or_default().matches("; waiting for a change\n").count() < times
+            {
+                if std::time::Instant::now() > end {
+                    let _ = Command::new("kill").arg(child.id().to_string()).status();
+                    panic!("{who}: run {times} did not end:\n{:?}", std::fs::read_to_string(&seen));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        };
+        let edit = |rel: &str, text: &str| {
+            let fresh = app.join("fresh.tmp");
+            std::fs::write(&fresh, text).unwrap();
+            std::fs::rename(&fresh, app.join(rel)).unwrap();
+        };
+        until(1);
+        edit("src/twice.dovy", &twice("3"));
+        until(2);
+        edit("src/twice.dovy", &twice(""));
+        until(3);
+        edit("src/twice.dovy", &twice("2"));
+        until(4);
+        edit("src/twice_test.dovy", "test \"twice doubles twice\" {\n    assert twice(twice(1)) == 4\n}\n");
+        until(5);
+        assert!(Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap().success());
+        assert_eq!(child.wait().unwrap().code(), None, "{who}: ended by the signal");
+        // Without the times and the side's directory.
+        let text = std::fs::read_to_string(&seen).unwrap().replace(&format!("by-{who}"), "by");
+        let mut plain = String::new();
+        for line in text.lines() {
+            let line = match (line.starts_with("test result:"), line.starts_with("FAIL test")) {
+                (true, _) => line.split(';').next().unwrap(),
+                (_, true) => line.split(" (").next().unwrap(),
+                _ => line,
+            };
+            plain.push_str(line);
+            plain.push('\n');
+        }
+        plain
+    };
+    let a = tested("rust");
+    let b = tested("dovyc");
+    assert_eq!(a, b, "dovy, then dovyc");
+    let runs: Vec<&str> = b.lines().filter(|l| l.starts_with("[tests]") || l.starts_with("test result")).collect();
+    assert_eq!(
+        runs,
+        [
+            "test result: ok. 1 passed, 0 failed",
+            "[tests] passed; waiting for a change",
+            "[tests] change seen, running",
+            "test result: FAILED. 0 passed, 1 failed",
+            "[tests] failed; waiting for a change",
+            "[tests] change seen, running",
+            "[tests] failed; waiting for a change",
+            "[tests] change seen, running",
+            "test result: ok. 1 passed, 0 failed",
+            "[tests] passed; waiting for a change",
+            "[tests] change seen, running",
+            "test result: ok. 1 passed, 0 failed",
+            "[tests] passed; waiting for a change",
+        ],
+        "{b}"
+    );
+    assert!(b.contains("FAIL test \"twice doubles\"\n") && b.contains("error: expected an expression\n"), "{b}");
+    // `--watch` has nothing to watch when nothing runs.
+    for who in ["rust", "dovyc"] {
+        let out = command(who, "app").args(["test", "--watch", "--no-run"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{who}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
 /// The scripts `dovyc` carries (`embed` reads only inside its project)
 /// are copies of the ones `dovy` carries: a change goes to both.
 #[test]

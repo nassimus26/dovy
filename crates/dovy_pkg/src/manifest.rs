@@ -59,6 +59,9 @@ pub struct Manifest {
     /// `[target.NAME] runner` (chapter 19.12): the program that runs the
     /// tests built for another target, with its arguments, by target.
     pub runners: Vec<(String, Vec<String>)>,
+    /// `[tasks]` (chapter 18.1): `dovy` commands by name, each the words
+    /// after `dovy`.
+    pub tasks: Vec<(String, Vec<String>)>,
 }
 
 /// `[python]`: which interpreter, and whether packages may be built from
@@ -651,7 +654,44 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         keywords,
         registries,
         runners,
+        tasks: tasks_of(&table)?,
     })
+}
+
+/// The tasks of a manifest's text (chapter 18.1), in the order of their
+/// names: the manifest of a project or of a workspace.
+pub fn tasks(text: &str) -> Result<Vec<(String, Vec<String>)>, String> {
+    let table: toml::Table = text.parse().map_err(|e| format!("dovy.toml is not valid TOML: {e}"))?;
+    tasks_of(&table)
+}
+
+fn tasks_of(table: &toml::Table) -> Result<Vec<(String, Vec<String>)>, String> {
+    let mut tasks = Vec::new();
+    let Some(t) = table.get("tasks") else { return Ok(tasks) };
+    let t = t.as_table().ok_or("[tasks] must be a table of tasks, like `dev = \"run --watch\"`")?;
+    for (name, v) in t {
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':')) {
+            return Err(format!(
+                "[tasks] `{name}` is not a task's name: letters, digits, `-`, `_`, `.` and `:` make one"
+            ));
+        }
+        let words: Option<Vec<String>> = match v {
+            toml::Value::String(s) => Some(s.split_whitespace().map(str::to_string).collect()),
+            toml::Value::Array(a) => a.iter().map(|w| w.as_str().map(str::to_string)).collect(),
+            _ => None,
+        };
+        match words {
+            Some(w) if !w.is_empty() => tasks.push((name.clone(), w)),
+            _ => {
+                return Err(format!(
+                    "[tasks] {name} is a `dovy` command: a string such as \"run --watch\", \
+                     or a list of its words when one holds a blank"
+                ));
+            }
+        }
+    }
+    tasks.sort();
+    Ok(tasks)
 }
 
 /// `"600 KB"`, `"2 MB"`, `"512 B"`: bytes, with KB and MB of 1024.
@@ -921,6 +961,26 @@ mod tests {
         assert_eq!(m("[profile.release]\nsize-budget = \"600 KB\"").unwrap().size_budget, Some(600 * 1024));
         assert_eq!(m("[profile.release]\nsize-budget = \"1.5 MB\"").unwrap().size_budget, Some(1572864));
         assert!(m("[profile.release]\nsize-budget = \"big\"").unwrap_err().contains("size-budget"));
+    }
+
+    #[test]
+    fn tasks_parse() {
+        let m = |extra: &str| parse(&format!("[package]\nname = \"a\"\n{extra}"), Path::new("/p"));
+        let both =
+            m("[tasks]\nseed = [\"run\", \"tools/seed.dovy\", \"--\", \"two words\"]\ndev = \"run  --watch\"").unwrap();
+        assert_eq!(
+            both.tasks,
+            vec![
+                ("dev".to_string(), vec!["run".to_string(), "--watch".to_string()]),
+                ("seed".to_string(), ["run", "tools/seed.dovy", "--", "two words"].map(str::to_string).to_vec()),
+            ]
+        );
+        assert!(m("").unwrap().tasks.is_empty());
+        assert_eq!(tasks("[workspace]\nmembers = []\n[tasks]\nall = \"test\"").unwrap().len(), 1);
+        assert!(m("[tasks]\ndev = 3").unwrap_err().contains("[tasks] dev is a `dovy` command"));
+        assert!(m("[tasks]\ndev = \"\"").unwrap_err().contains("[tasks] dev is a `dovy` command"));
+        assert!(m("[tasks]\n\"a b\" = \"run\"").unwrap_err().contains("is not a task's name"));
+        assert!(tasks("tasks = 1").is_err());
     }
 
     #[test]

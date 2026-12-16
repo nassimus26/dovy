@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Ending in order (chapter 17.12): a program that serves others hears
+// that the system wants it to end, stops taking work, finishes what it
+// has and leaves, instead of being cut off in the middle.
+
+/// What asks a program to end.
+pub enum Shutdown {
+    /// The user: Ctrl-C in the program's terminal (`SIGINT`), Ctrl-Break
+    /// on Windows.
+    Interrupt
+    /// The system: `SIGTERM`, which `kill`, containers and service
+    /// managers send before they end a program by force, and on Windows
+    /// the console closing, logoff and shutdown.
+    Terminate
+}
+
+/// Whether the program was asked to end, and by what; null when it was
+/// not. It does not wait.
+///
+/// From the first call of this or of `awaitShutdown`, the program listens:
+/// the first request no longer ends it, and ending is the program's to do.
+/// A second request ends it at once, as if it had never listened, so a
+/// program that hangs while it ends can still be stopped. The answer stays
+/// the first request from then on.
+pub fun shutdownAsked(): Shutdown? = asked("")
+
+// `how` is "wait" from `awaitShutdown`: the fiber parks until the program
+// is asked to end, and the request wakes it; it also comes back, with
+// nothing asked, when the fiber is cancelled and once an hour. The
+// reference interpreter, which nothing asks to end, refuses to wait
+// rather than wait for ever.
+fun asked(how: String): Shutdown? = match __fs(54, how, "") {
+    "1" -> Shutdown.Interrupt
+    "2" -> Shutdown.Terminate
+    _   -> null
+}
+
+/// Parks the fiber until the program is asked to end, and says by what;
+/// other fibers run meanwhile. A program serves on other fibers and ends
+/// in order after this returns:
+///
+/// ```dovy no-run
+/// let server = http.serve(router, 8080)?
+/// os.awaitShutdown()
+/// server.close()
+/// ```
+///
+/// See `shutdownAsked` for what listening changes. It waits in real time,
+/// whatever clock a test has set, and is a cancellation point.
+pub fun awaitShutdown(): Shutdown {
+    while true {
+        let by = asked("wait")
+        if by != null {
+            return by
+        }
+        // Where a cancellation ends the wait.
+        __sleepFor(0ms)
+    }
+    return Shutdown.Terminate
+}

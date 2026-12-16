@@ -69,6 +69,11 @@ pub fun crashLoop(dir: String, c: CrashConfig): Report {
     let opening = 1000
     var created = false
     for round in 0..<(c.rounds + 1) {
+        if created {
+            // What the kill left on disk, before the server recovers it
+            // and writes again: every table must read back whole.
+            integrity(dir, stats, "after kill $round")
+        }
         let served = match startServer(exe, dir) {
             Ok(s) -> s
             Err(e) -> {

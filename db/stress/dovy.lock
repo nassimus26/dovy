@@ -13,6 +13,10 @@ name     = "dovydb_documents"
 source   = "path+../documents"
 
 [[package]]
+name     = "dovydb_replicate"
+source   = "path+../replicate"
+
+[[package]]
 name     = "dovydb_server"
 source   = "path+../server"
 

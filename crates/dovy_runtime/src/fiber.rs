@@ -310,6 +310,9 @@ pub struct Fiber {
     /// among its worker's sleepers, and the order it went to sleep in.
     wake_at: u64,
     wake_slot: usize,
+    /// The next of the fibers asleep until the program is asked to end
+    /// ([`sleep_until_asked`]).
+    asked_next: *mut Fiber,
     /// In `waitUntil`: the key of its condition (see [`monitor_wait`]),
     /// and its neighbours in the ring of the fibers waiting with that
     /// key, itself when alone. Only the first of a ring is in the lock's
@@ -855,6 +858,7 @@ const fn thread_fiber() -> Fiber {
         next: null_mut(),
         wake_at: 0,
         wake_slot: 0,
+        asked_next: null_mut(),
         same_key: 0,
         ring_out: 0,
         ring_tight: false,
@@ -922,6 +926,9 @@ static mut RUNNING: usize = 1;
 static mut SLEEPING: usize = 0;
 /// Timeouts armed on any worker.
 static mut TIMERS: usize = 0;
+/// The fibers asleep until the program is asked to end, through
+/// `asked_next` ([`sleep_until_asked`]). Changed with `LOCK` held.
+static mut ASKED_WAITERS: *mut Fiber = null_mut();
 /// The number of the next timeout.
 static mut NEXT_TIMER: u64 = 1;
 /// Blocking calls queued for, or running on, the I/O threads.
@@ -3004,6 +3011,78 @@ pub extern "C" fn sleep(nanos: usize) -> *mut u8 {
     }
     park_locked();
     cancelled()
+}
+
+/// `os.awaitShutdown` and `SignalEvents.next`: park the current fiber
+/// until the signal it waits for has come, which [`wake_asked`] tells
+/// and `asked` says, until the fiber
+/// is cancelled, or until `nanos` nanoseconds have passed. It is a sleep
+/// that the request ends early, so a timeout and a cancellation reach it
+/// as they reach `sleep`.
+pub fn sleep_until_asked(nanos: u64, asked: impl Fn() -> bool) {
+    let me = current();
+    lock();
+    // SAFETY: `LOCK` is held; `me` is running, so it is in no queue.
+    unsafe {
+        // Read with `LOCK` held: a request that comes after this finds
+        // the fiber among the waiters, since `wake_asked` takes `LOCK`.
+        if (*me).cancel != 0 || asked() {
+            unlock();
+            return;
+        }
+        let w = (*me).worker;
+        (*me).wake_at = clock(w).saturating_add(nanos);
+        (*me).wake_turn = NEXT_TURN;
+        NEXT_TURN += 1;
+        (*w).sleepers.add(me);
+        due_by(w, (*me).wake_at);
+        (*me).parked = Park::Sleep;
+        SLEEPING += 1;
+        (*me).asked_next = ASKED_WAITERS;
+        ASKED_WAITERS = me;
+    }
+    park_locked();
+    lock();
+    // SAFETY: `LOCK` is held. Woken by its time or by a cancellation, the
+    // fiber is still among the waiters.
+    unsafe {
+        let mut link = &raw mut ASKED_WAITERS;
+        while !(*link).is_null() && *link != me {
+            link = &raw mut (**link).asked_next;
+        }
+        if *link == me {
+            *link = (*me).asked_next;
+        }
+        (*me).asked_next = null_mut();
+    }
+    unlock();
+}
+
+/// A signal the program listens for has come: wake the fibers that wait
+/// for one ([`sleep_until_asked`]); each looks at what it waits for. From any thread, after what `asked` reads
+/// was set.
+pub fn wake_asked() {
+    lock();
+    // SAFETY: `LOCK` is held; a fiber among the waiters is live, as it
+    // takes itself out before it goes on.
+    unsafe {
+        let mut f = ASKED_WAITERS;
+        ASKED_WAITERS = null_mut();
+        while !f.is_null() {
+            let next = core::mem::replace(&mut (*f).asked_next, null_mut());
+            // One that its time or a cancellation woke already is ready.
+            if matches!((*f).parked, Park::Sleep) {
+                let w = (*f).worker;
+                if (*w).sleepers.remove(f) {
+                    SLEEPING -= 1;
+                }
+                (*f).parked = Park::None;
+                make_ready(f);
+            }
+            f = next;
+        }
+    }
+    unlock();
 }
 
 /// `checkCancelled()`: the failure of a cancellation, or null.
