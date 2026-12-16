@@ -31,6 +31,33 @@ const PURPLE: u64 = 3;
 /// Collect once this many candidates are waiting.
 const THRESHOLD: usize = 10_000;
 
+/// Look for candidates that need no collection every this many: most
+/// candidates die or are taken again soon after they are buffered, and a
+/// dead one keeps its memory (not its contents) until it leaves the
+/// buffer. Without this, a long-lived fiber held up to `THRESHOLD` dead
+/// blocks, and a server with many such fibers grew by hundreds of
+/// megabytes before any collection.
+const PURGE_EVERY: usize = 1024;
+
+/// Drop from the current fiber's candidates the blocks that died (their
+/// memory goes) and those taken again since they were buffered (no longer
+/// purple): the collector would drop both first. What is left are the
+/// candidates still worth a collection.
+fn purge() {
+    // SAFETY: every root is kept by its weak reference; a block let go
+    // here is no longer in the buffer.
+    unsafe {
+        state().roots.retain(|b| {
+            if color(b) == PURPLE && strong(b) > 0 {
+                return true;
+            }
+            (*header(b)).count &= !BUFFERED;
+            crate::dovy_rt_weak_release(b);
+            false
+        });
+    }
+}
+
 pub(crate) use crate::blocks::Blocks;
 
 /// A fiber's collector: the candidates among the blocks it owns
@@ -150,6 +177,9 @@ pub(crate) fn candidate(b: *mut u8) {
             crate::dovy_rt_weak_retain(b);
             let st = state();
             st.roots.push(b);
+            if st.roots.len % PURGE_EVERY == 0 && !st.collecting {
+                purge();
+            }
             if st.roots.len >= THRESHOLD && !st.collecting {
                 collect_if_linked();
             }
