@@ -82,6 +82,37 @@ test "hashes, lists, sets and sorted sets" {
     s.close()
 }
 
+test "geo points, bit fields and hash fields that expire, as Redis answers them" {
+    let s = started()
+    let c = connect(s)
+    // Figures from Redis 8.12.2 on the same commands.
+    assert c.call(["GEOADD", "Sicily", "13.361389", "38.115556", "Palermo", "15.087269", "37.502669", "Catania"]) == "(integer) 2"
+    assert c.call(["GEODIST", "Sicily", "Palermo", "Catania", "km"]) == "\"166.2742\""
+    assert c.call(["GEOHASH", "Sicily", "Palermo", "Catania"]) == "[\"sqc8b49rny0\", \"sqdtr74hyu0\"]"
+    assert c.call(["GEOPOS", "Sicily", "Palermo", "nope"]) == "[[\"13.361389338970184\", \"38.1155563954963\"], (nil)]"
+    assert c.call(["GEOSEARCH", "Sicily", "FROMLONLAT", "15", "37", "BYRADIUS", "200", "km", "ASC", "WITHDIST"]) == "[[\"Catania\", \"56.4413\"], [\"Palermo\", \"190.4424\"]]"
+    assert c.call(["GEORADIUS", "Sicily", "15", "37", "100", "km", "STORE", "near"]) == "(integer) 1"
+    assert c.call(["ZRANGE", "near", "0", "-1"]) == "[\"Catania\"]"
+    assert c.call(["GEOADD", "Sicily", "200", "10", "x"]) == "(error) ERR invalid longitude,latitude pair 200.000000,10.000000"
+    assert c.call(["BITFIELD", "bf", "SET", "i8", "0", "-100", "GET", "u4", "0", "INCRBY", "u2", "100", "1"]) == "[(integer) 0, (integer) 9, (integer) 1]"
+    assert c.call(["BITFIELD", "bf", "OVERFLOW", "SAT", "INCRBY", "i8", "0", "-100", "OVERFLOW", "FAIL", "INCRBY", "u2", "100", "5"]) == "[(integer) -128, (nil)]"
+    assert c.call(["BITFIELD_RO", "bf", "SET", "u8", "0", "1"]) == "(error) ERR BITFIELD_RO only supports the GET subcommand"
+    assert c.call(["HSET", "h", "a", "1", "b", "2", "c", "3"]) == "(integer) 3"
+    assert c.call(["HPEXPIRE", "h", "40", "FIELDS", "2", "a", "nope"]) == "[(integer) 1, (integer) -2]"
+    assert c.call(["HPEXPIRE", "h", "100000", "NX", "FIELDS", "2", "a", "b"]) == "[(integer) 0, (integer) 1]"
+    assert c.call(["HPERSIST", "h", "FIELDS", "2", "b", "c"]) == "[(integer) 1, (integer) -1]"
+    assert c.call(["HTTL", "h", "FIELDS", "1", "c"]) == "[(integer) -1]"
+    sleep(60ms)
+    // HLEN counts a field no command touched yet; touching it removes it.
+    assert c.call(["HGETALL", "h"]) == "[\"b\", \"2\", \"c\", \"3\"]"
+    assert c.call(["HEXISTS", "h", "a"]) == "(integer) 0"
+    assert c.call(["HLEN", "h"]) == "(integer) 2"
+    assert c.call(["HEXPIRE", "h", "0", "FIELDS", "2", "b", "c"]) == "[(integer) 2, (integer) 2]"
+    assert c.call(["EXISTS", "h"]) == "(integer) 0"
+    assert c.call(["HINCRBYFLOAT", "h", "f", "0.0000005"]) == "\"0.0000005\""
+    s.close()
+}
+
 test "RESP3 with HELLO" {
     let s = started()
     let c = connect(s)

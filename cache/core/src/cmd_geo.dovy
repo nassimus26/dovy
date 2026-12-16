@@ -1,0 +1,615 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The geo commands (`GEOADD`, `GEOSEARCH`, `GEORADIUS`...): points kept in
+// a sorted set, each scored by its 52-bit geohash, as Redis keeps them, so
+// a sorted-set command sees the same scores and a geo search finds the same
+// points at the same distances.
+
+const GEO_STEP: Int = 26
+const GEO_LAT_MIN: f64 = -85.05112878
+const GEO_LAT_MAX: f64 = 85.05112878
+const GEO_LON_MIN: f64 = -180.0
+const GEO_LON_MAX: f64 = 180.0
+const EARTH_RADIUS_M: f64 = 6372797.560856
+const DEG_RAD: f64 = 0.017453292519943295
+const GEO_ALPHABET: String = "0123456789bcdefghjkmnpqrstuvwxyz"
+
+// Spreads the low 32 bits of `x` over the even bits of the result.
+fun spread(v: Int): Int {
+    var x = v & 0xFFFFFFFF
+    x = (x | (x << 16)) & 0x0000FFFF0000FFFF
+    x = (x | (x << 8)) & 0x00FF00FF00FF00FF
+    x = (x | (x << 4)) & 0x0F0F0F0F0F0F0F0F
+    x = (x | (x << 2)) & 0x3333333333333333
+    x = (x | (x << 1)) & 0x5555555555555555
+    return x
+}
+
+// The even bits of `v`, packed.
+fun squash(v: Int): Int {
+    var x = v & 0x5555555555555555
+    x = (x | (x >> 1)) & 0x3333333333333333
+    x = (x | (x >> 2)) & 0x0F0F0F0F0F0F0F0F
+    x = (x | (x >> 4)) & 0x00FF00FF00FF00FF
+    x = (x | (x >> 8)) & 0x0000FFFF0000FFFF
+    x = (x | (x >> 16)) & 0x00000000FFFFFFFF
+    return x
+}
+
+fun geoEncode(lon: f64, lat: f64, latMin: f64, latMax: f64): Int {
+    let scale = f64(1 << GEO_STEP)
+    let latOff = Int(((lat - latMin) / (latMax - latMin) * scale).floor())
+    let lonOff = Int(((lon - GEO_LON_MIN) / (GEO_LON_MAX - GEO_LON_MIN) * scale).floor())
+    return spread(latOff) | (spread(lonOff) << 1)
+}
+
+fun geoValid(lon: f64, lat: f64): Bool = lon >= GEO_LON_MIN and lon <= GEO_LON_MAX and lat >= GEO_LAT_MIN and lat <= GEO_LAT_MAX
+
+// The centre of a geohash's cell: (longitude, latitude).
+fun geoDecode(bits: Int): (f64, f64) {
+    let scale = f64(1 << GEO_STEP)
+    let ilat = f64(squash(bits))
+    let ilon = f64(squash(bits >> 1))
+    let latLo = GEO_LAT_MIN + ilat / scale * (GEO_LAT_MAX - GEO_LAT_MIN)
+    let latHi = GEO_LAT_MIN + (ilat + 1.0) / scale * (GEO_LAT_MAX - GEO_LAT_MIN)
+    let lonLo = GEO_LON_MIN + ilon / scale * (GEO_LON_MAX - GEO_LON_MIN)
+    let lonHi = GEO_LON_MIN + (ilon + 1.0) / scale * (GEO_LON_MAX - GEO_LON_MIN)
+    let lon = clamp((lonLo + lonHi) / 2.0, GEO_LON_MIN, GEO_LON_MAX)
+    let lat = clamp((latLo + latHi) / 2.0, GEO_LAT_MIN, GEO_LAT_MAX)
+    return (lon, lat)
+}
+
+fun latDistance(lat1: f64, lat2: f64): f64 = EARTH_RADIUS_M * (lat2 * DEG_RAD - lat1 * DEG_RAD).abs()
+
+// The great-circle distance in metres, as Redis computes it.
+fun geoDistance(lon1: f64, lat1: f64, lon2: f64, lat2: f64): f64 {
+    let v = ((lon2 * DEG_RAD - lon1 * DEG_RAD) / 2.0).sin()
+    if v == 0.0 {
+        return latDistance(lat1, lat2)
+    }
+    let lat1r = lat1 * DEG_RAD
+    let lat2r = lat2 * DEG_RAD
+    let u = ((lat2r - lat1r) / 2.0).sin()
+    let a = u * u + lat1r.cos() * lat2r.cos() * v * v
+    return 2.0 * EARTH_RADIUS_M * a.sqrt().asin()
+}
+
+fun geoUnit(b: Bytes): f64? = match text(b).lower() {
+    "m" -> 1.0
+    "km" -> 1000.0
+    "ft" -> 0.3048
+    "mi" -> 1609.34
+    else -> null
+}
+
+fun badUnit(): Reply = err("unsupported unit provided. please use M, KM, FT, MI")
+
+// `x` with `digits` decimals, as printf's `%.Nf` writes it.
+fun fixedText(x: f64, digits: Int): String {
+    let scale = 10 ** digits
+    let n = Int((x * f64(scale)).round())
+    let sign = if n < 0 { "-" } else { "" }
+    let m = if n < 0 { -n } else { n }
+    var frac = "${m % scale}"
+    while frac.byteCount < digits {
+        frac = "0" + frac
+    }
+    return "$sign${m / scale}.$frac"
+}
+
+// A distance with four decimals, as Redis writes it.
+fun fixed4(x: f64): Bytes = fixedText(x, 4).bytes()
+
+fun badPair(lon: f64, lat: f64): Reply = err("invalid longitude,latitude pair ${fixedText(lon, 6)},${fixedText(lat, 6)}")
+
+fun coordText(x: f64): Bytes = "$x".bytes()
+
+fun geoPoint(z: ZSetObj?, m: Bytes): (f64, f64)? {
+    let s = z?.score(m) ?? return null
+    return geoDecode(Int(s))
+}
+
+pub fun cmdGeoAdd(c: Cx, a: List<Bytes>): Reply {
+    var i = 2
+    var opts: List<Bytes> = []
+    while i < a.count {
+        let w = word(a[i])
+        if w == "NX" or w == "XX" or w == "CH" {
+            opts.add(a[i])
+            i += 1
+        } else {
+            break
+        }
+    }
+    let rest = a.count - i
+    let words = opts.map { word(it) }
+    if words.contains("NX") and words.contains("XX") {
+        return syntaxError()
+    }
+    if rest == 0 or rest % 3 != 0 {
+        return err("syntax error. Try GEOADD key [x1] [y1] [name1] [x2] [y2] [name2] ... ")
+    }
+    var z = ["zadd".bytes(), a[1]]
+    z.addAll(opts)
+    while i < a.count {
+        let lon = parseDouble(a[i]) ?? return notFloat()
+        let lat = parseDouble(a[i + 1]) ?? return notFloat()
+        if not geoValid(lon, lat) {
+            return badPair(lon, lat)
+        }
+        z.add("${geoEncode(lon, lat, GEO_LAT_MIN, GEO_LAT_MAX)}".bytes())
+        z.add(a[i + 2])
+        i += 3
+    }
+    return cmdZAdd(c, z, false)
+}
+
+pub fun cmdGeoPos(c: Cx, a: List<Bytes>): Reply {
+    let z = match zsetAt(c, a[1], false) {
+        Ok(z) -> z
+        Err(e) -> return e
+    }
+    var out: List<Reply> = []
+    for m in a.drop(2) {
+        let p = geoPoint(z, m)
+        if p == null {
+            out.add(Reply.NilArray)
+        } else {
+            let (lon, lat) = p
+            out.add(Reply.Array([Reply.Bulk(coordText(lon)), Reply.Bulk(coordText(lat))]))
+        }
+    }
+    return Reply.Array(out)
+}
+
+pub fun cmdGeoDist(c: Cx, a: List<Bytes>): Reply {
+    if a.count > 5 {
+        return syntaxError()
+    }
+    let unit = if a.count == 5 { geoUnit(a[4]) ?? return badUnit() } else { 1.0 }
+    let z = match zsetAt(c, a[1], false) {
+        Ok(z) -> z
+        Err(e) -> return e
+    }
+    let (lon1, lat1) = geoPoint(z, a[2]) ?? return Reply.Nil
+    let (lon2, lat2) = geoPoint(z, a[3]) ?? return Reply.Nil
+    return Reply.Bulk(fixed4(geoDistance(lon1, lat1, lon2, lat2) / unit))
+}
+
+pub fun cmdGeoHash(c: Cx, a: List<Bytes>): Reply {
+    let z = match zsetAt(c, a[1], false) {
+        Ok(z) -> z
+        Err(e) -> return e
+    }
+    let alphabet = GEO_ALPHABET.bytes()
+    var out: List<Reply> = []
+    for m in a.drop(2) {
+        let p = geoPoint(z, m)
+        if p == null {
+            out.add(Reply.Nil)
+            continue
+        }
+        let (lon, lat) = p
+        // The standard geohash spans latitudes -90 to 90.
+        let bits = geoEncode(lon, lat, -90.0, 90.0)
+        var buf: List<u8> = []
+        for i in 0..<11 {
+            let idx = if i == 10 { 0 } else { (bits >> (52 - (i + 1) * 5)) & 31 }
+            buf.add(alphabet[idx])
+        }
+        out.add(Reply.Bulk(Bytes.of(buf)))
+    }
+    return Reply.Array(out)
+}
+
+value GeoHit(member: Bytes, dist: f64, score: f64, lon: f64, lat: f64)
+
+// GEOSEARCH, GEOSEARCHSTORE, GEORADIUS and GEORADIUSBYMEMBER (and their
+// _RO forms): `kind` is the command's name in lower case.
+pub fun cmdGeoSearch(c: Cx, a: List<Bytes>, kind: String): Reply {
+    let storeCmd = kind == "geosearchstore"
+    let src = if storeCmd { a[2] } else { a[1] }
+    var i = if storeCmd { 3 } else { 2 }
+    var fromMember: Bytes? = null
+    var fromLon = 0.0
+    var fromLat = 0.0
+    var hasLonLat = false
+    var radius = -1.0
+    var boxW = -1.0
+    var boxH = -1.0
+    var unit = 1.0
+    let search = kind == "geosearch" or storeCmd
+    if not search {
+        // GEORADIUS key lon lat radius unit / GEORADIUSBYMEMBER key member radius unit
+        if kind.startsWith("georadiusbymember") {
+            fromMember = a[2]
+            i = 3
+        } else {
+            fromLon = parseDouble(a[2]) ?? return notFloat()
+            fromLat = parseDouble(a[3]) ?? return notFloat()
+            hasLonLat = true
+            i = 4
+        }
+        radius = parseDouble(a[i]) ?? return err("need numeric radius")
+        if radius < 0.0 {
+            return err("radius cannot be negative")
+        }
+        unit = geoUnit(a[i + 1]) ?? return badUnit()
+        i += 2
+    }
+    var withDist = false
+    var withHash = false
+    var withCoord = false
+    var sort = 0
+    var count = 0
+    var any = false
+    var storeKey: Bytes? = null
+    var storeDist = false
+    let readOnly = kind.endsWith("_ro") or kind == "geosearch"
+    while i < a.count {
+        let w = word(a[i])
+        match w {
+            "WITHDIST" -> {
+                withDist = true
+            }
+            "WITHHASH" -> {
+                withHash = true
+            }
+            "WITHCOORD" -> {
+                withCoord = true
+            }
+            "ASC" -> {
+                sort = 1
+            }
+            "DESC" -> {
+                sort = 2
+            }
+            "ANY" -> {
+                any = true
+            }
+            "COUNT" -> {
+                if i + 1 >= a.count {
+                    return syntaxError()
+                }
+                count = parseInt(a[i + 1]) ?? return notInteger()
+                if count <= 0 {
+                    return err("COUNT must be > 0")
+                }
+                i += 1
+            }
+            "STOREDIST" if storeCmd -> {
+                storeDist = true
+            }
+            "STORE" | "STOREDIST" -> {
+                if readOnly or search or i + 1 >= a.count {
+                    return syntaxError()
+                }
+                storeKey = a[i + 1]
+                storeDist = w == "STOREDIST"
+                i += 1
+            }
+            "FROMMEMBER" -> {
+                if not search or i + 1 >= a.count {
+                    return syntaxError()
+                }
+                if fromMember != null or hasLonLat {
+                    return syntaxError()
+                }
+                fromMember = a[i + 1]
+                i += 1
+            }
+            "FROMLONLAT" -> {
+                if not search or i + 2 >= a.count {
+                    return syntaxError()
+                }
+                if fromMember != null or hasLonLat {
+                    return syntaxError()
+                }
+                fromLon = parseDouble(a[i + 1]) ?? return notFloat()
+                fromLat = parseDouble(a[i + 2]) ?? return notFloat()
+                if not geoValid(fromLon, fromLat) {
+                    return badPair(fromLon, fromLat)
+                }
+                hasLonLat = true
+                i += 2
+            }
+            "BYRADIUS" -> {
+                if not search or i + 2 >= a.count {
+                    return syntaxError()
+                }
+                if radius >= 0.0 or boxW >= 0.0 {
+                    return syntaxError()
+                }
+                radius = parseDouble(a[i + 1]) ?? return err("need numeric radius")
+                if radius < 0.0 {
+                    return err("radius cannot be negative")
+                }
+                unit = geoUnit(a[i + 2]) ?? return badUnit()
+                i += 2
+            }
+            "BYBOX" -> {
+                if not search or i + 3 >= a.count {
+                    return syntaxError()
+                }
+                if radius >= 0.0 or boxW >= 0.0 {
+                    return syntaxError()
+                }
+                boxW = parseDouble(a[i + 1]) ?? return err("need numeric width")
+                boxH = parseDouble(a[i + 2]) ?? return err("need numeric height")
+                if boxW < 0.0 or boxH < 0.0 {
+                    return err("height or width cannot be negative")
+                }
+                unit = geoUnit(a[i + 3]) ?? return badUnit()
+                i += 3
+            }
+            else -> return syntaxError()
+        }
+        i += 1
+    }
+    if search {
+        if fromMember == null and not hasLonLat {
+            return err("exactly one of FROMMEMBER or FROMLONLAT can be specified for ${kind.upper()}")
+        }
+        if radius < 0.0 and boxW < 0.0 {
+            return err("exactly one of BYRADIUS and BYBOX can be specified for ${kind.upper()}")
+        }
+    }
+    if storeCmd {
+        storeKey = a[1]
+        if withDist or withHash or withCoord {
+            return syntaxError()
+        }
+    }
+    if storeKey != null and not storeCmd and (withDist or withHash or withCoord) {
+        return err("STORE option in ${kind.upper()} is not compatible with WITHDIST, WITHHASH and WITHCOORD options")
+    }
+    if any and count == 0 {
+        return err("the ANY argument requires COUNT argument")
+    }
+    if not hasLonLat and fromMember == null {
+        return syntaxError()
+    }
+    let z = match zsetAt(c, src, false) {
+        Ok(z) -> z
+        Err(e) -> return e
+    }
+    let member = fromMember
+    if member != null {
+        if z == null {
+            if storeKey != null {
+                return geoStore(c, storeKey ?? fail("set"), [], storeDist, unit)
+            }
+            return Reply.Array([])
+        }
+        let (lon, lat) = geoPoint(z, member) ?? return err("could not decode requested zset member")
+        fromLon = lon
+        fromLat = lat
+    }
+    if count != 0 and sort == 0 and not any {
+        sort = 1
+    }
+    let zs = z ?? return if storeKey != null { geoStore(c, storeKey ?? fail("set"), [], storeDist, unit) } else { Reply.Array([]) }
+    let shape = GeoShape(fromLon, fromLat, radius, boxW, boxH, unit)
+    let found = geoMembers(zs, shape, if any { count } else { 0 })
+    var hits = found
+    if sort == 1 {
+        hits.sortWith { x, y -> if x.dist < y.dist { -1 } else if x.dist > y.dist { 1 } else { 0 } }
+    } else if sort == 2 {
+        hits.sortWith { x, y -> if x.dist > y.dist { -1 } else if x.dist < y.dist { 1 } else { 0 } }
+    }
+    if count != 0 and hits.count > count {
+        hits = hits.take(count)
+    }
+    let dest = storeKey
+    if dest != null {
+        return geoStore(c, dest, hits, storeDist, unit)
+    }
+    var out: List<Reply> = []
+    for h in hits {
+        if not withDist and not withHash and not withCoord {
+            out.add(Reply.Bulk(h.member))
+            continue
+        }
+        var item = [Reply.Bulk(h.member)]
+        if withDist {
+            item.add(Reply.Bulk(fixed4(h.dist / unit)))
+        }
+        if withHash {
+            item.add(Reply.Integer(Int(h.score)))
+        }
+        if withCoord {
+            item.add(Reply.Array([Reply.Bulk(coordText(h.lon)), Reply.Bulk(coordText(h.lat))]))
+        }
+        out.add(Reply.Array(item))
+    }
+    return Reply.Array(out)
+}
+
+fun geoStore(c: Cx, dest: Bytes, hits: List<GeoHit>, storeDist: Bool, unit: f64): Reply {
+    if hits.isEmpty {
+        _ = c.db.delete(dest, c.now)
+        return Reply.Integer(0)
+    }
+    let out = ZSetObj()
+    for h in hits {
+        _ = out.set(h.member, if storeDist { h.dist / unit } else { h.score })
+    }
+    c.db.put(dest, Obj.Z(out), c.now)
+    return Reply.Integer(hits.count)
+}
+
+// What a search covers: a circle (`radius`) or a box (`width` by
+// `height`), in `unit` metres, around a point.
+value GeoShape(lon: f64, lat: f64, radius: f64, width: f64, height: f64, unit: f64)
+
+// The distance from the shape's centre to a point inside it, or null.
+fun within(shape: GeoShape, lon: f64, lat: f64): f64? {
+    if shape.radius >= 0.0 {
+        let d = geoDistance(shape.lon, shape.lat, lon, lat)
+        return if d > shape.radius * shape.unit { null } else { d }
+    }
+    let lonDist = geoDistance(lon, lat, shape.lon, lat)
+    let latDist = latDistance(lat, shape.lat)
+    if latDist > shape.height * shape.unit / 2.0 or lonDist > shape.width * shape.unit / 2.0 {
+        return null
+    }
+    return geoDistance(shape.lon, shape.lat, lon, lat)
+}
+
+// A geohash of `step` bits per coordinate; step 0 and bits 0 is no cell.
+value GeoCell(bits: Int, step: Int)
+
+value GeoArea(lonMin: f64, lonMax: f64, latMin: f64, latMax: f64)
+
+const MERCATOR_MAX: f64 = 20037726.37
+
+fun cellOf(lon: f64, lat: f64, step: Int): GeoCell {
+    let scale = f64(1 << step)
+    let latOff = Int(((lat - GEO_LAT_MIN) / (GEO_LAT_MAX - GEO_LAT_MIN) * scale).floor())
+    let lonOff = Int(((lon - GEO_LON_MIN) / (GEO_LON_MAX - GEO_LON_MIN) * scale).floor())
+    return GeoCell(spread(latOff) | (spread(lonOff) << 1), step)
+}
+
+fun areaOf(cell: GeoCell): GeoArea {
+    let scale = f64(1 << cell.step)
+    let ilat = f64(squash(cell.bits))
+    let ilon = f64(squash(cell.bits >> 1))
+    return GeoArea(
+        GEO_LON_MIN + ilon / scale * (GEO_LON_MAX - GEO_LON_MIN),
+        GEO_LON_MIN + (ilon + 1.0) / scale * (GEO_LON_MAX - GEO_LON_MIN),
+        GEO_LAT_MIN + ilat / scale * (GEO_LAT_MAX - GEO_LAT_MIN),
+        GEO_LAT_MIN + (ilat + 1.0) / scale * (GEO_LAT_MAX - GEO_LAT_MIN),
+    )
+}
+
+// The cell `dx` cells east and `dy` cells north (Redis's
+// `geohash_move_x` and `geohash_move_y`).
+fun moved(cell: GeoCell, dx: Int, dy: Int): GeoCell {
+    let width = (1 << (cell.step * 2)) - 1
+    let odd = 0xAAAAAAAAAAAAA & width
+    let even = 0x5555555555555 & width
+    var x = cell.bits & odd
+    var y = cell.bits & even
+    if dx > 0 {
+        x = (x + (even + 1)) & odd
+    } else if dx < 0 {
+        x = ((x | even) - (even + 1)) & odd
+    }
+    if dy > 0 {
+        y = (y + (odd + 1)) & even
+    } else if dy < 0 {
+        y = ((y | odd) - (odd + 1)) & even
+    }
+    return GeoCell(x | y, cell.step)
+}
+
+fun stepsFor(range: f64, lat: f64): Int {
+    if range == 0.0 {
+        return 26
+    }
+    var meters = range
+    var step = 1
+    while meters < MERCATOR_MAX {
+        meters *= 2.0
+        step += 1
+    }
+    step -= 2
+    if lat > 66.0 or lat < -66.0 {
+        step -= 1
+        if lat > 80.0 or lat < -80.0 {
+            step -= 1
+        }
+    }
+    return clamp(step, 1, 26)
+}
+
+// The members inside `shape`, in the order Redis finds them: the centre
+// cell, then its neighbours north, south, east, west, north-east,
+// north-west, south-east and south-west, each in score order. `limit`
+// (ANY) stops early.
+fun geoMembers(z: ZSetObj, shape: GeoShape, limit: Int): List<GeoHit> {
+    let halfH = shape.unit * (if shape.radius >= 0.0 { shape.radius } else { shape.height / 2.0 })
+    let halfW = shape.unit * (if shape.radius >= 0.0 { shape.radius } else { shape.width / 2.0 })
+    let latDelta = halfH / EARTH_RADIUS_M / DEG_RAD
+    let lonTop = halfW / EARTH_RADIUS_M / ((shape.lat + latDelta) * DEG_RAD).cos() / DEG_RAD
+    let lonBottom = halfW / EARTH_RADIUS_M / ((shape.lat - latDelta) * DEG_RAD).cos() / DEG_RAD
+    let south = shape.lat < 0.0
+    let minLon = if south { shape.lon - lonBottom } else { shape.lon - lonTop }
+    let maxLon = if south { shape.lon + lonBottom } else { shape.lon + lonTop }
+    let minLat = shape.lat - latDelta
+    let maxLat = shape.lat + latDelta
+    let reach = if shape.radius >= 0.0 { shape.radius } else { (shape.width * shape.width / 4.0 + shape.height * shape.height / 4.0).sqrt() }
+    var steps = stepsFor(reach * shape.unit, shape.lat)
+    var centre = cellOf(shape.lon, shape.lat, steps)
+    let near = [moved(centre, 0, 1), moved(centre, 0, -1), moved(centre, 1, 0), moved(centre, -1, 0)]
+    let n = areaOf(near[0])
+    let s = areaOf(near[1])
+    let e = areaOf(near[2])
+    let w = areaOf(near[3])
+    if steps > 1 and (n.latMax < maxLat or s.latMin > minLat or e.lonMax < maxLon or w.lonMin > minLon) {
+        steps -= 1
+        centre = cellOf(shape.lon, shape.lat, steps)
+    }
+    let none = GeoCell(0, 0)
+    // North, south, east, west, north-east, north-west, south-east, south-west.
+    var cells = [centre, moved(centre, 0, 1), moved(centre, 0, -1), moved(centre, 1, 0), moved(centre, -1, 0), moved(centre, 1, 1), moved(centre, -1, 1), moved(centre, 1, -1), moved(centre, -1, -1)]
+    if steps >= 2 {
+        let area = areaOf(centre)
+        if area.latMin < minLat {
+            cells[2] = none
+            cells[8] = none
+            cells[7] = none
+        }
+        if area.latMax > maxLat {
+            cells[1] = none
+            cells[5] = none
+            cells[6] = none
+        }
+        if area.lonMin < minLon {
+            cells[4] = none
+            cells[8] = none
+            cells[6] = none
+        }
+        if area.lonMax > maxLon {
+            cells[3] = none
+            cells[7] = none
+            cells[5] = none
+        }
+    }
+    var hits: List<GeoHit> = []
+    var last = -1
+    for i in 0..<cells.count {
+        let cell = cells[i]
+        if cell.bits == 0 and cell.step == 0 {
+            continue
+        }
+        if last >= 0 and cells[last] == cell {
+            continue
+        }
+        if limit > 0 and hits.count >= limit {
+            break
+        }
+        let shift = 52 - cell.step * 2
+        let lo = f64(cell.bits << shift)
+        let hi = f64((cell.bits + 1) << shift)
+        var at = z.firstAbove(lo, true)
+        while at < z.count {
+            let k = z.at(at)
+            if k.score >= hi {
+                break
+            }
+            let (lon, lat) = geoDecode(Int(k.score))
+            let d = within(shape, lon, lat)
+            if d != null {
+                hits.add(GeoHit(k.member, d, k.score, lon, lat))
+                if limit > 0 and hits.count >= limit {
+                    break
+                }
+            }
+            at += 1
+        }
+        last = i
+    }
+    return hits
+}

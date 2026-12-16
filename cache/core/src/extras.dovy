@@ -215,12 +215,24 @@ pub fun serialize(o: Obj): Bytes {
             blob(out, b)
         }
         Hash(h) -> {
-            out.add(1)
-            let entries = h.entries()
-            out.addU32(entries.count)
-            for (f, v) in entries {
-                blob(out, f)
-                blob(out, v)
+            if h.volatileCount == 0 {
+                out.add(1)
+                let entries = h.entries()
+                out.addU32(entries.count)
+                for (f, v) in entries {
+                    blob(out, f)
+                    blob(out, v)
+                }
+            } else {
+                // A hash with fields that expire: each field's time too.
+                out.add(6)
+                let entries = h.entriesWithTtl()
+                out.addU32(entries.count)
+                for (f, v, t) in entries {
+                    blob(out, f)
+                    blob(out, v)
+                    out.addI64(t)
+                }
             }
         }
         Lst(l) -> {
@@ -332,6 +344,18 @@ pub fun deserialize(payload: Bytes): Obj? {
             for _ in 0..<r.u32() {
                 let f = r.blob()
                 _ = h.set(f, r.blob())
+            }
+            Obj.Hash(h)
+        }
+        6 -> {
+            let h = HashObj()
+            for _ in 0..<r.u32() {
+                let f = r.blob()
+                _ = h.set(f, r.blob())
+                let t = r.i64()
+                if t >= 0 {
+                    h.setTtl(f, t)
+                }
             }
             Obj.Hash(h)
         }
