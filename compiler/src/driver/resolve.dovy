@@ -876,18 +876,57 @@ class CycleSearch(pub packages: List<Package>) {
     }
 }
 
-// What the lock file holds of a project: its graph with the
-// dev-dependencies.
-fun wholeLock(root: String, manifest: Manifest, locked: List<Locked>, how: Fetching): Result<List<Locked>, String> {
+// A graph and the pins of its whole graph.
+class PinnedGraph(pub graph: Graph, pub lock: List<Locked>)
+
+// The graph of `manifest`, whose paths start at `root`, resolved against
+// the pins `locked`, and the pins of the whole graph (`pinned_graph`).
+//
+// The lock pins the whole graph, for builds and for tests (12.4). A
+// build leaves the dev-dependencies out of what it compiles, and locks
+// them all the same: the graph is resolved with them for the lock, and
+// where that cannot be done (offline, say) their entries are kept as
+// they are. `dovy test` keeps the lock's other entries when `keep` says
+// so: a project's own lock file, not a workspace's, where they are the
+// other members'.
+fun pinnedGraph(root: String, manifest: Manifest, locked: List<Locked>, dev: Bool, offline: Bool, update: List<String>?, keep: Bool): Result<PinnedGraph, String> {
+    let g = resolvedWith(root, manifest, locked, dev, offline, update)?
+    var lock = g.lock
+    var whole = false
+    if not dev and manifest.devDependencies.count > 0 {
+        match resolvedWith(root, manifest, locked, true, offline, update) {
+            Ok(all) -> {
+                lock = all.lock
+                whole = true
+            }
+            else    -> {}
+        }
+    }
+    if not whole and ((dev and keep) or (not dev and manifest.devDependencies.count > 0)) {
+        for l in locked {
+            var kept = false
+            for x in lock {
+                if x.source == l.source and x.version == l.version {
+                    kept = true
+                }
+            }
+            if not kept {
+                lock.add(l)
+            }
+        }
+    }
+    return Ok(PinnedGraph(g, lock))
+}
+
+fun resolvedWith(root: String, manifest: Manifest, locked: List<Locked>, dev: Bool, offline: Bool, update: List<String>?): Result<Graph, String> {
     let opts = ResolveOptions()
-    opts.dev = true
-    opts.offline = how.offline
-    opts.update = how.update
+    opts.dev = dev
+    opts.offline = offline
+    opts.update = update
     let r = Resolver(root, manifest, locked, opts)
     r.vendor = readVendor(joinPath(root, "vendor"))
     let assign = r.solve(Assign([:]), 0)?
-    let g = r.graph(assign)?
-    return Ok(g.lock)
+    return r.graph(assign)
 }
 
 // Read the manifest and resolve the graph against the lock file, writing
@@ -903,6 +942,10 @@ internal fun resolveGraph(root: String, dev: Bool, how: Fetching = Fetching()): 
         if fs.isDirectory(joinPath(joinPath(root, "src"), d.key)) {
             return Err("the dependency `${d.key}` has the name of the package src/${d.key}; rename the key in dovy.toml or the directory")
         }
+    }
+    let place = lockPlaceOf(root)
+    if place != null {
+        return workspaceGraph(root, manifest, place.ws, dev, how, false)
     }
     return graphOf(root, manifest, joinPath(root, "dovy.lock"), "dovy.lock", dev, how)
 }
@@ -924,52 +967,295 @@ fun graphOfHeld(root: String, manifest: Manifest, lockPath: String, lockName: St
     let old = fs.readText(lockPath).ok()
     let locked = if old != null then parseLock(old)? else []
     let foreign = if old != null then foreignPart(old) else ""
-    let opts = ResolveOptions()
-    opts.dev = dev
-    opts.offline = how.offline
-    opts.update = how.update
-    let r = Resolver(root, manifest, locked, opts)
-    r.vendor = readVendor(joinPath(root, "vendor"))
-    let assign = r.solve(Assign([:]), 0)?
-    let g = r.graph(assign)?
+    let pinned = pinnedGraph(root, manifest, locked, dev, how.offline, how.update, true)?
+    let g = pinned.graph
     for w in g.warnings {
         let _ = fs.stderr().writeLine("warning: $w")
     }
-    // The lock pins the whole graph, for builds and for tests (12.4). A
-    // build leaves the dev-dependencies out of what it compiles, and
-    // locks them all the same: the graph is resolved with them for the
-    // lock, and where that cannot be done (offline, say) their entries
-    // are kept as they are. `dovy test` keeps the lock's other entries.
-    var lock = g.lock
-    var whole = false
-    if not dev and manifest.devDependencies.count > 0 {
-        match wholeLock(root, manifest, locked, how) {
-            Ok(all) -> {
-                lock = all
-                whole = true
-            }
-            else    -> {}
-        }
-    }
-    if not whole and (dev or manifest.devDependencies.count > 0) {
-        for l in locked {
-            var kept = false
-            for x in lock {
-                if x.source == l.source and x.version == l.version {
-                    kept = true
-                }
-            }
-            if not kept {
-                lock.add(l)
-            }
-        }
-    }
+    let lock = pinned.lock
     let new = writeLock(lock, foreign)
     let wanted = if dev then lock.count > 0 else manifest.dependencies.count > 0 or old != null
     if wanted and (old ?? "\u{0}") != new {
         match fs.writeText(lockPath, new) {
             Err(e) -> return Err("cannot write $lockName: ${e.message}")
             else   -> {}
+        }
+    }
+    return Ok(g)
+}
+
+// The pins of what is fetched: local paths are records, which the
+// resolver does not read.
+fun fetchedPins(pins: List<Locked>): List<Locked> {
+    var out: List<Locked> = []
+    for l in pins {
+        if not l.source.startsWith("path+") {
+            out.add(l)
+        }
+    }
+    return out
+}
+
+// `pins` of the project at `root`, with local paths written from `ws`.
+fun fromWorkspace(pins: List<Locked>, root: String, ws: String): List<Locked> {
+    var out: List<Locked> = []
+    for l in pins {
+        if l.source.startsWith("path+") {
+            let rel = l.source.__slice(5, l.source.byteCount)
+            out.add(Locked(l.name, "path+${relativePath(ws, joinPath(root, rel))}"))
+        } else {
+            out.add(l)
+        }
+    }
+    return out
+}
+
+fun samePin(a: Locked, b: Locked): Bool =
+    a.name == b.name and a.source == b.source and a.dir == b.dir and a.version == b.version and a.tag == b.tag and a.branch == b.branch and a.commit == b.commit and a.checksum == b.checksum
+
+fun hasPin(pins: List<Locked>, l: Locked): Bool {
+    for p in pins {
+        if samePin(p, l) {
+            return true
+        }
+    }
+    return false
+}
+
+// The projects of the workspace at `ws`: its members, and its own
+// package when it has one.
+fun workspaceProjects(ws: String): List<String> {
+    var all: List<String> = []
+    let found = findWorkspace(ws).ok()
+    if found != null {
+        let w = found
+        if w != null {
+            all = workspaceMemberList(w).ok() ?? []
+        }
+    }
+    if not isVirtual(ws) and not all.any({ samePath(it, ws) }) {
+        all.insert(0, ws)
+    }
+    return all
+}
+
+// A member's own `dovy.lock` of earlier versions of the compiler gives
+// its pins before the workspace has a lock file.
+fun ownPins(project: String, ws: String, first: Bool): List<Locked> {
+    if not first or samePath(project, ws) {
+        return []
+    }
+    let text = fs.readText(joinPath(project, "dovy.lock")).ok() ?? ""
+    return fetchedPins(parseLock(text).ok() ?? [])
+}
+
+// Whether a manifest of the workspace is newer than its lock file.
+fun manifestsNewer(projects: List<String>, ws: String, lockPath: String): Bool {
+    let written = fs.modified(lockPath).ok() ?? return true
+    var all = projects
+    all.add(ws)
+    for p in all {
+        let at = fs.modified(joinPath(p, "dovy.toml")).ok()
+        if at != null and at > written {
+            return true
+        }
+    }
+    return false
+}
+
+// The pins of every member of the workspace but `root`, each resolved
+// against the pins `first` before the file's, so that what the members
+// share moves together; `whole` when every one could be resolved.
+class OtherPins(pub pins: List<Locked>, pub whole: Bool)
+
+fun otherPins(projects: List<String>, root: String, ws: String, first: List<Locked>, before: List<Locked>, offline: Bool): OtherPins {
+    var pins: List<Locked> = []
+    var whole = true
+    for project in projects {
+        if samePath(project, root) {
+            continue
+        }
+        match memberPins(project, ws, first, before, offline) {
+            Ok(theirs) -> pins.addAll(theirs)
+            Err(_)     -> {
+                whole = false
+            }
+        }
+    }
+    return OtherPins(pins, whole)
+}
+
+fun memberPins(project: String, ws: String, first: List<Locked>, before: List<Locked>, offline: Bool): Result<List<Locked>, String> {
+    let text = fs.readText(joinPath(project, "dovy.toml")).ok() ?? return Err("cannot read dovy.toml")
+    let m = parseManifest(text, project)?
+    var preferred = first
+    preferred.addAll(before)
+    let pinned = pinnedGraph(project, m, preferred, true, offline, null, false)?
+    return Ok(fromWorkspace(pinned.lock, project, ws))
+}
+
+// The pins of `pins` for the package `id`, one for each version: those
+// pinned before first, then the newest first.
+fun pinVersions(pins: List<Locked>, id: String, before: List<Locked>): List<Locked> {
+    var found: List<Locked> = []
+    for l in pins {
+        if (l.id() ?? "") == id and not found.any({ it.version == l.version and it.commit == l.commit }) {
+            found.add(l)
+        }
+    }
+    return found.sortedWith { a, b ->
+        let wasA = before.any({ it.source == a.source and it.version == a.version and it.commit == a.commit })
+        let wasB = before.any({ it.source == b.source and it.version == b.version and it.commit == b.commit })
+        var c = 0
+        if wasA != wasB {
+            c = if wasA then -1 else 1
+        }
+        if c == 0 {
+            let va = parseVersion(a.version ?? "")
+            let vb = parseVersion(b.version ?? "")
+            if va != null and vb != null {
+                c = vb.compare(va)
+            } else if va != null {
+                c = -1
+            } else if vb != null {
+                c = 1
+            }
+        }
+        if c == 0 {
+            c = compareBytes(b.commit ?? "", a.commit ?? "")
+        }
+        c
+    }
+}
+
+// Before several members of a workspace are worked on at once: write
+// the workspace's lock file if it has none yet, so that this is done,
+// and said, once and before what the members print. A member that
+// cannot be resolved reports it when its turn comes.
+pub fun settleWorkspace(members: List<String>, how: Fetching) {
+    if members.isEmpty {
+        return
+    }
+    let first = members[0]
+    let place = lockPlaceOf(first) ?? return
+    if fs.exists(joinPath(place.ws, "dovy.lock")) {
+        return
+    }
+    let text = fs.readText(joinPath(first, "dovy.toml")).ok() ?? return
+    let manifest = parseManifest(text, first).ok() ?? return
+    let _ = workspaceGraph(first, manifest, place.ws, false, how, true)
+}
+
+// The graph of a member of the workspace at `ws`, locked in the
+// workspace's one `dovy.lock` (12.6; `workspace_graph`).
+//
+// The file holds the pins of every member's graph, so the members agree
+// on the version of what they share. A member is resolved against it;
+// when that changes nothing and no manifest of the workspace is newer
+// than the file, the file is current. Otherwise every member is resolved
+// and the file rewritten with what they need and nothing else. A member
+// that cannot be resolved now (offline, say) keeps the entries there.
+fun workspaceGraph(root: String, manifest: Manifest, ws: String, dev: Bool, how: Fetching, quiet: Bool): Result<Graph, String> {
+    let lockPath = joinPath(ws, "dovy.lock")
+    let projects = workspaceProjects(ws)
+    // Members built at once read and write the same file, and resolving
+    // may download into the cache every project shares. A member without
+    // dependencies, in a workspace whose lock file is current, shares
+    // nothing and waits for no one.
+    let alone = manifest.dependencies.isEmpty and manifest.devDependencies.isEmpty
+    if alone and not manifestsNewer(projects, ws, lockPath) {
+        return workspaceGraphHeld(root, manifest, ws, projects, dev, how, quiet)
+    }
+    return cacheLocked { workspaceGraphHeld(root, manifest, ws, projects, dev, how, quiet) }
+}
+
+fun workspaceGraphHeld(root: String, manifest: Manifest, ws: String, projects: List<String>, dev: Bool, how: Fetching, quiet: Bool): Result<Graph, String> {
+    let lockPath = joinPath(ws, "dovy.lock")
+    let old = fs.readText(lockPath).ok()
+    let locked = if old != null then parseLock(old)? else []
+    let foreign = if old != null then foreignPart(old) else ""
+    let firstTime = old == null
+    // What was pinned before, by the file or by any member's own: a
+    // member is resolved against all of it, so that the result is the
+    // same whichever member is built first.
+    var before = fetchedPins(locked)
+    for project in projects {
+        before.addAll(ownPins(project, ws, firstTime))
+    }
+    let pinned = pinnedGraph(root, manifest, before, dev, how.offline, how.update, false)?
+    var g = pinned.graph
+    if not quiet {
+        for w in g.warnings {
+            let _ = fs.stderr().writeLine("warning: $w")
+        }
+    }
+    let mine = fromWorkspace(pinned.lock, root, ws)
+    if not manifestsNewer(projects, ws, lockPath) and how.update == null and mine.all({ hasPin(locked, it) }) {
+        return Ok(g)
+    }
+    let others = otherPins(projects, root, ws, fetchedPins(mine), before, how.offline)
+    var all = mine
+    all.addAll(others.pins)
+    // Where members came to different versions of one package, as when
+    // they are first resolved each alone, one version that every one of
+    // them accepts is taken by all: a version pinned before rather than a
+    // new one, and the newest of those. Requirements that no single
+    // version meets keep a version each.
+    var ids: List<String> = []
+    for l in all {
+        let id = l.id()
+        if id != null and not ids.contains(id) {
+            ids.add(id)
+        }
+    }
+    for id in ids {
+        let found = pinVersions(all, id, before)
+        if found.count < 2 {
+            continue
+        }
+        for candidate in found.take(4) {
+            var first = [candidate]
+            for l in fetchedPins(all) {
+                if (l.id() ?? "") != id {
+                    first.add(l)
+                }
+            }
+            let again = pinnedGraph(root, manifest, first, dev, how.offline, null, false).ok() ?? continue
+            let theirs = otherPins(projects, root, ws, first, before, how.offline)
+            var tried = fromWorkspace(again.lock, root, ws)
+            tried.addAll(theirs.pins)
+            if theirs.whole and pinVersions(tried, id, before).count == 1 {
+                g = again.graph
+                all = tried
+                break
+            }
+        }
+    }
+    if not others.whole {
+        all.addAll(locked)
+    }
+    var unique: List<Locked> = []
+    for l in all {
+        if not hasPin(unique, l) {
+            unique.add(l)
+        }
+    }
+    let new = writeLock(unique, foreign)
+    if old != null and old == new {
+        // Current after all: newer than the manifests from now on.
+        replaceFile(lockPath, new)?
+    } else if unique.count > 0 or old != null {
+        replaceFile(lockPath, new)?
+        if firstTime {
+            var left: List<String> = []
+            for p in projects {
+                if not samePath(p, ws) and isFile(joinPath(p, "dovy.lock")) {
+                    left.add(relativePath(ws, joinPath(p, "dovy.lock")))
+                }
+            }
+            if left.count > 0 {
+                let _ = fs.stderr().writeLine("note: the workspace now keeps one lock file, $lockPath; its members' own are no longer read and can be removed: ${left.join(", ")}")
+            }
         }
     }
     return Ok(g)

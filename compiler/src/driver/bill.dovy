@@ -213,7 +213,7 @@ pub fun collectBill(unit: BuildUnit, used: List<Bool>, exe: String, opts: BillOp
     // C libraries and Python packages, from the lock file.
     var lockSum: String? = null
     if unit.root != "" {
-        let text = fs.readText(joinPath(unit.root, "dovy.lock")).ok()
+        let text = readLockOf(unit.root)
         if text != null {
             lockSum = hexDigest(text.bytes())
             let python = pythonUsed(unit)
@@ -456,9 +456,9 @@ pub fun writeProvenance(unit: BuildUnit, exe: String, opts: BillOptions, command
     var deps: List<JsonValue> = []
     var paths: List<(String, String)> = []
     if unit.root != "" {
-        for f in ["dovy.toml", "dovy.lock"] {
-            if isFile(joinPath(unit.root, f)) {
-                paths.add((joinPath(unit.root, f), f))
+        for (path, f) in [(joinPath(unit.root, "dovy.toml"), "dovy.toml"), (lockPathOf(unit.root), "dovy.lock")] {
+            if isFile(path) {
+                paths.add((path, f))
             }
         }
     }

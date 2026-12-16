@@ -205,36 +205,35 @@ fn collect(unit: &Unit, program: &dovy_mir::Program, exe: &Path, opts: &Options)
     });
     // C libraries and Python packages, from the lock file.
     let mut lock_sum = None;
-    if let Some(root_dir) = &unit.root {
-        let lock_path = root_dir.join("dovy.lock");
-        if let Ok(text) = std::fs::read_to_string(&lock_path) {
-            lock_sum = Some(dovy_pkg::hex_digest(text.as_bytes()));
-            let python = crate::python::used(unit);
-            for f in dovy_pkg::lock::parse_foreign(&text)? {
-                let shipped = match f.kind.as_str() {
-                    "c" => true,
-                    "python" => python,
-                    _ => false,
-                };
-                if !shipped {
-                    continue;
-                }
-                let purl = (f.kind == "python").then(|| match &f.version {
-                    Some(v) => format!("pkg:pypi/{}@{v}", f.name),
-                    None => format!("pkg:pypi/{}", f.name),
-                });
-                entries.push(Entry {
-                    kind: "library",
-                    name: f.name.clone(),
-                    version: f.version.clone().or_else(|| f.tag.clone()),
-                    source: Some(f.source.clone()),
-                    commit: f.commit.clone(),
-                    sha256: f.sha256.clone(),
-                    license: None,
-                    purl,
-                    properties: vec![("dovy:kind".into(), f.kind.clone())],
-                });
+    if let Some(root_dir) = &unit.root
+        && let Some(text) = crate::lockfile::read(root_dir)
+    {
+        lock_sum = Some(dovy_pkg::hex_digest(text.as_bytes()));
+        let python = crate::python::used(unit);
+        for f in dovy_pkg::lock::parse_foreign(&text)? {
+            let shipped = match f.kind.as_str() {
+                "c" => true,
+                "python" => python,
+                _ => false,
+            };
+            if !shipped {
+                continue;
             }
+            let purl = (f.kind == "python").then(|| match &f.version {
+                Some(v) => format!("pkg:pypi/{}@{v}", f.name),
+                None => format!("pkg:pypi/{}", f.name),
+            });
+            entries.push(Entry {
+                kind: "library",
+                name: f.name.clone(),
+                version: f.version.clone().or_else(|| f.tag.clone()),
+                source: Some(f.source.clone()),
+                commit: f.commit.clone(),
+                sha256: f.sha256.clone(),
+                license: None,
+                purl,
+                properties: vec![("dovy:kind".into(), f.kind.clone())],
+            });
         }
     }
     // C libraries found on the system, which the lock file does not pin.
@@ -485,9 +484,9 @@ pub fn provenance(unit: &Unit, exe: &Path, opts: &Options, command: &[String]) -
         Ok(())
     };
     if let Some(r) = &unit.root {
-        for f in ["dovy.toml", "dovy.lock"] {
-            if r.join(f).is_file() {
-                add(&r.join(f), f)?;
+        for (path, f) in [(r.join("dovy.toml"), "dovy.toml"), (crate::lockfile::path(r), "dovy.lock")] {
+            if path.is_file() {
+                add(&path, f)?;
             }
         }
     }

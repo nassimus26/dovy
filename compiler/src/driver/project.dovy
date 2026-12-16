@@ -443,7 +443,7 @@ fun addScriptDependencies(unit: BuildUnit, file: SourceFile, how: Fetching): Res
         }
         i += 1
     }
-    unit.cLibs = cLibrariesLocked(lockPath, cDeps, how)?
+    unit.cLibs = cLibrariesLocked("", lockPath, cDeps, how)?
     return Ok(Unit)
 }
 
