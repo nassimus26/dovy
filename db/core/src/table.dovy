@@ -157,6 +157,20 @@ internal value BlockHandle(internal last: IKey, internal at: Int, internal lengt
 // Decoded blocks of every table of a database, up to a budget in bytes of
 // the blocks as stored; the oldest decoded block goes first. Tables never
 // change and their ids are never reused, so an entry never goes stale.
+// What a decoded block takes in memory: its keys and values, each a block
+// of its own, and the entry around them. The cache's budget counts this,
+// not the block's size on disk, which compression and the entry layout
+// make several times smaller.
+internal fun heldBytes(entries: List<Entry>): Int {
+    var n = 0
+    for e in entries {
+        n += e.ikey.key.count + (e.value?.count ?? 0) + ENTRY_OVERHEAD
+    }
+    return n
+}
+
+internal const ENTRY_OVERHEAD: Int = 96
+
 internal class BlockCache(internal budget: Int) {
     internal var blocks = Map<Int, List<Entry>>()
     internal var sizes = Map<Int, Int>()
@@ -244,7 +258,7 @@ internal class Sst(
             return Ok(hit)
         }
         let decoded = readBlock(i)?
-        cache.put(key, decoded, blocks[i].length)
+        cache.put(key, decoded, heldBytes(decoded))
         return Ok(decoded)
     }
 
