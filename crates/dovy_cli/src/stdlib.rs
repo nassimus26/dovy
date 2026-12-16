@@ -174,6 +174,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("sync", "sync/skip_list.dovy", include_str!("../../../std/sync/skip_list.dovy")),
     ("tensor", "tensor/tensor.dovy", include_str!("../../../std/tensor/tensor.dovy")),
     ("tensor", "tensor/npy.dovy", include_str!("../../../std/tensor/npy.dovy")),
+    ("tensor", "tensor/ragged.dovy", include_str!("../../../std/tensor/ragged.dovy")),
     ("text", "text/align.dovy", include_str!("../../../std/text/align.dovy")),
     ("net.tls", "net/tls/x509.dovy", include_str!("../../../std/net/tls/x509.dovy")),
     ("net.tls", "net/tls/tls.dovy", include_str!("../../../std/net/tls/tls.dovy")),

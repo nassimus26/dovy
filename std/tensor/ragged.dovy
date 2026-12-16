@@ -1,0 +1,257 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Ragged tensors (14.7): a batch of rows of different lengths (sequences,
+// token lists, samples of different sizes) held as one tensor of all
+// their items, `[total, ...]`, and the offsets where each row starts,
+// with no padding. Row `i` is items `offsets[i]..<offsets[i + 1]`.
+//
+// Element-wise arithmetic and products against a dense tensor run once
+// over every item, as one tensor; reductions, `softmax` and attention run
+// per row, over that row's items only. `padded(to)` and `fromPadded`
+// convert to and from a dense batch with a mask.
+
+// A batch of rows of different lengths.
+pub value RaggedTensor<T: Add + Sub + Mul + Div + Ord>(
+    // Every row's items, one after the other: `[total, ...]`.
+    pub values: Tensor<T>,
+    // Where each row starts in `values`, and the total last: `count + 1` offsets.
+    pub offsets: List<Int>,
+) : Add, Sub, Mul, Div, Neg, Add<T, RaggedTensor<T>>, Sub<T, RaggedTensor<T>>, Mul<T, RaggedTensor<T>>, Div<T, RaggedTensor<T>> {
+
+    // The number of rows.
+    pub get count: Int = offsets.count - 1
+    // The number of items of each row.
+    pub get lengths: List<Int> {
+        var out: List<Int> = []
+        for i in 0..<count {
+            out.add(offsets[i + 1] - offsets[i])
+        }
+        return out
+    }
+    // The longest row's length.
+    pub get longest: Int {
+        var most = 0
+        for n in lengths {
+            if n > most {
+                most = n
+            }
+        }
+        return most
+    }
+    // The shape of one item: `values.shape` without its first dimension.
+    pub get itemShape: List<Int> = values.shape.drop(1)
+
+    // Row `i`: a view of its items, `[length, ...]`.
+    pub fun row(i: Int): Tensor<T> {
+        if i < 0 or i >= count {
+            fail("row ${i} of a ragged tensor of ${count} rows")
+        }
+        return values.slice(0, offsets[i], offsets[i + 1])
+    }
+
+    // Every row, as views.
+    pub fun rows(): List<Tensor<T>> {
+        var out: List<Tensor<T>> = []
+        for i in 0..<count {
+            out.add(row(i))
+        }
+        return out
+    }
+
+    // The same rows with `f` applied to every element.
+    pub fun map(f: (T) -> T): RaggedTensor<T> = RaggedTensor(values.map(f), offsets)
+
+    // The same rows with their items replaced by `f(values)`, which must
+    // keep the number of items (a layer applied to each item, `relu`, ...).
+    pub fun withValues(f: (Tensor<T>) -> Tensor<T>): RaggedTensor<T> {
+        let v = f(values)
+        if v.rank == 0 or v.shape[0] != values.shape[0] {
+            fail("withValues must keep the ${values.shape[0]} items, not give ${v.shape}")
+        }
+        return RaggedTensor(v, offsets)
+    }
+
+    // Every item times `w`, as one matrix product with no padding:
+    // `[total, k] @ [k, n]` gives rows of `[length, n]`.
+    pub fun matmul(w: Tensor<T>): RaggedTensor<T> = RaggedTensor(values @ w, offsets)
+
+    // Every item with a dense tensor broadcast against it (a bias, a scale).
+    pub fun plus(t: Tensor<T>): RaggedTensor<T> = RaggedTensor(values + t, offsets)
+    pub fun times(t: Tensor<T>): RaggedTensor<T> = RaggedTensor(values * t, offsets)
+
+    // --- Arithmetic: rows of the same lengths, item by item ---
+
+    pub fun add(other: RaggedTensor<T>): RaggedTensor<T> = RaggedTensor(values + same(other).values, offsets)
+    pub fun sub(other: RaggedTensor<T>): RaggedTensor<T> = RaggedTensor(values - same(other).values, offsets)
+    pub fun mul(other: RaggedTensor<T>): RaggedTensor<T> = RaggedTensor(values * same(other).values, offsets)
+    pub fun div(other: RaggedTensor<T>): RaggedTensor<T> = RaggedTensor(values / same(other).values, offsets)
+    pub fun neg(): RaggedTensor<T> = RaggedTensor(-values, offsets)
+    pub fun add(other: T): RaggedTensor<T> = RaggedTensor(values + other, offsets)
+    pub fun sub(other: T): RaggedTensor<T> = RaggedTensor(values - other, offsets)
+    pub fun mul(other: T): RaggedTensor<T> = RaggedTensor(values * other, offsets)
+    pub fun div(other: T): RaggedTensor<T> = RaggedTensor(values / other, offsets)
+
+    fun same(other: RaggedTensor<T>): RaggedTensor<T> {
+        if other.offsets != offsets {
+            fail("ragged tensors of rows ${lengths} and ${other.lengths} differ in their rows")
+        }
+        return other
+    }
+
+    // --- Reductions per row ---
+
+    // Each row's items summed: `[count, ...]`. An empty row sums to zero.
+    pub fun rowSums(): Tensor<T> = perRow({ r -> r.sum(0) })
+
+    // Each row's mean item. An empty row fails.
+    pub fun rowMeans(): Tensor<T> = perRow({ r -> r.mean(0) })
+
+    // Each row's largest item, element by element. An empty row fails.
+    pub fun rowMax(): Tensor<T> = perRow({ r -> r.max(0) })
+
+    // Each row's last item (the state a recurrent model ends with).
+    pub fun lastItems(): Tensor<T> = perRow({ r -> r.slice(0, r.shape[0] - 1, r.shape[0]).reshaped(itemShape) })
+
+    fun perRow(f: (Tensor<T>) -> Tensor<T>): Tensor<T> {
+        var out: List<T> = []
+        for i in 0..<count {
+            let r = row(i)
+            if r.shape[0] == 0 {
+                if product(itemShape) > 0 and offsets[i] == offsets[i + 1] {
+                    // Only a sum is defined on no items.
+                    let z = values.slice(0, 0, 0).sum(0).toList()
+                    out.addAll(z)
+                    continue
+                }
+            }
+            out.addAll(f(r).toList())
+        }
+        var shape = [count]
+        shape.addAll(itemShape)
+        return Tensor(out, shape, rowMajor(shape), 0, values.kind)
+    }
+
+    // The softmax over each row's items, of a ragged tensor of scalars
+    // (`values` of one dimension): each row sums to one.
+    pub fun softmax(): RaggedTensor<T> {
+        if values.rank != 1 {
+            fail("a ragged softmax runs over rows of scalars, not items of ${itemShape}")
+        }
+        var out: List<T> = []
+        for i in 0..<count {
+            if offsets[i + 1] > offsets[i] {
+                out.addAll(row(i).softmax(0).toList())
+            }
+        }
+        return RaggedTensor(Tensor(out, values.shape, rowMajor(values.shape), 0, values.kind), offsets)
+    }
+
+    // --- Dense batches ---
+
+    // A dense batch `[count, to, ...]`: each row's items, then `fill` up to
+    // `to` (the longest row when `to` is 0). A row longer than `to` fails.
+    pub fun padded(to: Int = 0, fill: T? = null): Tensor<T> {
+        let n = if to == 0 { longest } else { to }
+        let item = product(itemShape)
+        let pad = fill ?? values.kind.zero
+        let v = values.contiguous().toList()
+        var out: List<T> = []
+        for i in 0..<count {
+            let length = offsets[i + 1] - offsets[i]
+            if length > n {
+                fail("row ${i} has ${length} items, more than the ${n} it is padded to")
+            }
+            for j in offsets[i] * item..<offsets[i + 1] * item {
+                out.add(v[j])
+            }
+            out.__addCopies(pad, (n - length) * item)
+        }
+        var shape = [count, n]
+        shape.addAll(itemShape)
+        return Tensor(out, shape, rowMajor(shape), 0, values.kind)
+    }
+
+    // A mask `[count, to]` of `padded(to)`: one where an item is, zero in the padding.
+    pub fun mask(to: Int = 0): Tensor<T> {
+        let n = if to == 0 { longest } else { to }
+        let k = values.kind
+        var out: List<T> = []
+        for length in lengths {
+            out.__addCopies(k.one, length)
+            out.__addCopies(k.zero, n - length)
+        }
+        return Tensor(out, [count, n], rowMajor([count, n]), 0, k)
+    }
+}
+
+// Rows of different lengths, each `[length, ...]` with the same item shape
+// (or one dimension each, for rows of scalars), as one ragged tensor.
+pub fun ragged<T: Add + Sub + Mul + Div + Ord>(rows: List<Tensor<T>>): RaggedTensor<T> {
+    if rows.isEmpty {
+        fail("ragged needs at least one row, to know the item shape")
+    }
+    let item = rows[0].shape.drop(1)
+    var offsets = [0]
+    var all: List<T> = []
+    for i in 0..<rows.count {
+        let r = rows[i]
+        if r.rank == 0 or r.shape.drop(1) != item {
+            fail("row ${i} has shape ${r.shape}; every row must be [length, ...] with items of ${item}")
+        }
+        all.addAll(r.toList())
+        offsets.add(offsets[offsets.count - 1] + r.shape[0])
+    }
+    var shape = [offsets[offsets.count - 1]]
+    shape.addAll(item)
+    return RaggedTensor(Tensor(all, shape, rowMajor(shape), 0, rows[0].kind), offsets)
+}
+
+// The rows of a dense batch `[count, n, ...]` cut to `lengths`: the inverse of `padded`.
+pub fun fromPadded<T: Add + Sub + Mul + Div + Ord>(batch: Tensor<T>, lengths: List<Int>): RaggedTensor<T> {
+    if batch.rank < 2 or batch.shape[0] != lengths.count {
+        fail("fromPadded needs a batch [${lengths.count}, n, ...], not ${batch.shape}")
+    }
+    var rows: List<Tensor<T>> = []
+    for i in 0..<lengths.count {
+        let n = lengths[i]
+        if n < 0 or n > batch.shape[1] {
+            fail("row ${i} has length ${n}, outside 0..${batch.shape[1]}")
+        }
+        rows.add(batch.slice(0, i, i + 1).reshaped(batch.shape.drop(1)).slice(0, 0, n))
+    }
+    return ragged(rows)
+}
+
+// Scaled dot-product attention over each row of `q`, `k` and `v` (items of
+// `[heads * d]` features), attending only to that row's items: no padding
+// is computed and none needs a mask. With `causal`, item `i` attends to
+// items `0..i` only.
+pub fun raggedAttention<T: Add + Sub + Mul + Div + Ord>(q: RaggedTensor<T>, k: RaggedTensor<T>, v: RaggedTensor<T>, heads: Int = 1, causal: Bool = false): RaggedTensor<T> {
+    if q.offsets != k.offsets or q.offsets != v.offsets or q.values.rank != 2 {
+        fail("raggedAttention needs q, k and v with the same rows of [features], not ${q.values.shape}, ${k.values.shape}, ${v.values.shape}")
+    }
+    let features = q.values.shape[1]
+    if heads < 1 or features % heads != 0 {
+        fail("${features} features do not split into ${heads} heads")
+    }
+    let d = features / heads
+    let kind = q.values.kind
+    let scale = kind.fromFloat(1.0 / f64(d).sqrt())
+    var out: List<T> = []
+    for i in 0..<q.count {
+        let n = q.offsets[i + 1] - q.offsets[i]
+        if n == 0 {
+            continue
+        }
+        // [n, heads, d] -> [heads, n, d]
+        let qi = q.row(i).reshaped([n, heads, d]).transposed(0, 1)
+        let ki = k.row(i).contiguous().reshaped([n, heads, d]).transposed(0, 1)
+        let vi = v.row(i).contiguous().reshaped([n, heads, d]).transposed(0, 1)
+        let weights = (qi.contiguous() @ ki.transposed(-2, -1)).scaledSoftmax(scale, causal = causal)
+        // [heads, n, d] -> [n, heads * d]
+        out.addAll((weights @ vi).transposed(0, 1).contiguous().reshaped([n, features]).toList())
+    }
+    let shape = [q.values.shape[0], features]
+    return RaggedTensor(Tensor(out, shape, rowMajor(shape), 0, kind), q.offsets)
+}

@@ -183,6 +183,17 @@ Tensor[2, 2, 2]([[[0, 1], [2, 3]], [[4, 5], [6, 7]]])</div></div>
 <h2 id="planned">Planned</h2>
 <div class="note"><strong>Planned.</strong> Tensors through the MLIR backend (the <code>dovy.tensor</code> and <code>dovy.kernel</code> dialects), with fusion of element-wise chains into their producers, ragged tensors, and tensors on GPU devices (<a href="gpu.html">GPU</a>). Shapes checked in types are a research item of the specification.</div>
 <p>Every complete program on this page is also in the <a href="../docs/13-ai-and-numbers.html">AI and numerical computing guide</a>, where the compiler's test suite runs it and checks its output.</p>
+<h2 id="ragged-tensors">Ragged tensors</h2>
+<p>A <code>RaggedTensor&lt;T&gt;</code> is a batch of rows of different lengths (sequences, token lists) held as one tensor of all their items and the offsets where each row starts, with no padding. <code>ragged(rows)</code> builds one, <code>fromPadded(batch, lengths)</code> cuts a dense batch back to its rows, and <code>padded(to)</code> and <code>mask(to)</code> give the dense batch and its mask. Arithmetic and <code>matmul(w)</code> run once over every item, as one tensor; <code>rowSums</code>, <code>rowMeans</code>, <code>rowMax</code>, <code>lastItems</code> and <code>softmax</code> run per row; <code>raggedAttention(q, k, v, heads, causal)</code> attends within each row only, so no padding is computed and no mask is needed.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{matrix, ragged, raggedAttention}
+
+fun main() {
+    let r = ragged([matrix([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]), matrix([[7.0, 8.0]])])
+    print(r.lengths)              // [3, 1]
+    print(r.rowSums().toList())   // [9, 12, 7, 8]
+    print(r.padded().shape)       // [2, 3, 2]
+    print(raggedAttention(r, r, r, heads = 2).values.shape)
+}</code></pre></div>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -197,6 +208,7 @@ Tensor[2, 2, 2]([[[0, 1], [2, 3]], [[4, 5], [6, 7]]])</div></div>
 <li><a href="#sharing-between-fibers">Sharing between fibers</a></li>
 <li><a href="#files">Files</a></li>
 <li><a href="#planned">Planned</a></li>
+<li><a href="#ragged-tensors">Ragged tensors</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
 </nav>

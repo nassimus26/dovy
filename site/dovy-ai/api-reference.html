@@ -112,6 +112,7 @@
 <div class="table"><table>
 <tr><th>Declaration</th><th>What it does</th></tr>
 <tr><td><code>Tensor&lt;T&gt;</code></td><td>An n-dimensional array of <code>f32</code>, <code>f64</code>, <code>f16</code>, <code>bf16</code> or <code>Int</code>: <code>shape</code>, <code>item()</code>, <code>toList()</code>, <code>row</code>, <code>rows</code>, <code>slice</code>, <code>t</code>, <code>transposed</code>, <code>reshaped</code>, <code>contiguous</code>, <code>map</code>, arithmetic, <code>@</code>, <code>sum</code>, <code>mean</code>, <code>max</code>, <code>min</code>, <code>argmax</code>, <code>softmax</code>, <code>scaledSoftmax</code>, <code>softmaxBackward</code>, <code>relu</code>, <code>tanh</code>, <code>toF32</code>, <code>toF16</code>, <code>toBf16</code></td></tr>
+<tr><td><code>RaggedTensor&lt;T&gt;</code></td><td>Rows of different lengths in one buffer with offsets: <code>ragged</code>, <code>fromPadded</code>, <code>row</code>, <code>lengths</code>, arithmetic, <code>matmul</code>, <code>rowSums</code>, <code>rowMeans</code>, <code>rowMax</code>, <code>lastItems</code>, <code>softmax</code>, <code>padded</code>, <code>mask</code>, <code>raggedAttention</code></td></tr>
 <tr><td><code>tensor</code>, <code>vector</code>, <code>matrix</code>, <code>scalar</code></td><td>Tensors from values</td></tr>
 <tr><td><code>zeros</code>, <code>ones</code>, <code>full</code>, <code>eye</code>, <code>arange</code></td><td>Filled tensors</td></tr>
 <tr><td><code>randn</code>, <code>uniform</code></td><td>Random tensors from a seed</td></tr>

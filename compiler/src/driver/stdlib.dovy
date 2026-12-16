@@ -163,6 +163,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("sync", "sync/skip_list.dovy"),
     StdFile("tensor", "tensor/tensor.dovy"),
     StdFile("tensor", "tensor/npy.dovy"),
+    StdFile("tensor", "tensor/ragged.dovy"),
     StdFile("text", "text/align.dovy"),
     StdFile("net.tls", "net/tls/x509.dovy"),
     StdFile("net.tls", "net/tls/tls.dovy"),

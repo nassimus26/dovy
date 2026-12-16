@@ -1009,7 +1009,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         if __sameType<T, f32>() and isContiguous and n > 0 {
             let x = __as<List<T>, List<f32>>(data)
             var out = repeated(f32(0), count)
-            softmaxRowsScaled(&out, x, start, count / n, n, __as<T, f32>(scale), causal)
+            softmaxRowsScaled(&out, x, start, count / n, n, f32(kind.toFloat(scale)), causal)
             return Tensor(__as<List<f32>, List<T>>(out), dims, rowMajor(dims), 0, kind)
         }
         if not causal {
@@ -1037,7 +1037,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             let p = __as<List<T>, List<f32>>(data)
             let g = __as<List<T>, List<f32>>(grad.data)
             var out = repeated(f32(0), count)
-            softmaxBackwardRows(&out, p, start, g, grad.start, count / n, n, __as<T, f32>(scale))
+            softmaxBackwardRows(&out, p, start, g, grad.start, count / n, n, f32(kind.toFloat(scale)))
             return Tensor(__as<List<f32>, List<T>>(out), dims, rowMajor(dims), 0, kind)
         }
         return self * (grad - (grad * self).sum(-1, keep = true)) * Tensor([scale], [], [], 0, kind)
@@ -1447,7 +1447,7 @@ internal fun segment<T: Add + Sub + Mul + Div>(list: List<T>, from: Int, until: 
 }
 
 // The steps of a row-major layout of `shape`.
-fun rowMajor(shape: List<Int>): List<Int> {
+internal fun rowMajor(shape: List<Int>): List<Int> {
     var steps = repeated(0, shape.count)
     var step = 1
     var i = shape.count - 1

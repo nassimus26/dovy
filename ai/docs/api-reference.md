@@ -7,6 +7,7 @@ The packages of Dovy-AI that work today, with their main declarations. Their sou
 | Declaration | What it does |
 |---|---|
 | `Tensor<T>` | An n-dimensional array of `f32`, `f64`, `f16`, `bf16` or `Int`: `shape`, `item()`, `toList()`, `row`, `rows`, `slice`, `t`, `transposed`, `reshaped`, `contiguous`, `map`, arithmetic, `@`, `sum`, `mean`, `max`, `min`, `argmax`, `softmax`, `scaledSoftmax`, `softmaxBackward`, `relu`, `tanh`, `toF32`, `toF16`, `toBf16` |
+| `RaggedTensor<T>` | Rows of different lengths in one buffer with offsets: `ragged`, `fromPadded`, `row`, `lengths`, arithmetic, `matmul`, `rowSums`, `rowMeans`, `rowMax`, `lastItems`, `softmax`, `padded`, `mask`, `raggedAttention` |
 | `tensor`, `vector`, `matrix`, `scalar` | Tensors from values |
 | `zeros`, `ones`, `full`, `eye`, `arange` | Filled tensors |
 | `randn`, `uniform` | Random tensors from a seed |
