@@ -58,6 +58,7 @@
 <url><loc>https://dovy.cc/dovy-db/transactions.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/dovy-db/storage-format.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/dovy-db/reactive.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+<url><loc>https://dovy.cc/dovy-db/history.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/dovy-db/backup-and-restore.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/dovy-db/security.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/dovy-db/replication.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>

@@ -1,0 +1,664 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Runs Lua: walks the tree the parser built. Each call has a frame of
+// cells, one per local of its function, made fresh each time a local is
+// declared, so closures made in a loop each keep their own.
+
+class Frame(internal var cells: List<Cell?>, internal let varargs: List<LuaValue>, internal let closure: LuaFunction) {
+    internal var ret: List<LuaValue> = []
+}
+
+const FLOW_NORMAL: Int = 0
+const FLOW_BREAK: Int = 1
+const FLOW_RETURN: Int = 2
+
+pub class Interp() {
+    pub let globals: LuaTable = LuaTable()
+    // Where `s:upper()` finds string methods.
+    pub var strings: LuaTable = LuaTable()
+    internal var depth = 0
+    // How many steps a run may take before it is stopped (0: no limit).
+    pub var budget = 0
+    internal var steps = 0
+    pub var stopped: String? = null
+    // The chunk running and the line of the statement running, which
+    // errors are prefixed with.
+    pub var chunk = "user_script"
+    pub var line = 0
+
+    // Runs `src`, giving what its chunk returns.
+    pub fun run(src: Bytes, name: String = "user_script"): Result<List<LuaValue>, LuaError> {
+        chunk = name
+        let proto = parseChunk(src, name)?
+        return call(LuaValue.Func(closureOf(proto)), [])
+    }
+
+    pub fun load(src: Bytes, chunk: String): Result<LuaFunction, LuaError> {
+        let proto = parseChunk(src, chunk)?
+        return Ok(closureOf(proto))
+    }
+
+    internal fun closureOf(proto: FuncProto): LuaFunction = LuaFunction(proto.name, proto, [])
+
+    pub fun resetSteps() {
+        steps = 0
+    }
+
+    internal fun step(): Result<Unit, LuaError> {
+        steps += 1
+        if budget > 0 and steps > budget {
+            return Err(luaError(stopped ?? "script took too long"))
+        }
+        let s = stopped
+        if s != null {
+            return Err(luaError(s))
+        }
+        return Ok(())
+    }
+
+    // Calls a function value with `args`.
+    pub fun call(fv: LuaValue, args: List<LuaValue>): Result<List<LuaValue>, LuaError> {
+        let f = match fv {
+            Func(f) -> f
+            Table(t) -> {
+                let h = metaField(t, "__call")
+                if h.isNil {
+                    return Err(luaError("attempt to call a table value"))
+                }
+                var all = [fv]
+                all.addAll(args)
+                return call(h, all)
+            }
+            else -> return Err(luaError("attempt to call a ${fv.typeName} value"))
+        }
+        if f.isNative {
+            return f.native(self, args)
+        }
+        let proto = f.proto ?? return Ok([])
+        if depth >= 200 {
+            return Err(luaError("stack overflow"))
+        }
+        var cells: List<Cell?> = List()
+        cells.reserve(proto.slots)
+        for _ in 0..<proto.slots {
+            cells.add(null)
+        }
+        for i in 0..<proto.params {
+            cells[i] = Cell(if i < args.count { args[i] } else { NIL })
+        }
+        let varargs = if proto.vararg and args.count > proto.params { args.drop(proto.params) } else { [] }
+        let frame = Frame(cells, varargs, f)
+        depth += 1
+        let r = execBlock(proto.body, frame)
+        depth -= 1
+        match r {
+            Err(e) -> return Err(e)
+            Ok(flow) -> {
+                if flow == FLOW_RETURN {
+                    return Ok(frame.ret)
+                }
+                return Ok([])
+            }
+        }
+    }
+
+    internal fun execBlock(body: List<Node>, f: Frame): Result<Int, LuaError> {
+        for st in body {
+            let flow = match exec(st, f) {
+                Ok(x) -> x
+                Err(e) -> return Err(positioned(e, st.line))
+            }
+            if flow != FLOW_NORMAL {
+                return Ok(flow)
+            }
+        }
+        return Ok(FLOW_NORMAL)
+    }
+
+    // An error with the place it was raised at, as Lua writes it.
+    pub fun positioned(e: LuaError, at: Int): LuaError {
+        if e.positioned {
+            return e
+        }
+        return match e.value {
+            Str(s) -> LuaError(LuaValue.Str("$chunk:$at: ".bytes() + s), true)
+            else -> LuaError(e.value, true)
+        }
+    }
+
+    internal fun exec(n: Node, f: Frame): Result<Int, LuaError> {
+        step()?
+        line = n.line
+        match n.kind {
+            S_LOCAL -> {
+                let values = evalList(n.list, f)?
+                for i in 0..<n.slots.count {
+                    f.cells[n.slots[i]] = Cell(if i < values.count { values[i] } else { NIL })
+                }
+            }
+            S_LOCALFUNC -> {
+                let cell = Cell(NIL)
+                f.cells[n.slot] = cell
+                cell.v = eval(n.a ?? fail("function"), f)?
+            }
+            S_ASSIGN -> {
+                if n.list.count == 1 and n.list2.count == 1 {
+                    let v = eval(n.list2[0], f)?
+                    assign(n.list[0], v, f)?
+                } else {
+                    // The targets' tables and keys come first, then the values.
+                    var objects: List<LuaValue> = []
+                    var keys: List<LuaValue> = []
+                    for t in n.list {
+                        if t.kind == E_INDEX {
+                            objects.add(eval(t.a ?? fail("index"), f)?)
+                            keys.add(eval(t.b ?? fail("index"), f)?)
+                        } else {
+                            objects.add(NIL)
+                            keys.add(NIL)
+                        }
+                    }
+                    let values = evalList(n.list2, f)?
+                    for i in 0..<n.list.count {
+                        let v = if i < values.count { values[i] } else { NIL }
+                        let t = n.list[i]
+                        if t.kind == E_INDEX {
+                            setIndex(objects[i], keys[i], v)?
+                        } else {
+                            assign(t, v, f)?
+                        }
+                    }
+                }
+            }
+            S_CALL -> {
+                _ = evalMulti(n.a ?? fail("call"), f)?
+            }
+            S_DO -> return execBlock(n.list, f)
+            S_WHILE -> {
+                while (eval(n.a ?? fail("while"), f)?).truthy {
+                    let flow = execBlock(n.list, f)?
+                    if flow == FLOW_BREAK {
+                        break
+                    }
+                    if flow == FLOW_RETURN {
+                        return Ok(flow)
+                    }
+                }
+            }
+            S_REPEAT -> {
+                while true {
+                    let flow = execBlock(n.list, f)?
+                    if flow == FLOW_BREAK {
+                        break
+                    }
+                    if flow == FLOW_RETURN {
+                        return Ok(flow)
+                    }
+                    if (eval(n.a ?? fail("until"), f)?).truthy {
+                        break
+                    }
+                }
+            }
+            S_IF -> {
+                for i in 0..<n.list.count {
+                    if (eval(n.list[i], f)?).truthy {
+                        return execBlock(n.list2[i].list, f)
+                    }
+                }
+                let e = n.c
+                if e != null {
+                    return execBlock(e.list, f)
+                }
+            }
+            S_FORNUM -> {
+                let start = forNumber(eval(n.a ?? fail("for"), f)?, "initial")?
+                let limit = forNumber(eval(n.b ?? fail("for"), f)?, "limit")?
+                let c = n.c
+                let by = if c != null { forNumber(eval(c, f)?, "step")? } else { 1.0 }
+                var i = start
+                while (by > 0.0 and i <= limit) or (by <= 0.0 and i >= limit) {
+                    f.cells[n.slot] = Cell(LuaValue.Num(i))
+                    let flow = execBlock(n.list, f)?
+                    if flow == FLOW_BREAK {
+                        break
+                    }
+                    if flow == FLOW_RETURN {
+                        return Ok(flow)
+                    }
+                    i += by
+                }
+            }
+            S_FORIN -> {
+                let init = evalList(n.list2, f)?
+                let iter = if init.count > 0 { init[0] } else { NIL }
+                let state = if init.count > 1 { init[1] } else { NIL }
+                var control = if init.count > 2 { init[2] } else { NIL }
+                while true {
+                    let r = call(iter, [state, control])?
+                    let first = if r.count > 0 { r[0] } else { NIL }
+                    if first.isNil {
+                        break
+                    }
+                    control = first
+                    for i in 0..<n.slots.count {
+                        f.cells[n.slots[i]] = Cell(if i < r.count { r[i] } else { NIL })
+                    }
+                    let flow = execBlock(n.list, f)?
+                    if flow == FLOW_BREAK {
+                        break
+                    }
+                    if flow == FLOW_RETURN {
+                        return Ok(flow)
+                    }
+                }
+            }
+            S_RETURN -> {
+                if n.list.count == 1 and (n.list[0].kind == E_CALL or n.list[0].kind == E_METHOD) {
+                    f.ret = evalMulti(n.list[0], f)?
+                } else {
+                    f.ret = evalList(n.list, f)?
+                }
+                return Ok(FLOW_RETURN)
+            }
+            S_BREAK -> return Ok(FLOW_BREAK)
+            else -> return Err(luaError("bad statement"))
+        }
+        return Ok(FLOW_NORMAL)
+    }
+
+    internal fun forNumber(v: LuaValue, what: String): Result<f64, LuaError> {
+        let n = toNumber(v) ?? return Err(luaError("'for' $what value must be a number"))
+        return Ok(n)
+    }
+
+    internal fun assign(t: Node, v: LuaValue, f: Frame): Result<Unit, LuaError> {
+        match t.kind {
+            E_LOCAL -> {
+                let c = f.cells[t.slot]
+                if c != null {
+                    c.v = v
+                } else {
+                    f.cells[t.slot] = Cell(v)
+                }
+            }
+            E_UPVAL -> {
+                f.closure.upvals[t.slot].v = v
+            }
+            E_GLOBAL -> {
+                if globals.meta == null {
+                    _ = globals.set(LuaValue.Str(t.str), v)
+                } else {
+                    setIndex(LuaValue.Table(globals), LuaValue.Str(t.str), v)?
+                }
+            }
+            E_INDEX -> {
+                let o = eval(t.a ?? fail("index"), f)?
+                let k = eval(t.b ?? fail("index"), f)?
+                setIndex(o, k, v)?
+            }
+            else -> return Err(luaError("cannot assign"))
+        }
+        return Ok(())
+    }
+
+    pub fun metaField(t: LuaTable, name: String): LuaValue {
+        let m = t.meta ?? return NIL
+        return m.getStr(name)
+    }
+
+    pub fun index(o: LuaValue, k: LuaValue): Result<LuaValue, LuaError> {
+        match o {
+            Table(t) -> {
+                let v = t.get(k)
+                if not v.isNil or t.meta == null {
+                    return Ok(v)
+                }
+                let h = metaField(t, "__index")
+                return match h {
+                    Nil -> Ok(NIL)
+                    Func(_) -> {
+                        let r = call(h, [o, k])?
+                        Ok(if r.count > 0 { r[0] } else { NIL })
+                    }
+                    else -> index(h, k)
+                }
+            }
+            Str(_) -> return Ok(strings.get(k))
+            else -> return Err(luaError("attempt to index a ${o.typeName} value"))
+        }
+    }
+
+    pub fun setIndex(o: LuaValue, k: LuaValue, v: LuaValue): Result<Unit, LuaError> {
+        match o {
+            Table(t) -> {
+                if t.meta != null and t.get(k).isNil {
+                    let h = metaField(t, "__newindex")
+                    match h {
+                        Nil -> {}
+                        Func(_) -> {
+                            _ = call(h, [o, k, v])?
+                            return Ok(())
+                        }
+                        else -> return setIndex(h, k, v)
+                    }
+                }
+                if not t.set(k, v) {
+                    return Err(luaError(if k.isNil { "table index is nil" } else { "table index is NaN" }))
+                }
+                return Ok(())
+            }
+            else -> return Err(luaError("attempt to index a ${o.typeName} value"))
+        }
+    }
+
+    // The values of a list of expressions: the last may give several.
+    internal fun evalList(list: List<Node>, f: Frame): Result<List<LuaValue>, LuaError> {
+        var out: List<LuaValue> = []
+        for i in 0..<list.count {
+            let e = list[i]
+            if i == list.count - 1 and (e.kind == E_CALL or e.kind == E_METHOD or e.kind == E_VARARG) {
+                out.addAll(evalMulti(e, f)?)
+            } else {
+                out.add(eval(e, f)?)
+            }
+        }
+        return Ok(out)
+    }
+
+    internal fun evalMulti(e: Node, f: Frame): Result<List<LuaValue>, LuaError> {
+        match e.kind {
+            E_CALL -> {
+                let fn = eval(e.a ?? fail("call"), f)?
+                let args = evalList(e.list, f)?
+                if not callable(fn) {
+                    return Err(luaError("attempt to call ${describe(e.a ?? fail("call"), fn)}"))
+                }
+                return call(fn, args)
+            }
+            E_METHOD -> {
+                let o = eval(e.a ?? fail("method"), f)?
+                let m = index(o, LuaValue.Str(e.str))?
+                var args = [o]
+                args.addAll(evalList(e.list, f)?)
+                if not callable(m) {
+                    return Err(luaError("attempt to call method '${text(e.str)}' (a ${m.typeName} value)"))
+                }
+                return call(m, args)
+            }
+            E_VARARG -> return Ok(f.varargs)
+            else -> return Ok([eval(e, f)?])
+        }
+    }
+
+    // How an error names what was called.
+    internal fun describe(n: Node, v: LuaValue): String = match n.kind {
+        E_GLOBAL -> "global '${text(n.str)}' (a ${v.typeName} value)"
+        E_LOCAL -> "local '${text(n.str)}' (a ${v.typeName} value)"
+        E_UPVAL -> "upvalue '${text(n.str)}' (a ${v.typeName} value)"
+        E_INDEX -> {
+            let b = n.b
+            if b != null and b.kind == E_STR { "field '${text(b.str)}' (a ${v.typeName} value)" } else { "a ${v.typeName} value" }
+        }
+        else -> "a ${v.typeName} value"
+    }
+
+    internal fun eval(e: Node, f: Frame): Result<LuaValue, LuaError> {
+        match e.kind {
+            E_NIL -> return Ok(NIL)
+            E_TRUE -> return Ok(LuaValue.Bool(true))
+            E_FALSE -> return Ok(LuaValue.Bool(false))
+            E_NUM -> return Ok(LuaValue.Num(e.num))
+            E_STR -> return Ok(LuaValue.Str(e.str))
+            E_VARARG -> return Ok(if f.varargs.count > 0 { f.varargs[0] } else { NIL })
+            E_LOCAL -> {
+                let c = f.cells[e.slot] ?? return Ok(NIL)
+                return Ok(c.v)
+            }
+            E_UPVAL -> return Ok(f.closure.upvals[e.slot].v)
+            E_GLOBAL -> {
+                if globals.meta == null {
+                    return Ok(globals.get(LuaValue.Str(e.str)))
+                }
+                return index(LuaValue.Table(globals), LuaValue.Str(e.str))
+            }
+            E_INDEX -> {
+                let o = eval(e.a ?? fail("index"), f)?
+                let k = eval(e.b ?? fail("index"), f)?
+                if not indexable(o) {
+                    let a = e.a ?? fail("index")
+                    let what = match a.kind {
+                        E_GLOBAL -> " (global '${text(a.str)}')"
+                        E_LOCAL -> " (local '${text(a.str)}')"
+                        E_UPVAL -> " (upvalue '${text(a.str)}')"
+                        E_INDEX -> {
+                            let b = a.b
+                            if b != null and b.kind == E_STR { " (field '${text(b.str)}')" } else { "" }
+                        }
+                        else -> ""
+                    }
+                    return Err(luaError("attempt to index a ${o.typeName} value$what"))
+                }
+                return index(o, k)
+            }
+            E_CALL | E_METHOD -> {
+                let r = evalMulti(e, f)?
+                return Ok(if r.count > 0 { r[0] } else { NIL })
+            }
+            E_PAREN -> return eval(e.a ?? fail("paren"), f)
+            E_FUNC -> {
+                let proto = e.proto ?? fail("function")
+                var ups: List<Cell> = []
+                for i in 0..<proto.upNames.count {
+                    if proto.upFromLocal[i] {
+                        let slot = proto.upIndex[i]
+                        let c = f.cells[slot]
+                        if c != null {
+                            ups.add(c)
+                        } else {
+                            let made = Cell(NIL)
+                            f.cells[slot] = made
+                            ups.add(made)
+                        }
+                    } else {
+                        ups.add(f.closure.upvals[proto.upIndex[i]])
+                    }
+                }
+                return Ok(LuaValue.Func(LuaFunction(proto.name, proto, ups)))
+            }
+            E_AND -> {
+                let a = eval(e.a ?? fail("and"), f)?
+                if not a.truthy {
+                    return Ok(a)
+                }
+                return eval(e.b ?? fail("and"), f)
+            }
+            E_OR -> {
+                let a = eval(e.a ?? fail("or"), f)?
+                if a.truthy {
+                    return Ok(a)
+                }
+                return eval(e.b ?? fail("or"), f)
+            }
+            E_NOT -> return Ok(LuaValue.Bool(not (eval(e.a ?? fail("not"), f)?).truthy))
+            E_NEG -> {
+                let v = eval(e.a ?? fail("neg"), f)?
+                let n = toNumber(v) ?? return Err(luaError("attempt to perform arithmetic on ${operandName(e.a ?? fail("neg"), v)}"))
+                return Ok(LuaValue.Num(-n))
+            }
+            E_LEN -> {
+                let v = eval(e.a ?? fail("len"), f)?
+                return match v {
+                    Str(s) -> Ok(luaNum(s.count))
+                    Table(t) -> Ok(luaNum(t.length()))
+                    else -> Err(luaError("attempt to get length of ${operandName(e.a ?? fail("len"), v)}"))
+                }
+            }
+            E_BINOP -> {
+                let a = eval(e.a ?? fail("binop"), f)?
+                let b = eval(e.b ?? fail("binop"), f)?
+                return binop(e.slot, a, b, e)
+            }
+            E_TABLE -> {
+                let t = LuaTable()
+                var pos = 1
+                for i in 0..<e.list.count {
+                    let item = e.list[i]
+                    if item.kind == T_KV {
+                        let k = eval(item.a ?? fail("key"), f)?
+                        if k.isNil {
+                            return Err(luaError("table index is nil"))
+                        }
+                        _ = t.set(k, eval(item.b ?? fail("value"), f)?)
+                    } else {
+                        let x = item.a ?? fail("item")
+                        if i == e.list.count - 1 and (x.kind == E_CALL or x.kind == E_METHOD or x.kind == E_VARARG) {
+                            for v in evalMulti(x, f)? {
+                                t.setInt(pos, v)
+                                pos += 1
+                            }
+                        } else {
+                            t.setInt(pos, eval(x, f)?)
+                            pos += 1
+                        }
+                    }
+                }
+                return Ok(LuaValue.Table(t))
+            }
+            else -> return Err(luaError("bad expression"))
+        }
+    }
+
+    internal fun operandName(n: Node, v: LuaValue): String = match n.kind {
+        E_GLOBAL -> "a ${v.typeName} value (global '${text(n.str)}')"
+        E_LOCAL -> "a ${v.typeName} value (local '${text(n.str)}')"
+        E_UPVAL -> "a ${v.typeName} value (upvalue '${text(n.str)}')"
+        E_INDEX -> {
+            let b = n.b
+            if b != null and b.kind == E_STR { "a ${v.typeName} value (field '${text(b.str)}')" } else { "a ${v.typeName} value" }
+        }
+        else -> "a ${v.typeName} value"
+    }
+
+    internal fun binop(op: Int, a: LuaValue, b: LuaValue, e: Node): Result<LuaValue, LuaError> {
+        if op <= OP_POW {
+            let x = toNumber(a)
+            let y = toNumber(b)
+            if x == null or y == null {
+                let bad = if x == null { operandName(e.a ?? fail("binop"), a) } else { operandName(e.b ?? fail("binop"), b) }
+                return Err(luaError("attempt to perform arithmetic on $bad"))
+            }
+            return Ok(LuaValue.Num(arith(op, x, y)))
+        }
+        if op == OP_CONCAT {
+            let x = concatPiece(a)
+            let y = concatPiece(b)
+            if x == null or y == null {
+                let bad = if x == null { operandName(e.a ?? fail("binop"), a) } else { operandName(e.b ?? fail("binop"), b) }
+                return Err(luaError("attempt to concatenate $bad"))
+            }
+            return Ok(LuaValue.Str(x + y))
+        }
+        if op == OP_EQ {
+            return Ok(LuaValue.Bool(rawEquals(a, b)))
+        }
+        if op == OP_NE {
+            return Ok(LuaValue.Bool(not rawEquals(a, b)))
+        }
+        let lt = match op {
+            OP_LT -> lessThan(a, b)?
+            OP_GT -> lessThan(b, a)?
+            OP_LE -> not lessThan(b, a)?
+            else -> not lessThan(a, b)?
+        }
+        return Ok(LuaValue.Bool(lt))
+    }
+
+    internal fun lessThan(a: LuaValue, b: LuaValue): Result<Bool, LuaError> {
+        match a {
+            Num(x) -> {
+                match b {
+                    Num(y) -> return Ok(x < y)
+                    else -> {}
+                }
+            }
+            Str(x) -> {
+                match b {
+                    Str(y) -> return Ok(x < y)
+                    else -> {}
+                }
+            }
+            else -> {}
+        }
+        if a.typeName == b.typeName {
+            return Err(luaError("attempt to compare two ${a.typeName} values"))
+        }
+        return Err(luaError("attempt to compare ${a.typeName} with ${b.typeName}"))
+    }
+}
+
+pub fun arith(op: Int, p: f64, q: f64): f64 = match op {
+    OP_ADD -> p + q
+    OP_SUB -> p - q
+    OP_MUL -> p * q
+    OP_DIV -> p / q
+    OP_MOD -> p - (p / q).floor() * q
+    else -> p.pow(q)
+}
+
+pub fun rawEquals(a: LuaValue, b: LuaValue): Bool = match a {
+    Nil -> b.isNil
+    Bool(x) -> match b {
+        Bool(y) -> x == y
+        else -> false
+    }
+    Num(x) -> match b {
+        Num(y) -> x == y
+        else -> false
+    }
+    Str(x) -> match b {
+        Str(y) -> x == y
+        else -> false
+    }
+    Table(x) -> match b {
+        Table(y) -> x.id == y.id
+        else -> false
+    }
+    Func(x) -> match b {
+        Func(y) -> x.id == y.id
+        else -> false
+    }
+}
+
+// A value as a number: numbers, and strings that read as one.
+pub fun toNumber(v: LuaValue): f64? = match v {
+    Num(n) -> n
+    Str(s) -> parseNumber(s)
+    else -> null
+}
+
+fun concatPiece(v: LuaValue): Bytes? = match v {
+    Str(s) -> s
+    Num(n) -> formatNumber(n).bytes()
+    else -> null
+}
+
+// A number as Lua 5.1 writes it: "%.14g".
+pub fun formatNumber(n: f64): String {
+    if n == n.floor() and n > -1.0e15 and n < 1.0e15 {
+        return "${Int(n)}"
+    }
+    return formatG(n, 14, false)
+}
+
+fun callable(v: LuaValue): Bool = match v {
+    Func(_) -> true
+    Table(_) -> true
+    else -> false
+}
+
+fun indexable(v: LuaValue): Bool = match v {
+    Table(_) -> true
+    Str(_) -> true
+    else -> false
+}

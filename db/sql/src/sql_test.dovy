@@ -814,3 +814,53 @@ test "concurrent updates of one row of a column table each see the last committe
     assert q(a, "select balance from acc where id = 1") == ["-99"]
     db.close()
 }
+
+test "like honours escape characters: a backslash by default, and the one ESCAPE names" {
+    let db = open("like-escape")
+    let s = Session(db)
+    _ = s.execute("create table words (w text)")
+    for w in ["100%", "1000", "a_b", "axb", "p!q"] {
+        _ = s.execute("insert into words values ('$w')")
+    }
+    assert q(s, "select w from words where w like '100\\%'") == ["100%"]
+    assert q(s, "select w from words where w like '100%' order by w") == ["100%", "1000"]
+    assert q(s, "select w from words where w like 'a\\_b'") == ["a_b"]
+    assert q(s, "select w from words where w like 'a!_b' escape '!'") == ["a_b"]
+    assert q(s, "select w from words where w like 'p!!q' escape '!'") == ["p!q"]
+    assert q(s, "select w from words where w like 'a_b' escape '' order by w") == ["a_b", "axb"]
+    assert q(s, "select w from words where w not like '%\\%' escape '\\' order by w") == ["1000", "a_b", "axb", "p!q"]
+}
+
+test "history: alter table set history, for system_time all and as of" {
+    let db = open("history")
+    let s = Session(db)
+    ok(s, "create table acct (id integer primary key, owner text, balance integer)")
+    ok(s, "insert into acct values (1, 'ann', 10)")
+    // Rows written before history is on show from time 0.
+    ok(s, "alter table acct set history = on")
+    ok(s, "update acct set balance = 20 where id = 1")
+    ok(s, "insert into acct values (2, 'bob', 5)")
+    db.flush().ok() ?? fail("flush")
+    ok(s, "update acct set balance = 30 where id = 1")
+    ok(s, "delete from acct where id = 2")
+    let all = q(s, "select id, balance, valid_to is null from acct for system_time all order by id, commit_token")
+    assert all == ["1|10|f", "1|20|f", "1|30|t", "2|5|f"]
+    let starts = q(s, "select valid_from from acct for system_time all where id = 1 order by commit_token")
+    assert starts[0] == "0"
+    let second = starts[1].toInt() ?? 0
+    let third = starts[2].toInt() ?? 0
+    assert q(s, "select id, balance from acct for system_time as of \$1 order by id", [Datum.I(second)]) == ["1|20"]
+    let bob = (q(s, "select valid_from from acct for system_time all where id = 2")[0]).toInt() ?? 0
+    assert q(s, "select id, balance from acct for system_time as of \$1 order by id", [Datum.I(bob)]) == ["1|20", "2|5"]
+    assert q(s, "select id from acct for system_time as of \$1", [Datum.I(second - 1)]) == ["1"]
+    assert q(s, "select a.balance from acct for system_time as of \$1 as a where a.id = 1", [Datum.I(third)]) == ["30"]
+    assert q(s, "select count(*) from acct for system_time as of \$1", [Datum.I(third)]) == ["2"]
+    assert q(s, "select balance from acct") == ["30"]
+    // A column table keeps none; a table without history says so.
+    ok(s, "create table plain (id integer primary key)")
+    assert q(s, "select * from plain for system_time all") == ["error 55000"]
+    assert code(s, "alter table acct set storage = columns") == "0A000"
+    ok(s, "alter table acct set history = off")
+    assert q(s, "select * from acct for system_time all") == ["error 55000"]
+    db.close()
+}

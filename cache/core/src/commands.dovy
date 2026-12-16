@@ -213,12 +213,16 @@ pub fun commandTable(): List<CommandSpec> = [
     CommandSpec("watch", -2, "noscript,loading,stale,fast", 1, -1, 1),
     CommandSpec("unwatch", 1, "noscript,loading,stale,fast", 0, 0, 0),
     CommandSpec("function", -2, "noscript", 0, 0, 0),
-    CommandSpec("fcall", -3, "noscript,movablekeys", 0, 0, 0),
+    CommandSpec("fcall", -3, "noscript,may_replicate,movablekeys", 0, 0, 0),
     CommandSpec("fcall_ro", -3, "noscript,readonly,movablekeys", 0, 0, 0),
-    CommandSpec("eval", -3, "noscript,movablekeys", 0, 0, 0),
-    CommandSpec("evalsha", -3, "noscript,movablekeys", 0, 0, 0),
+    CommandSpec("eval", -3, "noscript,may_replicate,movablekeys", 0, 0, 0),
+    CommandSpec("evalsha", -3, "noscript,may_replicate,movablekeys", 0, 0, 0),
+    CommandSpec("eval_ro", -3, "noscript,readonly,movablekeys", 0, 0, 0),
+    CommandSpec("evalsha_ro", -3, "noscript,readonly,movablekeys", 0, 0, 0),
+    CommandSpec("script", -2, "noscript", 0, 0, 0),
     CommandSpec("hello", -1, "noscript,loading,stale,fast", 0, 0, 0),
     CommandSpec("auth", -2, "noscript,loading,stale,fast", 0, 0, 0),
+    CommandSpec("acl", -2, "noscript,loading,stale", 0, 0, 0),
     CommandSpec("ping", -1, "fast", 0, 0, 0),
     CommandSpec("echo", 2, "fast", 0, 0, 0),
     CommandSpec("select", 2, "loading,stale,fast", 0, 0, 0),
@@ -316,7 +320,7 @@ fun counted(args: List<Bytes>, at: Int): List<Bytes> {
 
 fun movableKeys(name: String, args: List<Bytes>): List<Bytes> {
     match name {
-        "lmpop" | "sintercard" | "zmpop" | "zunion" | "zinter" | "zdiff" | "zintercard" | "fcall" | "fcall_ro" | "eval" | "evalsha" -> return counted(args, if name == "fcall" or name == "fcall_ro" or name == "eval" or name == "evalsha" { 2 } else { 1 })
+        "lmpop" | "sintercard" | "zmpop" | "zunion" | "zinter" | "zdiff" | "zintercard" | "fcall" | "fcall_ro" | "eval" | "evalsha" | "eval_ro" | "evalsha_ro" -> return counted(args, if name == "lmpop" or name == "sintercard" or name == "zmpop" or name == "zunion" or name == "zinter" or name == "zdiff" or name == "zintercard" { 1 } else { 2 })
         "blmpop" | "bzmpop" -> return counted(args, 2)
         "georadius" | "georadiusbymember" -> {
             var out = [args[1]]

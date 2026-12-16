@@ -11,6 +11,7 @@ The documentation of the database written in Dovy, the first product of the Dovy
 | Transactions | Isolation, snapshots, conflicts and retries | [Written](transactions.md) |
 | Backup and restore | Hot backups, incremental backups, point-in-time recovery, scheduled backups and retention, one-command restore, verification | [Written](backup-and-restore.md); cluster backups come with clustering |
 | Storage format | How data is kept on disk and why: the LSM decision, alternatives, file formats, recovery, measured performance | [Written](storage-format.md) |
+| History | Keeping every version of a table's rows: `alter table ... set history = on`, `for system_time all` and `as of`, and `@History` in the ORM | [Written](history.md) |
 | Security | Encryption at rest per database, table or collection, column or field; keys and rotation | [Specified](security.md), being built |
 | Replication | One design: Raft-replicated ranges that balance themselves (full copies when nodes equal the factor), read replicas, change feed | [Written](replication.md) |
 | Replicating between databases | Keeping a table of another database (another service's, PostgreSQL) equal to a query over this one: whole tables, some columns, computed columns, joins and groups, exactly once and in order, with backfill, schema changes and lag | [Specified](cross-database-replication.md), being built |

@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 454" width="820" height="454" role="img" aria-label="40-round cluster chaos: every seed passes">
+<style>.t{font:600 16px system-ui,sans-serif;fill:#191919}.s{font:13px system-ui,sans-serif;fill:#666}.l{font:13px system-ui,sans-serif;fill:#191919}.v{font:12px system-ui,sans-serif;fill:#191919}.g{stroke:#e0e0e0;stroke-width:1}.b{fill:#257de0}.n{font:11px system-ui,sans-serif;fill:#666}@media (prefers-color-scheme: dark){.t,.l,.v{fill:#efefef}.s,.n{fill:#9c9c9c}.g{stroke:#3a3a3a}.b{fill:#338ced}}</style>
+<title>40-round cluster chaos: every seed passes</title>
+<text class="t" x="0" y="20">40-round cluster chaos: every seed passes</text>
+<text class="s" x="0" y="42">Checked transactions per run (bank transfers + isolation-checked appends); 32 writers, 16 appenders, crashes mid-split, power cut</text>
+<line class="g" x1="90.0" y1="58" x2="90.0" y2="430"/>
+<text class="n" x="90.0" y="446" text-anchor="middle">0</text>
+<line class="g" x1="207.5" y1="58" x2="207.5" y2="430"/>
+<text class="n" x="207.5" y="446" text-anchor="middle">10k</text>
+<line class="g" x1="325.0" y1="58" x2="325.0" y2="430"/>
+<text class="n" x="325.0" y="446" text-anchor="middle">20k</text>
+<line class="g" x1="442.5" y1="58" x2="442.5" y2="430"/>
+<text class="n" x="442.5" y="446" text-anchor="middle">31k</text>
+<line class="g" x1="560.0" y1="58" x2="560.0" y2="430"/>
+<text class="n" x="560.0" y="446" text-anchor="middle">41k</text>
+<text class="l" x="80" y="82.0" text-anchor="end">seed 61</text>
+<path class="b" d="M90,64 h409.2 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-409.2 z"/>
+<text class="v" x="509.2" y="82.0">36k  pass, failed before the fixes</text>
+<text class="l" x="80" y="118.0" text-anchor="end">seed 64</text>
+<path class="b" d="M90,100 h277.6 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-277.6 z"/>
+<text class="v" x="377.6" y="118.0">24k  pass, failed before the fixes</text>
+<text class="l" x="80" y="154.0" text-anchor="end">seed 69</text>
+<path class="b" d="M90,136 h340.0 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-340.0 z"/>
+<text class="v" x="440.0" y="154.0">30k  pass, failed before the fixes</text>
+<text class="l" x="80" y="190.0" text-anchor="end">seed 72</text>
+<path class="b" d="M90,172 h260.4 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-260.4 z"/>
+<text class="v" x="360.4" y="190.0">23k  pass, failed before the fixes</text>
+<text class="l" x="80" y="226.0" text-anchor="end">seed 74</text>
+<path class="b" d="M90,208 h230.2 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-230.2 z"/>
+<text class="v" x="330.2" y="226.0">20k  pass, failed before the fixes</text>
+<text class="l" x="80" y="262.0" text-anchor="end">seed 75</text>
+<path class="b" d="M90,244 h207.0 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-207.0 z"/>
+<text class="v" x="307.0" y="262.0">18k  pass, failed before the fixes</text>
+<text class="l" x="80" y="298.0" text-anchor="end">seed 78</text>
+<path class="b" d="M90,280 h295.6 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-295.6 z"/>
+<text class="v" x="395.6" y="298.0">26k  pass</text>
+<text class="l" x="80" y="334.0" text-anchor="end">seed 79</text>
+<path class="b" d="M90,316 h466.0 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-466.0 z"/>
+<text class="v" x="566.0" y="334.0">41k  pass</text>
+<text class="l" x="80" y="370.0" text-anchor="end">seed 80</text>
+<path class="b" d="M90,352 h424.8 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-424.8 z"/>
+<text class="v" x="524.8" y="370.0">37k  pass</text>
+<text class="l" x="80" y="406.0" text-anchor="end">seed 81</text>
+<path class="b" d="M90,388 h363.0 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-363.0 z"/>
+<text class="v" x="463.0" y="406.0">32k  pass</text>
+</svg>

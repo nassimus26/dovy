@@ -611,8 +611,136 @@ fun main(): Result&lt;Unit&gt; {
 2
 14 5.5 9
 [cap v0]</div></div>
+<h2 id="converters-encrypted-columns-history-and-caching">Converters, encrypted columns, history and caching</h2>
+<p>A field of a type the driver does not know is stored through a converter: a type that implements <code>sql.ColumnType</code> says which column value it is (<code>toColumn</code>) and how to read it back (<code>fromColumn</code>); <code>@AsJson</code> stores a value as JSON text and <code>@Separated(";")</code> a list of strings as one text. <code>@Encrypted</code> stores a <code>String</code> sealed with AES-256-GCM under the key given to <code>sql.encryptWith</code>: at random by default, or <code>deterministic = true</code> so equal values are stored equal and a derived query can still find one by equality, its parameter sealed for it. Comparing a random one, or a deterministic one with <code>Containing</code> or <code>IgnoreCase</code>, is a compile error. Typed queries follow the same rule: <code>filter { it.email == address }</code> compares the sealed value, and <code>it.email.startsWith(...)</code> does not compile.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sql
+import sql.{Crud, Migration, SqlValue, DbError, DbErrorKind}
+
+value Money(cents: Int, currency: String) : sql.ColumnType {
+    fun toColumn(): SqlValue = SqlValue.Text("$cents $currency")
+
+    static fun fromColumn(v: SqlValue): Result&lt;Money, DbError&gt; {
+        let text: String = sql.fromValue(v, "price")?
+        let parts = text.split(" ")
+        let cents = parts[0].toInt() ?? return Err(DbError(DbErrorKind.Mapping, "not an amount: $text"))
+        return Ok(Money(cents, parts[1]))
+    }
+}
+
+@Derive(Json)
+value Prefs(theme: String, digest: Bool)
+
+@Table("customers")
+value Customer(
+    @Id id: Int,
+    price: Money,
+    @AsJson prefs: Prefs,
+    @Separated(";") tags: List&lt;String&gt;,
+    @Encrypted(deterministic = true) email: String,
+    @Encrypted notes: String?,
+)
+
+@Repository
+trait CustomerRepo : Crud&lt;Customer, Int&gt; {
+    fun findByEmail(email: String): Result&lt;Customer?&gt;
+}
+
+fun main(): Result&lt;Unit&gt; {
+    sql.encryptWith(Bytes.zeros(32))?          // in a real program, a secret from the configuration
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table customers (id integer primary key, price text, prefs text, tags text, email text, notes text)")])?
+    let customers: any CustomerRepo = CustomerRepoImpl(db)
+    customers.insert(Customer(1, Money(1250, "EUR"), Prefs("dark", true), ["vip", "eu"], "ada@example.org", "pays late"))?
+    let raw = db.query("select price, prefs, tags, email from customers")?
+    print("${raw.rows[0][0].show()} ${raw.rows[0][1].show()} ${raw.rows[0][2].show()}")
+    print(raw.rows[0][3].show().startsWith("'enc:"))
+    let found = customers.findByEmail("ada@example.org")?
+    print(found)
+    return Ok(())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+'1250 EUR' '{"theme":"dark","digest":true}' 'vip;eu'
+true
+Customer(id=1, price=Money(cents=1250, currency=EUR), prefs=Prefs(theme=dark, digest=true), tags=[vip, eu], email=ada@example.org, notes=pays late)</div></div>
+<p><code>@History</code> keeps every version of a row in <code>&lt;table&gt;_history</code>, which a migration creates with the row's columns and <code>validFrom</code>, <code>validTo</code> and <code>changedBy</code>. Every write through the database records the versions, bulk ones included, in the transaction that made them; <code>history(id)</code> lists them and <code>asOf(time)</code> is a typed query over the rows as they were:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sql
+import sql.{Crud, Migration}
+import time.{Instant}
+
+@Table("prices")
+@History
+value Price(@Id id: Int, item: String, cents: Int, @Version version: Int = 0)
+
+@Repository
+trait PriceRepo : Crud&lt;Price, Int&gt; {
+}
+
+fun main(): Result&lt;Unit&gt; {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table prices (id integer primary key, item text, cents integer, version integer); create table prices_history (id integer, item text, cents integer, version integer, validFrom integer, validTo integer, changedBy text)")])?
+    let prices: any PriceRepo = PriceRepoImpl(db)
+    let clock = TestClock()
+    return clock.run&lt;Result&lt;Unit&gt;&gt; { repriced(db, prices, clock) }
+}
+
+fun repriced(db: sql.Database, prices: any PriceRepo, clock: TestClock): Result&lt;Unit&gt; {
+    let pen = db.asAuditor("ada") { prices.insert(Price(1, "pen", 100)) }?
+    clock.advance(Duration(1_000_000_000))
+    let before = Instant.now()
+    clock.advance(Duration(1_000_000_000))
+    db.asAuditor("bob") { prices.save(pen.copy(cents = 120)) }?
+    for v in prices.history(1)? {
+        print("${v.row.cents} by ${v.changedBy}, still ${v.validTo == null}")
+    }
+    let old = prices.asOf(before).filter { it.item == "pen" }.list()?
+    print(old.map { it.cents })
+    return Ok(())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+100 by ada, still false
+120 by bob, still true
+[100]</div></div>
+<p>On Dovy-DB there is no <code>&lt;table&gt;_history</code> to create: the database keeps the row versions itself (<code>alter table prices set history = on</code>, which the repository runs on first use), and <code>history</code> and <code>asOf</code> read them with <code>for system_time</code>. The engine knows when each version was written but not by whom, so <code>changedBy</code> is null there (<a href="../dovy-db/history.html">Dovy-DB's history</a>).</p>
+<p><code>@CachedRows(ttl = 10min)</code> keeps the rows read by key in the database's cache (<code>queries = true</code> caches every read of the table); a write through the database drops them, and a read inside a transaction never fills the cache. With <code>store = "rates"</code> the rows go to the <code>cache.CacheStore</code> registered under that name with <code>cache.useStore</code>, such as a Dovy-Cache cluster, shared by every process of the service. <code>sql.routed(primary, replicas)</code> sends writes to the primary and reads to a replica, except just after a write (<code>stickiness</code>, one second by default), and runs <code>readOnly</code> transactions on a replica:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sql
+import sql.{Crud, Migration, MemoryDriver}
+
+@Table("rates")
+@CachedRows(ttl = 10min)
+value Rate(@Id id: Int, code: String, value: Int)
+
+@Repository
+trait RateRepo : Crud&lt;Rate, Int&gt; {
+}
+
+fun read(rates: any RateRepo): Result&lt;Int&gt; {
+    let r = rates.get(1)?
+    return Ok(r.value)
+}
+
+fun main(): Result&lt;Unit&gt; {
+    let primary = MemoryDriver()
+    let replica = MemoryDriver()
+    for d in [sql.Database(primary), sql.Database(replica)] {
+        d.apply([Migration("0001.sql", "create table rates (id integer primary key, code text, value integer)")])?
+    }
+    sql.Database(replica).execute("insert into rates (id, code, value) values (1, 'EUR', 7)")?
+    let db = sql.routed(primary, [replica])
+    let rates: any RateRepo = RateRepoImpl(db)
+    let clock = TestClock()
+    return clock.run&lt;Result&lt;Unit&gt;&gt; {
+        rates.insert(Rate(1, "EUR", 9))?          // to the primary
+        print(read(rates)?)                       // just written: the primary
+        clock.advance(Duration(2_000_000_000))
+        print(read(rates)?)                       // cached: no query at all
+        clock.advance(Duration(11 * 60 * 1_000_000_000))
+        print(read(rates)?)                       // the cache expired: a replica
+        Ok(())
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+9
+9
+7</div></div>
 <h2 id="mapping-to-dtos">Mapping to DTOs</h2>
-<p>A <code>@Mapper</code> trait does what MapStruct does in Java, at compile time: each method without a body copies its source into its result, field by field, with <code>@Map</code> rules for renamed fields (<code>"customerName = customer.name"</code>) and computed ones (<code>"lineCount = countLines()"</code>), the mapper's own methods for nested values and lists, and <code>@Ignore</code> for fields left to their defaults. A field nothing gives is a compile error naming it, so a field added to the result cannot be forgotten. A <code>@Target</code> parameter is the value to update: the result is its copy with the other parameters' fields.</p>
+<p>A <code>@Mapper</code> trait does what MapStruct does in Java, at compile time: each method without a body copies its source into its result, field by field, with <code>@Map</code> rules for renamed fields (<code>"customerName = customer.name"</code>) and computed ones (<code>"lineCount = countLines()"</code>), the mapper's own methods for nested values, lists and sets, enums mapped by variant name, and <code>@Ignore</code> for fields left to their defaults. A field nothing gives is a compile error naming it, so a field added to the result cannot be forgotten. A <code>@Target</code> parameter is the value to update: the result is its copy with the other parameters' fields.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Mapper
 trait OrderMapper {
     @Map("customerName = customer.name", "lineCount = countLines()")
@@ -860,6 +988,7 @@ user/43 = Bob</code></pre></div>
 <li><a href="#relations-and-optimistic-locking">Relations and optimistic locking</a></li>
 <li><a href="#versions-timestamps-soft-deletes-and-tenants">Versions, timestamps, soft deletes and tenants</a></li>
 <li><a href="#bulk-writes-aggregates-and-keyset-pages">Bulk writes, aggregates and keyset pages</a></li>
+<li><a href="#converters-encrypted-columns-history-and-caching">Converters, encrypted columns, history and caching</a></li>
 <li><a href="#mapping-to-dtos">Mapping to DTOs</a></li>
 <li><a href="#transactions">Transactions</a></li>
 <li><a href="#migrations">Migrations</a></li>

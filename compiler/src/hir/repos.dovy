@@ -16,7 +16,9 @@ import syntax.{Tree, Kind}
 // A field of a row type, as written; `path` is how it is read from a
 // row: `address.city` for the column `addressCity` of an `@Embedded`
 // value.
-internal value Field(name: String, ty: String, id: Bool, generated: Bool, version: Bool, path: String, role: String)
+// `sealed` is how an `@Encrypted` field is sealed: "deterministic",
+// "random", or "" when it is not encrypted.
+internal value Field(name: String, ty: String, id: Bool, generated: Bool, version: Bool, path: String, role: String, sealed: String)
 
 // The annotations that give a field its role: what the repository writes
 // into it (24.6).
@@ -47,7 +49,9 @@ internal fun relTarget(r: Relation): String {
 
 // A row type: its table, its columns (every field but the relations), its
 // relations, and every field's name in order, for the constructor.
-internal value RowType(table: String?, fields: List<Field>, rels: List<Relation>, order: List<String>, soft: Bool, hooks: List<Hook>)
+// `history` is `@History` on the type, and `cached` the arguments of its
+// `@CachedRows` as written, or null.
+internal value RowType(table: String?, fields: List<Field>, rels: List<Relation>, order: List<String>, soft: Bool, hooks: List<Hook>, history: Bool, cached: String?)
 
 internal fun rowKey(rt: RowType): Int {
     var i = 0
@@ -306,7 +310,9 @@ fun rowTypeIn(files: List<Tree>, name: String, prefix: String, path: String, dep
                         break
                     }
                 }
-                fields.add(Field(column, ty, idAt >= 0, generated, version, at, role))
+                let encAt = annotationNamed(tree, f, "Encrypted")
+                let sealed = if encAt < 0 then "" else if noSpaces(tree.textOf(encAt)).contains("deterministic=true") then "deterministic" else "random"
+                fields.add(Field(column, ty, idAt >= 0, generated, version, at, role, sealed))
             }
             let soft = annotationNamed(tree, decl, "SoftDelete") >= 0
             var hooks: List<Hook> = []
@@ -333,7 +339,21 @@ fun rowTypeIn(files: List<Tree>, name: String, prefix: String, path: String, dep
                 }
                 hooks.add(Hook(kind, fname, ret.trim().startsWith("Result")))
             }
-            return RowType(table, fields, rels, order, soft, hooks)
+            let history = annotationNamed(tree, decl, "History") >= 0
+            let cacheAt = annotationNamed(tree, decl, "CachedRows")
+            var cached: String? = null
+            if cacheAt >= 0 {
+                let listAt = tree.child(cacheAt, Kind.ARG_LIST)
+                var args = if listAt >= 0 then tree.textOf(listAt).trim() else ""
+                while args.startsWith("(") {
+                    args = args.drop(1)
+                }
+                while args.endsWith(")") {
+                    args = args.__slice(0, args.byteCount - 1)
+                }
+                cached = args.trim()
+            }
+            return RowType(table, fields, rels, order, soft, hooks, history, cached)
         }
     }
     return null
@@ -670,6 +690,7 @@ fun deriveQuery(name: String, row: String, table: String, fields: List<Field>, p
         let ph = if c.ignoreCase then "lower(?)" else "?"
         let base = baseType(field.ty)
         let shownOp = if op == "" then "=" else op
+        let firstBound = bound.count
         let needs = if op == "Between" then 2 else if op == "IsNull" or op == "IsNotNull" or op == "NotNull" or op == "True" or op == "False" then 0 else 1
         if next + needs > params.count {
             return DeriveResult(null, "`$name`: `$op` on `${field.name}` needs a parameter, and there are ${params.count} only")
@@ -748,6 +769,20 @@ fun deriveQuery(name: String, row: String, table: String, fields: List<Field>, p
                 return DeriveResult(null, "`$name`: `$op` is for a `Bool` field, and `${field.name}` is a `${field.ty}`")
             }
             cond = "${field.name} = ${op.lower()}"
+        }
+        if field.sealed != "" and op != "IsNull" and op != "IsNotNull" and op != "NotNull" {
+            if field.sealed == "random" {
+                return DeriveResult(null, "`$name`: `${field.name}` is `@Encrypted` with a random nonce, so no query can compare it: make it `@Encrypted(deterministic = true)`")
+            }
+            if c.ignoreCase or not (op == "" or op == "Is" or op == "Equals" or op == "Not" or op == "In" or op == "NotIn") {
+                let shown = if c.ignoreCase then "IgnoreCase" else op
+                return DeriveResult(null, "`$name`: `${field.name}` is `@Encrypted`, so a query compares it for equality only (`Is`, `Not`, `In`), not with `$shown`")
+            }
+            var k = firstBound
+            while k < bound.count {
+                bound[k] = "sql.sealed(${bound[k]}, true)"
+                k += 1
+            }
         }
         wheres.append(cond)
     }
@@ -845,8 +880,8 @@ fun namedParams(text: String): NamedParams {
 
 // The methods a repository trait gets from `Crud<T, K>`, as the text of a
 // trait.
-fun crudSignatures(row: String, key: String, soft: Bool): String =
-    "trait Inherited {\n    fun find(id: $key): Result<$row?>\n    fun get(id: $key): Result<$row>\n    fun all(): Result<List<$row>>\n    fun insert(x: $row): Result<$row>\n    fun update(x: $row): Result<Unit>\n    fun save(x: $row): Result<$row>\n    fun delete(id: $key): Result<Bool>\n    fun remove(x: $row): Result<Bool>\n${if soft then "    fun restore(id: $key): Result<Bool>\n    fun purge(id: $key): Result<Bool>\n    fun allDeleted(): Result<List<$row>>\n" else ""}    fun count(): Result<Int>\n    fun exists(id: $key): Result<Bool>\n    fun insertAll(xs: List<$row>): Result<List<$row>>\n    fun deleteAll(ids: List<$key>): Result<Int>\n    fun load(x: $row, path: String): Result<$row>\n    fun query(): sql.Query<$row>\n}\n"
+fun crudSignatures(row: String, key: String, soft: Bool, history: Bool): String =
+    "trait Inherited {\n    fun find(id: $key): Result<$row?>\n    fun get(id: $key): Result<$row>\n    fun all(): Result<List<$row>>\n    fun insert(x: $row): Result<$row>\n    fun update(x: $row): Result<Unit>\n    fun save(x: $row): Result<$row>\n    fun delete(id: $key): Result<Bool>\n    fun remove(x: $row): Result<Bool>\n${if soft then "    fun restore(id: $key): Result<Bool>\n    fun purge(id: $key): Result<Bool>\n    fun allDeleted(): Result<List<$row>>\n" else ""}${if history then "    fun history(id: $key): Result<List<sql.Version<$row>>>\n    fun asOf(time: sql.Instant): sql.Query<$row>\n" else ""}    fun count(): Result<Int>\n    fun exists(id: $key): Result<Bool>\n    fun insertAll(xs: List<$row>): Result<List<$row>>\n    fun deleteAll(ids: List<$key>): Result<Int>\n    fun load(x: $row, path: String): Result<$row>\n    fun query(): sql.Query<$row>\n}\n"
 
 // The members `DocumentRepository<row, key>` gives the trait.
 fun documentSignatures(row: String, key: String): String =
@@ -950,7 +985,8 @@ internal fun repositoryClasses(tree: Tree, files: List<Tree>, schema: Schema): G
         if p != null {
             if p.last != "Repository" and rowType(files, p.row) != null {
                 let soft = (rowType(files, p.row)?.soft) ?? false
-                var sigs = crudSignatures(p.row, p.key, soft)
+                let history = (rowType(files, p.row)?.history) ?? false
+                var sigs = crudSignatures(p.row, p.key, soft, history)
                 if isPaging(tree, decl) {
                     let row = p.row
                     sigs = replaceFirst(sigs, "}\n", "    fun page(page: sql.Page): Result<sql.PageOf<$row>>\n    fun pageSorted(page: sql.Page, sort: sql.Sort): Result<sql.PageOf<$row>>\n    fun allSorted(sort: sql.Sort): Result<List<$row>>\n}\n")
@@ -1337,7 +1373,24 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
     for f in loaders.functions {
         methods.add(f)
     }
-    return RepoText("\n// Generated for `@Repository` on `$name` (chapter 24.6).\npub class ${name}Impl(pub db: sql.Database) : $name {\n${methods.join("\n")}}\n", "")
+    // `@History` and `@CachedRows` are kept by the database, which learns
+    // of them when the repository is made.
+    let kept = StringBuilder()
+    if crud and id >= 0 {
+        let idc = rt.fields[id].name
+        if rt.history {
+            kept.append("    let __history = db.keepHistory(\"$table\", \"$idc\")\n")
+        }
+        let args = rt.cached
+        if args != null {
+            let more = if args == "" then "" else ", $args"
+            kept.append("    let __cached = db.cacheRows(\"$table\", \"$idc\"$more)\n")
+        }
+        if kept.byteCount > 0 {
+            kept.append("\n")
+        }
+    }
+    return RepoText("\n// Generated for `@Repository` on `$name` (chapter 24.6).\npub class ${name}Impl(pub db: sql.Database) : $name {\n${kept.build()}${methods.join("\n")}}\n", "")
 }
 
 // Check what `@Version`, the roles of fields (`@CreatedAt`...), `@SoftDelete`
@@ -1502,6 +1555,9 @@ fun queryArgs(rt: RowType): String {
     let t = roleField(rt, "TenantId")
     if t != null {
         b.append(", tenant = \"${t.name}\"")
+    }
+    if rt.history {
+        b.append(", history = \"${rt.table ?? ""}_history\"")
     }
     return b.build()
 }
@@ -1717,12 +1773,16 @@ fun crudMethods(row: String, key: String, table: String, rt: RowType, k: Int, ow
         let d = soft.name
         softFns = "\n    pub fun restore(id: $key): Result<Bool> {\n        return Ok(sql.changed(db, \"update $table set $d = null where $id = ?$wand\", [sql.toValue(id)$ps])? > 0)\n    }\n\n    pub fun purge(id: $key): Result<Bool> {\n        ${dropOne}return Ok(sql.changed(db, \"delete from $table where $id = ?$wand\", [sql.toValue(id)$ps])? > 0)\n    }\n\n    pub fun allDeleted(): Result<List<$row>> {\n        return Ok(sql.list<$row>(db, \"select $all from $table where $d is not null$wand order by $id\", [$list])?)\n    }\n"
     }
+    var historyFns = ""
+    if rt.history {
+        historyFns = "\n    pub fun history(id: $key): Result<List<sql.Version<$row>>> {\n        return Ok(sql.versions<$row>(db, \"select $all, validFrom, validTo, changedBy from ${table}_history where $id = ? order by validFrom\", [sql.toValue(id)])?)\n    }\n\n    pub fun asOf(time: sql.Instant): sql.Query<$row> = query().asOf(time)\n"
+    }
     var rowFns = "\n    fun __update$ty(x: $row): Result<$row> {\n        ${bodies[1]}\n    }\n"
     if owned {
         rowFns = "\n    fun __insert$ty(x: $row): Result<$row> {\n        ${bodies[0]}\n    }\n\n    fun __update$ty(x: $row): Result<$row> {\n        ${bodies[1]}\n    }\n"
     }
     let whr = scope.whr(true)
-    return "    pub fun find(id: $key): Result<$row?> {\n        return Ok(sql.one<$row>(db, \"$byId\", [sql.toValue(id)$ps])?)\n    }\n\n    pub fun get(id: $key): Result<$row> {\n        return Ok(sql.exactlyOne<$row>(db, \"$byId\", [sql.toValue(id)$ps])?)\n    }\n\n    pub fun all(): Result<List<$row>> {\n        return Ok(sql.list<$row>(db, \"select $all from $table$whr order by $id\", [$list])?)\n    }\n\n    pub fun insert(x: $row): Result<$row> {\n        $insert\n    }\n\n    pub fun update(x: $row): Result<Unit> {\n        $update\n    }\n\n    pub fun save(x: $row): Result<$row> {\n        let v = sql.values(x)\n        if sql.exists(db, \"select $id from $table where $id = ?$wand\", [v[$k]$ps])? {\n            $savedUpdate\n        }\n        return insert(x)\n    }\n\n    pub fun delete(id: $key): Result<Bool> {\n        $deleteOne\n    }\n\n    pub fun remove(x: $row): Result<Bool> {\n        ${checked}return delete(x.$idp)\n    }\n\n    pub fun count(): Result<Int> {\n        return Ok(sql.number(db, \"select count(*) from $table$whr\", [$list])?)\n    }\n\n    pub fun exists(id: $key): Result<Bool> {\n        return Ok(sql.exists(db, \"select $id from $table where $id = ?$rand\", [sql.toValue(id)$ps])?)\n    }\n\n    pub fun insertAll(xs: List<$row>): Result<List<$row>> {\n        var out: List<$row> = []\n        for x in xs {\n            out.add(insert(x)?)\n        }\n        return Ok(out)\n    }\n\n    pub fun deleteAll(ids: List<$key>): Result<Int> {\n        $deleteAll\n    }\n$softFns$rowFns"
+    return "    pub fun find(id: $key): Result<$row?> {\n        return Ok(sql.one<$row>(db, \"$byId\", [sql.toValue(id)$ps])?)\n    }\n\n    pub fun get(id: $key): Result<$row> {\n        return Ok(sql.exactlyOne<$row>(db, \"$byId\", [sql.toValue(id)$ps])?)\n    }\n\n    pub fun all(): Result<List<$row>> {\n        return Ok(sql.list<$row>(db, \"select $all from $table$whr order by $id\", [$list])?)\n    }\n\n    pub fun insert(x: $row): Result<$row> {\n        $insert\n    }\n\n    pub fun update(x: $row): Result<Unit> {\n        $update\n    }\n\n    pub fun save(x: $row): Result<$row> {\n        let v = sql.values(x)\n        if sql.exists(db, \"select $id from $table where $id = ?$wand\", [v[$k]$ps])? {\n            $savedUpdate\n        }\n        return insert(x)\n    }\n\n    pub fun delete(id: $key): Result<Bool> {\n        $deleteOne\n    }\n\n    pub fun remove(x: $row): Result<Bool> {\n        ${checked}return delete(x.$idp)\n    }\n\n    pub fun count(): Result<Int> {\n        return Ok(sql.number(db, \"select count(*) from $table$whr\", [$list])?)\n    }\n\n    pub fun exists(id: $key): Result<Bool> {\n        return Ok(sql.exists(db, \"select $id from $table where $id = ?$rand\", [sql.toValue(id)$ps])?)\n    }\n\n    pub fun insertAll(xs: List<$row>): Result<List<$row>> {\n        var out: List<$row> = []\n        for x in xs {\n            out.add(insert(x)?)\n        }\n        return Ok(out)\n    }\n\n    pub fun deleteAll(ids: List<$key>): Result<Int> {\n        $deleteAll\n    }\n$softFns$historyFns$rowFns"
 }
 
 // The owned relations of a row type.

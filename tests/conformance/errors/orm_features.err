@@ -1,26 +1,69 @@
 error: the repository `TwoVersionsRepo`: `TwoVersions` has two `@Version` fields, `v1` and `v2`: a row has one version
-  --> orm_features.dovy:17:7
+  --> orm_features.dovy:18:7
    |
-17 | trait TwoVersionsRepo : Crud<TwoVersions, Int> {
+18 | trait TwoVersionsRepo : Crud<TwoVersions, Int> {
    |       ^^^^^^^^^^^^^^^
 error: the repository `TextVersionRepo`: the `@Version` field `v` of `TextVersion` has the type `String`: a version is an `Int`
-  --> orm_features.dovy:24:7
+  --> orm_features.dovy:25:7
    |
-24 | trait TextVersionRepo : Crud<TextVersion, Int> {
+25 | trait TextVersionRepo : Crud<TextVersion, Int> {
    |       ^^^^^^^^^^^^^^^
 error: the repository `NoMarkRepo`: `NoMark` is `@SoftDelete`, so a field says when a row was deleted: add `@DeletedAt deletedAt: Instant? = null`
-  --> orm_features.dovy:32:7
+  --> orm_features.dovy:33:7
    |
-32 | trait NoMarkRepo : Crud<NoMark, Int> {
+33 | trait NoMarkRepo : Crud<NoMark, Int> {
    |       ^^^^^^^^^^
 error: the repository `UnmarkedRepo`: the `@DeletedAt` field `deletedAt` of `Unmarked` is for a type marked `@SoftDelete`
-  --> orm_features.dovy:39:7
+  --> orm_features.dovy:40:7
    |
-39 | trait UnmarkedRepo : Crud<Unmarked, Int> {
+40 | trait UnmarkedRepo : Crud<Unmarked, Int> {
    |       ^^^^^^^^^^^^
 error: the repository `BadStampRepo`: the `@CreatedAt` field `createdAt` of `BadStamp` has the type `Int`: it is an `Instant`
-  --> orm_features.dovy:46:7
+  --> orm_features.dovy:47:7
    |
-46 | trait BadStampRepo : Crud<BadStamp, Int> {
+47 | trait BadStampRepo : Crud<BadStamp, Int> {
    |       ^^^^^^^^^^^^
-error: could not compile `orm_features`: 5 errors
+error: `findByNote`: `note` is `@Encrypted` with a random nonce, so no query can compare it: make it `@Encrypted(deterministic = true)`
+  --> orm_features.dovy:55:9
+   |
+55 |     fun findByNote(note: String): Result<List<Secret>>
+   |         ^^^^^^^^^^
+error: `findByEmailContaining`: `email` is `@Encrypted`, so a query compares it for equality only (`Is`, `Not`, `In`), not with `Containing`
+  --> orm_features.dovy:57:9
+   |
+57 |     fun findByEmailContaining(part: String): Result<List<Secret>>
+   |         ^^^^^^^^^^^^^^^^^^^^^
+error: `findByEmailIgnoreCase`: `email` is `@Encrypted`, so a query compares it for equality only (`Is`, `Not`, `In`), not with `IgnoreCase`
+  --> orm_features.dovy:59:9
+   |
+59 |     fun findByEmailIgnoreCase(email: String): Result<Secret?>
+   |         ^^^^^^^^^^^^^^^^^^^^^
+error: `f.note` is `@Encrypted` with a random nonce, so no query can compare it: make it `@Encrypted(deterministic = true)`
+  --> orm_features.dovy:65:31
+   |
+65 |     _ = repo.query().filter { it.note == "x" }
+   |                               ^^^^^^^
+   |
+help: a typed query's lambda holds fields, comparisons, `and`, `or`, `not`, arithmetic, `contains`, `startsWith`, `endsWith`, `lower`, `upper`, `in` and values from outside it
+error: `f.email` is `@Encrypted`, so a typed query compares it for equality only (`==`, `!=`, `in`)
+  --> orm_features.dovy:66:31
+   |
+66 |     _ = repo.query().filter { it.email.startsWith("a") }
+   |                               ^^^^^^^^
+   |
+help: a typed query's lambda holds fields, comparisons, `and`, `or`, `not`, arithmetic, `contains`, `startsWith`, `endsWith`, `lower`, `upper`, `in` and values from outside it
+error: `f.email` is `@Encrypted`, so a typed query compares it for equality only (`==`, `!=`, `in`)
+  --> orm_features.dovy:67:32
+   |
+67 |     _ = repo.query().orderBy { it.email }
+   |                                ^^^^^^^^
+   |
+help: a typed query's lambda holds fields, comparisons, `and`, `or`, `not`, arithmetic, `contains`, `startsWith`, `endsWith`, `lower`, `upper`, `in` and values from outside it
+error: a `String` is never null
+  --> orm_features.dovy:68:31
+   |
+68 |     _ = repo.query().filter { it.note == null and it.email == "a@b.c" }
+   |                               ^^^^^^^^^^^^^^^
+   |
+help: declare the type `String?` if it can be missing
+error: could not compile `orm_features`: 12 errors

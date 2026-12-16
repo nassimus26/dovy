@@ -26,13 +26,17 @@
 //                          cluster restarts with its data
 //   --snapshot-every N     entries a group applies between two snapshots
 //                          of its keys, each replacing its log (100000)
+//
+// TLS, as Redis names it: --tls-port N with --tls-cert-file FILE and
+// --tls-key-file FILE (PEM: the chain, leaf first, and a PKCS#8 key).
 
 import dovycache.*
 import cluster
 import cluster.{ClusterConfig}
 import cluster.consensus.{RaftPeer}
+import fs
 
-fun usage(): String = "usage: dovy-cache [--bind HOST] [--port N] [--databases N] [--maxmemory SIZE] [--maxmemory-policy POLICY] [--requirepass PASSWORD] [--node-id N --cluster HOST:PORT [--seeds HOST:PORT,...] [--nodes K] [--replicas R] [--groups G] [--join] [--lost-after SECS] [--dir DIR] [--snapshot-every N]]"
+fun usage(): String = "usage: dovy-cache [--bind HOST] [--port N] [--databases N] [--maxmemory SIZE] [--maxmemory-policy POLICY] [--requirepass PASSWORD] [--node-id N --cluster HOST:PORT [--seeds HOST:PORT,...] [--nodes K] [--replicas R] [--groups G] [--join] [--lost-after SECS] [--dir DIR] [--snapshot-every N]] [--tls-port N --tls-cert-file FILE --tls-key-file FILE]"
 
 fun main(args: List<String>): Result<Unit> {
     var options = CacheOptions()
@@ -41,6 +45,9 @@ fun main(args: List<String>): Result<Unit> {
     var clusterPort = 0
     var seeds: List<String> = []
     var expected = 3
+    var tlsPort = -1
+    var certFile = ""
+    var keyFile = ""
     var i = 0
     while i < args.count {
         let opt = args[i]
@@ -113,6 +120,15 @@ fun main(args: List<String>): Result<Unit> {
                 let secs = value.toInt() ?? return Err(BadOption(opt))
                 options = options.copy(lostAfter = Duration(secs * 1000000000))
             }
+            "--tls-port" -> {
+                tlsPort = value.toInt() ?? return Err(BadOption(opt))
+            }
+            "--tls-cert-file" -> {
+                certFile = value
+            }
+            "--tls-key-file" -> {
+                keyFile = value
+            }
             else -> {
                 printError(usage())
                 return Err(BadOption(opt))
@@ -120,9 +136,18 @@ fun main(args: List<String>): Result<Unit> {
         }
         i += 2
     }
+    if tlsPort >= 0 {
+        let certs = fs.readText(certFile).ok() ?? return Err(BadOption("--tls-cert-file"))
+        let key = fs.readText(keyFile).ok() ?? return Err(BadOption("--tls-key-file"))
+        let config = match tlsConfigFromPem(certs, key) {
+            Ok(c) -> c
+            Err(e) -> return Err(BadOption("--tls-key-file ($e)"))
+        }
+        options = options.copy(tls = config, tlsPort = tlsPort)
+    }
     if nodeId == 0 {
         let server = CacheServer.start(options)?
-        print("Dovy-Cache $DOVY_CACHE_VERSION ready on ${options.host}:${server.port}")
+        print("Dovy-Cache $DOVY_CACHE_VERSION ready on ${options.host}:${server.port}${if server.tlsPort > 0 { ", TLS on ${server.tlsPort}" } else { "" }}")
         while true {
             sleep(1h)
         }

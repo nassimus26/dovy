@@ -415,3 +415,59 @@ test "random commits, deletes, flushes and reopens agree with a model" {
     }
     db.close()
 }
+
+// The versions of a txn's snapshot under `prefix`, as "key@value" (a
+// deletion shows as "-"), newest first per key.
+fun kept(db: Db, low: String, high: String): String {
+    let t = db.begin()
+    let vs = t.versions(b(low), b(high)).must()
+    t.rollback()
+    return vs.map { "${text(it.key)}=${text(it.value)}" }.join(" ")
+}
+
+test "kept versions survive flushes and compaction, with their commit times" {
+    let dir = fresh("kept")
+    let db = Db.open(dir).must()
+    _ = db.keepVersions(b("h/")).must()
+    write(db, "h/a", "1")
+    write(db, "o/a", "1")
+    write(db, "h/a", "2")
+    write(db, "o/a", "2")
+    db.flush().must()
+    let t = db.begin()
+    t.delete(b("h/a"))
+    _ = t.commit().must()
+    write(db, "h/b", "9")
+    write(db, "o/a", "3")
+    db.flush().must()
+    db.compact().must()
+    assert kept(db, "h/", "h0") == "h/a=- h/a=2 h/a=1 h/b=9"
+    // Keys outside the kept prefix keep only what a snapshot can read.
+    let o = db.begin()
+    assert o.versions(b("o/"), b("o0")).ok() == null
+    o.rollback()
+    db.close()
+    let again = Db.open(dir).must()
+    assert kept(again, "h/", "h0") == "h/a=- h/a=2 h/a=1 h/b=9"
+    let t2 = again.begin()
+    let vs = t2.versions(b("h/a"), b("h/b")).must()
+    t2.rollback()
+    // Each kept version carries its commit's wall time, and the commit at
+    // a wall time is the newest kept commit at or before it.
+    assert vs.all { it.wall > 0 }
+    assert again.commitAt(vs[1].wall).must() == vs[1].commit
+    assert again.commitAt(vs[2].wall - 1).must() == 0
+    write(again, "h/a", "3")
+    again.compact().must()
+    assert kept(again, "h/a", "h/b") == "h/a=3 h/a=- h/a=2 h/a=1"
+    // Stopping drops the old versions at the next compaction.
+    _ = again.keepVersions(b("h/"), keep = false).must()
+    write(again, "h/a", "4")
+    again.flush().must()
+    again.compact().must()
+    let t3 = again.begin()
+    assert t3.versions(b("h/"), b("h0")).ok() == null
+    assert text(t3.get(b("h/a")).must()) == "4"
+    t3.rollback()
+    again.close()
+}

@@ -106,6 +106,18 @@ pub trait Kv {
         return Ok(Unit)
     }
 
+    // Every version of the keys in `low..<high` that the store keeps for
+    // history, by key and then newest first (db/docs/history.md).
+    fun kvVersions(low: Bytes, high: Bytes?): Result<List<KeyVersion>, DbError> {
+        return Err(DbError(DbErrorKind.Schema, "this store keeps no history", "0A000"))
+    }
+
+    // The newest commit token at or before the wall-clock time `wall`
+    // (nanoseconds) among the commits that wrote kept versions.
+    fun kvCommitAt(wall: Int): Result<Int, DbError> {
+        return Err(DbError(DbErrorKind.Schema, "this store keeps no history", "0A000"))
+    }
+
     // The master keys the database was opened with, for encrypted objects.
     fun kvEncryption(): Encryption? {
         return null
@@ -1119,6 +1131,9 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
         kv.kvPut(keyOf(part, id), encodeRow(sealRow(kv, values)?))?
         return Ok(id)
     }
+
+    // A row as a row table stores it, opened: its values in column order.
+    pub fun storedRow(kv: any Kv, raw: Bytes): Result<List<Datum>, DbError> = openRow(kv, decodeRow(raw), null)
 
     // The row `id` of a row table, or null.
     pub fun get(kv: any Kv, id: Int): Result<List<Datum>?, DbError> {

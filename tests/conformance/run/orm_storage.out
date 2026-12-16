@@ -1,0 +1,12 @@
+'1250 EUR'
+'{"theme":"dark","digest":true}'
+'admin;ops'
+false
+false
+Money(cents=1250, currency=EUR) Prefs(theme=dark, digest=true) [admin, ops] ada@example.org likes tea
+0
+Person(id=2, name=Bob, price=Money(cents=99, currency=USD), prefs=Prefs(theme=light, digest=false), tags=[], email=bob@example.org, notes=null)
+true false
+[2] [1, 3] [1, 3]
+ada@example.org
+Err(Driver: an encryption key is 32 bytes, not 5)

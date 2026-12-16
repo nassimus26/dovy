@@ -73,7 +73,9 @@ internal fun locked(e: LockError): DbError = match e.kind {
     LockErrorKind.Timeout -> DbError(DbErrorKind.LockTimeout, e.detail)
 }
 
-internal fun io(e: IoError): DbError = DbError(DbErrorKind.Io, e.message)
+// A full disk (or quota) is PostgreSQL's disk_full, 53100; any other
+// failure of the device its io_error, 58030.
+internal fun io(e: IoError): DbError = DbError(DbErrorKind.Io, e.message, if e.code == 28 or e.code == 122 { "53100" } else { "" })
 
 internal fun failed(e: any Error): DbError = DbError(DbErrorKind.Corruption, e.message)
 
@@ -102,6 +104,18 @@ pub value Options(
 // A commit as the change feed gives it: its timestamp (the commit token),
 // its wall-clock time in nanoseconds, and its writes, values as written.
 pub value ChangeEvent(pub commit: Int, pub wall: Int, pub writes: List<Change>)
+
+// History (db/docs/history.md): a key `Y/<prefix>` keeps every version of
+// the keys under `<prefix>`, through flushes and merges, and each commit
+// that writes such a key records its wall-clock time under
+// `W/<token>` (the token in 8 big-endian bytes).
+internal const KEEP_SPACE: String = "Y/"
+internal const WALL_SPACE: String = "W/"
+
+// One version of a key whose versions are kept: the commit that wrote it,
+// that commit's wall-clock time in nanoseconds, and the value, or null
+// for a deletion.
+pub value KeyVersion(pub key: Bytes, pub commit: Int, pub wall: Int, pub value: Bytes?)
 
 // A value, or a deletion, as the memtable keeps it.
 internal value Slot(internal value: Bytes?)
@@ -166,6 +180,8 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     internal var fileRing: Keyring? = null
     // The keys of encrypted objects (crypt.dovy).
     internal let objectKeys = ObjectKeys()
+    // The prefixes whose keys keep every version (`KEEP_SPACE`).
+    internal var kept = List<Bytes>()
     // The merge running beside the writes (`Options.backgroundMerges`).
     internal var merge: MergeJob? = null
     internal let mergeScope = TaskScope()
@@ -318,6 +334,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             }
         }
         db.loadObjectKeys()?
+        db.loadKept()?
         db.loadSlots(names)?
         db.historyId = loadHistory(dir)?
         return Ok(db)
@@ -479,6 +496,86 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         return Ok(Unit)
     }
 
+    internal fun loadKept(): Result<Unit, DbError> {
+        let low = KEEP_SPACE.bytes()
+        for (k, v) in scan(low, after(low), clock)? {
+            noteKept(k, v)
+        }
+        return Ok(Unit)
+    }
+
+    internal fun noteKept(k: Bytes, v: Bytes?) {
+        let prefix = k.slice(KEEP_SPACE.byteCount, k.count)
+        kept.removeWhere { p -> compareBytes(p, prefix) == 0 }
+        if v != null {
+            kept.add(prefix)
+        }
+    }
+
+    // Whether every version of `key` is kept.
+    internal fun keeps(key: Bytes): Bool = keptUnder(kept, key)
+
+    // Keep every version of the keys under `prefix` from now on, or stop.
+    pub fun keepVersions(prefix: Bytes, keep: Bool = true): Result<Int, DbError> =
+        applyChanges([Change(KEEP_SPACE.bytes().add(prefix), if keep { "1".bytes() } else { null })])
+
+    // Every version of the keys in `low..<high` at or before `ts`, by key
+    // and then newest first, with the wall-clock time of each commit;
+    // 55000 when the range is not under a prefix whose versions are kept.
+    internal fun versions(low: Bytes, high: Bytes?, ts: Int): Result<List<KeyVersion>, DbError> {
+        if not keeps(low) {
+            return Err(DbError(DbErrorKind.Schema, "the versions of `${low.decodeUtf8() ?? ""}` are not kept: keep them first (alter table ... set (history = on))", "55000"))
+        }
+        let start = IKey(low, NEWEST)
+        let part = if high != null { memtable.range(start, IKey(high, NEWEST)) } else { memtable.tailMap(start) }
+        var all = List<Entry>()
+        for (k, s) in part.entries {
+            all.add(Entry(k, s.value))
+        }
+        for t in tables {
+            match t.range(low, high) {
+                Ok(es) -> all.addAll(es)
+                Err(e) -> return Err(failed(e))
+            }
+        }
+        all = all.sortedWith { a, b -> compareIKeys(a.ikey, b.ikey) }
+        var out = List<KeyVersion>()
+        var walls = Map<Int, Int>()
+        var previous: IKey? = null
+        for e in all {
+            let p = previous
+            if (p != null and compareIKeys(p, e.ikey) == 0) or e.ikey.ts > ts {
+                continue
+            }
+            previous = e.ikey
+            var wall = walls[e.ikey.ts] ?? -1
+            if wall < 0 {
+                let w = read(WALL_SPACE.bytes().add(beKey(e.ikey.ts)), NEWEST)?
+                wall = if w != null { fixedAt(w, 0, 8) } else { 0 }
+                walls[e.ikey.ts] = wall
+            }
+            let v = e.value
+            out.add(KeyVersion(e.ikey.key, e.ikey.ts, wall, if v != null { opened(e.ikey.key, v)? } else { null }))
+        }
+        return Ok(out)
+    }
+
+    // The newest commit made at or before the wall-clock time `wall`
+    // (nanoseconds) among those that wrote a key whose versions are kept;
+    // 0 when none was.
+    internal fun commitAt(wall: Int): Result<Int, DbError> {
+        let low = WALL_SPACE.bytes()
+        var best = 0
+        for (k, v) in scan(low, after(low), clock)? {
+            if fixedAt(v, 0, 8) <= wall {
+                best = fixedAt(k, low.count, 8)
+            } else {
+                break
+            }
+        }
+        return Ok(best)
+    }
+
     internal fun noteObjectKey(k: Bytes, v: Bytes?) {
         let prefix = k.slice(KEY_SPACE.byteCount, k.count)
         if v == null {
@@ -614,6 +711,8 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         for ch in c.changes {
             if ch.key.count >= 2 and ch.key[0] == u8(69) and ch.key[1] == u8(47) {
                 noteObjectKey(ch.key, ch.value)
+            } else if ch.key.count >= 2 and ch.key[0] == u8(89) and ch.key[1] == u8(47) {
+                noteKept(ch.key, ch.value)
             }
             memtable.set(IKey(ch.key, c.ts), Slot(ch.value))
             memBytes += ch.key.count + 16 + (ch.value?.count ?? 0)
@@ -895,7 +994,11 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             changes.add(Change(k, value))
             keys.add(k)
         }
-        let c = Commit(clock + 1, changes, __wallNanos())
+        let wall = __wallNanos()
+        if not kept.isEmpty and (keys.any { k -> keeps(k) }) {
+            changes.add(Change(WALL_SPACE.bytes().add(beKey(clock + 1)), beKey(wall)))
+        }
+        let c = Commit(clock + 1, changes, wall)
         if not deferSync {
             syncCount += 1
         } else {
@@ -964,9 +1067,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             if settled {
                 continue
             }
-            if k.ts <= floor {
+            if k.ts <= floor and not (not kept.isEmpty and keeps(k.key)) {
                 // The newest version at or below every snapshot: the last
-                // one anyone can read.
+                // one anyone can read (every version of a kept key stays).
                 settled = true
             }
             entries.add(Entry(k, s.value))
@@ -1032,6 +1135,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         let paths = merged.map { it.path }
         let ids = merged.map { it.id }
         let floor = oldestSnapshot()
+        let keptNow = kept
         // A deletion can go only when no older table may hold its key; with
         // older tables the merge keeps every deletion (a later merge that
         // reaches the oldest table drops them).
@@ -1042,7 +1146,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         let done = job.done
         merge = job
         mergeScope.spawn {
-            let r = mergeFiles(base, encryption, ids, paths, id, out, floor, dropDeletions)
+            let r = mergeFiles(base, encryption, ids, paths, id, out, floor, dropDeletions, keptNow)
             done.send(match r {
                 Ok(_) -> null
                 Err(e) -> e.message
@@ -1153,7 +1257,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         nextId += 1
         let path = tableName(dir, id)
         let w = match TableWriter.create(path, id, fileRing) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
-        mergeEntries(w, merged, floor, { k -> older.any({ t -> t.mayHold(k) }) })?
+        mergeEntries(w, merged, floor, { k -> older.any({ t -> t.mayHold(k) }) }, kept)?
         match w.finish() { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
         let table = match Sst.open(id, path, fileRing, blockCache) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
         var next = [table]
@@ -1506,6 +1610,14 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
     }
 
     pub fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError> = scan(low, high)
+
+    // Every version of the keys in `low..<high` this transaction's
+    // snapshot holds, when they are kept (`Db.keepVersions`).
+    pub fun versions(low: Bytes, high: Bytes?): Result<List<KeyVersion>, DbError> = db.versions(low, high, snapshot())
+
+    pub override fun kvVersions(low: Bytes, high: Bytes?): Result<List<KeyVersion>, DbError> = versions(low, high)
+
+    pub override fun kvCommitAt(wall: Int): Result<Int, DbError> = db.commitAt(wall)
     pub override fun kvScanEach(low: Bytes, high: Bytes?, visit: (Bytes, Bytes) -> Bool): Result<Unit, DbError> = scanEach(low, high, visit)
 
     // Drop the writes.
@@ -1522,7 +1634,7 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
 // version: of each key the versions an open transaction may still read
 // (`floor`), and a deletion at the floor only where `olderMayHold` says an
 // older table may hold the key. `w` is abandoned on a failure.
-internal fun mergeEntries(w: TableWriter, merged: List<Sst>, floor: Int, olderMayHold: (Bytes) -> Bool): Result<Unit, DbError> {
+internal fun mergeEntries(w: TableWriter, merged: List<Sst>, floor: Int, olderMayHold: (Bytes) -> Bool, kept: List<Bytes> = []): Result<Unit, DbError> {
     var cursors = List<TableCursor>()
     for t in merged {
         cursors.add(TableCursor(t))
@@ -1566,7 +1678,7 @@ internal fun mergeEntries(w: TableWriter, merged: List<Sst>, floor: Int, olderMa
             continue
         }
         var keep = true
-        if e.ikey.ts <= floor {
+        if e.ikey.ts <= floor and not (not kept.isEmpty and keptUnder(kept, e.ikey.key)) {
             // The newest version at or below every snapshot: the last
             // one anyone can read. A deletion of it stays only while an
             // older table may hold the key.
@@ -1593,7 +1705,7 @@ internal class MergeJob(internal ids: List<Int>, internal id: Int, internal path
 // The background merge itself, from files alone: it opens the tables
 // `paths` and writes table `id` at `out`, sealed with the database's
 // current data key when its files are sealed.
-internal fun mergeFiles(dir: String, encryption: Encryption?, ids: List<Int>, paths: List<String>, id: Int, out: String, floor: Int, dropDeletions: Bool): Result<Unit, DbError> {
+internal fun mergeFiles(dir: String, encryption: Encryption?, ids: List<Int>, paths: List<String>, id: Int, out: String, floor: Int, dropDeletions: Bool, kept: List<Bytes> = []): Result<Unit, DbError> {
     var ring: Keyring? = null
     if encryption != null and encryption.files {
         ring = Keyring.load(dir, encryption, false)?
@@ -1620,11 +1732,21 @@ internal fun mergeFiles(dir: String, encryption: Encryption?, ids: List<Int>, pa
             return Err(io(e))
         }
     }
-    let r = mergeEntries(w, tables, floor, { _ -> not dropDeletions })
+    let r = mergeEntries(w, tables, floor, { _ -> not dropDeletions }, kept)
     for t in tables {
         t.close()
     }
     r?
     match w.finish() { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
     return Ok(Unit)
+}
+
+// Whether `key` starts with one of `prefixes`.
+internal fun keptUnder(prefixes: List<Bytes>, key: Bytes): Bool {
+    for p in prefixes {
+        if key.count >= p.count and compareBytes(key.slice(0, p.count), p) == 0 {
+            return true
+        }
+    }
+    return false
 }

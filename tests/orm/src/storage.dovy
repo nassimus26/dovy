@@ -1,0 +1,77 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Fields stored through converters (chapter 24.6): a type implementing
+// `sql.ColumnType`, `@AsJson` values, `@Separated` lists, and
+// `@Encrypted` text, sealed at random or deterministically so that a
+// derived or typed query still finds it.
+
+import sql
+import sql.{Crud, Migration, SqlValue, DbError, DbErrorKind}
+
+value Money(cents: Int, currency: String) : sql.ColumnType {
+    fun toColumn(): SqlValue = SqlValue.Text("$cents $currency")
+
+    static fun fromColumn(v: SqlValue): Result<Money, DbError> {
+        let text: String = sql.fromValue(v, "money")?
+        let parts = text.split(" ")
+        let cents = parts[0].toInt() ?? return Err(DbError(DbErrorKind.Mapping, "not money: $text"))
+        return Ok(Money(cents, parts[1]))
+    }
+}
+
+@Derive(Json)
+value Prefs(theme: String, digest: Bool)
+
+@Table("people")
+value Person(
+    @Id id: Int,
+    name: String,
+    price: Money,
+    @AsJson prefs: Prefs,
+    @Separated(";") tags: List<String>,
+    @Encrypted(deterministic = true) email: String,
+    @Encrypted notes: String?,
+)
+
+@Repository
+trait PersonRepo : Crud<Person, Int> {
+    fun findByEmail(email: String): Result<Person?>
+}
+
+fun storageMain(): Result<Unit> {
+    sql.encryptWith(Bytes.zeros(32))?
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table people (id integer primary key, name text, price text, prefs text, tags text, email text, notes text)")])?
+    let people: any PersonRepo = PersonRepoImpl(db)
+    people.insert(Person(1, "Ada", Money(1250, "EUR"), Prefs("dark", true), ["admin", "ops"], "ada@example.org", "likes tea"))?
+    people.insert(Person(2, "Bob", Money(99, "USD"), Prefs("light", false), [], "bob@example.org", null))?
+    let raw = db.query("select price, prefs, tags, email, notes from people where id = 1")?
+    print(raw.rows[0][0].show())
+    print(raw.rows[0][1].show())
+    print(raw.rows[0][2].show())
+    print(raw.rows[0][3].show().contains("ada"))
+    print(raw.rows[0][4].show().contains("tea"))
+    let ada = people.get(1)?
+    print("${ada.price} ${ada.prefs} ${ada.tags} ${ada.email} ${ada.notes}")
+    let bob = people.get(2)?
+    print(bob.tags.count)
+    print(people.findByEmail("bob@example.org")?)
+    // Deterministic sealing gives equal texts equal ciphertexts; random
+    // sealing does not.
+    people.insert(Person(3, "Ada", Money(1, "EUR"), Prefs("dark", true), [], "ada@example.org", "likes tea"))?
+    let both = db.query("select email, notes from people where id in (1, 3) order by id")?
+    print("${both.rows[0][0] == both.rows[1][0]} ${both.rows[0][1] == both.rows[1][1]}")
+    // Typed queries seal what they compare an encrypted field with.
+    let wanted = "bob@example.org"
+    let byEmail = people.query().filter { it.email == wanted }.list()?
+    let others = people.query().filter { it.email != wanted and it.notes != null }.list()?
+    let listed = people.query().filter { ["ada@example.org", "eve@example.org"].contains(it.email) }.list()?
+    print("${byEmail.map { it.id }} ${others.map { it.id }} ${listed.map { it.id }}")
+    // A new key seals from now on; the old one still opens.
+    sql.encryptWith(Bytes.zeros(31) + Bytes.of([1]), [Bytes.zeros(32)])?
+    let again = people.get(1)?
+    print(again.email)
+    print(sql.encryptWith(Bytes.zeros(5)))
+    return Ok(())
+}

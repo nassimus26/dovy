@@ -1,0 +1,54 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@History` (chapter 24.6): every write through the database, bulk
+// updates and derived deletes included, keeps the row's versions in
+// `<table>_history`; `history(id)` lists them and `asOf(time)` reads the
+// rows as they were.
+
+import sql
+import sql.{Crud, Migration}
+import time.{Instant}
+
+@Table("prices")
+@History
+value Price(@Id id: Int, item: String, cents: Int, @Version version: Int = 0)
+
+@Repository
+trait PriceRepo : Crud<Price, Int> {
+    fun deleteByItem(item: String): Result<Int>
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table prices (id integer primary key, item text, cents integer, version integer); create table prices_history (id integer, item text, cents integer, version integer, validFrom integer, validTo integer, changedBy text)")])?
+    let prices: any PriceRepo = PriceRepoImpl(db)
+    let clock = TestClock()
+    return clock.run<Result<Unit>> { history(db, prices, clock) }
+}
+
+fun history(db: sql.Database, prices: any PriceRepo, clock: TestClock): Result<Unit> {
+    let p = db.asAuditor("ada") { prices.insert(Price(1, "pen", 100)) }?
+    clock.advance(Duration(1_000_000_000))
+    let t1 = Instant.now()
+    clock.advance(Duration(1_000_000_000))
+    _ = db.asAuditor("bob") { prices.save(p.copy(cents = 120)) }?
+    clock.advance(Duration(1_000_000_000))
+    prices.query().filter { it.item == "pen" }.set { it.cents }.to { 150 }.update()?
+    clock.advance(Duration(1_000_000_000))
+    let t3 = Instant.now()
+    prices.insert(Price(2, "ink", 30))?
+    prices.deleteByItem("ink")?
+    for v in prices.history(1)? {
+        print("${v.row.cents} v${v.row.version} by ${v.changedBy} open ${v.validTo == null}")
+    }
+    let early = prices.asOf(t1).list()?
+    print(early.map { it.cents })
+    let later = prices.asOf(t3).filter { it.cents > 100 }.list()?
+    print(later.map { it.cents })
+    let ink = prices.history(2)?
+    print("${ink.count} ${ink[0].validTo != null}")
+    let now = prices.get(1)?
+    print(now.cents)
+    return Ok(())
+}
