@@ -537,7 +537,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     let graph = graph(&root, deps)?;
     dovy_hir::inject::set_default_profile(graph.packages[0].manifest.inject_profile.clone());
     let (asked, no_default) = dovy_hir::facts::asked();
-    let features = dovy_pkg::features::of_graph(&graph, &asked, no_default)?;
+    let Taken { whole, graph, features, off } = taken(graph, &asked, no_default)?;
     dovy_hir::facts::set_features(features[0].clone());
     let name = package_name(&graph.packages[0].manifest.name);
 
@@ -590,16 +590,20 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             migrated: p.manifest.migrated,
             python_module: i == 0 && p.manifest.lib_type.as_deref() == Some("python"),
             features: features[i].clone(),
+            off: off[i].clone(),
         });
     }
     let out_dir = match cross_dir(triple) {
         Some(t) => root.join("target").join(t).join("dev"),
         None => root.join("target").join("dev"),
     };
-    let c_libs = c_libraries(&root, &graph, triple, deps)?;
+    // The libraries of other languages are those of the whole graph:
+    // the lock file pins them, and it is the same for every choice of
+    // features.
+    let c_libs = c_libraries(&root, &whole, triple, deps)?;
     let migrations = migrations(&root)?;
-    let python = crate::python::environment(&root, &graph, triple, deps)?;
-    let python_home = crate::python::pinned(&root, &graph, deps, crate::targets::name_of(triple))?;
+    let python = crate::python::environment(&root, &whole, triple, deps)?;
+    let python_home = crate::python::pinned(&root, &whole, deps, crate::targets::name_of(triple))?;
     let mut unit = Unit {
         executable: out_dir.join(exe_name(&name, triple)),
         name,
@@ -649,6 +653,27 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     Ok(unit)
 }
 
+/// What a build takes of a resolved graph (12.7).
+struct Taken {
+    /// The graph as resolved and locked.
+    whole: dovy_pkg::resolve::Graph,
+    /// Its packages that are part of the build: without the optional
+    /// dependencies no feature enables, and what only they bring.
+    graph: dovy_pkg::resolve::Graph,
+    /// The features of each package of `graph`.
+    features: Vec<Vec<String>>,
+    /// The optional dependencies each package of `graph` goes without.
+    off: Vec<Vec<String>>,
+}
+
+fn taken(whole: dovy_pkg::resolve::Graph, asked: &[String], no_default: bool) -> Result<Taken, String> {
+    let built = dovy_pkg::features::of_graph(&whole, asked, no_default)?;
+    let (graph, kept) = dovy_pkg::features::pruned(&whole, &built);
+    let features = kept.iter().map(|p| built.features[*p].clone()).collect();
+    let off = kept.iter().map(|p| built.off[*p].clone()).collect();
+    Ok(Taken { whole, graph, features, off })
+}
+
 /// The lock file of the script at `path`: beside it, with `.lock` after
 /// its whole name (`tool.dovy.lock`).
 pub fn script_lock(path: &Path) -> PathBuf {
@@ -685,7 +710,7 @@ fn add_script_dependencies(unit: &mut Unit, path: &Path, triple: &str, deps: &De
     }
     // The file itself has the features the command line names; its
     // dependencies those it asks of them.
-    let features = dovy_pkg::features::of_graph(&graph, &[], false).map_err(|e| format!("{shown}: {e}"))?;
+    let Taken { whole, graph, features, off } = taken(graph, &[], false).map_err(|e| format!("{shown}: {e}"))?;
     unit.file_scope = vec![0];
     for (i, p) in graph.packages.iter().enumerate() {
         if i > 0 {
@@ -701,9 +726,10 @@ fn add_script_dependencies(unit: &mut Unit, path: &Path, triple: &str, deps: &De
             migrated: p.manifest.migrated,
             python_module: false,
             features: features[i].clone(),
+            off: off[i].clone(),
         });
     }
-    unit.c_libs = c_libraries_locked(&Pins::File(&lock_path), &graph, triple, &opts)?;
+    unit.c_libs = c_libraries_locked(&Pins::File(&lock_path), &whole, triple, &opts)?;
     unit.packages = graph
         .packages
         .iter()

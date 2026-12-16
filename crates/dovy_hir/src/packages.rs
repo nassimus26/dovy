@@ -201,6 +201,14 @@ impl Packages {
         self.files_of[pkg].first().and_then(|f| self.file_scope.get(*f).copied())
     }
 
+    /// Whether `name` starts with the key of an optional dependency that
+    /// the build of `file`'s project leaves out (12.7).
+    pub fn left_out(&self, file: usize, name: &str) -> Option<&str> {
+        let scope = self.file_scope.get(file).and_then(|s| self.scopes.get(*s))?;
+        let first = name.split('.').next().unwrap_or(name);
+        scope.off.iter().find(|k| *k == first).map(String::as_str)
+    }
+
     /// The package names `file` can import, for suggestions.
     fn importable(&self, file: usize) -> Vec<String> {
         let Some(scope) = self.file_scope.get(file).and_then(|s| self.scopes.get(*s)) else {
@@ -537,6 +545,17 @@ fn package(cx: &mut Cx, file: usize, path: &[String], range: TextRange) -> Optio
 }
 
 fn unknown_package(cx: &mut Cx, file: usize, name: &str, range: TextRange) {
+    if let Some(key) = cx.pkgs.left_out(file, name).map(str::to_string) {
+        cx.error(
+            file,
+            range,
+            format!("`{key}` is an optional dependency, and this build leaves it out"),
+            Some(format!(
+                "enable it with the feature `{key}`, and put what uses it under `@When(feature = \"{key}\")`"
+            )),
+        );
+        return;
+    }
     let known = cx.pkgs.importable(file);
     let help = crate::check::closest(name, known.iter().map(String::as_str))
         .map(|s| format!("did you mean `{s}`?"))

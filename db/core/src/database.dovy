@@ -668,6 +668,17 @@ shared class Commits() {
 internal const PENDING_PUTS: Int = 256
 
 // The puts a transaction has not sent yet.
+// Whether a transaction has ended.
+shared class TxnEnd() {
+    var done = false
+
+    internal fun set() {
+        done = true
+    }
+
+    internal fun isSet(): Bool = done
+}
+
 shared class PendingPuts() {
     var changes = List<Change>()
 
@@ -688,10 +699,22 @@ shared class PendingPuts() {
 // may be handed to others: each call waits for its own answer.
 // `snapshot` is the commit token of the snapshot it reads: every commit
 // up to it is seen, none after it.
-pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: Isolation, internal seen: Int = 0, pub snapshot: Int = 0, internal past: Bool = false) : StoreTxn {
+pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: Isolation, internal seen: Int = 0, pub snapshot: Int = 0, internal past: Bool = false) : StoreTxn, Closeable {
     // Puts not yet sent to the engine: they go together, in order, before
     // any other call of this transaction, or when `PENDING_PUTS` gather.
     let pending = PendingPuts()
+    // Committed or rolled back: the engine holds nothing of it any more.
+    let end = TxnEnd()
+
+    // A transaction dropped while open (a caller that returned early on
+    // an error) is rolled back: otherwise the engine would keep its
+    // writes, its snapshot and its locks for as long as the database
+    // runs.
+    pub fun close() {
+        if not end.isSet() {
+            rollback()
+        }
+    }
     internal fun readOnly(): Result<Unit, DbError> {
         if past {
             return Err(DbError(DbErrorKind.Schema, "a transaction at a past commit token only reads", "25006"))
@@ -848,6 +871,7 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
             return hooked
         }
         let a = ask(Call(Op.Commit, id, isolation, lazy = lazy, reply = Channel<Answer>(capacity = 1)))
+        end.set()
         finish()
         let e = a.error
         if e != null {
@@ -862,6 +886,7 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
         let f = db.committer() ?? return null
         let r = f(self)
         _ = call(Op.Rollback)
+        end.set()
         finish()
         return r
     }
@@ -935,6 +960,7 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     pub fun rollback() {
         _ = pending.take()
         _ = call(Op.Rollback)
+        end.set()
         finish()
     }
 

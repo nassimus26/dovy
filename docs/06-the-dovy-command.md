@@ -122,7 +122,7 @@ Dependencies are Git repositories with semver tags, or local paths. `dovy.toml` 
 
 | Command | What it does |
 |---|---|
-| `dovy add github.com/acme/orm@0.9` | Adds a dependency (`--path ../lib` for a local one, `--dev` for tests only) |
+| `dovy add github.com/acme/orm@0.9` | Adds a dependency (`--path ../lib` for a local one, `--dev` for tests only, `--optional` for one a feature enables) |
 | `dovy remove orm` | Removes a dependency |
 | `dovy update [names]` | Moves to the newest versions the requirements allow |
 | `dovy outdated` | Shows newer versions, including those the requirements exclude |
@@ -210,6 +210,8 @@ fast = ["json/simd"]     # `--features fast` also enables `simd` of `json`
 ```
 
 A dependency is compiled once, with every feature any of its users asks for, so a feature should only add to a package. Asking for a feature the dependency does not declare is an error that lists the ones it has. `dovy add postgres --features tls` writes the entry for you.
+
+A dependency marked `optional = true` (`dovy add redis --optional`) is left out of the build until a feature asks for it. Its key is a feature of your package: `--features redis`, or a feature that lists `redis` or `redis/cluster`, brings it in, and the code that uses it sits under `@When(feature = "redis")`. The lock file pins it either way.
 
 ```dovy
 const SEARCH: Bool = Feature.enabled("search")

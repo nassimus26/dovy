@@ -42,6 +42,10 @@ pub struct AddArgs {
     pub dev: bool,
     #[arg(long, value_delimiter = ',')]
     pub features: Vec<String>,
+    /// Add it as an optional dependency: part of a build only when a
+    /// feature enables it (chapter 12.7).
+    #[arg(long, conflicts_with = "dev")]
+    pub optional: bool,
 }
 
 fn root() -> Result<std::path::PathBuf, String> {
@@ -82,6 +86,9 @@ pub fn add(args: &AddArgs, offline: bool) -> Result<(), String> {
             }
             t.insert("features", a.into());
         }
+        if args.optional {
+            t.insert("optional", true.into());
+        }
         (key, toml_edit::value(t))
     } else if let Some(name) = args.repo.as_deref().filter(|r| !r.contains('/') && !r.contains(':')) {
         registry_dep(args, name, offline)?
@@ -120,7 +127,7 @@ pub fn add(args: &AddArgs, offline: bool) -> Result<(), String> {
                 Some(format!("{}.{}", newest.major, newest.minor))
             }
         };
-        let simple = args.dir.is_none() && pick.is_none() && args.features.is_empty();
+        let simple = args.dir.is_none() && pick.is_none() && args.features.is_empty() && !args.optional;
         if simple {
             (key, toml_edit::value(format!("{url}@{}", req.unwrap_or_default())))
         } else {
@@ -141,6 +148,9 @@ pub fn add(args: &AddArgs, offline: bool) -> Result<(), String> {
                     a.push(f.as_str());
                 }
                 t.insert("features", a.into());
+            }
+            if args.optional {
+                t.insert("optional", true.into());
             }
             (key, toml_edit::value(t))
         }
@@ -217,7 +227,7 @@ fn registry_dep(args: &AddArgs, spec: &str, offline: bool) -> Result<(String, to
         }
     };
     let key = args.name.clone().unwrap_or_else(|| package.to_string());
-    if args.registry.is_none() && key == package && args.features.is_empty() {
+    if args.registry.is_none() && key == package && args.features.is_empty() && !args.optional {
         return Ok((key, toml_edit::value(req)));
     }
     let mut t = toml_edit::InlineTable::new();
@@ -234,6 +244,9 @@ fn registry_dep(args: &AddArgs, spec: &str, offline: bool) -> Result<(String, to
             a.push(f.as_str());
         }
         t.insert("features", a.into());
+    }
+    if args.optional {
+        t.insert("optional", true.into());
     }
     Ok((key, toml_edit::value(t)))
 }

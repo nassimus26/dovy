@@ -212,7 +212,7 @@ hello, Dana</code></pre></div>
 <p>Dependencies are Git repositories with semver tags, or local paths. <code>dovy.toml</code> says what you want and <code>dovy.lock</code> pins the exact commit and checksum of every package, so every build of the same lock file uses the same code. Commit both.</p>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
-<tr><td><code>dovy add github.com/acme/orm@0.9</code></td><td>Adds a dependency (<code>--path ../lib</code> for a local one, <code>--dev</code> for tests only)</td></tr>
+<tr><td><code>dovy add github.com/acme/orm@0.9</code></td><td>Adds a dependency (<code>--path ../lib</code> for a local one, <code>--dev</code> for tests only, <code>--optional</code> for one a feature enables)</td></tr>
 <tr><td><code>dovy remove orm</code></td><td>Removes a dependency</td></tr>
 <tr><td><code>dovy update [names]</code></td><td>Moves to the newest versions the requirements allow</td></tr>
 <tr><td><code>dovy outdated</code></td><td>Shows newer versions, including those the requirements exclude</td></tr>
@@ -287,6 +287,7 @@ json     = { version = "1.4", default-features = false }   # only what is asked 
 [features]
 fast = ["json/simd"]     # `--features fast` also enables `simd` of `json`</code></pre></div>
 <p>A dependency is compiled once, with every feature any of its users asks for, so a feature should only add to a package. Asking for a feature the dependency does not declare is an error that lists the ones it has. <code>dovy add postgres --features tls</code> writes the entry for you.</p>
+<p>A dependency marked <code>optional = true</code> (<code>dovy add redis --optional</code>) is left out of the build until a feature asks for it. Its key is a feature of your package: <code>--features redis</code>, or a feature that lists <code>redis</code> or <code>redis/cluster</code>, brings it in, and the code that uses it sits under <code>@When(feature = "redis")</code>. The lock file pins it either way.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">const SEARCH: Bool = Feature.enabled("search")
 
 fun storage(): String {

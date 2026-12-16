@@ -145,7 +145,7 @@ testkit = "github.com/acme/testkit@1.2"                         # for tests only
 <p>In a <a href="https://github.com/nassimus26/dovy/blob/main/spec/12-modules-and-packages.md#126-workspaces">workspace</a>, several projects under one <code>dovy.toml</code>, there is one <code>dovy.lock</code>, at the workspace's root. A library that several of its programs use is locked at one version for all of them, so they never drift apart.</p>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
-<tr><td><code>dovy add &lt;repo&gt;@&lt;version&gt;</code></td><td>Adds a dependency (<code>--path</code>, <code>--branch</code>, <code>--tag</code>, <code>--rev</code>, <code>--dev</code>, <code>--features</code>)</td></tr>
+<tr><td><code>dovy add &lt;repo&gt;@&lt;version&gt;</code></td><td>Adds a dependency (<code>--path</code>, <code>--branch</code>, <code>--tag</code>, <code>--rev</code>, <code>--dev</code>, <code>--features</code>, <code>--optional</code>)</td></tr>
 <tr><td><code>dovy remove &lt;name&gt;</code></td><td>Removes it</td></tr>
 <tr><td><code>dovy update [name]</code></td><td>Moves to the newest versions the requirements allow, and rewrites the lock file</td></tr>
 <tr><td><code>dovy outdated</code></td><td>Shows the locked, allowed and newest version of each dependency</td></tr>
@@ -165,6 +165,7 @@ default = ["pool"]
 pool = []
 tls = []</code></pre></div>
 <p>A library is compiled once for the whole program, with every feature that any package asks of it. Asking for a feature it does not have is an error that lists the ones it has.</p>
+<p>A dependency can itself be optional. <code>redis = { version = "2.0", optional = true }</code> (<code>dovy add redis --optional</code>) stays out of the build until someone asks for the feature <code>redis</code>, with <code>--features redis</code> or from another feature. The code that needs it, its <code>import</code> included, goes under <code>@When(feature = "redis")</code>.</p>
 <h2 id="libraries-from-other-languages">Libraries from other languages</h2>
 <p>Dovy calls C, Python and Java libraries directly, and <code>dovy.toml</code> declares them in their own sections. <code>dovy</code> resolves and pins them in the same lock file:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[c-dependencies]

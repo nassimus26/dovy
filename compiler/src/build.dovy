@@ -607,7 +607,11 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     }
     let triple = unit.target
     let windows = triple.contains("windows-msvc")
-    let runtime = runtimeLibrary(request, crypto, windows, triple)?
+    // A runtime that is missing is said once the program has been
+    // checked, as `dovy` finds its own only to link: the program's errors
+    // come first. No build is kept under the empty path.
+    let runtimeFound = runtimeLibrary(request, crypto, windows, triple)
+    let runtime = runtimeFound.ok() ?? ""
     // A Python extension module is written into a directory: the one `-o`
     // names, else the build directory (chapter 15.3).
     // A C library too (chapter 15.2).
@@ -722,6 +726,10 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     }
     if not configReported(checked, unit, warned) {
         return Err("")
+    }
+    match runtimeFound {
+        Err(e) -> return Err(e)
+        else   -> {}
     }
     let warnings = warned.build()
     request.warned = warnings != ""

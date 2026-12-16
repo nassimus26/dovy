@@ -129,7 +129,7 @@ utils    = { path = "../utils" }
 - **Exactly one of** `version`, `tag`, `branch` or `rev` selects what to build. With none, the newest version tag is used and written into the manifest.
 - **Repository URLs.** `github.com/owner/repo` is short for `https://github.com/owner/repo`. Any Git host works with a full `https://` or SSH URL: GitLab, Bitbucket, GitHub Enterprise and self-hosted servers. Plain `http://` and `git://` are refused.
 - **A repository may hold several packages.** `dir` names the directory of the package's `dovy.toml`. The default is the repository root.
-- `features`, `default-features = false`, `optional = true`, `link` and `load` ([12.5](#125-kinds-of-output)) apply to every form. `features` lists the features of the dependency this project asks for, and `default-features = false` leaves out its `default` list ([12.7](#127-features-and-conditional-compilation)).
+- `features`, `default-features = false`, `optional = true`, `link` and `load` ([12.5](#125-kinds-of-output)) apply to every form. `features` lists the features of the dependency this project asks for, `default-features = false` leaves out its `default` list, and `optional = true` makes the dependency part of a build only when a feature enables it ([12.7](#127-features-and-conditional-compilation)).
 
 ### Versions are Git tags
 
@@ -202,7 +202,7 @@ checksum = "sha256:6f1e0c2a9d4b7e3f..."
 
 | Command | Effect |
 |---|---|
-| `dovy add github.com/acme/orm@0.9` | Add a dependency, resolve and update the lock file. `--branch`, `--rev`, `--tag`, `--dir`, `--dev` and `--features` select the other forms |
+| `dovy add github.com/acme/orm@0.9` | Add a dependency, resolve and update the lock file. `--branch`, `--rev`, `--tag`, `--dir`, `--dev`, `--features` and `--optional` select the other forms |
 | `dovy add json`, `dovy add json@1.2` | Add a package of the registry; without a requirement, the newest published version's line. `--registry` names another registry |
 | `dovy add --c sqlite3`, `--python pandas`, `--rust serde_json`, `--java g:a:v`, `--js chart.js` | Add a foreign library in one step, also written `py:pandas`, `rust:serde_json`: the entry, the interpreter or toolchain it needs, the lock, the build or install, and its typed bindings (12.11). A library with a native Dovy replacement adds that instead ([15.10](15-interop.md#1510-native-dovy-libraries-first)). `dovy remove --python pandas` and the others undo it |
 | `dovy search json parser` | Search the registry by name, keyword and description |
@@ -364,9 +364,38 @@ A package is compiled once for a build, however many packages depend on it, so i
 
 `dovy` checks the names when it reads the manifests: what a feature lists must be a feature of the same package or `key/feature` of one of its dependencies, and asking a dependency for a feature it does not declare is an error that names the package and lists its features. A feature's name is letters, digits, `_` and `-`, starting with a letter. Changing the features of a build rebuilds what reads them and nothing else.
 
+### Optional dependencies
+
+```toml
+[dependencies]
+postgres = { version = "0.9", optional = true }
+redis    = { version = "2.0", optional = true }
+
+[features]
+default = ["postgres"]
+cache   = ["redis/cluster"]       # enables `redis`, with its `cluster`
+```
+
+A dependency marked `optional = true` is part of a build only when asked for, so a package can offer what needs a large library without making every program that uses it pay for that library. It is a feature of the package that declares it, named by its key: here `postgres` and `redis` are features beside `cache`, enabled like any other, by `--features redis`, by a feature that lists `redis` or `redis/cluster`, by the `default` list, or by a dependent's `features = ["redis"]`. `[features]` may declare a feature of the same name, to say what else it enables.
+
+The code that uses an optional dependency is compiled only with it, under the same name:
+
+```kotlin dovy
+@When(feature = "redis")
+import redis.Client
+
+@When(feature = "redis")
+pub fun cached(key: String): String? = Client.shared().get(key)
+
+@When(not feature("redis"))
+pub fun cached(key: String): String? = null
+```
+
+When no feature enables it, the dependency and what only it brings are left out: not compiled, not linked and not listed in the build's bill of materials ([18.12](18-tooling.md#1812-bill-of-materials-and-provenance)). An import of it outside `@When` is then an error that names the feature to enable. The lock file is the same for every choice of features: it pins optional dependencies like the others, so enabling one later builds the version already locked, and `dovy tree` shows them all. `dovy add --optional` writes such an entry. `optional` is for `[dependencies]`: a development dependency is already left out of what is not a test, and a script ([18.7](18-tooling.md#187-repl-and-scripts)) has no features to enable one.
+
 Compile-time code reads the build through the prelude: `Feature.enabled("search")`, `Target.os()` (`linux`, `macos`, `windows`, `wasi`, `web`) and `Target.arch()` (`x64`, `arm64`, `wasm32`), in a constant, an annotation's argument such as `@Component(when = ...)` (24.4), a `comptime` block, or the condition of a `comptime if` (13.4), which compiles only the branch the build takes: `comptime if Target.os() == "windows" { ... } else { ... }`; they describe the build, so calling them from run-time code is a compile error.
 
-Status: `[features]`, `--features`, `--no-default-features`, `Feature.enabled`, `Target.os()` and `Target.arch()` are implemented, and used by `@Component(when = ...)`. `@When` is implemented on declarations, imports and members, with every condition above (`run/conditional_compilation.dovy`, `errors/conditional_compilation.dovy`). Features of dependencies are implemented in both compilers: `features` and `default-features` of an entry, `key/feature`, the union over dependents and the checks above. Not yet: `optional = true` is read and has no effect (the dependency is always part of the build), and an import left out by `@When` still counts when `dovy` resolves the project's dependencies.
+Status: `[features]`, `--features`, `--no-default-features`, `Feature.enabled`, `Target.os()` and `Target.arch()` are implemented, and used by `@Component(when = ...)`. `@When` is implemented on declarations, imports and members, with every condition above (`run/conditional_compilation.dovy`, `errors/conditional_compilation.dovy`). Features of dependencies are implemented in both compilers: `features` and `default-features` of an entry, `key/feature`, the union over dependents and the checks above. Optional dependencies are implemented in both compilers. Not yet: the C and Python libraries that an optional dependency left out declares are still installed, since the lock file pins them for every choice of features; and an import left out by `@When` still counts when `dovy` resolves the project's dependencies.
 
 ## 12.8 Editions
 

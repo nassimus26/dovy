@@ -7,7 +7,7 @@
 import driver.{addDependency, cacheClean, outdatedReport, removeDependency, searchRegistry, vendorProject, AddRequest, publishProject, releaseProject}
 import fs
 
-const ADD_USAGE = "usage: dovyc add [NAME[@REQ] | REPOSITORY[@REQ] | --path DIR] [--name KEY] [--branch B | --rev R | --tag T] [--dir D] [--registry R] [--dev] [--features A,B] [--offline]"
+const ADD_USAGE = "usage: dovyc add [NAME[@REQ] | REPOSITORY[@REQ] | --path DIR] [--name KEY] [--branch B | --rev R | --tag T] [--dir D] [--registry R] [--dev] [--features A,B] [--optional] [--offline]"
 
 // Say what a command did on standard error, or why it failed: the exit
 // status.
@@ -45,6 +45,8 @@ internal fun addCommand(args: List<String>): Int {
         }
         if name == "--dev" {
             a.dev = true
+        } else if name == "--optional" {
+            a.optional = true
         } else if name == "--offline" {
             offline = true
         } else if ["--name", "--branch", "--rev", "--tag", "--dir", "--registry", "--path", "--features"].contains(name) {
@@ -93,6 +95,9 @@ internal fun addCommand(args: List<String>): Int {
     }
     if a.path != null and (a.repo != null or picks > 0 or a.dir != null) {
         return misused("--path names a local package; it goes with no repository, --branch, --rev, --tag or --dir", ADD_USAGE)
+    }
+    if a.optional and a.dev {
+        return misused("--optional is for [dependencies]; it goes with no --dev", ADD_USAGE)
     }
     return said(addDependency(".", a, offline))
 }
