@@ -566,8 +566,11 @@ that compares their dumps.
    `dovyc`. The Dovy session reuses the bodies the Rust one reuses
    (16 Dec): `bodyKey` of compiler/src/check/incremental.dovy also
    keys the code written for a type (with where the type is, as `key`
-   of incremental.rs) and `lazy let`s; before, about 130 small bodies
-   of the prelude were checked again after every edit.
+   of incremental.rs), `lazy let`s, setters, lazy fields and the
+   function a subclass runs for its parent; before, about 130 small
+   bodies of the prelude were checked again after every edit. Not
+   keyed yet: a property that reads a field for a trait, and the
+   `main` of a script. tests/incremental has `classes_*` versions.
    Idea beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
