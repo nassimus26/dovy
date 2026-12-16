@@ -1126,7 +1126,7 @@ internal fun select(p: Parser): Result<Select, SqlError> {
 
 const RESERVED: List<String> = [
     "from", "where", "group", "having", "order", "limit", "offset", "for", "join", "left", "inner",
-    "on", "and", "or", "not", "as", "asc", "desc", "union", "outer", "set", "values"
+    "on", "and", "or", "not", "as", "asc", "desc", "union", "outer", "set", "values", "with"
 ]
 
 internal fun tableAlias(p: Parser, table: String): String {

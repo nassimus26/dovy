@@ -44,12 +44,13 @@ pub fun durationMs(text: String, otherwise: Int): Int {
 }
 
 // What a replication is doing, as `dovy_replications` shows it.
-pub enum ReplicationState { Starting, Backfilling, Streaming, Retrying, Paused, Failed, Lost, Stopped }
+pub enum ReplicationState { Starting, Backfilling, Streaming, Reconciling, Retrying, Paused, Failed, Lost, Stopped }
 
 pub fun stateName(s: ReplicationState): String = match s {
     ReplicationState.Starting -> "starting"
     ReplicationState.Backfilling -> "backfilling"
     ReplicationState.Streaming -> "streaming"
+    ReplicationState.Reconciling -> "reconciling"
     ReplicationState.Retrying -> "retrying"
     ReplicationState.Paused -> "paused"
     ReplicationState.Failed -> "failed"
@@ -129,6 +130,11 @@ pub class Replication(
     internal var select = parseSelect("select 1").ok() ?? fail("a constant query does not parse")
     internal var keyExprs = List<Expr>()
     internal var lastStateWrite = 0
+    // The source's history id, read at each turn.
+    internal var sourceHistory = ""
+    // Tokens applied, with when: the slot stays `restore_margin` behind,
+    // so that a target restored from a recent backup replays from it.
+    internal var heldTokens = List<(Int, Int)>()
 
     // A replication defined in code, without SQL: `query` over `source`
     // kept in `table` of `target`, by `key`.
@@ -349,7 +355,7 @@ pub class Replication(
             upserts.add(r)
             keep.add(keyOf(columns, r))
         }
-        let state = TargetState(token, wall, phase, token, rowsByKey.count, def.generation, def.rebuild, columnsText(columns))
+        let state = TargetState(token, wall, phase, token, rowsByKey.count, def.generation, def.rebuild, columnsText(columns), sourceHistory)
         let clear = created or (st == null and def.option("initial", "truncate") == "truncate")
         target.apply(Batch(def.name, def.table, columns, def.key, upserts, [], state, keep = if clear { null } else { keep }, clear = clear))?
         figures.wrote(token, wall, upserts.count)
@@ -373,7 +379,7 @@ pub class Replication(
             Ok(v) -> v
             Err(e) -> return Err(ReplicateError(e.detail, e.sqlState))
         }
-        return Ok(TargetState(0, 0, "backfill", token, 0, def.generation, def.rebuild, ""))
+        return Ok(TargetState(0, 0, "backfill", token, 0, def.generation, def.rebuild, "", sourceHistory))
     }
 
     // Write the backfill's rows in key order, `batch_rows` a transaction,
@@ -419,7 +425,7 @@ pub class Replication(
             if last and merge {
                 keep = ordered.map { keyOf(columns, it.1) }
             }
-            state = TargetState(if last { token } else { 0 }, if last { wall } else { 0 }, if last { "stream" } else { "backfill" }, token, end, def.generation, def.rebuild, columnsText(columns))
+            state = TargetState(if last { token } else { 0 }, if last { wall } else { 0 }, if last { "stream" } else { "backfill" }, token, end, def.generation, def.rebuild, columnsText(columns), sourceHistory)
             target.apply(Batch(def.name, def.table, columns, def.key, chunk, [], state, keep = keep, clear = first and not merge))?
             figures.wrote(if last { token } else { 0 }, wall, chunk.count)
             report()
@@ -586,7 +592,7 @@ pub class Replication(
                 touched[table] = ids
             }
         }
-        let state = TargetState(last.commit, last.wall, "stream", st.backfillToken, st.position, st.generation, st.rebuild, st.columns)
+        let state = TargetState(last.commit, last.wall, "stream", st.backfillToken, st.position, st.generation, st.rebuild, st.columns, sourceHistory)
         if touched.isEmpty {
             return Ok(Applied(state, 0, false))
         }
@@ -638,10 +644,50 @@ pub class Replication(
         return Ok(Unit)
     }
 
+    // Move the slot to the newest applied token older than
+    // `restore_margin`.
     internal fun moveSlot(token: Int) {
-        if not stop.isStopped {
-            _ = source.setSlot(slotName(def.name), token)
+        if stop.isStopped {
+            return
         }
+        let now = __wallNanos()
+        let margin = durationMs(def.option("restore_margin", ""), 86400000) * 1000000
+        // One entry a second at most: the newest token applied in it.
+        let n = heldTokens.count
+        if n > 0 and now - heldTokens[n - 1].1 < 1000000000 {
+            heldTokens[n - 1] = (token, heldTokens[n - 1].1)
+        } else {
+            heldTokens.add((token, now))
+        }
+        var to = -1
+        var keep = List<(Int, Int)>()
+        for (t, at) in heldTokens {
+            if now - at >= margin {
+                to = t
+            } else {
+                keep.add((t, at))
+            }
+        }
+        heldTokens = keep
+        if to >= 0 {
+            _ = source.setSlot(slotName(def.name), to)
+        }
+    }
+
+    // Write the whole result at the newest commit over the target's
+    // copy, removing the rows the source no longer gives: after the
+    // source or the target was restored from a backup.
+    internal fun reconcile(st: TargetState): Result<TargetState, ReplicateError> {
+        figures.set(ReplicationState.Reconciling)
+        report()
+        let token = match source.setSlot(slotName(def.name)) {
+            Ok(v) -> v
+            Err(e) -> return Err(ReplicateError(e.detail, e.sqlState))
+        }
+        heldTokens = []
+        let state = resync(token, __wallNanos(), st, "stream")?
+        moveSlot(state.token)
+        return Ok(state)
     }
 
     // Release the slot of a dropped replication, unless it was dropped
@@ -814,6 +860,10 @@ pub class Replication(
             return Ok(true)
         }
         plan(def)?
+        sourceHistory = match source.history() {
+            Ok(v) -> v
+            Err(e) -> return Err(ReplicateError(e.detail, e.sqlState))
+        }
         let st = target.stateOf(def.name)?
         var state = if st == null or st.rebuild != def.rebuild { startBackfill()? } else { st }
         if state.phase == "backfill" {
@@ -834,14 +884,28 @@ pub class Replication(
             }
             moveSlot(state.token)
         }
+        let (_, newest) = match source.slots() {
+            Ok(v) -> v
+            Err(e) -> return Err(ReplicateError(e.detail, e.sqlState))
+        }
+        if (state.history != "" and state.history != sourceHistory) or state.token > newest {
+            // The source was restored from a backup: the copy may hold rows
+            // it lost.
+            if def.option("on_source_restore", "reconcile") == "stop" {
+                figures.set(ReplicationState.Failed)
+                return Err(ReplicateError("the source was restored from a backup (its history changed): refresh replication ${def.name} to copy it again", "55000", retry = false))
+            }
+            state = reconcile(state)?
+        }
         match source.setSlot(slotName(def.name), state.token) {
             Ok(_) -> {}
             Err(e) -> {
-                if e.sqlState == "55000" {
-                    figures.set(ReplicationState.Lost)
-                    return Err(ReplicateError("the source no longer holds the commits after token ${state.token}: refresh replication ${def.name}", "55000", retry = false))
+                if e.sqlState != "55000" {
+                    return Err(ReplicateError(e.detail, e.sqlState))
                 }
-                return Err(ReplicateError(e.detail, e.sqlState))
+                // The target is behind what the source still holds: it was
+                // restored from an older backup.
+                state = reconcile(state)?
             }
         }
         if state.generation != def.generation {

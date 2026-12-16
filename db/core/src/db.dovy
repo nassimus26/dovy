@@ -18,6 +18,7 @@
 // backward validation).
 
 import fs
+import crypto
 import fs.{File, IoError}
 import collections.*
 
@@ -133,6 +134,10 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // name with the oldest commit token its replication still needs. The
     // log segments and row versions after the oldest are kept.
     internal var slots = Map<String, Int>()
+    // This database's history: made with it, and made again by every
+    // restore (which starts a new directory), so that a replication can
+    // tell a source that went back in time.
+    internal var historyId = ""
     // Log segments a flush finished that a slot still needs, oldest
     // first: their number and the token of their last commit.
     internal var feedSegments = List<(Int, Int)>()
@@ -306,7 +311,24 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         }
         db.loadObjectKeys()?
         db.loadSlots(names)?
+        db.historyId = loadHistory(dir)?
         return Ok(db)
+    }
+
+    // The history id in `dir`, made when there is none (a new or
+    // restored database).
+    internal static fun loadHistory(dir: String): Result<String, DbError> {
+        let path = "$dir/HISTORY"
+        if fs.exists(path) {
+            let text = match fs.readText(path) { Ok(t) -> t, Err(e) -> return Err(io(e)) }
+            let id = text.trim()
+            if id != "" {
+                return Ok(id)
+            }
+        }
+        let id = crypto.random(16).hex()
+        writeSynced(path, "$id\n".bytes())?
+        return Ok(id)
     }
 
     // The slots and the segments kept for them, after a restart.
